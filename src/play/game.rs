@@ -77,68 +77,57 @@ use super::roster::{Pose, Slot};
 use super::world::View;
 type Socket = Connection<transport::Transport>;
 
-fn send_block_change(
-    conn: &mut Socket,
+fn prepare_block_change(
+    conn: &Socket,
     registry: &RegistrySnapshot,
     update: world::Change,
-    chunk_at: impl FnOnce(ChunkPos) -> Option<Arc<crate::chunk::ChunkData>>,
-) -> io::Result<()> {
-    let chunk = ChunkPos::new(update.pos[0] >> 4, update.pos[2] >> 4);
+) -> io::Result<Vec<crate::protocol::PreparedFrame>> {
+    use crate::protocol::{pack_position, put_varint};
+
+    let position = pack_position(update.pos).to_be_bytes();
     let block = registry
         .block_id(&update.state)
         .ok_or_else(|| invalid("unknown updated block"))?;
-    let mut payload = crate::protocol::pack_position(update.pos)
-        .to_be_bytes()
-        .to_vec();
-    crate::protocol::put_varint(&mut payload, block as usize);
-    conn.send(8, &payload)?;
+    let mut payload = position.to_vec();
+    put_varint(&mut payload, block as usize);
+    let mut frames = vec![conn.prepare(8, &payload)?];
+    let name = update.state.name().to_string_lossy();
     if let Some(sign) = update.sign {
-        // Use the sign paired with this revision, even if a later
-        // change has already replaced the block in the live view.
-        let kind = crate::chunk::Sign::entity_id(&update.state.name().to_string_lossy())
+        let kind = crate::chunk::Sign::entity_id(&name)
             .ok_or_else(|| invalid("sign block entity lacks a matching block"))?;
         let body = crate::protocol::sign::block_entity_for(registry, update.pos, &sign, kind)?;
-        conn.send(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?;
-    } else if let Some(banner) = update.banner {
-        let kind = registry
-            .block_entity_id(crate::chunk::BANNER)
-            .ok_or_else(|| invalid("missing banner block entity"))?;
-        let mut body = crate::protocol::pack_position(update.pos)
-            .to_be_bytes()
-            .to_vec();
-        crate::protocol::put_varint(&mut body, kind as usize);
-        body.extend(crate::nbt::write_network(&banner.update_tag()).map_err(io::Error::other)?);
-        conn.send(6, &body)?;
-    } else if let Some(tag) = update.entity_tag {
-        let kind = registry
-            .block_entity_id(tag.0)
-            .ok_or_else(|| invalid("missing container block entity"))?;
-        let mut body = crate::protocol::pack_position(update.pos)
-            .to_be_bytes()
-            .to_vec();
-        crate::protocol::put_varint(&mut body, kind as usize);
-        body.extend(crate::nbt::write_network(&tag.1).map_err(io::Error::other)?);
-        conn.send(6, &body)?;
-    } else if *update.state.name() == "minecraft:end_gateway"
-        && let Some(tag) = chunk_at(chunk).and_then(|data| data.gateway_update(update.pos).ok())
-    {
-        let kind = registry
-            .block_entity_id("minecraft:end_gateway")
-            .ok_or_else(|| invalid("missing End gateway block entity"))?;
-        let mut body = crate::protocol::pack_position(update.pos)
-            .to_be_bytes()
-            .to_vec();
-        crate::protocol::put_varint(&mut body, kind as usize);
-        body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
-        conn.send(6, &body)?;
+        frames.push(conn.prepare(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?);
+    } else {
+        let entity = if let Some(banner) = update.banner {
+            if crate::chunk::Banner::dye(&update.state).is_none() {
+                return Err(invalid("banner block entity lacks a matching block"));
+            }
+            Some((crate::chunk::BANNER, banner.update_tag()))
+        } else if let Some(tag) = update.entity_tag {
+            Some((tag.0, tag.1.clone()))
+        } else if name == "minecraft:end_gateway" || crate::chunk::Sign::entity_id(&name).is_some()
+        {
+            return Err(invalid("missing block entity for update"));
+        } else {
+            None
+        };
+        if let Some((kind, tag)) = entity {
+            let kind = registry
+                .block_entity_id(kind)
+                .ok_or_else(|| invalid("missing block entity type"))?;
+            let mut body = position.to_vec();
+            put_varint(&mut body, kind as usize);
+            body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
+            frames.push(conn.prepare(6, &body)?);
+        }
     }
     if update.fizz {
         let mut effect = 1501i32.to_be_bytes().to_vec(); // LevelEvent.LAVA_FIZZ
-        effect.extend(crate::protocol::pack_position(update.pos).to_be_bytes());
+        effect.extend(position);
         effect.extend([0; 5]);
-        conn.send(47, &effect)?;
+        frames.push(conn.prepare(47, &effect)?);
     }
-    Ok(())
+    Ok(frames)
 }
 
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
@@ -360,6 +349,8 @@ struct Session<'a> {
     sent_distance: Option<u8>,
     lights: std::collections::HashMap<ChunkPos, Arc<light::Delivery>>,
     revisions: std::collections::HashMap<ChunkPos, u64>,
+    core_refresh: std::collections::HashSet<ChunkPos>,
+    core_retry_at: Option<Instant>,
 }
 
 impl<'a> Session<'a> {
@@ -391,6 +382,8 @@ impl<'a> Session<'a> {
             sent_distance: None,
             lights: Default::default(),
             revisions: Default::default(),
+            core_refresh: Default::default(),
+            core_retry_at: None,
             time,
             level_time,
             cursor,
@@ -557,6 +550,7 @@ impl<'a> Session<'a> {
             }
             self.lights.remove(&old);
             self.revisions.remove(&old);
+            self.core_refresh.remove(&old);
         }
         self.stream.relocate(self.conn, &next, radius)?;
         self.view = next;
@@ -1351,10 +1345,16 @@ pub(super) fn run(
             });
             if settings.autosave_players && last_save.elapsed() >= Duration::from_secs(30) {
                 slot.receive_spawnpoint(&mut player.life.respawn, false);
-                player.save_vehicle(world, &mut data)?;
-                player.save_plugin_profile(&world.players, &mut data, registry)?;
-                slot.notify_saved(false);
-                world.save_chunks()?;
+                let profile = player
+                    .save_vehicle(world, &mut data)
+                    .and_then(|()| player.save_plugin_profile(&world.players, &mut data, registry));
+                match profile {
+                    Ok(()) => slot.notify_saved(false),
+                    Err(error) => eprintln!("Periodic player autosave failed: {error}"),
+                }
+                if let Err(error) = world.save_chunks() {
+                    eprintln!("Periodic chunk autosave failed: {error}");
+                }
                 last_save = Instant::now();
             }
             // End credits keep a live connection and a pinned view while
@@ -1897,6 +1897,8 @@ impl<'a> Session<'a> {
         self.view = view;
         self.lights.clear();
         self.revisions.clear();
+        self.core_refresh.clear();
+        self.core_retry_at = None;
         Ok(true)
     }
 }

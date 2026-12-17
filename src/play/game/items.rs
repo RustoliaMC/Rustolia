@@ -403,6 +403,16 @@ impl Player {
             .drop_stacks(&session.view, Some(session.slot), source, stacks)
     }
 
+    pub(super) fn prepare_menu_drops<'a>(
+        &self,
+        session: &Session<'a>,
+        stacks: Vec<Item>,
+    ) -> io::Result<world::ground::PreparedMenuDrops<'a>> {
+        session
+            .world
+            .prepare_menu_drops(&session.view, session.slot, self.thrower(session), stacks)
+    }
+
     pub(super) fn throw_selected(
         &mut self,
         session: &mut Session<'_>,

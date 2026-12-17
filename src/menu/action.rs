@@ -761,3 +761,24 @@ impl Action<'_> {
         }
     }
 }
+
+#[test]
+fn full_storage_allows_chest_pickup_and_returns_cursor_overflow_on_close() -> std::io::Result<()> {
+    let registry = crate::registry::heightmap_registry();
+    let stack = Item::new("stone", 3)?;
+    let mut menu = Menu::chest(1, 1, vec![Some(stack.clone())])?;
+    let mut inventory = std::array::from_fn(|_| None);
+    inventory[..36].fill(Some(Item::new("stone", 64)?));
+    let before = inventory.clone();
+
+    let click = Click::new(menu.id(), 0, 0, 0, ContainerInput::Pickup);
+    let changes = menu.click(&mut inventory, &click, false, &registry)?;
+    assert!(changes.cursor_changed);
+    assert_eq!(menu.cursor(), Some(&stack));
+    assert!(menu.container()[0].is_none());
+
+    assert_eq!(menu.close(&mut inventory, &registry)?, [stack]);
+    assert!(menu.cursor().is_none());
+    assert_eq!(inventory, before);
+    Ok(())
+}

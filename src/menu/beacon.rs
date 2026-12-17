@@ -43,6 +43,13 @@ impl Menu {
         self.top[0].take()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_beacon_payment(&mut self, item: Option<Item>) {
+        if self.beacon.is_some() {
+            self.top[0] = item;
+        }
+    }
+
     pub(crate) fn open_beacon_packet(&self, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
         let mut title = Compound::new();
         title.insert("translate", Tag::String("container.beacon".into()));

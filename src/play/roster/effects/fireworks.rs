@@ -18,9 +18,6 @@ impl Receiver {
     ) -> io::Result<impl Iterator<Item = FireworkHit> + use<>> {
         let inbox = self.0.borrow();
         let mut hits = inbox.1.fireworks.lock().unwrap();
-        if hits.len() > CAPACITY {
-            return Err(invalid("client fell behind firework damage"));
-        }
         Ok(std::mem::take(&mut *hits)
             .into_iter()
             .filter(|hit| hit.life.load(Ordering::Acquire) == hit.epoch))
@@ -85,7 +82,7 @@ impl PlayerEntities {
                 continue;
             };
             let mut pending = inbox.1.fireworks.lock().unwrap();
-            if pending.len() <= CAPACITY {
+            if impact_room(&pending, "firework damage") {
                 pending.push(FireworkHit {
                     owner: owner.clone(),
                     source: source.clone(),

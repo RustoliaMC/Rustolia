@@ -1517,6 +1517,15 @@ impl Session<'_> {
     }
 
     pub(super) fn flush_effects(&mut self, sounds_only: bool) -> io::Result<()> {
+        if !sounds_only {
+            let (packets, refresh) = self.slot.effects.block_updates();
+            if refresh && self.send_distance() != 0 {
+                self.core_refresh.extend(world::grid(self.view.anchor()));
+            }
+            for packet in packets {
+                self.conn.send(packet.id, &packet.payload)?;
+            }
+        }
         let mut pushed = None;
         for (effect, impulse) in self.slot.effects.deliveries(sounds_only)? {
             self.conn.send(effect.id, &effect.payload)?;
@@ -1538,91 +1547,64 @@ impl Session<'_> {
     pub(super) fn flush(&mut self) -> io::Result<()> {
         self.flush_effects(false)?;
         self.flush_biomes()?;
-        let mut relight = false;
         let hidden = self.send_distance() == 0;
-        for update in self.view.changes()? {
+        if self.view.resubscribe_blocks() && !hidden {
+            self.core_refresh.extend(world::grid(self.view.anchor()));
+        }
+        let mut relight = false;
+        for update in self.view.block_changes() {
             if hidden {
                 continue;
             }
-            // During a move both watches cover the overlap. A revision
-            // already sent in the previous view or initial chunk is a no-op.
             let chunk = ChunkPos::new(update.pos[0] >> 4, update.pos[2] >> 4);
-            let revision = self
-                .revisions
-                .get_mut(&chunk)
-                .ok_or_else(|| invalid("update outside view"))?;
-            if update.revision.wrapping_sub(*revision) as i64 <= 0 {
+            if self.core_refresh.contains(&chunk) {
                 continue;
             }
-            *revision = update.revision;
-            relight |= update.relight;
-            let block = self
-                .registry
-                .block_id(&update.state)
-                .ok_or_else(|| invalid("unknown updated block"))?;
-            let mut payload = pack(update.pos).to_be_bytes().to_vec();
-            put_varint(&mut payload, block as usize);
-            self.conn.send(8, &payload)?;
-            if let Some(sign) = update.sign {
-                // Use the sign paired with this revision, even if a later
-                // change has already replaced the block in the live view.
-                let kind = crate::chunk::Sign::entity_id(&update.state.name().to_string_lossy())
-                    .ok_or_else(|| invalid("sign block entity lacks a matching block"))?;
-                let body = crate::protocol::sign::block_entity_for(
-                    self.registry,
-                    update.pos,
-                    &sign,
-                    kind,
-                )?;
-                self.conn
-                    .send(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?;
-            } else if let Some(banner) = update.banner {
-                let kind = self
-                    .registry
-                    .block_entity_id(crate::chunk::BANNER)
-                    .ok_or_else(|| invalid("missing banner block entity"))?;
-                let mut body = pack(update.pos).to_be_bytes().to_vec();
-                put_varint(&mut body, kind as usize);
-                body.extend(
-                    crate::nbt::write_network(&banner.update_tag()).map_err(io::Error::other)?,
-                );
-                self.conn.send(6, &body)?;
-            } else if let Some(tag) = update.entity_tag {
-                let kind = self
-                    .registry
-                    .block_entity_id(tag.0)
-                    .ok_or_else(|| invalid("missing container block entity"))?;
-                let mut body = pack(update.pos).to_be_bytes().to_vec();
-                put_varint(&mut body, kind as usize);
-                body.extend(crate::nbt::write_network(&tag.1).map_err(io::Error::other)?);
-                self.conn.send(6, &body)?;
-            } else if *update.state.name() == "minecraft:end_gateway"
-                && let Some(tag) = self
-                    .view
-                    .chunk(chunk)
-                    .and_then(|data| data.gateway_update(update.pos).ok())
-            {
-                let kind = self
-                    .registry
-                    .block_entity_id("minecraft:end_gateway")
-                    .ok_or_else(|| invalid("missing End gateway block entity"))?;
-                let mut body = pack(update.pos).to_be_bytes().to_vec();
-                put_varint(&mut body, kind as usize);
-                body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
-                self.conn.send(6, &body)?;
+            let Some(revision) = self.revisions.get_mut(&chunk) else {
+                if world::visible(self.view.anchor(), chunk) {
+                    self.core_refresh.insert(chunk);
+                } else {
+                    self.core_refresh.extend(world::grid(self.view.anchor()));
+                }
+                continue;
+            };
+            // An overlap or a replacement snapshot may already include this edit.
+            let advance = update.revision.wrapping_sub(*revision) as i64;
+            if advance <= 0 {
+                continue;
             }
-            if update.fizz {
-                let mut effect = 1501i32.to_be_bytes().to_vec(); // LevelEvent.LAVA_FIZZ
-                effect.extend(pack(update.pos).to_be_bytes());
-                effect.extend([0; 5]);
-                self.conn.send(47, &effect)?;
+            if advance != 1 {
+                self.core_refresh.insert(chunk);
+                continue;
             }
+            let next = update.revision;
+            let needs_light = update.relight;
+            let frames = match prepare_block_change(self.conn, self.registry, update) {
+                Ok(frames) => frames,
+                Err(error) => {
+                    streaming::report_terrain_error("Preparing block update", &error);
+                    self.core_refresh.insert(chunk);
+                    continue;
+                }
+            };
+            for frame in &frames {
+                self.conn.send_prepared(frame)?;
+            }
+            *revision = next;
+            relight |= needs_light;
         }
-        if relight {
+        if self.view.resubscribe_blocks() && !hidden {
+            self.core_refresh.extend(world::grid(self.view.anchor()));
+        }
+        if !hidden && (relight || !self.core_refresh.is_empty()) {
             let chunks = world::grid(self.view.anchor())
                 .map(|pos| self.view.chunk(pos).expect("subscribed chunk"))
                 .collect::<Vec<_>>();
-            self.relight(&chunks)?;
+            if self.core_refresh.is_empty() {
+                self.relight(&chunks)?;
+            } else {
+                self.refresh_core(&chunks)?;
+            }
         }
         Ok(())
     }

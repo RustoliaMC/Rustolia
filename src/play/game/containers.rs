@@ -37,6 +37,7 @@ pub(super) struct Containers {
     station: Option<[i32; 3]>,
     plugin: Option<plugin::Screen>,
     last_station_sound: i64,
+    close_overflow: Vec<Item>,
     next_id: u8,
 }
 
@@ -112,21 +113,33 @@ impl Default for Containers {
             station: None,
             plugin: None,
             last_station_sound: 0,
+            close_overflow: Vec::new(),
             next_id: 1,
         }
     }
 }
 
 fn settle(
+    menu: Menu,
+    inventory: Inventory,
+    selected: usize,
+    registry: &RegistrySnapshot,
+    returned: impl FnMut(usize, &Item),
+) -> io::Result<Option<Inventory>> {
+    let (inventory, overflow) = settle_menu(menu, inventory, selected, registry, returned)?;
+    Ok(overflow.is_empty().then_some(inventory))
+}
+
+fn settle_menu(
     mut menu: Menu,
     mut inventory: Inventory,
     selected: usize,
     registry: &RegistrySnapshot,
     returned: impl FnMut(usize, &Item),
-) -> io::Result<Option<Inventory>> {
+) -> io::Result<(Inventory, Vec<Item>)> {
     menu.set_selected(selected)?;
     let overflow = menu.close_with_returns(&mut inventory, registry, returned)?;
-    Ok(overflow.is_empty().then_some(inventory))
+    Ok((inventory, overflow))
 }
 
 impl Player {
@@ -216,7 +229,15 @@ impl Player {
     /// Save carried items and the transient station inputs as they would be
     /// returned on close. Do not disturb the open menu on periodic saves.
     pub(super) fn settled_inventory(&self, registry: &RegistrySnapshot) -> io::Result<Inventory> {
-        self.closing_inventory(registry, |_, _| {})
+        // Overflow stays in the live menu until close or disconnect.
+        settle_menu(
+            self.menus.active.clone(),
+            self.inventory.clone(),
+            self.selected,
+            registry,
+            |_, _| {},
+        )
+        .map(|(inventory, _)| inventory)
     }
 
     fn closing_inventory(
@@ -239,24 +260,43 @@ impl Player {
         &self,
         registry: &RegistrySnapshot,
     ) -> io::Result<(Inventory, Vec<Item>)> {
-        let mut inv = self.inventory.clone();
-        let mut menu = self.menus.active.clone();
-        menu.set_selected(self.selected)?;
-        let drops = menu.close(&mut inv, registry)?;
-        Ok((inv, drops))
+        let (inventory, mut drops) = settle_menu(
+            self.menus.active.clone(),
+            self.inventory.clone(),
+            self.selected,
+            registry,
+            |_, _| {},
+        )?;
+        drops.extend(self.menus.close_overflow.iter().cloned());
+        Ok((inventory, drops))
     }
 
     pub(super) fn has_transient_items(&self) -> bool {
-        self.menus.active.cursor().is_some()
+        !self.menus.close_overflow.is_empty()
+            || self.menus.active.cursor().is_some()
             || self.menus.active.crafting().iter().any(Option::is_some)
             || (self.menus.station.is_some()
                 && self.menus.active.container().iter().any(Option::is_some))
     }
 
     pub(super) fn release_openers(&mut self, session: &Session<'_>) -> io::Result<()> {
-        // Explicit closes and disconnects have already removed the plugin
-        // screen. The remaining teardown is the death path.
         self.notify_plugin_menu_closed(session, plugin::DEATH)?;
+        self.release_menu_viewers(session)?;
+        // Disconnect saves can only store personal slots. Normal death
+        // already includes the transient stacks in its resolved drops.
+        if !self.dead() && self.has_transient_items() {
+            let (inventory, drops) = self.death_inventory(session.registry)?;
+            if !drops.is_empty() {
+                self.throw_items(session, drops)?;
+                self.inventory = inventory;
+                self.menus.close_overflow.clear();
+                self.menus.return_to_inventory();
+            }
+        }
+        Ok(())
+    }
+
+    fn release_menu_viewers(&mut self, session: &Session<'_>) -> io::Result<()> {
         self.menus.lid = None;
         if let Some(boat) = self.menus.boat.take() {
             session.world.chest_vehicle_event(
@@ -280,20 +320,20 @@ impl Player {
     fn close_screen(&mut self, session: &mut Session<'_>, server: bool) -> io::Result<()> {
         // Inventory.placeItemBackInInventory sends one update per successful
         // insertion, cursor first and then the inputs in container order.
-        // Stage them until the entire settlement succeeds.
+        // Collect the updates before changing the active menu.
         let mut updates = Vec::new();
         // BeaconMenu.removed returns the cursor but tosses a pending payment.
         // Periodic snapshots still return both to the saved inventory.
         let mut closing = self.menus.active.clone();
         let payment = closing.take_beacon_payment();
-        let inventory = settle(
+        let (inventory, mut overflow) = settle_menu(
             closing,
             self.inventory.clone(),
             self.selected,
             session.registry,
             |index, item| updates.push((index, item.clone())),
-        )?
-        .ok_or_else(|| invalid("no room for transient inventory"))?;
+        )?;
+        overflow.extend(payment);
         self.notify_plugin_menu_closed(
             session,
             if server {
@@ -308,14 +348,9 @@ impl Player {
                 .conn
                 .send(menu::CLOSE_SCREEN, &self.menus.active.close_packet())?;
         }
-        self.release_openers(session)?;
-        if let Some(payment) = payment {
-            self.throw_items(session, vec![payment])?;
-        }
+        self.release_menu_viewers(session)?;
         self.menus.return_to_inventory();
-        if let Some(screen) = self.menus.lectern.take() {
-            self.restore_lectern_inventory(session, screen)?;
-        }
+        let lectern = self.menus.lectern.take();
         self.menus.shared = None;
         self.menus.boat = None;
         self.menus.horse = None;
@@ -325,10 +360,26 @@ impl Player {
         }
         self.menus.station = None;
         self.inventory = inventory;
+        self.menus.close_overflow.extend(overflow);
+        self.flush_close_overflow(session);
+        if let Some(screen) = lectern {
+            self.restore_lectern_inventory(session, screen)?;
+        }
         for (index, item) in updates {
             self.send_slot_value(session.conn, session.registry, index, Some(&item))?;
         }
         Ok(())
+    }
+
+    fn flush_close_overflow(&mut self, session: &Session<'_>) {
+        // A failed publication leaves the stacks with the player for retry.
+        if !self.menus.close_overflow.is_empty()
+            && self
+                .throw_items(session, self.menus.close_overflow.clone())
+                .is_ok()
+        {
+            self.menus.close_overflow.clear();
+        }
     }
 
     pub(super) fn select_bundle(
@@ -379,7 +430,7 @@ impl Player {
         session: &mut Session<'_>,
         data: &[u8],
     ) -> io::Result<()> {
-        if menu::decode_close(data)? == self.menus.active.id() {
+        if menu::decode_close(data)? == i32::from(self.menus.active.id()) {
             self.close_screen(session, false)?;
         }
         Ok(())
@@ -632,9 +683,12 @@ impl Player {
         session: &mut Session<'_>,
         data: &[u8],
     ) -> io::Result<()> {
-        let (id, button) = menu::decode_button(data)?;
+        let (id, button) = Menu::decode_button_packet(data)?;
+        if self.abilities.mode == GameMode::Spectator || id != i32::from(self.menus.active.id()) {
+            return Ok(());
+        }
         self.poll_menu(session)?;
-        if self.abilities.mode == GameMode::Spectator || id != self.menus.active.id() {
+        if id != i32::from(self.menus.active.id()) {
             return Ok(());
         }
         if self.menus.active.is_lectern() {
@@ -1127,6 +1181,7 @@ impl Player {
     /// Poll a shared pointer instead of copying the container every game tick.
     /// Ignore unrelated block edits and notify other viewers of changed slots.
     pub(super) fn poll_menu(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        self.flush_close_overflow(session);
         self.refresh_crafting_limit(session)?;
         self.broadcast_hidden_equipment(session)?;
         if self.menus.plugin.is_some() {
@@ -1296,6 +1351,9 @@ impl Player {
     }
 
     fn resync_click(&mut self, session: &mut Session<'_>, click: &Click) -> io::Result<()> {
+        if !click.prediction_valid() {
+            self.menus.active.reset_drag();
+        }
         self.sync_contents(session)?;
         if click.button == 40 && self.menus.boat.is_none() && self.menus.horse.is_none() {
             // sendAllDataToRemote also restores the predicted offhand.
@@ -1391,18 +1449,6 @@ impl Player {
                 session.registry,
             )?
         };
-        // Apply the same disconnect and autosave guarantee as ordinary clicks.
-        if settle(
-            active.clone(),
-            inventory.clone(),
-            self.selected,
-            session.registry,
-            |_, _| {},
-        )?
-        .is_none()
-        {
-            return Ok(());
-        }
         let mut timers = None;
         if cooking && active.container() != self.menus.active.container() {
             let Some(shared) = &mut self.menus.shared else {
@@ -1421,7 +1467,7 @@ impl Player {
                 return self.poll_menu(session);
             };
             let [x, y, z] = shared.pos;
-            timers = Some(snapshot.furnace(x, y, z, session.registry)?.data());
+            timers = Some(([x, y, z], snapshot.clone()));
             shared.snapshot = snapshot;
         }
         // The furnace input is slot 0. Only crafting has a separate preview.
@@ -1450,8 +1496,8 @@ impl Player {
             )?;
             session.conn.send(menu::SET_SLOT, &packet)?;
         }
-        if let Some(data) = timers {
-            self.update_timers(session, data)?;
+        if let Some(([x, y, z], snapshot)) = timers {
+            self.update_timers(session, snapshot.furnace(x, y, z, session.registry)?.data())?;
         }
         Ok(())
     }
@@ -1462,6 +1508,9 @@ impl Player {
         data: &[u8],
     ) -> io::Result<()> {
         let mut click = Click::decode(data, session.registry)?;
+        if self.menus.active.id() != click.container_id {
+            return Ok(());
+        }
         self.poll_menu(session)?;
         if self.menus.active.id() != click.container_id {
             return Ok(());
@@ -1502,7 +1551,11 @@ impl Player {
             )?
         };
         if changes.ignored {
-            return Ok(());
+            return if click.prediction_valid() {
+                Ok(())
+            } else {
+                self.resync_click(session, &click)
+            };
         }
 
         if self.menus.plugin.is_some()
@@ -1518,18 +1571,19 @@ impl Player {
             changes.resync = true;
         }
 
-        // Keep a reversible inventory snapshot for disconnect and autosave.
-        if settle(
-            active.clone(),
-            inventory.clone(),
-            self.selected,
-            session.registry,
-            |_, _| {},
-        )?
-        .is_none()
-        {
-            return self.resync_click(session, &click);
-        }
+        // Prepare every drop before any owner can debit a shared slot
+        // or apply a station side effect. A failed edit discards the batch.
+        let drops = if changes.dropped.is_empty() {
+            None
+        } else {
+            match self.prepare_menu_drops(session, changes.dropped.clone()) {
+                Ok(batch) => Some(batch),
+                Err(_) => {
+                    self.menus.active.reset_drag();
+                    return self.resync_click(session, &click);
+                }
+            }
+        };
         if !changes.traded.is_empty()
             && !self.buy_trade(session, &click, &mut active, &mut inventory, &mut changes)?
         {
@@ -1538,7 +1592,7 @@ impl Player {
             return self.send_trades(session);
         }
         let mut furnace_awards = crate::furnace::ResultAwards::default();
-        let mut new_timers = None;
+        let mut edited_machine = None;
         if let Some(screen) = self.menus.horse
             && active.container() != self.menus.active.container()
             && !self.write_horse(session, screen, &active)?
@@ -1596,19 +1650,11 @@ impl Player {
                 self.poll_menu(session)?;
                 return self.resync_click(session, &click);
             };
-            let [x, y, z] = shared.pos;
+            if active.is_brewing() || active.is_furnace() {
+                edited_machine = Some((shared.pos, snapshot.clone()));
+            }
             shared.snapshot = snapshot;
             furnace_awards = award;
-            if active.is_brewing() {
-                new_timers = Some(
-                    shared
-                        .snapshot
-                        .brewing_stand(x, y, z, session.registry)?
-                        .data(),
-                );
-            } else if active.is_furnace() {
-                new_timers = Some(shared.snapshot.furnace(x, y, z, session.registry)?.data());
-            }
         }
         if let Some(award) = changes.grindstone_taken
             && !session.world.grindstone_award(
@@ -1648,6 +1694,9 @@ impl Player {
         if self.menus.plugin.is_some() && !self.commit_plugin_click(session, &active)? {
             self.poll_plugin_menu(session)?;
             return self.resync_click(session, &click);
+        }
+        if let Some(drops) = drops {
+            drops.publish(changes.dropped.len());
         }
         // A forced offhand send doesn't update InventoryMenu.remoteSlots.
         // The next container poll publishes actual changes independently.
@@ -1753,14 +1802,18 @@ impl Player {
         if previous.is_some() {
             self.update_offers(session, previous)?;
         }
-        if let Some(timers) = new_timers {
+        if let Some(([x, y, z], snapshot)) = edited_machine {
+            let timers = if self.menus.active.is_brewing() {
+                snapshot.brewing_stand(x, y, z, session.registry)?.data()
+            } else {
+                snapshot.furnace(x, y, z, session.registry)?.data()
+            };
             self.update_timers(session, timers)?;
         }
         for (key, count) in &changes.crafted_items {
             self.stats
                 .increment(session, statistics::CRAFTED, key, *count);
         }
-        self.throw_items(session, changes.dropped)?;
         session.world.award_experience(
             &session.view,
             self.pose.pos,
@@ -1858,4 +1911,182 @@ fn hidden_inventory_updates_keep_their_own_state_across_screens() -> io::Result<
         [0, 4, 0, 0, 0]
     );
     Ok(())
+}
+
+#[cfg(test)]
+fn with_menu_session(
+    test: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
+) -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let time = time::Time::start(root.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let profile = Profile {
+        id: [7; 16],
+        name: "InventoryTest".into(),
+        properties: Vec::new(),
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let (view, _) = world.watch(world.spawn().chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    let mut player = Player {
+        pose: world.spawn(),
+        waiting: false,
+        ..Player::default()
+    };
+    test(&mut player, &mut session)?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn full_chest_pickup_failed_throw_and_close_preserve_the_stack() -> io::Result<()> {
+    with_menu_session(|player, session| {
+        let stack = Item::new("diamond", 3)?;
+        player.inventory[..36].fill(Some(Item::new("stone", 64)?));
+        let before = player.inventory.clone();
+        player.menus.active = Menu::chest(7, 1, vec![Some(stack.clone())])?;
+
+        // An out-of-range ID with the same low byte must not address the chest.
+        player.handle_click(session, &[0x87, 2, 0, 0, 0, 0, 0, 0, 0])?;
+        player.handle_close(session, &[0x87, 2])?;
+        player.handle_button(session, &[255, 255, 255, 255, 15, 0])?;
+        assert_eq!(player.menus.active.id(), 7);
+        assert!(player.menus.active.cursor().is_none());
+        assert_eq!(player.menus.active.container()[0].as_ref(), Some(&stack));
+
+        player.handle_click(session, &[7, 0, 0, 0, 0, 0, 0, 0])?;
+        assert_eq!(player.menus.active.cursor(), Some(&stack));
+        assert!(player.menus.active.container()[0].is_none());
+        assert_eq!(player.inventory, before);
+        assert_eq!(player.settled_inventory(session.registry)?, before);
+
+        let state = player.menus.active.state_id();
+        let [hi, lo] = menu::OUTSIDE.to_be_bytes();
+        let mut drag_start = vec![7];
+        put_varint(&mut drag_start, usize::from(state));
+        drag_start.extend([hi, lo, 0, 5, 129, 1]);
+        for index in 0..129i16 {
+            drag_start.extend(index.to_be_bytes());
+            drag_start.push(0);
+        }
+        drag_start.push(0);
+        player.handle_click(session, &drag_start)?;
+        assert_ne!(player.menus.active.state_id(), state);
+        player.handle_click(session, &[7, 0, 0, 0, 1, 5, 0, 0])?;
+        player.handle_click(session, &[7, 0, hi, lo, 2, 5, 0, 0])?;
+        assert_eq!(player.menus.active.cursor(), Some(&stack));
+        assert!(player.menus.active.container()[0].is_none());
+
+        let pos = player.pose.pos;
+        let center = session.view.center;
+        player.pose.pos[0] += 4096.;
+        player.handle_click(session, &[7, 0, hi, lo, 0, 0, 0, 0])?;
+        assert_eq!(player.menus.active.cursor(), Some(&stack));
+        assert!(session.world.drops(center, 0).items.is_empty());
+
+        player.pose.pos = pos;
+        player.handle_close(session, &[7])?;
+        assert_eq!(player.menus.active.id(), 0);
+        assert!(player.menus.active.cursor().is_none());
+        assert!(player.menus.close_overflow.is_empty());
+        assert_eq!(player.inventory, before);
+        let drops = session.world.drops(center, 0).items;
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops.values().next().unwrap().item(), Some(&stack));
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn beacon_selection_recovers_from_closed_menu_and_missing_payment() -> io::Result<()> {
+    with_menu_session(|player, session| {
+        let before = player.inventory.clone();
+        let unknown = [1, 255, 255, 255, 255, 15, 0];
+        player.select_beacon(session, &unknown)?;
+        assert_eq!(player.menus.active.id(), 0);
+        assert_eq!(player.inventory, before);
+
+        let [x, y, z] = player.pose.pos.map(|v| v.floor() as i32);
+        let pos = [x + 1, y, z];
+        assert!(session.world.set_block(
+            &session.view,
+            pos,
+            BlockState::new(crate::chunk::BEACON),
+        )?);
+        player.menus.active = Menu::beacon(7)?;
+        player.menus.station = Some(pos);
+        player.select_beacon(session, &[0, 0])?;
+        assert_eq!(player.menus.active.id(), 7);
+        assert_ne!(player.menus.active.state_id(), 0);
+        assert!(player.menus.active.beacon_payment().is_none());
+        assert_eq!(player.inventory, before);
+
+        let payment = Item::new("diamond", 1)?;
+        player
+            .menus
+            .active
+            .set_beacon_payment(Some(payment.clone()));
+        player.select_beacon(session, &unknown)?;
+        assert_eq!(player.menus.active.beacon_payment(), Some(&payment));
+        assert_eq!(player.inventory, before);
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn rejected_creative_stack_proposals_leave_the_current_slot_intact() -> io::Result<()> {
+    with_menu_session(|player, session| {
+        let item = |name| session.registry.id("minecraft:item", name).unwrap() as usize;
+        let component = |name| {
+            session
+                .registry
+                .id("minecraft:data_component_type", name)
+                .unwrap() as usize
+        };
+        let stone = item("minecraft:stone");
+        let apple = item("minecraft:apple");
+        let stack_size = component("minecraft:max_stack_size");
+        let food = component("minecraft:food");
+        let original = Some(Item::new("diamond", 3)?);
+        player.inventory[0] = original.clone();
+        let mut duplicate_add = vec![2, 0];
+        for _ in 0..2 {
+            put_varint(&mut duplicate_add, stack_size);
+            duplicate_add.extend([1, 32]);
+        }
+        let mut duplicate_remove = vec![0, 2];
+        put_varint(&mut duplicate_remove, food);
+        put_varint(&mut duplicate_remove, food);
+        let mut invalid_value = vec![1, 0];
+        put_varint(&mut invalid_value, stack_size);
+        invalid_value.extend([1, 0]);
+
+        for (id, patch) in [
+            (u32::MAX as usize, vec![0, 0]),
+            (stone, duplicate_add),
+            (apple, duplicate_remove),
+            (stone, invalid_value),
+        ] {
+            let mut body = vec![0, 36, 1];
+            put_varint(&mut body, id);
+            body.extend(patch);
+            player.creative_slot(&body, session)?;
+            assert_eq!(player.inventory[0], original);
+        }
+        Ok(())
+    })
 }

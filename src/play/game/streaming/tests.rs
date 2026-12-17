@@ -274,7 +274,9 @@ fn sent_outer_block_edits_emit_updates_without_queuing_a_chunk() -> io::Result<(
     let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
     let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
     for change in changes {
-        send_block_change(&mut conn, &registry, change, |_| None)?;
+        for frame in prepare_block_change(&conn, &registry, change)? {
+            conn.send_prepared(&frame)?;
+        }
     }
     let transport::Transport::Memory(bytes) = conn.stream() else {
         unreachable!()
@@ -287,6 +289,115 @@ fn sent_outer_block_edits_emit_updates_without_queuing_a_chunk() -> io::Result<(
         client.receive().unwrap_err().kind(),
         io::ErrorKind::UnexpectedEof
     );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn unsolicited_batch_ack_does_not_grant_credit() {
+    let mut stream = Stream::joining(-1);
+    stream.acknowledged(64.);
+    assert_eq!(
+        (stream.pending, stream.rate, stream.quota, stream.limit),
+        (0, 24., 0., 1)
+    );
+
+    stream.sent_batch();
+    stream.acknowledged(2.);
+    assert_eq!(
+        (stream.pending, stream.rate, stream.quota, stream.limit),
+        (0, 2., 1., 10)
+    );
+    stream.acknowledged(f32::NAN);
+    assert_eq!(
+        (stream.pending, stream.rate, stream.quota, stream.limit),
+        (0, 2., 1., 10)
+    );
+}
+
+#[test]
+fn chunk_batch_emits_only_prepared_columns() -> io::Result<()> {
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    // The uncompressed frame exceeds the protocol's VarInt21 limit.
+    let oversized = vec![0; 1 << 21];
+    let prepare = |conn: &Socket, payloads: &[&[u8]]| {
+        payloads
+            .iter()
+            .filter_map(|payload| conn.prepare(46, payload).ok())
+            .collect::<Vec<_>>()
+    };
+    let prepared = prepare(&conn, &[&oversized]);
+    assert!(!send_chunk_batch(&mut conn, prepared.iter())?);
+    let transport::Transport::Memory(bytes) = conn.stream() else {
+        unreachable!()
+    };
+    assert!(bytes.get_ref().is_empty());
+
+    let prepared = prepare(&conn, &[&[1], &oversized, &[2]]);
+    assert!(send_chunk_batch(&mut conn, prepared.iter())?);
+    let transport::Transport::Memory(bytes) = conn.stream() else {
+        unreachable!()
+    };
+    let mut client = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 12,
+            payload: vec![]
+        }
+    );
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 46,
+            payload: vec![1]
+        }
+    );
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 46,
+            payload: vec![2]
+        }
+    );
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 11,
+            payload: vec![2]
+        }
+    );
+    assert_eq!(
+        client.receive().unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_terrain_worker_job_stops_retrying_at_the_column_limit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    let center = ChunkPos::new(0, 0);
+    let pos = ChunkPos::new(4, 4);
+    let mut stream = Stream::default();
+    let (view, _) = world.watch(center)?;
+    let load = view.load_bounds(8);
+    stream.location = Some((center, 8, load));
+    stream.pending = stream.limit;
+    stream.waiting.push_back(pos);
+    for attempt in 1..=MAX_COLUMN_ATTEMPTS {
+        let (job, reply) = Job::test_channel(load.tile(pos), vec![pos]);
+        reply
+            .send(Err(io::Error::other("test terrain I/O")))
+            .unwrap();
+        stream.jobs.push(job);
+        assert_eq!(stream.poll(&world, i64::from(attempt), -1., true)?, 0);
+        assert_eq!(stream.failures.get(&pos), Some(&attempt));
+        assert_eq!(stream.waiting.contains(&pos), attempt < MAX_COLUMN_ATTEMPTS);
+        assert!(!stream.sent.contains_key(&pos));
+    }
     executor.shutdown().unwrap();
     Ok(())
 }

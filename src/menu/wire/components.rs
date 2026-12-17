@@ -337,6 +337,25 @@ pub fn read_patch(
     Ok(true)
 }
 
+impl crate::menu::Menu {
+    /// Creative edits propose a complete stack. Reject a bad proposal as
+    /// a unit, including values whose component codecs report an error.
+    pub(crate) fn creative_stack(
+        registry: &RegistrySnapshot,
+        id: u32,
+        count: u32,
+        patch: &[u8],
+    ) -> Option<Item> {
+        let meta = registry.item_metadata(id)?;
+        let name = registry.name("minecraft:item", id)?;
+        if !meta.enabled || count > 99 {
+            return None;
+        }
+        let mut stack = Item::new(name, count as u8).ok()?;
+        matches!(read_patch(patch, registry, &mut stack), Ok(true)).then_some(stack)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PatchKind {
     Delimited,

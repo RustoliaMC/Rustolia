@@ -2,10 +2,49 @@
 //! Mirrors RegionizedPlayerChunkLoader.wantChunkSent and the client's chunk
 //! batch feedback. No stream job can delay a foreground terrain handshake.
 use super::*;
+use crate::protocol::PreparedFrame;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
+
+const MAX_COLUMN_ATTEMPTS: u8 = 3;
+
+pub(super) fn report_terrain_error(task: &str, error: &io::Error) {
+    static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST_WARNING.lock().unwrap();
+    let now = Instant::now();
+    if last.is_none_or(|previous| now.duration_since(previous) >= Duration::from_secs(30)) {
+        *last = Some(now);
+        eprintln!("{task} failed ({})", error.kind());
+    }
+}
+
+fn record_failure(failures: &mut HashMap<ChunkPos, u8>, pos: ChunkPos) -> bool {
+    let attempts = failures.entry(pos).or_default();
+    *attempts = attempts.saturating_add(1).min(MAX_COLUMN_ATTEMPTS);
+    *attempts < MAX_COLUMN_ATTEMPTS
+}
+
+pub(super) fn send_chunk_batch<'a>(
+    conn: &mut Socket,
+    frames: impl ExactSizeIterator<Item = &'a PreparedFrame>,
+) -> io::Result<bool> {
+    let count = frames.len();
+    if count == 0 {
+        return Ok(false);
+    }
+    let mut size = Vec::new();
+    put_varint(&mut size, count);
+    let start = conn.prepare(12, &[])?;
+    let finish = conn.prepare(11, &size)?;
+    conn.send_prepared(&start)?;
+    for frame in frames {
+        conn.send_prepared(frame)?;
+    }
+    conn.send_prepared(&finish)?;
+    Ok(true)
+}
 
 const MAX_IN_FLIGHT_JOBS: usize = 24;
 const COLUMNS_PER_TILE: usize = 9;
@@ -59,6 +98,8 @@ pub(super) struct Stream {
     location: Option<(ChunkPos, u8, Load)>,
     sent: HashMap<ChunkPos, Stamp>,
     waiting: VecDeque<ChunkPos>,
+    failures: HashMap<ChunkPos, u8>,
+    light_failures: HashMap<ChunkPos, u8>,
     light_job: Option<Job>,
     last_delta_tick: Option<i64>,
     ready: VecDeque<(ChunkPos, Column)>,
@@ -81,6 +122,8 @@ impl Default for Stream {
             location: None,
             sent: Default::default(),
             waiting: Default::default(),
+            failures: Default::default(),
+            light_failures: Default::default(),
             light_job: None,
             last_delta_tick: None,
             ready: Default::default(),
@@ -113,7 +156,10 @@ impl Stream {
     }
 
     pub(super) fn acknowledged(&mut self, rate: f32) {
-        self.pending = self.pending.saturating_sub(1);
+        if self.pending == 0 {
+            return;
+        }
+        self.pending -= 1;
         self.rate = if rate.is_nan() {
             0.01
         } else {
@@ -191,6 +237,8 @@ impl Stream {
         for stamp in self.sent.values_mut() {
             stamp.release_outside(load);
         }
+        self.failures.retain(|&pos, _| outer(pos));
+        self.light_failures.retain(|&pos, _| outer(pos));
         self.ready.retain(|(_, column)| outer(column.pos));
         self.jobs
             .retain(|job| load.covers(job.center) && job.wanted.iter().copied().any(outer));
@@ -203,6 +251,7 @@ impl Stream {
             for z in center.z - r..=center.z + r {
                 let p = ChunkPos::new(x, z);
                 if outer(p)
+                    && self.can_retry(p)
                     && self.sent.get(&p).is_none_or(|stamp| stamp.changed(p))
                     && !self.ready.iter().any(|(_, column)| column.pos == p)
                 {
@@ -256,6 +305,21 @@ impl Stream {
         self.sent.contains_key(&pos)
     }
 
+    fn can_retry(&self, pos: ChunkPos) -> bool {
+        self.failures
+            .get(&pos)
+            .is_none_or(|&n| n < MAX_COLUMN_ATTEMPTS)
+    }
+
+    fn retry_column(&mut self, pos: ChunkPos) {
+        let retry = record_failure(&mut self.failures, pos);
+        self.waiting.retain(|&p| p != pos);
+        if retry {
+            self.waiting.push_back(pos);
+        }
+        self.refill = true;
+    }
+
     fn poll(
         &mut self,
         level: &Arc<World>,
@@ -282,22 +346,41 @@ impl Stream {
         let mut progressed = false;
         let mut index = 0;
         while index < self.jobs.len() {
-            let Some(columns) = self.jobs[index].poll()? else {
+            let result = self.jobs[index].poll();
+            if matches!(result, Ok(None)) {
                 index += 1;
                 continue;
+            }
+            let job = self.jobs.swap_remove(index);
+            let columns = match result {
+                Ok(Some(columns)) => columns,
+                Err(error) => {
+                    report_terrain_error("Preparing outer terrain tile", &error);
+                    for pos in job.wanted.iter().copied().filter(|&p| outer(p)) {
+                        self.retry_column(pos);
+                    }
+                    continue;
+                }
+                Ok(None) => unreachable!(),
             };
-            let tile = self.jobs.swap_remove(index).center;
             progressed |= !columns.is_empty();
             for column in columns {
-                if outer(column.pos)
-                    && !self.ready.iter().any(|(_, ready)| ready.pos == column.pos)
+                if !outer(column.pos) {
+                    continue;
+                }
+                if let Some(error) = column.encoding_error() {
+                    report_terrain_error("Encoding outer terrain column", error);
+                    self.retry_column(column.pos);
+                    continue;
+                }
+                if !self.ready.iter().any(|(_, ready)| ready.pos == column.pos)
                     && self
                         .sent
                         .get(&column.pos)
                         .is_none_or(|stamp| stamp.changed(column.pos))
                 {
                     self.waiting.retain(|p| *p != column.pos);
-                    self.ready.push_back((tile, column));
+                    self.ready.push_back((job.center, column));
                 }
             }
         }
@@ -350,7 +433,11 @@ impl Stream {
             }
             match stamp.deltas(pos) {
                 Some(changes) => edits.extend(changes),
-                None if !self.waiting.contains(&pos)
+                None if self
+                    .failures
+                    .get(&pos)
+                    .is_none_or(|&n| n < MAX_COLUMN_ATTEMPTS)
+                    && !self.waiting.contains(&pos)
                     && !self.ready.iter().any(|(_, column)| column.pos == pos) =>
                 {
                     stale.push(pos);
@@ -369,42 +456,63 @@ impl Stream {
         edits
     }
 
-    fn poll_light(&mut self, world: &Arc<World>, tick: i64) -> io::Result<Vec<Column>> {
+    fn poll_light(&mut self, world: &Arc<World>, tick: i64) -> Vec<Column> {
         if !self.waiting.is_empty() || !self.jobs.is_empty() || !self.ready.is_empty() {
             self.light_job = None;
-            return Ok(Vec::new());
+            return Vec::new();
         }
         if let Some(job) = &self.light_job {
-            let Some(columns) = job.poll()? else {
-                return Ok(Vec::new());
+            let columns = match job.poll() {
+                Ok(None) => return Vec::new(),
+                Ok(Some(columns)) => columns,
+                Err(error) => {
+                    report_terrain_error("Preparing outer light", &error);
+                    for &pos in job.wanted.iter() {
+                        record_failure(&mut self.light_failures, pos);
+                    }
+                    Vec::new()
+                }
             };
             self.light_job = None;
-            return Ok(columns
+            return columns
                 .into_iter()
                 .filter(|column| {
-                    !column.stale_biomes()
+                    let sent = !column.stale_biomes()
                         && self
                             .sent
                             .get_mut(&column.pos)
-                            .is_some_and(|stamp| stamp.sent_light(&column.stamp, tick))
-                })
-                .collect());
-        }
-        if let Some(tile) = self
-            .sent
-            .iter()
-            .find_map(|(&pos, stamp)| stamp.light_due(pos, tick))
-        {
-            let wanted = self
-                .sent
-                .iter()
-                .filter_map(|(&pos, stamp)| {
-                    (stamp.light_due(pos, tick) == Some(tile)).then_some(pos)
+                            .is_some_and(|stamp| stamp.sent_light(&column.stamp, tick));
+                    if sent {
+                        self.light_failures.remove(&column.pos);
+                    }
+                    sent
                 })
                 .collect();
-            self.light_job = world.request_outer_light(tile, wanted)?;
         }
-        Ok(Vec::new())
+        let due = |pos, stamp: &Stamp| {
+            self.light_failures
+                .get(&pos)
+                .is_none_or(|&n| n < MAX_COLUMN_ATTEMPTS)
+                .then(|| stamp.light_due(pos, tick))
+                .flatten()
+        };
+        if let Some(tile) = self.sent.iter().find_map(|(&pos, stamp)| due(pos, stamp)) {
+            let wanted: Vec<_> = self
+                .sent
+                .iter()
+                .filter_map(|(&pos, stamp)| (due(pos, stamp) == Some(tile)).then_some(pos))
+                .collect();
+            match world.request_outer_light(tile, wanted.clone()) {
+                Ok(job) => self.light_job = job,
+                Err(error) => {
+                    report_terrain_error("Queueing outer light", &error);
+                    for pos in wanted {
+                        record_failure(&mut self.light_failures, pos);
+                    }
+                }
+            }
+        }
+        Vec::new()
     }
 
     fn fill_pipeline(&mut self, level: &Arc<World>, load: Load, generate: bool) -> io::Result<()> {
@@ -447,16 +555,17 @@ impl Stream {
             }
         }
         for tile in selected {
-            let Some(job) = level.request_stream_terrain(
-                tile,
-                wanted.remove(&tile).unwrap(),
-                generate,
-                self.compression,
-            )?
-            else {
-                break;
-            };
-            self.jobs.push(job);
+            let columns = wanted.remove(&tile).unwrap();
+            match level.request_stream_terrain(tile, columns.clone(), generate, self.compression) {
+                Ok(Some(job)) => self.jobs.push(job),
+                Ok(None) => break,
+                Err(error) => {
+                    report_terrain_error("Queueing outer terrain", &error);
+                    for pos in columns {
+                        self.retry_column(pos);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -520,6 +629,8 @@ impl Session<'_> {
             }
             self.lights.clear();
             self.revisions.clear();
+            self.core_refresh.clear();
+            self.core_retry_at = None;
         } else {
             self.stream.relocate(self.conn, &self.view, radius)?;
             if self.lights.is_empty() {
@@ -542,10 +653,24 @@ impl Session<'_> {
         }
         self.stream.relocate(self.conn, &self.view, radius)?;
         let tick = self.slot.tick();
+        let mut stale = HashSet::new();
         for change in self.stream.collect_changes(self.world, tick) {
-            send_block_change(self.conn, self.registry, change, |pos| {
-                self.world.resident_column(pos)
-            })?;
+            let pos = ChunkPos::new(change.pos[0] >> 4, change.pos[2] >> 4);
+            if stale.contains(&pos) {
+                continue;
+            }
+            match prepare_block_change(self.conn, self.registry, change) {
+                Ok(frames) => {
+                    for frame in &frames {
+                        self.conn.send_prepared(frame)?;
+                    }
+                }
+                Err(error) => {
+                    report_terrain_error("Preparing outer block update", &error);
+                    stale.insert(pos);
+                    self.stream.sent.get_mut(&pos).unwrap().invalidate();
+                }
+            }
         }
         let count = self.stream.poll(
             &mounted.world,
@@ -555,7 +680,7 @@ impl Session<'_> {
         )?;
         if count > 0 {
             let controller = self.world.current_anti_xray();
-            let bypass = self.anti_xray_bypass(controller.as_deref())?;
+            let bypass = self.anti_xray_bypass(controller.as_deref());
             let startup = match (&self.world.anti_xray, &controller) {
                 (Some(old), Some(new)) => Arc::ptr_eq(old, new),
                 (None, None) => true,
@@ -563,38 +688,58 @@ impl Session<'_> {
             };
             let load = self.view.load_bounds(radius);
             let mut snapshots = HashMap::new();
-            self.conn.send(12, &[])?;
+            let mut prepared = Vec::with_capacity(count);
             for _ in 0..count {
                 let (center, mut column) = self.stream.ready.pop_front().unwrap();
-                if startup {
-                    if let Some(frame) = column.prepared_frame() {
-                        self.conn.send_prepared(frame)?;
-                    } else {
-                        self.conn.send(46, &column.payload(self.world, bypass)?)?;
-                    }
-                } else {
-                    let inputs = match snapshots.entry(center) {
-                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(self.world.terrain_snapshots(center)?)
+                let pos = column.pos;
+                let frame = (|| {
+                    let bypass = *bypass
+                        .as_ref()
+                        .map_err(|error| io::Error::from(error.kind()))?;
+                    if startup {
+                        if let Some(frame) = column.prepared_frame() {
+                            return Ok(frame);
                         }
-                    };
-                    self.send_reloaded_column(column.pos, inputs, controller.as_deref(), bypass)?;
-                    if let Some(chunk) = inputs.iter().find(|chunk| chunk.pos() == column.pos) {
-                        column.stamp.set_block_revision(chunk);
+                        return Ok(Arc::new(
+                            self.conn
+                                .prepare(46, &column.payload(self.world, bypass)?)?,
+                        ));
+                    }
+                    let inputs = snapshots
+                        .entry(center)
+                        .or_insert_with(|| self.world.terrain_snapshots(center))
+                        .as_ref()
+                        .map_err(|error| io::Error::from(error.kind()))?;
+                    let (frame, revision) =
+                        self.prepare_reloaded_column(pos, inputs, controller.as_deref(), bypass)?;
+                    column.stamp.set_block_revision(revision);
+                    Ok(frame)
+                })();
+                match frame {
+                    Ok(frame) => {
+                        column.stamp.release_outside(load);
+                        prepared.push((column, frame));
+                    }
+                    Err(error) => {
+                        report_terrain_error("Preparing outer chunk frame", &error);
+                        self.stream.retry_column(pos);
                     }
                 }
-                column.stamp.release_outside(load);
-                self.stream.sent.insert(column.pos, column.stamp);
             }
-            self.conn.send(11, &[count as u8])?;
-            self.stream.sent_batch();
-            self.stream.refill = true;
-            if self.delivery.send_rate >= 0. {
-                self.stream.quota -= count as f32;
+            if send_chunk_batch(self.conn, prepared.iter().map(|(_, frame)| frame.as_ref()))? {
+                self.stream.sent_batch();
+                self.stream.refill = true;
+                if self.delivery.send_rate >= 0. {
+                    self.stream.quota -= prepared.len() as f32;
+                }
+                for (column, _) in prepared {
+                    self.stream.failures.remove(&column.pos);
+                    self.stream.light_failures.remove(&column.pos);
+                    self.stream.sent.insert(column.pos, column.stamp);
+                }
             }
         }
-        for column in self.stream.poll_light(&mounted.world, tick)? {
+        for column in self.stream.poll_light(&mounted.world, tick) {
             self.conn.send(49, &column.payload(self.world, false)?)?;
         }
         self.refresh_fringe()
@@ -681,6 +826,53 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
     stream.sent_batch();
     stream.reset(session.conn, None)?;
     assert_eq!(stream.pending, 1);
+
+    let pos = [center.x * 16, 100, center.z * 16];
+    let stone = BlockState::new("minecraft:stone");
+    let air = BlockState::new("minecraft:air");
+    let (new, later) = if session.view.block(pos).as_ref() == Some(&stone) {
+        (air, stone)
+    } else {
+        (stone, air)
+    };
+    session.conn.flush_packets()?;
+    let transport::Transport::Memory(bytes) = session.conn.stream() else {
+        unreachable!()
+    };
+    let start = bytes.get_ref().len();
+    // Model a missing delivery revision while the watcher continues publishing.
+    session.revisions.remove(&center);
+    world.edit(&session.view, pos, Some(new))?;
+    session.flush()?;
+    assert!(session.core_refresh.is_empty());
+    assert_eq!(
+        session.revisions[&center],
+        session.view.chunk(center).unwrap().block_revision()
+    );
+    session.conn.flush_packets()?;
+    let transport::Transport::Memory(bytes) = session.conn.stream() else {
+        unreachable!()
+    };
+    let next = bytes.get_ref().len();
+    let mut client = Connection::new(io::Cursor::new(bytes.get_ref()[start..].to_vec()));
+    assert_eq!(client.receive()?.id, 12);
+    assert_eq!(client.receive()?.id, 46);
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 11,
+            payload: vec![1]
+        }
+    );
+
+    world.edit(&session.view, pos, Some(later))?;
+    session.flush()?;
+    session.conn.flush_packets()?;
+    let transport::Transport::Memory(bytes) = session.conn.stream() else {
+        unreachable!()
+    };
+    let mut client = Connection::new(io::Cursor::new(bytes.get_ref()[next..].to_vec()));
+    assert_eq!(client.receive()?.id, 8);
     world.stop_streaming()?;
     drop(slot);
     executor.shutdown().unwrap();
