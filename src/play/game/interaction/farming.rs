@@ -354,6 +354,7 @@ mod tests {
         let (view, _) = world.watch(CENTER)?;
         let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
         let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.revisions.insert(CENTER, 0);
         let mut player = Player {
             waiting: false,
             ..Default::default()
