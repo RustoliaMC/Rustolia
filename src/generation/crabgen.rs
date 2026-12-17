@@ -106,6 +106,7 @@ impl Provider {
         registry: &RegistrySnapshot,
         pos: ChunkPos,
         inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
+        raw_light: impl FnMut([i32; 3]) -> Option<u8>,
     ) -> Option<ChunkData> {
         let data = inputs.get(&pos)?;
         let marks = data.terrain_marks()?;
@@ -117,9 +118,13 @@ impl Provider {
         };
         let plan = self
             .activation
-            .transition([pos.x, pos.z], &marks, read, |kind, at| {
-                pending.contains(&(kind, at))
-            })
+            .transition_with_light(
+                [pos.x, pos.z],
+                &marks,
+                read,
+                |kind, at| pending.contains(&(kind, at)),
+                raw_light,
+            )
             .ok()?;
         let mut updated = (**data).clone();
         updated

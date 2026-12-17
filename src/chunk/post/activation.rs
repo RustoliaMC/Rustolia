@@ -17,6 +17,13 @@ const SECTIONS: usize = 24;
 const MAX_MARKS: usize = SECTIONS * 4096;
 const MAX_TICKS: usize = 65_536;
 
+#[derive(Default)]
+struct Writes {
+    bubbles: BTreeSet<[i32; 3]>,
+    removals: BTreeSet<[i32; 3]>,
+    callbacks: BTreeSet<[i32; 3]>,
+}
+
 impl ChunkData {
     /// Read sections -4 through 19, retaining insertion order and duplicates.
     pub(crate) fn terrain_marks(&self) -> Option<[Vec<u16>; SECTIONS]> {
@@ -114,25 +121,28 @@ impl ChunkData {
         if transition.changes.is_empty() {
             return self.apply_terrain_plan(&transition.queues);
         }
-        let replacement = BlockState::new("minecraft:bubble_column");
-        let callbacks = self.bubble_callbacks(&transition.changes, &replacement, map)?;
-        let changed: BTreeSet<_> = transition.changes.iter().map(|c| c.position).collect();
+        let writes = self.validate_terrain_writes(&transition.changes, map)?;
         if transition
             .queues
             .ticks
             .iter()
-            .any(|tick| tick.kind == Kind::BubbleColumn && !changed.contains(&tick.position))
+            .any(|tick| tick.kind == Kind::BubbleColumn && !writes.bubbles.contains(&tick.position))
         {
             return Err(invalid("unverified bubble column tick"));
         }
         let mut staged = self.clone();
-        staged.apply_terrain_queues(&transition.queues, transition.changes.len(), |position| {
-            callbacks.contains(&position)
+        staged.apply_terrain_queues(&transition.queues, writes.bubbles.len(), |position| {
+            writes.callbacks.contains(&position)
         })?;
         for change in &transition.changes {
             let [x, y, z] = change.position;
+            let name = if writes.removals.contains(&change.position) {
+                "minecraft:air"
+            } else {
+                "minecraft:bubble_column"
+            };
             staged
-                .set_block(x, y, z, replacement.clone())
+                .set_block(x, y, z, BlockState::new(name))
                 .map_err(io::Error::other)?;
         }
         *self = staged;
@@ -142,14 +152,14 @@ impl ChunkData {
     /// A downward column starts at a marked source directly above magma.
     /// Its remaining writes must follow immediately, one block upward at a
     /// time. Only water-bearing face neighbors can add unmarked fluid ticks.
-    fn bubble_callbacks(
+    /// A mushroom removal must match a marked state in this same snapshot.
+    fn validate_terrain_writes(
         &self,
         changes: &[Change],
-        replacement: &BlockState,
         map: impl Fn(StateId) -> Option<u32>,
-    ) -> io::Result<BTreeSet<[i32; 3]>> {
+    ) -> io::Result<Writes> {
         if changes.len() > MAX_MARKS {
-            return Err(invalid("too many bubble column changes"));
+            return Err(invalid("too many terrain changes"));
         }
         let registry = self
             .live_blocks
@@ -165,7 +175,12 @@ impl ChunkData {
         let magma = registry
             .default_block_state("minecraft:magma_block")
             .ok_or_else(|| invalid("missing magma block"))?;
-        if registry.block_id(replacement) != Some(bubble) {
+        let air = registry
+            .default_block_state("minecraft:air")
+            .ok_or_else(|| invalid("missing air"))?;
+        let mushrooms = ["minecraft:brown_mushroom", "minecraft:red_mushroom"]
+            .map(|name| registry.default_block_state(name));
+        if registry.block_id(&BlockState::new("minecraft:bubble_column")) != Some(bubble) {
             return Err(invalid("unexpected bubble column default"));
         }
         let id = |[x, y, z]: [i32; 3]| registry.block_id(self.block(x, y, z)?);
@@ -173,22 +188,36 @@ impl ChunkData {
             .fluid_post_positions()
             .ok_or_else(|| invalid("missing terrain marks"))?
             .into_iter();
-        let mut written = BTreeSet::new();
-        let mut callbacks = BTreeSet::new();
+        let mut writes = Writes::default();
         let mut continuation = false;
         for (index, change) in changes.iter().enumerate() {
             let [x, y, z] = change.position;
             if !(1..15).contains(&(x & 15))
                 || !(1..15).contains(&(z & 15))
                 || !(-63..319).contains(&y)
-                || !written.insert(change.position)
-                || id(change.position) != Some(water)
-                || map(change.before) != Some(water)
-                || map(change.after) != Some(bubble)
+            {
+                return Err(invalid("out of range terrain replacement"));
+            }
+            let before = id(change.position).ok_or_else(|| invalid("missing terrain state"))?;
+            if map(change.before) != Some(before)
                 || self
-                    .find_block_entity_id(change.position, "minecraft:water")?
+                    .find_block_entity_id(change.position, "minecraft:air")?
                     .is_some()
             {
+                return Err(invalid("stale terrain replacement"));
+            }
+            let after = map(change.after);
+            if mushrooms.contains(&Some(before)) {
+                if continuation
+                    || after != Some(air)
+                    || !writes.removals.insert(change.position)
+                    || !marks.any(|p| p == change.position)
+                {
+                    return Err(invalid("invalid marked mushroom removal"));
+                }
+                continue;
+            }
+            if before != water || after != Some(bubble) || !writes.bubbles.insert(change.position) {
                 return Err(invalid("invalid bubble column replacement"));
             }
             if !continuation
@@ -215,11 +244,11 @@ impl ChunkData {
             ] {
                 let neighbor = id(at).ok_or_else(|| invalid("missing bubble column neighbor"))?;
                 if neighbor == water || neighbor == bubble {
-                    callbacks.insert(at);
+                    writes.callbacks.insert(at);
                 }
             }
         }
-        Ok(callbacks)
+        Ok(writes)
     }
 
     /// Preserve original entries, including extra fields and signed delays.

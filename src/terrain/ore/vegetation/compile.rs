@@ -293,7 +293,8 @@ impl TerrainDecorator {
                     mask | (u8::from(tag.contains(&state.block)) << i)
                 }),
                 dry: dry.contains(&state.block),
-                // WorldGenRegion reports zero brightness before lighting.
+                // A published but unlit neighbor halo can give zero here.
+                // Fresh patches enqueue a survival check against final light.
                 mushrooms: mushrooms.contains(&state.block) || meta.solid_render,
                 lily: state.water || lily.contains(&state.block),
                 sturdy: meta.sturdy_faces & 2 != 0,

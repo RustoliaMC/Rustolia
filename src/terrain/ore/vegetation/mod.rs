@@ -166,6 +166,15 @@ impl Patch {
                 grid.set(above, upper);
             } else {
                 grid.set(pos, plant.state);
+                // SimpleBlockFeature writes mushroom patches with flags 2.
+                // WorldGenRegion records postProcessSelf in placement order.
+                // Fresh CrabGen windows carry the terrain generation maps.
+                if matches!(plant.support, Support::Mushroom)
+                    && !grid.generation_floors.is_empty()
+                    && grid.index(pos).is_some()
+                {
+                    grid.post_processing.push(pos);
+                }
             }
             if self.eyeblossom {
                 grid.block_ticks.push(GeneratedBlockTick {
@@ -203,4 +212,56 @@ pub(super) fn noise_count(x: i32, z: i32, low: i32, high: i32) -> i32 {
 pub(super) fn noise_based_count(x: i32, z: i32, ratio: i32, factor: f64, offset: f64) -> i32 {
     let noise = BIOME_NOISE.get_2d(f64::from(x) / factor, f64::from(z) / factor);
     ((f64::from(noise) + offset) * f64::from(ratio)).ceil() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terrain::ore::tests::{decorator, volume};
+
+    #[test]
+    fn fresh_patch_mushrooms_enqueue_only_successful_writes() {
+        let pos = [-4, 7, -2];
+        let slot = ((pos[2] & 15) * 256 + (pos[0] & 15) * 16 + pos[1]) as usize;
+        let run = |fresh: bool, support, survives| {
+            let mut sample = decorator();
+            sample.states[0].plant.air_tag = true;
+            sample.states[1].plant.mushrooms = survives;
+            let feature = &mut sample.features[0];
+            feature.count = Count::Fixed(1);
+            feature.placement = Placement::Fixed(pos);
+            feature.kind = Feature::Patch(Box::new(Patch {
+                village: None,
+                near_water: false,
+                eyeblossom: false,
+                tries: 2,
+                spread: [0; 3],
+                filter: Filter::Air,
+                provider: Provider::Fixed(Plant {
+                    state: 2,
+                    upper: None,
+                    support,
+                }),
+            }));
+            let mut terrain = volume();
+            terrain.cells.states[slot] = 0;
+            let cached = Arc::new(terrain);
+            let floor = fresh.then(|| Arc::new([16; 256]));
+            let (result, _) = sample
+                .replay_window(
+                    -1,
+                    -1,
+                    |_, _| Ok((cached.clone(), floor.clone())),
+                    None,
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            assert_eq!(cached.cells.states[slot], 0);
+            (result.volume.cells.states[slot], result.post_processing)
+        };
+        assert_eq!(run(true, Support::Mushroom, true), (2, vec![pos]));
+        assert_eq!(run(true, Support::Mushroom, false), (0, vec![]));
+        assert_eq!(run(true, Support::Any, true), (2, vec![]));
+        assert_eq!(run(false, Support::Mushroom, true), (2, vec![]));
+    }
 }

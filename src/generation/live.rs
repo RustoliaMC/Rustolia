@@ -71,11 +71,12 @@ impl Generator {
         &self,
         pos: ChunkPos,
         inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
+        mut sample: impl FnMut(&crate::registry::RegistrySnapshot, [i32; 3]) -> Option<u8>,
     ) -> Option<ChunkData> {
         self.live
             .as_ref()?
             .provider
-            .activated(&self.registry, pos, inputs)
+            .activated(&self.registry, pos, inputs, |at| sample(&self.registry, at))
     }
 }
 

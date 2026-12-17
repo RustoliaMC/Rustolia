@@ -1,6 +1,7 @@
 //! Resolve terrain marks off the owner on a complete fresh neighborhood.
 //! Each result is local to one chunk. Interior bubble columns have the
-//! same light and height predicates as the water they replace. No visible
+//! same light and height predicates as the water they replace. Mushroom
+//! removals use raw light from the same immutable neighborhood. No visible
 //! client or adjacent chunk sees a partial installation.
 
 use super::{Activation, ChunkData, ChunkPos, Chunks, Dirty, World, save};
@@ -52,9 +53,15 @@ impl Batch {
             .map(|entry| (entry.data.pos(), entry.data.clone()))
             .collect();
         let mut replacements = Images::new();
+        // Raw sky and block light reach at most 14 blocks horizontally.
+        // Every required image is rechecked in the target's 3x3 read set.
+        let mut light = super::point_light::Light::for_level(None, true);
         for pos in neighbors(center) {
             if neighbors(pos).all(|p| sources.contains_key(&p))
-                && let Some(updated) = generator.activated_terrain(pos, &sources)
+                && let Some(updated) = generator.activated_terrain(pos, &sources, |registry, at| {
+                    let (sky, block) = light.sample(&sources, registry, at).ok()?;
+                    Some(sky.max(block))
+                })
             {
                 replacements.insert(pos, Arc::new(updated));
             }

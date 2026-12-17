@@ -476,3 +476,81 @@ fn water_and_bubble_ticks_at_the_same_position_keep_separate_keys() {
     assert_eq!(data.block_ticks().unwrap(), [bubble, sand]);
     assert_eq!(data.fluid_ticks().unwrap(), [water]);
 }
+
+#[test]
+#[ignore = "requires local 26.3 registry"]
+fn marked_mushroom_removal_invalidates_light_and_survives_reload() {
+    use crate::{
+        level::BuiltinDimension,
+        registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
+    };
+    let mut data = ChunkData::new_flat(
+        ChunkPos::new(-1, 2),
+        -4,
+        24,
+        &[
+            (1, BlockState::new("minecraft:packed_ice")),
+            (1, BlockState::new("minecraft:brown_mushroom")),
+        ],
+        "minecraft:plains",
+    )
+    .unwrap();
+    let mut rows = vec![Tag::List(Vec::new()); SECTIONS];
+    rows[0] = Tag::List(vec![Tag::Short(0x818)]);
+    data.fields.insert("PostProcessing", Tag::List(rows));
+    data.set_section_light(-4, Some(vec![17; 2048]), Some(vec![255; 2048]))
+        .unwrap();
+    data.mark_lit();
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+    let raw = registry
+        .default_block_state("minecraft:brown_mushroom")
+        .unwrap();
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    data.bind_live_blocks(BuiltinDimension::Overworld, registry.into());
+    let change = Change {
+        position: BASE,
+        before: StateId::new(20),
+        after: StateId::new(21),
+    };
+    let map = |id| {
+        if id == change.before {
+            Some(raw)
+        } else if id == change.after {
+            Some(air)
+        } else {
+            None
+        }
+    };
+    let mut plan = Transition {
+        changes: vec![change],
+        queues: Plan::default(),
+    };
+    let original = data.to_nbt();
+    assert!(data.apply_terrain_transition(&plan, |_| Some(raw)).is_err());
+    plan.changes[0].position[0] += 1;
+    assert!(data.apply_terrain_transition(&plan, map).is_err());
+    plan.changes[0] = change;
+    plan.queues.attempts = 1;
+    plan.queues.ticks.push(tick(Kind::BubbleColumn, BASE, 0));
+    assert!(data.apply_terrain_transition(&plan, map).is_err());
+    assert_eq!(data.to_nbt(), original);
+    plan.queues = Plan::default();
+    data.apply_terrain_transition(&plan, map).unwrap();
+    assert_eq!(data.block_revision(), 1);
+    assert!(!data.is_lit());
+    assert!(data.apply_terrain_transition(&plan, map).is_err());
+    let saved = ChunkData::from_nbt(data.into_nbt()).unwrap();
+    assert_eq!(
+        saved.block(-8, -63, 40),
+        Some(&BlockState::new("minecraft:air"))
+    );
+    assert_eq!(
+        saved.block(-7, -63, 40),
+        Some(&BlockState::new("minecraft:brown_mushroom"))
+    );
+    assert_eq!(
+        saved.heightmap("WORLD_SURFACE", -8, 40, 384).unwrap(),
+        Some(-63)
+    );
+    assert!(saved.fluid_post_positions().unwrap().is_empty());
+}
