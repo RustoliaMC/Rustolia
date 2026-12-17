@@ -503,9 +503,9 @@ fn refuses_duplicate_old_version_ambiguous_legacy_and_invalid_paths_before_insta
                 &chunk(EAST, [item(1, 2., 0.).to_nbt().unwrap()]),
             ),
             1 => {
-                let mut old = fixture.read(WEST).into_nbt();
-                old.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION - 1));
-                write(&fixture.directory, WEST, &old);
+                let mut future = fixture.read(WEST).into_nbt();
+                future.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION + 1));
+                write(&fixture.directory, WEST, &future);
             }
             2 => {
                 let root: Compound = [

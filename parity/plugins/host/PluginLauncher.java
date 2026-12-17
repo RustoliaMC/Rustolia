@@ -562,6 +562,7 @@ public final class PluginLauncher extends LiveHost {
         // CraftGameRule conversion needs the same registry access as the
         // assembled data pack, including built-in holders and item defaults.
         org.bukkit.craftbukkit.CraftRegistry.setMinecraftRegistry(RegistryDump.load().compositeAccess());
+        Throwable fatal = null;
         try (var arena = Arena.ofShared()) {
             var host = PluginProbe.launcher(arena, Path.of(args[0]));
             var hook = new Thread(host::shutdown, "Rustolia shutdown");
@@ -574,9 +575,12 @@ public final class PluginLauncher extends LiveHost {
                     // Bootstrap redirects System.err to asynchronous logging.
                     // Preserve a concise failure even during JVM shutdown.
                     Bootstrap.realStdoutPrintln("RUSTOLIA FAILED " + error);
-                    throw error;
+                    error.printStackTrace(System.err);
+                    fatal = error;
                 }
-                Bootstrap.realStdoutPrintln("RUSTOLIA STOPPED");
+                if (fatal == null) {
+                    Bootstrap.realStdoutPrintln("RUSTOLIA STOPPED");
+                }
             } finally {
                 host.finished.countDown();
                 try {
@@ -585,6 +589,9 @@ public final class PluginLauncher extends LiveHost {
                     // The shutdown hook is already waiting for us.
                 }
             }
+        }
+        if (fatal != null) {
+            System.exit(1);
         }
         String workspace = System.getProperty("rustolia.probe.admissionWorkspace");
         if (workspace != null && "1".equals(System.getProperty("rustolia.probe.configFlags"))) {

@@ -125,7 +125,13 @@ fn validate(dir: &Path, expected: &Expected, published: bool) -> io::Result<()> 
             let bytes = file
                 .read_limited(pos, MAX_CHUNK_BYTES, MAX_CHUNK_BYTES)?
                 .ok_or_else(missing)?;
-            let chunk = EntityChunk::from_nbt(pos, decode(&bytes)?)?;
+            let chunk = EntityChunk::from_nbt(
+                pos,
+                level::upgrade::upgrade_nbt_in_memory(
+                    decode(&bytes)?,
+                    crate::filefix::access::DataType::EntityChunk,
+                )?,
+            )?;
             let Some(Tag::List(records)) = chunk.as_nbt().get("Entities") else {
                 unreachable!()
             };

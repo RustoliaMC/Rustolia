@@ -239,7 +239,7 @@ fn refuse_foreign_identity_or_version_even_if_backup_is_valid() {
     for (key, tag) in [
         ("UUID", Tag::IntArray(vec![1, 2, 3, 4])),
         ("DataVersion", Tag::Int(DATA_VERSION + 1)),
-        ("DataVersion", Tag::Int(DATA_VERSION - 1)),
+        ("DataVersion", Tag::Int(0)),
     ] {
         let mut raw = profile().into_nbt();
         raw.insert(key, tag);

@@ -193,7 +193,13 @@ fn update(
         return Err(invalid("stale copied entity chunk"));
     }
     let chunk = match raw {
-        Some(bytes) => EntityChunk::from_nbt(pos, decode(&bytes)?)?,
+        Some(bytes) => EntityChunk::from_nbt(
+            pos,
+            level::upgrade::upgrade_nbt_in_memory(
+                decode(&bytes)?,
+                crate::filefix::access::DataType::EntityChunk,
+            )?,
+        )?,
         None => EntityChunk::new(pos),
     };
     // Leave unmanaged roots in relative order. Reuse the exact tags of

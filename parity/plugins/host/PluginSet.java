@@ -49,6 +49,7 @@ final class PluginSet implements AutoCloseable {
     private List<Candidate> order = List.of();
     private List<Candidate> bootstraps = List.of();
     private final List<JavaPlugin> loaded = new ArrayList<>();
+    private final Set<JavaPlugin> failed = new HashSet<>();
     private final Set<JavaPlugin> enabled = new HashSet<>();
 
     PluginSet(RustApiBridge api) {
@@ -295,20 +296,32 @@ final class PluginSet implements AutoCloseable {
             bootstrapProviders.put(candidate, provider);
         }
         for (var candidate : order) {
-            var parent = parents.get(candidate);
-            PluginProvider<JavaPlugin> provider = parent == null ? spigotProvider(candidate)
-                : parent.createPluginProvider(bootstrapProviders.get(candidate));
-            ((DependencyContextHolder) provider).setContext(parents.isEmpty() ? manager : serverContext);
-            var plugin = parent == null ? createSpigot(candidate, provider) : provider.createInstance();
-            loaded.add(plugin);
-            manager.loadPlugin(plugin);
-            plugin.onLoad();
+            try {
+                var parent = parents.get(candidate);
+                PluginProvider<JavaPlugin> provider = parent == null ? spigotProvider(candidate)
+                    : parent.createPluginProvider(bootstrapProviders.get(candidate));
+                ((DependencyContextHolder) provider).setContext(parents.isEmpty() ? manager : serverContext);
+                var plugin = parent == null ? createSpigot(candidate, provider) : provider.createInstance();
+                loaded.add(plugin);
+                manager.loadPlugin(plugin);
+                try {
+                    plugin.onLoad();
+                } catch (Throwable error) {
+                    failed.add(plugin);
+                    Bukkit.getLogger().log(java.util.logging.Level.SEVERE,
+                        "Error initializing " + plugin.getDescription().getFullName() + " (Is it up to date?)", error);
+                }
+            } catch (Throwable error) {
+                Bukkit.getLogger().log(java.util.logging.Level.SEVERE,
+                    "Error loading plugin " + candidate.meta().getDisplayName() + " from " + candidate.path(), error);
+            }
         }
     }
 
     void enable(PaperPluginManagerImpl manager, PluginLoadOrder phase) {
         for (var plugin : loaded) {
             if (plugin.getPluginMeta().getLoadOrder() != phase) continue;
+            if (failed.contains(plugin)) continue;
             if (plugin.isEnabled()) {
                 enabled.add(plugin);
                 continue;
@@ -322,9 +335,17 @@ final class PluginSet implements AutoCloseable {
                 return false;
             }).toList();
             manager.addPermissions(permissions);
-            manager.enablePlugin(plugin);
-            if (!plugin.isEnabled()) throw new IllegalStateException("Plugin failed to enable: " + plugin.getName());
-            enabled.add(plugin);
+            try {
+                manager.enablePlugin(plugin);
+            } catch (Throwable error) {
+                Bukkit.getLogger().log(java.util.logging.Level.SEVERE,
+                    "Error occurred while enabling " + plugin.getDescription().getFullName() + " (Is it up to date?)", error);
+            }
+            if (plugin.isEnabled()) {
+                enabled.add(plugin);
+            } else {
+                Bukkit.getLogger().warning("Plugin did not remain enabled after enable phase: " + plugin.getName());
+            }
         }
     }
 
