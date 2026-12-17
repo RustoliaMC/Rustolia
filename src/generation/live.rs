@@ -66,6 +66,19 @@ pub(super) struct LiveTerrain {
     cache: InputCache<Inputs>,
 }
 
+impl Generator {
+    pub(crate) fn activated_terrain(
+        &self,
+        pos: ChunkPos,
+        inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
+    ) -> Option<ChunkData> {
+        self.live
+            .as_ref()?
+            .provider
+            .activated(&self.registry, pos, inputs)
+    }
+}
+
 impl LiveTerrain {
     pub fn bind(host: &Generator) -> io::Result<Option<Box<Self>>> {
         if host.stage != Stage::BiomeFeatures

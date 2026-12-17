@@ -1,11 +1,14 @@
 //! Fresh normal Overworld terrain from the pinned, in-process Java 26.3 provider.
 //! All IDs crossing the library boundary are local to their source registry.
 
-use crate::chunk::DATA_VERSION;
+use crate::chunk::{ChunkData, DATA_VERSION};
+use crate::chunk_wire::ChunkIds;
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::{CarvedVolume, SurfaceChunk};
+use crabgen_engine::activation_263::Rules;
 use crabgen_engine::{ChunkPos as Position, DataPack, StateId, Worker, World, WorldId};
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +27,8 @@ pub(super) struct Inputs {
 pub(super) struct Provider {
     world: World,
     states: Vec<u32>,
+    source: Vec<Option<StateId>>,
+    activation: Rules,
     biomes: Vec<u32>,
 }
 
@@ -56,6 +61,7 @@ impl Provider {
             return Err(invalid("incompatible Java 26.3 block state registry"));
         }
         let mut states = Vec::with_capacity(blocks.state_count());
+        let mut source = vec![None; blocks.state_count()];
         for index in 0..blocks.state_count() {
             let id = StateId::new(u16::try_from(index).map_err(invalid)?);
             let state = blocks.state(id).ok_or_else(|| invalid("missing state"))?;
@@ -65,6 +71,12 @@ impl Provider {
                 .ok_or_else(|| {
                     invalid(format!("unknown block state {} {props:?}", state.name()))
                 })?;
+            let slot = source
+                .get_mut(host as usize)
+                .ok_or_else(|| invalid("out of range host block state"))?;
+            if slot.replace(id).is_some() {
+                return Err(invalid("ambiguous host block state"));
+            }
             states.push(host);
         }
         let biomes = world
@@ -76,11 +88,41 @@ impl Provider {
                     .ok_or_else(|| invalid(format!("missing biome {key}")))
             })
             .collect::<io::Result<Vec<_>>>()?;
+        let activation = Rules::load(blocks).map_err(invalid)?;
         Ok(Self {
+            source,
+            activation,
             world,
             states,
             biomes,
         })
+    }
+
+    /// Prepare a private replacement. Incomplete input or a transition
+    /// outside the engine's verified subset leaves every mark pending.
+    pub fn activated(
+        &self,
+        registry: &RegistrySnapshot,
+        pos: ChunkPos,
+        inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
+    ) -> Option<ChunkData> {
+        let data = inputs.get(&pos)?;
+        let marks = data.terrain_marks()?;
+        let pending = data.terrain_tick_keys()?;
+        let read = |[x, y, z]: [i32; 3]| {
+            let chunk = inputs.get(&ChunkPos::new(x >> 4, z >> 4))?;
+            let host = registry.block_id(chunk.block(x, y, z)?)?;
+            self.source.get(host as usize).copied().flatten()
+        };
+        let plan = self
+            .activation
+            .plan([pos.x, pos.z], &marks, read, |kind, at| {
+                pending.contains(&(kind, at))
+            })
+            .ok()?;
+        let mut updated = (**data).clone();
+        updated.apply_terrain_plan(&plan).ok()?;
+        Some(updated)
     }
 
     pub fn worker(&self) -> Request<'_> {

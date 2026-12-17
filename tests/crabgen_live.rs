@@ -47,6 +47,7 @@ mod parallel;
 #[derive(Clone, Copy)]
 enum Arrival {
     Solo,
+    Frozen,
     NeighborLeaves,
 }
 
@@ -394,9 +395,89 @@ fn cross_boundary(server: &LocalServer, peer: &mut Peer) -> io::Result<()> {
     Ok(())
 }
 
+// Ordered queues from the frozen Java pilot, including an existing water
+// tick with zero delay. Compare again after editing, saving and restarting.
+fn check_activation(chunk: &rustolia::chunk::ChunkData) {
+    let fields = chunk.to_nbt();
+    let Some(Tag::List(rows)) = fields.get("PostProcessing") else {
+        panic!("missing postprocessing sections");
+    };
+    assert_eq!(rows.len(), 24);
+    let remaining = rows
+        .iter()
+        .map(|row| match row {
+            Tag::List(marks) => marks.len(),
+            _ => panic!("invalid section"),
+        })
+        .sum::<usize>();
+    assert_eq!(remaining, 0, "unprocessed terrain marks");
+    let tick = |id: &str, [x, y, z]: [i32; 3], t| {
+        Tag::Compound(
+            [
+                ("i", Tag::String(id.into())),
+                ("x", Tag::Int(x)),
+                ("y", Tag::Int(y)),
+                ("z", Tag::Int(z)),
+                ("p", Tag::Int(0)),
+                ("t", Tag::Int(t)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let gravel = [
+        (15, 2),
+        (14, 3),
+        (15, 3),
+        (13, 4),
+        (14, 4),
+        (15, 4),
+        (15, 5),
+        (15, 6),
+    ]
+    .map(|(x, z)| tick("minecraft:gravel", [16384 + x, 42, 16384 + z], 2));
+    let water = [
+        tick("minecraft:water", [16397, -49, 16392], 0),
+        tick("minecraft:water", [16385, 22, 16397], 5),
+    ];
+    assert_eq!(chunk.block_ticks().unwrap(), gravel);
+    assert_eq!(chunk.fluid_ticks().unwrap(), water);
+}
+
+// Read only resident columns. Serialization and file I/O stay on the test thread.
+fn capture_window(server: &LocalServer, dir: &Path, center: ChunkPos) -> io::Result<()> {
+    let output = dir.join("window");
+    fs::create_dir(&output)?;
+    for z in center.z - 1..=center.z + 1 {
+        for x in center.x - 1..=center.x + 1 {
+            let pos = ChunkPos::new(x, z);
+            let access = server.world_access();
+            let live = access.scheduler();
+            let (send, recv) = mpsc::channel();
+            let _task = live
+                .queue_or_execute(pos, Priority::Normal, move || {
+                    let _ = send.send(access.owned_chunk(pos));
+                })
+                .unwrap();
+            let data = recv
+                .recv_timeout(TIMEOUT)
+                .unwrap()
+                .expect("resident window");
+            assert_eq!(data.pos(), pos);
+            capture_chunk(Some(&output), &format!("{x}.{z}.nbt"), &data)?;
+        }
+    }
+    Ok(())
+}
+
 // Query an already published column. A new async load here could conceal a
 // missing player ticket or generate a replacement via an unrelated API.
-fn check_resident(server: &LocalServer, edit: Option<u32>, dir: Option<&Path>) -> io::Result<()> {
+fn check_resident(
+    server: &LocalServer,
+    edit: Option<u32>,
+    dir: Option<&Path>,
+    arrival: Arrival,
+) -> io::Result<()> {
     let access = server.world_access();
     assert!(access.is_chunk_loaded(TARGET.x, TARGET.z));
     assert!(access.is_chunk_generated(TARGET));
@@ -423,7 +504,11 @@ fn check_resident(server: &LocalServer, edit: Option<u32>, dir: Option<&Path>) -
     );
     assert_eq!(written, edit.map(|_| Ok(true)));
     assert_eq!(*after.unwrap().block(x, y, z).unwrap().name(), GEM);
-    capture_chunk(dir, "owner.nbt", &chunk)
+    capture_chunk(dir, "owner.nbt", &chunk)?;
+    if matches!(arrival, Arrival::Frozen) {
+        check_activation(&chunk);
+    }
+    Ok(())
 }
 
 fn play(
@@ -438,6 +523,28 @@ fn play(
     assert_eq!(access.seed(), Some(SEED));
     assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
     assert_eq!(access.is_chunk_generated(TARGET), !cold);
+    if matches!(arrival, Arrival::Frozen) {
+        // Keep an otherwise inaccessible holder alive just to control its
+        // region clock. Only player demand can generate and publish terrain.
+        let live = access.scheduler();
+        live.load(TARGET).unwrap();
+        live.control(TARGET)
+            .unwrap()
+            .post(rustolia::tick::Action::Pause)
+            .unwrap();
+        let (send, recv) = mpsc::channel();
+        let _task = live
+            .schedule(TARGET, 1, Some(1), move |task, tick| {
+                if !tick.runs_game_elements {
+                    task.cancel();
+                    let _ = send.send(());
+                }
+            })
+            .unwrap();
+        recv.recv_timeout(TIMEOUT).unwrap();
+        assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
+        assert_eq!(access.crabgen_metrics(), Some(before));
+    }
     let expected = if cold { "minecraft:air" } else { GEM };
     let expected = registry.default_block_state(expected).unwrap();
     let mut peer = match (arrival, cold) {
@@ -453,10 +560,14 @@ fn play(
         assert!(delivered.peak_workers > 0);
     }
     tick_report(server, if cold { "Cold" } else { "Rejoined" });
+    if let Some(path) = dir {
+        capture_window(server, path, TARGET)?;
+    }
     check_resident(
         server,
         cold.then(|| registry.default_block_state(GEM).unwrap()),
         dir,
+        arrival,
     )?;
     if cold {
         cross_boundary(server, &mut peer)?;
@@ -480,8 +591,14 @@ fn play(
 #[test]
 #[ignore = "requires local 26.3 registry and structure-free terrain inputs"]
 fn player_generates_edits_and_reopens_mounted_overworld() -> io::Result<()> {
+    player_round_trip(Arrival::Solo, None)
+}
+
+#[test]
+#[ignore = "requires local 26.3 registry and structure-free terrain inputs"]
+fn frozen_player_preserves_activation_queues_on_reload() -> io::Result<()> {
     let output = std::env::var_os("CRABGEN_CAPTURE_263").map(std::path::PathBuf::from);
-    player_round_trip(Arrival::Solo, output.as_deref())
+    player_round_trip(Arrival::Frozen, output.as_deref())
 }
 
 fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> {
@@ -522,6 +639,9 @@ fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> 
             assert!(!region.join(RegionPos::from(TARGET).name()).try_exists()?);
         }
         let result = play(&server, &registry, cold, phase.as_deref(), arrival);
+        if matches!(arrival, Arrival::Frozen) {
+            server.world_access().scheduler().unload(TARGET).unwrap();
+        }
         let shutdown = server.shutdown();
         result?;
         shutdown?;
@@ -535,6 +655,9 @@ fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> 
         assert_eq!(*chunk.block(x, y, z).unwrap().name(), GEM);
         assert_eq!(fs::read(world.join("level.dat"))?, level_bytes);
         capture_chunk(phase.as_deref(), "persisted.nbt", &chunk)?;
+        if matches!(arrival, Arrival::Frozen) {
+            check_activation(&chunk);
+        }
     }
     Ok(())
 }

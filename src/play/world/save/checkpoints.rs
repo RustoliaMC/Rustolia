@@ -160,7 +160,7 @@ fn copied_timer_pair_advances_both_baselines_only_after_success() -> io::Result<
         .load(WEST, None)?
         .into_iter()
         .filter(|entry| entry.editable)
-        .map(|entry| entry.publish(&dirty))
+        .map(|entry| entry.publish_with_origin(&dirty).0)
         .collect();
     let [west, east] = [WEST, EAST].map(|pos| timed(pos, 39));
     replace(&copied, EAST, &timed(EAST, 42).into_nbt())?;

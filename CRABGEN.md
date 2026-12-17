@@ -1,6 +1,6 @@
 # Live Java 26.3 terrain
 
-This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/6b753349b8c4a2a45770eff1b74042bce3846d27/docs/project/engine.md)
+This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b/docs/project/engine.md)
 for **new, unblended terrain** in the normal Overworld with structures
 disabled. Cargo pins the revision and enables only the Java 26.3 provider.
 The engine runs in Rustolia's generation workers. It does not start a JVM,
@@ -15,7 +15,7 @@ test worlds while evaluating this branch.
    with `scripts/start-rustolia.sh --prepare-only` in a shell with Bash,
    Cargo and JDK 25. The host still needs its snapshots for later stages.
 2. In a separate CrabGen checkout at the revision in
-   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/6b753349b8c4a2a45770eff1b74042bce3846d27/docs/project/version-data.md).
+   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b/docs/project/version-data.md).
    Place your stock bundle at `test/vanilla/vanilla26.3server.jar`. From
    that checkout run the following with Python 3.10+ and JDK 25 available.
 
@@ -67,6 +67,22 @@ paths. Ordered terrain offsets precede feature postprocessing, including
 duplicate offsets and marks later overwritten by a feature. A boolean
 projection of these offsets never creates a second set of events.
 
+On an in-place Java mount with this provider and no separate liquid
+promotion, [terrain activation](src/play/world/terrain_activation.rs)
+prepares tick queues off the region owner. For a generating player view
+or forced window, only the inner 3 × 3 columns can qualify. Each target
+requires nine newly generated, editable images. The owner rechecks all
+nine identities before installing replacements or exposing snapshots.
+A stale publication, resumed queue, active writer, incomplete neighborhood
+or unsupported transition leaves the original marks intact. Stored chunks,
+plugin loads and standalone send tiles retain their existing paths.
+
+This revision can clear marks and append ticks when all affected block
+states stay unchanged. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b/docs/project/activation-26.3.md)
+covers confined source water, supported solid blocks, gravel and attached
+glow lichen. Changes that require a different block state are deferred.
+Queue planning does not run any scheduled ticks.
+
 `WorldAccess::crabgen_metrics()` samples the current generator without
 loading or pinning a chunk. It returns `None` for an expired world or
 unbound profile. The five fields in `TerrainMetrics` distinguish
@@ -80,6 +96,7 @@ Run the first group from the Rustolia checkout after preparing both inputs.
 
 ```sh
 cargo test --locked --release -p rustolia --lib terrain::ore::common::terrain_updates::
+cargo test --locked --release -p rustolia --lib -- chunk::post::activation:: play::world::terrain_activation:: --include-ignored
 cargo test --locked --release -p rustolia --lib generation::tests::sparse_feature_batch_preserves_order_and_duplicates -- --ignored
 cargo test --locked --release -p rustolia --test crabgen_live -- --ignored --nocapture --test-threads=1
 ```
@@ -94,10 +111,21 @@ It compares all nine published chunks with one request at a time and nine
 in flight. Both schedules should fill exactly 49 pristine terrain inputs.
 
 Set `CRABGEN_CAPTURE_263` to a new directory under `target/` for optional
-evidence. The player test creates `cold/` and `rejoin/` there. Each has
+evidence. The frozen player test creates `cold/` and `rejoin/` there. Each has
 `client.46.bin` (the packet payload), `owner.nbt` (the full chunk before
-any test edit) and `persisted.nbt` (read back after shutdown). The directory
-must have an existing parent. No existing file or directory is replaced.
+any test edit), `window/X.Z.nbt` (nine resident columns before each edit)
+and `persisted.nbt` (read back after shutdown). The directory must have an
+existing parent. No existing file or directory is replaced.
+
+The frozen scenario takes a minimum-strength scheduler ticket and pauses
+the region before login. It verifies that the target is inaccessible
+and the generator counters are unchanged. The player is still the first
+request for terrain. Before editing and again on disk and after restart,
+the pilot at (1024, 1024) must have no remaining marks, eight gravel ticks
+and two water ticks in the order and with the delays from frozen Java.
+The other player test keeps the normal clock running. Its block queue
+can already have advanced by the time a packet arrives. The frozen test
+cannot establish subsequent simulation behavior.
 
 The [departure test](tests/crabgen_live/departure.rs) admits two clients
 at adjacent centers, observes outstanding terrain work, then closes one
@@ -109,7 +137,7 @@ Cancellation of already-running terrain and replacement of a live holder
 need separate tests.
 
 For the pre-decoration comparison, capture `pilot negative square zero`
-with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/6b753349b8c4a2a45770eff1b74042bce3846d27/docs/project/reference-26.3.md).
+with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b/docs/project/reference-26.3.md).
 Set `CRABGEN_TERRAIN_263` to the absolute output directory containing
 `pilot.bin` and its companion files, then run the isolated library tests.
 

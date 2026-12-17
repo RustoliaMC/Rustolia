@@ -198,6 +198,12 @@ impl Chunks {
         }
     }
 
+    pub(super) fn retained(&self, pos: ChunkPos) -> bool {
+        self.visible.contains_key(&pos)
+            || self.dormant.contains_key(&pos)
+            || self.lightning.contains_key(&pos)
+    }
+
     pub(super) fn resume(
         &mut self,
         pos: ChunkPos,

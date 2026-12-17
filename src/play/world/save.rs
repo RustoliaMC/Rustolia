@@ -135,12 +135,13 @@ impl Prepared {
         }
     }
 
-    pub(super) fn publish(self, dirty: &Dirty) -> Published {
+    /// Returns true only when the new, editable image won publication.
+    pub(super) fn publish_with_origin(self, dirty: &Dirty) -> (Published, bool) {
         let pos = self.data.pos();
         if let Some(pending) = dirty.pending(pos) {
             // A fresh view must not accept an external replacement as
             // the basis for unsaved changes from a previous view.
-            return pending;
+            return (pending, false);
         }
         let publication = Arc::new(Snapshot::new(self.data));
         if let Some((copies, digest)) = self.copy {
@@ -152,7 +153,7 @@ impl Prepared {
                 },
             );
         }
-        publication
+        (publication, self.generated && self.editable)
     }
 }
 

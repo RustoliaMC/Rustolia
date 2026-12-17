@@ -373,7 +373,7 @@ dependencies = [
 [[package]]
 name = "crabgen-data"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b#4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b"
 dependencies = [
  "serde_json",
  "sha2 0.11.3",
@@ -383,7 +383,7 @@ dependencies = [
 [[package]]
 name = "crabgen-engine"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b#4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b"
 dependencies = [
  "crabgen-data",
  "crabgen-java-26-3",
@@ -394,18 +394,29 @@ dependencies = [
 [[package]]
 name = "crabgen-java-26-3"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b#4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b"
 dependencies = [
  "crabgen-data",
+ "crabgen-nbt",
  "crabgen-worldgen",
+ "thiserror",
+]
+
+[[package]]
+name = "crabgen-nbt"
+version = "0.1.0"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b#4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b"
+dependencies = [
+ "flate2",
 ]
 
 [[package]]
 name = "crabgen-worldgen"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b#4a7cc5b1ed17ad9e7253ed7a9f3065aeb545cf5b"
 dependencies = [
  "crabgen-data",
+ "crabgen-nbt",
  "md5",
  "serde_json",
  "sha2 0.11.3",

@@ -92,6 +92,7 @@ mod save;
 mod shulker;
 mod signs;
 mod simulation;
+mod terrain_activation;
 mod tiles;
 pub(super) use signs::{SignAction, SignEditor};
 mod plugin_chunks;
@@ -2807,6 +2808,7 @@ impl World {
             Some(sim) => sim.frame_plan(&prepared)?,
             None => Vec::new(),
         };
+        let mut terrain = terrain_activation::Batch::prepare(self, center, activation, &prepared);
         let promotion = self
             .fluid_post_processing
             .map(|_| (self.liquid.clone(), self.ground.clone(), self.live.clone()));
@@ -2820,8 +2822,7 @@ impl World {
                 sim.activate(chunks, population, &prepared);
                 sim.activate_frames(frames, chunks);
             }
-            let mut index = index.lock().unwrap();
-            index.retain(|_, handle| handle.strong_count() > 0);
+            terrain.exclude_retained(chunks);
             for prepared in prepared {
                 let pos = prepared.data.pos();
                 let (circuit, liquid, gateways, lightning_tick) = chunks.resume(pos);
@@ -2830,7 +2831,13 @@ impl World {
                     registry: registry.clone(),
                     editable: prepared.editable,
                     copied,
-                    chunk: prepared.publish(&dirty),
+                    chunk: {
+                        let (image, fresh) = prepared.publish_with_origin(&dirty);
+                        if !fresh {
+                            terrain.reused(pos);
+                        }
+                        image
+                    },
                     stands: Default::default(),
                     hoppers: None,
                     jukeboxes: None,
@@ -2861,6 +2868,9 @@ impl World {
                     dirty.mark(pos, loaded);
                 }
             }
+            terrain.install(chunks, &dirty);
+            let mut index = index.lock().unwrap();
+            index.retain(|_, handle| handle.strong_count() > 0);
             let mut visible = HashMap::new();
             let columns = grid(center)
                 .filter(|&pos| !matches!(activation, Activation::Plugin { .. }) || pos == center);

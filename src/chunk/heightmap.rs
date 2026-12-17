@@ -15,6 +15,12 @@ pub(super) struct LiveBlocks {
     validated_maps: bool,
 }
 
+impl LiveBlocks {
+    pub(super) fn registry(&self) -> &RegistrySnapshot {
+        &self.registry
+    }
+}
+
 impl fmt::Debug for LiveBlocks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LiveBlocks")

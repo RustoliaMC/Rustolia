@@ -1,6 +1,8 @@
 //! Section-local PostProcessing offsets in the order saved by the generator.
 use super::*;
 
+mod activation;
+
 const DONE: &str = "rustolia:fluid_post_processed";
 
 impl ChunkData {
