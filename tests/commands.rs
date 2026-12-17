@@ -43,7 +43,9 @@ fn time_query_and_mutation_can_be_filtered_separately() {
     assert!(!set.tree().windows(5).any(|s| s == b"query"));
     assert!(set.tree().windows(20).any(|s| s == b"minecraft:ask_server"));
     let usages = CommandSet::default().usage();
-    assert_eq!(usages.len(), 93);
+    assert_eq!(usages.len(), 101);
+    assert!(usages.contains(&"/stop"));
+    assert!(usages.contains(&"/schedule <function <id|#tag> <time> [append|replace]|clear <id>>"));
     assert!(usages.contains(&"/save-all [flush]"));
     assert!(usages.contains(&"/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]"));
     assert!(usages.contains(&"/enchant <@s|player> <enchantment> [level]"));
