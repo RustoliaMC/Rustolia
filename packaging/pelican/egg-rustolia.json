@@ -26,7 +26,7 @@
   },
   "file_denylist": [],
   "startup_commands": {
-    "Default": "bash -c 'if [ -d plugin-host ] && [ \"${PLUGIN_HEAP_MB:-0}\" -gt 0 ]; then printf \"-Xmx%sM\\n\" \"${PLUGIN_HEAP_MB}\" > plugin-host/jvm.args; fi; set --; [ \"${ACCEPT_EULA:-1}\" = \"1\" ] && set -- \"$@\" --accept-eula; [ \"${FORCE_UPGRADE:-0}\" = \"1\" ] && set -- \"$@\" --force-upgrade; [ \"${DISABLE_PLUGINS:-0}\" = \"1\" ] && set -- \"$@\" --no-plugins; exec ./start.sh \"$@\" {{EXTRA_ARGS}}'"
+    "Default": "bash -c 'chmod +x rustolia start.sh plugin-host/launch.sh plugin-host/librustolia_jvm.so 2>/dev/null || true; if [ -d plugin-host ] && [ \"${PLUGIN_HEAP_MB:-0}\" -gt 0 ]; then printf \"-Xmx%sM\\n\" \"${PLUGIN_HEAP_MB:-2048}\" > plugin-host/jvm.args; fi; set --; [ \"${ACCEPT_EULA:-1}\" = \"1\" ] && set -- \"$@\" --accept-eula; [ \"${FORCE_UPGRADE:-0}\" = \"1\" ] && set -- \"$@\" --force-upgrade; [ \"${DISABLE_PLUGINS:-0}\" = \"1\" ] && set -- \"$@\" --no-plugins; ./rustolia --help >/dev/null 2>&1; if [ \"$?\" -eq 126 ]; then cp -f rustolia /tmp/rustolia && chmod 755 /tmp/rustolia; export RUSTOLIA_DATA_DIR=\"$(pwd)/data\"; if [ -d plugin-host ]; then rm -rf /tmp/rustolia-plugin-host && cp -a plugin-host /tmp/rustolia-plugin-host && chmod 755 /tmp/rustolia-plugin-host/launch.sh /tmp/rustolia-plugin-host/librustolia_jvm.so 2>/dev/null || true; export RUSTOLIA_PLUGIN_HOST_DIR=\"/tmp/rustolia-plugin-host\"; fi; exec /tmp/rustolia \"$@\" {{EXTRA_ARGS}}; fi; exec bash ./start.sh \"$@\" {{EXTRA_ARGS}}'"
   },
   "config": {
     "files": {
