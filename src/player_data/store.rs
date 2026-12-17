@@ -28,7 +28,11 @@ pub fn player_path(root: impl AsRef<Path>, uuid: [u8; 16]) -> PathBuf {
 
 impl PlayerData {
     pub fn read(path: impl AsRef<Path>, uuid: [u8; 16]) -> io::Result<Self> {
-        Self::from_nbt(read_gzip(path.as_ref())?, uuid)
+        let root = crate::level::upgrade::upgrade_nbt_in_memory(
+            read_gzip(path.as_ref())?,
+            crate::filefix::access::DataType::Player,
+        )?;
+        Self::from_nbt(root, uuid)
     }
 }
 

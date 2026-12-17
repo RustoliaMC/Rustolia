@@ -109,9 +109,15 @@ fn writable_terrain(
     if file.entry(pos)?.is_none_or(|e| e.external) {
         return Ok(false);
     }
-    let chunk = file
-        .read_chunk(pos)?
+    let raw = file
+        .read(pos)?
         .ok_or_else(|| invalid("missing copied terrain"))?;
+    let fields = nbt::read_file(&raw, nbt::Limits::uncompressed())
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let fields =
+        level::upgrade::upgrade_nbt_in_memory(fields, crate::filefix::access::DataType::Chunk)?;
+    let chunk = crate::chunk::ChunkData::from_nbt(fields)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(Save::validate_dimension(&chunk, true, dimension).is_ok())
 }
 
@@ -280,7 +286,14 @@ impl Copied {
                 if total > MAX_TOTAL_BYTES {
                     return Err(invalid("copied entity byte limit exceeded"));
                 }
-                let chunk = EntityChunk::from_nbt(pos, decode(&raw)?)?;
+                let raw_fields = decode(&raw)?;
+                let reproducible = !store.in_place_java
+                    || nbt::write_file(&raw_fields).map_err(io::Error::other)? == raw;
+                let fields = level::upgrade::upgrade_nbt_in_memory(
+                    raw_fields,
+                    crate::filefix::access::DataType::EntityChunk,
+                )?;
+                let chunk = EntityChunk::from_nbt(pos, fields)?;
                 if seen.len() + chunk.entity_count() > MAX_ENTITIES {
                     return Err(invalid("copied entity count limit exceeded"));
                 }
@@ -291,10 +304,7 @@ impl Copied {
                 }
                 // Keep external chunks and encodings the NBT reader cannot
                 // reproduce intact. The UUIDs still reserve their identities.
-                if entry.external
-                    || (store.in_place_java
-                        && nbt::write_file(chunk.as_nbt()).map_err(io::Error::other)? != raw)
-                {
+                if entry.external || !reproducible {
                     blocked.insert(pos);
                     blocked_bytes += raw.len();
                     continue;

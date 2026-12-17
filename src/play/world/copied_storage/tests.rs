@@ -539,7 +539,7 @@ fn copied_storage_requires_compatible_version_rows_and_held_java_lock() {
     drop(_replacement);
     assert_eq!(region_bytes(&fixture.directory), before);
     let mut fields = read(&fixture.directory, WEST).into_nbt();
-    fields.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION - 1));
+    fields.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION + 1));
     write(&fixture.directory, WEST, &fields);
     let bytes = region_bytes(&fixture.directory);
     assert!(World::open(&fixture.root, TickRate::default()).is_err());

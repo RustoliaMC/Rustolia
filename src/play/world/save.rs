@@ -598,9 +598,10 @@ impl Save {
             let Some(local) = &overrides else {
                 return Ok(None);
             };
-            if local.data_version != DATA_VERSION
+            if !(1..=DATA_VERSION).contains(&local.data_version)
                 || settings.as_ref().is_some_and(|s| {
-                    s.data_version != DATA_VERSION || !s.dimensions.contains(&dimension.id)
+                    !(1..=DATA_VERSION).contains(&s.data_version)
+                        || !s.dimensions.contains(&dimension.id)
                 })
             {
                 return Err(invalid("unsupported copied dimension metadata"));
@@ -860,23 +861,28 @@ impl Save {
                         return Err(invalid("invalid external play stream"));
                     }
                 }
-                if copied
-                    && !external
-                    && let Some(bytes) = file.read(pos)?
-                {
+                if copied && let Some(bytes) = file.read(pos)? {
                     // Hash precisely the bytes decoded here, including unknown
                     // tags. A second file read could observe a different record.
                     let fields = nbt::read_file(&bytes, nbt::Limits::uncompressed())
                         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                    let fields = crate::level::upgrade::upgrade_nbt_in_memory(
+                        fields,
+                        crate::filefix::access::DataType::Chunk,
+                    )?;
                     let chunk = ChunkData::from_nbt(fields)
                         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                     if chunk.pos() != pos {
                         return Err(invalid("chunk coordinates disagree with the region index"));
                     }
-                    copy = Some((self.copies.clone(), Some(sha256(&bytes))));
+                    if !external {
+                        copy = Some((self.copies.clone(), Some(sha256(&bytes))));
+                    }
                     Some(chunk)
-                } else {
+                } else if !copied {
                     file.read_chunk(pos)?
+                } else {
+                    None
                 }
             } else {
                 None

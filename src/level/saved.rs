@@ -203,7 +203,7 @@ pub(crate) fn read_namespaced(
         read_nbt_file(path, limits, false)
     };
     match read() {
-        Ok(root) => Ok(Some(root)),
+        Ok(root) => Ok(Some(super::upgrade::upgrade_saved_in_memory(path, root)?)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }

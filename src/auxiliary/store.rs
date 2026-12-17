@@ -223,7 +223,11 @@ impl<'a> Auxiliary<'a> {
         let path = checked_dimension(root, dimension, guard)?.join("data");
         check_directory(&path)?;
         check_directory(&path.join("paper"))?;
-        let metadata = crate::level::read_gzip(&path.join("paper/metadata.dat"))?;
+        let metadata_path = path.join("paper/metadata.dat");
+        let metadata = crate::level::upgrade::upgrade_saved_in_memory(
+            &metadata_path,
+            crate::level::read_gzip(&metadata_path)?,
+        )?;
         super::entity::uuid(crate::level::saved::data(&metadata)?, "uuid")
     }
 
@@ -256,6 +260,10 @@ impl<'a> Auxiliary<'a> {
         };
         let root =
             nbt::read_file(&bytes, Limits::uncompressed()).map_err(|e| invalid(e.to_string()))?;
+        let root = crate::level::upgrade::upgrade_nbt_in_memory(
+            root,
+            crate::filefix::access::DataType::EntityChunk,
+        )?;
         let mut chunk = EntityChunk::from_nbt(pos, root)?;
         chunk.source = Some(sha256(&bytes));
         Ok(Some(chunk))
@@ -268,6 +276,10 @@ impl<'a> Auxiliary<'a> {
         };
         let root =
             nbt::read_file(&bytes, Limits::uncompressed()).map_err(|e| invalid(e.to_string()))?;
+        let root = crate::level::upgrade::upgrade_nbt_in_memory(
+            root,
+            crate::filefix::access::DataType::PoiChunk,
+        )?;
         let mut chunk = PoiChunk::from_nbt(pos, root)?;
         chunk.source = Some(sha256(&bytes));
         Ok(Some(chunk))

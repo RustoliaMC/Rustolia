@@ -67,8 +67,17 @@ fn weather_from_current_dimension_preserves_bytes_and_rejects_damaged_records() 
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
     let mut old = weather(true, false);
-    old.insert("DataVersion", Tag::Int(DATA_VERSION - 1));
-    fs::write(&path, nbt::write_file(&old).unwrap()).unwrap();
+    old.insert("DataVersion", Tag::Int(4903));
+    let old_bytes = nbt::write_file(&old).unwrap();
+    fs::write(&path, &old_bytes).unwrap();
+    assert_eq!(
+        dimension.weather().unwrap().unwrap().initial_levels(),
+        (1., 0.)
+    );
+    assert_eq!(fs::read(&path).unwrap(), old_bytes);
+    let mut future = weather(true, false);
+    future.insert("DataVersion", Tag::Int(DATA_VERSION + 1));
+    fs::write(&path, nbt::write_file(&future).unwrap()).unwrap();
     assert!(dimension.weather().is_err());
     for key in [
         "raining",

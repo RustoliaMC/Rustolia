@@ -28,7 +28,70 @@ use std::{
     fs::{self, File},
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
+
+static READ_PIPELINE: OnceLock<SaveUpgradePipeline> = OnceLock::new();
+
+fn read_pipeline() -> io::Result<&'static SaveUpgradePipeline> {
+    if let Some(pipeline) = READ_PIPELINE.get() {
+        return Ok(pipeline);
+    }
+    let built = SaveUpgradePipeline::new().map_err(io::Error::other)?;
+    let _ = READ_PIPELINE.set(built);
+    Ok(READ_PIPELINE.get().expect("initialized read pipeline"))
+}
+
+/// Upgrade an older on-disk SavedData compound in memory to `CURRENT_VERSION`,
+/// matching Vanilla/CanvasMC's lazy on-read DataFixer behavior on worlds whose
+/// `level.dat` is already current while untouched `data/*.dat` files remain at
+/// an earlier DataVersion (e.g. 26.2 = 4903). Future versions (`> CURRENT_VERSION`)
+/// and missing/non-positive versions are returned untouched so callers reject them.
+pub(crate) fn upgrade_saved_in_memory(path: &Path, mut root: Compound) -> io::Result<Compound> {
+    let Some(&Tag::Int(from)) = root.get("DataVersion") else {
+        return Ok(root);
+    };
+    if from <= 0 || from >= CURRENT_VERSION {
+        return Ok(root);
+    }
+    if let Some(name) = path.file_name().and_then(OsStr::to_str)
+        && let Some(kind_name) = saved_kind(path, name)
+    {
+        let kind = DataType::SavedData(kind_name);
+        if filefix_kind(kind).is_ok() || unversioned_saved_payload(kind_name) {
+            let fixer = read_pipeline()?.file_fixer();
+            let Tag::Compound(fixed) =
+                fixer.update(kind, Tag::Compound(root), from, CURRENT_VERSION)?
+            else {
+                return Err(invalid("converted saved data has no compound root"));
+            };
+            root = fixed;
+        }
+    }
+    root.insert("DataVersion", Tag::Int(CURRENT_VERSION));
+    Ok(root)
+}
+
+/// Upgrade an older on-disk Chunk, EntityChunk, PoiChunk, or Player compound in
+/// memory to `CURRENT_VERSION`, matching Vanilla/CanvasMC lazy on-read DataFixer
+/// upgrades. Future (`> CURRENT_VERSION`) or missing/non-positive versions pass
+/// through untouched so callers fail closed.
+pub(crate) fn upgrade_nbt_in_memory(root: Compound, kind: DataType) -> io::Result<Compound> {
+    let Some(&Tag::Int(from)) = root.get("DataVersion") else {
+        return Ok(root);
+    };
+    if from <= 0 || from >= CURRENT_VERSION {
+        return Ok(root);
+    }
+    let fixer = read_pipeline()?.file_fixer();
+    let Tag::Compound(mut fixed) =
+        fixer.update(kind, Tag::Compound(root), from, CURRENT_VERSION)?
+    else {
+        return Err(invalid("converted NBT record has no compound root"));
+    };
+    fixed.insert("DataVersion", Tag::Int(CURRENT_VERSION));
+    Ok(fixed)
+}
 
 const PENDING: &str = ".upgrade-ready";
 const PENDING_CONTENTS: &[u8] = b"Rustolia world upgrade\n";

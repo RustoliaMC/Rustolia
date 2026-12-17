@@ -11,7 +11,7 @@ mod metadata;
 mod mounted;
 pub(crate) use mounted::MountedJava;
 pub(crate) mod saved;
-mod upgrade;
+pub(crate) mod upgrade;
 pub use upgrade::upgrade_world_save;
 mod weather;
 pub use weather::WeatherData;

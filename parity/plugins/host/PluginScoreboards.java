@@ -41,10 +41,12 @@ final class PluginScoreboards {
     PluginScoreboards(LiveHost host, ViewerChanges changes) throws ReflectiveOperationException {
         this.host = host;
         this.changes = changes;
-        // The team codec reads Paper's collision setting even in the standalone host.
+        // The team codec and NMS/Paper classes read GlobalConfiguration sections
+        // even in the standalone host. Populate every ConfigurationPart tree so
+        // nested defaults (misc, proxies, collisions, messages, etc.) are non-null.
         if (GlobalConfiguration.get() == null) {
             var config = new GlobalConfiguration();
-            config.collisions = config.new Collisions();
+            populateConfigurationParts(config);
             var setter = GlobalConfiguration.class.getDeclaredMethod("set", GlobalConfiguration.class);
             setter.setAccessible(true);
             setter.invoke(null, config);
@@ -57,6 +59,28 @@ final class PluginScoreboards {
             .spiedInstance(new CraftScoreboardManager(server, new Board())).defaultAnswer(CALLS_REAL_METHODS));
         main = manager.getMainScoreboard();
         doAnswer(call -> newBoard()).when(manager).getNewScoreboard();
+    }
+
+    private static void populateConfigurationParts(Object target) throws ReflectiveOperationException {
+        for (var field : target.getClass().getDeclaredFields()) {
+            if (java.lang.reflect.Modifier.isStatic(field.getModifiers())) continue;
+            var type = field.getType();
+            if (!io.papermc.paper.configuration.ConfigurationPart.class.isAssignableFrom(type)) continue;
+            field.setAccessible(true);
+            if (field.get(target) != null) continue;
+            Object child;
+            if (type.getEnclosingClass() != null && !java.lang.reflect.Modifier.isStatic(type.getModifiers())) {
+                var ctor = type.getDeclaredConstructor(type.getEnclosingClass());
+                ctor.setAccessible(true);
+                child = ctor.newInstance(target);
+            } else {
+                var ctor = type.getDeclaredConstructor();
+                ctor.setAccessible(true);
+                child = ctor.newInstance();
+            }
+            field.set(target, child);
+            populateConfigurationParts(child);
+        }
     }
 
     CraftScoreboardManager manager() {
