@@ -40,7 +40,6 @@ impl Session<'_> {
                 return Ok(true);
             }
             if let Some((next, chunks)) = self.world.spectator_window(anchor, &self.view)? {
-                self.world.save_chunks()?;
                 self.install_view(next, chunks, at)?;
                 return Ok(true);
             }

@@ -16,8 +16,12 @@ pub(super) struct Delivery {
 
 impl Delivery {
     fn new(light: &crate::lighting::ChunkLight) -> Self {
+        Self::from_packet(LightPacket::new(light))
+    }
+
+    fn from_packet(light: LightPacket) -> Self {
         Self {
-            light: LightPacket::new(light),
+            light,
             chunk: OnceLock::new(),
         }
     }
@@ -241,11 +245,25 @@ impl Session<'_> {
         chunks: &[Arc<ChunkData>],
         inputs: &[Arc<ChunkData>],
     ) -> io::Result<()> {
-        let batch = self.world.lights.batch(inputs);
-        let packets = batch
-            .get_or_init(|| compute_packets(inputs, self.registry, self.world))
-            .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let reusable = self.world.reusable_view_lights(chunks, inputs);
+        let batch;
+        let packets = if let Some(lights) = reusable {
+            std::borrow::Cow::Owned(
+                chunks
+                    .iter()
+                    .zip(lights)
+                    .map(|(chunk, light)| (chunk.pos(), Arc::new(Delivery::from_packet(light))))
+                    .collect::<Packets>(),
+            )
+        } else {
+            batch = self.world.lights.batch(inputs);
+            std::borrow::Cow::Borrowed(
+                batch
+                    .get_or_init(|| compute_packets(inputs, self.registry, self.world))
+                    .as_ref()
+                    .map_err(|error| io::Error::new(error.kind(), error.to_string()))?,
+            )
+        };
         let mut count = 0;
         let mut lids = Vec::new();
         let mut changed = Vec::new();
@@ -329,6 +347,81 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot for world clocks"]
+    fn recenter_reuses_stored_and_published_light_without_computing() -> io::Result<()> {
+        use crate::storage::{Compression, RegionChunk, replace_inline};
+
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let published = ChunkPos::new(3, 0);
+        for x in -3..=4 {
+            for z in -3..=3 {
+                let pos = ChunkPos::new(x, z);
+                let mut chunk = ChunkData::new_flat(pos, -4, 24, &[], "minecraft:plains")
+                    .map_err(io::Error::other)?;
+                if pos != published {
+                    lighting::compute([&chunk], &registry, 24, true)?
+                        .pop()
+                        .unwrap()
+                        .apply(&mut chunk)?;
+                }
+                replace_inline(
+                    dir.path(),
+                    RegionChunk {
+                        chunk: pos,
+                        timestamp: 1,
+                        compression: Compression::Deflate,
+                        bytes: &crate::nbt::write_file(&chunk.into_nbt())
+                            .map_err(io::Error::other)?,
+                    },
+                )?;
+            }
+        }
+        let _fringe = [(-1, -1), (2, -1), (-1, 1), (2, 1)]
+            .into_iter()
+            .map(|(x, z)| world.watch(ChunkPos::new(x, z)))
+            .collect::<io::Result<Vec<_>>>()?;
+        let halo: Vec<_> = (2..=4)
+            .flat_map(|x| (-1..=1).map(move |z| ChunkPos::new(x, z)))
+            .map(|pos| world.resident_column(pos).unwrap())
+            .collect();
+        let lights = lighting::compute(halo.iter().map(Arc::as_ref), &registry, 24, true)?;
+        let packet = LightPacket::new(
+            lights
+                .iter()
+                .find(|light| light.pos() == published)
+                .unwrap(),
+        );
+        world.publish_light(halo.iter(), &lights);
+
+        let settings = PlaySettings::default();
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "LightProbe".into(),
+            id: [1; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let (view, chunks) = world.watch_player(&slot, ChunkPos::new(0, 0), None)?;
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.relight(&chunks)?;
+        assert!(world.lights.0.lock().unwrap().is_empty());
+        session.recenter(ChunkPos::new(1, 0))?;
+        assert!(
+            world.lights.0.lock().unwrap().is_empty(),
+            "recenter requested a computed light batch"
+        );
+        assert_eq!(session.lights[&published].light.update, packet.update);
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn configured_delivery_hides_buried_ore_and_keeps_bypass_frames_plain() -> io::Result<()> {

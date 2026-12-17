@@ -238,3 +238,45 @@ fn corrupt_data_indices_and_invalid_edits_are_rejected() {
         })
     ));
 }
+
+#[test]
+fn single_entry_palette_ignores_redundant_data_array_like_canvas() {
+    let mut raw = empty().into_nbt();
+    blocks(&mut raw).insert("data", Tag::LongArray(vec![0; 256]));
+    let Some(Tag::Compound(biomes)) = section(&mut raw).get_mut("biomes") else {
+        panic!("missing biomes");
+    };
+    biomes.insert("data", Tag::LongArray(vec![0; 1]));
+
+    let mut chunk = ChunkData::from_nbt(raw).expect("single-entry palette with data should load");
+    assert_eq!(*chunk.block(-32, -64, -16).unwrap().name(), "minecraft:air");
+    assert_eq!(*chunk.biome(-32, -64, -16).unwrap(), "minecraft:plains");
+
+    // Unmodified round-trip succeeds without breaking re-reads.
+    let untouched = chunk.clone().into_nbt();
+    let reread = ChunkData::from_nbt(untouched).unwrap();
+    assert_eq!(*reread.block(-17, -49, -1).unwrap().name(), "minecraft:air");
+
+    // Editing expands the palette cleanly, and reverting drops the stale data array.
+    chunk
+        .set_block(-32, -64, -16, BlockState::new("minecraft:stone"))
+        .unwrap();
+    assert_eq!(
+        *chunk.block(-32, -64, -16).unwrap().name(),
+        "minecraft:stone"
+    );
+    assert_eq!(*chunk.block(-31, -64, -16).unwrap().name(), "minecraft:air");
+
+    chunk
+        .set_block(-32, -64, -16, BlockState::new("minecraft:air"))
+        .unwrap();
+    let mut saved = chunk.into_nbt();
+    assert!(blocks(&mut saved).get("data").is_none());
+
+    // Wrong NBT type for data is still rejected even on a 1-entry palette.
+    blocks(&mut saved).insert("data", Tag::Int(1));
+    assert_eq!(
+        ChunkData::from_nbt(saved).unwrap_err(),
+        ChunkError::InvalidField("data")
+    );
+}

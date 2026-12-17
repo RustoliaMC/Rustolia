@@ -2,7 +2,7 @@
 //! Mirrors RegionizedPlayerChunkLoader.wantChunkSent and the client's chunk
 //! batch feedback. No stream job can delay a foreground terrain handshake.
 use super::*;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
@@ -160,11 +160,12 @@ impl Stream {
         center: ChunkPos,
         old: ChunkPos,
         radius: u8,
+        stamp: Stamp,
     ) -> bool {
         if !visible(center, old, radius) {
             return false;
         }
-        self.sent.entry(old).or_default();
+        self.sent.insert(old, stamp);
         true
     }
 
@@ -191,7 +192,8 @@ impl Stream {
             stamp.release_outside(load);
         }
         self.ready.retain(|(_, column)| outer(column.pos));
-        self.jobs.retain(|job| load.covers(job.center));
+        self.jobs
+            .retain(|job| load.covers(job.center) && job.wanted.iter().copied().any(outer));
         self.ready
             .make_contiguous()
             .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
@@ -209,9 +211,36 @@ impl Stream {
             }
         }
         pending.sort_unstable_by_key(|&p| distance(center, p));
+        let priority = |pos| {
+            let (ring, squared, _) = distance(center, pos);
+            (ring, squared)
+        };
+        let job_priority = |job: &Job| {
+            job.wanted
+                .iter()
+                .copied()
+                .filter(|&p| outer(p))
+                .map(priority)
+                .min()
+                .unwrap()
+        };
+        self.jobs.sort_by_cached_key(job_priority);
+        if let Some(near) = pending.iter().copied().find(|&p| {
+            !self
+                .jobs
+                .iter()
+                .any(|job| job.center == load.tile(p) || job.wanted.contains(&p))
+        }) {
+            while self.jobs.len() > MAX_IN_FLIGHT_JOBS / 2
+                && job_priority(self.jobs.last().unwrap()) > priority(near)
+            {
+                self.jobs.pop();
+            }
+        }
         self.waiting = pending.into();
         self.light_job = None;
         self.location = Some((center, radius, load));
+        self.refill = true;
         Ok(())
     }
 
@@ -274,13 +303,20 @@ impl Stream {
         }
         // A biome packet may have gone out to current viewers while
         // these initial columns were waiting on client batch credit.
+        let mut requeued = false;
         self.ready.retain(|(_, column)| {
             if !column.stale_biomes() {
                 return true;
             }
-            self.waiting.push_front(column.pos);
+            self.waiting.push_back(column.pos);
+            requeued = true;
             false
         });
+        if requeued {
+            self.waiting
+                .make_contiguous()
+                .sort_unstable_by_key(|&p| distance(center, p));
+        }
         if progressed {
             self.ready
                 .make_contiguous()
@@ -301,7 +337,7 @@ impl Stream {
             .take_send(self.ready.len().min(self.quota as usize), send_rate))
     }
 
-    fn collect_changes(&mut self, tick: i64) -> Vec<world::Change> {
+    fn collect_changes(&mut self, level: &World, tick: i64) -> Vec<world::Change> {
         if self.last_delta_tick == Some(tick) {
             return Vec::new();
         }
@@ -309,6 +345,9 @@ impl Stream {
         let mut edits = Vec::new();
         let mut stale = Vec::new();
         for (&pos, stamp) in &mut self.sent {
+            if let Some((_, _, load)) = self.location {
+                stamp.attach_core_tile(level, load, pos);
+            }
             match stamp.deltas(pos) {
                 Some(changes) => edits.extend(changes),
                 None if !self.waiting.contains(&pos)
@@ -319,10 +358,14 @@ impl Stream {
                 None => {}
             }
         }
-        if let Some((center, _, _)) = self.location {
-            stale.sort_unstable_by_key(|&pos| distance(center, pos));
+        if !stale.is_empty() {
+            self.waiting.extend(stale);
+            if let Some((center, _, _)) = self.location {
+                self.waiting
+                    .make_contiguous()
+                    .sort_unstable_by_key(|&pos| distance(center, pos));
+            }
         }
-        self.waiting.extend(stale);
         edits
     }
 
@@ -365,43 +408,51 @@ impl Stream {
     }
 
     fn fill_pipeline(&mut self, level: &Arc<World>, load: Load, generate: bool) -> io::Result<()> {
-        let scan = if generate {
-            self.waiting.len()
-        } else {
-            // The simulation loader owns generation in mounted worlds.
-            // Look past unfinished tiles, with a bounded search each tick.
-            self.waiting.len().min(96)
-        };
         // Completed columns use the same per-player budget as queued tiles.
-        while self.jobs.len() + self.ready.len().div_ceil(COLUMNS_PER_TILE) < MAX_IN_FLIGHT_JOBS {
-            let available = |p| !self.jobs.iter().any(|job| job.wanted.contains(&p));
-            let mut candidates = self
-                .waiting
-                .iter()
-                .take(scan)
-                .copied()
-                .filter(|&p| available(p))
-                .map(|p| load.tile(p))
-                .filter(|tile| !self.jobs.iter().any(|job| job.center == *tile));
-            let selected = if generate {
+        let slots = MAX_IN_FLIGHT_JOBS
+            .saturating_sub(self.jobs.len() + self.ready.len().div_ceil(COLUMNS_PER_TILE));
+        if slots == 0 || self.waiting.is_empty() {
+            return Ok(());
+        }
+        let active: HashSet<_> = self.jobs.iter().map(|job| job.center).collect();
+        let claimed: HashSet<_> = self.jobs.iter().flat_map(|job| job.wanted.iter()).collect();
+        let mut seen = active;
+        let available = |p| !claimed.contains(p);
+        let mut candidates = self
+            .waiting
+            .iter()
+            .filter(|&p| available(p))
+            .map(|&p| load.tile(p))
+            .filter(|&center| seen.insert(center));
+        let mut selected = Vec::with_capacity(slots);
+        for _ in 0..slots {
+            let next = if generate {
                 candidates.next()
             } else {
-                level.first_loaded_tile(candidates)
+                level.first_loaded_tile(candidates.by_ref())
             };
-            let Some(tile) = selected else {
-                if !generate && self.jobs.is_empty() {
-                    self.waiting.rotate_left(scan);
-                }
+            let Some(tile) = next else {
                 break;
             };
-            let wanted = self
-                .waiting
-                .iter()
-                .copied()
-                .filter(|&p| load.tile(p) == tile && available(p))
-                .collect();
-            let Some(job) =
-                level.request_stream_terrain(tile, wanted, generate, self.compression)?
+            selected.push(tile);
+        }
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let mut wanted: HashMap<_, Vec<_>> =
+            selected.iter().map(|&tile| (tile, Vec::new())).collect();
+        for &pos in self.waiting.iter().filter(|&p| available(p)) {
+            if let Some(columns) = wanted.get_mut(&load.tile(pos)) {
+                columns.push(pos);
+            }
+        }
+        for tile in selected {
+            let Some(job) = level.request_stream_terrain(
+                tile,
+                wanted.remove(&tile).unwrap(),
+                generate,
+                self.compression,
+            )?
             else {
                 break;
             };
@@ -491,7 +542,7 @@ impl Session<'_> {
         }
         self.stream.relocate(self.conn, &self.view, radius)?;
         let tick = self.slot.tick();
-        for change in self.stream.collect_changes(tick) {
+        for change in self.stream.collect_changes(self.world, tick) {
             send_block_change(self.conn, self.registry, change, |pos| {
                 self.world.resident_column(pos)
             })?;

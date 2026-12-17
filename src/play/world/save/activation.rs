@@ -110,12 +110,28 @@ impl World {
         if cancelled() || self.live.is_stopped() {
             return Ok(None);
         }
+        // Keep the live publication's snapshot ahead of any older Anvil
+        // record. The owner rechecks the publication when it attaches.
+        let mut prepared = Vec::new();
+        let mut disk = Vec::new();
+        for &pos in &wanted {
+            if let Some(cell) = self.dirty.pending(pos) {
+                prepared.push(Prepared {
+                    data: Arc::clone(&cell.read().unwrap()),
+                    editable: true,
+                    generated: false,
+                    copy: None,
+                });
+            } else {
+                disk.push(pos);
+            }
+        }
         let mut regions = LoadRegions::new();
         let split_saved = permit.is_some() && !self.save.is_copy();
         let (saved, probe) = if split_saved {
-            self.save.split_saved_columns(&wanted, &mut regions)?
+            self.save.split_saved_columns(&disk, &mut regions)?
         } else {
-            (Vec::new(), wanted.clone())
+            (Vec::new(), disk)
         };
         let admission = permit.map(streaming::Permit::admission);
         if cancelled() || self.live.is_stopped() {
@@ -124,7 +140,11 @@ impl World {
         if permit.is_some_and(|p| !p.load(wanted.len(), generate)) {
             return Ok(None);
         }
-        let (mut prepared, mut missing) = if split_saved && probe.is_empty() {
+        let (stored, mut missing) = if probe.is_empty() {
+            if !split_saved {
+                self.save.journal.check()?;
+                self.save.check_dimension()?;
+            }
             (Vec::new(), Vec::new())
         } else {
             self.save.read_load_regions(
@@ -134,22 +154,9 @@ impl World {
                 &mut regions,
             )?
         };
-        // Empty flat columns also count as generation. Delay creating
-        // them, and charge no generation for cached or saved FULL data.
-        if !generate || permit.is_some() {
-            missing.retain(|&pos| {
-                let Some(cell) = self.dirty.pending(pos) else {
-                    return true;
-                };
-                prepared.push(Prepared {
-                    data: cell.read().unwrap().clone(),
-                    editable: true,
-                    generated: false,
-                    copy: None,
-                });
-                false
-            });
-        }
+        prepared.extend(stored);
+        // Empty flat columns also count as generation. Charge no generation
+        // for cached, pending or saved FULL data.
         if let Some(permit) = permit {
             if !permit.admit(wanted.len(), if generate { missing.len() } else { 0 }) {
                 return Ok(None);
@@ -217,7 +224,8 @@ impl World {
             if !changed.is_empty() {
                 let changed_columns = wanted
                     .into_iter()
-                    .filter(|&pos| changed.contains(&RegionPos::from(pos)));
+                    .filter(|&pos| changed.contains(&RegionPos::from(pos)))
+                    .filter(|&pos| self.dirty.pending(pos).is_none());
                 #[cfg(test)]
                 REVALIDATED_COLUMNS.set(changed_columns.clone().count());
                 let (current, uncached) = self.save.read_columns(changed_columns, portal)?;
@@ -252,6 +260,53 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crossing_loads_pending_snapshot_ahead_of_stale_anvil() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (world, executor) = World::open(directory.path(), TickRate::default())?;
+        let old_center = ChunkPos::new(0, 0);
+        let next_center = ChunkPos::new(1, 0);
+        let leading = ChunkPos::new(3, 0);
+        world.save.write(&storage::flat_chunk(leading))?;
+        let (loaded, _) = world.watch(leading)?;
+        let dirty = world.dirty.clone();
+        let pending = world.call(leading, move |chunks| {
+            let loaded = chunks.get_mut(&leading).unwrap();
+            let mut edited = (**loaded.chunk.read().unwrap()).clone();
+            edited
+                .set_block(48, 70, 0, BlockState::new("minecraft:gold_block"))
+                .unwrap();
+            let pending = Arc::new(edited);
+            loaded.replace(pending.clone());
+            dirty.mark(leading, loaded);
+            pending
+        })?;
+        drop(loaded);
+        let (old, _) = world.watch(old_center)?;
+        let reserved = world
+            .reserve_columns(
+                next_center,
+                [leading].into_iter(),
+                None,
+                Activation::View { generate: true },
+                None,
+                || false,
+            )?
+            .unwrap();
+        assert!(Arc::ptr_eq(&reserved.prepared[0].data, &pending));
+        drop(reserved);
+        let (next, _) = world.watch_from(next_center, Some(&old))?;
+        assert!(Arc::ptr_eq(&next.chunk(leading).unwrap(), &pending));
+        let disk = world.save.read_columns([leading].into_iter(), None)?.0;
+        assert_eq!(
+            *disk[0].data.block(48, 70, 0).unwrap().name(),
+            "minecraft:air"
+        );
+        assert!(world.dirty.pending(leading).is_some());
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn overlapping_reservations_share_stripes_and_exclude_writers() -> io::Result<()> {
