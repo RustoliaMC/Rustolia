@@ -52,7 +52,7 @@ impl State {
         }
         self.pending.retain(|index| self.visible.contains(index));
         let first = std::mem::take(&mut self.first);
-        if self.pending.is_empty() && added.is_empty() && removed.is_empty() {
+        if !first && self.pending.is_empty() && added.is_empty() && removed.is_empty() {
             return None;
         }
         let nodes = &tree.nodes;
@@ -88,11 +88,21 @@ impl State {
 }
 
 impl Player {
+    pub(in crate::play::game) fn refresh_datapack_advancements(&mut self, session: &Session<'_>) {
+        if let Some(progress) = &mut self.advancements
+            && let Some(tree) = session.world.active_advancements()
+            && progress.replace_tree(tree)
+        {
+            session.slot.attach_advancements(progress.live.clone());
+        }
+    }
+
     pub(in crate::play::game) fn flush_advancements(
         &mut self,
         session: &mut Session<'_>,
         show: bool,
     ) -> io::Result<()> {
+        self.refresh_datapack_advancements(session);
         if let Some(progress) = &self.advancements {
             let tree = progress.tree.clone();
             let live = progress.live.clone();

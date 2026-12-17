@@ -162,6 +162,7 @@ pub enum CommandKind {
     Data,
     DataPack,
     Reload,
+    Function,
     Raid,
     Item,
     Loot,
@@ -229,6 +230,7 @@ pub enum Command {
     WaypointList,
     DataPack(DataPackCommand),
     Reload,
+    Function(FunctionCall),
     TeleportTo {
         target: Option<String>,
         destination: String,
@@ -434,6 +436,10 @@ impl CommandSet {
         Self((1 << (CommandKind::Help as u32 + 1)) - 1).without(CommandKind::Raid)
     }
 
+    pub(crate) const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
     pub fn only(kinds: &[CommandKind]) -> Self {
         Self(kinds.iter().fold(0, |bits, &kind| bits | 1 << kind as u32))
     }
@@ -546,6 +552,7 @@ impl CommandSet {
             (Raid, "/raid <start|stop|check|sound|spawnleader|setomen|glow> ..."),
             (Recipe, "/recipe <give|take> <@s|@a|player> <recipe|*>"),
             (Reload, "/reload"),
+            (Function, "/function <id|#tag> [with <compound|storage id [path]>]"),
             (
                 RegionBar,
                 "/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]",
@@ -693,6 +700,7 @@ impl CommandSet {
                 Ok(Command::SetWorldSpawn { pos, rotation })
             }
             CommandKind::DataPack => parse_datapack(args).map(Command::DataPack),
+            CommandKind::Function => FunctionCall::parse(args).map(Command::Function),
             CommandKind::Reload if args.is_empty() => Ok(Command::Reload),
             CommandKind::Data => data::parse(args)
                 .map(|request| Command::Data(Box::new(request)))
@@ -925,6 +933,7 @@ impl CommandSet {
             "data" => Data,
             "datapack" => DataPack,
             "reload" => Reload,
+            "function" => Function,
             "item" => Item,
             "loot" => Loot,
             "attribute" => Attribute,
@@ -1023,6 +1032,58 @@ impl CommandSet {
             _ => Err(UNKNOWN),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FunctionCall {
+    pub id: crate::data_core::Identifier,
+    pub tag: bool,
+    pub arguments: FunctionArguments,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FunctionArguments {
+    None,
+    Compound(crate::nbt::Compound),
+    Storage { id: String, path: Option<String> },
+}
+
+impl FunctionCall {
+    fn parse(input: &str) -> Result<Self, CommandError> {
+        const USAGE: CommandError =
+            CommandError("Usage: /function <id|#tag> [with <compound|storage id [path]>]");
+        let (target, tail) = input.split_once(' ').unwrap_or((input, ""));
+        let tag = target.starts_with('#');
+        let id = crate::data_core::Identifier::parse(target.strip_prefix('#').unwrap_or(target))
+            .map_err(|_| USAGE)?;
+        let tail = tail.trim();
+        let arguments = if tail.is_empty() {
+            FunctionArguments::None
+        } else {
+            let args = tail.strip_prefix("with ").unwrap_or(tail).trim_start();
+            if let Some(storage) = args.strip_prefix("storage ") {
+                let storage = storage.trim_start();
+                let (id, path) = storage.split_once(' ').unwrap_or((storage, ""));
+                let id = crate::data_core::Identifier::parse(id)
+                    .map_err(|_| USAGE)?
+                    .to_string();
+                FunctionArguments::Storage {
+                    id,
+                    path: (!path.trim().is_empty()).then(|| path.trim().into()),
+                }
+            } else {
+                FunctionArguments::Compound(crate::nbt::snbt::compound(args).map_err(|_| USAGE)?)
+            }
+        };
+        Ok(Self { id, tag, arguments })
+    }
+}
+
+pub(crate) fn function_command_root(input: &str) -> bool {
+    let root = input.split_ascii_whitespace().next().unwrap_or_default();
+    CommandSet::all()
+        .root_kind(root.strip_prefix("minecraft:").unwrap_or(root))
+        .is_some()
 }
 
 fn parse_datapack(args: &str) -> Result<DataPackCommand, CommandError> {

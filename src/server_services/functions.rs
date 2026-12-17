@@ -120,6 +120,58 @@ fn file_id(file: &ResourceId, prefix: &str, suffix: &str) -> Option<ResourceId> 
 }
 
 impl<S: ExecutionSource> ServerFunctionLibrary<S> {
+    pub(crate) fn from_datapacks(
+        overlay: &crate::datapack::DataPackOverlay,
+        compiler: &impl FunctionCompiler<S>,
+        source: &S,
+    ) -> Self {
+        let mut library = Self::default();
+        for id in overlay.function_ids() {
+            let name = id.to_string();
+            let Some(lines) = overlay.function_lines(&name) else {
+                continue;
+            };
+            match CommandFunction::from_lines(&name, compiler, source, lines) {
+                Ok(function) => {
+                    library.functions.insert(
+                        name.parse().expect("validated function ID"),
+                        Arc::new(function),
+                    );
+                }
+                Err(error) => eprintln!("Ignoring function {name}: {error}"),
+            }
+        }
+        for key in overlay.tag_keys() {
+            let Some(path) = key.path().strip_prefix("function/") else {
+                continue;
+            };
+            let name = format!("{}:{path}", key.namespace());
+            match overlay.resolve_tag_with("function", &name, |id| {
+                id.to_string()
+                    .parse::<ResourceId>()
+                    .is_ok_and(|id| library.functions.contains_key(&id))
+            }) {
+                Ok(Some(values)) => {
+                    let functions = values
+                        .iter()
+                        .filter_map(|id| {
+                            library
+                                .functions
+                                .get(&id.to_string().parse::<ResourceId>().ok()?)
+                                .cloned()
+                        })
+                        .collect();
+                    library
+                        .tags
+                        .insert(name.parse().expect("validated function tag"), functions);
+                }
+                Ok(None) => {}
+                Err(error) => eprintln!("Ignoring function tag #{name}: {error}"),
+            }
+        }
+        library
+    }
+
     /// Compile against the supplied permission-scoped source, then publish the functions and tags together.
     pub fn reload(
         &mut self,
@@ -340,7 +392,17 @@ impl<S: ExecutionSource> ServerFunctionManager<S> {
         sender: S,
         context: &mut ExecutionContext<S>,
     ) -> Result<QueueOutcome, FunctionInstantiationException> {
-        let instantiated = function.instantiate(None, compiler)?;
+        Self::execute_with_arguments(function, compiler, sender, context, None)
+    }
+
+    pub(crate) fn execute_with_arguments(
+        function: &CommandFunction<S>,
+        compiler: &impl FunctionCompiler<S>,
+        sender: S,
+        context: &mut ExecutionContext<S>,
+        arguments: Option<&crate::nbt::Compound>,
+    ) -> Result<QueueOutcome, FunctionInstantiationException> {
+        let instantiated = function.instantiate(arguments, compiler)?;
         context.queue_initial_function_call(instantiated, sender, CommandResultCallback::EMPTY);
         Ok(context.run_command_queue())
     }

@@ -16,7 +16,7 @@ pub(crate) struct Unlock {
     water: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RecipeUnlocks {
     items: HashMap<String, Vec<String>>,
     occupied: Vec<(usize, String)>,
@@ -32,6 +32,24 @@ impl RecipeBook {
 }
 
 impl RecipeUnlocks {
+    pub(crate) fn retain(&mut self, retain: impl Fn(&str) -> bool) {
+        for names in self.items.values_mut() {
+            names.retain(|name| retain(name));
+        }
+        self.occupied.retain(|(_, name)| retain(name));
+        self.tick.retain(|name| retain(name));
+        self.water.retain(|name| retain(name));
+        self.count = self
+            .items
+            .values()
+            .flatten()
+            .chain(self.occupied.iter().map(|(_, name)| name))
+            .chain(&self.tick)
+            .chain(&self.water)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+    }
+
     pub(crate) fn add(
         &mut self,
         recipe: &str,

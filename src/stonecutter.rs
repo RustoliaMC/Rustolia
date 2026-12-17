@@ -38,16 +38,18 @@ struct Rule {
     count: u8,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OptionDisplay {
     pub recipe: String,
     pub result: Item,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stonecutters {
     inputs: HashMap<String, Vec<OptionDisplay>>,
     update: Vec<u8>,
+    properties: Vec<u8>,
+    recipes: Vec<(Vec<String>, OptionDisplay)>,
 }
 
 impl Stonecutters {
@@ -119,6 +121,8 @@ impl Stonecutters {
             }
         }
 
+        let properties = update.clone();
+        let mut recipes = Vec::new();
         put_varint(&mut update, data.rules.len());
         let mut inputs = HashMap::<String, Vec<OptionDisplay>>::new();
         let mut names = HashSet::new();
@@ -139,12 +143,90 @@ impl Stonecutters {
             put_varint(&mut update, id(&rule.output)?);
             put_varint(&mut update, usize::from(rule.count));
             update.extend([0, 0]);
-            inputs.entry(rule.input).or_default().push(OptionDisplay {
+            let option = OptionDisplay {
                 recipe: rule.name,
                 result,
-            });
+            };
+            recipes.push((vec![rule.input.clone()], option.clone()));
+            inputs.entry(rule.input).or_default().push(option);
         }
-        Ok(Self { inputs, update })
+        Ok(Self {
+            inputs,
+            update,
+            properties,
+            recipes,
+        })
+    }
+
+    pub fn with_datapacks(
+        &self,
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> Self {
+        use crate::crafting::{ingredient_names, recipe_result, recipe_retained};
+        let Some(display) = registry.id("minecraft:slot_display", "minecraft:item_stack") else {
+            return self.clone();
+        };
+        let definitions = overlay.custom_recipes();
+        let mut recipes = Vec::new();
+        for (id, raw) in &definitions {
+            if raw["type"] != "minecraft:stonecutting" {
+                continue;
+            }
+            match ingredient_names(&raw["ingredient"], overlay, registry).and_then(|names| {
+                let result = recipe_result(&raw["result"], registry)?;
+                Ok((
+                    names,
+                    OptionDisplay {
+                        recipe: id.to_string(),
+                        result,
+                    },
+                ))
+            }) {
+                Ok(recipe) => recipes.push(recipe),
+                Err(error) => eprintln!("Ignoring stonecutting recipe {id}: {error}"),
+            }
+        }
+        recipes.extend(
+            self.recipes
+                .iter()
+                .filter(|(_, option)| {
+                    let replaced = crate::data_core::Identifier::parse(&option.recipe)
+                        .is_ok_and(|id| definitions.contains_key(&id));
+                    recipe_retained(overlay, &option.recipe, replaced)
+                })
+                .cloned(),
+        );
+        let mut update = self.properties.clone();
+        put_varint(&mut update, recipes.len());
+        let mut inputs = HashMap::<String, Vec<OptionDisplay>>::new();
+        for (names, option) in &recipes {
+            put_varint(&mut update, names.len() + 1);
+            for name in names {
+                put_varint(
+                    &mut update,
+                    registry
+                        .id("minecraft:item", name)
+                        .expect("validated ingredient") as usize,
+                );
+                inputs.entry(name.clone()).or_default().push(option.clone());
+            }
+            put_varint(&mut update, display as usize);
+            put_varint(
+                &mut update,
+                registry
+                    .id("minecraft:item", &option.result.id)
+                    .expect("validated result") as usize,
+            );
+            put_varint(&mut update, usize::from(option.result.count));
+            update.extend([0, 0]);
+        }
+        Self {
+            inputs,
+            update,
+            properties: self.properties.clone(),
+            recipes,
+        }
     }
 
     pub fn options(&self, item: &Item) -> &[OptionDisplay] {

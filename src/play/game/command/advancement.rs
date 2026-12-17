@@ -10,8 +10,8 @@ use std::io;
 use std::sync::Arc;
 use team::{Arg, Reply, argument_error, failure, string};
 
-pub(super) fn catalog(worlds: Option<&Worlds>) -> Option<&Advancements> {
-    worlds?.levels.first()?.settings.advancements.as_deref()
+pub(super) fn catalog(worlds: Option<&Worlds>) -> Option<Arc<Advancements>> {
+    worlds?.primary().active_advancements()
 }
 
 pub(in crate::play) struct Selection {
@@ -94,7 +94,7 @@ pub(in crate::play) fn action(
     scope: AdvancementScope,
 ) -> Result<mailbox::Action, Reply> {
     let tree = catalog(Some(worlds)).ok_or_else(|| failure("Advancements are unavailable"))?;
-    let ids = selected(tree, &scope)?;
+    let ids = selected(&tree, &scope)?;
     let single = if let [id] = ids.as_slice() {
         tree.get(id).map(label)
     } else {

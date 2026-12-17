@@ -15,7 +15,7 @@ pub const PLACE_GHOST_RECIPE: u32 = 64;
 pub const RECIPE_BOOK_ADD: u32 = 75;
 pub const RECIPE_BOOK_REMOVE: u32 = 76;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct CraftingDisplay {
     pub id: u32,
     pub recipe: String,
@@ -80,7 +80,7 @@ pub fn book_remove(entries: &[&CraftingDisplay]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Displays {
     entries: Vec<CraftingDisplay>,
     ranges: HashMap<String, Range<usize>>,
@@ -102,6 +102,17 @@ impl RecipeBook {
 }
 
 impl Displays {
+    pub(super) fn retain(&mut self, retain: impl Fn(&str) -> bool) {
+        self.entries.retain(|entry| retain(&entry.recipe));
+        self.ranges.clear();
+        for (index, entry) in self.entries.iter().enumerate() {
+            self.ranges
+                .entry(entry.recipe.clone())
+                .and_modify(|range| range.end = index + 1)
+                .or_insert(index..index + 1);
+        }
+    }
+
     fn lookup(&self, id: u32) -> Option<&CraftingDisplay> {
         let index = self
             .entries

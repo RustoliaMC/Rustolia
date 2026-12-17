@@ -4,6 +4,7 @@
 
 pub(crate) mod archaeology;
 mod barter;
+mod datapack;
 pub(crate) mod fishing;
 pub(crate) mod gift;
 mod read;
@@ -39,38 +40,40 @@ fn simple_container(name: &str) -> bool {
     ) || crate::chunk::WoodenShelf::named(name)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LootTables {
     blocks: HashMap<String, BlockTable>,
+    datapacks: Option<std::sync::Arc<datapack::Tables>>,
+    live: Option<crate::play::ActivePackTable<Self>>,
     item_tags: HashMap<String, HashSet<String>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct BlockTable {
     pools: Vec<Pool>,
     modifiers: Vec<Modifier>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Pool {
     condition: Condition,
     entry: Entry,
     modifiers: Vec<Modifier>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Entry {
     condition: Condition,
     kind: Kind,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Kind {
     Item(String, Vec<Modifier>),
     Alternatives(Vec<Entry>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Condition {
     Always,
     EntityPresent,
@@ -85,13 +88,13 @@ enum Condition {
     TableBonus(String, Vec<f32>),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Modifier {
     condition: Condition,
     operation: Operation,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Operation {
     ExplosionDecay,
     SetCount {
@@ -108,14 +111,14 @@ enum Operation {
     },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Count {
     Constant(i32),
     Uniform(i32, i32),
     Binomial(i32, f32),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Formula {
     Ore,
     Uniform(i32),
@@ -352,12 +355,27 @@ impl LootTables {
         actor: Harvester,
         survival: Option<f32>,
     ) -> Option<Vec<Item>> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.harvest(registry, block, tool, random, actor, survival);
+        }
         if registry.protocol_version() != VERSION || registry.data_version() != DATA_VERSION as u32
         {
             return None;
         }
         let id = registry.block_id(block)?;
         let state = registry.block_state(id)?;
+        let (namespace, path) = state.name.split_once(':')?;
+        let table = format!("{namespace}:blocks/{path}");
+        if let Some(datapacks) = &self.datapacks
+            && datapacks.has_table(&table)
+        {
+            if actor == Harvester::Player && !Self::eligible(registry, id, state, tool)? {
+                return Some(Vec::new());
+            }
+            return datapacks
+                .roll(&table, registry, random?, Some(state), tool, survival, None)
+                .ok();
+        }
         if state.name == "minecraft:spawner" || crate::chunk::brush::is_brushable(block) {
             return Some(Vec::new());
         }

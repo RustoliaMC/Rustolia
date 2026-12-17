@@ -569,8 +569,8 @@ impl CommandSet {
             Some(CommandKind::Raid) => Candidates::prefix(input, args, super::raid::ACTIONS),
             Some(CommandKind::Recipe) => suggest_recipe(input, args, players, std::iter::empty()),
             Some(CommandKind::DataPack) => match args.split_once(' ') {
-                None => Candidates::prefix(input, args, ["list"]),
-                Some(("list", tail)) => Candidates::prefix(input, tail, ["enabled"]),
+                None => Candidates::prefix(input, args, ["list", "enable", "disable"]),
+                Some(("list", tail)) => Candidates::prefix(input, tail, ["enabled", "available"]),
                 _ => Candidates::default(),
             },
             Some(CommandKind::Data) => suggest_data(input, args, &[], players, registry),

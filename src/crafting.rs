@@ -14,8 +14,10 @@ mod firework_recipe;
 pub mod fireworks;
 mod place;
 pub(crate) use place::arrange_cooking;
+mod datapack;
 pub(crate) mod pot;
 mod read;
+pub(crate) use datapack::{ingredient_names, recipe_result, recipe_retained};
 mod unlocks;
 pub use unlocks::RecipeUnlocks;
 pub(crate) use unlocks::Unlock;
@@ -43,9 +45,11 @@ pub struct Craft {
     pub dropped: Vec<Item>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct RecipeBook {
     recipes: Vec<Recipe>,
+    generation: u64,
+    live: Option<crate::play::ActivePackTable<Self>>,
     by_count: [Vec<usize>; 10],
     unavailable: Vec<String>,
     displays: display::Displays,
@@ -73,14 +77,14 @@ impl Ingredient {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Pattern {
     width: usize,
     height: usize,
     slots: Vec<Option<Ingredient>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Recipe {
     name: String,
     rule: Rule,
@@ -89,9 +93,9 @@ struct Recipe {
 /// A menu's last matching holder within its immutable recipe book. This
 /// is an index in the manager's order, separate from recipe display IDs.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RecipeHint(usize);
+pub(crate) struct RecipeHint(u64, usize);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Rule {
     Shaped {
         pattern: Pattern,
@@ -573,10 +577,13 @@ impl RecipeBook {
     }
 
     pub(crate) fn hint(&self, name: &str) -> Option<RecipeHint> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.hint(name);
+        }
         self.recipes
             .iter()
             .position(|recipe| recipe.name == name)
-            .map(RecipeHint)
+            .map(|index| RecipeHint(self.generation, index))
     }
 
     pub(crate) fn preview_known(
@@ -587,15 +594,22 @@ impl RecipeBook {
         known: Option<&std::collections::BTreeSet<String>>,
         current: &mut Option<RecipeHint>,
     ) -> io::Result<Option<Craft>> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.preview_known(grid, registry, maps, known, current);
+        }
         let input = Input::read(grid, registry)?;
         // RecipeManager.getRecipeFor first tries the supplied holder, then
         // scans in normal order. A workbench placement of decorated_pot_simple
         // or firework_rocket_simple can win over an earlier special recipe.
-        let first = current.take().map(|hint| hint.0).filter(|&i| {
-            self.recipes
-                .get(i)
-                .is_some_and(|r| r.rule.counts().contains(&input.count))
-        });
+        let first = current
+            .take()
+            .filter(|hint| hint.0 == self.generation)
+            .map(|hint| hint.1)
+            .filter(|&i| {
+                self.recipes
+                    .get(i)
+                    .is_some_and(|r| r.rule.counts().contains(&input.count))
+            });
         let others = self.by_count[input.count]
             .iter()
             .copied()
@@ -615,7 +629,7 @@ impl RecipeBook {
                 }
                 // CraftingMenu stores the current holder even before the
                 // recipe book permits the player to take the result.
-                *current = Some(RecipeHint(index));
+                *current = Some(RecipeHint(self.generation, index));
                 // RecipeCraftingHolder.setRecipeUsed checks the winner,
                 // without searching for a second matching recipe. These
                 // are the NormalCraftingRecipe types, even on snapshots

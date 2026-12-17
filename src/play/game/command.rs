@@ -15,6 +15,7 @@ pub(in crate::play) mod execute;
 mod experience;
 pub(in crate::play) mod fill;
 pub(in crate::play) mod forceload;
+pub(in crate::play) mod functions;
 mod give;
 pub(in crate::play) mod item;
 pub(in crate::play) mod locate;
@@ -84,7 +85,7 @@ pub enum PluginCommand {
 
 /// Match the dedicated command requirements. The local spawn shortcut
 /// is available alongside public help, messaging and trigger.
-pub(super) fn available(world: &World, level: Option<u8>, regionbar: bool) -> CommandSet {
+pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bool) -> CommandSet {
     use CommandKind::*;
     if level.is_some_and(|level| level < 2) {
         let mut commands = CommandSet::only(&[Spawn, Help, Message, Emote, TeamMessage, Trigger]);
@@ -149,6 +150,7 @@ pub(super) fn available(world: &World, level: Option<u8>, regionbar: bool) -> Co
         Data,
         DataPack,
         Reload,
+        Function,
         Difficulty,
         Stopwatch,
         Summon,
@@ -365,11 +367,50 @@ impl Session<'_> {
                 }
                 commands.entity_tag_suggestions(id, input, prefix, &names)
             }
+            None if commands.contains(CommandKind::DataPack)
+                && let Some((action, prefix)) = body
+                    .strip_prefix("datapack ")
+                    .and_then(|args| args.split_once(' '))
+                && matches!(action, "enable" | "disable")
+                && !prefix.contains(' ') =>
+            {
+                let world = self
+                    .worlds
+                    .map_or(self.world, |worlds| worlds.primary().as_ref());
+                let names = world.pack_selection().map_or_else(
+                    |_| Vec::new(),
+                    |packs| {
+                        let ids = if action == "enable" {
+                            packs.available
+                        } else {
+                            packs.enabled
+                        };
+                        ids.into_iter()
+                            .filter(|id| id != "vanilla")
+                            .map(|id| format!("{id:?}"))
+                            .collect()
+                    },
+                );
+                commands.entity_tag_suggestions(id, input, prefix, &names)
+            }
+            None if commands.contains(CommandKind::Function)
+                && let Some(prefix) = body.strip_prefix("function ")
+                && !prefix.contains(' ') =>
+            {
+                let library = self.world.function_library();
+                let names = library
+                    .functions()
+                    .keys()
+                    .map(ToString::to_string)
+                    .chain(library.tag_names().map(|id| format!("#{id}")))
+                    .collect::<Vec<_>>();
+                commands.entity_tag_suggestions(id, input, prefix, &names)
+            }
             None if commands.contains(CommandKind::Advancement)
                 && body.starts_with("advancement ") =>
             {
                 advancement::catalog(self.worlds).and_then(|tree| {
-                    commands.advancement_suggestions(id, input, &self.slot.names(), tree)
+                    commands.advancement_suggestions(id, input, &self.slot.names(), &tree)
                 })
             }
             None if commands.private_message(body) => {
@@ -660,6 +701,32 @@ impl Player {
                 return Ok(());
             }
         }
+        self.execute_native_command(session, input, commands, &mut functions::Run::default())
+    }
+
+    pub(super) fn run_datapack_function(
+        &mut self,
+        session: &mut Session<'_>,
+        call: crate::commands::FunctionCall,
+        run: &mut functions::Run,
+    ) -> io::Result<usize> {
+        let library = session.world.function_library();
+        let lines = functions::lines(&library, call, session.worlds, run)?;
+        let commands = for_mounts(available(session.world, Some(2), false), session.worlds)
+            .without(CommandKind::DataPack)
+            .without(CommandKind::Reload);
+        run.dispatch(&lines, |line, run| {
+            self.execute_native_command(session, line, commands, run)
+        })
+    }
+
+    fn execute_native_command(
+        &mut self,
+        session: &mut Session<'_>,
+        input: &str,
+        commands: CommandSet,
+        run: &mut functions::Run,
+    ) -> io::Result<()> {
         let command = match commands.parse_for_dispatch(input, self.pose.pos, session.registry) {
             Ok(command) => command,
             Err(error) => {
@@ -674,7 +741,7 @@ impl Player {
                 return session.message(&error.plain().to_string());
             }
         };
-        if command.uses_selector(input) && !message::selectors(session)? {
+        if command.uses_selector(input) && !run.is_nested() && !message::selectors(session)? {
             return session.command_reply(team::argument_error(
                 "argument.entity.selector.not_allowed",
                 Vec::new(),
@@ -707,6 +774,13 @@ impl Player {
                     .map_or(session.world, |worlds| worlds.primary().as_ref());
                 session.command_reply(datapack::reload(world))
             }
+            Command::Function(call) if run.is_nested() => {
+                self.run_datapack_function(session, call, run).map(|_| ())
+            }
+            Command::Function(call) => match self.run_datapack_function(session, call, run) {
+                Ok(count) => session.message(&format!("Executed {count} function commands")),
+                Err(error) => session.message(&error.to_string()),
+            },
             Command::Data(request) => data::player(self, session, *request),
             Command::Loot(request) => item::loot::player(self, session, *request),
             Command::Item(request) => item::player(self, session, *request),
@@ -905,7 +979,7 @@ impl Player {
             },
             Command::BossBar(action) => session.bossbar(action),
             Command::Team(action) => session.team(action),
-            Command::Scoreboard(action) => session.scoreboard(action),
+            Command::Scoreboard(action) => session.scoreboard(action, run.is_nested()),
             Command::Trigger { objective, action } => session.trigger(objective, action),
             Command::Stopwatch(action) => {
                 let reply = session.time.stopwatch(session.world, action)?;

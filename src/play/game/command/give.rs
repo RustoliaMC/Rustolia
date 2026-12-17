@@ -86,7 +86,7 @@ fn reject(session: &mut Session<'_>, receipt: Option<&Receipt>, text: &str) -> i
 }
 
 impl Player {
-    pub(super) fn apply_give(
+    pub(in crate::play::game) fn apply_give(
         &mut self,
         session: &mut Session<'_>,
         item: Option<Item>,

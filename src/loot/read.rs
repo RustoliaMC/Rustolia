@@ -66,6 +66,7 @@ impl LootTables {
         Ok(Self {
             blocks,
             item_tags: dump.item_tags,
+            ..Self::default()
         })
     }
 }

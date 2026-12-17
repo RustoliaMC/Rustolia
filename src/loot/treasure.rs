@@ -68,6 +68,8 @@ impl ChestTable {
     }
 }
 
+pub(crate) use shuffle::fill as fill_datapack_slots;
+
 /// VanillaChestLoot.JUNGLE_TEMPLE_DISPENSER. The pool's sole item has
 /// weight 30, so LootPool skips the selection draw on both possible rolls.
 pub(crate) fn jungle_dispenser(random: &mut impl RandomSource) -> io::Result<Vec<Option<Item>>> {

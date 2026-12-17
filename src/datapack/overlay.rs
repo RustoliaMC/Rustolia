@@ -247,6 +247,44 @@ impl DataPackOverlay {
             .any(|filter| blocked(filter, directory, id, ".json"))
     }
 
+    pub(crate) fn custom_recipes(&self) -> BTreeMap<&Identifier, &Value> {
+        self.below_vanilla
+            .recipes
+            .iter()
+            .filter(|(id, _)| {
+                self.filters_vanilla("recipe", id) || !VANILLA.recipes.contains_key(id)
+            })
+            .chain(&self.custom.recipes)
+            .collect()
+    }
+
+    pub(crate) fn custom_loot_tables(&self) -> BTreeMap<&Identifier, &Value> {
+        self.below_vanilla
+            .loot
+            .iter()
+            .filter(|(id, _)| {
+                self.filters_vanilla("loot_table", id) || !VANILLA.loot.contains_key(id)
+            })
+            .chain(&self.custom.loot)
+            .collect()
+    }
+
+    pub(crate) fn custom_predicates(&self) -> BTreeMap<&Identifier, &Value> {
+        self.below_vanilla
+            .predicates
+            .iter()
+            .chain(&self.custom.predicates)
+            .collect()
+    }
+
+    pub(crate) fn function_ids(&self) -> BTreeSet<&Identifier> {
+        self.below_vanilla
+            .functions
+            .keys()
+            .chain(self.custom.functions.keys())
+            .collect()
+    }
+
     pub fn recipe_json(&self, id: &str) -> Option<&Value> {
         let id = Identifier::parse(id).ok()?;
         self.custom

@@ -44,6 +44,62 @@ struct State {
 }
 
 impl Progress {
+    fn replace_tree(&mut self, tree: Arc<Advancements>) -> bool {
+        if Arc::ptr_eq(&tree, &self.tree) {
+            return false;
+        }
+        let mut previous = self.live.state.lock().unwrap();
+        let mut state = State {
+            first: true,
+            layout_changed: true,
+            original: previous.original.clone(),
+            source: previous.source,
+            writable: previous.writable,
+            dirty: previous.dirty,
+            ..State::default()
+        };
+        let mut remap = HashMap::new();
+        for (old_index, node) in self.tree.nodes.iter().enumerate() {
+            let Some(&index) = tree.index.get(&node.id) else {
+                continue;
+            };
+            remap.insert(old_index, index);
+            let Some(old_times) = previous.obtained.get(&old_index) else {
+                continue;
+            };
+            let definition = &tree.nodes[index];
+            let times = definition
+                .criteria
+                .iter()
+                .map(|key| {
+                    node.criteria
+                        .iter()
+                        .position(|old| old == key)
+                        .and_then(|at| old_times[at])
+                })
+                .collect::<Vec<_>>();
+            if definition.complete(&times) {
+                state.completed.insert(index);
+            }
+            state.obtained.insert(index, times);
+        }
+        state.rewards.extend(
+            previous
+                .rewards
+                .drain(..)
+                .filter_map(|(index, decision)| Some((*remap.get(&index)?, decision))),
+        );
+        drop(previous);
+        self.selected = self.selected.and_then(|index| remap.get(&index).copied());
+        self.live = Arc::new(LiveProgress {
+            tree: tree.clone(),
+            state: Mutex::new(state),
+            events: self.live.events.clone(),
+        });
+        self.tree = tree;
+        true
+    }
+
     pub(super) fn done(&self, id: &str) -> bool {
         self.tree
             .index
@@ -270,6 +326,36 @@ impl Player {
         if !node.recipes.is_empty() {
             self.award_recipes(session, node.recipes.iter().map(String::as_str))?;
         }
+        for table in &node.loot {
+            let items = session.world.roll_datapack_loot(table).unwrap_or_else(|| {
+                session.world.roll_named_loot(
+                    &crate::commands::loot::Table::Named(table.clone()),
+                    self.pose.pos.map(|coordinate| coordinate.floor() as i32),
+                    false,
+                )
+            });
+            match items {
+                Ok(items) => {
+                    for item in items {
+                        let count = u32::from(item.count);
+                        self.apply_give(session, Some(item), count, None)?;
+                    }
+                }
+                Err(error) => eprintln!("Advancement {} loot {table}: {error}", node.id),
+            }
+        }
+        if let Some(id) = &node.function {
+            let call = crate::commands::FunctionCall {
+                id: id.clone(),
+                tag: false,
+                arguments: crate::commands::FunctionArguments::None,
+            };
+            if let Err(error) =
+                self.run_datapack_function(session, call, &mut command::functions::Run::default())
+            {
+                eprintln!("Advancement {} reward function {id}: {error}", node.id);
+            }
+        }
         if announce && node.hidden.is_some() && session.level_time.rules().show_advancement_messages
         {
             let mut body = if let Some(bytes) = customized {
@@ -314,6 +400,7 @@ impl Player {
         session: &mut Session<'_>,
         key: &str,
     ) -> io::Result<()> {
+        self.refresh_datapack_advancements(session);
         let Some(progress) = &self.advancements else {
             return Ok(());
         };
@@ -333,6 +420,7 @@ impl Player {
         index: usize,
         occupied: usize,
     ) -> io::Result<()> {
+        self.refresh_datapack_advancements(session);
         let Some(progress) = &self.advancements else {
             return Ok(());
         };
@@ -368,6 +456,7 @@ impl Player {
         tick: bool,
         water: bool,
     ) -> io::Result<()> {
+        self.refresh_datapack_advancements(session);
         let Some(progress) = &self.advancements else {
             return Ok(());
         };
@@ -407,4 +496,42 @@ fn cancelled_advancement_grant_discards_tentative_progress() {
     assert!(state.pending.is_empty());
     assert!(state.rewards.is_empty());
     assert!(!state.dirty);
+}
+
+#[test]
+fn datapack_advancements_progress_survives_a_reindexed_reload() {
+    let tree = Arc::new(Advancements::single_test_definition());
+    let mut state = State::default();
+    state.record(&tree.nodes[0], (0, 0), Some(1234));
+    let mut progress = Progress {
+        live: Arc::new(LiveProgress {
+            tree: tree.clone(),
+            state: Mutex::new(state),
+            events: None,
+        }),
+        tree: tree.clone(),
+        selected: Some(0),
+        entered_nether: None,
+        structure: None,
+    };
+    let mut overlay = (*tree).clone();
+    let mut inserted = overlay.nodes[0].clone();
+    inserted.id = "test:new".into();
+    overlay.nodes.insert(0, inserted);
+    overlay.index.insert("test:new".into(), 0);
+    overlay.index.insert("test:advancement".into(), 1);
+    assert!(progress.replace_tree(Arc::new(overlay)));
+    assert_eq!(progress.selected, Some(1));
+    assert_eq!(
+        progress.live.snapshot("test:advancement"),
+        Some((true, vec![Some(1234)]))
+    );
+    assert_eq!(
+        progress.live.snapshot("test:new"),
+        Some((false, vec![None]))
+    );
+    let state = progress.live.state.lock().unwrap();
+    assert!(state.rewards.is_empty());
+    assert!(state.first);
+    assert!(state.layout_changed);
 }

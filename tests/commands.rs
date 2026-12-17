@@ -43,7 +43,7 @@ fn time_query_and_mutation_can_be_filtered_separately() {
     assert!(!set.tree().windows(5).any(|s| s == b"query"));
     assert!(set.tree().windows(20).any(|s| s == b"minecraft:ask_server"));
     let usages = CommandSet::default().usage();
-    assert_eq!(usages.len(), 92);
+    assert_eq!(usages.len(), 93);
     assert!(usages.contains(&"/save-all [flush]"));
     assert!(usages.contains(&"/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]"));
     assert!(usages.contains(&"/enchant <@s|player> <enchantment> [level]"));
@@ -134,4 +134,33 @@ fn enable_completion_uses_the_requested_score_holder() {
     assert_eq!(target("scoreboard players enable Sam Goal "), None);
     assert_eq!(target("scoreboard players enable @a "), None);
     assert_eq!(target("scoreboard players set Sam "), None);
+}
+
+#[test]
+fn datapack_roots_expose_reload_function_and_pack_selection() {
+    let commands = CommandSet::only(&[
+        CommandKind::Reload,
+        CommandKind::Function,
+        CommandKind::DataPack,
+    ]);
+    let tree = commands.tree();
+    for name in [
+        "reload",
+        "function",
+        "datapack",
+        "list",
+        "enabled",
+        "available",
+        "enable",
+        "disable",
+        "with",
+        "storage",
+    ] {
+        assert!(
+            tree.windows(name.len())
+                .any(|entry| entry == name.as_bytes()),
+            "missing {name}"
+        );
+    }
+    assert!(!CommandSet::only(&[CommandKind::Help]).contains(CommandKind::Function));
 }

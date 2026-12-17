@@ -34,6 +34,7 @@ pub(super) const ROOTS: &[&str] = &[
     "execute",
     "experience",
     "fill",
+    "function",
     "fillbiome",
     "forceload",
     "gamemode",
@@ -60,6 +61,7 @@ pub(super) const ROOTS: &[&str] = &[
     "playsound",
     "posteffect",
     "recipe",
+    "reload",
     "regionbar",
     "ride",
     "rotate",
@@ -808,7 +810,7 @@ impl CommandSet {
                 "tell" | "w" | "tm" => REDIRECT,
                 "banlist" | "kill" | "spectate" | "swing" | "clear" | "difficulty" | "seed"
                 | "spawnpoint" | "setworldspawn" => EXEC | RESTRICTED,
-                "save-on" | "save-off" | "save-all" | "version" => EXEC | RESTRICTED,
+                "save-on" | "save-off" | "save-all" | "version" | "reload" => EXEC | RESTRICTED,
                 "tp" | "xp" => REDIRECT | RESTRICTED,
                 _ => RESTRICTED,
             };
@@ -840,6 +842,31 @@ impl CommandSet {
             }
             let parent = nodes[nodes[index].parent].name;
             match nodes[index].name {
+                "function" if nodes[index].parent == 0 => {
+                    let name = add(&mut nodes, index, "name", EXEC | CUSTOM, Some(37));
+                    add(&mut nodes, name, "arguments", EXEC, Some(21));
+                    let with = add(&mut nodes, name, "with", 0, None);
+                    add(&mut nodes, with, "arguments", EXEC, Some(21));
+                    let storage = add(&mut nodes, with, "storage", 0, None);
+                    let source = add(&mut nodes, storage, "source", EXEC | CUSTOM, Some(36));
+                    add(&mut nodes, source, "path", EXEC, Some(23));
+                }
+                "datapack" if nodes[index].parent == 0 => {
+                    let list = add(&mut nodes, index, "list", EXEC, None);
+                    add(&mut nodes, list, "enabled", EXEC, None);
+                    add(&mut nodes, list, "available", EXEC, None);
+                    let enable = add(&mut nodes, index, "enable", 0, None);
+                    let pack = add(&mut nodes, enable, "pack", EXEC | CUSTOM, Some(5));
+                    for position in ["first", "last"] {
+                        add(&mut nodes, pack, position, EXEC, None);
+                    }
+                    for position in ["before", "after"] {
+                        let relative = add(&mut nodes, pack, position, 0, None);
+                        add(&mut nodes, relative, "relative", EXEC | CUSTOM, Some(5));
+                    }
+                    let disable = add(&mut nodes, index, "disable", 0, None);
+                    add(&mut nodes, disable, "pack", EXEC | CUSTOM, Some(5));
+                }
                 "save-all" if nodes[index].parent == 0 => {
                     add(&mut nodes, index, "flush", EXEC, None);
                 }
@@ -1762,7 +1789,9 @@ impl CommandSet {
                         bytes.push(0)
                     } // single word
                     5 if matches!(nodes[node.root].name, "ban-ip" | "pardon-ip") => bytes.push(0),
-                    5 if node.name == "hostname" => bytes.push(1),
+                    5 if node.name == "hostname" || nodes[node.root].name == "datapack" => {
+                        bytes.push(1)
+                    }
                     5 if nodes[node.root].name == "tag" => bytes.push(0),
                     5 => bytes.push(2), // greedy phrase
                     6 if nodes[node.root].name == "loot" && node.name == "entities" => {

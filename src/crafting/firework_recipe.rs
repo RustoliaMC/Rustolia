@@ -3,7 +3,7 @@
 use super::fireworks::{EXPLOSION, Explosion, Fireworks, dye_color};
 use super::{Ingredient, Input, Item};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Star {
     pub shapes: Vec<(u8, Ingredient)>,
     pub trail: Ingredient,

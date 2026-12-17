@@ -224,7 +224,13 @@ impl RecipeBook {
         selected: usize,
         registry: &RegistrySnapshot,
     ) -> io::Result<Option<Vec<Option<Item>>>> {
-        let Some(recipe) = self.recipes.get(hint.0) else {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.arrange(hint, use_max, grid, inventory, selected, registry);
+        }
+        if hint.0 != self.generation {
+            return Ok(None);
+        }
+        let Some(recipe) = self.recipes.get(hint.1) else {
             return Ok(None);
         };
         let input = Input::read(grid, registry)?;

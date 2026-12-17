@@ -291,6 +291,11 @@ impl Context<'_> {
         };
         let (key, items) = match source {
             LootSource::Table(key) => {
+                if let crate::commands::loot::Table::Named(id) = &key
+                    && let Some(items) = self.world.roll_datapack_loot(id)
+                {
+                    return Ok((None, items?));
+                }
                 return Ok((
                     None,
                     self.world.roll_named_loot(

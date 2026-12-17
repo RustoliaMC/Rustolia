@@ -62,6 +62,8 @@ impl RecipeBook {
         }
         let mut book = Self {
             recipes: Vec::new(),
+            generation: 0,
+            live: None,
             by_count: Default::default(),
             unavailable: Vec::new(),
             displays: Default::default(),
@@ -120,9 +122,9 @@ impl RecipeBook {
     }
 }
 
-struct Parser<'a> {
-    registry: &'a RegistrySnapshot,
-    tags: HashMap<String, Ingredient>,
+pub(super) struct Parser<'a> {
+    pub(super) registry: &'a RegistrySnapshot,
+    pub(super) tags: HashMap<String, Ingredient>,
 }
 
 fn text(value: &Value) -> io::Result<&str> {
@@ -147,7 +149,7 @@ fn count(value: &Value) -> io::Result<u8> {
 }
 
 impl Parser<'_> {
-    fn choices<'a>(
+    pub(super) fn choices<'a>(
         &self,
         items: impl Iterator<Item = &'a str>,
         tag: Option<&str>,
@@ -296,7 +298,7 @@ impl Parser<'_> {
         })
     }
 
-    fn recipe(&self, raw: &Value) -> io::Result<Option<Rule>> {
+    pub(super) fn recipe(&self, raw: &Value) -> io::Result<Option<Rule>> {
         let kind = text(&raw["type"])?;
         if kind == "minecraft:crafting_special_repairitem" {
             return Ok(Some(Rule::Repair));

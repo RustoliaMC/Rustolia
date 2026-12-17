@@ -141,6 +141,7 @@ pub use time::{
 };
 mod transport;
 mod world;
+pub(crate) use world::ActivePackTable;
 pub(crate) use world::can_summon;
 /// Check a Bukkit permission on the logged-in player's current region owner.
 /// None indicates lookup failure. This must not grant the no-match fallback.
@@ -1087,6 +1088,131 @@ impl PlaySettings {
     }
 }
 
+use std::{
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    thread::JoinHandle,
+};
+
+pub(in crate::play) struct FunctionWorker {
+    worker: Option<JoinHandle<()>>,
+    ticker: crate::task::TaskHandle,
+    wake: std::sync::mpsc::SyncSender<()>,
+    stop: Arc<AtomicBool>,
+}
+
+impl FunctionWorker {
+    pub(in crate::play) fn start(
+        worlds: &Arc<crate::play::dimensions::Worlds>,
+        roster: &crate::play::Roster,
+        time: &time::Time,
+    ) -> io::Result<Self> {
+        use crate::server_services::functions::{LOAD_FUNCTION_TAG, TICK_FUNCTION_TAG};
+        let world = worlds.primary();
+        LocalServer::run_world_function_tag(
+            worlds,
+            roster,
+            time,
+            &world.function_library(),
+            LOAD_FUNCTION_TAG,
+            None,
+        );
+        let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+        let weak_worlds = Arc::downgrade(worlds);
+        let stop = Arc::new(AtomicBool::new(false));
+        let ticks_due = Arc::new(AtomicU64::new(0));
+        let ticker = {
+            let wake = wake.clone();
+            let ticks_due = ticks_due.clone();
+            world
+                .live
+                .schedule_global(1, Some(1), move |_, tick| {
+                    if tick.runs_game_elements {
+                        ticks_due.fetch_add(1, Ordering::Release);
+                        let _ = wake.try_send(());
+                    }
+                })
+                .map_err(io::Error::other)?
+        };
+        let roster = roster.clone();
+        let time = time.clone();
+        let stopped = stop.clone();
+        let notify = wake.clone();
+        let worker = std::thread::Builder::new()
+            .name("datapack-functions".into())
+            .spawn(move || {
+                while receiver.recv().is_ok() && !stopped.load(Ordering::Acquire) {
+                    let Some(worlds) = weak_worlds.upgrade() else {
+                        break;
+                    };
+                    let world = worlds.primary();
+                    let tick = ticks_due
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |due| {
+                            due.checked_sub(1)
+                        })
+                        .is_ok();
+                    let (library, loading) = world.function_work();
+                    for generation in loading {
+                        LocalServer::run_world_function_tag(
+                            &worlds,
+                            &roster,
+                            &time,
+                            &generation,
+                            LOAD_FUNCTION_TAG,
+                            Some(stopped.clone()),
+                        );
+                    }
+                    if tick {
+                        LocalServer::run_world_function_tag(
+                            &worlds,
+                            &roster,
+                            &time,
+                            &library,
+                            TICK_FUNCTION_TAG,
+                            Some(stopped.clone()),
+                        );
+                    }
+                    if ticks_due.load(Ordering::Acquire) != 0 {
+                        let _ = notify.try_send(());
+                    }
+                }
+            });
+        match worker {
+            Ok(worker) => {
+                world.attach_function_worker(wake.clone());
+                Ok(Self {
+                    worker: Some(worker),
+                    ticker,
+                    wake,
+                    stop,
+                })
+            }
+            Err(error) => {
+                ticker.cancel();
+                Err(error)
+            }
+        }
+    }
+
+    pub(in crate::play) fn stop(&mut self) -> io::Result<()> {
+        self.stop.store(true, Ordering::Release);
+        self.ticker.cancel();
+        let _ = self.wake.try_send(());
+        self.worker.take().map_or(Ok(()), |worker| {
+            worker
+                .join()
+                .map_err(|_| io::Error::other("datapack function worker panicked"))
+        })
+    }
+}
+
+impl Drop for FunctionWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.ticker.cancel();
+        let _ = self.wake.try_send(());
+    }
+}
+
 #[must_use]
 pub struct LocalServer {
     world: Arc<World>,
@@ -1100,6 +1226,7 @@ pub struct LocalServer {
     worlds: Arc<dimensions::Worlds>,
     // Fence asynchronous checkpoints before writing the final shutdown save.
     region_save_io: Arc<Mutex<()>>,
+    functions: FunctionWorker,
     live_config: Mutex<crate::config::LiveServerConfig>,
 }
 
@@ -1201,11 +1328,6 @@ impl LocalServer {
         settings.statistics = Arc::new(crate::config::StatSettings::load(
             settings.config_root.as_deref().unwrap_or(root),
         )?);
-        if !settings.statistics.disabled_advancements.is_empty()
-            && let Some(definitions) = &mut settings.advancements
-        {
-            Arc::make_mut(definitions).disable(&settings.statistics.disabled_advancements);
-        }
         let shared_time = crate::config::time_affects_all_worlds(
             settings.config_root.as_deref().unwrap_or(root),
         )?;
@@ -1301,7 +1423,7 @@ impl LocalServer {
                 None => World::configured(directory.as_ref(), &settings)?,
             },
         };
-        let registry = world.configure_datapacks(registry, &settings)?;
+        let registry = world.configure_datapacks(registry, &mut settings)?;
         if dedicated && let Some(operators) = settings.operators.clone() {
             world.protect_spawn(properties.spawn_protection, operators);
         }
@@ -1543,6 +1665,7 @@ impl LocalServer {
             }
             result
         };
+        let functions = FunctionWorker::start(&worlds, &roster, &time)?;
         let network = if dedicated {
             StatusService::with_sessions(
                 listener,
@@ -1570,12 +1693,13 @@ impl LocalServer {
             network,
             worlds,
             region_save_io: Arc::default(),
+            functions,
             live_config: Mutex::new(live_config),
         })
     }
 
     pub fn advancements(&self) -> Option<Arc<crate::advancements::Advancements>> {
-        self.worlds.levels.first()?.settings.advancements.clone()
+        self.world.active_advancements()
     }
 
     pub fn world_access(&self) -> WorldAccess {
@@ -1724,12 +1848,14 @@ impl LocalServer {
 
     /// Give the plugin host a final synchronous shutdown context after all
     /// region workers stop, while held worlds are still available for saving.
-    pub fn shutdown_with(self, after_workers: impl FnOnce()) -> io::Result<()> {
+    pub fn shutdown_with(mut self, after_workers: impl FnOnce()) -> io::Result<()> {
+        let functions = self.functions.stop();
         let unloads = self.worlds.start_shutdown();
         let mut result = self
             .network
             .shutdown()
-            .and(dimensions::Worlds::join_unloads(unloads));
+            .and(dimensions::Worlds::join_unloads(unloads))
+            .and(functions);
         result = result.and(self.worlds.stop_transfers());
         // Gateway pairing can still be waiting on either region's owner.
         for level in self.worlds.active_levels() {
@@ -2007,4 +2133,207 @@ entities:
                 .is_none()
         );
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn datapack_milestone_c_live_reload() -> io::Result<()> {
+    use crate::datapack::tests::write_pack;
+    use crate::player_data::Item;
+    use crate::protocol_game::{PacketReader, PositionedAdvancement, WireCodec};
+    use std::time::{Duration, Instant};
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path();
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let files = [
+        (
+            "demo/tags/item/input.json",
+            r#"{"values":["minecraft:stick"]}"#,
+        ),
+        (
+            "minecraft/recipe/torch.json",
+            r##"{"type":"minecraft:crafting_shaped","pattern":["X"],"key":{"X":"#demo:input"},"result":{"id":"minecraft:apple","count":2}}"##,
+        ),
+        (
+            "demo/recipe/cook.json",
+            r##"{"type":"minecraft:smelting","ingredient":"#demo:input","result":{"id":"minecraft:diamond"},"cookingtime":20,"experience":0.5}"##,
+        ),
+        (
+            "demo/recipe/campfire.json",
+            r#"{"type":"minecraft:campfire_cooking","ingredient":"minecraft:stick","result":{"id":"minecraft:diamond"},"cookingtime":20}"#,
+        ),
+        (
+            "demo/recipe/cut.json",
+            r##"{"type":"minecraft:stonecutting","ingredient":"#demo:input","result":{"id":"minecraft:diamond"}}"##,
+        ),
+        (
+            "demo/recipe/upgrade.json",
+            r##"{"type":"minecraft:smithing_transform","template":"minecraft:netherite_upgrade_smithing_template","base":"minecraft:diamond_sword","addition":"#demo:input","result":{"id":"minecraft:iron_sword"}}"##,
+        ),
+        (
+            "demo/predicate/always.json",
+            r#"{"condition":"minecraft:random_chance","chance":1}"#,
+        ),
+        (
+            "demo/item_modifier/count.json",
+            r#"[{"function":"minecraft:set_count","count":3}]"#,
+        ),
+        (
+            "demo/loot_table/nested/drops.json",
+            r#"{"pools":[{"rolls":1,"conditions":[{"condition":"minecraft:reference","name":"demo:always"}],"entries":[{"type":"minecraft:item","name":"minecraft:apple","functions":[{"function":"minecraft:reference","name":"demo:count"}]}]}]}"#,
+        ),
+        (
+            "demo/advancement/nested/task.json",
+            r#"{"display":{"title":{"text":"Packed"},"description":"A custom task","icon":{"id":"minecraft:apple"}},"criteria":{"test":{"trigger":"minecraft:impossible"}},"rewards":{"experience":3,"loot":["demo:nested/drops"],"recipes":["minecraft:torch"],"function":"demo:reward"}}"#,
+        ),
+        (
+            "demo/function/load.mcfunction",
+            "data merge storage demo:state {loaded:1, args:{value:4}}\nscoreboard objectives add pack_ticks dummy\n",
+        ),
+        (
+            "demo/function/tick.mcfunction",
+            "scoreboard players add #clock pack_ticks 1\n",
+        ),
+        (
+            "demo/function/macro.mcfunction",
+            "$data merge storage demo:state {macro:$(value)}\n",
+        ),
+        (
+            "demo/function/reward.mcfunction",
+            "data merge storage demo:state {rewarded:1}\n",
+        ),
+        (
+            "minecraft/tags/function/load.json",
+            r#"{"values":["demo:load"]}"#,
+        ),
+        (
+            "minecraft/tags/function/tick.json",
+            r#"{"values":["demo:tick"]}"#,
+        ),
+    ];
+    write_pack(root, "milestone", None, &files)?;
+    let mut settings = PlaySettings::default();
+    assets::load(&mut settings, &registry, true)?;
+    let server = LocalServer::with_settings(root, 0, registry.clone(), settings)?;
+    let state = || server.storage_command("data get storage demo:state");
+    assert!(state()?.contains("loaded: 1"));
+    server.world_command("function demo:macro with storage demo:state args")?;
+    assert!(state()?.contains("macro: 4"));
+    server.world_command("function demo:macro with {value:7}")?;
+    assert!(state()?.contains("macro: 7"));
+    assert!(
+        server
+            .world_command("function demo:macro with {other:7}")
+            .is_err()
+    );
+
+    let tables = server.world.recipes.as_deref().unwrap();
+    let grid = [Some(Item::new("stick", 1)?), None, None, None];
+    let craft = tables.resolve(&grid, &registry)?.unwrap();
+    assert_eq!(craft.recipe, "minecraft:torch");
+    assert_eq!(craft.result, Item::new("apple", 2)?);
+    let input = grid[0].as_ref().unwrap();
+    let furnaces = server.world.furnaces().unwrap();
+    assert_eq!(
+        furnaces
+            .recipe(crate::furnace::FurnaceKind::Furnace, input)
+            .unwrap()
+            .ticks,
+        20
+    );
+    assert_eq!(
+        furnaces.campfire_recipe(input).unwrap().output.id,
+        "minecraft:diamond"
+    );
+    assert_eq!(
+        server.world.stonecutters.as_ref().unwrap().options(input)[0]
+            .result
+            .id,
+        "minecraft:diamond"
+    );
+    assert_eq!(
+        server
+            .world
+            .smithing
+            .as_ref()
+            .unwrap()
+            .resolve(
+                &Item::new("netherite_upgrade_smithing_template", 1)?,
+                &Item::new("diamond_sword", 1)?,
+                input,
+                &registry,
+            )?
+            .unwrap()
+            .id,
+        "minecraft:iron_sword"
+    );
+    assert_eq!(
+        server
+            .world
+            .roll_datapack_loot("demo:nested/drops")
+            .unwrap()?,
+        [Item::new("apple", 3)?]
+    );
+    let advancements = server.advancements().unwrap();
+    let definition = advancements.get("demo:nested/task").unwrap();
+    let mut reader = PacketReader::new(definition.wire_definition(), None)?;
+    let packet = PositionedAdvancement::read(&mut reader)?;
+    reader.finish()?;
+    assert_eq!(packet.id.as_str(), "demo:nested/task");
+    assert_eq!(packet.advancement.requirements, [vec!["test".to_owned()]]);
+    assert_eq!(
+        definition.function.as_ref().unwrap().to_string(),
+        "demo:reward"
+    );
+
+    fn wait(mut predicate: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !predicate() {
+            assert!(Instant::now() < deadline, "datapack function did not run");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    wait(|| {
+        server
+            .world_command("scoreboard players get #clock pack_ticks")
+            .is_ok()
+    });
+    write_pack(
+        root,
+        "milestone",
+        None,
+        &[
+            (
+                "demo/function/load.mcfunction",
+                "data merge storage demo:state {loaded:2}\n",
+            ),
+            (
+                "minecraft/recipe/torch.json",
+                r##"{"type":"minecraft:crafting_shapeless","ingredients":["#demo:input"],"result":{"id":"minecraft:diamond"}}"##,
+            ),
+        ],
+    )?;
+    server.world_command("reload")?;
+    assert_eq!(
+        tables.resolve(&grid, &registry)?.unwrap().result.id,
+        "minecraft:diamond"
+    );
+    wait(|| state().is_ok_and(|text| text.contains("loaded: 2")));
+    server.world_command("datapack disable file/milestone")?;
+    assert!(tables.resolve(&grid, &registry)?.is_none());
+    assert!(
+        server
+            .advancements()
+            .unwrap()
+            .get("demo:nested/task")
+            .is_none()
+    );
+    assert!(
+        server
+            .world
+            .roll_datapack_loot("demo:nested/drops")
+            .is_none()
+    );
+    server.shutdown()
 }

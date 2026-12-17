@@ -38,7 +38,7 @@ impl FurnaceKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Furnaces {
     kinds: [KindData; 3],
     displays: Vec<CraftingDisplay>,
@@ -46,14 +46,16 @@ pub struct Furnaces {
     unlocks: crate::crafting::RecipeUnlocks,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct KindData {
     fuels: HashMap<String, Fuel>,
+    campfire: HashMap<String, Recipe>,
+    live: Option<crate::play::ActivePackTable<Furnaces>>,
     recipes: HashMap<String, Recipe>,
     experience: HashMap<String, f32>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Fuel {
     pub ticks: i32,
     pub speed: f32,
@@ -101,10 +103,123 @@ impl Furnaces {
     pub fn fuel(&self, kind: FurnaceKind, item: &Item) -> Option<&Fuel> {
         self.kinds[kind as usize].fuels.get(&item.id)
     }
-    pub fn recipe(&self, kind: FurnaceKind, item: &Item) -> Option<&Recipe> {
-        self.kinds[kind as usize].recipes.get(&item.id)
+    pub fn recipe(&self, kind: FurnaceKind, item: &Item) -> Option<Recipe> {
+        if let Some(active) = self.active_datapacks() {
+            return active.recipe(kind, item);
+        }
+        self.kinds[kind as usize].recipes.get(&item.id).cloned()
+    }
+
+    pub fn campfire_recipe(&self, item: &Item) -> Option<Recipe> {
+        if let Some(active) = self.active_datapacks() {
+            return active.campfire_recipe(item);
+        }
+        self.kinds[0].campfire.get(&item.id).cloned()
+    }
+
+    fn active_datapacks(&self) -> Option<std::sync::Arc<Self>> {
+        self.kinds[0].live.as_ref()?.get()
+    }
+
+    pub(crate) fn attach_datapacks(&mut self, active: crate::play::ActivePackTable<Self>) {
+        self.kinds[0].live = Some(active);
+    }
+
+    pub fn with_datapacks(
+        &self,
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> Self {
+        use crate::crafting::{ingredient_names, recipe_result, recipe_retained};
+        let mut next = self.clone();
+        next.kinds[0].live = None;
+        next.kinds[0].campfire.clear();
+        let definitions = overlay.custom_recipes();
+        let keep = |name: &str| {
+            let replaced = crate::data_core::Identifier::parse(name)
+                .is_ok_and(|id| definitions.contains_key(&id));
+            recipe_retained(overlay, name, replaced)
+        };
+        next.displays.retain(|entry| keep(&entry.recipe));
+        next.display_index = next
+            .displays
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| (entry.recipe.clone(), i))
+            .collect();
+        next.unlocks.retain(keep);
+        for kind in &mut next.kinds {
+            kind.recipes.retain(|_, recipe| keep(&recipe.id));
+            kind.experience.retain(|id, _| keep(id));
+        }
+        let mut custom: [Vec<_>; 4] = Default::default();
+        for (id, raw) in definitions {
+            let (index, default_ticks) = match raw["type"].as_str() {
+                Some("minecraft:smelting") => (0, 200),
+                Some("minecraft:blasting") => (1, 100),
+                Some("minecraft:smoking") => (2, 100),
+                Some("minecraft:campfire_cooking") => (3, 600),
+                _ => continue,
+            };
+            let parsed = (|| {
+                let inputs = ingredient_names(&raw["ingredient"], overlay, registry)?;
+                let output = recipe_result(&raw["result"], registry)?;
+                let ticks = raw
+                    .get("cookingtime")
+                    .map_or(Some(default_ticks), serde_json::Value::as_i64)
+                    .and_then(|ticks| i32::try_from(ticks).ok())
+                    .filter(|ticks| *ticks > 0)
+                    .ok_or_else(|| invalid("invalid cooking time"))?;
+                let experience = raw
+                    .get("experience")
+                    .map_or(Some(0.0), serde_json::Value::as_f64)
+                    .map(|xp| xp as f32)
+                    .filter(|xp| xp.is_finite() && *xp >= 0.0)
+                    .ok_or_else(|| invalid("invalid cooking experience"))?;
+                let limit = stack_limit(&output, registry)?;
+                Ok::<_, io::Error>((
+                    inputs,
+                    Recipe {
+                        id: id.to_string(),
+                        output,
+                        ticks,
+                        experience,
+                        limit,
+                    },
+                ))
+            })();
+            match parsed {
+                Ok(recipe) => custom[index].push(recipe),
+                Err(error) => eprintln!("Ignoring cooking recipe {id}: {error}"),
+            }
+        }
+        let [furnace, blast, smoker, campfire] = custom;
+        for (table, custom) in next.kinds.iter_mut().zip([furnace, blast, smoker]) {
+            let mut overridden = HashMap::new();
+            for (names, recipe) in custom {
+                table
+                    .experience
+                    .insert(recipe.id.clone(), recipe.experience);
+                for name in names {
+                    overridden.entry(name).or_insert_with(|| recipe.clone());
+                }
+            }
+            table.recipes.extend(overridden);
+        }
+        for (names, recipe) in campfire {
+            for name in names {
+                next.kinds[0]
+                    .campfire
+                    .entry(name)
+                    .or_insert_with(|| recipe.clone());
+            }
+        }
+        next
     }
     pub fn recipe_count(&self, kind: FurnaceKind) -> usize {
+        if let Some(active) = self.active_datapacks() {
+            return active.recipe_count(kind);
+        }
         self.kinds[kind as usize].experience.len()
     }
     pub fn fuel_count(&self, kind: FurnaceKind) -> usize {
@@ -223,7 +338,7 @@ impl Furnace {
         self.cooking_total = self.slots[0]
             .as_ref()
             .and_then(|item| tables.recipe(self.kind, item))
-            .map_or(200, |recipe| self.total(recipe));
+            .map_or(200, |recipe| self.total(&recipe));
         Ok(())
     }
     pub fn set_slots(
@@ -251,7 +366,7 @@ impl Furnace {
             self.cooking_total = slots[0]
                 .as_ref()
                 .and_then(|item| tables.recipe(self.kind, item))
-                .map_or(200, |recipe| self.total(recipe));
+                .map_or(200, |recipe| self.total(&recipe));
         }
         self.slots.clone_from(slots);
         Ok(true)
@@ -340,6 +455,8 @@ impl Furnace {
     /// AbstractFurnaceBlockEntity.serverTick with default event outcomes.
     /// Canvas permits sleeping when unlit and cooled. Wake on slot changes.
     pub fn tick(&mut self, tables: &Furnaces) -> Tick {
+        let active = tables.active_datapacks();
+        let tables = active.as_deref().unwrap_or(tables);
         let mut update = Tick::default();
         let was_lit = self.is_lit();
         if was_lit {
@@ -348,20 +465,20 @@ impl Furnace {
         if self.is_lit() || self.slots[1].is_some() && self.slots[0].is_some() {
             if let Some(input) = &self.slots[0] {
                 if let Some(recipe) = tables.recipe(self.kind, input) {
-                    if self.can_burn(recipe) {
+                    if self.can_burn(&recipe) {
                         if !self.is_lit() {
                             let fuel = self.slots[1]
                                 .as_ref()
                                 .and_then(|item| tables.fuel(self.kind, item));
-                            self.light(recipe, fuel, &mut update);
+                            self.light(&recipe, fuel, &mut update);
                         }
                         if self.is_lit() {
                             if self.cooking == 0 {
-                                self.cooking_total = self.total(recipe);
+                                self.cooking_total = self.total(&recipe);
                             }
                             self.cooking = self.cooking.saturating_add(1);
                             if self.cooking >= self.cooking_total {
-                                self.cook(recipe);
+                                self.cook(&recipe);
                                 update.cooked = true;
                                 update.slots_changed = true;
                             }
@@ -423,6 +540,8 @@ impl Furnace {
         tables: &Furnaces,
         random: &mut impl RandomSource,
     ) -> Vec<i32> {
+        let active = tables.active_datapacks();
+        let tables = active.as_deref().unwrap_or(tables);
         let mut xp = Vec::new();
         let recipes = &tables.kinds[self.kind as usize].experience;
         for (id, count) in std::mem::take(&mut self.used) {

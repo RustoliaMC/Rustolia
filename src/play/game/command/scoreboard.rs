@@ -120,6 +120,7 @@ fn execute(
     target: &Holder,
     source: Option<&Holder>,
     world: &TickWorld,
+    function: bool,
 ) -> Result<Vec<Reply>, Reply> {
     use Command::*;
     let who = target.name.as_str();
@@ -382,7 +383,7 @@ fn execute(
                 handle.while_attached(chunk, edit)
             }
             .ok_or_else(|| failure("Player moved or disconnected"))?
-        } else if owner(command).is_some() {
+        } else if owner(command).is_some() && !(function && who.starts_with('#')) {
             // Canvas filterScoreHolders runs after ObjectiveArgument validation.
             return Err(failure(format!(
                 "Holder target \"{who}\" must be an entity"
@@ -403,6 +404,7 @@ fn run(
     sender: Option<&str>,
     online: &[(String, BoardMember)],
     command: Command,
+    function: bool,
 ) -> io::Result<Vec<Reply>> {
     let target = match resolve(owner(&command).unwrap_or_default(), sender, online) {
         Ok(target) => target,
@@ -431,8 +433,15 @@ fn run(
     );
     let region = target.live.clone();
     let apply = move |time: &Time, scheduler: &TickWorld| {
-        execute(time, &command, &target, source.as_ref(), scheduler)
-            .unwrap_or_else(|error| vec![error])
+        execute(
+            time,
+            &command,
+            &target,
+            source.as_ref(),
+            scheduler,
+            function,
+        )
+        .unwrap_or_else(|error| vec![error])
     };
     if write && let Some((member, chunk)) = region {
         if world.live.owns_global() {
@@ -459,8 +468,9 @@ pub(in crate::play) fn console(
     world: &World,
     online: &[(String, BoardMember)],
     command: Command,
+    function: bool,
 ) -> io::Result<String> {
-    let replies = run(time, world, None, online, command)?;
+    let replies = run(time, world, None, online, command, function)?;
     let lines = replies
         .into_iter()
         .map(Reply::console)
@@ -516,7 +526,7 @@ impl Session<'_> {
         self.command_reply(result.unwrap_or_else(|reply| reply))
     }
 
-    pub(super) fn scoreboard(&mut self, command: Command) -> io::Result<()> {
+    pub(super) fn scoreboard(&mut self, command: Command, function: bool) -> io::Result<()> {
         let targets = match owner(&command) {
             Some(_) if matches!(command, Command::Operation(..)) => self.slot.team_targets(),
             Some(name) if name == "@s" || name.eq_ignore_ascii_case(&self.slot.name) => {
@@ -531,6 +541,7 @@ impl Session<'_> {
             Some(&self.slot.name),
             &targets,
             command,
+            function,
         )?;
         self.sync_scoreboard()?;
         let send = self.level_time.rules().send_command_feedback;
@@ -574,7 +585,7 @@ fn scoreboard_console_rechecks_objectives_and_live_score_holders() -> io::Result
     let ada = login("Ada", 1);
     let ben = login("Ben", 2);
     let online = [ada.team_target(), ben.team_target()];
-    let run = |cmd| console(&time, &world, &online, cmd);
+    let run = |cmd| console(&time, &world, &online, cmd, false);
     let add = Add("wins".into(), "dummy".into(), Some(string("Wins")));
     assert_eq!(run(add.clone())?, "Created new objective [Wins]");
     assert_eq!(
@@ -670,14 +681,15 @@ fn scoreboard_console_rechecks_objectives_and_live_score_holders() -> io::Result
         "Player moved or disconnected"
     );
     let current = [ada.team_target(), ben.team_target()];
-    console(&time, &world, &current, change())?;
+    console(&time, &world, &current, change(), false)?;
     assert_eq!(time.objectives().score("Ben", "wins"), Some(21));
     assert_eq!(
         console(
             &time,
             &world,
             &current,
-            operation(ScoreOperation::Swap, "Ben")
+            operation(ScoreOperation::Swap, "Ben"),
+            false,
         )
         .unwrap_err()
         .to_string(),

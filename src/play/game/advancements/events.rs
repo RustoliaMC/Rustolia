@@ -61,6 +61,7 @@ impl Player {
         event: Event,
         key: &str,
     ) -> io::Result<()> {
+        self.refresh_datapack_advancements(session);
         let Some(progress) = &self.advancements else {
             return Ok(());
         };

@@ -195,7 +195,97 @@ impl LiveAntiXray {
     }
 }
 
+use super::game::command::functions::{Compiler, Library, Source};
+
+pub(crate) struct ActivePackTable<T>(Arc<dyn Fn() -> Option<Arc<T>> + Send + Sync>);
+
+impl<T> Clone for ActivePackTable<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> std::fmt::Debug for ActivePackTable<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActivePackTable")
+    }
+}
+
+impl<T> ActivePackTable<T> {
+    pub(crate) fn get(&self) -> Option<Arc<T>> {
+        (self.0)()
+    }
+}
+
+#[derive(Default)]
+struct PackTables {
+    crafting: Option<Arc<crate::crafting::RecipeBook>>,
+    cooking: Option<Arc<crate::furnace::Furnaces>>,
+    smithing: Option<Arc<crate::smithing::Smithing>>,
+    stonecutting: Option<Arc<crate::stonecutter::Stonecutters>>,
+    loot: Option<Arc<crate::loot::LootTables>>,
+    advancements: Option<Arc<crate::advancements::Advancements>>,
+}
+
+impl PackTables {
+    fn build(
+        base: &Self,
+        overlay: &DataPackOverlay,
+        registry: &RegistrySnapshot,
+        custom: bool,
+    ) -> Self {
+        if !custom {
+            return Self {
+                crafting: base.crafting.clone(),
+                cooking: base.cooking.clone(),
+                smithing: base.smithing.clone(),
+                stonecutting: base.stonecutting.clone(),
+                loot: base.loot.clone(),
+                advancements: base.advancements.clone(),
+            };
+        }
+        let cooking = base
+            .cooking
+            .as_ref()
+            .map(|table| Arc::new(table.with_datapacks(overlay, registry)));
+        let loot = Arc::new(
+            base.loot
+                .as_deref()
+                .unwrap_or(&crate::loot::LootTables::default())
+                .with_datapack_cooking(overlay, registry, cooking.clone()),
+        );
+        let advancements = Arc::new(
+            base.advancements
+                .as_deref()
+                .unwrap_or(&crate::advancements::Advancements::default())
+                .with_datapacks(overlay, registry),
+        );
+        Self {
+            crafting: Some(Arc::new(
+                base.crafting
+                    .as_deref()
+                    .unwrap_or(&crate::crafting::RecipeBook::default())
+                    .with_datapacks(overlay, registry),
+            )),
+            cooking,
+            smithing: base
+                .smithing
+                .as_ref()
+                .map(|table| Arc::new(table.with_datapacks(overlay, registry))),
+            stonecutting: base
+                .stonecutting
+                .as_ref()
+                .map(|table| Arc::new(table.with_datapacks(overlay, registry))),
+            loot: Some(loot),
+            advancements: Some(advancements),
+        }
+    }
+}
+
 struct DataPacks {
+    tables: PackTables,
+    functions: Arc<Library>,
+    function_loads: VecDeque<Arc<Library>>,
     overlay: Arc<DataPackOverlay>,
     summary: String,
     selection: PackSelection,
@@ -215,12 +305,29 @@ pub(super) struct PackConfiguration {
 }
 
 struct PackRuntime {
+    tables: PackTables,
+    disabled_advancements: Vec<String>,
     base: Arc<RegistrySnapshot>,
     brand: String,
     threshold: i32,
 }
 
 impl PackRuntime {
+    fn gameplay(
+        &self,
+        overlay: &DataPackOverlay,
+        registry: &RegistrySnapshot,
+        custom: bool,
+    ) -> PackTables {
+        let mut tables = PackTables::build(&self.tables, overlay, registry, custom);
+        if !self.disabled_advancements.is_empty()
+            && let Some(advancements) = &mut tables.advancements
+        {
+            Arc::make_mut(advancements).disable(&self.disabled_advancements);
+        }
+        tables
+    }
+
     fn configuration(
         &self,
         custom: bool,
@@ -243,6 +350,13 @@ impl DataPacks {
         client: Option<Arc<PackConfiguration>>,
     ) -> Self {
         Self {
+            tables: PackTables::default(),
+            function_loads: VecDeque::new(),
+            functions: Arc::new(Library::from_datapacks(
+                &load.overlay,
+                &Compiler,
+                &Source::default(),
+            )),
             summary: load.summary(),
             overlay: Arc::new(load.overlay),
             selection: PackSelection {
@@ -1385,6 +1499,7 @@ pub(super) struct World {
     primary_datapacks: OnceLock<Arc<RwLock<DataPacks>>>,
     datapack_runtime: OnceLock<PackRuntime>,
     datapack_reload: Mutex<()>,
+    function_wake: OnceLock<mpsc::SyncSender<()>>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
     streaming_closed: AtomicBool,
@@ -1950,6 +2065,7 @@ impl World {
                 primary_datapacks: OnceLock::new(),
                 datapack_runtime: OnceLock::new(),
                 datapack_reload: Mutex::new(()),
+                function_wake: OnceLock::new(),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
                 streaming_closed: AtomicBool::new(false),
@@ -2113,6 +2229,67 @@ impl World {
             .collect()
     }
 
+    fn current_datapacks(&self) -> &Arc<RwLock<DataPacks>> {
+        self.primary_datapacks.get().unwrap_or(&self.datapacks)
+    }
+
+    fn live_pack_table<T: Send + Sync + 'static>(
+        &self,
+        select: impl Fn(&PackTables) -> Option<Arc<T>> + Send + Sync + 'static,
+    ) -> ActivePackTable<T> {
+        let packs = Arc::downgrade(self.current_datapacks());
+        ActivePackTable(Arc::new(move || {
+            select(&packs.upgrade()?.read().unwrap().tables)
+        }))
+    }
+
+    pub(super) fn active_advancements(&self) -> Option<Arc<crate::advancements::Advancements>> {
+        self.current_datapacks()
+            .read()
+            .unwrap()
+            .tables
+            .advancements
+            .clone()
+    }
+
+    pub(super) fn roll_datapack_loot(
+        &self,
+        id: &str,
+    ) -> Option<io::Result<Vec<crate::player_data::Item>>> {
+        let tables = self
+            .current_datapacks()
+            .read()
+            .unwrap()
+            .tables
+            .loot
+            .clone()?;
+        let registry = self.registry.as_deref()?;
+        if !tables.contains_datapack_table(id) {
+            return None;
+        }
+        let mut random = match reward_random() {
+            Ok(random) => random,
+            Err(error) => return Some(Err(error)),
+        };
+        tables.roll_datapack(id, registry, &mut random)
+    }
+
+    pub(super) fn attach_function_worker(&self, wake: mpsc::SyncSender<()>) {
+        let _ = self.function_wake.set(wake);
+    }
+
+    pub(super) fn function_work(&self) -> (Arc<Library>, VecDeque<Arc<Library>>) {
+        let mut packs = self.current_datapacks().write().unwrap();
+        (
+            packs.functions.clone(),
+            std::mem::take(&mut packs.function_loads),
+        )
+    }
+
+    pub(super) fn function_library(&self) -> Arc<Library> {
+        self.current_datapacks().read().unwrap().functions.clone()
+    }
+
     pub(super) fn datapack_list(&self) -> String {
         self.datapacks.read().unwrap().summary.clone()
     }
@@ -2137,9 +2314,18 @@ impl World {
     pub(super) fn configure_datapacks(
         &self,
         base: Arc<RegistrySnapshot>,
-        settings: &PlaySettings,
+        settings: &mut PlaySettings,
     ) -> io::Result<Arc<RegistrySnapshot>> {
         let runtime = PackRuntime {
+            tables: PackTables {
+                crafting: settings.recipes.clone(),
+                cooking: settings.furnaces.clone(),
+                smithing: settings.smithing.clone(),
+                stonecutting: settings.stonecutters.clone(),
+                loot: settings.loot.clone(),
+                advancements: settings.advancements.clone(),
+            },
+            disabled_advancements: settings.statistics.disabled_advancements.clone(),
             base,
             brand: settings.brand.clone(),
             threshold: settings.threshold,
@@ -2148,6 +2334,45 @@ impl World {
         let configuration =
             runtime.configuration(packs.selection.enabled.len() > 1, &packs.overlay)?;
         let registry = configuration.registry.clone();
+        packs.tables =
+            runtime.gameplay(&packs.overlay, &registry, packs.selection.enabled.len() > 1);
+        settings.recipes = packs.tables.crafting.clone().map(|mut book| {
+            Arc::make_mut(&mut book)
+                .attach_datapacks(self.live_pack_table(|tables| tables.crafting.clone()));
+            book
+        });
+        settings.furnaces = packs.tables.cooking.clone().map(|mut book| {
+            Arc::make_mut(&mut book)
+                .attach_datapacks(self.live_pack_table(|tables| tables.cooking.clone()));
+            book
+        });
+        settings.loot = packs.tables.loot.clone().map(|mut table| {
+            Arc::make_mut(&mut table)
+                .attach_datapacks(self.live_pack_table(|tables| tables.loot.clone()));
+            table
+        });
+        let live_cooking = self.live_pack_table(|tables| tables.cooking.clone());
+        let campfire_events = settings.campfire_events.take();
+        settings.campfire_events = Some(Arc::new(move |mut event| {
+            if let Some(tables) = live_cooking.get()
+                && let Some(recipe) = tables.campfire_recipe(&event.source)
+            {
+                event.result = recipe.output;
+                if event.start {
+                    event.ticks = recipe.ticks;
+                }
+            }
+            match &campfire_events {
+                Some(handler) => handler(event),
+                None => Some(CampfireReply {
+                    ticks: event.ticks,
+                    result: Some(event.result),
+                }),
+            }
+        }));
+        settings.smithing = packs.tables.smithing.clone();
+        settings.stonecutters = packs.tables.stonecutting.clone();
+        settings.advancements = packs.tables.advancements.clone();
         packs.client = Some(configuration);
         let _ = self.datapack_runtime.set(runtime);
         Ok(registry)
@@ -2191,9 +2416,23 @@ impl World {
             .get()
             .ok_or_else(|| invalid("world data pack configuration unavailable"))?;
         let configuration = runtime.configuration(load.enabled.len() > 1, &load.overlay)?;
-        let packs = DataPacks::new(load, disabled, Some(configuration));
+        let tables = runtime.gameplay(
+            &load.overlay,
+            &configuration.registry,
+            load.enabled.len() > 1,
+        );
+        let mut packs = DataPacks::new(load, disabled, Some(configuration));
+        packs.tables = tables;
         let summary = packs.summary.clone();
-        *self.datapacks.write().unwrap() = packs;
+        {
+            let mut current = self.datapacks.write().unwrap();
+            packs.function_loads = std::mem::take(&mut current.function_loads);
+            packs.function_loads.push_back(packs.functions.clone());
+            *current = packs;
+        }
+        if let Some(wake) = self.function_wake.get() {
+            let _ = wake.try_send(());
+        }
         Ok(summary)
     }
 
@@ -2966,6 +3205,7 @@ impl World {
         let time = self.time.clone();
         let loot = self.loot.clone();
         let treasure = self.treasure.clone();
+        let datapacks = self.current_datapacks().clone();
         let mobs = self.mobs.clone();
         let events = self.events.clone();
         let break_events = self.break_events.clone();
@@ -4186,7 +4426,27 @@ impl World {
                 let registry = registry
                     .as_deref()
                     .expect("chest removal requires a registry");
-                let slots = match treasure.roll(roll, here, registry) {
+                let table = roll.table.key();
+                let active_loot = datapacks.read().unwrap().tables.loot.clone();
+                let slots = match active_loot.filter(|loot| loot.contains_datapack_table(table)) {
+                    Some(loot) => {
+                        let seed = if roll.seed == 0 {
+                            use crate::random::RandomSource;
+                            reward_random()?.next_long()
+                        } else {
+                            roll.seed
+                        };
+                        let mut random = crate::random::LegacyRandomSource::new(seed);
+                        let capacity = if old_pot { 1 } else {
+                            old_grid.map_or(crate::chunk::CHEST_SLOTS, StorageGrid::capacity)
+                        };
+                        let items = loot.roll_datapack(table, registry, &mut random)
+                            .transpose()?.unwrap_or_default();
+                        crate::loot::treasure::fill_datapack_slots(&mut random, items, capacity)
+                    }
+                    None => treasure.roll(roll, here, registry),
+                };
+                let slots = match slots {
                     Ok(slots) => slots,
                     Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                         return Ok((Some(old.clone()), None));

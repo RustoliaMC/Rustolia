@@ -19,7 +19,7 @@ fn choose(rng: &mut impl RandomSource, choices: usize) -> usize {
     }
 }
 
-pub(super) fn fill(
+pub(crate) fn fill(
     rng: &mut impl RandomSource,
     items: Vec<Item>,
     capacity: usize,
