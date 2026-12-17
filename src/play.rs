@@ -1102,6 +1102,7 @@ pub(in crate::play) struct FunctionWorker {
     ticker: crate::task::TaskHandle,
     wake: std::sync::mpsc::SyncSender<()>,
     stop: Arc<AtomicBool>,
+    commands: Arc<game::command::vanilla::Runtime>,
 }
 
 impl FunctionWorker {
@@ -1109,14 +1110,17 @@ impl FunctionWorker {
         worlds: &Arc<crate::play::dimensions::Worlds>,
         roster: &crate::play::Roster,
         time: &time::Time,
+        commands: Arc<game::command::vanilla::Runtime>,
     ) -> io::Result<Self> {
         use crate::server_services::functions::{LOAD_FUNCTION_TAG, TICK_FUNCTION_TAG};
         let world = worlds.primary();
+        let initial_tick = time.game_time().max(0) as u64;
+        commands.advance(initial_tick, time.global_tick());
         LocalServer::run_world_function_tag(
             worlds,
             roster,
             time,
-            &world.function_library(),
+            &world.function_library().for_worker(&commands),
             LOAD_FUNCTION_TAG,
             None,
         );
@@ -1127,9 +1131,16 @@ impl FunctionWorker {
         let ticker = {
             let wake = wake.clone();
             let ticks_due = ticks_due.clone();
+            let commands = commands.clone();
+            let time = time.clone();
+            let mut game_tick = initial_tick;
             world
                 .live
                 .schedule_global(1, Some(1), move |_, tick| {
+                    if tick.runs_game_elements {
+                        game_tick += 1;
+                    }
+                    commands.advance(game_tick, time.global_tick());
                     if tick.runs_game_elements {
                         ticks_due.fetch_add(1, Ordering::Release);
                         let _ = wake.try_send(());
@@ -1141,9 +1152,11 @@ impl FunctionWorker {
         let time = time.clone();
         let stopped = stop.clone();
         let notify = wake.clone();
+        let scheduled = commands.clone();
         let worker = std::thread::Builder::new()
             .name("datapack-functions".into())
             .spawn(move || {
+                let mut game_tick = initial_tick;
                 while receiver.recv().is_ok() && !stopped.load(Ordering::Acquire) {
                     let Some(worlds) = weak_worlds.upgrade() else {
                         break;
@@ -1155,17 +1168,19 @@ impl FunctionWorker {
                         })
                         .is_ok();
                     let (library, loading) = world.function_work();
+                    let library = library.for_worker(&scheduled);
                     for generation in loading {
                         LocalServer::run_world_function_tag(
                             &worlds,
                             &roster,
                             &time,
-                            &generation,
+                            &generation.for_worker(&scheduled),
                             LOAD_FUNCTION_TAG,
                             Some(stopped.clone()),
                         );
                     }
                     if tick {
+                        game_tick += 1;
                         LocalServer::run_world_function_tag(
                             &worlds,
                             &roster,
@@ -1174,6 +1189,32 @@ impl FunctionWorker {
                             TICK_FUNCTION_TAG,
                             Some(stopped.clone()),
                         );
+                        for call in scheduled.ready(game_tick) {
+                            if stopped.load(Ordering::Acquire) || scheduled.stopped() {
+                                break;
+                            }
+                            let id = call.id.to_string();
+                            if call.tag {
+                                LocalServer::run_world_function_tag(
+                                    &worlds,
+                                    &roster,
+                                    &time,
+                                    &library,
+                                    &id,
+                                    Some(stopped.clone()),
+                                );
+                            } else if let Ok(key) = id.parse() {
+                                let single = library.single_as_tag(key);
+                                LocalServer::run_world_function_tag(
+                                    &worlds,
+                                    &roster,
+                                    &time,
+                                    &single,
+                                    &id,
+                                    Some(stopped.clone()),
+                                );
+                            }
+                        }
                     }
                     if ticks_due.load(Ordering::Acquire) != 0 {
                         let _ = notify.try_send(());
@@ -1188,6 +1229,7 @@ impl FunctionWorker {
                     ticker,
                     wake,
                     stop,
+                    commands,
                 })
             }
             Err(error) => {
@@ -1577,6 +1619,14 @@ impl LocalServer {
         let players = roster.clone();
         let rules = admission.clone();
         let datapacks = service.clone();
+        let commands = Arc::new(game::command::vanilla::Runtime::default());
+        commands.load_profiles(
+            &directory
+                .parent()
+                .unwrap_or(&directory)
+                .join("usercache.json"),
+        );
+        let command_runtime = commands.clone();
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
             let result = (|| {
                 let (mut conn, profile, handshake) = session.accept(stream, handshake)?;
@@ -1689,7 +1739,7 @@ impl LocalServer {
                     destination,
                     &packs.registry,
                     &slot,
-                    &destinations,
+                    (&destinations, &command_runtime),
                     saved,
                 )
             })();
@@ -1705,7 +1755,7 @@ impl LocalServer {
             }
             result
         };
-        let functions = FunctionWorker::start(&worlds, &roster, &time)?;
+        let functions = FunctionWorker::start(&worlds, &roster, &time, commands)?;
         if let Some(plugins) = &rust_plugins {
             plugins.ready();
             plugins.serve_mixed_console()?;
@@ -1889,6 +1939,10 @@ impl LocalServer {
             self.worlds.flush_directories()?;
         }
         Ok(())
+    }
+
+    pub fn shutdown_requested(&self) -> bool {
+        self.functions.commands.stopped()
     }
 
     pub fn shutdown(self) -> io::Result<()> {

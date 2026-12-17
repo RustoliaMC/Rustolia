@@ -130,6 +130,38 @@ fn scaled_damage(base: f32, modifier: f64, charge: f32) -> f32 {
     (f64::from(base) + modifier).clamp(0., 2048.) as f32 * (0.2 + charge * charge * 0.8)
 }
 
+fn wind_burst_multiplier(level: u8) -> Option<f64> {
+    // Vanilla's lookup values and linear fallback are evaluated as floats.
+    Some(f64::from(match level {
+        0 => return None,
+        1 => 1.2f32,
+        2 => 1.75,
+        3 => 2.2,
+        level => 1.5 + (f32::from(level) - 1.) * 0.35,
+    }))
+}
+
+const WIND_BURST_RADIUS: f32 = 3.5;
+
+fn wind_burst_packet(center: [f64; 3], particle: u32, sound: u32, impulse: Option<f64>) -> Packet {
+    let mut payload = Vec::with_capacity(64);
+    for coordinate in center {
+        payload.extend(coordinate.to_be_bytes());
+    }
+    payload.extend(WIND_BURST_RADIUS.to_be_bytes());
+    payload.extend(0i32.to_be_bytes()); // No block particles.
+    payload.push(u8::from(impulse.is_some()));
+    if let Some(vertical) = impulse {
+        for axis in [0., vertical, 0.] {
+            payload.extend(axis.to_be_bytes());
+        }
+    }
+    put_varint(&mut payload, particle as usize);
+    put_varint(&mut payload, sound as usize + 1);
+    payload.extend([0, 1]); // Empty weighted particle list, audible source.
+    Packet { id: 36, payload }
+}
+
 #[derive(Clone, Copy)]
 struct Attack {
     full: bool,
@@ -213,6 +245,57 @@ pub(super) fn climbable(view: &View, [x, y, z]: [i32; 3]) -> bool {
 }
 
 impl Player {
+    fn launch_wind_burst(&mut self, multiplier: f64, legacy_blast: bool) -> [f64; 3] {
+        let levels = self.passives().blast_protection;
+        let resistance = if legacy_blast {
+            (1. - f64::from(levels.into_iter().max().unwrap_or(0)) * 0.15).max(0.)
+        } else {
+            self.attributes.explosion_multiplier(levels)
+        };
+        // The burst is centered at the attacker's feet, so its own eye
+        // vector points straight up. It adds to MaceItem's 0.01 Y motion.
+        let [x, _, z] = self.flight_motion();
+        let motion = [x, f64::from(0.01f32) + multiplier * resistance, z];
+        self.set_flight_motion(motion);
+        self.life.state.fall_distance = 0.;
+        motion
+    }
+
+    fn mace_wind_burst(&mut self, session: &mut Session<'_>, multiplier: f64) -> io::Result<()> {
+        let center = self.pose.pos;
+        let particle = session
+            .registry
+            .id("minecraft:particle_type", "minecraft:gust_emitter_large")
+            .ok_or_else(|| invalid("missing Wind Burst particle"))?;
+        let sound = session
+            .registry
+            .id(
+                "minecraft:sound_event",
+                "minecraft:entity.wind_charge.wind_burst",
+            )
+            .ok_or_else(|| invalid("missing Wind Burst sound"))?;
+        let motion = self.launch_wind_burst(
+            multiplier,
+            session.world.combat_settings().use_legacy_blast_protection,
+        );
+        if let Some(players) = session.world.effects.recipients.get() {
+            players.broadcast_except(
+                center,
+                64.,
+                wind_burst_packet(center, particle, sound, None),
+                Some(session.slot.id),
+            );
+        }
+        let packet = wind_burst_packet(
+            center,
+            particle,
+            sound,
+            Some(motion[1] - f64::from(0.01f32)),
+        );
+        session.conn.send(packet.id, &packet.payload)?;
+        session.tracked_motion(motion, false)
+    }
+
     fn can_sweep(&self, item: &str) -> bool {
         use crate::effects::Kind;
         // VanillaItemTagsProvider.SWORDS contains just the seven sword materials.
@@ -372,7 +455,12 @@ impl Player {
             return Ok(());
         }
         let can_damage = base > 0. || magic > 0.;
-        let smash = id == "minecraft:mace" && distance > 1.5 && can_damage;
+        let smash = id == "minecraft:mace" && distance > 1.5 && can_damage && !self.gliding();
+        let wind_burst = if smash && !self.abilities.flying {
+            wind_burst_multiplier(held.map_or(0, |item| item.enchantment("wind_burst")))
+        } else {
+            None
+        };
         if smash {
             // MaceItem modifies only the bonus (including Density). Eligibility
             // and the impact sound both use the actual fall distance.
@@ -621,7 +709,11 @@ impl Player {
         }
         if smash && living {
             self.smash(session, outcome.grounded, distance)?;
-            self.life.state.fall_distance = 0.;
+            if let Some(multiplier) = wind_burst {
+                self.mace_wind_burst(session, multiplier)?;
+            } else {
+                self.life.state.fall_distance = 0.;
+            }
         }
         // Player.itemAttackInteraction calls hurtEnemy only for living targets.
         if living {
@@ -679,5 +771,50 @@ impl Player {
                 Err(TryRecvError::Empty) => self.tick_player_hits(session)?,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod wind_burst_tests {
+    use super::*;
+
+    #[test]
+    fn mace_wind_burst_launch_scales_and_resets_fall_distance() {
+        assert_eq!(wind_burst_multiplier(0), None);
+        for (level, expected) in [(1, 1.2f32), (2, 1.75), (3, 2.2), (4, 2.55)] {
+            let multiplier = wind_burst_multiplier(level).unwrap();
+            assert_eq!(multiplier, f64::from(expected));
+            let mut player = Player::default();
+            player.life.state.fall_distance = 7.;
+            player.attack.impulse.smash([0., 64., 0.]);
+            let motion = player.launch_wind_burst(multiplier, false);
+            assert_eq!(motion, [0., f64::from(0.01f32) + multiplier, 0.]);
+            assert_eq!(player.life.state.fall_distance, 0.);
+            assert_eq!(player.attack.impulse.land(7., 65.), -1.);
+        }
+    }
+
+    #[test]
+    fn mace_wind_burst_packet_contains_vertical_impulse_only_for_the_attacker() -> io::Result<()> {
+        for impulse in [None, Some(1.75)] {
+            let packet = wind_burst_packet([1., 64., -2.], 5, 9, impulse);
+            assert_eq!(packet.id, 36);
+            let mut body = packet.payload.as_slice();
+            for coordinate in [1., 64., -2.] {
+                assert_eq!(f64::from_be_bytes(read(&mut body)?), coordinate);
+            }
+            assert_eq!(f32::from_be_bytes(read(&mut body)?), 3.5);
+            assert_eq!(i32::from_be_bytes(read(&mut body)?), 0);
+            assert_eq!(read::<1>(&mut body)?, [u8::from(impulse.is_some())]);
+            if let Some(vertical) = impulse {
+                for axis in [0., vertical, 0.] {
+                    assert_eq!(f64::from_be_bytes(read(&mut body)?), axis);
+                }
+            }
+            assert_eq!(varint(&mut body, 5)?, 5);
+            assert_eq!(varint(&mut body, 5)?, 10);
+            assert_eq!(body, &[0, 1]);
+        }
+        Ok(())
     }
 }

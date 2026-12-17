@@ -47,6 +47,9 @@ pub struct Item {
     pub id: String,
     pub count: u8,
     components: Compound,
+    // The live slot codec cannot project this component yet. Keep it on the
+    // authoritative stack and include it in the persistent component patch.
+    debug_stick_state: Option<Compound>,
     // Preserve patch order and stack comparisons, but never mistake an
     // unknown field from a save for a server-created transient component.
     map_preview: bool,
@@ -60,6 +63,7 @@ impl PartialEq for Item {
         self.count == other.count
             && self.id == other.id
             && self.components == other.components
+            && self.debug_stick_state == other.debug_stick_state
             && self.map_preview == other.map_preview
     }
 }
@@ -207,6 +211,7 @@ impl Item {
             id,
             count,
             components: Compound::new(),
+            debug_stick_state: None,
             map_preview: false,
             bundle_selection: None,
         })
@@ -214,6 +219,29 @@ impl Item {
 
     pub fn components(&self) -> &Compound {
         &self.components
+    }
+
+    const DEBUG_STICK_STATE: &str = "minecraft:debug_stick_state";
+
+    pub(crate) fn debug_stick_property(&self, block: &str) -> Option<String> {
+        let Tag::String(property) = self.debug_stick_state.as_ref()?.get(block)? else {
+            return None;
+        };
+        Some(property.to_string_lossy())
+    }
+
+    pub(crate) fn set_debug_stick_property(&mut self, block: &str, property: &str) {
+        self.debug_stick_state
+            .get_or_insert_with(Compound::new)
+            .insert(block, Tag::String(property.into()));
+    }
+
+    fn saved_components(&self) -> Compound {
+        let mut components = self.components.clone();
+        if let Some(state) = &self.debug_stick_state {
+            components.insert(Self::DEBUG_STICK_STATE, Tag::Compound(state.clone()));
+        }
+        components
     }
 
     pub(crate) const MAX_STACK_SIZE: &str = "minecraft:max_stack_size";
@@ -402,7 +430,7 @@ impl Item {
     }
 
     pub fn has_components(&self) -> bool {
-        !self.components.is_empty()
+        !self.components.is_empty() || self.debug_stick_state.is_some()
     }
 
     pub fn map_id(&self) -> Option<i32> {
@@ -779,7 +807,7 @@ impl Item {
     fn update(&self, fields: &mut Compound) {
         fields.insert("count", Tag::Int(self.count.into()));
         if self.has_components() {
-            let mut components = self.components.clone();
+            let mut components = self.saved_components();
             if self.map_preview {
                 components.remove(MapPostProcessing::COMPONENT);
             }
@@ -796,6 +824,13 @@ impl Item {
             .map_err(|_| invalid("invalid item count"))?;
         let mut item = Self::new(&id, count)?;
         item.components = child(fields, "components")?.cloned().unwrap_or_default();
+        if matches!(
+            item.components.get(Self::DEBUG_STICK_STATE),
+            Some(Tag::Compound(_))
+        ) && let Some(Tag::Compound(state)) = item.components.remove(Self::DEBUG_STICK_STATE)
+        {
+            item.debug_stick_state = Some(state);
+        }
         for key in [Self::PROFILE, Self::NOTE_SOUND] {
             if let Some(value) = item
                 .components
@@ -875,6 +910,7 @@ impl Item {
             && old.id == item.id
         {
             item.components.clone_from(&old.components);
+            item.debug_stick_state.clone_from(&old.debug_stick_state);
             item.map_preview = old.map_preview;
             item.bundle_selection = old.bundle_selection;
         }
@@ -900,6 +936,40 @@ fn slot(fields: &Compound) -> io::Result<usize> {
         Some(&Tag::Byte(n)) => Ok(n as u8 as usize),
         _ => Err(invalid("invalid inventory slot")),
     }
+}
+
+#[test]
+fn debug_stick_state_round_trips_per_block_in_item_nbt() -> io::Result<()> {
+    let mut item = Item::new("debug_stick", 1)?;
+    item.set_debug_stick_property("minecraft:oak_log", "axis");
+    item.set_debug_stick_property("minecraft:oak_stairs", "shape");
+    item.set_debug_stick_property("minecraft:oak_stairs", "facing");
+    for saved in [item.compound(Some(0)), item.template_tag()] {
+        let Tag::Compound(fields) = saved else {
+            unreachable!()
+        };
+        let Tag::Compound(patch) = fields.get("components").unwrap() else {
+            unreachable!()
+        };
+        let Tag::Compound(state) = patch.get(Item::DEBUG_STICK_STATE).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(state.len(), 2);
+        let loaded = Item::parse(&fields)?;
+        assert_eq!(loaded, item);
+        assert_eq!(
+            loaded.debug_stick_property("minecraft:oak_log").as_deref(),
+            Some("axis")
+        );
+        assert_eq!(
+            loaded
+                .debug_stick_property("minecraft:oak_stairs")
+                .as_deref(),
+            Some("facing")
+        );
+        assert_eq!(loaded.debug_stick_property("minecraft:stone"), None);
+    }
+    Ok(())
 }
 
 pub(super) fn main_inventory(root: &Compound) -> io::Result<[Option<Item>; 36]> {

@@ -56,6 +56,10 @@ fn cycle_index(len: usize, current: Option<usize>, backward: bool) -> usize {
 }
 
 impl DebugStickItem {
+    pub(crate) fn remember(&mut self, block: &str, property: &str) {
+        self.selected.insert(block.to_owned(), property.to_owned());
+    }
+
     pub fn selected_property(&self, block: &str) -> Option<&str> {
         self.selected.get(block).map(String::as_str)
     }
@@ -100,8 +104,7 @@ impl DebugStickItem {
             }
         } else {
             let property = &properties[cycle_index(properties.len(), selected, backwards)];
-            self.selected
-                .insert(block.to_owned(), property.name.clone());
+            self.remember(block, &property.name);
             DebugStickOutcome::Selected {
                 property: property.name.clone(),
                 value: property.value.clone(),

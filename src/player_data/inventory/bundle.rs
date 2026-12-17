@@ -96,7 +96,7 @@ impl Item {
             fields.insert("count", Tag::Int(i32::from(self.count)));
         }
         if self.has_components() {
-            fields.insert("components", Tag::Compound(self.components.clone()));
+            fields.insert("components", Tag::Compound(self.saved_components()));
         }
         Tag::Compound(fields)
     }

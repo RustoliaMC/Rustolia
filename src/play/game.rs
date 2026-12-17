@@ -336,6 +336,8 @@ struct Session<'a> {
     region_bars: &'a crate::config::RegionBars,
     flush_location_while_knockback: bool,
     filter_velocity_packet: bool,
+    vanilla: Option<&'a command::vanilla::Runtime>,
+    command_result: Option<i32>,
     command_replies: std::collections::VecDeque<command::mailbox::PendingReplies>,
     border_revision: u64,
     spawn_revision: u64,
@@ -395,6 +397,8 @@ impl<'a> Session<'a> {
             region_bars: &settings.region_bars,
             flush_location_while_knockback: settings.flush_location_while_knockback,
             filter_velocity_packet: settings.filter_velocity_packet,
+            vanilla: None,
+            command_result: None,
             command_replies: Default::default(),
             border_revision: 0,
             spawn_revision: 0,
@@ -1094,9 +1098,10 @@ pub(super) fn run(
     destination: &dimensions::Mounted,
     registry: &RegistrySnapshot,
     slot: &Slot,
-    worlds: &dimensions::Worlds,
+    runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
     saved: Option<crate::player_data::PlayerData>,
 ) -> io::Result<()> {
+    let (worlds, vanilla) = runtime;
     let mut world = destination.world.as_ref();
     let mut settings = &destination.settings;
     let time = worlds
@@ -1133,6 +1138,8 @@ pub(super) fn run(
     conn.batch_play();
     let mut session = Session::new(conn, registry, world, slot, time, settings, view);
     session.worlds = Some(worlds);
+    session.vanilla = Some(vanilla);
+    vanilla.remember(profile);
     session.payloads = client.payloads;
     session.pack_required = client.pack_required;
     slot.set_pack_status(client.pack_status);

@@ -82,6 +82,8 @@ pub(in crate::play) enum Request {
     Target(Action, Receipt),
     Teleport(Teleport),
     Whisper(Arc<[u8]>),
+    Dialog([u8; 16], u32, Arc<[u8]>),
+    CommandFeedback(Reply),
     // SpreadPlayersCommand acknowledges scheduling once per command.
     // The target has no separate success feedback to send or wait for.
     Spread {
@@ -478,6 +480,7 @@ impl Session<'_> {
     }
 
     pub(super) fn command_reply(&mut self, reply: Reply) -> io::Result<()> {
+        self.command_result = (!reply.failed).then_some(reply.value);
         if reply.failed || (!reply.silent() && self.level_time.rules().send_command_feedback) {
             self.system_message(reply.component)?;
         }
@@ -795,6 +798,12 @@ impl Player {
                     self.open_plugin_menu(session, token, kind, title, contents, callback)?;
                 }
                 Request::PluginCloseMenu(token) => self.close_plugin_menu(session, token)?,
+                Request::Dialog(uuid, packet, body) => {
+                    if uuid == session.slot.profile_id {
+                        session.conn.send(packet, &body)?;
+                    }
+                }
+                Request::CommandFeedback(reply) => session.command_reply(reply)?,
                 Request::Whisper(packet) => super::message::receive(session, &packet)?,
                 Request::Teleport(request) => request.apply(self, session)?,
                 Request::Camera(target) => self.camera_request(session, target)?,

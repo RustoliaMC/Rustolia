@@ -8,6 +8,7 @@ mod campfire;
 mod chains;
 mod composter;
 mod crystals;
+pub(super) mod debug_stick;
 mod eggs;
 mod eyes;
 mod farming;
@@ -513,6 +514,16 @@ impl Player {
             return Ok(false);
         }
         let against = std::array::from_fn(|i| pos[i] - FACES[face][i]);
+        if item.id == debug_stick::ID {
+            let Some(state) = session.view.block(against) else {
+                return Ok(false);
+            };
+            if self.use_debug_stick(session, against, state, index, true)? {
+                self.swing_interaction(session, hand == 1, true)?;
+                return Ok(true);
+            }
+            return Ok(false);
+        }
         if world::Cushion::color(&item.id).is_some() {
             let mut eye = self.pose.pos;
             eye[1] += self.geometry().eye();
@@ -1069,9 +1080,9 @@ impl Player {
                             | "minecraft:glow_item_frame"
                     ) || world::Cushion::color(&s.id).is_some()
                 });
-                let usable = self.inventory[held]
-                    .as_ref()
-                    .is_some_and(|item| Self::has_item_action(session, item));
+                let usable = self.inventory[held].as_ref().is_some_and(|item| {
+                    Self::has_item_action(session, item) || item.id == debug_stick::ID
+                });
                 let on_cooldown = self.inventory[held]
                     .as_ref()
                     .is_some_and(|item| self.on_item_cooldown(item));
