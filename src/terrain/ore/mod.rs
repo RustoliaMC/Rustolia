@@ -712,16 +712,7 @@ impl OreDecorator {
                 )?;
             }
         }
-        Ok(DecorationReport {
-            stats: grid.stats,
-            nests: grid.nests,
-            gateways: grid.gateways,
-            room_entities: grid.room_entities,
-            crystals: grid.crystals,
-            fluid_ticks: grid.fluid_ticks,
-            block_ticks: grid.block_ticks,
-            post_processing: grid.post_processing,
-        })
+        Ok(grid.report())
     }
 }
 
@@ -793,6 +784,19 @@ impl<'a, 'b> Grid<'a, 'b> {
 }
 
 impl Grid<'_, '_> {
+    fn report(self) -> DecorationReport {
+        DecorationReport {
+            stats: self.stats,
+            nests: self.nests,
+            gateways: self.gateways,
+            room_entities: self.room_entities,
+            crystals: self.crystals,
+            fluid_ticks: self.fluid_ticks,
+            block_ticks: self.block_ticks,
+            post_processing: self.post_processing,
+        }
+    }
+
     fn source(
         &mut self,
         cx: i32,
@@ -926,6 +930,16 @@ impl Grid<'_, '_> {
     }
 
     fn chunk(&self, cx: i32, cz: i32) -> usize {
+        // A flattened out-of-range X can alias the next row in a compact
+        // window. Check both axes during bound source replay tests.
+        #[cfg(test)]
+        if !self.generation_floors.is_empty() {
+            assert!(
+                ((cx - self.nw_x) as usize) < self.width
+                    && ((cz - self.nw_z) as usize) < self.chunks.len() / self.width,
+                "outside feature window at {cx}, {cz}"
+            );
+        }
         (cz - self.nw_z) as usize * self.width + (cx - self.nw_x) as usize
     }
 

@@ -1,6 +1,6 @@
 # Live Java 26.3 terrain
 
-This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/engine.md)
+This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/engine.md)
 for **new, unblended terrain** in the normal Overworld with structures
 enabled or disabled. Cargo pins the revision and enables only the Java 26.3 provider.
 The engine runs in Rustolia's generation workers. It does not start a JVM,
@@ -15,7 +15,7 @@ test worlds while evaluating this branch.
    with `scripts/start-rustolia.sh --prepare-only` in a shell with Bash,
    Cargo and JDK 25. The host still needs its snapshots for later stages.
 2. In a separate CrabGen checkout at the revision in
-   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/version-data.md).
+   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/version-data.md).
    Place your stock bundle at `test/vanilla/vanilla26.3server.jar`. From
    that checkout run the following with Python 3.10+ and JDK 25 available.
 
@@ -83,7 +83,7 @@ calculation selects quart (43141, 13, 73). A different distance sum
 order can change both X and Y.
 
 For icebergs on the bound path, keep both random draws that make a
-53-bit double. Reuse the [bounded rotation](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/icebergs.md)
+53-bit double. Reuse the [bounded rotation](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/icebergs.md)
 for each ellipse. A one-bit change at an ellipse boundary can shift
 the following random draws.
 
@@ -139,25 +139,25 @@ The owner discards any idle fluid cache so the revised saved ticks load
 together. Active queues and visible changes requiring client updates
 remain deferred. This does not retroactively activate saved worlds.
 
-This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/activation-26.3.md)
+This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/activation-26.3.md)
 covers confined source water, supported solid blocks, gravel, sand and
-attached glow lichen. [Wet lichen, grass and snow](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/wet-26.3.md)
+attached glow lichen. [Wet lichen, grass and snow](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/wet-26.3.md)
 have separate support checks. A waterlogged lichen can support confined
 water nearby and request its own water tick. Unsupported snow or a
-changed grass state still defers the column. [Confined lava](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/supports-26.3.md)
+changed grass state still defers the column. [Confined lava](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/supports-26.3.md)
 needs five blocked spread directions. A wet face, unknown support or
-flowing lava keeps its marks. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/activation-bubble-26.3.md)
+flowing lava keeps its marks. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/activation-bubble-26.3.md)
 can also install downward columns over magma. A repeated mark
 can revisit a newly written column and queue both a bubble block tick
 and a water tick. The two requests use separate keys. The host checks the
 before and after states, their support, all affected positions and the
 ordered tick requests on private images before publication. A
-[boundary column](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/bubble-edge-26.3.md) can schedule water,
+[boundary column](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/bubble-edge-26.3.md) can schedule water,
 gravel or sand in a linked neighbor. Missing destinations, unknown
 callbacks and unsupported transitions keep the original marks.
 Queue planning does not run any scheduled ticks.
 
-[Dry glow lichen](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/lichen-26.3.md)
+[Dry glow lichen](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/lichen-26.3.md)
 can lose a face when the supporting block is air. The planner reads
 all six neighbors of the marked position. Later marks see the reduced
 state. Staging rejects new faces and waterlogged changes. Partial loss
@@ -168,7 +168,7 @@ northern neighbor (1022, 1028), with a repeated visit at Y −30.
 
 Fresh mushroom patches provisionally allow dark placement over solid
 supports. They record a mark at each successful write. The
-[lit transition](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/mushroom-26.3.md#rust-survival-check)
+[lit transition](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/mushroom-26.3.md#rust-survival-check)
 checks marked mushrooms against raw sky and block light from the same
 3 × 3 snapshot. Failed checks replace the mushroom with air when all
 neighbor callbacks are supported.
@@ -287,7 +287,7 @@ after the last holder retires. A pin withdrawal can allow in-flight work
 to finish. Replacing an already published edited holder remains open.
 
 For the pre-decoration comparison, capture `pilot negative square zero`
-with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/reference-26.3.md).
+with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/reference-26.3.md).
 Set `CRABGEN_TERRAIN_263` to the absolute output directory containing
 `pilot.bin` and its companion files, then run the isolated library tests.
 
@@ -307,7 +307,7 @@ both the temporary save and server properties. Include the structure
 snapshots from [the snapshot manifest](scripts/rustolia-snapshots.sh).
 Set `RUSTOLIA_DATA_DIR` to their parent if they are outside the usual
 location. Set `CRABGEN_STRUCTURES_263` to the directory containing
-`trial.structures.nbt` from the [26.3 stock controls](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/structures-26.3.md)
+`trial.structures.nbt` from the [26.3 stock controls](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/structures-26.3.md)
 for complete start and reference comparison. Without that optional
 capture, the test checks selected fields, the vault and piece count.
 Set `CRABGEN_TRIAL_CAPTURE_263` to a new directory under `target/` to
@@ -363,7 +363,7 @@ measure agreement with stock.
 
 ## Adjacent tree histories
 
-The [stock forest comparison](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/forest-26.3.md)
+The [stock forest comparison](https://github.com/RustoliaMC/CrabGen/blob/e28bc8dd96114007ea9b79215da74015a2d29290/docs/project/forest-26.3.md)
 covers two sources of leaf litter in seed-zero terrain. Run the host
 control with the same version data and terrain inputs as the other
 shadow tests.
@@ -379,3 +379,13 @@ Both windows first draw X 34 and Z −176. The northern replay sees a
 floor at 89 and the southern sees one at 94. Only the first grows a
 five-log birch. The combined 5 × 6 history grew the whole tree twice.
 These tests use private copies and never publish a result to a holder.
+
+The same command also checks the engine's ordered source plan against
+one serial mutable grid. It runs the isolated and ordered forest cases,
+then replays all features from 12 sources over 30 columns and 16 sources
+over 36 columns. The last run used 13 batches, three with two simultaneous
+sources. It compares every state, biome, update flag and ordered effect in
+each touched column, including the partial outer ring. The test routes
+effects to the receiving column and lets a later write remove an earlier
+room entity. The plan only runs in the test. Live decoration still builds
+independent windows for adjacent destinations.

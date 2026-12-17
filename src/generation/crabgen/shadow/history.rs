@@ -24,7 +24,7 @@ impl Trial {
         let mut worker = provider.worker();
         let mut inputs = HashMap::new();
         for z in -16..=-9 {
-            for x in 0..=4 {
+            for x in 0..=5 {
                 let pos = ChunkPos::new(x, z);
                 inputs.insert(pos, worker.carve(pos)?);
             }
@@ -199,4 +199,36 @@ fn seed_zero_cross_border_litter_observes_source_order() -> io::Result<()> {
     let forward = trial.isolated(&[north, south], &[4732, 3952], [33703, 140, 140]);
     let reversed = trial.isolated(&[south, north], &[3944, 5499], [140, 0, 33698]);
     alone.and(forward).and(reversed)
+}
+
+#[test]
+#[ignore = "requires local Java 26.3 registry and terrain"]
+fn source_plan_preserves_actual_tree_and_terrain_histories() -> io::Result<()> {
+    let trial = Trial::new()?;
+    let Decoration::Features(features) = &trial.host.decoration else {
+        return Err(io::Error::other("missing structure-free decoration"));
+    };
+    let compare = |nw: ChunkPos, size, slots: Option<&[ChunkPos]>| {
+        features.check_feature_plan(
+            nw,
+            size,
+            slots,
+            |pos| {
+                let input = &trial.inputs[&pos];
+                (Arc::clone(&input.volume), Arc::clone(&input.floor))
+            },
+            (&trial.host.registry, trial.host.sampler.inner()),
+        )
+    };
+    let north = ChunkPos::new(3, -15);
+    let south = ChunkPos::new(3, -14);
+    let nw = ChunkPos::new(2, -16);
+    compare(nw, [3, 4], Some(&[south]))?;
+    compare(nw, [3, 4], Some(&[north, south]))?;
+    compare(nw, [3, 4], Some(&[south, north]))?;
+    // Full decoration, first the birch witness, then a wider neighborhood
+    // permitting parallel windows at opposite edges of the grid.
+    let nw = ChunkPos::new(0, -14);
+    compare(nw, [5, 6], None)?;
+    compare(nw, [6, 6], None)
 }
