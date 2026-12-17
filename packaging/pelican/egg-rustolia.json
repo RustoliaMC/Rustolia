@@ -1,0 +1,142 @@
+{
+  "_comment": "DO NOT EDIT: FILE GENERATED AUTOMATICALLY BY PELICAN PANEL - PELICAN.DEV",
+  "meta": {
+    "version": "PLCN_v3",
+    "update_url": null
+  },
+  "exported_at": "2026-12-16T20:25:00-08:00",
+  "name": "Rustolia 26.3 (CanvasMC Rust Server)",
+  "author": "austin@goodrich.dev",
+  "uuid": "8c4e5b2e-9a41-4d7c-b310-6f2a9c4e7771",
+  "description": "Drop-in Rust server targeting CanvasMC 26.3 (Folia region threading, Minecraft Java 26.3, Protocol 777) with pure-Rust world/datapack simulation and optional Java 25 plugin-host for ./plugins/*.jar.",
+  "tags": [
+    "minecraft",
+    "rust",
+    "canvas",
+    "folia"
+  ],
+  "features": [
+    "eula",
+    "java_version",
+    "pid_limit"
+  ],
+  "docker_images": {
+    "Java 25 (Pinned Noble)": "ghcr.io/pelican-eggs/yolks:java_25@sha256:3e02ab22091730721d930bc7501e38f8e7736e4dab9bbeec354cf6aa78c801b4",
+    "Java 25 (Latest)": "ghcr.io/pelican-eggs/yolks:java_25"
+  },
+  "file_denylist": [],
+  "startup_commands": {
+    "Default": "bash -c 'if [ -d plugin-host ] && [ \"${PLUGIN_HEAP_MB:-0}\" -gt 0 ]; then printf \"-Xmx%sM\\n\" \"${PLUGIN_HEAP_MB}\" > plugin-host/jvm.args; fi; set --; [ \"${ACCEPT_EULA:-1}\" = \"1\" ] && set -- \"$@\" --accept-eula; [ \"${FORCE_UPGRADE:-0}\" = \"1\" ] && set -- \"$@\" --force-upgrade; [ \"${DISABLE_PLUGINS:-0}\" = \"1\" ] && set -- \"$@\" --no-plugins; exec ./start.sh \"$@\" {{EXTRA_ARGS}}'"
+  },
+  "config": {
+    "files": {
+      "server.properties": {
+        "parser": "properties",
+        "find": {
+          "server-ip": "0.0.0.0",
+          "server-port": "{{server.allocations.default.port}}",
+          "query.port": "{{server.allocations.default.port}}"
+        }
+      }
+    },
+    "startup": {
+      "done": [
+        "Ready on ",
+        "RUSTOLIA READY"
+      ]
+    },
+    "logs": {},
+    "stop": "stop"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/ash\nset -eu\n\ncd /mnt/server\n\nREPO=\"RustoliaMC/Rustolia\"\nTAG=\"${RUSTOLIA_VERSION:-v0.1.1-dev}\"\n\nif [ \"$TAG\" = \"latest\" ]; then\n    echo \"Resolving latest Rustolia release tag from GitHub...\"\n    TAG=$(curl -fsSL -H \"Accept: application/vnd.github+json\" \"https://api.github.com/repos/${REPO}/releases?per_page=10\" | jq -r '.[0].tag_name // empty')\n    if [ -z \"$TAG\" ]; then\n        echo \"ERROR: Could not resolve latest release tag from ${REPO}\" >&2\n        exit 1\n    fi\nfi\n\nVER=\"${TAG#v}\"\nARCHIVE=\"rustolia-${VER}-linux-x86_64.tar.gz\"\nBASE_URL=\"https://github.com/${REPO}/releases/download/${TAG}\"\n\necho \"Downloading Rustolia ${TAG} (${ARCHIVE})...\"\nrm -rf /mnt/server/.rustolia-install\nmkdir -p /mnt/server/.rustolia-install\n\ncurl --fail --location --retry 3 --connect-timeout 15 --max-time 600 \\\n    -o \"/mnt/server/.rustolia-install/${ARCHIVE}\" \"${BASE_URL}/${ARCHIVE}\"\ncurl --fail --location --retry 3 --connect-timeout 15 --max-time 60 \\\n    -o \"/mnt/server/.rustolia-install/SHA256SUMS.txt\" \"${BASE_URL}/SHA256SUMS.txt\"\n\n(cd /mnt/server/.rustolia-install && grep \" ${ARCHIVE}$\" SHA256SUMS.txt | sha256sum -c -)\n\nmkdir -p /mnt/server/.rustolia-install/extract\ntar -xzf \"/mnt/server/.rustolia-install/${ARCHIVE}\" -C /mnt/server/.rustolia-install/extract\n\n# Replace only Rustolia runtime files; preserve existing worlds, plugins, libraries, and configs.\ncp /mnt/server/.rustolia-install/extract/rustolia /mnt/server/rustolia\ncp /mnt/server/.rustolia-install/extract/start.sh /mnt/server/start.sh\nchmod 755 /mnt/server/rustolia /mnt/server/start.sh\nrm -rf /mnt/server/data /mnt/server/plugin-host\ncp -a /mnt/server/.rustolia-install/extract/data /mnt/server/data\ncp -a /mnt/server/.rustolia-install/extract/plugin-host /mnt/server/plugin-host\nrm -rf /mnt/server/.rustolia-install\n\nmkdir -p /mnt/server/plugins /mnt/server/config\n\nif [ ! -f /mnt/server/server.properties ]; then\ncat > /mnt/server/server.properties <<'PROPERTIES'\nserver-ip=0.0.0.0\nserver-port=25565\nmotd=Rustolia 26.3 Server\nmax-players=20\nonline-mode=true\nenable-rcon=false\nenable-query=false\nview-distance=10\nsimulation-distance=8\nlevel-name=world\nPROPERTIES\nfi\n\nif [ ! -f /mnt/server/eula.txt ]; then\n    printf 'eula=true\n' > /mnt/server/eula.txt\nfi\n\necho \"Installed Rustolia ${TAG} cleanly in /mnt/server\"\n",
+      "container": "ghcr.io/pelican-eggs/installers:alpine",
+      "entrypoint": "ash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Rustolia Version",
+      "description": "GitHub release tag to install from RustoliaMC/Rustolia (e.g. v0.1.1-dev or latest).",
+      "env_variable": "RUSTOLIA_VERSION",
+      "default_value": "v0.1.1-dev",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": [
+        "required",
+        "string",
+        "max:64"
+      ],
+      "sort": 1
+    },
+    {
+      "name": "Plugin JVM Heap (MiB)",
+      "description": "Maximum heap for the Java 25 plugin-host when ./plugins/*.jar are present (0 uses JVM default). Leave headroom inside the container limit for Rust native memory.",
+      "env_variable": "PLUGIN_HEAP_MB",
+      "default_value": "2048",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": [
+        "required",
+        "integer",
+        "min:0",
+        "max:65536"
+      ],
+      "sort": 2
+    },
+    {
+      "name": "Disable Plugins (JVM-Free Mode)",
+      "description": "Set to 1 to pass --no-plugins and force pure-Rust native startup even if JARs exist in ./plugins.",
+      "env_variable": "DISABLE_PLUGINS",
+      "default_value": "0",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": [
+        "required",
+        "boolean"
+      ],
+      "sort": 3
+    },
+    {
+      "name": "Force World Upgrade",
+      "description": "Set to 1 to pass --force-upgrade on startup to migrate pre-26.3 saves (creates an automatic .upgrade-backup). Reset to 0 after upgrade.",
+      "env_variable": "FORCE_UPGRADE",
+      "default_value": "0",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": [
+        "required",
+        "boolean"
+      ],
+      "sort": 4
+    },
+    {
+      "name": "Accept Minecraft EULA",
+      "description": "Set to 1 to pass --accept-eula automatically on startup.",
+      "env_variable": "ACCEPT_EULA",
+      "default_value": "1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": [
+        "required",
+        "boolean"
+      ],
+      "sort": 5
+    },
+    {
+      "name": "Extra Arguments",
+      "description": "Optional extra CLI flags passed to ./start.sh.",
+      "env_variable": "EXTRA_ARGS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": [
+        "nullable",
+        "string",
+        "max:255"
+      ],
+      "sort": 6
+    }
+  ]
+}
