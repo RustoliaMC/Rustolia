@@ -523,14 +523,6 @@ impl CommandSet {
     pub fn usage(self) -> Vec<&'static str> {
         use CommandKind::*;
         [
-            (Stop, "/stop"),
-            (Schedule, "/schedule <function <id|#tag> <time> [append|replace]|clear <id>>"),
-            (Return, "/return <value|fail|run <command>>"),
-            (Dialog, "/dialog <show|clear> <targets> [dialog]"),
-            (FetchProfile, "/fetchprofile <name|id|entity> <profile>"),
-            (Debug, "/debug <start|stop|function <name>>"),
-            (Perf, "/perf <start|stop>"),
-            (Test, "/test <run|runall|clearall|pos|locate> ..."),
             (Advancement, "/advancement <grant|revoke> <@s|@a|player> <only|from|until|through|everything> [advancement] [criterion]"),
             (Attribute, "/attribute <target> <attribute> <get|base|modifier> ..."),
             (BossBar, "/bossbar <add|remove|list|set|get> ..."),
@@ -646,6 +638,17 @@ impl CommandSet {
                 Experience,
                 "/xp <add|set|query> <@s|player> [amount] [points|levels]",
             ),
+            (Stop, "/stop"),
+            (
+                Schedule,
+                "/schedule <function <id|#tag> <time> [append|replace]|clear <id>>",
+            ),
+            (Return, "/return <value|fail|run <command>>"),
+            (Dialog, "/dialog <show|clear> <targets> [dialog]"),
+            (FetchProfile, "/fetchprofile <name|id|entity> <profile>"),
+            (Debug, "/debug <start|stop|function <name>>"),
+            (Perf, "/perf <start|stop>"),
+            (Test, "/test <run|runall|clearall|pos|locate> ..."),
         ]
         .into_iter()
         .filter_map(|(kind, line)| self.contains(kind).then_some(line))

@@ -4497,7 +4497,7 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/network/protocol/game/ClientboundPlayerPositionPacket.java",
     "kind": "integration",
     "behavior": "Check relative correction and acknowledgment on snow growth, including pre-form lifts, edited or cancelled growth and invalidation by movement.",
-    "test": "src/play/game/life/farmland.rs#live_snow_lifts_recheck_the_surface_and_send_one_relative_teleport"
+    "test": "src/play/game/life/farmland.rs#live_snow_and_dirt_lifts_recheck_the_surface_and_send_one_relative_teleport"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/block/Block.java",
