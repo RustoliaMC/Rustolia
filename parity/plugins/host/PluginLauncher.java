@@ -201,23 +201,14 @@ public final class PluginLauncher extends LiveHost {
     }
 
     private Actor actor(int id, String name, UUID uuid) {
-        var player = mock(org.bukkit.craftbukkit.entity.CraftPlayer.class, withSettings().stubOnly());
-        var handle = mock(net.minecraft.server.level.ServerPlayer.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(player);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(player.getHandle()).thenReturn(handle);
-        when(player.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
+        var player = CraftHandles.player(id, new com.mojang.authlib.GameProfile(uuid, name));
         var tasks = scheduler.entity(id);
-        when(player.getEntityId()).thenReturn(id);
-        when(player.getName()).thenReturn(name);
-        when(handle.getDisplayName()).thenAnswer(call -> io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()));
-        when(player.getPlayer()).thenReturn(player);
+        when(player.getHandle().getDisplayName()).thenAnswer(call ->
+            io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()));
         visibility.attach(player, id);
         when(player.getFacing()).thenAnswer(call -> org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(
             net.minecraft.core.Direction.fromYRot(player.getYaw())));
         when(player.getChunk()).thenAnswer(call -> player.getLocation().getChunk());
-        when(player.getUniqueId()).thenReturn(uuid);
         when(player.getWorld()).thenAnswer(call -> worlds.player(id));
         worlds.distances.attach(player, id);
         connections.attach(player, id);
@@ -565,6 +556,7 @@ public final class PluginLauncher extends LiveHost {
 
     public static void main(String[] args) throws Throwable {
         if (args.length < 2) throw new IllegalArgumentException("Use parity/plugins/launch.sh --plugin <local.jar>");
+        CraftAliases.install();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         // CraftGameRule conversion needs the same registry access as the

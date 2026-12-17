@@ -111,6 +111,8 @@ public final class PluginProbe {
     @SuppressWarnings("deprecation")
     private PluginProbe() throws Exception {
         var unsafe = mock(UnsafeValues.class);
+        var dedicated = mock(net.minecraft.server.dedicated.DedicatedServer.class, withSettings().stubOnly());
+        when(server.getServer()).thenReturn(dedicated);
         when(unsafe.processClass(any(), anyString(), any())).thenAnswer(call -> call.getArgument(2));
         when(server.getUnsafe()).thenReturn(unsafe);
         when(server.getLogger()).thenReturn(Logger.getLogger("Rustolia"));
@@ -598,6 +600,7 @@ public final class PluginProbe {
     }
 
     public static void main(String[] args) throws Throwable {
+        CraftAliases.install();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         if (args.length == 3 && args[0].equals("--live")) {

@@ -113,11 +113,8 @@ final class LiveGame extends LiveHost {
             int entity = scheduler.findEntity(id);
             if (entity < 0) throw new AssertionError("Missing connected player entity");
             var tasks = scheduler.entity(entity);
-            player = mock(Player.class);
-            when(player.getEntityId()).thenReturn(entity);
+            player = CraftHandles.player(entity, new com.mojang.authlib.GameProfile(id, name));
             when(player.getScheduler()).thenReturn(tasks);
-            when(player.getName()).thenReturn(name);
-            when(player.getUniqueId()).thenReturn(id);
             when(player.isOnline()).thenAnswer(call -> scheduler.findEntity(id) == entity);
             when(player.getWorld()).thenAnswer(call -> worlds.player(entity));
             when(player.hasPermission(anyString())).thenAnswer(call -> {

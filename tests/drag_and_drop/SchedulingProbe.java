@@ -5,8 +5,11 @@ import java.util.Arrays;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -27,6 +30,7 @@ public final class SchedulingProbe extends JavaPlugin {
                     if (chunk == null || chunk.getWorld() != world || !chunk.isLoaded()) {
                         throw new AssertionError("Region chunk load failed for " + world.getName());
                     }
+                    verifyCraftHandles(world, chunk);
                     var data = chunk.getPersistentDataContainer();
                     var value = world.getKey().toString();
                     var previous = data.get(key, PersistentDataType.STRING);
@@ -93,6 +97,54 @@ public final class SchedulingProbe extends JavaPlugin {
         }
         if (Bukkit.getCommandMap() == null || Bukkit.getMessenger() == null || Bukkit.getAsyncScheduler() == null) {
             throw new AssertionError("Missing server service");
+        }
+    }
+
+    private static Class<?> craft(String name, Object value) throws ClassNotFoundException {
+        var type = Class.forName("org.bukkit.craftbukkit." + name);
+        if (!type.isInstance(value)) throw new AssertionError("Expected " + type.getName());
+        return type;
+    }
+
+    private static void verifyCraftHandles(World world, Chunk chunk) {
+        try {
+            var server = craft("CraftServer", Bukkit.getServer());
+            if (server.getMethod("getServer").invoke(Bukkit.getServer()) == null) {
+                throw new AssertionError("Missing server handle");
+            }
+            craft("CraftWorld", world);
+            craft("CraftChunk", chunk);
+            var block = chunk.getBlock(0, 64, 0);
+            var type = craft("block.CraftBlock", block);
+            var data = craft("block.data.CraftBlockData", block.getBlockData());
+            var other = world.getBlockAt(block.getLocation());
+            var same = world.getChunkAt(CHUNK, CHUNK);
+            if (!block.equals(other) || block.hashCode() != other.hashCode()
+                || !chunk.equals(same) || chunk.hashCode() != same.hashCode()
+                || !chunk.equals(world.getChunkAt(block)) || !chunk.equals(world.getChunkAt(block.getLocation()))
+                || !block.getBlockData().equals(world.getBlockData(block.getLocation()))
+                || type.getMethod("getNMS").invoke(block) != data.getMethod("getState").invoke(block.getBlockData())) {
+                throw new AssertionError("Inconsistent Craft views in " + world.getName());
+            }
+            var pos = type.getMethod("getPosition").invoke(block);
+            if ((int) pos.getClass().getMethod("getX").invoke(pos) != block.getX()
+                || (int) pos.getClass().getMethod("getY").invoke(pos) != block.getY()
+                || (int) pos.getClass().getMethod("getZ").invoke(pos) != block.getZ()) {
+                throw new AssertionError("Wrong block position");
+            }
+
+            var stacks = Class.forName("org.bukkit.craftbukkit.inventory.CraftItemStack");
+            var item = ItemStack.of(Material.DIAMOND, 3);
+            var copy = (ItemStack) stacks.getMethod("asCraftCopy", ItemStack.class).invoke(null, item);
+            var nativeStack = stacks.getMethod("asNMSCopy", ItemStack.class).invoke(null, copy);
+            var restored = stacks.getMethod("asBukkitCopy", Class.forName("net.minecraft.world.item.ItemInstance"))
+                .invoke(null, nativeStack);
+            copy.setAmount(1);
+            if (!stacks.isInstance(copy) || item.getAmount() != 3 || !item.equals(restored)) {
+                throw new AssertionError("Craft item copy lost data or shared mutable state");
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError("Craft handle lookup failed", error);
         }
     }
 

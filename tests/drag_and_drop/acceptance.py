@@ -120,8 +120,11 @@ def build_plugins(work, root, java_home):
     foundation.write_text(updated)
     classes = work / "classes"
     host = work / "bundle/plugin-host"
+    # Compile the plugins against Canvas API and its dependencies only.
+    api_jars = ("canvas-api-", "adventure-", "slf4j-api-", "annotations-", "bungeecord-chat-", "guava-")
     classpath = os.pathsep.join(
-        str(host / entry) for entry in (host / "classpath.txt").read_text().splitlines() if entry
+        str(host / entry) for entry in (host / "classpath.txt").read_text().splitlines()
+        if Path(entry).name.startswith(api_jars)
     )
     subprocess.run([
         java_home / "bin/javac", "--release", "25", "-proc:none", "-classpath", classpath,

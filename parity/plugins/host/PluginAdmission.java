@@ -219,17 +219,7 @@ final class PluginAdmission {
     // online roster and gameplay adapters are initialized by the join hook.
     Player loginPlayer(int id, CraftPlayerProfile profile, InetSocketAddress remote,
             InetSocketAddress virtualHost, org.bukkit.World world) {
-        var player = mock(org.bukkit.craftbukkit.entity.CraftPlayer.class, withSettings().stubOnly());
-        var handle = mock(net.minecraft.server.level.ServerPlayer.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(player);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(profile.getId());
-        when(player.getHandle()).thenReturn(handle);
-        when(player.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
-        when(player.getEntityId()).thenReturn(id);
-        when(player.getName()).thenReturn(profile.getName());
-        when(player.getUniqueId()).thenReturn(profile.getId());
-        when(player.getPlayer()).thenReturn(player);
+        var player = CraftHandles.player(id, profile.buildGameProfile());
         when(player.isConnected()).thenAnswer(call -> host.scheduler.findEntity(profile.getId()) == id);
         when(player.getAddress()).thenReturn(remote);
         when(player.getSocketAddress()).thenReturn(remote);

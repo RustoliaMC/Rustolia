@@ -2775,6 +2775,13 @@ final class LiveApiProbe {
 
     static void verifyAdmissionPlayer(Player player, boolean whitelisted) {
         var server = org.bukkit.Bukkit.getServer();
+        var handle = ((org.bukkit.craftbukkit.entity.CraftPlayer) player).getHandle();
+        if (handle.getBukkitEntity() != player || !player.getUniqueId().equals(handle.getUUID())
+            || !player.getUniqueId().equals(handle.getGameProfile().id())
+            || !player.getName().equals(handle.getGameProfile().name())
+            || !player.getName().equals(handle.getScoreboardName())) {
+            throw new AssertionError("Inconsistent CraftPlayer identity");
+        }
         if (server.getOfflinePlayer(player.getUniqueId()) != player
             || server.getOfflinePlayer(player.getName()) != player
             || !player.hasPlayedBefore() || player.getLastPlayed() <= 0
@@ -4142,7 +4149,15 @@ final class LiveApiProbe {
         int offOwner = CompletableFuture.supplyAsync(() -> api.blockSet(dimension, editX, editY, editZ, state)).join();
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> world.getBlockAt(editX, editY, editZ).setType(Material.OAK_LOG, false))).join();
-        var edit = world.getBlockAt(editX, editY, editZ);
+        var edit = (org.bukkit.craftbukkit.block.CraftBlock) world.getBlockAt(editX, editY, editZ);
+        CompletableFuture.runAsync(() -> {
+            expectFailure(IllegalStateException.class, edit::getBlockState);
+            expectFailure(IllegalStateException.class, () -> world.getBlockData(editLocation));
+        }).join();
+        expectFailure(UnsupportedOperationException.class, edit::getLevel);
+        expectFailure(UnsupportedOperationException.class, edit.getCraftWorld()::getHandle);
+        expectFailure(UnsupportedOperationException.class, () ->
+            ((org.bukkit.craftbukkit.CraftChunk) edit.getChunk()).getHandle(null));
         expectFailure(UnsupportedOperationException.class, () -> edit.setType(Material.OAK_LOG, true));
         expectFailure(UnsupportedOperationException.class, () -> edit.setType(Material.OAK_LOG));
         expectFailure(UnsupportedOperationException.class, () -> furnace.setType(Material.OAK_LOG, false));
@@ -4157,7 +4172,8 @@ final class LiveApiProbe {
         expectFailure(UnsupportedOperationException.class, () -> edit.setBlockData(birch, true));
         expectFailure(UnsupportedOperationException.class, () -> edit.setBlockData(birch));
         edit.setBlockData(birch, false);
-        if (!edit.getBlockData().equals(birch)) throw new AssertionError("Live BlockData write did not persist");
+        if (edit.getBlockState() != Blocks.BIRCH_LOG.defaultBlockState()
+            || !edit.getBlockData().equals(birch)) throw new AssertionError("Live BlockData write did not persist");
 
         int id = player.getEntityId();
         if (api.playerHasPermission(id, "bridge.paper") != 1
@@ -4290,6 +4306,11 @@ final class LiveApiProbe {
             var held = inventory.getItem(0);
             if (held == null) return;
             verifyExcalibur(held);
+            var hand = inventory.getItemInMainHand();
+            if (!(held instanceof CraftItemStack) || !(hand instanceof CraftItemStack)) {
+                throw new AssertionError("Missing Craft inventory or hand view");
+            }
+            verifyExcalibur(CraftItemStack.asBukkitCopy(CraftItemStack.asNMSCopy(hand)));
             task.cancel();
             if (player.getAllowFlight() || player.isFlying() || player.getFireTicks() > 0
                 || player.getRemainingAir() != 410 || player.getMaximumAir() != 300) {

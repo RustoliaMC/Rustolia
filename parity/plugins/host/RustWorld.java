@@ -215,11 +215,12 @@ final class RustWorld {
             case 2 -> levelName + "_the_end";
             default -> levelName;
         };
-        world = adapter(World.class, (proxy, method, args) -> switch (method.getName()) {
+        world = CraftHandles.world((proxy, method, args) -> switch (method.getName()) {
             case "getPersistentDataContainer" -> {
                 requireLive();
                 yield new LivePersistentData(api, RustApiBridge.PersistentHolder.WORLD, dimension, 0, 0);
             }
+            case "toString" -> "CraftWorld{key=" + key + "}";
             case "getName" -> worldName;
             case "getKey", "key" -> key;
             case "getEnvironment" -> dimension == 0 ? World.Environment.NORMAL
@@ -278,7 +279,7 @@ final class RustWorld {
                 if (!live || (origin != Location.class && origin != Entity.class)) {
                     throw new UnsupportedOperationException(method.toString());
                 }
-                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 PlayerSounds.playWorld((World) proxy, soundWriter, args);
                 yield null;
             }
@@ -288,7 +289,7 @@ final class RustWorld {
                     if (method.getParameterTypes()[1] == Location.class) {
                         Objects.requireNonNull(args[1], "location cannot be null");
                     }
-                    yield InvocationHandler.invokeDefault(proxy, method, args);
+                    yield CraftHandles.WORLD_DEFAULT;
                 }
                 ViewerEffects.spawnWorldParticle((World) proxy, viewerChanges, args);
                 yield null;
@@ -396,10 +397,10 @@ final class RustWorld {
                 yield method.getName().equals("getHighestBlockAt") ? block(x, y, z) : y;
             }
             case "getNearbyLivingEntities", "getNearbyEntitiesByType" ->
-                InvocationHandler.invokeDefault(proxy, method, args);
+                CraftHandles.WORLD_DEFAULT;
             case "getNearbyEntities" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
-                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 BoundingBox bounds;
                 Object filter;
                 if (method.getParameterTypes()[0] == Location.class) {
@@ -418,7 +419,7 @@ final class RustWorld {
             }
             case "rayTraceBlocks", "rayTraceEntities", "rayTrace" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
-                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 if (args.length < 5) throw new UnsupportedOperationException(method.toString());
                 var start = (Position) args[0];
                 var direction = (Vector) args[1];
@@ -552,15 +553,18 @@ final class RustWorld {
                 yield regionizer;
             }
             case "getChunkAt" -> {
-                if (args.length == 1 && args[0] instanceof org.bukkit.Location at) {
-                    yield chunk(at.getBlockX() >> 4, at.getBlockZ() >> 4);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                if (args.length == 1) {
+                    Preconditions.checkArgument(args[0] instanceof Block, "null block");
+                    var at = (Block) args[0];
+                    yield chunk(at.getX() >> 4, at.getZ() >> 4);
                 }
-                if (args.length != 2) throw new UnsupportedOperationException(method.toString());
+                // Both generate modes return a coordinate view. Only Rust can load terrain.
                 yield chunk((int) args[0], (int) args[1]);
             }
             case "getChunkAtAsync", "getChunkAtAsyncUrgently" -> {
                 requireLive();
-                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 int x = (int) args[0];
                 int z = (int) args[1];
                 @SuppressWarnings("unchecked")
@@ -591,11 +595,11 @@ final class RustWorld {
                 yield chunk.getWorld() == proxy && api.worldChunkLoaded(dimension, chunk.getX(), chunk.getZ());
             }
             case "getBiome" -> {
-                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 yield biome((int) args[0], (int) args[1], (int) args[2]);
             }
             case "setBiome" -> {
-                if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 int id = biomeId((Biome) args[args.length - 1]);
                 int x = (int) args[0];
                 if (args.length == 3) {
@@ -608,6 +612,10 @@ final class RustWorld {
                     api.biome(dimension, x, (int) args[1], (int) args[2], id);
                 }
                 yield null;
+            }
+            case "getBlockData" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                yield read((int) args[0], (int) args[1], (int) args[2]).asBlockData();
             }
             case "getBlockAt" -> {
                 if (args.length == 1 && args[0] instanceof org.bukkit.Location at) {
@@ -622,7 +630,7 @@ final class RustWorld {
                 if (limits != null && method.isDefault() && (method.getName().endsWith("SpawnLimit")
                     || method.getName().startsWith("getTicksPer") && method.getName().endsWith("Spawns")
                     || method.getName().startsWith("setTicksPer") && method.getName().endsWith("Spawns")))
-                    yield InvocationHandler.invokeDefault(proxy, method, args == null ? new Object[0] : args);
+                    yield CraftHandles.WORLD_DEFAULT;
                 throw new UnsupportedOperationException(method.toString());
             }
         });
@@ -1131,8 +1139,8 @@ final class RustWorld {
     static <T> T adapter(Class<T> type, InvocationHandler operation) {
         return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
             (proxy, method, args) -> switch (method.getName()) {
-                case "hashCode" -> type == Block.class ? operation.invoke(proxy, method, args) : System.identityHashCode(proxy);
-                case "equals" -> proxy == args[0] || type == Block.class && (boolean) operation.invoke(proxy, method, args);
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
                 case "toString" -> "Rust " + type.getSimpleName();
                 default -> operation.invoke(proxy, method, args);
             }));
@@ -1175,15 +1183,14 @@ final class RustWorld {
     }
 
     private Chunk chunkView(int x, int z) {
-        return (Chunk) Proxy.newProxyInstance(Chunk.class.getClassLoader(), new Class<?>[] { Chunk.class },
-            (proxy, method, args) -> switch (method.getName()) {
+        return CraftHandles.CHUNK.apply((proxy, method, args) -> switch (method.getName()) {
             case "hashCode" -> (31 * world.hashCode() + x) * 31 + z;
             case "equals" -> proxy == args[0] || args[0] instanceof Chunk other
                 && other.getWorld() == world && other.getX() == x && other.getZ() == z;
-            case "toString" -> "Rust Chunk";
+            case "toString" -> "CraftChunk{x=" + x + ", z=" + z + "}";
             case "getX" -> x;
             case "getZ" -> z;
-            case "getWorld" -> world;
+            case "getWorld", "getCraftWorld" -> world;
             case "getPersistentDataContainer" -> {
                 requireLive();
                 yield new LivePersistentData(api, RustApiBridge.PersistentHolder.CHUNK, dimension, x, z);
@@ -1377,8 +1384,12 @@ final class RustWorld {
     }
 
     private Block block(int x, int y, int z) {
-        return adapter(Block.class, (proxy, method, args) -> switch (method.getName()) {
-            case "equals" -> args[0] instanceof Block other && world.equals(other.getWorld())
+        return CraftHandles.BLOCK.apply((proxy, method, args) -> switch (method.getName()) {
+            case "toString" -> "CraftBlock{pos=" + new BlockPos(x, y, z) + "}";
+            case "getPosition" -> new BlockPos(x, y, z);
+            case "getBlockState", "getNMS" -> read(x, y, z);
+            case "getCraftWorld" -> world;
+            case "equals" -> proxy == args[0] || args[0] instanceof Block other && world.equals(other.getWorld())
                 && x == other.getX() && y == other.getY() && z == other.getZ();
             case "hashCode" -> new BlockPos(x, y, z).hashCode() ^ world.hashCode();
             case "getX" -> x;
