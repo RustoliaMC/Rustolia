@@ -187,9 +187,17 @@ and `persisted.nbt` (read back after shutdown). The directory must have an
 existing parent. No existing file or directory is replaced.
 
 For newly promoted bound chunks, registered block entities without a
-packing flag acquire `keepPacked: 0b`. Existing flags and unresolved
-placeholders are preserved. Reading a stored preview or a saved full
-chunk never adds this field.
+packing flag acquire `keepPacked: 0b`. An unopened loot chest omits its
+empty `Items` list and retains the loot table and seed. Existing flags
+and unresolved placeholders are preserved. Reading a stored preview
+or a saved full chunk never adds this field.
+
+On the bound path a cold ocean ruin uses the generation-time ocean floor
+at the origin of each layer. The depth scan still sees earlier writes.
+This prevents gravel placed by an earlier layer from raising the next
+one. Mineshaft crossings encode direction `D` as a byte. The saved
+corridor flag `hps` can still differ when another owner places the
+cave spider spawner.
 
 The frozen scenario takes a minimum-strength scheduler ticket and pauses
 the region before login. It verifies that the target is inaccessible

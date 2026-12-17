@@ -109,6 +109,10 @@ impl mineshaft::Level for Grid<'_, '_> {
         self.ocean_floor(x, z)
     }
 
+    fn uses_crabgen(&self) -> bool {
+        !self.generation_floors.is_empty()
+    }
+
     fn write(&mut self, pos: [i32; 3], state: u32, post: bool) {
         if let Some((chunk, cell)) = self.index(pos) {
             self.set(pos, state);
@@ -131,7 +135,8 @@ impl StructurePass<'_> {
     pub(super) fn prepare_templates(
         &mut self,
         grid: &[CarvedVolume],
-        load: &mut impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        floors: &[GenerationFloor],
+        load: &mut impl FnMut(i32, i32) -> io::Result<TerrainInput>,
     ) -> io::Result<()> {
         let fossils = self
             .order
@@ -150,7 +155,10 @@ impl StructurePass<'_> {
         let target = self.target;
         let slot = |p: ChunkPos| {
             let (dx, dz) = (p.x - target.x, p.z - target.z);
-            (dx.abs() <= 2 && dz.abs() <= 2).then(|| &grid[(dx + 2 + (dz + 2) * 5) as usize])
+            (dx.abs() <= 2 && dz.abs() <= 2).then(|| {
+                let index = (dx + 2 + (dz + 2) * 5) as usize;
+                (&grid[index], floors.get(index))
+            })
         };
         let mut extra = std::collections::BTreeMap::new();
         // Ruin clusters extend at most three chunks northwest and one
@@ -185,23 +193,40 @@ impl StructurePass<'_> {
                         e.insert(load(p.x, p.z)?);
                     }
                 }
-                self.templates
-                    .extend(start.place(self.registry, |[x, y, z]| {
-                        let p = ChunkPos::new(x >> 4, z >> 4);
-                        let column = ((x & 15) + 16 * (z & 15)) as usize;
-                        slot(p)
-                            .or_else(|| extra.get(&p).map(AsRef::as_ref))
-                            .and_then(|volume| {
-                                let height = volume.cells.states.len() / 256;
-                                let dy = (y - shape.min_y) as usize;
-                                if dy >= height {
-                                    return None;
-                                }
-                                volume.cells.states.get(column * height + dy)
-                            })
-                            .copied()
-                            .unwrap_or(u32::MAX)
-                    })?);
+                // A cluster can anchor a piece beyond the 5x5 replay grid.
+                // Resolve both its volume and generation floor from the same input.
+                let input = |p| {
+                    slot(p).or_else(|| {
+                        extra
+                            .get(&p)
+                            .map(|(volume, floor)| (volume.as_ref(), floor.as_ref()))
+                    })
+                };
+                let read = |[x, y, z]: [i32; 3]| {
+                    let column = ((x & 15) + 16 * (z & 15)) as usize;
+                    input(ChunkPos::new(x >> 4, z >> 4))
+                        .and_then(|(volume, _)| {
+                            let height = volume.cells.states.len() / 256;
+                            let dy = (y - shape.min_y) as usize;
+                            if dy >= height {
+                                return None;
+                            }
+                            volume.cells.states.get(column * height + dy)
+                        })
+                        .copied()
+                        .unwrap_or(u32::MAX)
+                };
+                let floor = |x: i32, z: i32| {
+                    let (_, map) = input(ChunkPos::new(x >> 4, z >> 4))?;
+                    let column = ((x & 15) + 16 * (z & 15)) as usize;
+                    Some(i32::from(map?[column]))
+                };
+                let slices = if !floors.is_empty() && start.kind() == TemplateKind::ColdRuin {
+                    start.place_window(self.registry, read, None, Some(&floor))?
+                } else {
+                    start.place(self.registry, read)?
+                };
+                self.templates.extend(slices);
             }
         }
         Ok(())
@@ -251,7 +276,7 @@ impl StructurePass<'_> {
                 {
                     continue;
                 }
-                for slice in start.place_window(self.registry, read, Some(target))? {
+                for slice in start.place_window(self.registry, read, Some(target), None)? {
                     by_destination.entry(slice.chunk).or_default().push(slice);
                 }
             }

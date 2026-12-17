@@ -17,6 +17,7 @@ struct World<'a> {
     block_ticks: Vec<crate::terrain::GeneratedBlockTick>,
     scheduled_blocks: HashSet<(Pos, u32)>,
     read: &'a dyn Fn(Pos) -> u32,
+    ruin_floor: Option<&'a dyn Fn(i32, i32) -> Option<i32>>,
     blocks: BTreeMap<Pos, u32>,
     entities: BTreeMap<Pos, TemplateBlockEntity>,
     spawns: Vec<(Pos, Compound)>,
@@ -83,6 +84,7 @@ impl<'a> World<'a> {
             block_ticks: vec![],
             scheduled_blocks: HashSet::new(),
             read,
+            ruin_floor: None,
             blocks: BTreeMap::new(),
             entities: BTreeMap::new(),
             spawns: vec![],
@@ -260,7 +262,7 @@ impl TemplateStart<'_> {
         registry: &RegistrySnapshot,
         read: impl Fn(Pos) -> u32,
     ) -> io::Result<Vec<TemplateSlice>> {
-        self.place_window(registry, read, None)
+        self.place_window(registry, read, None, None)
     }
 
     /// Resolve an entire start or just a target's source grid and the
@@ -270,11 +272,13 @@ impl TemplateStart<'_> {
         registry: &RegistrySnapshot,
         read: impl Fn(Pos) -> u32,
         target: Option<ChunkPos>,
+        ruin_floor: Option<&dyn Fn(i32, i32) -> Option<i32>>,
     ) -> io::Result<Vec<TemplateSlice>> {
         if self.kind == TemplateKind::NetherFossil {
             return self.place_fossil(registry, read);
         }
         let mut world = World::new(registry, &read, self.seed)?;
+        world.ruin_floor = ruin_floor;
         world.city_solid = self.pieces[0].city.map(|c| c.solid);
         let mut pieces = self.pieces.clone();
         let [mut nw, mut se] = self.chunk_bounds();
@@ -374,7 +378,7 @@ impl Piece<'_> {
     ) -> io::Result<()> {
         let [x, y, z] = self.origin;
         if self.ruin.is_some() {
-            self.base = Some(self.ruin_height(world)?);
+            self.base = Some(world.ruin_height(self.origin, self.bounds())?);
         } else if kind == TemplateKind::Igloo {
             let [dx, _, dz] = self.template.offset;
             let [u, _, v] = self.transform([3 - dx, 0, -dz]);

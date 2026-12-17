@@ -165,7 +165,7 @@ impl Start {
         super::template::order_references(starts, |s| s.source)
     }
 
-    pub(in crate::terrain) fn nbt(&self, placed: impl Fn(usize) -> bool) -> Compound {
+    pub(in crate::terrain) fn nbt(&self, stock: bool, placed: impl Fn(usize) -> bool) -> Compound {
         let mut tag = Compound::new();
         tag.insert("id", Tag::String(self.name().into()));
         tag.insert("ChunkX", Tag::Int(self.source.x));
@@ -177,7 +177,7 @@ impl Start {
                 self.pieces
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| p.nbt(self.mesa, &self.entrances, placed(i)))
+                    .map(|(i, p)| p.nbt(self.mesa, &self.entrances, placed(i), stock))
                     .collect(),
             ),
         );

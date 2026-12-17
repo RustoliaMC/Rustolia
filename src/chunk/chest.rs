@@ -317,8 +317,8 @@ impl StorageGrid {
             Some(&Tag::Long(seed)) => seed,
             _ => return Err(invalid("invalid chest loot seed")),
         };
-        // Compare the entire deferred record, including empty Items and
-        // components. No lock, refill data or unrelated fields may be lost.
+        // Compare the entire deferred record. No lock, refill data,
+        // nonempty inventory or unrelated fields may be lost.
         let dispenser = table == ChestTable::JungleDispenser
             || table.key().starts_with("minecraft:dispensers/");
         let barrel = matches!(table, ChestTable::Template(t) if t.in_barrel());
@@ -346,6 +346,12 @@ impl StorageGrid {
         };
         if self.is_barrel() {
             generated.insert("id", Tag::String(BARREL.into()));
+        }
+        if fields.get("keepPacked") == Some(&Tag::Byte(0)) {
+            generated.insert("keepPacked", Tag::Byte(0));
+            if fields.get("Items").is_none() {
+                generated.remove("Items");
+            }
         }
         if generated != *fields {
             return Err(invalid("unsupported loot chest data"));
@@ -711,5 +717,59 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<Vec<Option<Item>>> {
         StorageGrid::SINGLE_CHEST.remove(self, [x, y, z], registry)
+    }
+}
+
+#[test]
+fn fresh_loot_chest_accepts_the_stock_inventory_shape_once() {
+    let pos = [2, 0, 3];
+    let mut chunk = ChunkData::new_flat(
+        crate::region::ChunkPos::new(0, 0),
+        0,
+        1,
+        &[(1, BlockState::new(CHEST))],
+        "minecraft:plains",
+    )
+    .unwrap();
+    let grid = StorageGrid::SINGLE_CHEST;
+    let entry = GeneratedChest {
+        pos,
+        loot_table: ChestTable::Dungeon.key(),
+        loot_seed: 712,
+    }
+    .to_nbt();
+    let registry = crate::registry::heightmap_registry();
+    let with = |chunk: &mut ChunkData, entity| {
+        chunk
+            .fields
+            .insert("block_entities", Tag::List(vec![Tag::Compound(entity)]));
+    };
+    with(&mut chunk, entry.clone());
+    let roll = grid.chest_roll(&chunk, pos).unwrap().unwrap();
+    let mut promoted = entry;
+    promoted.insert("keepPacked", Tag::Byte(0));
+    promoted.remove("Items");
+    with(&mut chunk, promoted.clone());
+    assert_eq!(grid.chest_roll(&chunk, pos).unwrap(), Some(roll));
+    let slots = vec![None; CHEST_SLOTS];
+    assert!(
+        grid.unpack_loot(&mut chunk, pos, roll, &slots, &registry)
+            .unwrap()
+    );
+    assert_eq!(grid.chest_roll(&chunk, pos).unwrap(), None);
+    assert!(
+        !grid
+            .unpack_loot(&mut chunk, pos, roll, &slots, &registry)
+            .unwrap()
+    );
+    for (key, value) in [
+        ("keepPacked", Tag::Byte(1)),
+        ("Items", Tag::List(vec![Tag::Compound(Compound::new())])),
+        ("custom", Tag::Int(1)),
+    ] {
+        let mut invalid = promoted.clone();
+        invalid.insert(key, value);
+        with(&mut chunk, invalid);
+        assert!(grid.chest_roll(&chunk, pos).is_err());
     }
 }

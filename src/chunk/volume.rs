@@ -358,6 +358,14 @@ impl ChunkData {
                     .id("minecraft:block_entity_type", &id.to_string_lossy())
                     .is_some()
             {
+                // Unopened vanilla chests serialize the loot table in place
+                // of the empty inventory emitted by the Canvas generator.
+                if *id == "minecraft:chest"
+                    && matches!(record.get("LootTable"), Some(Tag::String(_)))
+                    && matches!(record.get("Items"), Some(Tag::List(items)) if items.is_empty())
+                {
+                    record.remove("Items");
+                }
                 record.insert("keepPacked", Tag::Byte(0));
             }
         }

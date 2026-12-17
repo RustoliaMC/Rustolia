@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 type Random = WorldgenRandom<XoroshiroRandomSource>;
 
 pub(in crate::terrain) trait Level {
+    fn uses_crabgen(&self) -> bool;
     fn read(&self, p: Pos) -> u32;
     fn write(&mut self, p: Pos, id: u32, post: bool);
     fn biome_id(&self, p: Pos) -> u32;
@@ -193,7 +194,9 @@ impl Replay<'_> {
                     source: start.source,
                     chunk,
                     kind: TemplateKind::Mineshaft { mesa },
-                    start: start.nbt(|i| self.placed.contains(&(start.source, i))),
+                    start: start.nbt(level.uses_crabgen(), |i| {
+                        self.placed.contains(&(start.source, i))
+                    }),
                     random_draws: rng.count(),
                     blocks: writes.blocks.into_iter().collect(),
                     block_entities: writes.entities.into_values().collect(),

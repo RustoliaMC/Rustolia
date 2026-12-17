@@ -1,11 +1,17 @@
 use super::*;
 use crate::random::PositionalRandomFactory;
 
-impl Piece<'_> {
-    pub(super) fn ruin_height(&self, world: &World<'_>) -> io::Result<i32> {
-        let [x, _, z] = self.origin;
-        let height = world.height(x, z, true)?;
-        let [x0, _, z0, x1, _, z1] = self.bounds();
+impl World<'_> {
+    pub(super) fn ruin_height(&self, [x, _, z]: Pos, bounds: [i32; 6]) -> io::Result<i32> {
+        // OceanRuinPiece queries OCEAN_FLOOR_WG at the origin. A previous
+        // layer can add gravel there, but only the depth scan sees that write.
+        let height = match self.ruin_floor {
+            Some(floor) => floor(x, z)
+                .filter(|y| (-64..=320).contains(y))
+                .ok_or_else(|| invalid("missing or invalid ocean ruin generation floor"))?,
+            None => self.height(x, z, true)?,
+        };
+        let [x0, _, z0, x1, _, z1] = bounds;
         let top = height - 1;
         let mut area = 0;
         let mut min = 512;
@@ -14,13 +20,13 @@ impl Piece<'_> {
                 let mut y = top;
                 while y > -63 {
                     let p = [x, y, z];
-                    if !world.meta(p)?.is_air
+                    if !self.meta(p)?.is_air
                         && !matches!(
-                            world.fluid(p)?,
+                            self.fluid(p)?,
                             Some("minecraft:water" | "minecraft:flowing_water")
                         )
                         && !matches!(
-                            world.state(p)?.name.as_str(),
+                            self.state(p)?.name.as_str(),
                             "minecraft:ice"
                                 | "minecraft:packed_ice"
                                 | "minecraft:blue_ice"
@@ -43,7 +49,9 @@ impl Piece<'_> {
             height
         })
     }
+}
 
+impl Piece<'_> {
     /// CappedProcessor.evaluatesEntirePieceState is true. Generate the
     /// shuffled replacement set before clipping to the current chunk.
     pub(super) fn process_ruin(
@@ -194,4 +202,38 @@ pub(super) fn archaeology(kind: TemplateKind, pos: Pos, world: &mut World<'_>) -
         },
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_ruin_layers_keep_the_generation_floor_but_scan_live_depth() {
+        let registry = crate::registry::heightmap_registry();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let water = registry.default_block_state("minecraft:water").unwrap();
+        let read = |[_, y, _]: Pos| if y < 57 { stone } else { water };
+        let origin = [16_336, 90, 16_320];
+        let bounds = [16_330, 90, 16_320, 16_336, 96, 16_325];
+        let floor = |x, z| ((x, z) == (origin[0], origin[2])).then_some(57);
+        let mut world = World::new(&registry, &read, 12345).unwrap();
+
+        // At chunk (1021, 1020) the cracked layer puts a solid at Y 57.
+        // Without a generation floor the legacy path sees the higher surface.
+        world.set([origin[0], 57, origin[2]], stone);
+        assert_eq!(world.ruin_height(origin, bounds).unwrap(), 58);
+        world.ruin_floor = Some(&floor);
+        assert_eq!(world.ruin_height(origin, bounds).unwrap(), 57);
+
+        // Five live, three-block depressions exceed this footprint's threshold.
+        for x in 16_330..16_335 {
+            for y in 54..=56 {
+                world.set([x, y, origin[2]], water);
+            }
+        }
+        assert_eq!(world.ruin_height(origin, bounds).unwrap(), 54);
+        world.ruin_floor = Some(&|_, _| None);
+        assert!(world.ruin_height(origin, bounds).is_err());
+    }
 }

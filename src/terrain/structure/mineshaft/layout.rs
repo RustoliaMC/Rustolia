@@ -96,7 +96,7 @@ impl Piece {
         }
     }
 
-    pub(super) fn nbt(&self, mesa: bool, entrances: &[Bounds], spawner: bool) -> Tag {
+    pub(super) fn nbt(&self, mesa: bool, entrances: &[Bounds], spawner: bool, stock: bool) -> Tag {
         let mut tag = Compound::new();
         let orientation = if matches!(self.kind, Kind::Crossing { .. } | Kind::Room) {
             -1
@@ -122,7 +122,14 @@ impl Piece {
             }
             Kind::Crossing { upper } => {
                 tag.insert("tf", Tag::Byte(upper.into()));
-                tag.insert("D", Tag::Int(self.face as i32));
+                // Stock writes a horizontal direction byte. Orientation O
+                // remains an int, including the sentinel for a crossing.
+                let direction = if stock {
+                    Tag::Byte(self.face as i8)
+                } else {
+                    Tag::Int(self.face as i32)
+                };
+                tag.insert("D", direction);
                 "minecraft:mscrossing"
             }
             Kind::Stairs => "minecraft:msstairs",
@@ -336,5 +343,27 @@ impl Graph {
             }
         }
         Some(bb)
+    }
+}
+
+#[test]
+fn crossing_direction_tag_is_a_byte_only_in_stock_starts() {
+    for face in SIDES {
+        let piece = Piece {
+            bb: [0, -2, 3, 4, 5, 6],
+            face,
+            kind: Kind::Crossing { upper: true },
+            depth: 7,
+        };
+        for (stock, tag) in [
+            (true, Tag::Byte(face as i8)),
+            (false, Tag::Int(face as i32)),
+        ] {
+            let Tag::Compound(data) = piece.nbt(false, &[], false, stock) else {
+                panic!("expected a crossing");
+            };
+            assert_eq!(data.get("D"), Some(&tag));
+            assert_eq!(data.get("O"), Some(&Tag::Int(-1)));
+        }
     }
 }

@@ -549,7 +549,7 @@ impl OreDecorator {
             }
         }
         if let Some(pass) = context.as_mut().and_then(|c| c.structures.as_deref_mut()) {
-            pass.prepare_templates(volumes, &mut |x, z| load(x, z).map(|input| input.0))?;
+            pass.prepare_templates(volumes, &floors, &mut load)?;
         }
         let mut chunks = volumes
             .iter_mut()
