@@ -102,16 +102,13 @@ impl Active {
     }
 }
 
-fn request(mut data: &[u8]) -> io::Result<(Hand, u32, [f32; 2])> {
+fn request(mut data: &[u8]) -> io::Result<(Hand, i32, [f32; 2])> {
     let hand = match varint(&mut data, 5)? {
         0 => Hand::Main,
         1 => Hand::Off,
         _ => return Err(invalid("unknown item hand")),
     };
-    let sequence = varint(&mut data, 5)?;
-    if sequence > i32::MAX as u32 {
-        return Err(invalid("invalid item sequence"));
-    }
+    let sequence = varint(&mut data, 5)? as i32;
     let mut rotation = [0.; 2];
     for angle in &mut rotation {
         let degrees = f32::from_be_bytes(read(&mut data)?);
@@ -172,6 +169,12 @@ impl Player {
             return Ok(());
         }
         let slot = self.hand_slot(hand);
+        if sequence < 0 {
+            session
+                .packet_diagnostics
+                .rejected(PacketOutcome::Resync, "negative item sequence");
+            return self.force_held_slot(session, slot);
+        }
         if self.inventory[slot].is_some() {
             self.pose.rotation = rotation;
             let custom_use = self.inventory[slot].as_ref().is_some_and(|item| {
@@ -745,7 +748,7 @@ mod stew_tests;
 mod tests {
     use super::*;
     #[test]
-    fn use_item_requires_known_hand_valid_sequence_and_finite_angles() {
+    fn use_item_decodes_signed_sequences_and_requires_known_hand_and_finite_angles() {
         let mut data = vec![1, 0x80, 1];
         data.extend(540f32.to_be_bytes());
         data.extend((-370f32).to_be_bytes());
@@ -762,5 +765,7 @@ mod tests {
         assert!(request(&data).is_err());
         data.splice(1..3, [255, 255, 255, 255, 15]);
         assert!(request(&data).is_err());
+        data[6..10].copy_from_slice(&0f32.to_be_bytes());
+        assert_eq!(request(&data).unwrap(), (Hand::Main, -1, [0., 90.]));
     }
 }

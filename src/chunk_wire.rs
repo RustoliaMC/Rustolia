@@ -226,7 +226,7 @@ fn chunk_data(
     let mut out = Vec::new();
     out.extend_from_slice(&chunk.pos().x.to_be_bytes());
     out.extend_from_slice(&chunk.pos().z.to_be_bytes());
-    maps.write(&mut out, chunk, u32::from(section_count) * 16)?;
+    maps.write(&mut out, chunk, u32::from(section_count) * 16);
     // Reserve the section and light bodies together. Leave room for the
     // section length and block entity count VarInts.
     out.reserve(sections.len() + light_len + 10);

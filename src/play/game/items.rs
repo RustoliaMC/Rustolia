@@ -417,12 +417,15 @@ impl Player {
                 .drop_window
                 .is_none_or(|(start, _)| now.duration_since(start) >= session.world.drop_window)
             {
-                self.drop_window = Some((now, 0));
+                self.drop_window = Some((now, 1));
             } else if let Some((_, count)) = &mut self.drop_window {
-                *count += 1;
                 if *count >= 20 {
-                    return Err(invalid("items dropped too quickly"));
+                    session
+                        .packet_diagnostics
+                        .rejected(PacketOutcome::Resync, "items dropped too quickly");
+                    return self.force_held_slot(session, self.selected);
                 }
+                *count += 1;
             }
         }
         let Some(mut stack) = self.inventory[self.selected].clone() else {

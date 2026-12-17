@@ -924,6 +924,7 @@ impl Player {
     fn decode_action(&self, id: u32, mut data: &[u8]) -> io::Result<Interaction> {
         let action = varint(&mut data, 5)?;
         let mut pos = unpack(i64::from_be_bytes(read(&mut data)?));
+        let mut border = 0;
         let mut hit = [0.; 3];
         let action = if id == 41 {
             let [face] = read::<1>(&mut data)?;
@@ -944,24 +945,26 @@ impl Player {
                 .ok_or_else(|| invalid("unknown block face"))?;
             for (i, (axis, offset)) in pos.iter_mut().zip(delta).enumerate() {
                 let fraction = f32::from_be_bytes(read(&mut data)?);
-                if !(-1.0..=2.0).contains(&fraction) {
+                if !fraction.is_finite() {
                     return Err(invalid("bad hit location"));
                 }
                 hit[i] = f64::from(fraction);
                 *axis += offset;
             }
-            let [_, border] = read::<2>(&mut data)?;
-            if border == 0 {
-                Action::Place(action, face)
-            } else {
-                Action::Ignored
-            }
+            let [_, border_flag] = read::<2>(&mut data)?;
+            border = border_flag;
+            Action::Place(action, face)
         };
         let sequence = varint(&mut data, 5)?;
         end(data)?;
-        if sequence > i32::MAX as u32 {
-            return Err(invalid("invalid block sequence"));
-        }
+        let action = if border != 0
+            && sequence <= i32::MAX as u32
+            && hit.iter().all(|axis| (-1.0..=2.0).contains(axis))
+        {
+            Action::Ignored
+        } else {
+            action
+        };
         Ok(Interaction {
             pos,
             hit,
@@ -983,6 +986,33 @@ impl Player {
             sequence,
         } = self.decode_action(id, data)?;
         if !self.client_load.ready() {
+            return Ok(());
+        }
+        let negative_sequence = sequence > i32::MAX as u32;
+        let bad_hit = hit.iter().any(|axis| !(-1.0..=2.0).contains(axis));
+        if negative_sequence || bad_hit {
+            session.packet_diagnostics.rejected(
+                PacketOutcome::Resync,
+                if bad_hit {
+                    "block hit outside range"
+                } else {
+                    "negative block sequence"
+                },
+            );
+            let held = match action {
+                Action::Place(hand, face) => {
+                    session.correct(std::array::from_fn(|i| pos[i] - FACES[face][i]))?;
+                    if hand == 1 { 40 } else { self.selected }
+                }
+                _ => self.selected,
+            };
+            session.correct(pos)?;
+            self.force_held_slot(session, held)?;
+            if !negative_sequence {
+                let mut ack = Vec::new();
+                put_varint(&mut ack, sequence as usize);
+                session.conn.send(4, &ack)?;
+            }
             return Ok(());
         }
         if let Action::Drop(whole) = action {

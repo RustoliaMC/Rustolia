@@ -195,26 +195,7 @@ impl<T: Entry> Palette<T> {
             None => Vec::new(),
             _ => return Err(ChunkError::InvalidField("data")),
         };
-        let expected = word_count(bits, T::COUNT);
-        if words.len() != expected {
-            return Err(ChunkError::DataLength {
-                field: T::NAME,
-                expected,
-                actual: words.len(),
-            });
-        }
-        if bits != 0 && count != (1 << bits) {
-            for index in 0..T::COUNT {
-                let value = read(&words, bits, index);
-                if value >= count {
-                    return Err(ChunkError::PaletteIndex {
-                        field: T::NAME,
-                        index,
-                        value,
-                    });
-                }
-            }
-        }
+        let bits = Self::disk_bits(&words, bits, count)?;
         Ok(Some(Self {
             extra,
             entries,
@@ -222,6 +203,38 @@ impl<T: Entry> Palette<T> {
             words,
             edited: false,
         }))
+    }
+
+    fn disk_bits(words: &[i64], minimum: u32, count: usize) -> Result<u32, ChunkError> {
+        let expected = word_count(minimum, T::COUNT);
+        let validate = |bits| {
+            if bits != 0 && count != (1usize << bits) {
+                for index in 0..T::COUNT {
+                    let value = read(words, bits, index);
+                    if value >= count {
+                        return Err(ChunkError::PaletteIndex {
+                            field: T::NAME,
+                            index,
+                            value,
+                        });
+                    }
+                }
+            }
+            Ok(bits)
+        };
+        if words.len() == expected {
+            return validate(minimum);
+        }
+        // Wider configurations can share a word count. Use the first
+        // matching width whose indices all fit the palette.
+        let mut widths =
+            (minimum + 1..=15).filter(|&bits| word_count(bits, T::COUNT) == words.len());
+        let first = widths.next().ok_or(ChunkError::DataLength {
+            field: T::NAME,
+            expected,
+            actual: words.len(),
+        })?;
+        validate(first).or_else(|error| widths.find_map(|bits| validate(bits).ok()).ok_or(error))
     }
 
     pub(super) fn entries(&self) -> &[T] {

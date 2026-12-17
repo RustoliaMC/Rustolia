@@ -19,12 +19,7 @@ impl Default for Heightmaps {
 }
 
 impl Heightmaps {
-    pub(super) fn write(
-        &self,
-        out: &mut Vec<u8>,
-        chunk: &ChunkData,
-        height: u32,
-    ) -> Result<(), ChunkWireError> {
+    pub(super) fn write(&self, out: &mut Vec<u8>, chunk: &ChunkData, height: u32) {
         let bits = (u32::BITS - height.leading_zeros()) as usize;
         let per_word = 64 / bits;
         let count = 256usize.div_ceil(per_word);
@@ -45,13 +40,10 @@ impl Heightmaps {
                 for word in words {
                     out.extend_from_slice(&word.to_be_bytes());
                 }
-            } else if stored.is_some() && !chunk.has_live_blocks() {
-                return Err(ChunkWireError::InvalidHeightmap(name));
             } else {
                 pack(out, bits, 256, |i| calculated[i] as u32);
             }
         }
-        Ok(())
     }
 }
 
@@ -81,7 +73,7 @@ fn palette(
     if width > 31 || entries.iter().any(|&id| id >= 1u32 << width) {
         return Err(ChunkWireError::InvalidRegistryWidth(width));
     }
-    if bits > local_limit {
+    if entries.len() > 1 << local_limit {
         if u32::from(width) <= local_limit {
             return Err(ChunkWireError::InvalidRegistryWidth(width));
         }
@@ -93,15 +85,32 @@ fn palette(
             |i| entries[index(i)],
         );
     } else {
-        out.push(bits as u8);
-        if bits != 0 {
+        // A small palette may have used more bits on disk than the wire
+        // format allows for local IDs.
+        let wire_bits = if bits > local_limit {
+            let minimum = if blocks { 4 } else { 1 };
+            (usize::BITS - (entries.len() - 1).leading_zeros()).max(minimum)
+        } else {
+            bits
+        };
+        out.push(wire_bits as u8);
+        if wire_bits != 0 {
             put_varint(out, entries.len());
         }
         for &id in entries {
             put_varint(out, id as usize);
         }
-        for &word in words {
-            out.extend_from_slice(&word.to_be_bytes());
+        if wire_bits == bits {
+            for &word in words {
+                out.extend_from_slice(&word.to_be_bytes());
+            }
+        } else {
+            pack(
+                out,
+                wire_bits as usize,
+                if blocks { 4096 } else { 64 },
+                |i| index(i) as u32,
+            );
         }
     }
     Ok(())

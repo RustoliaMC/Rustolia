@@ -99,7 +99,7 @@ pub(crate) struct ConfiguredClient<'a, S> {
     pub info: Option<ClientInformation>,
     pub payloads: Vec<crate::protocol::custom::Payload>,
     pub pack_status: Option<u8>,
-    pub pack_required: bool,
+    pub pending_packs: std::collections::VecDeque<([u8; 16], u8)>,
     pub start: std::time::Instant,
     pub keepalive: keepalive::KeepAlive,
 }
@@ -369,12 +369,21 @@ mod tests {
         run(&[(9, &[]), (9, &[])], &[20, 9], false);
         run(&[(9, &[]), (6, &status(1))], &[20, 9, 2], false);
         run(&[(9, &[]), (6, &status(0))], &[20, 9, 3], false);
+        let mut foreign_decline = status(1);
+        foreign_decline[0] ^= 1;
         run(
             &[
+                (6, &status(0)),
+                (1, b"\x0eminecraft:test\x00"),
                 (9, &[]),
+                (6, &foreign_decline),
+                (6, &status(8)),
+                (6, &status(3)),
                 (6, &status(3)),
                 (6, &status(4)),
                 (6, &status(0)),
+                (6, &status(0)),
+                (6, &status(1)),
                 (3, &[]),
             ],
             &[20, 9, 3],

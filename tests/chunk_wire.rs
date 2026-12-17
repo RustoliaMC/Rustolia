@@ -1,7 +1,9 @@
 use rustolia::chunk::{BlockState, ChunkData};
 use rustolia::chunk_wire::{ChunkIds, ChunkWireError, Lighting, encode_chunk, encode_chunk_with};
+use rustolia::lighting;
 use rustolia::nbt::{Compound, Tag, read_network_prefix};
 use rustolia::region::ChunkPos;
+use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -147,7 +149,7 @@ fn separate_light_layers_and_synthetic_sky_cover_the_extra_sections() {
 }
 
 #[test]
-fn rejects_unknown_ids_dimensions_stale_heights_and_raw_entities() {
+fn rejects_unknown_ids_invalid_dimensions_and_raw_entities() {
     let mut chunk = void();
     assert_eq!(
         encode_chunk_with(&chunk, &Ids, 0, Lighting::Stored),
@@ -160,6 +162,11 @@ fn rejects_unknown_ids_dimensions_stale_heights_and_raw_entities() {
         encode_chunk(&chunk, &Ids),
         Err(ChunkWireError::UnknownBlock(_))
     ));
+    let chunk = ChunkData::new_flat(POS, -4, 1, &[], "mod:unknown").unwrap();
+    assert_eq!(
+        encode_chunk(&chunk, &Ids),
+        Err(ChunkWireError::UnknownBiome("mod:unknown".into()))
+    );
     // Network serialization resolves every entry in the in-memory palette,
     // including previously used states. Test the width on a fresh palette.
     let mut chunk = void();
@@ -170,15 +177,6 @@ fn rejects_unknown_ids_dimensions_stale_heights_and_raw_entities() {
         encode_chunk(&chunk, &Ids),
         Err(ChunkWireError::InvalidRegistryWidth(15))
     );
-    let mut raw = stored().into_nbt();
-    let Some(Tag::Compound(maps)) = raw.get_mut("Heightmaps") else {
-        panic!()
-    };
-    maps.insert("WORLD_SURFACE", Tag::LongArray(vec![31; 22]));
-    assert!(matches!(
-        encode_chunk(&ChunkData::from_nbt(raw).unwrap(), &Ids),
-        Err(ChunkWireError::InvalidHeightmap(_))
-    ));
     let mut raw = void().into_nbt();
     raw.insert(
         "block_entities",
@@ -188,6 +186,143 @@ fn rejects_unknown_ids_dimensions_stale_heights_and_raw_entities() {
         encode_chunk(&ChunkData::from_nbt(raw).unwrap(), &Ids),
         Err(ChunkWireError::BlockEntities)
     );
+}
+
+#[test]
+fn malformed_heightmaps_use_the_calculated_heights() {
+    let chunk = ChunkData::new_flat(
+        POS,
+        -4,
+        1,
+        &[(3, BlockState::new("minecraft:stone"))],
+        "minecraft:plains",
+    )
+    .unwrap();
+    let expected = encode_chunk(&chunk, &Ids).unwrap();
+    for words in [vec![0], vec![31; 22]] {
+        let mut raw = chunk.to_nbt();
+        let maps = [
+            ("WORLD_SURFACE", Tag::LongArray(words.clone())),
+            ("MOTION_BLOCKING", Tag::LongArray(words.clone())),
+            ("MOTION_BLOCKING_NO_LEAVES", Tag::LongArray(words)),
+        ]
+        .into_iter()
+        .collect();
+        raw.insert("Heightmaps", Tag::Compound(maps));
+        assert_eq!(
+            encode_chunk(&ChunkData::from_nbt(raw).unwrap(), &Ids).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_overwide_disk_biome_palette_fits_the_wire_local_palette() {
+    let mut chunk = void();
+    chunk
+        .set_biome(POS.x * 16 + 4, -64, POS.z * 16, "test:9")
+        .unwrap();
+    let expected = encode_chunk(&chunk, &Ids).unwrap();
+    let mut raw = chunk.into_nbt();
+    let Some(Tag::List(sections)) = raw.get_mut("sections") else {
+        panic!()
+    };
+    let Tag::Compound(section) = &mut sections[0] else {
+        panic!()
+    };
+    let Some(Tag::Compound(biomes)) = section.get_mut("biomes") else {
+        panic!()
+    };
+    biomes.insert("data", Tag::LongArray(vec![16, 0, 0, 0]));
+    let decoded = ChunkData::from_nbt(raw).unwrap();
+    assert_eq!(decoded.section(-4).unwrap().biome_storage().unwrap().0, 4);
+    assert_eq!(encode_chunk(&decoded, &Ids).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "requires the exported Vanilla registry snapshot"]
+fn saved_block_properties_and_unknown_names_resolve_for_lighting_and_wire() {
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+    let leaves = "minecraft:oak_leaves";
+    let default = registry.default_block_state(leaves).unwrap();
+    let persistent = registry
+        .block_state_id(
+            leaves,
+            &[
+                ("distance", "7"),
+                ("persistent", "true"),
+                ("waterlogged", "false"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        registry.block_state_id(leaves, &[("persistent", "true")]),
+        None
+    );
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let cases: &[(&[(&str, &str)], u32)] = &[
+        (&[("distance", "7"), ("persistent", "true")], persistent),
+        (&[], default),
+        (
+            &[
+                ("legacy", "yes"),
+                ("distance", "invalid"),
+                ("persistent", "true"),
+            ],
+            persistent,
+        ),
+    ];
+    let mut states = Vec::new();
+    for &(properties, id) in cases {
+        let properties = properties
+            .iter()
+            .map(|&(key, value)| (key, Tag::String(value.into())))
+            .collect();
+        let state = BlockState::from_nbt(
+            [
+                ("Name", Tag::String(leaves.into())),
+                ("Properties", Tag::Compound(properties)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        assert_eq!(registry.block_id(&state), Some(id));
+        states.push((state, id));
+    }
+    let unknown = BlockState::new("mod:unknown");
+    assert_eq!(registry.block_id(&unknown), Some(air));
+    assert_eq!(
+        registry.biome_id("mod:unknown"),
+        registry.biome_id("minecraft:plains")
+    );
+    states.push((unknown, air));
+    let encode = |state, biome| {
+        let mut chunk = ChunkData::from_nbt(
+            ChunkData::new_flat(POS, -4, 1, &[(16, state)], biome)
+                .unwrap()
+                .into_nbt(),
+        )
+        .unwrap();
+        lighting::compute([&chunk], &registry, 1, true)
+            .unwrap()
+            .pop()
+            .unwrap()
+            .apply(&mut chunk)
+            .unwrap();
+        encode_chunk(&chunk, &registry).unwrap()
+    };
+    for (saved, id) in states {
+        let state = registry.block_state(id).unwrap();
+        let canonical = state.pairs().fold(
+            BlockState::new(state.name.as_str()),
+            |state, (key, value)| state.with_property(key, value),
+        );
+        assert_eq!(
+            encode(saved, "mod:unknown"),
+            encode(canonical, "minecraft:plains")
+        );
+    }
 }
 
 #[test]

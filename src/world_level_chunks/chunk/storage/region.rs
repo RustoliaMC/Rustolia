@@ -183,7 +183,7 @@ pub(super) fn read(directory: &Path, pos: ChunkPos) -> io::Result<Option<Compoun
     };
     region
         .read(anvil_pos(pos))?
-        .map(|data| nbt::read_file(&data, Limits::default()).map_err(invalid))
+        .map(|data| nbt::read_file(&data, Limits::uncompressed()).map_err(invalid))
         .transpose()
 }
 

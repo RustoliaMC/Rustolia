@@ -2,7 +2,7 @@ use super::*;
 use crate::protocol::custom;
 
 impl Session<'_> {
-    pub(super) fn start_channels(&mut self) -> io::Result<()> {
+    pub(super) fn start_channels(&mut self) -> Result<(), SessionError> {
         self.channels_ready = true;
         for payload in std::mem::take(&mut self.payloads) {
             self.deliver_payload(payload)?;
@@ -10,7 +10,7 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn deliver_payload(&mut self, payload: custom::Payload) -> io::Result<()> {
+    fn deliver_payload(&mut self, payload: custom::Payload) -> Result<(), SessionError> {
         let reply = self.control(PlayerControl::PluginPayload {
             channel: payload.channel,
             data: payload.data,
@@ -21,25 +21,29 @@ impl Session<'_> {
         Ok(())
     }
 
-    fn reject_payload(&mut self) -> io::Result<()> {
+    fn reject_payload(&mut self) -> Result<(), SessionError> {
         let reason = crate::nbt::write_network(&crate::nbt::Tag::String(
             "Invalid custom payload payload!".into(),
         ))
         .map_err(io::Error::other)?;
         if self.disconnect_player("INVALID_PAYLOAD", &reason)? {
-            return Err(invalid("invalid custom payload"));
+            return Err(SessionError::Disconnect("invalid custom payload".into()));
         }
         Ok(())
     }
 
-    pub(super) fn handle_channel(&mut self, packet: Packet) -> io::Result<()> {
+    pub(super) fn handle_channel(&mut self, packet: Packet) -> Result<(), SessionError> {
         match packet.id {
             21 => {
                 let (key, data) = custom::cookie(&packet.payload)?;
-                if self.slot.take_cookie(&key)
-                    && !self
-                        .control(PlayerControl::CookieResponse { key, data })?
-                        .cancelled
+                if !self.slot.take_cookie(&key) {
+                    self.packet_diagnostics
+                        .rejected(PacketOutcome::Ignored, "unmatched cookie response");
+                    return Ok(());
+                }
+                if !self
+                    .control(PlayerControl::CookieResponse { key, data })?
+                    .cancelled
                 {
                     return Ok(());
                 }
@@ -47,7 +51,7 @@ impl Session<'_> {
                     "INVALID_COOKIE",
                     &chat::translated("multiplayer.disconnect.unexpected_query_response", false)?,
                 )? {
-                    return Err(invalid("unexpected cookie response"));
+                    return Err(SessionError::Disconnect("cookie response rejected".into()));
                 }
             }
             22 => {
@@ -66,24 +70,27 @@ impl Session<'_> {
                 self.payloads.push(payload);
             }
             50 => {
-                let (uuid, status) = custom::pack_status(&packet.payload)?;
-                // The rejection policy is a server property. The per-packet
-                // required flag only controls the remote client's prompt.
-                let rejected = status == 1
-                    && self.pack_required
-                    && self.disconnect_player(
-                        "RESOURCE_PACK_REJECTION",
-                        &chat::translated("multiplayer.requiredTexturePrompt.disconnect", false)?,
-                    )?;
+                let Some((uuid, status)) = ConfigurationTasks::pack_response(&packet.payload)?
+                else {
+                    self.packet_diagnostics
+                        .rejected(PacketOutcome::Ignored, "unknown resource pack status");
+                    return Ok(());
+                };
+                if !ConfigurationTasks::accept_pack_response(&mut self.pending_packs, uuid, status)
+                {
+                    self.packet_diagnostics.rejected(
+                        PacketOutcome::Ignored,
+                        "unmatched or duplicate resource pack response",
+                    );
+                    return Ok(());
+                }
+                // The server-property offer completes in configuration.
                 let previous = self.slot.set_pack_status(Some(status));
                 self.control(PlayerControl::ResourcePackStatus {
                     uuid,
                     status,
                     previous,
                 })?;
-                if rejected {
-                    return Err(invalid("required resource pack declined"));
-                }
             }
             _ => unreachable!(),
         }

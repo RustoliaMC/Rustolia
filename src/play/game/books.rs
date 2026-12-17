@@ -54,25 +54,35 @@ impl<'a> Edit<'a> {
 }
 
 impl Player {
-    pub(super) fn edit_book(&mut self, session: &mut Session<'_>, data: &[u8]) -> io::Result<()> {
+    pub(super) fn edit_book(
+        &mut self,
+        session: &mut Session<'_>,
+        data: &[u8],
+    ) -> Result<(), SessionError> {
         let edit = Edit::decode(data)?;
         let now = Instant::now();
-        let disconnect = if !edit.within_quota() {
-            Some("Book too large!")
-        } else if session
+        if session
             .last_book_edit
             .is_some_and(|last| now.duration_since(last) < Duration::from_secs(1))
         {
-            Some("Book edited too quickly!")
-        } else {
-            None
-        };
-        if let Some(reason) = disconnect {
+            session
+                .packet_diagnostics
+                .rejected(PacketOutcome::Resync, "book edited too quickly");
+            let slot = if matches!(edit.slot, 0..=8 | 40) {
+                edit.slot
+            } else {
+                self.selected
+            };
+            self.force_held_slot(session, slot)?;
+            return Ok(());
+        }
+        if !edit.within_quota() {
+            let reason = "Book too large!";
             let message = crate::nbt::write_network(&crate::nbt::Tag::String(reason.into()))
                 .map_err(io::Error::other)?;
             session.conn.send(32, &message)?;
             session.conn.flush_packets()?;
-            return Err(invalid(reason));
+            return Err(SessionError::Disconnect(reason.into()));
         }
         session.last_book_edit = Some(now);
         if !matches!(edit.slot, 0..=8 | 40) {
@@ -116,12 +126,16 @@ impl Player {
                 {
                     proposal = book;
                 }
-                _ => return self.force_held_slot(session, edit.slot),
+                _ => {
+                    self.force_held_slot(session, edit.slot)?;
+                    return Ok(());
+                }
             }
         }
         self.inventory[edit.slot] = Some(proposal);
         self.force_held_slot(session, edit.slot)?;
-        session.refresh(self)
+        session.refresh(self)?;
+        Ok(())
     }
 
     pub(super) fn open_book(

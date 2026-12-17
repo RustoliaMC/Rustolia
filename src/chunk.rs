@@ -152,6 +152,9 @@ fn field_string<'a>(fields: &'a Compound, name: &'static str) -> Result<&'a NbtS
 fn field_int(fields: &Compound, name: &'static str) -> Result<i32, ChunkError> {
     match fields.get(name) {
         Some(&Tag::Int(value)) => Ok(value),
+        Some(&Tag::Short(value)) => Ok(i32::from(value)),
+        Some(&Tag::Byte(value)) => Ok(i32::from(value)),
+        Some(&Tag::Long(value)) => i32::try_from(value).map_err(|_| ChunkError::InvalidField(name)),
         _ => Err(ChunkError::InvalidField(name)),
     }
 }
@@ -185,7 +188,11 @@ impl ChunkData {
         let version = field_int(&fields, "DataVersion")?;
         let pos = ChunkPos::new(field_int(&fields, "xPos")?, field_int(&fields, "zPos")?);
         let min_y = field_int(&fields, "yPos")?;
-        let status = field_string(&fields, "Status")?.clone();
+        let status = match fields.get("Status") {
+            None => "minecraft:empty".into(),
+            Some(Tag::String(value)) => value.clone(),
+            _ => return Err(ChunkError::InvalidField("Status")),
+        };
         // Derived heightmaps can be repaired independently of the section data.
         let raw = match fields.get_mut("sections") {
             None => Vec::new(),
@@ -504,11 +511,12 @@ impl ChunkData {
         z: i32,
         state: BlockState,
     ) -> Result<BlockState, ChunkError> {
-        if let Some(air) = self.implicit_air(x, y, z)
+        if self.has_live_blocks()
             && self
                 .at(x, y, z)
                 .and_then(ChunkSection::block_palette)
                 .is_none()
+            && let Some(air) = self.implicit_air(x, y, z)
         {
             if &state == air {
                 return Ok(air.clone());

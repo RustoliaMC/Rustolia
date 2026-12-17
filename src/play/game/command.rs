@@ -258,6 +258,63 @@ pub(super) fn for_mounts(
     commands
 }
 
+pub(super) fn suggestion_request(
+    mut data: &[u8],
+    can_use_long_commands: bool,
+) -> io::Result<(i32, Option<&str>)> {
+    use crate::protocol_game::ServerboundCommandSuggestionPacket as Suggestion;
+
+    let id = varint(&mut data, 5)? as i32;
+    let bytes = varint(&mut data, 5)? as usize;
+    let (text, rest) = data
+        .split_at_checked(bytes)
+        .ok_or_else(|| invalid("truncated suggestion string"))?;
+    end(rest)?;
+    let limit = if can_use_long_commands {
+        Suggestion::COMMAND_LIMIT
+    } else {
+        Suggestion::CHAT_LIMIT
+    };
+    let text = std::str::from_utf8(text).map_err(|_| invalid("invalid UTF-8"))?;
+    Ok((
+        id,
+        (bytes <= limit * 3 && text.encode_utf16().count() <= limit).then_some(text),
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn command_suggestion_limits_count_utf16_units_and_preserve_request_id() {
+    use crate::protocol_game::ServerboundCommandSuggestionPacket as Suggestion;
+
+    fn request(input: &str) -> Vec<u8> {
+        let mut packet = Vec::new();
+        put_varint(&mut packet, 17);
+        put_string(&mut packet, input);
+        packet
+    }
+
+    let input = format!("/{}", "🎮".repeat(128));
+    let packet = request(&input);
+    assert_eq!(
+        suggestion_request(&packet, true).unwrap(),
+        (17, Some(input.as_str()))
+    );
+    assert_eq!(suggestion_request(&packet, false).unwrap(), (17, None));
+
+    let limit = "a".repeat(Suggestion::COMMAND_LIMIT);
+    assert!(
+        suggestion_request(&request(&limit), true)
+            .unwrap()
+            .1
+            .is_some()
+    );
+    let mut packet = request(&format!("{limit}a"));
+    assert_eq!(suggestion_request(&packet, true).unwrap(), (17, None));
+    packet.pop();
+    assert!(suggestion_request(&packet, true).is_err());
+}
+
 impl Session<'_> {
     // Packet-only game mode and gamerule gates use native levels.
     pub(super) fn commands(&self) -> CommandSet {
@@ -330,6 +387,15 @@ impl Session<'_> {
             self.send_tree(commands, &roots)?;
         }
         Ok(())
+    }
+
+    pub(super) fn empty_suggestions(&mut self, id: i32) -> io::Result<()> {
+        self.packet_diagnostics
+            .rejected(PacketOutcome::Ignored, "command suggestion length");
+        let mut payload = Vec::new();
+        put_varint(&mut payload, id as u32 as usize);
+        payload.extend([0, 0, 0]);
+        self.conn.send(15, &payload)
     }
 
     pub(super) fn suggest(&mut self, id: i32, input: &str, joined: bool) -> io::Result<()> {

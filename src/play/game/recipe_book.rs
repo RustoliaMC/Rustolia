@@ -257,7 +257,10 @@ impl Player {
         let [open, filter] = read(&mut data)?;
         end(data)?;
         if kind >= 4 {
-            return Err(invalid("invalid recipe book type"));
+            session
+                .packet_diagnostics
+                .rejected(PacketOutcome::Ignored, "unknown recipe book category");
+            return Ok(());
         }
         if session.controls.is_some() {
             // PlayerRecipeBookSettingsChangeEvent is a notification only.

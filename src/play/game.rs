@@ -1,3 +1,4 @@
+use super::session_error::{PacketDiagnostics, PacketOutcome, SessionError};
 use super::time;
 use super::*;
 use crate::chunk::BlockState;
@@ -5,7 +6,7 @@ use crate::chunk_wire::{ChunkIds, LightPacket};
 use crate::commands::view::Swing;
 use crate::level::BuiltinDimension;
 use crate::protocol::{ClientInformation, ConfiguredClient, Packet, keepalive::Reply};
-use crate::protocol_game::{ServerboundPingRequestPacket, WireCodec};
+use crate::protocol_game::{SERVERBOUND_TEMPLATE, ServerboundPingRequestPacket, WireCodec};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -322,7 +323,7 @@ struct Session<'a> {
     chat: chat::Chat<'a>,
     payloads: Vec<crate::protocol::custom::Payload>,
     channels_ready: bool,
-    pack_required: bool,
+    pending_packs: std::collections::VecDeque<([u8; 16], u8)>,
     controls: Option<&'a PlayerControls>,
     permissions: Option<&'a PlayerPermissions>,
     containers: &'a crate::config::PurpurContainers,
@@ -347,6 +348,7 @@ struct Session<'a> {
     last_tick_check: Instant,
     tick_updates: u64,
     last_book_edit: Option<Instant>,
+    packet_diagnostics: PacketDiagnostics,
     interaction_swings: Option<[Swing; 2]>,
     recipe_watch: recipe_book::Watch,
     client_rules: rules::ClientFlags,
@@ -408,6 +410,7 @@ impl<'a> Session<'a> {
             last_tick_check: Instant::now(),
             tick_updates: world.live.tick_updates(),
             last_book_edit: None,
+            packet_diagnostics: PacketDiagnostics::default(),
             interaction_swings: None,
             recipe_watch: Default::default(),
             client_rules: rules::ClientFlags::from(level_time.rules()),
@@ -421,7 +424,7 @@ impl<'a> Session<'a> {
             chat: chat::Chat::new(settings),
             payloads: Vec::new(),
             channels_ready: false,
-            pack_required: false,
+            pending_packs: Default::default(),
             controls: settings.controls.as_ref(),
             permissions: settings.player_permissions.as_ref(),
             containers: &settings.purpur_containers,
@@ -771,7 +774,7 @@ impl Player {
         }
     }
 
-    fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
+    fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> Result<(), SessionError> {
         // Capture the animation before an interaction can consume or replace the stack.
         if matches!(packet.id, 26 | 66 | 67)
             || (packet.id == 41 && packet.payload.first() == Some(&6))
@@ -784,7 +787,11 @@ impl Player {
         result
     }
 
-    fn handle_packet(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
+    fn handle_packet(
+        &mut self,
+        packet: Packet,
+        session: &mut Session<'_>,
+    ) -> Result<(), SessionError> {
         let conn = &mut *session.conn;
         let registry = session.registry;
         let mut data = packet.payload.as_slice();
@@ -800,7 +807,7 @@ impl Player {
                 let id = varint(&mut data, 5)?;
                 if id == self.teleport {
                     if !self.waiting {
-                        return Err(invalid("duplicate teleport response"));
+                        return Err(invalid("duplicate teleport response").into());
                     }
                     // Check the client's final displacement against the
                     // destination view, including a remote teleport.
@@ -824,7 +831,7 @@ impl Player {
                 let entity = varint(&mut data, 5)? as i32;
                 end(data)?;
                 if entity == session.slot.id {
-                    return Err(invalid("cannot attack self"));
+                    return Err(invalid("cannot attack self").into());
                 }
                 self.attack_entity(session, entity)?;
             }
@@ -848,7 +855,7 @@ impl Player {
                 let index = varint(&mut data, 5)? as i32;
                 end(data)?;
                 if index < -1 {
-                    return Err(invalid("invalid bundle selection"));
+                    return Err(invalid("invalid bundle selection").into());
                 }
                 self.select_bundle(session, slot, index)?;
             }
@@ -923,9 +930,14 @@ impl Player {
                 session.slot.update_client_options(&info);
             }
             15 => {
-                let id = varint(&mut data, 5)? as i32;
-                let text = crate::protocol::read_string(&mut data, 256)?;
-                end(data)?;
+                let (id, text) = command::suggestion_request(
+                    data,
+                    session.slot.operator_level().is_none_or(|level| level >= 2),
+                )?;
+                let Some(text) = text else {
+                    session.empty_suggestions(id)?;
+                    return Ok(());
+                };
                 if !self.waiting
                     && text
                         .strip_prefix('/')
@@ -1017,7 +1029,7 @@ impl Player {
             54 => {
                 let selected = usize::from(u16::from_be_bytes(read(&mut data)?));
                 if selected >= 9 {
-                    return Err(invalid("unknown hotbar slot"));
+                    return Err(invalid("unknown hotbar slot").into());
                 }
                 end(data)?;
                 if self.selected == selected || self.waiting {
@@ -1030,7 +1042,8 @@ impl Player {
                     })?
                     .cancelled
                 {
-                    return session.conn.send(107, &[self.selected as u8]);
+                    session.conn.send(107, &[self.selected as u8])?;
+                    return Ok(());
                 }
                 if self
                     .life
@@ -1067,7 +1080,10 @@ impl Player {
             // Guarded actions above are ignored when the player's state disallows them.
             1 | 3 | 5 | 7 | 8 | 9 | 17 | 18 | 20 | 24 | 26 | 36 | 37 | 39 | 42 | 43 | 49 | 52
             | 53 | 57 | 58 | 62 | 63 | 64 | 67 | 68 => (),
-            _ => return Err(invalid("unknown game packet")),
+            _ => session.packet_diagnostics.rejected(
+                PacketOutcome::Ignored,
+                format_args!("unknown game packet {}", packet.id),
+            ),
         }
         Ok(())
     }
@@ -1082,7 +1098,7 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         settings: &PlaySettings,
-    ) -> io::Result<()> {
+    ) -> Result<(), SessionError> {
         session.slot.finish_joining();
         if let Some(events) = &settings.player_events {
             session.slot.join(session.world, events)?;
@@ -1146,7 +1162,7 @@ pub(super) fn run(
     session.vanilla = Some(vanilla);
     vanilla.remember(profile);
     session.payloads = client.payloads;
-    session.pack_required = client.pack_required;
+    session.pending_packs = client.pending_packs;
     slot.set_pack_status(client.pack_status);
     for payload in &session.payloads {
         if let Some(brand) = payload.brand()? {
@@ -1204,7 +1220,7 @@ pub(super) fn run(
             (world, world::PearlTickets::default(), log)
         })
         .collect::<Vec<_>>();
-    let result = (|| {
+    let mut result = (|| -> Result<(), SessionError> {
         if player.dead() {
             // The saved death location is already authoritative. An
             // immediate respawn may supersede the first teleport before
@@ -1486,13 +1502,20 @@ pub(super) fn run(
             let send_distance = session.send_distance();
             if let Some(request) = slot.kick_message() {
                 if session.disconnect_player(&request.cause, &request.reason)? {
-                    return Ok(());
+                    return Err(SessionError::Disconnect(request.cause.clone()));
                 }
                 slot.cancel_kick();
             }
             player.reply_tag_queries(&session);
             for packet in slot.take_channel_packets() {
                 session.conn.send(packet.id, &packet.payload)?;
+                if matches!(packet.id, 81 | 82) {
+                    ConfigurationTasks::track_pack(
+                        &mut session.pending_packs,
+                        packet.id == 82,
+                        &packet.payload,
+                    );
+                }
             }
             let conn = &mut *session.conn;
             // A peer may publish while this connection is still joining.
@@ -1569,9 +1592,9 @@ pub(super) fn run(
                 if session
                     .disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)?
                 {
-                    return Ok(());
+                    return Err(SessionError::Disconnect("disconnect.timeout".into()));
                 }
-                keepalive.handoff();
+                keepalive.restart_timeout(start.elapsed().as_nanos() as i64);
             }
             let idle_minutes = slot.roster.limits.idle_minutes();
             if idle_minutes > 0
@@ -1583,7 +1606,7 @@ pub(super) fn run(
                     "IDLING",
                     &chat::translated("multiplayer.disconnect.idling", false)?,
                 )? {
-                    return Ok(());
+                    return Err(SessionError::Disconnect("disconnect.idling".into()));
                 }
             }
             let poll_interval = if !player.watching_credits()
@@ -1615,12 +1638,38 @@ pub(super) fn run(
                 {
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
+            }
+            let remaining = keepalive.remaining(start.elapsed().as_nanos() as i64);
+            if remaining.is_zero() {
+                continue;
             }
             conn.stream()
                 .socket()
-                .set_read_timeout(Some(Duration::from_secs(15)))?;
-            let packet = conn.receive()?;
+                .set_read_timeout(Some(remaining.min(Duration::from_secs(15))))?;
+            let packet = conn.receive().map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF while reading or decoding a play frame",
+                    )
+                } else {
+                    error
+                }
+            })?;
+            if keepalive
+                .remaining(start.elapsed().as_nanos() as i64)
+                .is_zero()
+            {
+                continue;
+            }
+            if SERVERBOUND_TEMPLATE.by_id(packet.id as i32).is_none() {
+                session.packet_diagnostics.rejected(
+                    PacketOutcome::Ignored,
+                    format_args!("unknown game packet {}", packet.id),
+                );
+                continue;
+            }
             if packet.id == 28 {
                 let id = i64::from_be_bytes(
                     packet
@@ -1628,18 +1677,12 @@ pub(super) fn run(
                         .try_into()
                         .map_err(|_| invalid("invalid keepalive response"))?,
                 );
-                match keepalive.reply(start.elapsed().as_nanos() as i64, id) {
-                    Reply::Accepted => slot.set_latency(keepalive.latency_ms()),
-                    Reply::Ignored => {}
-                    Reply::Unexpected | Reply::OutOfOrder => {
-                        if session.disconnect_player(
-                            "TIMEOUT",
-                            &chat::translated("disconnect.timeout", false)?,
-                        )? {
-                            return Ok(());
-                        }
-                        keepalive.handoff();
-                    }
+                if keepalive.reply(start.elapsed().as_nanos() as i64, id) == Reply::Accepted {
+                    slot.set_latency(keepalive.latency_ms());
+                } else {
+                    session
+                        .packet_diagnostics
+                        .rejected(PacketOutcome::Ignored, "unmatched keep-alive response");
                 }
             } else if packet.id == 38 {
                 // Ping requests use the same listener while the player watches credits.
@@ -1681,16 +1724,28 @@ pub(super) fn run(
     let world = session.world;
     player.quit_ride(world);
     session.level_time.sleep_leave(session.slot.id);
-    let menu_closed = player.disconnect_plugin_menu(&mut session);
-    let closed = player
-        .leave_bed(&mut session, beds::Wake::Disconnect)
-        .and(player.release_openers(&session));
+    SessionError::cleanup(
+        &mut result,
+        "close plugin menu",
+        player.disconnect_plugin_menu(&mut session),
+    );
+    SessionError::cleanup(
+        &mut result,
+        "leave bed",
+        player.leave_bed(&mut session, beds::Wake::Disconnect),
+    );
+    SessionError::cleanup(
+        &mut result,
+        "release openers",
+        player.release_openers(&session),
+    );
     player.ender.close();
     player.stats.drain(&session);
-    // A late event must not prevent the player checkpoint on disconnect.
-    let closed = menu_closed
-        .and(closed)
-        .and(player.advance_owner_events(&mut session));
+    SessionError::cleanup(
+        &mut result,
+        "advance owner events",
+        player.advance_owner_events(&mut session),
+    );
     player.stats.custom(&session, "minecraft:leave_game", 1);
     slot.notify_quit();
     slot.receive_experience(&mut player.experience, &mut player.xp_delay);
@@ -1701,14 +1756,29 @@ pub(super) fn run(
     player.ender.seal();
     player.stats.seal();
     slot.receive_spawnpoint(&mut player.life.respawn, true);
-    player.save_vehicle(world, &mut data)?;
-    player.save_plugin_profile(&world.players, &mut data, registry)?;
-    slot.notify_saved(false);
-    player.park_ride(world, &data)?;
-    slot.notify_saved(true);
-    checkpoints.saved_on_exit();
-    session.world.save_chunks()?;
-    result.and(closed)
+    let vehicle_saved = SessionError::cleanup(
+        &mut result,
+        "save vehicle",
+        player.save_vehicle(world, &mut data),
+    );
+    let profile_saved = SessionError::cleanup(
+        &mut result,
+        "save player profile",
+        player.save_plugin_profile(&world.players, &mut data, registry),
+    );
+    if profile_saved {
+        slot.notify_saved(false);
+    }
+    if vehicle_saved && profile_saved {
+        if SessionError::cleanup(&mut result, "park ride", player.park_ride(world, &data)) {
+            slot.notify_saved(true);
+            checkpoints.saved_on_exit();
+        }
+    } else {
+        player.release_ride(world);
+    }
+    SessionError::cleanup(&mut result, "save chunks", session.world.save_chunks());
+    SessionError::finish(result)
 }
 
 impl<'a> Session<'a> {
