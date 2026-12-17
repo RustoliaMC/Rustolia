@@ -189,6 +189,25 @@ mod tests {
     }
 
     #[test]
+    fn out_of_range_light_reaches_the_caller_instead_of_waiting_for_input() {
+        use crabgen_engine::activation_263::Error as Activation;
+
+        let position = [17, 65, -1];
+        assert!(deferred(&Error::Activation(Activation::Missing(position))));
+        assert!(deferred(&Error::Activation(Activation::Deferred(position))));
+        let invalid = Error::Activation(Activation::Brightness {
+            position,
+            value: 16,
+        });
+        let Blocked::Failure(error) = Blocked::engine(invalid) else {
+            panic!("bad light was deferred");
+        };
+        let cause = error.get_ref().unwrap().downcast_ref::<Error>().unwrap();
+        assert_eq!(cause.class(), ErrorClass::InvalidInput);
+        assert_eq!(cause.class().retry(), crabgen_engine::Retry::CorrectInput);
+    }
+
+    #[test]
     fn fresh_callbacks_merge_transitive_destinations_in_traversal_order() {
         let [a, b, c, d] = [-2, -1, 0, 1].map(|x| ChunkPos::new(x, -1));
         let mut attempts = Vec::new();

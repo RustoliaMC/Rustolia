@@ -45,7 +45,38 @@ use std::sync::{Arc, Mutex, OnceLock};
 // Adjacent decoration windows share immutable inputs. The linked order uses
 // chunk keys so promotion and eviction need only a fixed number of lookups.
 type Cache = InputCache<CarvedVolume>;
-type Input<T> = Arc<OnceLock<io::Result<Arc<T>>>>;
+type Input<T> = Arc<OnceLock<Result<Arc<T>, InputFailure>>>;
+
+// Share a failed attempt only with the callers already waiting for it.
+#[derive(Clone, Debug)]
+struct InputFailure(Arc<io::Error>);
+
+impl From<io::Error> for InputFailure {
+    fn from(error: io::Error) -> Self {
+        // A terrain miss can itself fail in the start-owner cache.
+        if let Some(inner) = error.get_ref().and_then(|e| e.downcast_ref::<Self>()) {
+            return inner.clone();
+        }
+        Self(Arc::new(error))
+    }
+}
+
+impl std::fmt::Display for InputFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for InputFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // io::Error delegates source() to its payload. Return the original
+        // payload itself so the engine's error and retry class remain visible.
+        match self.0.get_ref() {
+            Some(cause) => Some(cause),
+            None => Some(self.0.as_ref()),
+        }
+    }
+}
 
 pub(crate) const SHARDS: usize = 16;
 
@@ -68,7 +99,7 @@ struct CacheState<T> {
 }
 
 struct CacheEntry<T> {
-    slot: Input<T>,
+    value: Arc<T>,
     older: Option<ChunkPos>,
     newer: Option<ChunkPos>,
 }
@@ -98,7 +129,7 @@ impl<T> InputCache<T> {
     // A biome probe can sample directly when the shard or input is busy.
     fn ready(&self, pos: ChunkPos) -> Option<Arc<T>> {
         let mut cache = self.shards[chunk_cache_shard(pos)].try_lock().ok()?;
-        let value = Arc::clone(cache.entries.get(&pos)?.slot.get()?.as_ref().ok()?);
+        let value = Arc::clone(&cache.entries.get(&pos)?.value);
         cache.touch(pos);
         Some(value)
     }
@@ -112,37 +143,35 @@ impl<T> InputCache<T> {
         let slot = {
             let mut cache = shard.lock().expect("generation cache");
             if let Some(entry) = cache.entries.get(&pos) {
-                let result = Self::clone_result(entry.slot.get().expect("completed cache entry"));
+                let value = Arc::clone(&entry.value);
                 cache.touch(pos);
-                return result;
+                return Ok(value);
             }
             // Only finished entries participate in eviction.
             Arc::clone(cache.building.entry(pos).or_default())
         };
-        let result = slot.get_or_init(|| init().map(Arc::new));
+        let result = slot.get_or_init(|| init().map(Arc::new).map_err(InputFailure::from));
         let mut cache = shard.lock().expect("generation cache");
         if cache
             .building
             .get(&pos)
             .is_some_and(|current| Arc::ptr_eq(current, &slot))
         {
-            let finished = cache.building.remove(&pos).unwrap();
-            cache.insert(pos, finished);
+            // An old waiter must never retire a newer attempt for this key.
+            cache.building.remove(&pos);
+            if let Ok(value) = result {
+                cache.insert(pos, Arc::clone(value));
+            }
         }
         drop(cache);
-        Self::clone_result(result)
-    }
-
-    fn clone_result(result: &io::Result<Arc<T>>) -> io::Result<Arc<T>> {
         result
-            .as_ref()
-            .cloned()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+            .clone()
+            .map_err(|error| io::Error::new(error.0.kind(), error))
     }
 }
 
 impl<T> CacheState<T> {
-    fn insert(&mut self, pos: ChunkPos, slot: Input<T>) {
+    fn insert(&mut self, pos: ChunkPos, value: Arc<T>) {
         if self.entries.len() == self.capacity {
             let oldest = self.oldest.expect("full cache");
             self.unlink(oldest);
@@ -151,7 +180,7 @@ impl<T> CacheState<T> {
         self.entries.insert(
             pos,
             CacheEntry {
-                slot,
+                value,
                 older: None,
                 newer: None,
             },
@@ -1871,6 +1900,74 @@ mod tests {
             assert!(shard.building.is_empty());
             assert_eq!(shard.entries.len(), 1);
         });
+    }
+
+    #[test]
+    fn terrain_cache_shares_typed_failure_and_allows_a_fresh_retry() {
+        use crabgen_engine::{Error, ErrorClass, Retry};
+        use std::error::Error as _;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let pos = ChunkPos::new(0, 0);
+        let collision = ChunkPos::new(SHARDS as i32, 0);
+        let cache = InputCache::with_capacity(SHARDS);
+        let owners = InputCache::<i32>::default();
+        let resident = cache.get_or_init(collision, || Ok(1)).unwrap();
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let cache = &cache;
+            let owners = &owners;
+            let (started, ready) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let owner = scope.spawn(move || {
+                cache.get_or_init(pos, || {
+                    let input = owners.get_or_init(pos, || {
+                        started.send(()).unwrap();
+                        gate.recv_timeout(timeout).unwrap();
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            Error::MissingReferences(crabgen_engine::ChunkPos(0, 0)),
+                        ))
+                    })?;
+                    Ok(*input)
+                })
+            });
+            ready.recv_timeout(timeout).unwrap();
+            let waiters = [(); 2].map(|()| {
+                scope.spawn(move || cache.get_or_init(pos, || panic!("duplicate input build")))
+            });
+            let shard = &cache.shards[chunk_cache_shard(pos)];
+            let deadline = Instant::now() + timeout;
+            // The shard and producer each hold one reference before the waiters join.
+            while Arc::strong_count(&shard.lock().unwrap().building[&pos]) < waiters.len() + 2 {
+                assert!(Instant::now() < deadline, "waiters did not join");
+                std::thread::yield_now();
+            }
+            release.send(()).unwrap();
+            let failure = owner.join().unwrap().unwrap_err();
+            let cause = failure.source().unwrap().downcast_ref::<Error>().unwrap();
+            assert_eq!(cause.class(), ErrorClass::IncompleteNeighborhood);
+            assert_eq!(cause.class().retry(), Retry::CompleteInputs);
+            for waiter in waiters {
+                let error = waiter.join().unwrap().unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                let other = error.source().unwrap().downcast_ref::<Error>().unwrap();
+                assert!(std::ptr::eq(cause, other));
+            }
+        });
+        for inputs in [&cache, &owners] {
+            let shard = inputs.shards[chunk_cache_shard(pos)].lock().unwrap();
+            assert!(!shard.building.contains_key(&pos));
+            assert!(!shard.entries.contains_key(&pos));
+        }
+        assert!(Arc::ptr_eq(&resident, &cache.ready(collision).unwrap()));
+        let retry = cache
+            .get_or_init(pos, || Ok(*owners.get_or_init(pos, || Ok(42))?))
+            .unwrap();
+        assert_eq!(*retry, 42);
+        let hit = cache.get_or_init(pos, || panic!("retry lost")).unwrap();
+        assert!(Arc::ptr_eq(&retry, &hit));
     }
 
     #[test]
