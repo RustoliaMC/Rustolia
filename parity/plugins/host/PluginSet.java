@@ -1,29 +1,38 @@
 import com.destroystokyo.paper.utils.PaperPluginLogger;
+import com.google.common.io.Closer;
 import io.papermc.paper.plugin.bootstrap.PluginBootstrapContextImpl;
 import io.papermc.paper.plugin.bootstrap.PluginProviderContextImpl;
 import io.papermc.paper.plugin.configuration.PluginMeta;
+import io.papermc.paper.plugin.entrypoint.classloader.PaperSimplePluginClassLoader;
+import io.papermc.paper.plugin.entrypoint.classloader.group.PaperPluginClassLoaderStorage;
 import io.papermc.paper.plugin.entrypoint.dependency.BootstrapMetaDependencyTree;
 import io.papermc.paper.plugin.entrypoint.dependency.DependencyContextHolder;
 import io.papermc.paper.plugin.entrypoint.dependency.SimpleMetaDependencyTree;
 import io.papermc.paper.plugin.loader.PaperClasspathBuilder;
+import io.papermc.paper.plugin.loader.PluginLoader;
+import io.papermc.paper.plugin.loader.library.impl.JarLibrary;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.plugin.provider.PluginProvider;
-import io.papermc.paper.plugin.provider.configuration.PaperPluginMeta;
-import io.papermc.paper.plugin.provider.type.paper.PaperPluginParent;
 import io.papermc.paper.plugin.provider.classloader.ConfiguredPluginClassLoader;
 import io.papermc.paper.plugin.provider.classloader.PaperClassLoaderStorage;
+import io.papermc.paper.plugin.provider.configuration.PaperPluginMeta;
+import io.papermc.paper.plugin.provider.type.paper.PaperPluginParent;
+import io.papermc.paper.plugin.provider.type.spigot.ManifestSpigotProvider;
 import io.papermc.paper.plugin.provider.type.spigot.SpigotPluginProvider;
+import io.papermc.paper.plugin.provider.util.ProviderUtil;
 import java.io.IOException;
+import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.jar.Attributes;
 import java.util.jar.JarFile;
 import net.kyori.adventure.text.logger.slf4j.ComponentLogger;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.util.ApiVersion;
+import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.java.LibraryLoader;
 
 /** Explicit local JARs. Validate the whole batch before creating plugin classes. */
 final class PluginSet implements AutoCloseable {
@@ -32,14 +41,13 @@ final class PluginSet implements AutoCloseable {
     private static final int MAX_BATCH_BYTES = MAX_DESCRIPTOR_BYTES * 16;
     private static final int MAX_PLUGINS = 4096;
 
-    private record Candidate(Path path, JarFile jar, PluginMeta meta, SpigotPluginProvider spigot,
+    private record Candidate(Path path, JarFile jar, PluginMeta meta, List<Path> companions,
                              RustApiBridge.Descriptor descriptor) {}
 
     private final RustApiBridge api;
-    private final List<JarFile> files = new ArrayList<>();
+    private final Closer resources = Closer.create();
     private List<Candidate> order = List.of();
     private List<Candidate> bootstraps = List.of();
-    private final SequencedMap<Candidate, ConfiguredPluginClassLoader> paperLoaders = new LinkedHashMap<>();
     private final List<JavaPlugin> loaded = new ArrayList<>();
     private final Set<JavaPlugin> enabled = new HashSet<>();
 
@@ -53,8 +61,7 @@ final class PluginSet implements AutoCloseable {
 
     private Candidate inspect(Path path, int budget) throws Exception {
         if (!Files.isRegularFile(path)) throw new IllegalArgumentException("No plugin file " + path);
-        var jar = new JarFile(path.toFile());
-        files.add(jar);
+        var jar = resources.register(new JarFile(path.toFile()));
         var paperEntry = jar.getJarEntry("paper-plugin.yml");
         var bukkitEntry = jar.getJarEntry("plugin.yml");
         if (paperEntry == null && bukkitEntry == null) {
@@ -71,15 +78,10 @@ final class PluginSet implements AutoCloseable {
         var paper = readDescriptor(jar, "paper-plugin.yml", budget);
         var bukkit = readDescriptor(jar, "plugin.yml", budget - (paper == null ? 0 : paper.length));
         var descriptor = new RustApiBridge.Descriptor(paper, bukkit);
-        var manifest = jar.getManifest();
+        var companions = PluginLibraries.manifestPaths(path, jar);
         var spigotFactory = SpigotPluginProvider.FACTORY;
         var bukkitMeta = bukkitEntry == null ? null : spigotFactory.create(jar, bukkitEntry);
         var paperMeta = paperEntry == null ? null : PaperPluginParent.FACTORY.create(jar, paperEntry);
-        if ((bukkitMeta != null && (bukkitMeta.getPaperPluginLoader() != null || !bukkitMeta.getLibraries().isEmpty()))
-            || (paperMeta != null && paperMeta.getLoader() != null)
-            || (manifest != null && manifest.getMainAttributes().containsKey(Attributes.Name.CLASS_PATH))) {
-            throw new IllegalArgumentException("External plugin classpaths and library loaders unsupported: " + path);
-        }
         PluginMeta meta = paperMeta == null ? bukkitMeta : paperMeta;
         var version = ApiVersion.getOrCreateVersion(meta.getAPIVersion());
         if (version.isNewerThan(ApiVersion.CURRENT) || version.isOlderThan(ApiVersion.FLATTENING)) {
@@ -88,13 +90,11 @@ final class PluginSet implements AutoCloseable {
         if (meta.getName().equals(".") || meta.getName().equals("..")) {
             throw new IllegalArgumentException("Invalid plugin name: " + meta.getName());
         }
-        // Spigot validates its reserved names and support flag during provider construction.
-        if (paperMeta == null) return new Candidate(path, jar, meta, spigotFactory.build(jar, bukkitMeta, path), descriptor);
-        if (!paperMeta.isFoliaSupported()) {
+        if (paperMeta == null ? !bukkitMeta.isFoliaSupported() : !paperMeta.isFoliaSupported()) {
             throw new IllegalArgumentException("Could not load plugin '" + meta.getDisplayName()
                 + "' as it is not marked as supporting Folia!");
         }
-        return new Candidate(path, jar, meta, null, descriptor);
+        return new Candidate(path, jar, meta, companions, descriptor);
     }
 
     private static byte[] readDescriptor(JarFile jar, String name, int budget) throws IOException {
@@ -139,7 +139,7 @@ final class PluginSet implements AutoCloseable {
                 }
             }
         }
-        if (candidates.stream().allMatch(candidate -> candidate.spigot() != null)) {
+        if (candidates.stream().allMatch(candidate -> candidate.meta() instanceof PluginDescriptionFile)) {
             order = legacyOrder(candidates, aliases);
             preflight(candidates, PluginLoadOrder.POSTWORLD);
         } else {
@@ -161,7 +161,7 @@ final class PluginSet implements AutoCloseable {
             preferred.put(plugin, new HashSet<>());
         }
         for (var plugin : plugins) {
-            var meta = plugin.spigot().getMeta();
+            var meta = (PluginDescriptionFile) plugin.meta();
             for (var dep : meta.getDepend()) {
                 var target = aliases.get(key(dep));
                 if (target == null) throw new IllegalArgumentException(meta.getName() + " requires " + dep);
@@ -194,6 +194,54 @@ final class PluginSet implements AutoCloseable {
         preflight(order, PluginLoadOrder.POSTWORLD);
     }
 
+    private SpigotPluginProvider spigotProvider(Candidate candidate) {
+        var meta = (PluginDescriptionFile) candidate.meta();
+        try {
+            var provider = SpigotPluginProvider.FACTORY.build(candidate.jar(), meta, candidate.path());
+            if (meta.getPaperPluginLoader() == null && !candidate.companions().isEmpty()) {
+                return ManifestSpigotProvider.withLibraries(provider, candidate.companions());
+            }
+            return provider;
+        } catch (Exception error) {
+            throw new IllegalArgumentException("Cannot build provider for " + candidate.path(), error);
+        }
+    }
+
+    private JavaPlugin createSpigot(Candidate candidate, PluginProvider<JavaPlugin> provider) {
+        // Canvas closes the plugin JAR but leaves the separate library loader open.
+        var previous = LibraryLoader.LIBRARY_LOADER_FACTORY;
+        LibraryLoader.LIBRARY_LOADER_FACTORY = (urls, parent) -> {
+            if (((PluginDescriptionFile) candidate.meta()).getPaperPluginLoader() != null
+                && !candidate.companions().isEmpty()) {
+                var expanded = new ArrayList<>(Arrays.asList(urls));
+                for (var path : candidate.companions()) {
+                    try {
+                        expanded.add(path.toUri().toURL());
+                    } catch (IOException error) {
+                        throw new IllegalArgumentException("Invalid library " + path, error);
+                    }
+                }
+                urls = expanded.toArray(java.net.URL[]::new);
+            }
+            var loader = previous == null ? new URLClassLoader(urls, parent) : previous.apply(urls, parent);
+            return resources.register(loader);
+        };
+        try {
+            var plugin = provider.createInstance();
+            own((ConfiguredPluginClassLoader) plugin.getClass().getClassLoader());
+            return plugin;
+        } catch (Throwable failure) {
+            // PluginClassLoader registers before invoking the plugin constructor.
+            var storage = (PaperPluginClassLoaderStorage) PaperClassLoaderStorage.instance();
+            for (var loader : List.copyOf(storage.getGlobalGroup().getClassLoaders())) {
+                if (loader.getConfiguration() == candidate.meta()) own(loader);
+            }
+            throw failure;
+        } finally {
+            LibraryLoader.LIBRARY_LOADER_FACTORY = previous;
+        }
+    }
+
     void load(PaperPluginManagerImpl manager) {
         if (order.isEmpty()) return;
         // Both providers pass this root's per-plugin folder to JavaPlugin.init,
@@ -201,8 +249,14 @@ final class PluginSet implements AutoCloseable {
         var pluginsFolder = Bukkit.getPluginsFolder().toPath();
         try {
             Files.createDirectories(pluginsFolder);
-        } catch (IOException error) {
-            throw new IllegalStateException("Could not create plugin directory " + pluginsFolder, error);
+            boolean spigotLoader = order.stream().anyMatch(c -> c.meta() instanceof PluginDescriptionFile meta
+                && meta.getPaperPluginLoader() != null);
+            if (spigotLoader || order.stream().anyMatch(c -> c.meta() instanceof PaperPluginMeta paper
+                ? paper.getLoader() != null : !((PluginDescriptionFile) c.meta()).getLibraries().isEmpty())) {
+                PluginLibraries.initialize(Bukkit.getWorldContainer().toPath(), spigotLoader);
+            }
+        } catch (Exception error) {
+            throw new IllegalStateException("Could not initialize plugin directories for " + pluginsFolder, error);
         }
         var parents = new HashMap<Candidate, PaperPluginParent>();
         var serverContext = new SimpleMetaDependencyTree();
@@ -214,11 +268,18 @@ final class PluginSet implements AutoCloseable {
                 var dataFolder = pluginsFolder.resolve(meta.getName());
                 var context = new PluginProviderContextImpl(meta, dataFolder,
                     ComponentLogger.logger(logger.getName()), candidate.path());
-                // Use Canvas's Paper classloader with an empty library set and retain
-                // ownership even if bootstrap or plugin construction throws.
-                var loader = new PaperClasspathBuilder(context)
-                    .buildClassLoader(logger, candidate.path(), candidate.jar(), meta);
-                paperLoaders.put(candidate, loader);
+                var builder = new PaperClasspathBuilder(context);
+                if (meta.getLoader() != null) {
+                    try (var isolated = new PaperSimplePluginClassLoader(candidate.path(), candidate.jar(), meta,
+                            PluginSet.class.getClassLoader())) {
+                        ProviderUtil.loadClass(meta.getLoader(), PluginLoader.class, isolated).classloader(builder);
+                    } catch (IOException error) {
+                        throw new IllegalStateException("Cannot load " + meta.getLoader(), error);
+                    }
+                }
+                for (var path : candidate.companions()) builder.addLibrary(new JarLibrary(path));
+                var loader = builder.buildClassLoader(logger, candidate.path(), candidate.jar(), meta);
+                own(loader);
                 parents.put(candidate, new PaperPluginParent(candidate.path(), candidate.jar(), meta, loader, context));
             }
         }
@@ -235,10 +296,10 @@ final class PluginSet implements AutoCloseable {
         }
         for (var candidate : order) {
             var parent = parents.get(candidate);
-            PluginProvider<JavaPlugin> provider = parent == null ? candidate.spigot()
+            PluginProvider<JavaPlugin> provider = parent == null ? spigotProvider(candidate)
                 : parent.createPluginProvider(bootstrapProviders.get(candidate));
             ((DependencyContextHolder) provider).setContext(parents.isEmpty() ? manager : serverContext);
-            var plugin = provider.createInstance();
+            var plugin = parent == null ? createSpigot(candidate, provider) : provider.createInstance();
             loaded.add(plugin);
             manager.loadPlugin(plugin);
             plugin.onLoad();
@@ -267,23 +328,19 @@ final class PluginSet implements AutoCloseable {
         }
     }
 
-    @Override public void close() throws IOException {
-        // Paper closes enabled plugin loaders during disable. Also release
-        // classes that were loaded but never enabled if startup failed.
-        for (var plugin : loaded.reversed()) {
-            if (!enabled.contains(plugin)
-                && plugin.getClass().getClassLoader() instanceof ConfiguredPluginClassLoader loader
-                && !paperLoaders.containsValue(loader)) {
-                loader.close();
-                PaperClassLoaderStorage.instance().unregisterClassloader(loader);
-            }
-        }
-        for (var loader : paperLoaders.sequencedValues().reversed()) {
+    private void own(ConfiguredPluginClassLoader loader) {
+        // Canvas disables and closes enabled plugins. Retain ownership until then,
+        // including when bootstrap, construction, or onLoad fails.
+        resources.register(() -> {
             if (!enabled.contains(loader.getPlugin())) {
-                PaperClassLoaderStorage.instance().unregisterClassloader(loader);
-                loader.close();
+                try (loader) {
+                    PaperClassLoaderStorage.instance().unregisterClassloader(loader);
+                }
             }
-        }
-        for (var jar : files.reversed()) jar.close();
+        });
+    }
+
+    @Override public void close() throws IOException {
+        resources.close();
     }
 }

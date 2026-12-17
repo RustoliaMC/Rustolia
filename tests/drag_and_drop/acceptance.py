@@ -1,5 +1,6 @@
 """Build test plugins, then drive the packaged console from isolated server directories."""
 
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import os
 from pathlib import Path
@@ -126,6 +127,7 @@ def build_plugins(work, root, java_home):
         java_home / "bin/javac", "--release", "25", "-proc:none", "-classpath", classpath,
         "-d", classes, foundation,
         *(fixture / f"{name}.java" for name in ("PaperWorkflowPlugin", "ServiceBase", "ServiceClient")),
+        root / "tests/drag_and_drop/LibraryProbe.java",
         root / "tests/drag_and_drop/SchedulingProbe.java",
         root / "tests/drag_and_drop/WorkflowBootstrap.java",
     ], check=True)
@@ -146,6 +148,36 @@ def build_plugins(work, root, java_home):
             for path in sorted((classes / "fixture").glob("*.class")):
                 if path.stem.split("$")[0] in types:
                     archive.write(path, path.relative_to(classes))
+
+    def library_jar(path, *suffixes, descriptor=None, manifest=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(path, "w") as archive:
+            if manifest:
+                archive.writestr("META-INF/MANIFEST.MF", f"Manifest-Version: 1.0\r\nClass-Path: {manifest}\r\n\r\n")
+            if descriptor:
+                archive.writestr(*descriptor)
+            for suffix in suffixes:
+                entry = f"fixture/LibraryProbe{suffix}.class"
+                archive.write(classes / entry, entry)
+
+    common = "main: fixture.LibraryProbe\nversion: '1'\napi-version: '26.3'\nfolia-supported: true\n"
+    library_jar(plugins / "libs/local.jar", "$Local")
+    library_jar(plugins / "libs/manifest.jar", "$Manifest")
+    library_jar(plugins / "paper-libs.jar", "", "$Loader", descriptor=(
+        "paper-plugin.yml", common + "name: PaperLibraries\nloader: fixture.LibraryProbe$Loader\n"))
+    legacy = ("plugin.yml", common + "name: ManifestLibraries\n")
+    library_jar(plugins / "manifest.jar", "", descriptor=legacy, manifest="libs/manifest.jar")
+    library_jar(work / "rejected/plugins/manifest.jar", "", descriptor=legacy, manifest="../../escape.jar")
+    library_jar(work / "escape.jar", "$Manifest")
+    library_jar(plugins / "spigot-libs.jar", "", "$Loader", descriptor=(
+        "plugin.yml", common + "name: SpigotLibraries\npaper-plugin-loader: fixture.LibraryProbe$Loader\n"
+        "libraries: [fixture:cached:1]\n"), manifest="libs/combined.jar")
+    library_jar(plugins / "libs/combined.jar", "$Combined")
+    cache = work / "libraries/fixture/cached/1"
+    library_jar(cache / "cached-1.jar", "$Cached")
+    (cache / "cached-1.pom").write_text(
+        "<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId>"
+        "<artifactId>cached</artifactId><version>1</version></project>")
     return plugins
 
 
@@ -195,6 +227,11 @@ def boot(root, server, env, label, checks, *flags, jvm=False, refused=False):
                 time.sleep(0.05)
 
         try:
+            if label == "classpath-refusal":
+                require(process.wait(timeout=START_TIMEOUT) != 0, "unsafe Class-Path accepted")
+                expect(r"RUSTOLIA FAILED .*Invalid Class-Path entry '\.\./\.\./escape\.jar'")
+                require("RUSTOLIA READY" not in read_log(), "unsafe plugin reached startup")
+                return
             if refused:
                 require(process.wait(timeout=START_TIMEOUT) != 0, "legacy world started without upgrade")
                 expect(r"DataVersion 99\).*Restart with --force-upgrade")
@@ -255,7 +292,6 @@ def drop_bundle(work, server):
 
 
 def run(work, root, java_home):
-    plugins = build_plugins(work, root, java_home)
     native_env = runtime_environment(work, "native-runtime")
     java_env = runtime_environment(work, "java-runtime", java_home)
     native_console = [
@@ -265,7 +301,15 @@ def run(work, root, java_home):
     fresh = work / "fresh"
     fresh.mkdir()
     drop_bundle(work, fresh)
-    boot(root, fresh, native_env, "fresh", native_console)
+    # The two boots use independent server directories and network namespaces.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        native_boot = pool.submit(boot, root, fresh, native_env, "fresh", native_console)
+        plugins = build_plugins(work, root, java_home)
+        rejected = work / "rejected"
+        write_properties(rejected)
+        drop_bundle(work, rejected)
+        boot(root, rejected, java_env, "classpath-refusal", [])
+        native_boot.result()
     require((fresh / "server.properties").is_file() and (fresh / "world/rustolia.terrain").is_file(),
             "fresh boot did not save a new server.properties and terrain world")
     print("PASS fresh install | native startup, version, save-all, stop", flush=True)
@@ -290,6 +334,7 @@ def run(work, root, java_home):
     (existing / "config").mkdir()
     for relative, contents in configs.items():
         (existing / relative).write_text(contents)
+    shutil.copytree(work / "libraries", existing / "libraries")
     shutil.copytree(plugins, existing / "plugins")
     preserved = [existing / path for path in (*configs, "server.properties")]
     preserved.extend(world / dimension / REGION for dimension in dimensions)
@@ -300,6 +345,9 @@ def run(work, root, java_home):
         ("", "Workflow bootstrapped on Java 25"),
         ("", "Foundation loaded"),
         ("", "Foundation enabled"),
+        ("", "PaperLibraries enabled with local"),
+        ("", "ManifestLibraries enabled with manifest"),
+        ("", "SpigotLibraries enabled with local cached combined"),
         ("", "Folia server API verified"),
         ("", "Startup trace SchedulingProbe "),
         ("", "Startup trace PaperWorkflow "),
@@ -322,6 +370,7 @@ def run(work, root, java_home):
             require(path.read_bytes() == contents, f"{label}: changed {path.relative_to(existing)}")
         assert_version(gzip.decompress((world / "level.dat").read_bytes()), CURRENT, "existing level.dat")
         require(not (existing / "world.upgrade-backup").exists(), "current save was upgraded")
+    print("PASS offline plugin libraries and Class-Path confinement", flush=True)
     print("PASS existing install and restart | Java 25, Bukkit/Folia, Paper bootstrap, services,"
           " three dimensions, console, Alternate Current config and world files preserved", flush=True)
 
@@ -341,7 +390,7 @@ def run(work, root, java_home):
     assert_upgraded(world, backup, before)
     print("PASS legacy upgrade | DataVersion 99 -> 5023 in level and chunk, intact backup, clean boot and stop",
           flush=True)
-    print("PASS drag-and-drop acceptance (3 scenarios)", flush=True)
+    print("PASS drag-and-drop acceptance (4 scenarios)", flush=True)
 
 
 if __name__ == "__main__":

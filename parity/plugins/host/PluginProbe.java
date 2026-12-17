@@ -169,8 +169,7 @@ public final class PluginProbe {
         when(server.getMinecraftVersion()).thenReturn(version);
 
         var dedicatedRoot = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
-        var configRoot = dedicatedRoot == null ? System.getenv("RUSTOLIA_PLUGIN_CONFIG") : dedicatedRoot;
-        var root = Path.of(configRoot == null ? "." : configRoot).toAbsolutePath().normalize();
+        var root = PluginLibraries.serverRoot();
         var plugins = new File(root.toFile(), "plugins");
         when(server.getWorldContainer()).thenReturn(root.toFile());
         when(server.getPluginsFolder()).thenReturn(plugins);
