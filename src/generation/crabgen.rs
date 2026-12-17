@@ -9,10 +9,11 @@ use crate::chunk_wire::ChunkIds;
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::{CarvedVolume, SurfaceChunk};
-use crabgen_engine::activation_263::Rules;
+use crabgen_engine::activation::{Column, Planner};
 use crabgen_engine::{
     ChunkPos as Position, DataPack, References, StartChunk, StateId, Worker, World, WorldId,
 };
+use crabgen_engine::{Operation, Stage, StructureMode, Support, TerrainInputs};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -38,12 +39,40 @@ pub(super) struct Provider {
     pub(super) accepted_starts: AtomicU64,
     states: Vec<u32>,
     source: Vec<Option<StateId>>,
-    activation: Rules,
+    activation: Planner,
     biomes: Vec<u32>,
 }
 
 fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+// Run once before admitting a worker. Graph membership by itself does
+// not promise an executable step. Only promotion accepts partial coverage.
+fn admit(world: &World) -> io::Result<()> {
+    let capabilities = world.capabilities();
+    for stage in [capabilities.quart_stage(), Stage::Terrain] {
+        capabilities
+            .require(Operation::Stage(stage))
+            .map_err(invalid)?;
+    }
+    match (capabilities.structures(), capabilities.terrain_inputs()) {
+        (StructureMode::Enabled, TerrainInputs::FreshWithReferences) => {
+            for stage in [Stage::StructureStarts, Stage::StructureReferences] {
+                capabilities
+                    .require(Operation::Stage(stage))
+                    .map_err(invalid)?;
+            }
+        }
+        (StructureMode::Disabled, TerrainInputs::Fresh) => {}
+        _ => return Err(invalid("unexpected CrabGen terrain input requirements")),
+    }
+    if capabilities.support(Operation::Activation) == Support::Unsupported {
+        capabilities
+            .require(Operation::Activation)
+            .map_err(invalid)?;
+    }
+    Ok(())
 }
 
 impl Provider {
@@ -71,6 +100,7 @@ impl Provider {
             World::normal_overworld(WorldId(instance), VERSION, seed, &data)
         }
         .map_err(invalid)?;
+        admit(&world)?;
         let blocks = world.blocks();
         if !blocks.is_for(&data) || blocks.state_count() != registry.block_states().len() {
             return Err(invalid("incompatible Java 26.3 block state registry"));
@@ -103,7 +133,7 @@ impl Provider {
                     .ok_or_else(|| invalid(format!("missing biome {key}")))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let activation = Rules::load(blocks).map_err(invalid)?;
+        let activation = world.activation_planner().map_err(invalid)?;
         Ok(Self {
             source,
             activation,
@@ -124,30 +154,36 @@ impl Provider {
         pos: ChunkPos,
         inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
         raw_light: impl FnMut([i32; 3]) -> Option<u8>,
-    ) -> Option<ChunkData> {
-        let data = inputs.get(&pos)?;
-        let marks = data.terrain_marks()?;
-        let pending = data.terrain_tick_keys()?;
+    ) -> io::Result<Option<ChunkData>> {
+        let Some(data) = inputs.get(&pos) else {
+            return Ok(None);
+        };
+        let (Some(marks), Some(pending)) = (data.terrain_marks(), data.terrain_tick_keys()) else {
+            return Ok(None);
+        };
         let read = |[x, y, z]: [i32; 3]| {
             let chunk = inputs.get(&ChunkPos::new(x >> 4, z >> 4))?;
             let host = registry.block_id(chunk.block(x, y, z)?)?;
             self.source.get(host as usize).copied().flatten()
         };
-        let plan = self
-            .activation
-            .transition_with_light(
-                [pos.x, pos.z],
-                &marks,
-                read,
-                |kind, at| pending.contains(&(kind, at)),
-                raw_light,
-            )
-            .ok()?;
+        let plan = match self.activation.transition_window(
+            &[Column {
+                chunk: [pos.x, pos.z],
+                marks: &marks,
+            }],
+            read,
+            |kind, at| pending.contains(&(kind, at)),
+            raw_light,
+        ) {
+            Ok(plan) => plan,
+            Err(error) if activation::deferred(&error) => return Ok(None),
+            Err(error) => return Err(invalid(error)),
+        };
         let mut updated = (**data).clone();
-        updated
-            .apply_terrain_transition(&plan, |id| self.states.get(usize::from(id.get())).copied())
-            .ok()?;
-        Some(updated)
+        updated.apply_terrain_transition(&plan, |id| {
+            self.states.get(usize::from(id.get())).copied()
+        })?;
+        Ok(Some(updated))
     }
 
     // Resolve the complete radius-eight dependency in X-fast order. The
@@ -203,6 +239,14 @@ impl Request<'_> {
             None => self.worker.fresh_terrain(at),
         }
         .map_err(invalid)?;
+        self.convert_terrain(pos, result)
+    }
+
+    fn convert_terrain(
+        &self,
+        pos: ChunkPos,
+        result: crabgen_engine::Terrain,
+    ) -> io::Result<Inputs> {
         let chunk = result.chunk;
         if chunk.position != [pos.x, pos.z]
             || chunk.blocks.len() != VOLUME

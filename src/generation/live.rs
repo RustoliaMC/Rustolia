@@ -91,9 +91,9 @@ impl Generator {
         targets: &[ChunkPos],
         inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
         mut sample: impl FnMut(&crate::registry::RegistrySnapshot, [i32; 3]) -> Option<u8>,
-    ) -> Vec<Vec<Arc<ChunkData>>> {
+    ) -> io::Result<Vec<Vec<Arc<ChunkData>>>> {
         let Some(live) = &self.live else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         live.provider
             .fresh_activation(&self.registry, targets, inputs, |at| {
@@ -106,10 +106,11 @@ impl Generator {
         pos: ChunkPos,
         inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
         mut sample: impl FnMut(&crate::registry::RegistrySnapshot, [i32; 3]) -> Option<u8>,
-    ) -> Option<ChunkData> {
-        self.live
-            .as_ref()?
-            .provider
+    ) -> io::Result<Option<ChunkData>> {
+        let Some(live) = &self.live else {
+            return Ok(None);
+        };
+        live.provider
             .activated(&self.registry, pos, inputs, |at| sample(&self.registry, at))
     }
 }

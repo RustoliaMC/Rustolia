@@ -187,3 +187,4 @@ fn stock_terrain_across_region_boundaries() {
 }
 
 mod history;
+mod performance;

@@ -2815,7 +2815,7 @@ impl World {
             Some(sim) => sim.frame_plan(&prepared)?,
             None => Vec::new(),
         };
-        let mut terrain = terrain_activation::Batch::prepare(self, center, activation, &prepared);
+        let mut terrain = terrain_activation::Batch::prepare(self, center, activation, &prepared)?;
         let promotion = self
             .fluid_post_processing
             .map(|_| (self.liquid.clone(), self.ground.clone(), self.live.clone()));

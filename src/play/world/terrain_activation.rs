@@ -30,7 +30,7 @@ impl Batch {
         center: ChunkPos,
         activation: Activation,
         prepared: &[save::Prepared],
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         if !world.in_place_java()
             || !matches!(
                 activation,
@@ -38,14 +38,14 @@ impl Batch {
             )
             || world.fluid_post_processing.is_some()
         {
-            return Self::default();
+            return Ok(Self::default());
         }
         let Some(generator) = world
             .save
             .generator()
             .filter(|g| g.crabgen_metrics().is_some())
         else {
-            return Self::default();
+            return Ok(Self::default());
         };
         let sources: Images = prepared
             .iter()
@@ -93,7 +93,7 @@ impl Batch {
                     retained.insert(pos, Arc::downgrade(publication));
                 }
             }
-            let batch = Self::plan(generator, center, sources, retained);
+            let batch = Self::plan(generator, center, sources, retained)?;
             if batch.replacements.is_empty() {
                 break;
             }
@@ -111,7 +111,7 @@ impl Batch {
         center: ChunkPos,
         sources: Images,
         retained: HashMap<ChunkPos, Weak<super::Snapshot>>,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let mut replacements = Images::new();
         // Raw sky and block light reach at most 14 blocks horizontally.
         // Every required image is rechecked in the target's 3x3 read set.
@@ -123,13 +123,13 @@ impl Batch {
             let fresh = generator.fresh_activation(&eligible, &sources, |registry, at| {
                 let (sky, block) = light.sample(&sources, registry, at).ok()?;
                 Some(sky.max(block))
-            });
-            return Self {
+            })?;
+            return Ok(Self {
                 sources,
                 retained,
                 replacements,
                 fresh,
-            };
+            });
         }
         for pos in neighbors(center) {
             if let Some(held) = retained.get(&pos) {
@@ -141,10 +141,11 @@ impl Batch {
                 }
             }
             if neighbors(pos).all(|p| sources.contains_key(&p))
-                && let Some(updated) = generator.activated_terrain(pos, &sources, |registry, at| {
-                    let (sky, block) = light.sample(&sources, registry, at).ok()?;
-                    Some(sky.max(block))
-                })
+                && let Some(updated) =
+                    generator.activated_terrain(pos, &sources, |registry, at| {
+                        let (sky, block) = light.sample(&sources, registry, at).ok()?;
+                        Some(sky.max(block))
+                    })?
             {
                 // A previously visible state change also needs a client
                 // update. Queue-only activation leaves every block intact.
@@ -153,12 +154,12 @@ impl Batch {
                 }
             }
         }
-        Self {
+        Ok(Self {
             sources,
             retained,
             replacements,
             fresh: Vec::new(),
-        }
+        })
     }
 
     /// Called before resume removes any dormant queues. Even a revision-zero

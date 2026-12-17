@@ -2,12 +2,33 @@
 //! The caller supplies a stable X-fast traversal of its inner 3 × 3 window.
 
 use super::{ChunkData, ChunkIds, ChunkPos, HashMap, Provider, RegistrySnapshot};
-use crabgen_engine::activation_263::{Column, Error};
+use crabgen_engine::{Error, ErrorClass, activation::Column};
+use std::io;
 use std::{collections::BTreeSet, sync::Arc};
 
 enum Blocked {
     Destination(ChunkPos),
     Unsupported,
+    Failure(io::Error),
+}
+
+pub(super) fn deferred(error: &Error) -> bool {
+    matches!(
+        error.class(),
+        ErrorClass::Unsupported | ErrorClass::IncompleteNeighborhood
+    )
+}
+
+impl Blocked {
+    fn engine(error: Error) -> Self {
+        if let Some(at) = error.required_destination() {
+            Self::Destination(ChunkPos::new(at.0, at.1))
+        } else if deferred(&error) {
+            Self::Unsupported
+        } else {
+            Self::Failure(super::invalid(error))
+        }
+    }
 }
 
 type Images = HashMap<ChunkPos, Arc<ChunkData>>;
@@ -19,9 +40,9 @@ impl Provider {
         targets: &[ChunkPos],
         inputs: &Images,
         mut light: impl FnMut([i32; 3]) -> Option<u8>,
-    ) -> Vec<Vec<Arc<ChunkData>>> {
+    ) -> io::Result<Vec<Vec<Arc<ChunkData>>>> {
         if targets.len() > 9 {
-            return Vec::new();
+            return Err(super::invalid("activation exceeds nine targets"));
         }
         linked(
             targets,
@@ -71,14 +92,11 @@ impl Provider {
                 |kind, pos| pending.contains(&(kind, pos)),
                 light,
             )
-            .map_err(|error| match error {
-                Error::Destination([x, z]) => Blocked::Destination(ChunkPos::new(x, z)),
-                _ => Blocked::Unsupported,
-            })?;
+            .map_err(Blocked::engine)?;
         let updated = ChunkData::stage_terrain_window(&originals, &transition, |id| {
             self.states.get(usize::from(id.get())).copied()
         })
-        .map_err(|_| Blocked::Unsupported)?;
+        .map_err(Blocked::Failure)?;
         Ok(updated
             .into_iter()
             .zip(originals)
@@ -107,7 +125,7 @@ fn linked<T>(
     targets: &[ChunkPos],
     mut passive: impl FnMut(ChunkPos) -> bool,
     mut plan: impl FnMut(&[ChunkPos]) -> Result<Vec<T>, Blocked>,
-) -> Vec<Vec<T>> {
+) -> io::Result<Vec<Vec<T>>> {
     // A passive singleton has no work of its own. Keep its position available
     // for a later union, irrespective of the traversal order.
     let mut groups = targets
@@ -127,17 +145,48 @@ fn linked<T>(
                 }
             }
             Err(Blocked::Unsupported) => {}
+            Err(Blocked::Failure(error)) => return Err(error),
         }
     }
-    groups
+    Ok(groups
         .into_iter()
         .filter_map(|(_, value)| value.filter(|images| !images.is_empty()))
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contract_failure_discards_a_successful_group_and_preserves_the_cause() {
+        let [a, b] = [0, 1].map(|x| ChunkPos::new(x, -3));
+        let mut calls = 0;
+        let error = linked(
+            &[a, b],
+            |_| false,
+            |group| {
+                calls += 1;
+                if group == [a] {
+                    return Ok(group.to_vec());
+                }
+                Err(Blocked::engine(Error::Bounds(crabgen_engine::ChunkPos(
+                    b.x, b.z,
+                ))))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, 2);
+        let engine = error
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<Error>())
+            .unwrap();
+        assert_eq!(engine.class(), ErrorClass::InvalidInput);
+        assert!(matches!(
+            engine,
+            Error::Bounds(crabgen_engine::ChunkPos(1, -3))
+        ));
+    }
 
     #[test]
     fn fresh_callbacks_merge_transitive_destinations_in_traversal_order() {
@@ -156,7 +205,8 @@ mod tests {
                 }
                 Ok(positions.to_vec())
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             attempts,
             [vec![a], vec![b], vec![c], vec![d], vec![a, b, c]]
@@ -181,11 +231,13 @@ mod tests {
                     }
                     Ok(positions.to_vec())
                 },
-            );
+            )
+            .unwrap();
             assert_eq!(attempts, [vec![source], vec![receiver, source]]);
             assert_eq!(groups, [vec![receiver, source]]);
         }
-        let groups: Vec<Vec<ChunkPos>> = linked(&[idle, receiver], |_| true, |_| unreachable!());
+        let groups: Vec<Vec<ChunkPos>> =
+            linked(&[idle, receiver], |_| true, |_| unreachable!()).unwrap();
         assert!(groups.is_empty());
     }
 
@@ -236,7 +288,8 @@ mod tests {
                 p if p == c => Err(Blocked::Destination(d)),
                 _ => Ok(positions.to_vec()),
             },
-        );
+        )
+        .unwrap();
         assert!(groups.is_empty());
     }
 }

@@ -6,7 +6,7 @@ use super::{ChunkData, DATA_VERSION, DONE, Tag, field_int, field_string};
 use crate::{chunk::BlockState, chunk_wire::ChunkIds, fluids::FluidKind, protocol::invalid};
 use crabgen_engine::{
     StateId,
-    activation_263::{Change, Kind, Plan, Tick, Transition},
+    activation::{Change, Kind, Plan, Tick, Transition},
 };
 use std::{collections::BTreeSet, io};
 

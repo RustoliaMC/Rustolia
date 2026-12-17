@@ -86,12 +86,14 @@ fn stopping_during_generation_rejects_the_unpublished_column() -> io::Result<()>
             let _ = send.send(loaded);
         })?;
         carving(access, before);
+        let cancelled = Instant::now();
         live.request_stop();
         // A cold column needs all 25 carved inputs. Prove the stop came
         // before the build finished, even on a fast worker.
         let stopped = metrics(access);
         assert!(stopped.terrain_inputs - before.terrain_inputs < 25);
         assert!(!recv.recv_timeout(TIMEOUT).map_err(io::Error::other)?);
+        eprintln!("Cancel to rejected callback {:?}", cancelled.elapsed());
         // The reservation checks stop between batches. Completed pristine
         // output can remain cached, but must never get a ticket or be saved.
         assert!(live.is_stopped());
@@ -142,6 +144,7 @@ fn overlapping_demand_survives_withdrawal_and_empty_holder_replacement() -> io::
 
         // The forced loader takes real FULL tickets only after generation.
         // Retire the empty holder now and prove it actually disappeared.
+        let replaced_at = Instant::now();
         live.unload(TARGET).map_err(io::Error::other)?;
         assert!(live.chunk_state(TARGET).is_none());
         live.load(TARGET).map_err(io::Error::other)?;
@@ -162,6 +165,10 @@ fn overlapping_demand_survives_withdrawal_and_empty_holder_replacement() -> io::
                 && access.is_chunk_loaded(EAST.x + 2, EAST.z)
         });
         on_owner(access, None)?;
+        eprintln!(
+            "Holder replacement to verified shifted owner {:?}",
+            replaced_at.elapsed()
+        );
         let done = metrics(access);
         // Two 5×5 windows one column apart have a 6×5 union and a 10×9
         // carved halo. The asynchronous edit shares this same build.

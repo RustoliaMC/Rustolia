@@ -466,7 +466,7 @@ fn ordinary_tick(data: &ChunkData, tick: &Tick) -> io::Result<bool> {
     })
 }
 
-// Only the verified 26.3 inert neighbors and caps from activation_263.
+// Only the verified 26.3 inert neighbors and caps from the activation planner.
 // A newly supported provider shape needs a matching host check.
 fn inert_neighbor(name: &str) -> bool {
     matches!(
