@@ -14,11 +14,16 @@ import io.papermc.paper.network.ChannelInitializeListenerHolder;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.net.SocketAddress;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -42,12 +47,24 @@ final class VirtualChannelManager implements AutoCloseable {
     private final EmbeddedChannel serverChannel;
     private final DefaultEventLoop loop = new DefaultEventLoop(
         Thread.ofPlatform().daemon().name("Rustolia virtual Netty").factory());
-    private final MethodHandle send;
+    private final MethodHandle send, setInterceptor, rewrite;
+    private final MemorySegment callback;
+    private final ConcurrentHashMap<Integer, VirtualPlayerChannel> players = new ConcurrentHashMap<>();
 
     @SuppressWarnings("unchecked")
-    VirtualChannelManager(CraftServer craft, SymbolLookup symbols) throws ReflectiveOperationException {
+    VirtualChannelManager(CraftServer craft, SymbolLookup symbols, Arena arena) throws ReflectiveOperationException {
         send = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_virtual_packet"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
+        var linker = Linker.nativeLinker();
+        setInterceptor = linker.downcallHandle(symbols.findOrThrow("rustolia_live_virtual_intercept"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS));
+        rewrite = linker.downcallHandle(symbols.findOrThrow("rustolia_live_virtual_rewrite"),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+        var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT);
+        callback = linker.upcallStub(MethodHandles.lookup().findVirtual(VirtualChannelManager.class,
+            "intercept", signature.toMethodType()).bindTo(this), signature, arena);
+        loop.scheduleWithFixedDelay(() -> players.forEach((id, channel) -> channel.refresh(active -> enable(id, active))),
+            10, 10, TimeUnit.MILLISECONDS);
         var server = craft.getServer();
         var consoleField = CraftServer.class.getDeclaredField("console");
         consoleField.setAccessible(true);
@@ -95,9 +112,13 @@ final class VirtualChannelManager implements AutoCloseable {
                 connection.setupOutboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(registries));
                 listener.getConnections().add(connection);
                 channel.closeFuture().addListener(ignored -> listener.getConnections().remove(connection));
+                channel.monitor(active -> enable(id, active));
+                players.put(id, channel);
+                channel.closeFuture().addListener(ignored -> players.remove(id, channel));
                 // The Rust session is already in play when the owner publishes the join.
                 serverChannel.writeInbound(channel);
                 ChannelInitializeListenerHolder.callListeners(channel);
+                channel.refresh(active -> enable(id, active));
             } catch (Throwable failure) {
                 channel.close();
                 throw failure;
@@ -124,6 +145,38 @@ final class VirtualChannelManager implements AutoCloseable {
     void detach(CraftPlayer player) {
         var game = player.getHandle().connection;
         if (game != null) game.connection.channel.close();
+    }
+
+    private void enable(int id, boolean active) {
+        try {
+            int ignored = (int) setInterceptor.invokeExact(id, active ? callback : MemorySegment.NULL);
+        } catch (Throwable failure) {
+            Logger.getLogger("Rustolia").log(Level.WARNING, "Virtual packet interception registration failed", failure);
+        }
+    }
+
+    private int intercept(int id, int outbound, int packetId, MemorySegment data, int length) {
+        try {
+            var channel = players.get(id);
+            if (channel == null || !channel.isActive()) return -1;
+            var payload = data.reinterpret(length).toArray(JAVA_BYTE);
+            var request = loop.submit(() -> channel.intercept(outbound != 0, packetId, payload));
+            if (!request.await(5, TimeUnit.SECONDS)) {
+                request.cancel(false);
+                return -1;
+            }
+            if (!request.isSuccess()) throw request.cause();
+            byte[] frame = request.getNow();
+            if (frame == null || frame.length == 0) return 0;
+            try (var arena = Arena.ofConfined()) {
+                var bytes = arena.allocateFrom(JAVA_BYTE, frame);
+                return (int) rewrite.invokeExact(bytes, frame.length);
+            }
+        } catch (Throwable failure) {
+            if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+            Logger.getLogger("Rustolia").log(Level.WARNING, "Virtual packet pipeline failed", failure);
+            return -1;
+        }
     }
 
     private boolean send(int id, ByteBuf packet) {

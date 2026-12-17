@@ -60,6 +60,9 @@ pub trait HostBridge: Send + Sync {
     fn log(&self, message: &str);
     fn has_permission(&self, player: Uuid, node: &str) -> bool;
     fn get_block(&self, world: Uuid, pos: world::BlockPos) -> Result<world::BlockState>;
+    fn set_block(&self, _world: Uuid, _state: world::BlockState, _physics: bool) -> Result {
+        Err("block edits unavailable".into())
+    }
     fn player_data(&self, player: Uuid, key: &pdc::NamespacedKey) -> Result<Option<pdc::Value>>;
     fn set_player_data(&self, player: Uuid, key: &pdc::NamespacedKey, value: pdc::Value) -> Result;
 }

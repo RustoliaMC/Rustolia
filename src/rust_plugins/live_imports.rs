@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: GPL-3.0-only
+use super::*;
+use crate::{
+    auxiliary::EntityPose,
+    play::{ClientFeedback, PlayerDetails, PlayerLocation, TeleportCause},
+    player_data::Item,
+    properties::GameMode,
+    registry::RegistrySnapshot,
+};
+use abi::{block::BlockState, item::ItemStack, text::TextComponent, types::BlockPos};
+
+const CUSTOM_DATA: &str = "minecraft:custom_data";
+const MODEL_DATA: &str = "minecraft:custom_model_data";
+const ITEM_PDC: &str = "PublicBukkitValues";
+
+pub(super) fn block_state([x, y, z]: [i32; 3], block: &crate::chunk::BlockState) -> BlockState {
+    BlockState {
+        pos: BlockPos { x, y, z },
+        material: namespaced(&block.name().to_string_lossy()),
+        properties: block
+            .properties()
+            .into_iter()
+            .flat_map(Compound::iter)
+            .filter_map(|(key, value)| match value {
+                Tag::String(value) => Some((key.to_string_lossy(), value.to_string_lossy())),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+fn namespaced(name: &str) -> NamespacedKey {
+    let (namespace, key) = name.split_once(':').unwrap_or(("minecraft", name));
+    NamespacedKey {
+        namespace: namespace.into(),
+        key: key.into(),
+    }
+}
+
+pub(super) fn identifier(key: NamespacedKey) -> Result<String, Error> {
+    key_string(key).map_err(|_| invalid("invalid resource identifier"))
+}
+
+pub(super) fn vector([x, y, z]: [f64; 3]) -> Vector3 {
+    Vector3 { x, y, z }
+}
+
+fn coordinates(value: Vector3) -> [f64; 3] {
+    [value.x, value.y, value.z]
+}
+
+pub(super) fn location(world: Uuid, pose: PlayerLocation) -> Location {
+    let [yaw, pitch] = pose.rotation;
+    Location {
+        world,
+        position: vector(pose.pos),
+        yaw,
+        pitch,
+    }
+}
+
+fn valid_position([x, y, z]: [f64; 3]) -> bool {
+    x.abs() < 29_999_984. && z.abs() < 29_999_984. && (-2048. ..=512.).contains(&y)
+}
+
+pub(super) fn owned_position(world: &WorldAccess, pos: Vector3) -> Result<[f64; 3], Error> {
+    let pos = coordinates(pos);
+    if !valid_position(pos) {
+        return Err(invalid("position out of bounds"));
+    }
+    let chunk = EntityPose {
+        pos,
+        ..Default::default()
+    }
+    .chunk();
+    if !world.scheduler().owns(chunk) {
+        return Err(Error::WrongRegion);
+    }
+    Ok(pos)
+}
+
+pub(super) fn spawned_uuid(world: &WorldAccess, id: i32) -> Result<Uuid, Error> {
+    world
+        .plugin_entities(id)
+        .into_iter()
+        .next()
+        .map(|view| uuid(view.uuid))
+        .ok_or(Error::Retired)
+}
+
+impl LiveServer {
+    pub(super) fn set_block(
+        &self,
+        id: Uuid,
+        state: BlockState,
+        physics: bool,
+    ) -> Result<(), Error> {
+        let world = &self.world(id)?.access;
+        let BlockPos { x, y, z } = state.pos;
+        if !world.scheduler().owns(ChunkPos::new(x >> 4, z >> 4)) {
+            return Err(Error::WrongRegion);
+        }
+        if physics {
+            return Err(Error::Unavailable(
+                "block physics updates are unavailable".into(),
+            ));
+        }
+        let name = identifier(state.material)?;
+        let properties: Vec<_> = state
+            .properties
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let state_id = if properties.is_empty() {
+            self.registry.default_block_state(&name)
+        } else {
+            self.registry.block_state_id(&name, &properties)
+        }
+        .ok_or_else(|| invalid("unknown block state or invalid properties"))?;
+        world
+            .plugin_set_block([x, y, z], state_id)
+            .map_err(block_error)?;
+        Ok(())
+    }
+}
+
+fn accepted(queued: bool) -> Result<(), Error> {
+    queued.then_some(()).ok_or_else(unavailable)
+}
+
+fn player_reply(queued: Option<bool>) -> Result<(), Error> {
+    match queued {
+        Some(true) => Ok(()),
+        Some(false) => Err(Error::Retired),
+        None => Err(unavailable()),
+    }
+}
+
+fn component_tag(message: TextComponent) -> Result<Tag, Error> {
+    let message = text(message);
+    if message.len() > 8192 {
+        return Err(invalid("component exceeds text limit"));
+    }
+    Ok(Tag::String(message.into()))
+}
+
+fn component_bytes(message: TextComponent) -> Result<Vec<u8>, Error> {
+    nbt::write_network(&component_tag(message)?).map_err(|_| invalid("invalid text component"))
+}
+
+fn item_enchantment_component(item: &Item) -> &str {
+    if item.id == "minecraft:enchanted_book" {
+        crate::enchantments::STORED
+    } else {
+        crate::enchantments::ACTIVE
+    }
+}
+
+pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Result<Item, Error> {
+    let name = identifier(stack.material)?;
+    let capacity = registry
+        .id("minecraft:item", &name)
+        .and_then(|id| registry.item_metadata(id))
+        .ok_or_else(|| invalid("unknown item"))?
+        .max_stack_size;
+    if !(1..=u32::from(capacity)).contains(&stack.count) {
+        return Err(invalid("item count out of bounds"));
+    }
+    if stack.lore.len() > 256
+        || stack.enchantments.len() > MAX_REGISTRATIONS
+        || stack.pdc.len() > MAX_REGISTRATIONS
+    {
+        return Err(invalid("too many item components"));
+    }
+    let mut item =
+        Item::new(&name, stack.count as u8).map_err(|_| invalid("invalid item stack"))?;
+    if let Some(name) = stack.display_name {
+        item.set_custom_name(Some(&text(name)))
+            .map_err(|_| invalid("invalid item name"))?;
+    }
+    let lore = stack
+        .lore
+        .into_iter()
+        .map(component_tag)
+        .collect::<Result<Vec<_>, _>>()?;
+    item.add_lore(lore, false)
+        .map_err(|_| invalid("invalid item lore"))?;
+    for (key, level) in stack.enchantments {
+        let key = identifier(key)?;
+        let level = u8::try_from(level)
+            .ok()
+            .filter(|level| *level > 0)
+            .ok_or_else(|| invalid("invalid enchantment level"))?;
+        if item.id == "minecraft:enchanted_book" {
+            item.set_stored_enchantment(&key, level, registry)
+        } else {
+            item.set_enchantment(&key, level, registry)
+        }
+        .map_err(|_| invalid("invalid enchantment"))?;
+    }
+    if stack.custom_model_data.is_some() || !stack.pdc.is_empty() {
+        let mut components = item.components().clone();
+        if let Some(model) = stack.custom_model_data {
+            let encoded = model as f32;
+            if f64::from(encoded) != f64::from(model) {
+                return Err(invalid("model data cannot be represented exactly"));
+            }
+            components.insert(
+                MODEL_DATA,
+                Tag::Compound(
+                    [("floats", Tag::List(vec![Tag::Float(encoded.to_bits())]))]
+                        .into_iter()
+                        .collect(),
+                ),
+            );
+        }
+        if !stack.pdc.is_empty() {
+            let mut data = Compound::new();
+            for (key, value) in stack.pdc {
+                if data
+                    .insert(key_string(key)?, write_pdc_value(value)?)
+                    .is_some()
+                {
+                    return Err(invalid("duplicate item persistent data key"));
+                }
+            }
+            components.insert(
+                CUSTOM_DATA,
+                Tag::Compound([(ITEM_PDC, Tag::Compound(data))].into_iter().collect()),
+            );
+        }
+        item = Item::parse_template(
+            &[
+                ("id", Tag::String(item.id.as_str().into())),
+                ("count", Tag::Int(i32::from(item.count))),
+                ("components", Tag::Compound(components)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .map_err(|_| invalid("invalid item component data"))?;
+    }
+    // Validate the whole stack with the same encoder used by the connection.
+    let mut encoded = Vec::new();
+    crate::menu::write_stack(&mut encoded, registry, Some(&item))
+        .map_err(|_| invalid("item components cannot be sent to a player"))?;
+    if encoded.len() > 256 * 1024 {
+        return Err(invalid("item component data is too large"));
+    }
+    Ok(item)
+}
+
+fn item_snapshot(item: &Item) -> ItemStack {
+    let components = item.components();
+    let lore = match components.get(Item::LORE) {
+        Some(Tag::List(lines)) => lines
+            .iter()
+            .filter_map(|line| match line {
+                Tag::String(line) => Some(plain(line.to_string_lossy())),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let enchantments = match components.get(item_enchantment_component(item)) {
+        Some(Tag::Compound(levels)) => levels
+            .iter()
+            .filter_map(|(key, level)| match level {
+                Tag::Int(level) if *level > 0 => {
+                    Some((namespaced(&key.to_string_lossy()), *level as u32))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let custom_model_data = match components.get(MODEL_DATA) {
+        Some(Tag::Compound(fields)) => match fields.get("floats") {
+            Some(Tag::List(floats)) => match floats.first() {
+                Some(Tag::Float(bits)) if f32::from_bits(*bits).is_finite() => {
+                    Some(f32::from_bits(*bits) as i32)
+                }
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let pdc = match components.get(CUSTOM_DATA) {
+        Some(Tag::Compound(data)) => data.get(ITEM_PDC),
+        _ => None,
+    };
+    let pdc = match pdc {
+        Some(Tag::Compound(data)) => data
+            .iter()
+            .filter_map(|(key, value)| {
+                Some((
+                    namespaced(&key.to_string_lossy()),
+                    read_pdc_value(value).ok()?,
+                ))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    ItemStack {
+        material: namespaced(&item.id),
+        count: u32::from(item.count),
+        display_name: item.custom_name().map(plain),
+        lore,
+        custom_model_data,
+        enchantments,
+        pdc,
+    }
+}
+
+pub(super) enum PdcTarget<'a> {
+    Player(&'a PlayerEntities, i32),
+    Entity(&'a WorldAccess, i32),
+}
+
+impl PdcTarget<'_> {
+    fn access(&self, update: Option<Compound>) -> Result<Compound, Error> {
+        match *self {
+            Self::Player(players, id) => players.plugin_persistent_data(id, update),
+            Self::Entity(world, id) => world.plugin_entity_persistent_data(id, update),
+        }
+        .map_err(block_error)
+    }
+
+    pub(super) fn write(&self, data: Compound) -> Result<(), Error> {
+        self.access(Some(data)).map(|_| ())
+    }
+}
+
+impl Backend {
+    pub(super) fn pdc(&self, handle: u64) -> Result<(PdcTarget<'_>, Compound), Error> {
+        let id = i32::try_from(handle as u32)
+            .ok()
+            .filter(|id| *id > 0)
+            .ok_or(Error::Retired)?;
+        let target = match handle >> 32 {
+            0 => {
+                let players = &self.live.players;
+                if !players.owns_entity(id) {
+                    return Err(Error::WrongRegion);
+                }
+                PdcTarget::Player(players, id)
+            }
+            index => {
+                if !crate::scheduler::TickWorld::is_worker() {
+                    return Err(Error::WrongRegion);
+                }
+                if self.terrain_event {
+                    return Err(Error::Unavailable(
+                        "entity simulation is inside a terrain callback".into(),
+                    ));
+                }
+                let world = self
+                    .live
+                    .worlds
+                    .get((index - 1) as usize)
+                    .map(|world| &world.access)
+                    .filter(|world| world.is_mounted())
+                    .ok_or(Error::Retired)?;
+                if !world.plugin_check_entity_owner(id).map_err(block_error)? {
+                    return Err(Error::Retired);
+                }
+                PdcTarget::Entity(world, id)
+            }
+        };
+        let data = target.access(None)?;
+        Ok((target, data))
+    }
+
+    fn player_inventory(&self, handle: u64) -> Result<(i32, Uuid, PlayerDetails), Error> {
+        let id = i32::try_from(handle).map_err(|_| Error::Retired)?;
+        let player = self
+            .live
+            .players
+            .plugin_player_uuid(id)
+            .ok_or(Error::Retired)?;
+        self.live
+            .players
+            .check_plugin_owner(id)
+            .map_err(block_error)?;
+        let details = self.live.players.details(id).ok_or_else(unavailable)?;
+        Ok((id, uuid(player), details))
+    }
+
+    fn player_feedback(&self, id: Uuid, update: ClientFeedback) -> Result<(), Error> {
+        accepted(
+            self.live
+                .players
+                .client_feedback(self.live.player(id)?, update),
+        )
+    }
+
+    fn mob(
+        &self,
+        wanted: Uuid,
+        write: bool,
+    ) -> Result<(&WorldAccess, abi::entity::Snapshot), Error> {
+        // A terrain hook may already hold a simulation lock. Mob access
+        // uses the simulation's blocking snapshots outside those hooks.
+        if self.terrain_event {
+            return Err(Error::Unavailable(
+                "entity simulation is inside a gameplay callback".into(),
+            ));
+        }
+        if write && !crate::scheduler::TickWorld::is_worker() {
+            return Err(Error::WrongRegion);
+        }
+        for (index, world) in self.live.worlds.iter().enumerate() {
+            let world = &world.access;
+            if !world.is_mounted() {
+                continue;
+            }
+            if let Some(view) = world
+                .plugin_entities(0)
+                .into_iter()
+                .find(|view| uuid(view.uuid) == wanted)
+            {
+                if write && !world.scheduler().owns(view.pose.chunk()) {
+                    return Err(Error::WrongRegion);
+                }
+                return Ok((
+                    world,
+                    abi::entity::Snapshot {
+                        id: view.id,
+                        unique_id: wanted,
+                        kind: namespaced(view.kind),
+                        position: location(
+                            LiveServer::world_id(world),
+                            PlayerLocation {
+                                pos: view.pose.pos,
+                                rotation: view.pose.rotation,
+                            },
+                        ),
+                        velocity: vector(view.pose.motion),
+                        custom_name: view.name.map(plain),
+                        // Simulation entity IDs are allocated per dimension.
+                        pdc: (((index as u64) + 1) << 32) | u64::from(view.id as u32),
+                    },
+                ));
+            }
+        }
+        Err(Error::Retired)
+    }
+
+    fn teleport_entity(
+        &mut self,
+        id: Uuid,
+        target: Location,
+        completion: u64,
+    ) -> Result<(), Error> {
+        let world = &self.live.world(target.world)?.access;
+        let dimension = world.dimension();
+        let pos = coordinates(target.position);
+        if !valid_position(pos) || !target.yaw.is_finite() || !target.pitch.is_finite() {
+            return Err(invalid("invalid teleport destination"));
+        }
+        if !self.enabled.load(Ordering::Acquire) {
+            return Err(Error::Retired);
+        }
+        if let Ok(player) = self.live.player(id) {
+            let task = self.allocate_task()?;
+            let store = self.store.get().ok_or(Error::Retired)?.clone();
+            let serial = self.pool.reserve_completion()?;
+            let pool = Arc::downgrade(&self.pool);
+            // Bukkit's explicit plugin teleport cause, using the same
+            // owner handoff and completion as other API teleports.
+            let queued = self.live.players.teleport(
+                player,
+                dimension,
+                PlayerLocation {
+                    pos,
+                    rotation: [target.yaw, target.pitch],
+                },
+                TeleportCause::Api(2),
+                Box::new(move |_| {
+                    if let Some(pool) = pool.upgrade() {
+                        pool.complete(
+                            serial,
+                            Box::new(move || {
+                                Self::run(&store, task, completion, true, None);
+                            }),
+                        );
+                    }
+                }),
+            );
+            if !queued {
+                self.pool.cancel_completion(serial);
+                return Err(unavailable());
+            }
+            self.tasks.insert(task, Task::Completion(serial));
+            return Ok(());
+        }
+        let (source, entity) = self.mob(id, true)?;
+        if LiveServer::world_id(source) != target.world {
+            return Err(Error::Unavailable(
+                "cross-world simulation entity teleport is unavailable".into(),
+            ));
+        }
+        let source = source.clone();
+        let task = self.enqueue(Job {
+            schedule: rustolia_plugin_api::scheduler::Schedule::new(Owner::Async, 0, None)
+                .map_err(Error::Invalid)?,
+            handler: completion,
+            retired: None,
+        })?;
+        let result = source
+            .plugin_teleport_entity(entity.id, pos, target.yaw, target.pitch)
+            .map_err(block_error)
+            .and_then(accepted);
+        if result.is_err() {
+            self.cancel(task);
+        }
+        result
+    }
+
+    fn queue_player_command(&mut self, id: Uuid, command: String) -> Result<bool, Error> {
+        let body = command.strip_prefix('/').unwrap_or(&command);
+        if !gameplay::valid_command(body) {
+            return Err(invalid("invalid player command"));
+        }
+        let player = self.live.player(id)?;
+        let entity = self
+            .live
+            .players
+            .get(uuid_bytes(id))
+            .ok_or(Error::Retired)?;
+        let manager = self
+            .live
+            .manager
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or(Error::Retired)?;
+        let sender = CommandSender::Player(id);
+        let label = body
+            .split_whitespace()
+            .next()
+            .ok_or_else(|| invalid("empty player command"))?;
+        if !manager
+            .labels(&sender)
+            .iter()
+            .any(|registered| registered.eq_ignore_ascii_case(label))
+        {
+            return Ok(false);
+        }
+        let task = self.allocate_task()?;
+        let store = self.store.get().ok_or(Error::Retired)?.clone();
+        let retired = store.clone();
+        let manager = Arc::downgrade(&manager);
+        let mut body = Some(body.to_string());
+        let handle = entity
+            .add(
+                1,
+                None,
+                move |_, _| {
+                    if !Self::claim_task(&store, task) {
+                        return;
+                    }
+                    if let Some(manager) = manager.upgrade()
+                        && let Some(body) = body.take()
+                        && let Some(lines) = manager.invoke(CommandSender::Player(id), &body, false)
+                    {
+                        for line in lines {
+                            let _ = manager.live.send(player, line);
+                        }
+                    }
+                },
+                Some(Box::new(move || {
+                    Self::claim_task(&retired, task);
+                })),
+            )
+            .map_err(|error| Error::Unavailable(format!("player command scheduler: {error:?}")))?;
+        self.tasks.insert(task, Task::Tick(handle));
+        Ok(true)
+    }
+}
+
+impl abi::entity::Host for Backend {
+    fn inspect(&mut self, wanted: Uuid) -> Result<abi::entity::Snapshot, Error> {
+        let (id, position) = if let Some((player, id, position)) = self.visible_player
+            && player == wanted
+        {
+            (id, position)
+        } else if let Ok(id) = self.live.player(wanted) {
+            let state = self.live.players.state(id).ok_or(Error::Retired)?;
+            let world = self
+                .live
+                .worlds
+                .iter()
+                .find(|world| world.access.dimension() == state.dimension)
+                .ok_or(Error::Retired)?;
+            (
+                id,
+                location(LiveServer::world_id(&world.access), state.location),
+            )
+        } else {
+            return self.mob(wanted, false).map(|(_, snapshot)| snapshot);
+        };
+        Ok(abi::entity::Snapshot {
+            id,
+            unique_id: wanted,
+            kind: namespaced("minecraft:player"),
+            position,
+            velocity: vector(
+                self.live
+                    .players
+                    .plugin_player_velocity(id)
+                    .unwrap_or([0.; 3]),
+            ),
+            custom_name: None,
+            pdc: id as u64,
+        })
+    }
+
+    fn set_velocity(&mut self, id: Uuid, velocity: Vector3) -> Result<(), Error> {
+        let velocity = coordinates(velocity);
+        if !velocity.into_iter().all(f64::is_finite) {
+            return Err(invalid("invalid velocity"));
+        }
+        let player = match self.live.player(id) {
+            Ok(player) => player,
+            Err(_) => {
+                self.mob(id, true)?;
+                return Err(Error::Unavailable(
+                    "simulation entity velocity edits are unavailable".into(),
+                ));
+            }
+        };
+        self.live
+            .players
+            .plugin_set_player_velocity(player, velocity)
+            .map_err(block_error)
+    }
+
+    fn set_custom_name(&mut self, id: Uuid, name: Option<TextComponent>) -> Result<(), Error> {
+        if self.live.player(id).is_ok() {
+            return Err(Error::Unavailable(
+                "player custom names are unavailable".into(),
+            ));
+        }
+        let name = name.map(text);
+        if name.as_ref().is_some_and(|name| name.len() > 256) {
+            return Err(invalid("entity name too long"));
+        }
+        let (world, entity) = self.mob(id, true)?;
+        accepted(
+            world
+                .plugin_edit_entity(entity.id, 0, name, false)
+                .map_err(block_error)?,
+        )
+    }
+
+    fn teleport_async(&mut self, id: Uuid, target: Location, completion: u64) -> Result<(), Error> {
+        self.teleport_entity(id, target, completion)
+    }
+
+    fn remove(&mut self, id: Uuid) -> Result<(), Error> {
+        if self.live.player(id).is_ok() {
+            return Err(Error::Denied);
+        }
+        let (world, entity) = self.mob(id, true)?;
+        accepted(world.plugin_remove_entity(entity.id).map_err(block_error)?)
+    }
+}
+
+impl abi::player::Host for Backend {
+    fn inspect(&mut self, id: Uuid) -> Result<abi::player::Snapshot, Error> {
+        let login = self.live.player(id)?;
+        let name = (self.live.snapshots)()
+            .into_iter()
+            .find(|player| player.id == login)
+            .map(|player| player.name)
+            .ok_or(Error::Retired)?;
+        let state = self.live.players.state(login).ok_or(Error::Retired)?;
+        let details = self.live.players.details(login).ok_or_else(unavailable)?;
+        Ok(abi::player::Snapshot {
+            name,
+            id,
+            mode: match state.mode {
+                GameMode::Survival => abi::types::GameMode::Survival,
+                GameMode::Creative => abi::types::GameMode::Creative,
+                GameMode::Adventure => abi::types::GameMode::Adventure,
+                GameMode::Spectator => abi::types::GameMode::Spectator,
+            },
+            health: details.vitals.health,
+            food: details.vitals.food.max(0) as u32,
+            exp: details.experience.progress,
+            inventory: login as u64,
+            ping: self.live.players.ping(login).unwrap_or_default().max(0) as u32,
+            permissions: Vec::new(),
+        })
+    }
+
+    fn send_message(&mut self, id: Uuid, message: TextComponent) -> Result<(), Error> {
+        self.live.send(self.live.player(id)?, text(message))
+    }
+
+    fn send_action_bar(&mut self, id: Uuid, message: TextComponent) -> Result<(), Error> {
+        self.player_feedback(id, ClientFeedback::ActionBar(component_bytes(message)?))
+    }
+
+    fn send_title(
+        &mut self,
+        id: Uuid,
+        title: TextComponent,
+        subtitle: TextComponent,
+    ) -> Result<(), Error> {
+        let title = component_bytes(title)?;
+        let subtitle = component_bytes(subtitle)?;
+        self.player_feedback(id, ClientFeedback::Subtitle(subtitle))?;
+        self.player_feedback(id, ClientFeedback::Title(title))
+    }
+
+    fn kick(&mut self, id: Uuid, reason: TextComponent) -> Result<(), Error> {
+        accepted(self.live.players.request_kick(
+            self.live.player(id)?,
+            component_bytes(reason)?,
+            "PLUGIN".into(),
+        ))
+    }
+
+    fn perform_command(&mut self, id: Uuid, command: String) -> Result<bool, Error> {
+        self.queue_player_command(id, command)
+    }
+
+    fn teleport_async(&mut self, id: Uuid, target: Location, completion: u64) -> Result<(), Error> {
+        self.live.player(id)?;
+        self.teleport_entity(id, target, completion)
+    }
+
+    fn play_sound(
+        &mut self,
+        id: Uuid,
+        sound: NamespacedKey,
+        volume: f32,
+        pitch: f32,
+    ) -> Result<(), Error> {
+        if !volume.is_finite() || volume < 0. || !pitch.is_finite() || pitch < 0. {
+            return Err(invalid("invalid sound volume or pitch"));
+        }
+        let player = self.live.player(id)?;
+        let pos = self
+            .live
+            .players
+            .state(player)
+            .ok_or(Error::Retired)?
+            .location
+            .pos;
+        let key = identifier(sound)?;
+        let registered = self.live.registry.id("minecraft:sound_event", &key);
+        self.player_feedback(
+            id,
+            ClientFeedback::Sound {
+                key,
+                registered,
+                category: 0,
+                pos,
+                entity: None,
+                volume,
+                pitch,
+                seed: 0,
+            },
+        )
+    }
+}
+
+impl abi::inventory::Host for Backend {
+    fn inspect(&mut self, handle: u64) -> Result<abi::inventory::View, Error> {
+        let (_, player, details) = self.player_inventory(handle)?;
+        Ok(abi::inventory::View {
+            id: handle,
+            title: plain("Inventory".into()),
+            size: details.inventory.len() as u32,
+            viewers: vec![player],
+        })
+    }
+
+    fn get_slot(&mut self, handle: u64, slot: u32) -> Result<Option<ItemStack>, Error> {
+        let (_, _, details) = self.player_inventory(handle)?;
+        let stack = details
+            .inventory
+            .get(slot as usize)
+            .ok_or_else(|| invalid("inventory slot out of bounds"))?;
+        Ok(stack.as_ref().map(item_snapshot))
+    }
+
+    fn set_slot(&mut self, handle: u64, slot: u32, stack: Option<ItemStack>) -> Result<(), Error> {
+        let (id, _, details) = self.player_inventory(handle)?;
+        if slot as usize >= details.inventory.len() {
+            return Err(invalid("inventory slot out of bounds"));
+        }
+        let item = stack
+            .map(|stack| item_from_abi(&self.live.registry, stack))
+            .transpose()?;
+        player_reply(self.live.players.plugin_set_item(id, slot as usize, item))
+    }
+}

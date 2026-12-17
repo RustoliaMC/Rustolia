@@ -37,6 +37,67 @@ pub unsafe extern "C" fn rustolia_live_virtual_packet(id: i32, data: *const u8, 
     })
 }
 
+type InterceptPacket = extern "C" fn(i32, i32, i32, *const u8, i32) -> i32;
+
+thread_local! {
+    static PACKET_REWRITE: RefCell<Option<rustolia::protocol::Packet>> = const { RefCell::new(None) };
+}
+
+// SAFETY: the event loop is joined after Rust's session writers have stopped.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_virtual_intercept(
+    id: i32,
+    callback: Option<InterceptPacket>,
+) -> i32 {
+    ffi(|| {
+        let live = live_access()?;
+        Some(i32::from(live.players.set_packet_interceptor(
+            id,
+            callback.is_some(),
+            move |outbound, packet| {
+                let callback = callback?;
+                let previous = PACKET_REWRITE.replace(None);
+                let result = callback(
+                    id,
+                    i32::from(outbound),
+                    packet.id as i32,
+                    packet.payload.as_ptr(),
+                    packet.payload.len() as i32,
+                );
+                let rewritten = PACKET_REWRITE.replace(previous);
+                match result {
+                    0 => None,
+                    1 => rewritten,
+                    _ => Some(packet),
+                }
+            },
+        )))
+    })
+}
+
+/// Return the accepted frame from the synchronous pipeline on the calling thread.
+///
+/// # Safety
+/// `data` must point to `len` readable bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_live_virtual_rewrite(data: *const u8, len: i32) -> i32 {
+    ffi(|| {
+        let len = usize::try_from(len).ok()?;
+        if !(1..=rustolia::protocol_game::MAX_PACKET_BODY).contains(&len) || data.is_null() {
+            return None;
+        }
+        // SAFETY: the Java caller lends a confined buffer for this downcall.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        let mut reader = rustolia::network_core::PacketReader::new(bytes);
+        let id = u32::try_from(reader.read_var_i32().ok()?).ok()?;
+        PACKET_REWRITE.replace(Some(rustolia::protocol::Packet {
+            id,
+            payload: reader.unread_bytes().to_vec(),
+        }));
+        Some(1)
+    })
+}
+
 mod animals;
 pub(crate) mod arrows;
 pub(crate) use animals::write_mob;
@@ -1193,5 +1254,120 @@ pub extern "C" fn rustolia_live_world_block_get(dimension: i32, x: i32, y: i32, 
                 i32::try_from(registry.block_id(chunk.block(x, y, z)?)?).ok()
             },
         )
+    })
+}
+
+/// Copy a single published column into a caller-owned snapshot buffer.
+///
+/// # Safety
+/// `output` must point to `length` writable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_live_chunk_snapshot(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    flags: i32,
+    output: *mut u8,
+    length: i32,
+) -> i32 {
+    ffi(|| {
+        let live = live_access()?;
+        let world = live.dimension(dimension)?;
+        let dimension = world.dimension();
+        let heights = dimension.build_range();
+        let cells = heights.len() * 256;
+        let biomes = flags & 1 != 0;
+        let light = flags & 2 != 0;
+        let expected =
+            4 * cells + if biomes { cells / 16 } else { 0 } + if light { cells } else { 0 };
+        if output.is_null() || usize::try_from(length).ok()? != expected {
+            return None;
+        }
+        let pos = ChunkPos::new(x, z);
+        let chunk = FRAME
+            .with_borrow(|frame| {
+                let frame = frame.as_ref()?;
+                if frame.dimension() != i32::from(dimensions::code(dimension)) {
+                    return None;
+                }
+                match &frame.chunks {
+                    Snapshots::Single(_, chunk) => (chunk.pos() == pos).then(|| chunk.clone()),
+                    Snapshots::Multiple(_, chunks) => chunks.get(&pos).cloned(),
+                }
+            })
+            .or_else(|| world.owned_chunk(pos))
+            .or_else(|| {
+                use rustolia::scheduler::{GuardError, TickGuard};
+                if !matches!(
+                    TickGuard::guard_chunk(
+                        &world.scheduler(),
+                        pos,
+                        rustolia::config::GuardSeverity::Throw,
+                        "chunk snapshot"
+                    ),
+                    Err(GuardError::NotTickThread(_))
+                ) {
+                    return None;
+                }
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let access = world.clone();
+                world
+                    .load_chunk_async(pos, true, true, move |ready| {
+                        let _ = tx.send(ready.then(|| access.owned_chunk(pos)).flatten());
+                    })
+                    .ok()?;
+                rx.recv_timeout(std::time::Duration::from_secs(10)).ok()?
+            })?;
+        // SAFETY: the Java caller owns this buffer throughout the downcall.
+        let out = unsafe { std::slice::from_raw_parts_mut(output, expected) };
+        let air = live.registry.block_id(&BlockState::new("minecraft:air"))?;
+        let mut index = 0;
+        for y in heights.clone() {
+            for dz in 0..16 {
+                for dx in 0..16 {
+                    let x = (x << 4) + dx;
+                    let z = (z << 4) + dz;
+                    let id = chunk
+                        .block(x, y, z)
+                        .and_then(|state| live.registry.block_id(state))
+                        .unwrap_or(air);
+                    out[index * 4..index * 4 + 4].copy_from_slice(&id.to_be_bytes());
+                    if light {
+                        let sky = chunk.sky_light(x, y, z).unwrap_or(if dimension.skylight() {
+                            15
+                        } else {
+                            0
+                        });
+                        out[4 * cells + index] =
+                            (sky << 4) | chunk.block_light(x, y, z).unwrap_or(0);
+                    }
+                    index += 1;
+                }
+            }
+        }
+        if biomes {
+            let mut offset = (4 + usize::from(light)) * cells;
+            let fallback = match dimension {
+                rustolia::level::BuiltinDimension::Overworld => "minecraft:plains",
+                rustolia::level::BuiltinDimension::Nether => "minecraft:nether_wastes",
+                rustolia::level::BuiltinDimension::End => "minecraft:the_end",
+            };
+            for y in heights.step_by(4) {
+                for dz in (0..16).step_by(4) {
+                    for dx in (0..16).step_by(4) {
+                        let biome = chunk
+                            .biome((x << 4) + dx, y, (z << 4) + dz)
+                            .map(|name| name.to_string_lossy());
+                        let id = live.registry.id(
+                            "minecraft:worldgen/biome",
+                            biome.as_deref().unwrap_or(fallback),
+                        )?;
+                        out[offset..offset + 4].copy_from_slice(&id.to_be_bytes());
+                        offset += 4;
+                    }
+                }
+            }
+        }
+        Some(1)
     })
 }

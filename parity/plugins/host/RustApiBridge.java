@@ -16,6 +16,7 @@ import java.util.function.IntUnaryOperator;
 import org.bukkit.plugin.PluginLoadOrder;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_DOUBLE;
 import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -77,6 +78,12 @@ final class RustApiBridge {
     private static final FunctionDescriptor CHUNK_TICKET_ROW =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private final MethodHandle unloadCheck, unloadWorld, chunkTicket, chunkForce, chunkTicketRows, receiveChunkTicket;
+    private final MethodHandle chunkSnapshot, entityUuid, prepareEntityTeleport, enqueueEntityTeleport;
+    private final java.util.concurrent.ConcurrentHashMap<Long, EntityTransfer> entityTransfers = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong entityTransferId = new java.util.concurrent.atomic.AtomicLong();
+    private volatile MemorySegment entityTransferCallback;
+    private volatile boolean entityTransfersClosed;
+
     private final MethodHandle worldChunkLoaded, entityCheckOwner, teleportEntity, mobEquipmentRead, mobEquipmentWrite;
     private static final FunctionDescriptor CONTAINER_WORD =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
@@ -128,6 +135,15 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         receiveChunkTicket = MethodHandles.lookup().findStatic(RustApiBridge.class, "receiveChunkTicket",
             CHUNK_TICKET_ROW.toMethodType().insertParameterTypes(0, List.class));
+        entityUuid = linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_entity_uuid"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG));
+        prepareEntityTeleport = linker.downcallHandle(symbols.findOrThrow("rustolia_live_entity_teleport_prepare"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, ADDRESS));
+        enqueueEntityTeleport = linker.downcallHandle(symbols.findOrThrow("rustolia_live_entity_teleport_enqueue"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT,
+                JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT, JAVA_LONG, ADDRESS));
+        chunkSnapshot = linker.downcallHandle(symbols.findOrThrow("rustolia_live_chunk_snapshot"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
         worldChunkLoaded = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_world_chunk_loaded"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         entityCheckOwner = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_check_owner"),
@@ -472,6 +488,19 @@ final class RustApiBridge {
         }
     }
 
+    ByteBuffer chunkSnapshot(int dimension, int x, int z, int flags, int length) {
+        try (var arena = Arena.ofConfined()) {
+            var data = arena.allocate(length);
+            int status = (int) chunkSnapshot.invokeExact(dimension, x, z, flags, data, length);
+            if (status != 1) throw new IllegalStateException("Chunk snapshot unavailable for " + x + ", " + z);
+            return ByteBuffer.wrap(data.toArray(JAVA_BYTE));
+        } catch (RuntimeException | Error failure) {
+            throw failure;
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Rust chunk snapshot failed", failure);
+        }
+    }
+
     private static final class ContainerBytes {
         ByteBuffer bytes;
 
@@ -665,6 +694,80 @@ final class RustApiBridge {
             return (int) entityCheckOwner.invokeExact(dimension, id);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust entity ownership check failed", error);
+        }
+    }
+
+    private record EntityTransfer(int dimension, int id, UUID uuid,
+                                  java.util.function.Supplier<EntityDestination> prepare,
+                                  java.util.function.BiConsumer<EntityDestination, Integer> publish,
+                                  java.util.concurrent.CompletableFuture<Boolean> result) {}
+    record EntityDestination(int dimension, double x, double y, double z, float yaw, float pitch) {}
+
+    void bindEntityTransfers(Arena arena) throws ReflectiveOperationException {
+        var signature = FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_INT);
+        entityTransferCallback = linker.upcallStub(MethodHandles.lookup().findVirtual(RustApiBridge.class,
+            "finishEntityTransfer", signature.toMethodType()).bindTo(this), signature, arena);
+    }
+
+    void closeEntityTransfers() {
+        entityTransfersClosed = true;
+        entityTransfers.forEach((token, transfer) -> finishEntityTransfer(token, 0));
+    }
+
+    int entityId(int dimension, UUID uuid) {
+        try {
+            return (int) entityUuid.invokeExact(dimension, uuid.getMostSignificantBits(), uuid.getLeastSignificantBits());
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Rust entity UUID lookup failed", failure);
+        }
+    }
+
+    java.util.concurrent.CompletableFuture<Boolean> teleportEntityAsync(int dimension, EntityView entity,
+            java.util.function.Supplier<EntityDestination> prepare,
+            java.util.function.BiConsumer<EntityDestination, Integer> publish) {
+        var result = new java.util.concurrent.CompletableFuture<Boolean>();
+        if (entityTransfersClosed || entityTransferCallback == null) {
+            result.complete(false);
+            return result;
+        }
+        long token = entityTransferId.incrementAndGet();
+        var uuid = entity.uuid();
+        entityTransfers.put(token, new EntityTransfer(dimension, entity.id(), uuid, prepare, publish, result));
+        try {
+            if (entityTransfersClosed || (int) prepareEntityTeleport.invokeExact(dimension, entity.id(),
+                    uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(), token, entityTransferCallback) != 1) {
+                finishEntityTransfer(token, 0);
+            }
+        } catch (Throwable failure) {
+            entityTransfers.remove(token);
+            result.completeExceptionally(failure);
+        }
+        return result;
+    }
+
+    private void finishEntityTransfer(long token, int status) {
+        var request = entityTransfers.get(token);
+        if (request == null) return;
+        try {
+            if (status == -2 && !entityTransfersClosed) {
+                var target = request.prepare().get();
+                if (target != null) {
+                    var uuid = request.uuid();
+                    var publication = new EntityTransfer(request.dimension(), request.id(), uuid, () -> target,
+                        request.publish(), request.result());
+                    if (!entityTransfers.replace(token, request, publication)) return;
+                    if ((int) enqueueEntityTeleport.invokeExact(request.dimension(), request.id(),
+                            uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(), target.dimension(),
+                            target.x(), target.y(), target.z(), target.yaw(), target.pitch(), token, entityTransferCallback) == 1) return;
+                }
+            }
+            var completed = entityTransfers.remove(token);
+            if (completed == null) return;
+            if (status > 0) completed.publish().accept(completed.prepare().get(), status);
+            completed.result().complete(status > 0);
+        } catch (Throwable failure) {
+            entityTransfers.remove(token);
+            request.result().completeExceptionally(failure);
         }
     }
 

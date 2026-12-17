@@ -24,7 +24,7 @@ use rustolia_wasm_host::{
     scheduler_bridge::Job,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -34,6 +34,11 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+mod gameplay;
+mod live_imports;
+#[cfg(test)]
+mod tests;
 
 const MAX_REGISTRATIONS: usize = 256;
 type Store = Mutex<Instance<Backend>>;
@@ -45,6 +50,8 @@ struct LiveServer {
     snapshots: PlayerSnapshots,
     worlds: Vec<LiveWorld>,
     operators: Option<Arc<crate::play::Operators>>,
+    registry: crate::registry::RegistrySnapshot,
+    manager: OnceLock<Weak<WasmPluginManager>>,
 }
 
 pub(crate) struct PendingPlugins {
@@ -70,6 +77,8 @@ impl PendingPlugins {
             manager: Arc::default(),
             snapshots: snapshots(),
         };
+        gameplay::install(settings, &pending.manager);
+        settings.player_details = true;
         let events = pending.manager.clone();
         let prior = settings.player_events.take();
         settings.player_events = Some(Arc::new(move |event| {
@@ -115,9 +124,14 @@ impl PendingPlugins {
             snapshots: self.snapshots,
             operators,
             worlds,
+            registry: crate::registry::RegistrySnapshot::load(crate::assets_path::resolve(
+                crate::registry::VANILLA_SNAPSHOT,
+            ))?,
+            manager: OnceLock::new(),
         };
         let plugins =
             Arc::new(WasmPluginManager::boot(&self.root, live).map_err(io::Error::other)?);
+        let _ = plugins.live.manager.set(Arc::downgrade(&plugins));
         let _ = self.manager.set(plugins.clone());
         Ok(plugins)
     }
@@ -183,6 +197,9 @@ impl LiveServer {
     }
 
     fn send(&self, id: i32, message: String) -> Result<(), Error> {
+        if message.len() > 8192 {
+            return Err(invalid("message exceeds text limit"));
+        }
         match self.players.plugin_messages(id, vec![message]) {
             Some(true) => Ok(()),
             Some(false) => Err(Error::Retired),
@@ -290,6 +307,7 @@ impl WasmPluginManager {
                 next_task: 0,
                 tasks: BTreeMap::new(),
                 visible_player: None,
+                terrain_event: false,
             };
             let instance = host.instantiate(root, &candidate, backend).map_err(|e| {
                 io::Error::other(format!("Rust plugin {name} instantiation: {e:#}"))
@@ -351,6 +369,16 @@ impl WasmPluginManager {
     }
 
     fn event(&self, kind: EventKind, data: Payload, join: Option<(Uuid, i32, Location)>) -> Event {
+        self.dispatch_event(kind, data, join, false)
+    }
+
+    fn dispatch_event(
+        &self,
+        kind: EventKind,
+        data: Payload,
+        join: Option<(Uuid, i32, Location)>,
+        gameplay: bool,
+    ) -> Event {
         let mut input = Event {
             data,
             cancelled: false,
@@ -378,11 +406,27 @@ impl WasmPluginManager {
         event_bridge::order(&mut listeners);
         for listener in listeners {
             let plugin = listener.target;
-            let mut store = plugin.store.lock().unwrap();
-            if plugin.enabled.load(Ordering::Acquire) {
+            if listener.ignore_cancelled && input.cancelled {
+                continue;
+            }
+            // A region callback may hold a terrain transaction. A busy store
+            // can be executing on another owner or inside this very callback.
+            let store = if gameplay {
+                plugin.store.try_lock().ok()
+            } else {
+                plugin.store.lock().ok()
+            };
+            if let Some(mut store) = store
+                && plugin.enabled.load(Ordering::Acquire)
+            {
                 store.backend_mut().visible_player = join;
+                store.backend_mut().terrain_event = matches!(
+                    kind,
+                    EventKind::BlockBreak | EventKind::BlockPlace | EventKind::PlayerInteract
+                );
                 let result = store.event(&listener, &mut input);
                 store.backend_mut().visible_player = None;
+                store.backend_mut().terrain_event = false;
                 if let Err(error) = result {
                     eprintln!("[{}] event failed: {error:#}", plugin.name);
                 }
@@ -622,6 +666,7 @@ struct AsyncQueue {
     closed: bool,
     serial: u64,
     jobs: BTreeMap<(Instant, u64), Work>,
+    reserved: BTreeSet<u64>,
 }
 
 #[derive(Default)]
@@ -637,7 +682,14 @@ impl AsyncPool {
             .ok_or_else(|| invalid("async delay overflow"))?;
         let (queue, changed) = &*self.queue;
         let mut state = queue.lock().unwrap();
-        if state.closed || state.jobs.len() >= 1024 {
+        let key = (deadline, self.next_serial(&mut state)?);
+        state.jobs.insert(key, work);
+        changed.notify_one();
+        Ok(key)
+    }
+
+    fn next_serial(&self, state: &mut AsyncQueue) -> Result<u64, Error> {
+        if state.closed || state.jobs.len() + state.reserved.len() >= 1024 {
             return Err(unavailable());
         }
         let mut workers = self.workers.lock().unwrap();
@@ -657,11 +709,34 @@ impl AsyncPool {
                 }
             }
         }
-        let key = (deadline, state.serial);
-        state.serial = state.serial.checked_add(1).ok_or_else(unavailable)?;
-        state.jobs.insert(key, work);
-        changed.notify_one();
-        Ok(key)
+        let serial = state.serial;
+        state.serial = serial.checked_add(1).ok_or_else(unavailable)?;
+        Ok(serial)
+    }
+
+    fn reserve_completion(&self) -> Result<u64, Error> {
+        let mut queue = self.queue.0.lock().unwrap();
+        let serial = self.next_serial(&mut queue)?;
+        queue.reserved.insert(serial);
+        Ok(serial)
+    }
+
+    fn complete(&self, serial: u64, work: Work) {
+        let (queue, changed) = &*self.queue;
+        let mut queue = queue.lock().unwrap();
+        if queue.reserved.remove(&serial) {
+            queue.jobs.insert((Instant::now(), serial), work);
+            changed.notify_one();
+        }
+    }
+
+    fn cancel_completion(&self, serial: u64) {
+        let mut queue = self.queue.0.lock().unwrap();
+        queue.reserved.remove(&serial);
+        if let Some(key) = queue.jobs.keys().find(|key| key.1 == serial).copied() {
+            queue.jobs.remove(&key);
+        }
+        self.queue.1.notify_one();
     }
 
     fn next((queue, changed): &(Mutex<AsyncQueue>, Condvar)) -> Option<Work> {
@@ -692,6 +767,7 @@ impl AsyncPool {
             let mut state = self.queue.0.lock().unwrap();
             state.closed = true;
             state.jobs.clear();
+            state.reserved.clear();
             self.queue.1.notify_all();
         }
         for worker in self.workers.lock().unwrap().drain(..) {
@@ -704,6 +780,7 @@ enum Task {
     Pending(Job),
     Tick(TaskHandle),
     Async((Instant, u64)),
+    Completion(u64),
 }
 
 struct Backend {
@@ -717,9 +794,28 @@ struct Backend {
     next_task: u64,
     tasks: BTreeMap<u64, Task>,
     visible_player: Option<(Uuid, i32, Location)>,
+    terrain_event: bool,
 }
 
 impl Backend {
+    fn allocate_task(&mut self) -> Result<u64, Error> {
+        if self.tasks.len() >= MAX_REGISTRATIONS || self.store.get().is_none() {
+            return Err(unavailable());
+        }
+        let id = self.next_task;
+        self.next_task = id.checked_add(1).ok_or_else(unavailable)?;
+        Ok(id)
+    }
+
+    fn claim_task(store: &Weak<Store>, id: u64) -> bool {
+        let Some(store) = store.upgrade() else {
+            return false;
+        };
+        let mut store = store.lock().unwrap();
+        let backend = store.backend_mut();
+        backend.enabled.load(Ordering::Acquire) && backend.tasks.remove(&id).is_some()
+    }
+
     fn activate(&mut self) -> Result<(), Error> {
         for (id, task) in std::mem::take(&mut self.tasks) {
             if let Task::Pending(job) = task {
@@ -753,8 +849,8 @@ impl Backend {
                 Box::new(move || {
                     if let Some(handler) = job.retired {
                         Self::run(&store, id, handler, true, None);
-                    } else if let Some(store) = store.upgrade() {
-                        store.lock().unwrap().backend_mut().tasks.remove(&id);
+                    } else {
+                        Self::claim_task(&store, id);
                     }
                 }) as crate::entity::RetiredCallback
             };
@@ -841,27 +937,11 @@ impl Backend {
             self.name
         );
     }
-
-    fn pdc(&self, id: u64) -> Result<(i32, Compound), Error> {
-        let id = i32::try_from(id).map_err(|_| Error::Retired)?;
-        if !self.live.players.owns_entity(id) {
-            return Err(Error::WrongRegion);
-        }
-        self.live
-            .players
-            .plugin_persistent_data(id, None)
-            .map(|data| (id, data))
-            .map_err(block_error)
-    }
 }
 
 impl ServerBackend for Backend {
     fn enqueue(&mut self, job: Job) -> Result<u64, Error> {
-        if self.tasks.len() >= MAX_REGISTRATIONS || self.store.get().is_none() {
-            return Err(unavailable());
-        }
-        let id = self.next_task;
-        self.next_task = id.checked_add(1).ok_or_else(unavailable)?;
+        let id = self.allocate_task()?;
         if self.enabled.load(Ordering::Acquire) {
             self.schedule(id, job)?;
         } else {
@@ -878,6 +958,10 @@ impl ServerBackend for Backend {
             }
             Some(Task::Async(key)) => {
                 self.pool.cancel(key);
+                true
+            }
+            Some(Task::Completion(serial)) => {
+                self.pool.cancel_completion(serial);
                 true
             }
             Some(Task::Pending(_)) => true,
@@ -1070,6 +1154,14 @@ impl abi::events::Host for Backend {
                 | EventKind::WorldLoad
                 | EventKind::ServerReady
                 | EventKind::ServerCommand
+                | EventKind::PlayerChat
+                | EventKind::PlayerCommandPreprocess
+                | EventKind::BlockBreak
+                | EventKind::BlockPlace
+                | EventKind::PlayerInteract
+                | EventKind::EntityDamage
+                | EventKind::PlayerMove
+                | EventKind::EntityDeath
         ) {
             return Err(unavailable());
         }
@@ -1111,62 +1203,59 @@ fn key_string(key: NamespacedKey) -> Result<String, Error> {
         .map_err(|_| invalid("invalid persistent data key"))
 }
 
+fn read_pdc_value(tag: &Tag) -> Result<abi::pdc::Value, Error> {
+    use abi::pdc::Value;
+    Ok(match tag {
+        Tag::Byte(v) => Value::Byte(*v),
+        Tag::Short(v) => Value::Short(*v),
+        Tag::Int(v) => Value::Int(*v),
+        Tag::Long(v) => Value::Long(*v),
+        Tag::Float(v) => Value::Float(f32::from_bits(*v)),
+        Tag::Double(v) => Value::Double(f64::from_bits(*v)),
+        Tag::String(v) => Value::String(v.to_string_lossy()),
+        Tag::ByteArray(v) => Value::ByteArray(v.clone()),
+        Tag::IntArray(v) => Value::IntArray(v.clone()),
+        Tag::LongArray(v) => Value::LongArray(v.clone()),
+        Tag::Compound(v) => Value::CompoundNbt(nbt::write_file(v).map_err(|_| unavailable())?),
+        _ => return Err(invalid("unsupported persistent data type")),
+    })
+}
+
+fn write_pdc_value(value: abi::pdc::Value) -> Result<Tag, Error> {
+    use abi::pdc::Value;
+    Ok(match value {
+        Value::Byte(v) => Tag::Byte(v),
+        Value::Short(v) => Tag::Short(v),
+        Value::Int(v) => Tag::Int(v),
+        Value::Long(v) => Tag::Long(v),
+        Value::Float(v) => Tag::Float(v.to_bits()),
+        Value::Double(v) => Tag::Double(v.to_bits()),
+        Value::String(v) if v.len() <= 8192 => Tag::String(v.into()),
+        Value::ByteArray(v) if v.len() <= 8192 => Tag::ByteArray(v),
+        Value::IntArray(v) if v.len() <= 2048 => Tag::IntArray(v),
+        Value::LongArray(v) if v.len() <= 1024 => Tag::LongArray(v),
+        Value::CompoundNbt(v) if v.len() <= 8192 => Tag::Compound(
+            nbt::read_file(&v, nbt::Limits::default()).map_err(|_| invalid("invalid NBT"))?,
+        ),
+        _ => return Err(invalid("persistent data value too large")),
+    })
+}
+
 impl abi::pdc::Host for Backend {
     fn get(&mut self, id: u64, key: NamespacedKey) -> Result<Option<abi::pdc::Value>, Error> {
-        use abi::pdc::Value;
         let key = key_string(key)?;
-        let (_, data) = self.pdc(id)?;
-        data.get(&key)
-            .map(|tag| {
-                Ok(match tag {
-                    Tag::Byte(v) => Value::Byte(*v),
-                    Tag::Short(v) => Value::Short(*v),
-                    Tag::Int(v) => Value::Int(*v),
-                    Tag::Long(v) => Value::Long(*v),
-                    Tag::Float(v) => Value::Float(f32::from_bits(*v)),
-                    Tag::Double(v) => Value::Double(f64::from_bits(*v)),
-                    Tag::String(v) => Value::String(v.to_string_lossy()),
-                    Tag::ByteArray(v) => Value::ByteArray(v.clone()),
-                    Tag::IntArray(v) => Value::IntArray(v.clone()),
-                    Tag::LongArray(v) => Value::LongArray(v.clone()),
-                    Tag::Compound(v) => {
-                        Value::CompoundNbt(nbt::write_file(v).map_err(|_| unavailable())?)
-                    }
-                    _ => return Err(invalid("unsupported persistent data type")),
-                })
-            })
-            .transpose()
+        self.pdc(id)?.1.get(&key).map(read_pdc_value).transpose()
     }
 
     fn set(&mut self, id: u64, key: NamespacedKey, value: abi::pdc::Value) -> Result<(), Error> {
-        use abi::pdc::Value;
         let key = key_string(key)?;
-        let (id, mut data) = self.pdc(id)?;
-        let tag = match value {
-            Value::Byte(v) => Tag::Byte(v),
-            Value::Short(v) => Tag::Short(v),
-            Value::Int(v) => Tag::Int(v),
-            Value::Long(v) => Tag::Long(v),
-            Value::Float(v) => Tag::Float(v.to_bits()),
-            Value::Double(v) => Tag::Double(v.to_bits()),
-            Value::String(v) if v.len() <= 8192 => Tag::String(v.into()),
-            Value::ByteArray(v) if v.len() <= 8192 => Tag::ByteArray(v),
-            Value::IntArray(v) if v.len() <= 2048 => Tag::IntArray(v),
-            Value::LongArray(v) if v.len() <= 1024 => Tag::LongArray(v),
-            Value::CompoundNbt(v) if v.len() <= 8192 => Tag::Compound(
-                nbt::read_file(&v, nbt::Limits::default()).map_err(|_| invalid("invalid NBT"))?,
-            ),
-            _ => return Err(invalid("persistent data value too large")),
-        };
+        let (target, mut data) = self.pdc(id)?;
+        let tag = write_pdc_value(value)?;
         if data.len() >= MAX_REGISTRATIONS && data.get(&key).is_none() {
             return Err(unavailable());
         }
         data.insert(key, tag);
-        self.live
-            .players
-            .plugin_persistent_data(id, Some(data))
-            .map_err(block_error)?;
-        Ok(())
+        target.write(data)
     }
 
     fn has(&mut self, id: u64, key: NamespacedKey) -> Result<bool, Error> {
@@ -1174,13 +1263,10 @@ impl abi::pdc::Host for Backend {
     }
 
     fn remove(&mut self, id: u64, key: NamespacedKey) -> Result<(), Error> {
-        let (id, mut data) = self.pdc(id)?;
-        data.remove(&key_string(key)?);
-        self.live
-            .players
-            .plugin_persistent_data(id, Some(data))
-            .map_err(block_error)?;
-        Ok(())
+        let key = key_string(key)?;
+        let (target, mut data) = self.pdc(id)?;
+        data.remove(&key);
+        target.write(data)
     }
 
     fn keys(&mut self, id: u64) -> Result<Vec<NamespacedKey>, Error> {
@@ -1203,90 +1289,6 @@ impl abi::pdc::Host for Backend {
 impl abi::types::Host for Backend {}
 impl abi::block::Host for Backend {}
 impl abi::item::Host for Backend {}
-
-impl abi::entity::Host for Backend {
-    fn inspect(&mut self, uuid: Uuid) -> Result<abi::entity::Snapshot, Error> {
-        let (id, position) = if let Some((player, id, position)) = &self.visible_player
-            && *player == uuid
-        {
-            (*id, *position)
-        } else {
-            let id = self.live.player(uuid)?;
-            let player = (self.live.snapshots)()
-                .into_iter()
-                .find(|player| player.id == id)
-                .ok_or(Error::Retired)?;
-            (
-                id,
-                self.live.location(id, player.pos).ok_or(Error::Retired)?,
-            )
-        };
-        Ok(abi::entity::Snapshot {
-            id,
-            unique_id: uuid,
-            kind: NamespacedKey {
-                namespace: "minecraft".into(),
-                key: "player".into(),
-            },
-            position,
-            velocity: Vector3 {
-                x: 0.,
-                y: 0.,
-                z: 0.,
-            },
-            custom_name: None,
-            pdc: id as u64,
-        })
-    }
-    fn set_velocity(&mut self, _: Uuid, _: Vector3) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn set_custom_name(
-        &mut self,
-        _: Uuid,
-        _: Option<abi::text::TextComponent>,
-    ) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn teleport_async(&mut self, _: Uuid, _: Location, _: u64) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn remove(&mut self, _: Uuid) -> Result<(), Error> {
-        Err(unavailable())
-    }
-}
-
-impl abi::player::Host for Backend {
-    fn inspect(&mut self, _: Uuid) -> Result<abi::player::Snapshot, Error> {
-        Err(unavailable())
-    }
-    fn send_message(&mut self, id: Uuid, message: abi::text::TextComponent) -> Result<(), Error> {
-        self.live.send(self.live.player(id)?, text(message))
-    }
-    fn send_action_bar(&mut self, _: Uuid, _: abi::text::TextComponent) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn send_title(
-        &mut self,
-        _: Uuid,
-        _: abi::text::TextComponent,
-        _: abi::text::TextComponent,
-    ) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn kick(&mut self, _: Uuid, _: abi::text::TextComponent) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn perform_command(&mut self, _: Uuid, _: String) -> Result<bool, Error> {
-        Err(Error::Denied)
-    }
-    fn teleport_async(&mut self, _: Uuid, _: Location, _: u64) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn play_sound(&mut self, _: Uuid, _: NamespacedKey, _: f32, _: f32) -> Result<(), Error> {
-        Err(unavailable())
-    }
-}
 
 impl abi::world::Host for Backend {
     fn info(&mut self, id: Uuid) -> Result<abi::world::WorldInfo, Error> {
@@ -1347,28 +1349,15 @@ impl abi::world::Host for Backend {
         }
         let data = world.owned_chunk(chunk).ok_or_else(unavailable)?;
         let block = data.block(pos.x, pos.y, pos.z).ok_or_else(unavailable)?;
-        let name = block.name().to_string_lossy();
-        let (namespace, key) = name.split_once(':').unwrap_or(("minecraft", &name));
-        let properties = block
-            .properties()
-            .into_iter()
-            .flat_map(Compound::iter)
-            .filter_map(|(k, v)| match v {
-                Tag::String(v) => Some((k.to_string_lossy(), v.to_string_lossy())),
-                _ => None,
-            })
-            .collect();
-        Ok(abi::block::BlockState {
-            pos,
-            material: NamespacedKey {
-                namespace: namespace.into(),
-                key: key.into(),
-            },
-            properties,
-        })
+        Ok(live_imports::block_state([pos.x, pos.y, pos.z], block))
     }
-    fn set_block(&mut self, _: Uuid, _: abi::block::BlockState, _: bool) -> Result<(), Error> {
-        Err(unavailable())
+    fn set_block(
+        &mut self,
+        id: Uuid,
+        state: abi::block::BlockState,
+        physics: bool,
+    ) -> Result<(), Error> {
+        self.live.set_block(id, state, physics)
     }
     fn get_highest_block_y(&mut self, id: Uuid, x: i32, z: i32) -> Result<i32, Error> {
         self.live
@@ -1377,11 +1366,38 @@ impl abi::world::Host for Backend {
             .plugin_highest_block_y(x, z)
             .map_err(block_error)
     }
-    fn spawn_entity(&mut self, _: Uuid, _: Vector3, _: NamespacedKey) -> Result<Uuid, Error> {
-        Err(unavailable())
+    fn spawn_entity(&mut self, id: Uuid, pos: Vector3, kind: NamespacedKey) -> Result<Uuid, Error> {
+        let world = &self.live.world(id)?.access;
+        let pos = live_imports::owned_position(world, pos)?;
+        if self.terrain_event {
+            return Err(Error::Unavailable(
+                "cannot spawn during a gameplay callback".into(),
+            ));
+        }
+        let kind = live_imports::identifier(kind)?;
+        let entity = world
+            .plugin_spawn_entity(&kind, pos, 0., 0.)
+            .map_err(block_error)?;
+        live_imports::spawned_uuid(world, entity)
     }
-    fn drop_item(&mut self, _: Uuid, _: Vector3, _: abi::item::ItemStack) -> Result<Uuid, Error> {
-        Err(unavailable())
+    fn drop_item(
+        &mut self,
+        id: Uuid,
+        pos: Vector3,
+        stack: abi::item::ItemStack,
+    ) -> Result<Uuid, Error> {
+        let world = &self.live.world(id)?.access;
+        let pos = live_imports::owned_position(world, pos)?;
+        if self.terrain_event {
+            return Err(Error::Unavailable(
+                "cannot drop during a gameplay callback".into(),
+            ));
+        }
+        let item = live_imports::item_from_abi(&self.live.registry, stack)?;
+        let entity = world
+            .plugin_drop_item(pos, item, false)
+            .map_err(block_error)?;
+        live_imports::spawned_uuid(world, entity)
     }
     fn play_sound(
         &mut self,
@@ -1400,18 +1416,6 @@ impl abi::world::Host for Backend {
         _: NamespacedKey,
         _: u32,
     ) -> Result<(), Error> {
-        Err(unavailable())
-    }
-}
-
-impl abi::inventory::Host for Backend {
-    fn inspect(&mut self, _: u64) -> Result<abi::inventory::View, Error> {
-        Err(unavailable())
-    }
-    fn get_slot(&mut self, _: u64, _: u32) -> Result<Option<abi::item::ItemStack>, Error> {
-        Err(unavailable())
-    }
-    fn set_slot(&mut self, _: u64, _: u32, _: Option<abi::item::ItemStack>) -> Result<(), Error> {
         Err(unavailable())
     }
 }

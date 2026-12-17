@@ -17,6 +17,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Collection;
@@ -52,6 +53,7 @@ import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.block.CraftBiome;
@@ -249,11 +251,6 @@ final class RustWorld {
                 var entity = org.bukkit.Bukkit.getEntity(uuid);
                 if (entity instanceof Player player)
                     yield mounted != null && mounted.contains(dimension, player) ? player : null;
-                if (api != null) {
-                    for (var view : api.entityViews(dimension, 0)) {
-                        if (view.uuid().equals(uuid)) yield entityHandle(view);
-                    }
-                }
                 yield entity != null && entity.getWorld() == proxy ? entity : null;
             }
             case "getEntities" -> entityList();
@@ -850,6 +847,16 @@ final class RustWorld {
         return new Location(world, view.x(), view.y(), view.z(), view.yaw(), view.pitch());
     }
 
+    Entity liveEntity(UUID uuid) {
+        if (api == null) return null;
+        int id = api.entityId(dimension, uuid);
+        if (id <= 0) return null;
+        var views = api.entityViews(dimension, id);
+        return views.isEmpty() || !views.getFirst().uuid().equals(uuid) ? null : entityHandle(views.getFirst());
+    }
+
+    private record EntityBinding(RustWorld level, RustApiBridge.EntityView view) {}
+
     Entity liveEntity(int id) {
         if (id <= 0) return null;
         for (var player : world.getPlayers()) {
@@ -872,56 +879,62 @@ final class RustWorld {
             Float.NaN, Float.NaN, Double.NaN, x, y, z, 0, 0, x, y, z, x, y, z, null, new byte[0]);
     }
 
-    private Entity entityHandle(RustApiBridge.EntityView view) {
+    private Entity entityHandle(RustApiBridge.EntityView initial) {
         synchronized (entityHandles) {
             for (EntityReference collected; (collected = (EntityReference) collectedEntities.poll()) != null;) {
                 entityHandles.remove(collected.uuid, collected);
             }
-            var reference = entityHandles.get(view.uuid());
+            var reference = entityHandles.get(initial.uuid());
             var handle = reference == null ? null : reference.get();
-            if (handle != null && handle.getEntityId() == view.id()) return handle;
-            var type = org.bukkit.Registry.ENTITY_TYPE.get(org.bukkit.NamespacedKey.fromString(view.type()));
+            if (handle != null && handle.getEntityId() == initial.id()) return handle;
+            var type = org.bukkit.Registry.ENTITY_TYPE.get(org.bukkit.NamespacedKey.fromString(initial.type()));
             if (type == null) type = EntityType.UNKNOWN;
             var entityType = type;
             Class<? extends Entity> entityClass = type.getEntityClass();
             if (entityClass == null) entityClass = Entity.class;
             var lastDamage = new java.util.concurrent.atomic.AtomicReference<EntityDamageEvent>();
-            handle = adapter(entityClass, (proxy, method, args) -> switch (method.getName()) {
+            var binding = new java.util.concurrent.atomic.AtomicReference<>(new EntityBinding(this, initial));
+            handle = adapter(entityClass, (proxy, method, args) -> {
+                var currentBinding = binding.get();
+                var level = currentBinding.level();
+                var view = currentBinding.view();
+                int dimension = level.dimension;
+                return switch (method.getName()) {
                 case "getEntityId" -> view.id();
                 case "getUniqueId" -> view.uuid();
                 case "getPersistentDataContainer" ->
                     new LivePersistentData(api, RustApiBridge.PersistentHolder.ENTITY, dimension, view.id(), 0);
                 case "getType" -> entityType;
-                case "getWorld" -> world;
+                case "getWorld" -> level.world;
                 case "isEffect" -> view.flag(4);
                 case "remove" -> {
-                    if (currentEntity(view) != null) {
+                    if (level.currentEntity(view) != null) {
                         int result = api.removeEntity(dimension, view.id());
                         checkEntityWrite(result);
                     }
                     yield null;
                 }
-                case "isDead" -> MobDeathEvents.isDying(proxy) || currentEntity(view) == null;
-                case "isValid" -> currentEntity(view) != null;
-                case "getLocation" -> entityLocation(entityLocation(currentOrInitial(view)), args);
-                case "getBoundingBox" -> entityBounds(currentOrInitial(view));
+                case "isDead" -> MobDeathEvents.isDying(proxy) || level.currentEntity(view) == null;
+                case "isValid" -> level.currentEntity(view) != null;
+                case "getLocation" -> entityLocation(level.entityLocation(level.currentOrInitial(view)), args);
+                case "getBoundingBox" -> entityBounds(level.currentOrInitial(view));
                 case "teleport" -> throw new UnsupportedOperationException("Use teleportAsync for region-threaded worlds");
-                case "teleportAsync" -> teleportAsync((Entity) proxy, view, (Location) args[0]);
+                case "teleportAsync" -> level.teleportAsync((Entity) proxy, binding, currentBinding, (Location) args[0]);
                 case "getEquipment" -> {
                     if (Float.isNaN(view.maxHealth()) && entityType != EntityType.ARMOR_STAND) {
                         throw new UnsupportedOperationException(method.toString());
                     }
-                    yield equipment((LivingEntity) proxy);
+                    yield level.equipment((LivingEntity) proxy);
                 }
                 case "getHealth" -> {
                     if (MobDeathEvents.isDying(proxy)) yield 0.0;
-                    var current = currentEntity(view);
+                    var current = level.currentEntity(view);
                     float health = current == null ? view.health() : current.health();
                     if (Float.isNaN(health)) throw new UnsupportedOperationException(method.toString());
                     yield current == null ? 0.0 : (double) health;
                 }
                 case "getMaxHealth" -> {
-                    var current = currentOrInitial(view);
+                    var current = level.currentOrInitial(view);
                     if (Float.isNaN(current.maxHealth())) throw new UnsupportedOperationException(method.toString());
                     yield (double) current.maxHealth();
                 }
@@ -929,18 +942,18 @@ final class RustWorld {
                     var attribute = (org.bukkit.attribute.Attribute) args[0];
                     Preconditions.checkArgument(attribute != null, "attribute cannot be null");
                     if (!attribute.equals(org.bukkit.attribute.Attribute.MAX_HEALTH)
-                        || Float.isNaN(currentOrInitial(view).maxHealth())) yield null;
+                        || Float.isNaN(level.currentOrInitial(view).maxHealth())) yield null;
                     yield adapter(org.bukkit.attribute.AttributeInstance.class, (instance, access, values) ->
                         switch (access.getName()) {
                             case "getAttribute" -> attribute;
-                            case "getValue" -> (double) currentOrInitial(view).maxHealth();
-                            case "getBaseValue" -> currentOrInitial(view).baseHealth();
+                            case "getValue" -> (double) level.currentOrInitial(view).maxHealth();
+                            case "getBaseValue" -> level.currentOrInitial(view).baseHealth();
                             default -> throw new UnsupportedOperationException(access.toString());
                         });
                 }
                 case "setHealth" -> {
                     checkEntityWrite(api.checkMobOwner(dimension, view.id()));
-                    var current = currentOrInitial(view);
+                    var current = level.currentOrInitial(view);
                     double health = (double) args[0];
                     double max = current.maxHealth();
                     if (!(health >= 0 && health <= max)) {
@@ -966,7 +979,7 @@ final class RustWorld {
                     var event = CommandBridge.fireDamage(org.bukkit.Bukkit.getPluginManager(), (Entity) proxy, amount, source);
                     double damage = event.getFinalDamage();
                     if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
-                        && currentEntity(view) != null) {
+                        && level.currentEntity(view) != null) {
                         var previous = lastDamage.getAndSet(event);
                         try {
                             checkEntityWrite(api.damageMob(dimension, view.id(), damage, source == null ? 0 : source.getEntityId()));
@@ -978,13 +991,13 @@ final class RustWorld {
                     yield null;
                 }
                 case "getItemStack" -> {
-                    var payload = currentOrInitial(view).item();
+                    var payload = level.currentOrInitial(view).item();
                     if (payload.length == 0) throw new IllegalStateException("Live item stack is unavailable");
                     yield decodeStack(payload);
                 }
                 case "customName", "getCustomName", "setCustomName" -> {
                     if (args == null) {
-                        var name = currentOrInitial(view).customName();
+                        var name = level.currentOrInitial(view).customName();
                         yield method.getName().equals("customName") && name != null ? Component.text(name) : name;
                     }
                     String name;
@@ -999,10 +1012,10 @@ final class RustWorld {
                     checkEntityWrite(api.editEntity(dimension, view.id(), 0, -1, name));
                     yield null;
                 }
-                case "isCustomNameVisible" -> currentOrInitial(view).flag(0);
-                case "isGlowing" -> currentOrInitial(view).flag(1);
-                case "isSilent" -> currentOrInitial(view).flag(2);
-                case "isInvulnerable" -> currentOrInitial(view).flag(3);
+                case "isCustomNameVisible" -> level.currentOrInitial(view).flag(0);
+                case "isGlowing" -> level.currentOrInitial(view).flag(1);
+                case "isSilent" -> level.currentOrInitial(view).flag(2);
+                case "isInvulnerable" -> level.currentOrInitial(view).flag(3);
                 case "setCustomNameVisible", "setGlowing", "setSilent", "setInvulnerable" -> {
                     int field = switch (method.getName()) {
                         case "setCustomNameVisible" -> 1;
@@ -1014,8 +1027,9 @@ final class RustWorld {
                     yield null;
                 }
                 default -> throw new UnsupportedOperationException(method.toString());
+                };
             });
-            entityHandles.put(view.uuid(), new EntityReference(view.uuid(), handle, collectedEntities));
+            entityHandles.put(initial.uuid(), new EntityReference(initial.uuid(), handle, collectedEntities));
             return handle;
         }
     }
@@ -1034,26 +1048,35 @@ final class RustWorld {
         if (status < 0) throw new UnsupportedOperationException("Entity edit is unavailable");
     }
 
-    private CompletableFuture<Boolean> teleportAsync(Entity entity, RustApiBridge.EntityView initial, Location location) {
+    private CompletableFuture<Boolean> teleportAsync(Entity entity,
+            java.util.concurrent.atomic.AtomicReference<EntityBinding> binding, EntityBinding source, Location location) {
         Preconditions.checkArgument(location != null, "location cannot be null");
         var target = location.clone();
         Preconditions.checkArgument(target.getWorld() != null, "Target world cannot be null");
         target.checkFinite();
-        var current = currentEntity(initial);
-        if (current == null) return CompletableFuture.completedFuture(false);
-        int status = api.checkEntityOwner(dimension, initial.id());
-        checkEntityWrite(status);
-        if (status == 0) return CompletableFuture.completedFuture(false);
-
-        var event = new EntityTeleportEvent(entity, entityLocation(current), target);
-        org.bukkit.Bukkit.getPluginManager().callEvent(event);
-        var to = event.getTo();
-        if (event.isCancelled() || to == null || to.getWorld() != world) {
-            return CompletableFuture.completedFuture(false);
-        }
-        to.checkFinite();
-        int moved = api.teleportEntity(dimension, initial.id(), to.getX(), to.getY(), to.getZ(), to.getYaw(), to.getPitch());
-        return CompletableFuture.completedFuture(moved == 1);
+        var initial = source.view();
+        return api.teleportEntityAsync(dimension, initial, () -> {
+            var current = currentEntity(initial);
+            if (current == null || binding.get() != source) return null;
+            var event = new EntityTeleportEvent(entity, entityLocation(current), target);
+            org.bukkit.Bukkit.getPluginManager().callEvent(event);
+            var to = event.getTo();
+            if (event.isCancelled() || to == null || to.getWorld() == null) return null;
+            to.checkFinite();
+            return new RustApiBridge.EntityDestination(mounted.index(to.getWorld()),
+                to.getX(), to.getY(), to.getZ(), to.getYaw(), to.getPitch());
+        }, (targetWorld, id) -> {
+            var level = mounted.level(targetWorld.dimension());
+            if (level == null) return;
+            var views = api.entityViews(targetWorld.dimension(), id);
+            if (views.isEmpty() || !views.getFirst().uuid().equals(initial.uuid())) return;
+            var moved = new EntityBinding(level, views.getFirst());
+            if (binding.compareAndSet(source, moved)) {
+                synchronized (level.entityHandles) {
+                    level.entityHandles.put(initial.uuid(), new EntityReference(initial.uuid(), entity, level.collectedEntities));
+                }
+            }
+        });
     }
 
     private static ItemStack decodeStack(byte[] bytes) {
@@ -1186,6 +1209,85 @@ final class RustWorld {
         return chunkView(x, z);
     }
 
+    private org.bukkit.ChunkSnapshot chunkSnapshot(int x, int z, boolean heights, boolean biomes, boolean light) {
+        requireLive();
+        int minY = world.getMinHeight(), maxY = world.getMaxHeight();
+        int cells = (maxY - minY) * 256;
+        int biomeOffset = cells * (light ? 5 : 4);
+        var data = api.chunkSnapshot(dimension, x, z, (biomes ? 1 : 0) | (light ? 2 : 0),
+            biomeOffset + (biomes ? cells / 16 : 0));
+        var states = new net.minecraft.world.level.block.state.BlockState[cells];
+        var present = new java.util.HashSet<net.minecraft.world.level.block.state.BlockState>();
+        var empty = new boolean[(maxY - minY) >> 4];
+        Arrays.fill(empty, true);
+        var highest = heights ? new int[256] : null;
+        if (heights) Arrays.fill(highest, minY - 1);
+        var opaque = net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING.isOpaque();
+        for (int i = 0; i < cells; i++) {
+            var state = net.minecraft.world.level.block.Block.stateById(data.getInt());
+            states[i] = state;
+            present.add(state);
+            if (!state.isAir()) empty[i >> 12] = false;
+            if (heights && opaque.test(state)) highest[i & 255] = minY + (i >> 8);
+        }
+        var biomeRegistry = CraftRegistry.getMinecraftRegistry().lookupOrThrow(
+            net.minecraft.core.registries.Registries.BIOME);
+        var snapshotBiomes = new ArrayList<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>>();
+        var presentBiomes = new java.util.HashSet<Biome>();
+        if (biomes) {
+            for (int offset = biomeOffset; offset < data.capacity(); offset += 4) {
+                var holder = biomeRegistry.get(data.getInt(offset)).orElseThrow();
+                snapshotBiomes.add(holder);
+                presentBiomes.add(CraftBiome.minecraftHolderToBukkit(holder));
+            }
+        }
+        String name = world.getName();
+        var key = world.getKey();
+        int sea = world.getSeaLevel();
+        long captured = world.getFullTime();
+        return adapter(org.bukkit.ChunkSnapshot.class, (proxy, method, args) -> {
+            switch (method.getName()) {
+                case "getX": return x;
+                case "getZ": return z;
+                case "getWorldName": return name;
+                case "getWorldKey": return key;
+                case "getCaptureFullTime": return captured;
+                case "isSectionEmpty": return empty[(int) args[0] - (minY >> 4)];
+                case "contains":
+                    if (args[0] instanceof BlockData block) return present.contains(((CraftBlockData) block).getState());
+                    Preconditions.checkState(biomes, "Snapshot has no biome data");
+                    return presentBiomes.contains(Objects.requireNonNull(args[0]));
+                default: break;
+            }
+            int lx = (int) args[0], lz = (int) args[args.length - 1], y = args.length == 3 ? (int) args[1] : 0;
+            Preconditions.checkArgument((lx | lz) >>> 4 == 0 && y >= minY && y < maxY, "Outside the chunk snapshot");
+            int column = (lz << 4) | lx;
+            int index = ((y - minY) << 8) | column;
+            return switch (method.getName()) {
+                case "getBlockType" -> states[index].getBukkitMaterial();
+                case "getBlockData" -> states[index].asBlockData();
+                case "getData" -> org.bukkit.craftbukkit.util.CraftMagicNumbers.toLegacyData(states[index]);
+                case "getBlockSkyLight", "getBlockEmittedLight" -> {
+                    Preconditions.checkState(light, "Snapshot has no light data");
+                    int value = Byte.toUnsignedInt(data.get(4 * cells + index));
+                    yield method.getName().equals("getBlockSkyLight") ? value >>> 4 : value & 15;
+                }
+                case "getHighestBlockYAt" -> {
+                    Preconditions.checkState(heights, "Snapshot has no height map");
+                    yield highest[column];
+                }
+                case "getBiome", "getRawBiomeTemperature" -> {
+                    Preconditions.checkState(biomes, "Snapshot has no biome data");
+                    int quart = (((y - minY) >> 2) << 4) | ((lz >> 2) << 2) | (lx >> 2);
+                    var holder = snapshotBiomes.get(quart);
+                    yield method.getName().equals("getBiome") ? CraftBiome.minecraftHolderToBukkit(holder)
+                        : holder.value().getTemperature(new BlockPos((x << 4) | lx, y, (z << 4) | lz), sea);
+                }
+                default -> throw new UnsupportedOperationException(method.toString());
+            };
+        });
+    }
+
     private Chunk chunkView(int x, int z) {
         return CraftHandles.CHUNK.apply((proxy, method, args) -> switch (method.getName()) {
             case "hashCode" -> (31 * world.hashCode() + x) * 31 + z;
@@ -1199,6 +1301,8 @@ final class RustWorld {
                 requireLive();
                 yield new LivePersistentData(api, RustApiBridge.PersistentHolder.CHUNK, dimension, x, z);
             }
+            case "getChunkSnapshot" -> chunkSnapshot(x, z, args == null || (boolean) args[0],
+                args != null && ((boolean) args[1] || (boolean) args[2]), args == null || args.length < 4 || (boolean) args[3]);
             case "isLoaded" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 yield api.worldChunkLoaded(dimension, x, z);

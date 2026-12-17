@@ -856,3 +856,359 @@ impl WorldAccess {
         Ok(true)
     }
 }
+
+enum TransferEntity {
+    Mob(Box<Mob>),
+    Stand(Box<ArmorStand>),
+    Boat(Box<Boat>),
+}
+
+impl TransferEntity {
+    fn take(
+        sim: &Simulation,
+        key: ChunkPos,
+        group: Group,
+        id: i32,
+        uuid: [u8; 16],
+    ) -> Option<Self> {
+        match group {
+            Group::Mob => {
+                let mut state = sim.state.lock().unwrap();
+                let mobs = state.by_chunk.get_mut(&key)?;
+                let mob = discard(Arc::make_mut(mobs), |mob| {
+                    mob.id == id
+                        && mob.uuid == uuid
+                        && mob.health > 0.
+                        && mob.leash.is_none()
+                        && mob.brain.cart.is_none()
+                        && mob.brain.mob_mount.is_none()
+                        && mob.rider_ids().iter().all(Option::is_none)
+                })?;
+                if mobs.is_empty() {
+                    state.by_chunk.remove(&key);
+                }
+                state
+                    .waypoints
+                    .changed(mob.attributes.has(crate::attributes::Key::Transmit));
+                Some(Self::Mob(Box::new(mob)))
+            }
+            Group::Stand => {
+                let mut stands = sim.stands.lock().unwrap();
+                let stand = discard(stands.get_mut(&key)?, |stand| {
+                    stand.id == id && stand.uuid == uuid && stand.health > 0.
+                })?;
+                Some(Self::Stand(Box::new(stand)))
+            }
+            Group::Boat => {
+                let mut boats = sim.boats.lock().unwrap();
+                let boat = discard(boats.get_mut(&key)?, |boat| {
+                    boat.id == id
+                        && boat.uuid == uuid
+                        && boat.leash.is_none()
+                        && boat.passengers().is_empty()
+                })?;
+                Some(Self::Boat(Box::new(boat)))
+            }
+            _ => None,
+        }
+    }
+
+    fn move_to(
+        &mut self,
+        sim: &Simulation,
+        new_id: Option<i32>,
+        location: EntityPose,
+    ) -> io::Result<()> {
+        let pose = match self {
+            Self::Mob(mob) => {
+                if let Some(id) = new_id {
+                    let mut restored = Mob::load(id, &mob.save())?;
+                    restored.villager.set_dimension(sim.dimension)?;
+                    restored.baby_speed = sim.baby_zombie_movement_modifier;
+                    **mob = restored;
+                }
+                mob.brain.head_yaw = location.rotation[0];
+                mob.brain.last_head_yaw = location.rotation[0];
+                mob.fall_distance = 0.;
+                mob.plugin_teleports = mob.plugin_teleports.wrapping_add(1);
+                &mut mob.pose
+            }
+            Self::Stand(stand) => {
+                if let Some(id) = new_id {
+                    stand.id = id;
+                }
+                &mut stand.pose
+            }
+            Self::Boat(boat) => {
+                if let Some(id) = new_id {
+                    boat.id = id;
+                }
+                &mut boat.pose
+            }
+        };
+        *pose = location;
+        Ok(())
+    }
+
+    fn insert(self, sim: &Simulation) {
+        match self {
+            Self::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
+            Self::Stand(stand) => sim
+                .stands
+                .lock()
+                .unwrap()
+                .entry(stand.pose.chunk())
+                .or_default()
+                .push(*stand),
+            Self::Boat(boat) => sim
+                .boats
+                .lock()
+                .unwrap()
+                .entry(boat.pose.chunk())
+                .or_default()
+                .push(*boat),
+        }
+    }
+}
+
+struct TransferTicket {
+    live: Arc<TickWorld>,
+    pos: ChunkPos,
+    id: u32,
+}
+
+impl TransferTicket {
+    fn acquire(world: &World, pos: ChunkPos) -> io::Result<Self> {
+        let id = world.next.fetch_add(1, Ordering::Relaxed);
+        if !world
+            .live
+            .add_ticket(pos, id, crate::ticket::FULL_CHUNK_LEVEL, 0)
+            .map_err(io::Error::other)?
+        {
+            return Err(invalid("duplicate entity teleport ticket"));
+        }
+        Ok(Self {
+            live: world.live.clone(),
+            pos,
+            id,
+        })
+    }
+}
+
+impl Drop for TransferTicket {
+    fn drop(&mut self) {
+        let _ = self
+            .live
+            .remove_ticket(self.pos, self.id, crate::ticket::FULL_CHUNK_LEVEL);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TransferRequest {
+    id: i32,
+    uuid: [u8; 16],
+    location: EntityPose,
+}
+
+impl TransferRequest {
+    fn run(
+        self,
+        source: &Arc<World>,
+        destination: &World,
+        checkpoints: &crate::play::checkpoint::Checkpoints,
+    ) -> io::Result<i32> {
+        use crate::queue::Priority;
+        let Some(_departure) = source.mount.arrive() else {
+            return Ok(0);
+        };
+        let Some(_arrival) = destination.mount.arrive() else {
+            return Ok(0);
+        };
+        let from = source
+            .mobs
+            .get()
+            .ok_or_else(|| invalid("missing source entities"))?;
+        let to = destination
+            .mobs
+            .get()
+            .ok_or_else(|| invalid("missing destination entities"))?;
+        let target = self.location.chunk();
+        let _target_ticket = TransferTicket::acquire(destination, target)?;
+        let access = destination.access();
+        if !access.is_chunk_loaded(target.x, target.z) {
+            let (loaded, ready) = mpsc::sync_channel(1);
+            access.load_chunk_async(target, true, true, move |success| {
+                let _ = loaded.send(success);
+            })?;
+            if !ready.recv_timeout(Duration::from_secs(20)).unwrap_or(false) {
+                return Ok(0);
+            }
+        }
+        destination.retain_portal(target)?;
+        let Some((origin, group)) = from.plugin_entity(self.id) else {
+            return Ok(0);
+        };
+        let _source_ticket = TransferTicket::acquire(source, origin)?;
+        let new_id = (source.dimension() != destination.dimension())
+            .then(|| to.allocate())
+            .transpose()?;
+        let mode = RequestMode::FullColumn(Priority::Higher);
+        let mut placed = 0;
+        // The cross-world checkpoint must see the entity on exactly one side.
+        // Neither owner waits for the other. The transfer worker coordinates
+        // the two publications and restores the source on a failed arrival.
+        checkpoints.try_transfer(|| {
+            let held = Arc::new(Mutex::new(Some(None)));
+            let outgoing = held.clone();
+            let mobs = source.mobs.clone();
+            let _ = source.dispatch(origin, mode, move |chunks| {
+                let mut slot = outgoing.lock().unwrap();
+                if let (Some(entry), Some(sim), true) =
+                    (slot.as_mut(), mobs.get(), editable_column(chunks, origin))
+                {
+                    *entry = TransferEntity::take(sim, origin, group, self.id, self.uuid);
+                }
+            });
+            {
+                let mut slot = held.lock().unwrap();
+                if slot.as_ref().is_none_or(Option::is_none) {
+                    *slot = None;
+                    return;
+                }
+            }
+            let incoming = held.clone();
+            let mobs = destination.mobs.clone();
+            let published = Arc::new(AtomicBool::new(false));
+            let did_publish = published.clone();
+            let _ = destination.dispatch(target, mode, move |chunks| {
+                let mut slot = incoming.lock().unwrap();
+                if let (Some(sim), Some(entity), true) = (
+                    mobs.get(),
+                    slot.as_mut().and_then(Option::as_mut),
+                    editable_column(chunks, target),
+                ) && entity.move_to(sim, new_id, self.location).is_ok()
+                {
+                    slot.take().flatten().unwrap().insert(sim);
+                    did_publish.store(true, Ordering::Release);
+                }
+            });
+            // If the dispatch timed out after it began, use the same slot
+            // lock as publication to decide which side has the entity.
+            let rollback = held.lock().unwrap().take().flatten();
+            if published.load(Ordering::Acquire) {
+                placed = new_id.unwrap_or(self.id);
+                return;
+            }
+            let Some(entity) = rollback else { return };
+            let rollback = Arc::new(Mutex::new(Some(entity)));
+            while !source.live.is_stopped() {
+                let restore = rollback.clone();
+                let mobs = source.mobs.clone();
+                let _ = source.dispatch(origin, mode, move |_| {
+                    if let Some(entity) = restore.lock().unwrap().take() {
+                        entity.insert(mobs.get().expect("source simulation retained by transfer"));
+                    }
+                });
+                if rollback.lock().unwrap().is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        Ok(placed)
+    }
+}
+
+fn editable_column(chunks: &Chunks, key: ChunkPos) -> bool {
+    chunks
+        .get(&key)
+        .is_some_and(|chunk| chunk.editable && !chunk.copied && chunk.writing.strong_count() == 0)
+}
+
+impl WorldAccess {
+    pub fn plugin_entity_owner_task(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+        complete: impl FnOnce(bool) + Send + 'static,
+    ) -> bool {
+        let Some(mobs) = self.mobs.upgrade() else {
+            return false;
+        };
+        let Some(queue) = mobs.get().and_then(|sim| sim.portals.queue.get()).cloned() else {
+            return false;
+        };
+        let access = self.clone();
+        // The caller may be an event inside a simulation store's lock.
+        // Resolve the source off-owner, then recheck the entity on its owner.
+        queue.submit(self.dimension, move |_, _| {
+            let Some((key, _)) = mobs.get().and_then(|sim| sim.plugin_entity(id)) else {
+                complete(false);
+                return Ok(());
+            };
+            let live = access.live.clone();
+            let _ = live.queue_task(
+                key,
+                crate::queue::QueueKind::Tick,
+                crate::queue::Priority::Normal,
+                move || {
+                    let owned = access.plugin_check_entity_owner(id) == Ok(true)
+                        && access
+                            .plugin_entities(id)
+                            .iter()
+                            .any(|view| view.uuid == uuid);
+                    complete(owned);
+                },
+            );
+            Ok(())
+        })
+    }
+
+    pub fn plugin_entity_teleport_async(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+        destination: crate::level::BuiltinDimension,
+        location: EntityPose,
+        complete: impl FnOnce(i32) + Send + 'static,
+    ) -> bool {
+        if id <= 0 || !game::allowed(location.pos) || location.validate().is_err() {
+            return false;
+        }
+        let target = location.chunk();
+        if self.dimension == destination
+            && self.live.owns(target)
+            && self.is_chunk_loaded(target.x, target.z)
+            && self
+                .plugin_entities(id)
+                .iter()
+                .any(|view| view.uuid == uuid)
+            && self.plugin_teleport_entity(
+                id,
+                location.pos,
+                location.rotation[0],
+                location.rotation[1],
+            ) == Ok(true)
+        {
+            complete(id);
+            return true;
+        }
+        let Some(source) = self.world.upgrade() else {
+            return false;
+        };
+        let Some(queue) = source
+            .mobs
+            .get()
+            .and_then(|sim| sim.portals.queue.get())
+            .cloned()
+        else {
+            return false;
+        };
+        let request = TransferRequest { id, uuid, location };
+        queue.submit(destination, move |target, checkpoints| {
+            let result = request.run(&source, target, checkpoints);
+            complete(result.as_ref().copied().unwrap_or(0));
+            result.map(|_| ())
+        })
+    }
+}

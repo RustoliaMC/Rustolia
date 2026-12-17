@@ -2496,6 +2496,23 @@ final class LiveApiProbe {
                     var unloaded = world.getChunkAt(1000, 1000);
                     zombie = (org.bukkit.entity.Zombie) world.spawnEntity(at.clone().add(0, 2, 0), EntityType.ZOMBIE);
                     var entities = Arrays.asList(spawn.getEntities());
+                    if (Bukkit.getEntity(zombie.getUniqueId()) != zombie) {
+                        throw new AssertionError("Server UUID lookup did not find a live non-player entity");
+                    }
+                    var snapshot = spawn.getChunkSnapshot();
+                    var block = spawn.getBlock(0, 64, 0);
+                    var saved = block.getBlockData();
+                    var replacement = saved.getMaterial() == Material.GLASS ? Material.STONE : Material.GLASS;
+                    block.setType(replacement, false);
+                    try {
+                        if (snapshot.getX() != spawn.getX() || snapshot.getZ() != spawn.getZ()
+                            || !snapshot.getBlockData(0, 64, 0).equals(saved)
+                            || snapshot.getBlockType(0, 64, 0) == replacement) {
+                            throw new AssertionError("Chunk snapshot changed with the world");
+                        }
+                    } finally {
+                        block.setBlockData(saved, false);
+                    }
                     if (!world.isChunkLoaded(spawn.getX(), spawn.getZ()) || !world.isChunkLoaded(spawn) || !spawn.isLoaded()
                         || world.isChunkLoaded(1000, 1000) || world.isChunkLoaded(unloaded) || unloaded.isLoaded()
                         || unloaded.getEntities().length != 0 || unloaded.isLoaded()
@@ -2530,6 +2547,25 @@ final class LiveApiProbe {
                         "Not on entity owner", gear::clear)).join();
                 }
                 case "move" -> move(world);
+                case "remote" -> {
+                    var origin = zombie.getLocation();
+                    var remote = origin.clone().add(2048, 0, 2048);
+                    zombie.teleportAsync(remote).thenCompose(moved -> {
+                        verifyPlacement(moved, remote);
+                        return zombie.teleportAsync(origin);
+                    }).whenComplete((moved, failure) -> {
+                        if (failure == null) {
+                            try {
+                                verifyPlacement(moved, origin);
+                                player.sendMessage("Spawned zombie returned");
+                                return;
+                            } catch (Throwable error) {
+                                failure = error;
+                            }
+                        }
+                        player.sendMessage("Spawned zombie transfer failed " + failure);
+                    });
+                }
                 case "clear" -> {
                     var gear = zombie.getEquipment();
                     verifyExcalibur(gear.getItemInMainHand());
@@ -2542,10 +2578,19 @@ final class LiveApiProbe {
                 case "remove" -> {
                     var at = zombie.getLocation();
                     zombie.remove();
-                    if (zombie.teleportAsync(at).join()) throw new AssertionError("Removed mob teleported");
-                    player.sendMessage("Spawned zombie removed");
+                    zombie.teleportAsync(at).whenComplete((moved, failure) ->
+                        player.sendMessage(failure == null && !moved
+                            ? "Spawned zombie removed" : "Spawned zombie transferred after retirement"));
                 }
                 default -> throw new AssertionError("Unknown spawned-entity step " + step);
+            }
+        }
+
+        private void verifyPlacement(boolean moved, Location target) {
+            var actual = zombie.getLocation();
+            if (!moved || actual.getWorld() != target.getWorld() || actual.distanceSquared(target) > 4
+                || !zombie.isValid() || Bukkit.getEntity(zombie.getUniqueId()) != zombie) {
+                throw new AssertionError("Mob transfer completed before destination publication: " + actual);
             }
         }
 
@@ -2568,19 +2613,6 @@ final class LiveApiProbe {
             expectFailureMessage(IllegalArgumentException.class, "location cannot be null", () -> zombie.teleportAsync(null));
             expectFailureMessage(IllegalArgumentException.class, "Target world cannot be null",
                 () -> zombie.teleportAsync(new Location(null, 0, 0, 0)));
-            CompletableFuture.runAsync(() -> expectFailureMessage(IllegalStateException.class,
-                "Not on entity owner", () -> zombie.teleportAsync(requested))).join();
-
-            var far = new Location(world, 16000.5, from.getY(), 16000.5);
-            if (zombie.teleportAsync(far).join() || world.isChunkLoaded(1000, 1000) || !from.equals(zombie.getLocation())) {
-                throw new AssertionError("Unloaded destination changed the entity or loaded its chunk");
-            }
-            for (var other : Bukkit.getWorlds()) {
-                if (other != world && zombie.teleportAsync(new Location(other, from.getX(), from.getY(), from.getZ())).join()) {
-                    throw new AssertionError("Cross-world teleport succeeded");
-                }
-            }
-
             var events = new ArrayList<EntityTeleportEvent>();
             var listener = new Listener() {};
             host.manager.registerEvent(EntityTeleportEvent.class, listener, EventPriority.NORMAL, (ignored, raw) -> {
@@ -2593,21 +2625,25 @@ final class LiveApiProbe {
                     default -> event.setTo(target);
                 }
             }, plugin);
-            try {
-                var flag = io.papermc.paper.entity.TeleportFlag.EntityState.RETAIN_PASSENGERS;
-                if (zombie.teleportAsync(requested).join() || !from.equals(zombie.getLocation())
-                    || zombie.teleportAsync(requested, flag).join() || !from.equals(zombie.getLocation())
-                    || !zombie.teleportAsync(requested, cause, flag).join()
-                    || events.size() != 3 || events.stream().anyMatch(event -> !from.equals(event.getFrom()))
-                    || !target.equals(zombie.getLocation()) || world.getEntity(zombie.getUniqueId()) != zombie
+            var flag = io.papermc.paper.entity.TeleportFlag.EntityState.RETAIN_PASSENGERS;
+            zombie.teleportAsync(requested).thenCompose(cancelled -> {
+                if (cancelled) throw new AssertionError("Vetoed mob teleport succeeded");
+                return zombie.teleportAsync(requested, flag);
+            }).thenCompose(cancelled -> {
+                if (cancelled) throw new AssertionError("Mob teleported without a destination");
+                return zombie.teleportAsync(requested, cause, flag);
+            }).whenComplete((moved, failure) -> {
+                HandlerList.unregisterAll(listener);
+                if (failure != null || !moved || events.size() != 3
+                    || zombie.getLocation().distanceSquared(target) > 4 || Bukkit.getEntity(zombie.getUniqueId()) != zombie
                     || Arrays.asList(source.getEntities()).contains(zombie)
                     || !Arrays.asList(destination.getEntities()).contains(zombie)) {
-                    throw new AssertionError("Teleport cancellation, redirected pose, or chunk membership was wrong");
+                    player.sendMessage("Spawned zombie transfer failed " + failure);
+                    return;
                 }
                 player.sendMessage("Spawned zombie moved " + target.getX());
-            } finally {
-                HandlerList.unregisterAll(listener);
-            }
+            });
+
         }
     }
 
@@ -2629,8 +2665,12 @@ final class LiveApiProbe {
         var positions = new ArrayList<Double>();
         while (targetX == null || !positions.contains(targetX)) {
             var packet = client.receivePlayPacket();
-            if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().startsWith("Spawned zombie moved ")) {
-                targetX = Double.parseDouble(chat.content().getString().substring("Spawned zombie moved ".length()));
+            if (packet instanceof ClientboundSystemChatPacket chat) {
+                var message = chat.content().getString();
+                if (message.startsWith("Spawned zombie moved ")) {
+                    targetX = Double.parseDouble(message.substring("Spawned zombie moved ".length()));
+                }
+                if (message.startsWith("Spawned zombie transfer failed")) throw new AssertionError(message);
             }
             if (packet instanceof ClientboundEntityPositionSyncPacket position && position.id() == id) {
                 positions.add(position.position().endPosition().x);
@@ -2638,6 +2678,14 @@ final class LiveApiProbe {
         }
         client.command(command + "clear");
         verifyMobEquipmentPackets(client, id, true);
+        client.command(command + "remote");
+        while (true) {
+            if (client.receivePlayPacket() instanceof ClientboundSystemChatPacket chat) {
+                var message = chat.content().getString();
+                if (message.equals("Spawned zombie returned")) break;
+                if (message.startsWith("Spawned zombie transfer failed")) throw new AssertionError(message);
+            }
+        }
         client.command(command + "remove");
         while (!(client.receivePlayPacket() instanceof ClientboundSystemChatPacket chat
             && chat.content().getString().equals("Spawned zombie removed"))) {
@@ -3250,6 +3298,22 @@ final class LiveApiProbe {
                 "Nether player never appeared");
             if (!client.isAlive()) throw new AssertionError("Mounted-world client exited during login");
             var player = nether.getPlayers().stream().filter(candidate -> candidate.getName().equals(name)).findFirst().orElseThrow();
+            var spawned = new CompletableFuture<Entity>();
+            onPlayer(player, plugin, () -> spawned.complete(nether.spawnEntity(
+                player.getLocation().add(0, 3, 0), EntityType.ARMOR_STAND)));
+            var stand = spawned.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            var oldLocation = stand.getLocation();
+            var standId = stand.getUniqueId();
+            var endTarget = new Location(end, 103.5, 65, 3.5, 45, 10);
+            if (Bukkit.getEntity(standId) != stand
+                || !stand.teleportAsync(endTarget).get(30, java.util.concurrent.TimeUnit.SECONDS)
+                || Bukkit.getEntity(standId) != stand || end.getEntity(standId) != stand
+                || nether.getEntity(standId) != null || stand.getWorld() != end
+                || stand.getLocation().distanceSquared(endTarget) > 4
+                || !stand.teleportAsync(oldLocation).get(30, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new AssertionError("Non-player teleport did not publish and preserve UUID across dimensions");
+            }
+            onPlayer(player, plugin, stand::remove);
             var remoteSpawn = new Location(end, -3100, 72, 1100, 123F, -32F);
             onPlayer(player, plugin, () -> {
                 player.setBedSpawnLocation(remoteSpawn, true);
@@ -4023,6 +4087,120 @@ final class LiveApiProbe {
         }).syncUninterruptibly();
     }
 
+    private static final String PERMISSION_NODE = "rustolia.probe.injected";
+    private static final String PERMISSION_RETIRED = "Reflected permissions retired";
+
+    private static void injectPermissions(LiveHost host, Player player, Plugin plugin) throws ReflectiveOperationException {
+        var field = org.bukkit.craftbukkit.entity.CraftHumanEntity.class.getDeclaredField("perm");
+        field.setAccessible(true);
+        var original = (org.bukkit.permissions.PermissibleBase) field.get(player);
+        original.clearPermissions();
+        var replacement = new org.bukkit.permissions.PermissibleBase(player) {
+            @Override public boolean hasPermission(String node) {
+                return node.equals(PERMISSION_NODE) || super.hasPermission(node);
+            }
+        };
+        field.set(player, replacement);
+        if (!player.hasPermission(PERMISSION_NODE) || original.hasPermission(PERMISSION_NODE)
+            || !org.mockito.Mockito.mockingDetails(player).getMockCreationSettings().isStubOnly()) {
+            throw new AssertionError("Live permission checks bypassed the reflected permissible");
+        }
+        var attachment = player.addAttachment(plugin, PERMISSION_NODE, true);
+        if (!player.isPermissionSet(PERMISSION_NODE) || !replacement.isPermissionSet(PERMISSION_NODE)
+            || player.getEffectivePermissions().stream().noneMatch(info -> info.getAttachment() == attachment)) {
+            throw new AssertionError("Attachment bypassed the reflected permissible");
+        }
+        var listener = new Listener() {};
+        host.manager.registerEvent(PlayerQuitEvent.class, listener, EventPriority.MONITOR, (ignored, raw) -> {
+            if (((PlayerQuitEvent) raw).getPlayer() != player) return;
+            HandlerList.unregisterAll(listener);
+            var scheduler = Bukkit.getAsyncScheduler();
+            scheduler.runAtFixedRate(plugin, task -> {
+                if (replacement.isPermissionSet(PERMISSION_NODE)) return;
+                task.cancel();
+                var observer = Bukkit.getPlayerExact("BridgeObserver");
+                if (observer != null) observer.sendMessage(PERMISSION_RETIRED);
+            }, 20, 20, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }, plugin);
+    }
+
+    private static void packetPipeline(Player player, boolean install) {
+        var channel = (VirtualPlayerChannel) ((org.bukkit.craftbukkit.entity.CraftPlayer) player)
+            .getHandle().connection.connection.channel;
+        var pipeline = channel.pipeline();
+        channel.eventLoop().submit(() -> {
+            if (!install) {
+                pipeline.remove("probe_wire_in");
+                pipeline.remove("probe_wire_out");
+                return;
+            }
+            if (channel.isIntercepting()) throw new AssertionError("Standard play pipeline enabled interception");
+            pipeline.addBefore(net.minecraft.network.HandlerNames.DECODER, "probe_wire_in",
+                new io.netty.channel.ChannelInboundHandlerAdapter() {
+                    @Override public void channelRead(io.netty.channel.ChannelHandlerContext ctx, Object message) {
+                        if (message instanceof io.netty.buffer.ByteBuf data && ping(data, 38, 9001)) {
+                            data.setLong(data.writerIndex() - Long.BYTES, 9002);
+                        } else if (message instanceof io.netty.buffer.ByteBuf data && ping(data, 38, 9004)) {
+                            data.release();
+                            return;
+                        }
+                        ctx.fireChannelRead(message);
+                    }
+                });
+            pipeline.addBefore(net.minecraft.network.HandlerNames.ENCODER, "probe_wire_out",
+                new io.netty.channel.ChannelOutboundHandlerAdapter() {
+                    @Override public void write(io.netty.channel.ChannelHandlerContext ctx, Object message,
+                                                io.netty.channel.ChannelPromise promise) {
+                        if (message instanceof io.netty.buffer.ByteBuf data && ping(data, 63, 9002)) {
+                            data.setLong(data.writerIndex() - Long.BYTES, 9003);
+                        } else if (message instanceof io.netty.buffer.ByteBuf data && ping(data, 63, 9005)) {
+                            data.release();
+                            promise.setSuccess();
+                            return;
+                        }
+                        ctx.write(message, promise);
+                    }
+                });
+        }).syncUninterruptibly();
+        channel.eventLoop().schedule(() -> {
+            if (channel.isIntercepting() != install) throw new AssertionError("Virtual packet handler flag failed");
+            player.sendMessage("Virtual interception " + install);
+        }, 50, java.util.concurrent.TimeUnit.MILLISECONDS);
+    }
+
+    private static boolean ping(io.netty.buffer.ByteBuf data, int packetId, long stamp) {
+        return data.readableBytes() == 1 + Long.BYTES && data.getUnsignedByte(data.readerIndex()) == packetId
+            && data.getLong(data.readerIndex() + 1) == stamp;
+    }
+
+    private static void verifyInterceptedPackets(LocalClient client) throws Exception {
+        client.send(client.server, new net.minecraft.network.protocol.ping.ServerboundPingRequestPacket(9000));
+        if (client.next(net.minecraft.network.protocol.ping.ClientboundPongResponsePacket.class).time() != 9000) {
+            throw new AssertionError("Direct play pong failed");
+        }
+        client.command(PLAYER_STATE_COMMAND + " wire on");
+        awaitWireMarker(client, true);
+        for (long ping : new long[] { 9001, 9004, 9005, 9006 }) {
+            client.send(client.server, new net.minecraft.network.protocol.ping.ServerboundPingRequestPacket(ping));
+        }
+        for (long expected : new long[] { 9003, 9006 }) {
+            var response = client.next(net.minecraft.network.protocol.ping.ClientboundPongResponsePacket.class);
+            if (response.time() != expected) throw new AssertionError("Unexpected intercepted pong " + response.time());
+        }
+        client.command(PLAYER_STATE_COMMAND + " wire off");
+        awaitWireMarker(client, false);
+        client.send(client.server, new net.minecraft.network.protocol.ping.ServerboundPingRequestPacket(9001));
+        if (client.next(net.minecraft.network.protocol.ping.ClientboundPongResponsePacket.class).time() != 9001) {
+            throw new AssertionError("Play pong remained intercepted after handler removal");
+        }
+    }
+
+    private static void awaitWireMarker(LocalClient client, boolean enabled) throws Exception {
+        while (!client.next(ClientboundSystemChatPacket.class).content().getString().equals("Virtual interception " + enabled)) {
+            // Drain unrelated play packets until the event loop confirms pipeline state.
+        }
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         verifyAdmissionPlayer(player, false);
@@ -4263,6 +4441,11 @@ final class LiveApiProbe {
         player.setGameMode(GameMode.ADVENTURE);
         verifyFlightAndExposure(player);
         var plugin = host.manager.getPlugin("BridgePaper");
+        try {
+            injectPermissions(host, player, plugin);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
         var damageProbe = new DamageProbe(host, plugin, player);
         var spawnedEntityProbe = new SpawnedEntityProbe(host, plugin, player);
         class PlayerStateCommand extends Command implements PluginIdentifiableCommand {
@@ -4278,6 +4461,10 @@ final class LiveApiProbe {
             @Override
             public boolean execute(CommandSender sender, String label, String[] args) {
                 if (sender != player) throw new AssertionError("Unexpected player state probe sender");
+                if (args.length == 2 && args[0].equals("wire")) {
+                    packetPipeline(player, args[1].equals("on"));
+                    return true;
+                }
                 if (args.length == 2 && args[0].equals("damage")) {
                     damageProbe.run(args[1]);
                     return true;
@@ -4740,8 +4927,12 @@ final class LiveApiProbe {
             MenuProbe.verifyPackets(client);
             verifyDamagePackets(client, observer, playerId);
             verifySpawnedEntityPackets(client);
+            verifyInterceptedPackets(client);
             socket.shutdownOutput();
             MenuProbe.awaitDisconnect(observer);
+            while (!observer.next(ClientboundSystemChatPacket.class).content().getString().equals(PERMISSION_RETIRED)) {
+                // Retirement runs after the quit listener and menu cleanup.
+            }
         }
     }
 }

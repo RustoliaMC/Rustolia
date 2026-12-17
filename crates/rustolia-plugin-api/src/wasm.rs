@@ -150,6 +150,9 @@ impl HostBridge for Bridge {
             .map(Into::into)
             .map_err(error)
     }
+    fn set_block(&self, world: Uuid, state: world::BlockState, physics: bool) -> Result {
+        abi::world::set_block(world, &state.into(), physics).map_err(error)
+    }
     fn player_data(&self, player: Uuid, key: &pdc::NamespacedKey) -> Result<Option<pdc::Value>> {
         let id = abi::entity::inspect(player).map_err(error)?.pdc;
         abi::pdc::get(id, &key.clone().into())

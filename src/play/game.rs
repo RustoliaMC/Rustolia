@@ -79,7 +79,125 @@ mod tracking;
 mod transfer;
 use super::roster::{Pose, Slot};
 use super::world::View;
+type PacketHandler = dyn Fn(bool, Packet) -> Option<Packet> + Send + Sync;
+
+#[derive(Default)]
+pub(super) struct PacketInterceptor {
+    enabled: std::sync::atomic::AtomicBool,
+    handler: std::sync::OnceLock<Box<PacketHandler>>,
+}
+
+impl PacketInterceptor {
+    pub(super) fn set(
+        &self,
+        enabled: bool,
+        handler: impl Fn(bool, Packet) -> Option<Packet> + Send + Sync + 'static,
+    ) {
+        if enabled {
+            self.handler.get_or_init(|| Box::new(handler));
+        }
+        self.enabled.store(enabled, Ordering::Release);
+    }
+
+    fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
+    fn intercept(&self, outbound: bool, packet: Packet) -> Option<Packet> {
+        if self.enabled()
+            && let Some(handler) = self.handler.get()
+        {
+            return handler(outbound, packet);
+        }
+        Some(packet)
+    }
+}
+
+#[cfg(test)]
 type Socket = Connection<transport::Transport>;
+#[cfg(not(test))]
+type Socket = Connection<PlayTransport>;
+
+#[cfg(not(test))]
+struct PlayTransport {
+    inner: transport::Transport,
+    intercept: Arc<PacketInterceptor>,
+    threshold: i32,
+    bypass: std::cell::Cell<bool>,
+}
+
+#[cfg(not(test))]
+impl std::ops::Deref for PlayTransport {
+    type Target = transport::Transport;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+#[cfg(not(test))]
+impl Read for PlayTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+#[cfg(not(test))]
+impl std::io::Write for PlayTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if !self.intercept.enabled() || self.bypass.get() {
+            self.inner.write_all(buf)?;
+            return Ok(buf.len());
+        }
+        // Connection writes complete batches of play frames here, including
+        // shared prepared chunks, before the transport encrypts the bytes.
+        struct BatchReader<'a>(&'a [u8]);
+        impl Read for BatchReader<'_> {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                self.0.read(out)
+            }
+        }
+        impl std::io::Write for BatchReader<'_> {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                unreachable!("batch is read only")
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut input = Connection::new(BatchReader(buf));
+        input.set_compression(self.threshold);
+        let mut output = Connection::new(io::Cursor::new(Vec::new()));
+        output.set_compression(self.threshold);
+        while !input.stream().0.is_empty() {
+            let packet = input.receive()?;
+            if let Some(packet) = self.intercept.intercept(true, packet) {
+                output.send(packet.id, &packet.payload)?;
+            }
+        }
+        self.inner.write_all(output.stream().get_ref())?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn send_channel_packet(conn: &mut Socket, packet: &Packet, from_pipeline: bool) -> io::Result<()> {
+    #[cfg(not(test))]
+    if from_pipeline {
+        conn.flush_packets()?;
+        conn.stream().bypass.set(true);
+        let result = conn
+            .send(packet.id, &packet.payload)
+            .and_then(|()| conn.flush_packets());
+        conn.stream().bypass.set(false);
+        return result;
+    }
+    let _ = from_pipeline;
+    conn.send(packet.id, &packet.payload)
+}
 
 const BLOCK_UPDATE: u32 = 8;
 const SECTION_BLOCKS_UPDATE: u32 = 86;
@@ -292,7 +410,11 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     let registry = session.registry;
     let pose = player.pose;
     let abilities = player.abilities;
-    let online = matches!(conn.stream(), transport::Transport::Encrypted(_));
+    #[cfg(not(test))]
+    let transport = &conn.stream().inner;
+    #[cfg(test)]
+    let transport = conn.stream();
+    let online = matches!(transport, transport::Transport::Encrypted(_));
     // ClientboundLoginPacket and CommonPlayerSpawnInfo
     let mut login = slot.id.to_be_bytes().to_vec();
     login.push(0);
@@ -1206,6 +1328,23 @@ pub(super) fn run(
         .time
         .as_ref()
         .ok_or_else(|| invalid("world clock is unavailable"))?;
+    let packet_interceptor = slot.packet_interceptor();
+    #[cfg(not(test))]
+    let mut play = {
+        let placeholder =
+            transport::Transport::Local(client.connection.stream().socket().try_clone()?);
+        std::mem::replace(client.connection, Connection::new(placeholder)).map_stream(|inner| {
+            PlayTransport {
+                inner,
+                intercept: packet_interceptor.clone(),
+                threshold: settings.threshold,
+                bypass: std::cell::Cell::new(false),
+            }
+        })
+    };
+    #[cfg(not(test))]
+    let conn = &mut play;
+    #[cfg(test)]
     let conn = client.connection;
     let start = client.start;
     let mut keepalive = client.keepalive;
@@ -1589,8 +1728,8 @@ pub(super) fn run(
                 slot.cancel_kick();
             }
             player.reply_tag_queries(&session);
-            for packet in slot.take_channel_packets() {
-                session.conn.send(packet.id, &packet.payload)?;
+            for (packet, from_pipeline) in slot.take_channel_packets() {
+                send_channel_packet(session.conn, &packet, from_pipeline)?;
                 if matches!(packet.id, 81 | 82) {
                     ConfigurationTasks::track_pack(
                         &mut session.pending_packs,
@@ -1746,6 +1885,9 @@ pub(super) fn run(
                         error
                     }
                 })?;
+                let Some(packet) = packet_interceptor.intercept(false, packet) else {
+                    continue;
+                };
                 if keepalive
                     .remaining(start.elapsed().as_nanos() as i64)
                     .is_zero()
