@@ -552,5 +552,9 @@ fn marked_mushroom_removal_invalidates_light_and_survives_reload() {
         saved.heightmap("WORLD_SURFACE", -8, 40, 384).unwrap(),
         Some(-63)
     );
-    assert!(saved.fluid_post_positions().unwrap().is_empty());
+    assert!(saved.fluid_post_positions().is_none());
+    assert_eq!(
+        saved.fields.get("PostProcessing"),
+        Some(&Tag::List(vec![Tag::List(Vec::new()); SECTIONS]))
+    );
 }
