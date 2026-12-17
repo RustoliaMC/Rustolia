@@ -690,6 +690,8 @@ fn play(
     wait_for_pose(server, &mut peer, arrival.spawn())?;
     let delivered = access.crabgen_metrics().expect("live CrabGen provider");
     eprintln!("Player demand, cold={cold}: {before:?} -> {delivered:?}");
+    let queue = access.peak_stream_queue().expect("live world");
+    eprintln!("Player stream peak at delivery, cold={cold}: {queue}");
     if cold {
         assert!(delivered.terrain_inputs > before.terrain_inputs);
         assert!(delivered.decorated_chunks > before.decorated_chunks);

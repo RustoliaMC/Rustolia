@@ -11,7 +11,7 @@ use crate::registry::RegistrySnapshot;
 use crate::terrain::{CarvedVolume, SurfaceChunk};
 use crabgen_engine::activation::{Column, Planner};
 use crabgen_engine::{
-    ChunkPos as Position, DataPack, References, StartChunk, StateId, Worker, World, WorldId,
+    ChunkPos as Position, References, StartChunk, StateId, Worker, World, WorldId,
 };
 use crabgen_engine::{Operation, Stage, StructureMode, Support, TerrainInputs};
 use std::collections::HashMap;
@@ -45,6 +45,33 @@ pub(super) struct Provider {
 
 fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+#[derive(Debug)]
+struct CacheFailure {
+    root: std::path::PathBuf,
+    source: crabgen_engine::Error,
+}
+
+impl std::fmt::Display for CacheFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CrabGen cache {}: {}", self.root.display(), self.source)
+    }
+}
+
+impl std::error::Error for CacheFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+fn open_cache(root: &Path) -> io::Result<crabgen_engine::DataPack> {
+    crabgen_engine::open_data(root, VERSION).map_err(|source| {
+        invalid(CacheFailure {
+            root: root.to_owned(),
+            source,
+        })
+    })
 }
 
 // Run once before admitting a worker. Graph membership by itself does
@@ -84,11 +111,9 @@ impl Provider {
         instance: u128,
         structures: bool,
     ) -> io::Result<Self> {
-        let data = DataPack::open_for(root, VERSION)
-            .map_err(|e| invalid(format!("CrabGen cache {}: {e}", root.display())))?;
+        let data = open_cache(root)?;
         if data.data_version() != DATA_VERSION
             || i32::try_from(registry.data_version()).ok() != Some(DATA_VERSION)
-            || !data.has_reports()
         {
             return Err(invalid(
                 "expected stock Java 26.3 registry and climate reports",

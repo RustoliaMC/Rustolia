@@ -188,3 +188,31 @@ fn stock_terrain_across_region_boundaries() {
 
 mod history;
 mod performance;
+
+#[test]
+fn cache_failure_keeps_its_engine_and_io_causes() {
+    use std::error::Error as _;
+    let dir = tempfile::tempdir().unwrap();
+    let error = super::open_cache(dir.path()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert!(
+        error
+            .to_string()
+            .contains(&dir.path().display().to_string())
+    );
+    let engine = error
+        .source()
+        .unwrap()
+        .downcast_ref::<crabgen_engine::Error>()
+        .unwrap();
+    assert_eq!(
+        engine.class(),
+        crabgen_engine::ErrorClass::GenerationFailure
+    );
+    let data = engine
+        .source()
+        .unwrap()
+        .downcast_ref::<crabgen_engine::DataError>()
+        .unwrap();
+    assert!(data.source().unwrap().is::<std::io::Error>());
+}

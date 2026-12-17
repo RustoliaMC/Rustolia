@@ -242,6 +242,11 @@ fn run_pass(
         .world_access()
         .crabgen_metrics()
         .expect("mounted CrabGen provider");
+    let queue = server
+        .world_access()
+        .peak_stream_queue()
+        .expect("live world");
+    eprintln!("Pass {pass}, peak stream queue {queue}");
     server.shutdown()?;
     let written = result?;
     check_starts(square, pass, metrics);

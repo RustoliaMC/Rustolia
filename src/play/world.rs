@@ -9,7 +9,7 @@ use crate::datapack::{DataPackLoad, DataPackOverlay};
 use crate::scheduler::{GuardError, GuardOutcome, Scheduler, TickGuard, TickWorld};
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
@@ -459,6 +459,16 @@ impl WorldAccess {
     /// Unbound providers and expired handles return `None`.
     pub fn crabgen_metrics(&self) -> Option<crate::generation::TerrainMetrics> {
         self.world.upgrade()?.save.generator()?.crabgen_metrics()
+    }
+
+    /// Peak accepted terrain and plugin jobs awaiting first worker pickup in
+    /// this world, sampled after each successful send. Expired handles return
+    /// `None`. Failed sends and work past pickup (including tile waits) are
+    /// excluded. Direct handoff counts as one. The single receiver can be
+    /// preempted between dequeue and acknowledgment, so the sample may include
+    /// one job outside the channel's 256 slots. This reads only an atomic.
+    pub fn peak_stream_queue(&self) -> Option<usize> {
+        Some(self.world.upgrade()?.stream_peak.load(Ordering::Relaxed))
     }
 
     pub fn anti_xray(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {
@@ -1515,6 +1525,7 @@ pub(super) struct World {
     function_wake: OnceLock<mpsc::SyncSender<()>>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
+    stream_peak: Arc<AtomicUsize>,
     streaming_closed: AtomicBool,
     simulation_loader: simulation::Loader,
     pub effects: Arc<openers::Effects>,
@@ -2099,6 +2110,7 @@ impl World {
                 function_wake: OnceLock::new(),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
+                stream_peak: Default::default(),
                 streaming_closed: AtomicBool::new(false),
                 simulation_loader: Default::default(),
                 effects,

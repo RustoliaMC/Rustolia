@@ -57,6 +57,9 @@ fn collect(access: &WorldAccess, flight: usize) -> io::Result<(Published, Terrai
     let elapsed = start.elapsed();
     let after = access.crabgen_metrics().expect("live CrabGen provider");
     report(flight, elapsed, &mut waits, after);
+    let queue = access.peak_stream_queue().expect("live world");
+    eprintln!("{flight} in flight, peak stream queue {queue}");
+    assert!((1..=flight).contains(&queue));
     // The nine 5×5 carved windows have a single 7×7 union.
     assert_eq!(after.terrain_inputs - before.terrain_inputs, 49);
     assert_eq!(after.decorated_chunks - before.decorated_chunks, 9);

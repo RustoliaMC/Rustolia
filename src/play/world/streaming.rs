@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::thread::{self, JoinHandle};
 
+mod depth;
 mod limits;
 pub(super) use limits::Permit;
 pub(in crate::play) use limits::{Budget, Limiter};
@@ -104,16 +105,17 @@ pub(super) fn terrain_batch_size() -> usize {
 }
 
 pub(super) struct Worker {
-    input: mpsc::SyncSender<Work>,
+    input: depth::Sender<Work>,
     joins: Vec<JoinHandle<()>>,
     stopped: Arc<AtomicBool>,
     tiles: HashMap<ChunkPos, Weak<Mutex<()>>>,
 }
 
 impl Worker {
-    fn start(level: Weak<World>) -> io::Result<Self> {
+    fn start(world: &Arc<World>) -> io::Result<Self> {
+        let level = Arc::downgrade(world);
         let count = terrain_workers();
-        let (input, queue) = mpsc::sync_channel::<Work>(256);
+        let (input, queue) = depth::channel::<Work>(256, &world.stream_peak);
         let queue = Arc::new(Mutex::new(queue));
         let encoded = Arc::new(Mutex::new(EncodedCache::default()));
         let mut pool = Self {
@@ -732,7 +734,7 @@ impl World {
             return Ok(None);
         }
         if slot.is_none() {
-            *slot = Some(Worker::start(Arc::downgrade(self))?);
+            *slot = Some(Worker::start(self)?);
         }
         let pool = slot.as_mut().unwrap();
         pool.tiles.retain(|_, tile| tile.strong_count() != 0);
@@ -781,9 +783,9 @@ impl World {
                     return Err(io::Error::other("terrain worker is closed"));
                 }
                 if slot.is_none() {
-                    *slot = Some(Worker::start(Arc::downgrade(self))?);
+                    *slot = Some(Worker::start(self)?);
                 }
-                slot.as_ref()
+                slot.as_mut()
                     .unwrap()
                     .input
                     .try_send(Work::Plugin(Box::new(work)))
