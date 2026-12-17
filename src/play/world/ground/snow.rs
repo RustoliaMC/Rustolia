@@ -1,12 +1,11 @@
 use super::*;
-use crate::play::roster::snow_top;
+use crate::registry::CollisionBox;
 
 impl Ground {
-    pub(in crate::play::world) fn raise_snow(
+    pub(in crate::play::world) fn push_entities_up(
         &self,
         cells: impl Iterator<Item = ChunkPos>,
-        pos: [i32; 3],
-        layers: u8,
+        height_at: impl Fn(CollisionBox) -> Option<f64>,
     ) {
         let mut state = self.state.lock().unwrap();
         let State {
@@ -20,7 +19,9 @@ impl Ground {
             // re-enters the chunk list, even with unchanged X and Z.
             if let Some(list) = items.get_mut(&cell) {
                 for i in 0..list.len() {
-                    if let Some(height) = snow_top(pos, layers, list[i].bounds()) {
+                    if !list[i].is_removed()
+                        && let Some(height) = height_at(list[i].bounds())
+                    {
                         let item = &mut Arc::make_mut(list)[i];
                         let before = item.pos();
                         item.raise_to(height);
@@ -32,7 +33,9 @@ impl Ground {
             }
             if let Some(list) = orbs.get_mut(&cell) {
                 for i in 0..list.len() {
-                    if let Some(height) = snow_top(pos, layers, list[i].bounds()) {
+                    if !list[i].is_removed()
+                        && let Some(height) = height_at(list[i].bounds())
+                    {
                         let orb = &mut Arc::make_mut(list)[i];
                         let before = orb.pos();
                         orb.raise_to(height);
@@ -72,7 +75,9 @@ fn snow_lifts_ground_entities_across_a_section_at_a_chunk_seam() -> io::Result<(
         }
         state.add_orb(Orb::new(orb, [7; 16], 3, [48.125, 64., 40.5], motion)?);
     }
-    ground.raise_snow([CENTER, east].into_iter(), [47, 64, 40], 2);
+    ground.push_entities_up([CENTER, east].into_iter(), |body| {
+        crate::play::roster::snow_top([47, 64, 40], 2, body)
+    });
     let after = ground.snapshot(east, 0);
     assert_eq!(after.items[&item].pos(), [48.0625, 64.125, 40.5]);
     assert_eq!(after.items[&item].motion(), motion);

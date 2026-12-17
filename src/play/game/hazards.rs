@@ -519,4 +519,50 @@ mod tests {
         c.tick();
         assert_eq!(c.apply(1.), Some((1., true)));
     }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn stronger_hits_apply_only_the_player_damage_delta() -> io::Result<()> {
+        use std::io::Cursor;
+
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+        world.registry = Some(registry.clone());
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "Fighter".into(),
+            id: [8; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let settings = PlaySettings::default();
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            abilities: PlayerAbilities::new(GameMode::Survival),
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        player.hurt(&mut session, "generic", 2.)?;
+        assert_eq!(player.life.state.health, 18.);
+        for _ in 0..9 {
+            player.life.cooldown.tick();
+        }
+        player.hurt(&mut session, "generic", 5.)?;
+        assert_eq!(player.life.state.health, 15.);
+        assert_eq!(player.life.cooldown.remaining, 11);
+        player.hurt(&mut session, "generic", 4.)?;
+        assert_eq!(player.life.state.health, 15.);
+        player.life.cooldown.tick();
+        player.hurt(&mut session, "generic", 2.)?;
+        assert_eq!(player.life.state.health, 13.);
+        assert_eq!(player.life.cooldown.remaining, 20);
+        drop(session);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 }

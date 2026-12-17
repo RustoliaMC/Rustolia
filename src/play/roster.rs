@@ -47,7 +47,7 @@ use crate::random::{LegacyRandomSource, RandomSource};
 use crate::region::RegionId;
 use crate::scheduler::TickWorld;
 use crate::status::{ListedPlayer, StatusPlayers};
-pub(super) use snow::{SnowLift, snow_top};
+pub(super) use snow::{BlockLift, snow_top};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Weak, mpsc};
@@ -130,7 +130,7 @@ pub(super) enum MobContact {
 pub(super) const THROWN_CAPACITY: usize = 32;
 // A stationary player's footprint spans at most four snow columns,
 // each with seven possible new collision layers.
-pub(super) const SNOW_CAPACITY: usize = 32;
+pub(super) const BLOCK_LIFT_CAPACITY: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChatVisibility {
@@ -404,7 +404,7 @@ pub(super) struct Peer {
     thrown: mpsc::SyncSender<ThrownImpact>,
     pearl: mpsc::SyncSender<PearlDelivery>,
     splash: mpsc::SyncSender<Splash>,
-    snow: mpsc::SyncSender<SnowLift>,
+    block_lift: mpsc::SyncSender<BlockLift>,
     effects: Arc<effects::Inbox>,
     spawnpoint: Arc<Mutex<spawnpoint::Mailbox>>,
 }
@@ -1877,7 +1877,7 @@ impl Roster {
         let (pearl, pearls) = mpsc::sync_channel(THROWN_CAPACITY);
         let (thrown, thrown_impacts) = mpsc::sync_channel(THROWN_CAPACITY);
         let (splash, splashes) = mpsc::sync_channel(THROWN_CAPACITY);
-        let (snow, snow_lifts) = mpsc::sync_channel(SNOW_CAPACITY);
+        let (block_lift, block_lifts) = mpsc::sync_channel(BLOCK_LIFT_CAPACITY);
         let effects = Arc::new(effects::Inbox::default());
         let spawnpoint = Arc::new(Mutex::new(spawnpoint::Mailbox::default()));
         let distances = Arc::new(distances::Distances::new(world));
@@ -1948,7 +1948,7 @@ impl Roster {
                 thrown,
                 pearl,
                 splash,
-                snow,
+                block_lift,
                 effects: effects.clone(),
                 spawnpoint: spawnpoint.clone(),
             },
@@ -1986,7 +1986,7 @@ impl Roster {
             thrown_impacts,
             pearls,
             splashes,
-            snow_lifts,
+            block_lifts,
             effects: effects::Receiver(RefCell::new(effects)),
             spawnpoint,
             roster: self.clone(),
@@ -2089,7 +2089,7 @@ pub(super) struct Slot {
     pub thrown_impacts: mpsc::Receiver<ThrownImpact>,
     pub pearls: mpsc::Receiver<PearlDelivery>,
     pub splashes: mpsc::Receiver<Splash>,
-    pub snow_lifts: mpsc::Receiver<SnowLift>,
+    pub block_lifts: mpsc::Receiver<BlockLift>,
     pub effects: effects::Receiver,
     spawnpoint: Arc<Mutex<spawnpoint::Mailbox>>,
     pub(super) roster: Roster,
@@ -2166,7 +2166,7 @@ impl Slot {
             while self.mob_strikes.try_recv().is_ok() {}
             while self.thrown_impacts.try_recv().is_ok() {}
             while self.splashes.try_recv().is_ok() {}
-            while self.snow_lifts.try_recv().is_ok() {}
+            while self.block_lifts.try_recv().is_ok() {}
             if let Some(staged) = self.staged.lock().unwrap().as_mut() {
                 staged.body_revision = staged.body_revision.wrapping_add(1);
             }

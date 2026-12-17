@@ -5,6 +5,7 @@ use crate::{
     noise::{Noise, NoiseStack, NormalNoise},
     phys::{BlockPos, Direction},
     random::XoroshiroRandomSource,
+    registry::RegistrySnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -295,7 +296,7 @@ const NEIGHBORS: [[i32; 2]; 8] = [
     [-1, -1],
 ];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Blender {
     data: BTreeMap<[i32; 2], Arc<BlendingData>>,
     height_order: Vec<[i32; 2]>,
@@ -440,6 +441,7 @@ impl Blender {
                 if let Some(sample) = data.biomes[i]
                     .as_ref()
                     .and_then(|column| column.get((y - data.min_section * 4) as usize))
+                    .filter(|sample| !sample.is_empty())
                 {
                     let [dx, dz] = [(x - cx * 4 - dx) as f32, (z - cz * 4 - dz) as f32];
                     let distance = (dx * dx + dz * dz).sqrt();
@@ -462,6 +464,31 @@ impl Blender {
     ) -> String {
         self.blend_biome(quart)
             .map_or_else(|| otherwise(quart), str::to_owned)
+    }
+
+    pub(crate) fn blend_quart_biomes(
+        &self,
+        [cx, cz]: [i32; 2],
+        min_section: i32,
+        biomes: &mut [[u32; 64]],
+        registry: &RegistrySnapshot,
+    ) {
+        for (section, row) in biomes.iter_mut().enumerate() {
+            for (index, id) in row.iter_mut().enumerate() {
+                let i = index as i32;
+                let quart = [
+                    cx * 4 + (i & 3),
+                    (min_section + section as i32) * 4 + (i >> 4),
+                    cz * 4 + ((i >> 2) & 3),
+                ];
+                if let Some(old) = self
+                    .blend_biome(quart)
+                    .and_then(|name| registry.id("minecraft:worldgen/biome", name))
+                {
+                    *id = old;
+                }
+            }
+        }
     }
 
     pub fn blocks_carving(&self, [x, y, z]: BlockPos) -> bool {
@@ -578,6 +605,9 @@ fn height_to_offset(height: f64) -> f64 {
 
 // The Java chunk map visits key zero first, then occupied hash slots in reverse.
 fn fastutil_order(insertions: &[[i32; 2]]) -> Vec<[i32; 2]> {
+    if insertions.is_empty() {
+        return Vec::new();
+    }
     fn key([x, z]: [i32; 2]) -> u64 {
         u64::from(x as u32) | (u64::from(z as u32) << 32)
     }

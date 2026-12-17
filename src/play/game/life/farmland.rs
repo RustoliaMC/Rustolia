@@ -1,5 +1,5 @@
 use super::*;
-use crate::play::world::farming::trample;
+use crate::play::world::farming::{dirt_lift, trample};
 
 impl Player {
     pub(super) fn landing_farmland(
@@ -42,26 +42,24 @@ impl Player {
         {
             return Ok(());
         }
-        let [x, y, z] = pos.map(f64::from);
-        let raised = crate::registry::CollisionBox {
-            min: [x, y + 0.9375, z],
-            max: [x + 1., y + 1., z + 1.],
-        };
-        if !self.dead() && self.geometry().body(self.pose.pos).intersects(&raised) {
-            self.push_up(session, y + 1.)?;
+        // The landing pose may still be local to this connection.
+        if !self.dead()
+            && let Some(top) = dirt_lift(pos, self.geometry().body(self.pose.pos))
+        {
+            self.push_up(session, top)?;
         }
         Ok(())
     }
 
-    pub(super) fn snow_lifts(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+    pub(super) fn block_lifts(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         // The owner saw an earlier player pose. Recheck contact before
         // opening any new teleport.
         let mut top = self.pose.pos[1];
         for lift in session
             .slot
-            .snow_lifts
+            .block_lifts
             .try_iter()
-            .take(roster::SNOW_CAPACITY)
+            .take(roster::BLOCK_LIFT_CAPACITY)
         {
             if self.waiting
                 || self.dead()
@@ -74,7 +72,7 @@ impl Player {
             }
             let current = self.geometry().body(self.pose.pos);
             match lift {
-                roster::SnowLift::Published { pos, layers } => {
+                roster::BlockLift::Published { pos, layers } => {
                     let Some(state) = session.view.block(pos) else {
                         continue;
                     };
@@ -85,14 +83,24 @@ impl Player {
                         top = top.max(height);
                     }
                 }
-                roster::SnowLift::BeforeForm {
+                roster::BlockLift::Dirt { pos } => {
+                    if session
+                        .view
+                        .block(pos)
+                        .is_some_and(|state| *state.name() == "minecraft:dirt")
+                        && let Some(height) = dirt_lift(pos, current)
+                    {
+                        top = top.max(height);
+                    }
+                }
+                roster::BlockLift::BeforeForm {
                     body,
                     top: height,
                     revision,
                 } => {
                     // A cancelled proposal leaves no block to recheck.
                     // Retain its lift only for the same uninterrupted pose.
-                    if current == body && session.slot.current_snow_contact(revision) {
+                    if current == body && session.slot.current_lift_contact(revision) {
                         top = top.max(height);
                     }
                 }
@@ -124,7 +132,7 @@ impl Player {
 
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]
-fn live_snow_lifts_recheck_the_surface_and_send_one_relative_teleport() -> io::Result<()> {
+fn live_snow_and_dirt_lifts_recheck_the_surface_and_send_one_relative_teleport() -> io::Result<()> {
     use std::io::Cursor;
 
     let dir = tempfile::tempdir()?;
@@ -171,25 +179,25 @@ fn live_snow_lifts_recheck_the_surface_and_send_one_relative_teleport() -> io::R
     session.refresh(&player)?;
     player.pose = at;
     session.refresh(&player)?;
-    player.snow_lifts(&mut session)?;
+    player.block_lifts(&mut session)?;
     assert!(!player.waiting, "old lift survived leaving and returning");
     actors.raise_snow(pos, 2);
     assert!(world.set_block(&session.view, pos, snow("3"))?);
-    player.snow_lifts(&mut session)?;
+    player.block_lifts(&mut session)?;
     assert!(!player.waiting, "superseded layer");
     actors.raise_snow(pos, 3);
     slot.set_mob_active(false);
     actors.raise_snow(pos, 3);
-    assert!(slot.snow_lifts.try_recv().is_err(), "inactive player");
+    assert!(slot.block_lifts.try_recv().is_err(), "inactive player");
     slot.set_mob_active(true);
     actors.raise_snow(pos, 3);
     player.pose.pos[0] += 1.;
-    player.snow_lifts(&mut session)?;
+    player.block_lifts(&mut session)?;
     assert!(!player.waiting, "player already moved");
     player.pose = at;
     actors.raise_snow(pos, 3);
     actors.raise_snow(pos, 3);
-    player.snow_lifts(&mut session)?;
+    player.block_lifts(&mut session)?;
     assert!(player.waiting);
     assert_eq!(player.pose.pos, [40.5, 64.25, 40.5]);
     assert_eq!(player.confirmed, Some(at));
@@ -246,12 +254,33 @@ fn live_snow_lifts_recheck_the_surface_and_send_one_relative_teleport() -> io::R
         if layers == 5 {
             assert!(world.set_block(&session.view, pos, snow("2"))?);
         }
-        player.snow_lifts(&mut session)?;
+        player.block_lifts(&mut session)?;
         assert!(player.waiting);
         assert_eq!(player.teleport, u32::from(layers - 1));
         assert_eq!(player.pose.pos[1], height);
         acknowledge(&mut player, &mut session)?;
     }
+
+    player.pose.pos[1] = 64.9375;
+    session.refresh(&player)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !actors
+        .mob_targets()
+        .iter()
+        .any(|t| t.pos == player.pose.pos)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "missing player pose before dirt lift"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(world.set_block(&session.view, pos, BlockState::new("minecraft:dirt"))?);
+    actors.raise_dirt(pos);
+    player.block_lifts(&mut session)?;
+    assert!(player.waiting);
+    assert_eq!(player.pose.pos[1], 65.);
+    acknowledge(&mut player, &mut session)?;
     executor.shutdown().unwrap();
     Ok(())
 }

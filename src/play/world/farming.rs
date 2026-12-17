@@ -77,6 +77,7 @@ mod snow;
 #[cfg(test)]
 mod snow_comparison;
 mod soil;
+pub(in crate::play) use soil::dirt_lift;
 pub(super) use soil::solid as legacy_solid;
 mod splash;
 pub(super) use splash::{douse_candle, douse_water};
@@ -306,6 +307,7 @@ struct Batch {
     plant_ticks: Vec<(Pos, &'static str, i32)>,
     happy: Vec<Pos>,
     snow_lifts: Vec<(Pos, u8)>,
+    dirt_lifts: Vec<Pos>,
     deferred_ice: Vec<Pos>,
 }
 
@@ -411,6 +413,23 @@ impl Batch {
         }
         for (pos, layers) in self.snow_lifts {
             sim.players.raise_snow(pos, layers);
+        }
+        for pos in self.dirt_lifts {
+            if chunks[&cell(pos)]
+                .chunk
+                .read()
+                .unwrap()
+                .block(pos[0], pos[1], pos[2])
+                .is_some_and(|state| *state.name() == "minecraft:dirt")
+            {
+                sim.push_entities_up(
+                    ground,
+                    pos,
+                    |key| chunks.get(&key).is_some_and(|c| c.editable && !c.copied),
+                    |body| dirt_lift(pos, body),
+                );
+                sim.players.raise_dirt(pos);
+            }
         }
         if !self.items.is_empty() {
             ground.publish(self.items);
@@ -699,7 +718,7 @@ impl<'a> Patch<'a> {
         };
         if *state.name() == "minecraft:fire" || *state.name() == "minecraft:soul_fire" {
             fire::update_shape(self, pos, &state)?;
-        } else if *state.name() == "minecraft:farmland" {
+        } else if *state.name() == "minecraft:farmland" || *state.name() == soil::DIRT_PATH {
             soil::survival(self, pos, &state)?;
         } else if plant::survives(self, pos, &state)? {
             if *state.name() == "minecraft:attached_melon_stem"

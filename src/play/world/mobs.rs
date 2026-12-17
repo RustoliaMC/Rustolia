@@ -571,11 +571,8 @@ impl Simulation {
         {
             let groups = self.state.lock().unwrap();
             for group in keys.iter().filter_map(|k| groups.by_chunk.get(k)) {
-                for mob in group
-                    .iter()
-                    .filter(|m| m.health > 0. && m.kind != Kind::Bat)
-                {
-                    scan.visit(mob.body(mob.pose.pos), true, || {
+                for mob in group.iter().filter(|m| m.health > 0.) {
+                    scan.visit_living(mob.kind.id(), false, mob.body(mob.pose.pos), || {
                         Some(crate::play::PlateEntity::Mob(
                             mob.id,
                             crate::play::HitMob {
@@ -592,10 +589,12 @@ impl Simulation {
         {
             let stands = self.stands.lock().unwrap();
             for stand in keys.iter().filter_map(|k| stands.get(k)).flatten() {
-                if stand.appearance.marker() {
-                    continue;
-                }
-                scan.visit(stand.body(), true, || Some(stand.contact_actor()));
+                scan.visit_living(
+                    "minecraft:armor_stand",
+                    stand.appearance.marker(),
+                    stand.body(),
+                    || Some(stand.contact_actor()),
+                );
             }
         }
         {
@@ -2137,7 +2136,7 @@ impl Simulation {
                             );
                         }
                         if let Some(pos) = self.landing(&mut mob, source, &block) {
-                            landings.push((mob.pose.chunk(), mob.id, pos));
+                            landings.push(pos);
                         }
                         if !matches!(mob.kind, Kind::Turtle | Kind::Bat)
                             && mob.pose.grounded
@@ -2457,17 +2456,6 @@ impl Simulation {
             Some(guard)
         };
         grazing.publish(self, chunks);
-        for (cell, id, pos) in landings {
-            if farming::trample_soil(self, chunks, ground, pos)?
-                && let Some(mob) = next
-                    .get_mut(&cell)
-                    .and_then(|members| members.iter_mut().find(|m| m.id == id))
-            {
-                // pushEntitiesUp raises an entity standing on farmland's 15/16 top.
-                mob.pose.pos[1] = mob.pose.pos[1].max(f64::from(pos[1] + 1));
-            }
-        }
-        cauldrons.publish(self, chunks)?;
         let mut state = self.state.lock().unwrap();
         for mut mob in removed {
             if let Some(copper) = &mut mob.copper {
@@ -2489,6 +2477,12 @@ impl Simulation {
         self.portals.depart(&mut state, departures);
         self.publish_silverfish(state, silverfish);
         drop(publication);
+        // Publish movement before trampling so the lift sees every current
+        // pose, including other mobs standing on the same block.
+        for pos in landings {
+            farming::trample_soil(self, chunks, ground, pos)?;
+        }
+        cauldrons.publish(self, chunks)?;
         for action in wither_actions {
             self.wither_action(chunks, live, ground, flow, action)?;
         }

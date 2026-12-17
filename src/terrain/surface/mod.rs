@@ -11,6 +11,7 @@ use crate::climate::{BiomeZoom, ClimateSampler};
 use crate::noise::Noise;
 use crate::random::{LegacyPositionalRandomFactory, XoroshiroPositionalRandomFactory};
 use crate::registry::RegistrySnapshot;
+use crate::worldgen_density::blending::Blender;
 use read::invalid;
 use rule::{Anchor, Condition, Context, Rule};
 use std::io;
@@ -122,6 +123,17 @@ impl SurfaceSampler {
         biomes: &[[u32; 64]],
         beard: &super::structure::Beardifier,
     ) -> io::Result<SurfaceChunk> {
+        self.shaped_chunk_with_blending([cx, cz], climate, biomes, beard, None)
+    }
+
+    pub(crate) fn shaped_chunk_with_blending(
+        &self,
+        [cx, cz]: [i32; 2],
+        climate: &ClimateSampler<'_>,
+        biomes: &[[u32; 64]],
+        beard: &super::structure::Beardifier,
+        blending: Option<(&Blender, &RegistrySnapshot)>,
+    ) -> io::Result<SurfaceChunk> {
         let settings = self.settings();
         let section_count = biomes.len();
         if !(settings.height / 16..=24).contains(&section_count) {
@@ -134,7 +146,8 @@ impl SurfaceSampler {
         {
             return Err(invalid("invalid terrain biome id"));
         }
-        if self.sampler.islands.is_some()
+        if blending.is_none()
+            && self.sampler.islands.is_some()
             && climate.end_ids().is_some()
             && matches!(self.rule,Rule::Block(id) if id==self.id(BaseBlock::EndStone))
             && biomes
@@ -155,22 +168,31 @@ impl SurfaceSampler {
         }
         let mut neighbors: [Vec<[u32; 64]>; 9] = Default::default();
         let min_y = settings.min_y >> 2;
-        self.shaped_with_quarts(cx, cz, beard, |[qx, qy, qz]| {
-            let (x, z) = (qx >> 2, qz >> 2);
-            let sections = if x == cx && z == cz {
-                biomes
-            } else {
-                let index = ((x - cx + 1) + (z - cz + 1) * 3) as usize;
-                let entries = &mut neighbors[index];
-                if entries.is_empty() {
-                    entries.resize(section_count, [0; 64]);
-                    climate.resolver().fill_chunk(x, z, min_y >> 2, entries);
-                }
-                entries
-            };
-            let y = (qy - min_y).clamp(0, section_count as i32 * 4 - 1) as usize;
-            sections[y >> 2][(y & 3) * 16 + (qz & 3) as usize * 4 + (qx & 3) as usize]
-        })
+        self.shaped_with_quarts(
+            cx,
+            cz,
+            beard,
+            blending.map(|(blender, _)| blender),
+            |[qx, qy, qz]| {
+                let (x, z) = (qx >> 2, qz >> 2);
+                let sections = if x == cx && z == cz {
+                    biomes
+                } else {
+                    let index = ((x - cx + 1) + (z - cz + 1) * 3) as usize;
+                    let entries = &mut neighbors[index];
+                    if entries.is_empty() {
+                        entries.resize(section_count, [0; 64]);
+                        climate.resolver().fill_chunk(x, z, min_y >> 2, entries);
+                        if let Some((blender, registry)) = blending {
+                            blender.blend_quart_biomes([x, z], min_y >> 2, entries, registry);
+                        }
+                    }
+                    entries
+                };
+                let y = (qy - min_y).clamp(0, section_count as i32 * 4 - 1) as usize;
+                sections[y >> 2][(y & 3) * 16 + (qz & 3) as usize * 4 + (qx & 3) as usize]
+            },
+        )
     }
 
     fn height(&self, column: &[u32]) -> i32 {
@@ -194,7 +216,23 @@ impl SurfaceSampler {
         cz: i32,
         quart: impl FnMut([i32; 3]) -> u32,
     ) -> io::Result<SurfaceChunk> {
-        self.shaped_with_quarts(cx, cz, &super::structure::Beardifier::default(), quart)
+        self.chunk_with_quarts_and_blending(cx, cz, quart, None)
+    }
+
+    pub(crate) fn chunk_with_quarts_and_blending(
+        &self,
+        cx: i32,
+        cz: i32,
+        quart: impl FnMut([i32; 3]) -> u32,
+        blender: Option<&Blender>,
+    ) -> io::Result<SurfaceChunk> {
+        self.shaped_with_quarts(
+            cx,
+            cz,
+            &super::structure::Beardifier::default(),
+            blender,
+            quart,
+        )
     }
 
     fn shaped_with_quarts(
@@ -202,6 +240,7 @@ impl SurfaceSampler {
         cx: i32,
         cz: i32,
         beard: &super::structure::Beardifier,
+        blender: Option<&Blender>,
         mut quart: impl FnMut([i32; 3]) -> u32,
     ) -> io::Result<SurfaceChunk> {
         if cx.unsigned_abs() > crate::terrain::MAX_CARVED_CHUNK
@@ -218,7 +257,9 @@ impl SurfaceSampler {
             }
         };
         let TerrainSettings { min_y, height, .. } = self.settings();
-        let base = self.sampler.base_chunk_with_beardifier(cx, cz, beard);
+        let base = self
+            .sampler
+            .base_chunk_with_blending(cx, cz, beard, blender);
         let mut states = base
             .iter()
             .map(|cell| self.id(cell.block))
