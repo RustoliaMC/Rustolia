@@ -1150,3 +1150,6 @@ impl TerrainDecorator {
         Ok((volume, nests, data.treasure))
     }
 }
+
+#[cfg(test)]
+mod chamber_plan;

@@ -8,6 +8,8 @@ use crabgen_engine::{
 };
 use std::{collections::HashSet, time::Instant};
 
+mod recovery;
+
 struct Column {
     volume: CarvedVolume,
     floor: GenerationFloor,

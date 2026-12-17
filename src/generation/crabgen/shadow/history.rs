@@ -9,6 +9,8 @@ use crate::{
 };
 use std::io::{BufWriter, Write};
 
+mod recovery;
+
 type Pos = [i32; 3];
 
 struct Trial {
@@ -705,3 +707,5 @@ fn replay_recording(center: ChunkPos, seed: i64, prefix: &str) -> io::Result<()>
     }
     Ok(())
 }
+
+mod chamber_plan;

@@ -552,3 +552,20 @@ impl<'a> StructurePlan<'a> {
         Ok(beard)
     }
 }
+
+// Fractional entity positions can cross a chunk seam after rotation;
+// a trial with resident or feature templates would need additional routing.
+#[cfg(test)]
+impl VillageStart<'_> {
+    pub(in crate::terrain) fn chamber_local(&self) -> bool {
+        self.pieces.iter().all(|piece| {
+            let element = &self.catalog.elements[piece.element];
+            std::iter::once(&element.name)
+                .chain(element.overlays.iter().map(|(name, _)| name))
+                .all(|name| {
+                    let shape = &self.catalog.shapes[name];
+                    shape.entities.is_empty() && shape.feature.is_none()
+                })
+        })
+    }
+}

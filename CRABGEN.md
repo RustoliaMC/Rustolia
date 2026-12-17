@@ -1,6 +1,6 @@
 # Live Java 26.3 terrain
 
-This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/engine.md)
+This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/engine.md)
 for **new, unblended terrain** in the normal Overworld with structures
 enabled or disabled. Cargo pins the revision and enables only the Java 26.3 provider.
 The engine runs in Rustolia's generation workers. It does not start a JVM,
@@ -15,7 +15,7 @@ test worlds while evaluating this branch.
    with `scripts/start-rustolia.sh --prepare-only` in a shell with Bash,
    Cargo and JDK 25. The host still needs its snapshots for later stages.
 2. In a separate CrabGen checkout at the revision in
-   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/version-data.md).
+   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/version-data.md).
    Place your stock bundle at `test/vanilla/vanilla26.3server.jar`. From
    that checkout run the following with Python 3.10+ and JDK 25 available.
 
@@ -89,7 +89,7 @@ calculation selects quart (43141, 13, 73). A different distance sum
 order can change both X and Y.
 
 For icebergs on the bound path, keep both random draws that make a
-53-bit double. Reuse the [bounded rotation](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/icebergs.md)
+53-bit double. Reuse the [bounded rotation](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/icebergs.md)
 for each ellipse. A one-bit change at an ellipse boundary can shift
 the following random draws.
 
@@ -145,25 +145,25 @@ The owner discards any idle fluid cache so the revised saved ticks load
 together. Active queues and visible changes requiring client updates
 remain deferred. This does not retroactively activate saved worlds.
 
-This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/activation-26.3.md)
+This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/activation-26.3.md)
 covers confined source water, supported solid blocks, gravel, sand and
-attached glow lichen. [Wet lichen, grass and snow](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/wet-26.3.md)
+attached glow lichen. [Wet lichen, grass and snow](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/wet-26.3.md)
 have separate support checks. A waterlogged lichen can support confined
 water nearby and request its own water tick. Unsupported snow or a
-changed grass state still defers the column. [Confined lava](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/supports-26.3.md)
+changed grass state still defers the column. [Confined lava](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/supports-26.3.md)
 needs five blocked spread directions. A wet face, unknown support or
-flowing lava keeps its marks. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/activation-bubble-26.3.md)
+flowing lava keeps its marks. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/activation-bubble-26.3.md)
 can also install downward columns over magma. A repeated mark
 can revisit a newly written column and queue both a bubble block tick
 and a water tick. The two requests use separate keys. The host checks the
 before and after states, their support, all affected positions and the
 ordered tick requests on private images before publication. A
-[boundary column](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/bubble-edge-26.3.md) can schedule water,
+[boundary column](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/bubble-edge-26.3.md) can schedule water,
 gravel or sand in a linked neighbor. Missing destinations, unknown
 callbacks and unsupported transitions keep the original marks.
 Queue planning does not run any scheduled ticks.
 
-An [enclosed water opening](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/water-26.3.md)
+An [enclosed water opening](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/water-26.3.md)
 can receive one level of flowing water. Host staging verifies the
 original twelve cells, a single marked source, an unmarked interior
 target, the ordered requests and prior queue keys. The normal setter
@@ -172,7 +172,7 @@ structure-free square the owner at (1027, 1031) matched all four
 frozen trials for states, biomes, marks and both queues. This includes
 three incoming ticks from the east. Other geometries can remain pending.
 
-[Dry glow lichen](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/lichen-26.3.md)
+[Dry glow lichen](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/lichen-26.3.md)
 can lose a face when the supporting block is air. The planner reads
 all six neighbors of the marked position. Later marks see the reduced
 state. Staging rejects new faces and waterlogged changes. Partial loss
@@ -183,7 +183,7 @@ northern neighbor (1022, 1028), with a repeated visit at Y −30.
 
 Fresh mushroom patches provisionally allow dark placement over solid
 supports. They record a mark at each successful write. The
-[lit transition](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/mushroom-26.3.md#rust-survival-check)
+[lit transition](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/mushroom-26.3.md#rust-survival-check)
 checks marked mushrooms against raw sky and block light from the same
 3 × 3 snapshot. Failed checks replace the mushroom with air when all
 neighbor callbacks are supported.
@@ -311,7 +311,7 @@ after the last holder retires. A pin withdrawal can allow in-flight work
 to finish. Replacing an already published edited holder remains open.
 
 For the pre-decoration comparison, capture `pilot negative square zero`
-with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/reference-26.3.md).
+with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/reference-26.3.md).
 Set `CRABGEN_TERRAIN_263` to the absolute output directory containing
 `pilot.bin` and its companion files, then run the isolated library tests.
 
@@ -331,7 +331,7 @@ both the temporary save and server properties. Include the structure
 snapshots from [the snapshot manifest](scripts/rustolia-snapshots.sh).
 Set `RUSTOLIA_DATA_DIR` to their parent if they are outside the usual
 location. Set `CRABGEN_STRUCTURES_263` to the directory containing
-`trial.structures.nbt` from the [26.3 stock controls](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/structures-26.3.md)
+`trial.structures.nbt` from the [26.3 stock controls](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/structures-26.3.md)
 for complete start and reference comparison. Without that optional
 capture, the test checks selected fields, the vault and piece count.
 Set `CRABGEN_TRIAL_CAPTURE_263` to a new directory under `target/` to
@@ -387,8 +387,8 @@ measure agreement with stock.
 
 ## Public engine contract
 
-Use the [0.2 generation contract](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/integration-contract.md)
-and the [engine-only consumer](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/crates/crabgen-reference/src/main.rs)
+Use the [0.2 generation contract](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/integration-contract.md)
+and the [engine-only consumer](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/crates/crabgen-reference/src/main.rs)
 at this branch's Cargo revision. The adapter checks capabilities at
 binding before admitting workers, including the required structure
 operations. It accepts partial activation and calls the bound planner
@@ -428,7 +428,7 @@ cargo test --locked --release -p rustolia --test crabgen_live -- --ignored --ski
 
 ## Adjacent tree histories
 
-The [stock forest comparison](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/forest-26.3.md)
+The [stock forest comparison](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/forest-26.3.md)
 covers two sources of leaf litter in seed-zero terrain. Run the host
 control with the same version data and terrain inputs as the other
 shadow tests.
@@ -556,7 +556,7 @@ orders. The live server still has to coordinate neighboring source history.
 
 Use the verified 26.3 cache and registry and the terrain control directory
 from the [contract tests](#adjacent-tree-histories). Recheck the
-[stock positions and source order](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/trial-window-26.3.md#chamber-order-controls)
+[stock positions and source order](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/trial-window-26.3.md#chamber-order-controls)
 independently. The host tests use seed 12345 around (1022, 1029).
 
 ```powershell
@@ -593,3 +593,45 @@ Run the comparison from CrabGen with
 The host writes pre-activation blocks, quart samples and raw block
 requests. The stock saves include promotion. Keep the difference in
 stages visible when interpreting the comparison.
+
+## Recovering a private boundary
+
+The optional engine recovery API is exercised by the host tests. A
+live owner still needs authenticated history and a snapshot of the
+placement inputs. There is no recovery of server state from user saves.
+Use the seed-zero forest controls and set `CRABGEN_ORDER_263` as for
+the [observed order tests](#adjacent-tree-histories).
+
+```powershell
+cargo test --locked --release -p rustolia --lib feature_recovery_across_eastward_eviction -- --ignored --nocapture --test-threads=1
+```
+
+After 49 feature sources, the test drops 18 private inputs along the
+eastern edge. The two recorded orders recover them using 46 and 38
+source visits respectively. The x-fast control needs all 49. Continue
+with seven new visits. Compare all 27 returned columns with serial
+placement, then restore and compare all 90 after a second eviction.
+The comparison includes ordered effects. Recovery cannot publish
+writes, re-enqueue requests or advance the host's committed prefix.
+
+## Shared placement around one trial chamber
+
+Use the registry, terrain tables and prepared data above. Extract
+both recordings using [the chamber controls](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/trial-window-26.3.md#reproduce-the-chamber-controls).
+Set `$base` to CrabGen's absolute `test/runs` directory and choose
+a fresh capture directory.
+
+```powershell
+$env:CRABGEN_CHAMBER_ORDER_263 = "$base/live263/chamber-order/evidence"
+$env:CRABGEN_CHAMBER_CAPTURE_263 = Join-Path (Get-Location) "target/probes/chamber-control"
+cargo test --locked --release -p rustolia --lib observed_chamber_feature_orders -- --ignored --nocapture --test-threads=1
+```
+
+For seed 12345 at (1022, 1029), run 49 complete host feature visits
+on one 9 × 9 grid per recording. Both traces must have exactly one
+trial chamber reference at each source. Other starts, mineshafts
+and pending template spawns fall outside this control. Each capture
+includes the 25 inner previews before activation, their blocks, quart
+biomes and raw block requests. CrabGen's public `FeaturePlan` continues
+to require structures off. This test calls the existing Rustolia
+structure implementation and leaves production scheduling unchanged.
