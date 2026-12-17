@@ -133,6 +133,7 @@ struct State {
 pub struct OreDecorator {
     seed: i64,
     zoom: BiomeZoom,
+    crabgen_zoom: crabgen_engine::BiomeZoom,
     min_y: i32,
     noise_height: usize,
     height: usize,
@@ -880,7 +881,13 @@ impl Grid<'_, '_> {
     }
 
     fn biome(&self, pos: [i32; 3]) -> usize {
-        let [x, y, z] = self.decorator.zoom.quart(pos);
+        // Only bound 26.3 replay supplies paired terrain and generation floors.
+        // Use the direct BiomeManager sum order for its placement filters.
+        let [x, y, z] = if self.generation_floors.is_empty() {
+            self.decorator.zoom.quart(pos)
+        } else {
+            self.decorator.crabgen_zoom.source(pos)
+        };
         let data = self.chunks[self.chunk(x >> 2, z >> 2)].biomes;
         let y = (y - (self.decorator.min_y >> 2)).clamp(0, data.len() as i32 * 4 - 1) as usize;
         data[y >> 2][(y & 3) * 16 + (z & 3) as usize * 4 + (x & 3) as usize] as usize

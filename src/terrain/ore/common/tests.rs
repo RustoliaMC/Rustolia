@@ -135,3 +135,41 @@ fn a_later_disk_uses_the_frozen_floor_below_new_ice() {
     Arc::make_mut(&mut maps[4])[column] = 1;
     assert!(run(&maps).is_err());
 }
+
+#[test]
+fn bound_biome_filter_uses_the_26_3_near_tie_quart() {
+    // Direct 26.3 BiomeManager chooses (43141,13,73) here. The existing
+    // X-first resolver chooses (43142,12,73). Give them opposite biomes.
+    let at = [172_568, 52, 292];
+    let mut sample = decorator();
+    sample.seed = 0;
+    sample.min_y = 48;
+    sample.zoom = BiomeZoom::new(sample.seed);
+    sample.crabgen_zoom = crabgen_engine::BiomeZoom::java_26_3(sample.seed);
+    let placed = &mut sample.features[0];
+    placed.count = Count::Fixed(1);
+    placed.placement = Placement::Fixed(at);
+    placed.kind = Feature::Spring(Spring {
+        valid: vec![1],
+        state: 2,
+        below: true,
+        rock_count: 5,
+        hole_count: 0,
+    });
+
+    let run = |floors: &[GenerationFloor]| {
+        let mut volumes = vec![volume(); 9];
+        volumes[4].biomes[0][6] = 1;
+        let mut chunks = volumes
+            .iter_mut()
+            .map(CarvedVolume::as_decoration_chunk)
+            .collect::<Vec<_>>();
+        sample
+            .run_grid_with_floors(10_784, 17, 3, &mut chunks, None, floors)
+            .unwrap()
+            .fluid_ticks
+    };
+    let paired = vec![Arc::new([64; 256]); 9];
+    assert_eq!(run(&paired), [SpringTick::immediate(at, 2)]);
+    assert!(run(&[]).is_empty());
+}

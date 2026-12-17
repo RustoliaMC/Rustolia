@@ -1,6 +1,6 @@
 # Live Java 26.3 terrain
 
-This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/engine.md)
+This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/engine.md)
 for **new, unblended terrain** in the normal Overworld with structures
 disabled. Cargo pins the revision and enables only the Java 26.3 provider.
 The engine runs in Rustolia's generation workers. It does not start a JVM,
@@ -15,7 +15,7 @@ test worlds while evaluating this branch.
    with `scripts/start-rustolia.sh --prepare-only` in a shell with Bash,
    Cargo and JDK 25. The host still needs its snapshots for later stages.
 2. In a separate CrabGen checkout at the revision in
-   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/version-data.md).
+   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/version-data.md).
    Place your stock bundle at `test/vanilla/vanilla26.3server.jar`. From
    that checkout run the following with Python 3.10+ and JDK 25 available.
 
@@ -67,6 +67,11 @@ if an earlier feature raises the live floor. Using the later floor for
 the ore height test can change the number of random draws. Magma placements
 also mark the position immediately above, preserving the insertion order.
 
+Placement filters reuse the bound seed's 26.3 biome resolver across
+source grids. At block (172568, 52, 292) with seed 0, the direct 26.3
+calculation selects quart (43141, 13, 73). A different distance sum
+order can change both X and Y.
+
 For each new tree, [exposed faces](src/terrain/ore/vegetation/tree/edges.rs)
 visit the occupied block first and its neighbor second. In bound terrain
 the two visits can request a leaf, sand or gravel tick and a separate
@@ -99,9 +104,12 @@ The owner discards any idle fluid cache so the revised saved ticks load
 together. Active queues and visible changes requiring client updates
 remain deferred. This does not retroactively activate saved worlds.
 
-This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/activation-26.3.md)
+This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/activation-26.3.md)
 covers confined source water, supported solid blocks, gravel, sand and
-attached glow lichen. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/activation-bubble-26.3.md)
+attached glow lichen. [Wet lichen, grass and snow](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/wet-26.3.md)
+have separate support checks. A waterlogged lichen can support confined
+water nearby and request its own water tick. Unsupported snow or a
+changed grass state still defers the column. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/activation-bubble-26.3.md)
 can also install downward interior columns over magma. A repeated mark
 can revisit a newly written column and queue both a bubble block tick
 and a water tick. The two requests use separate keys. The host checks the
@@ -112,7 +120,7 @@ Queue planning does not run any scheduled ticks.
 
 Fresh mushroom patches provisionally allow dark placement over solid
 supports. They record a mark at each successful write. The
-[lit transition](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/mushroom-26.3.md#rust-survival-check)
+[lit transition](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/mushroom-26.3.md#rust-survival-check)
 checks marked mushrooms against raw sky and block light from the same
 3 × 3 snapshot. Failed interior checks replace the mushroom with air.
 The normal block setter invalidates cached light and repairs heightmaps.
@@ -190,7 +198,7 @@ Cancellation of already-running terrain and replacement of a live holder
 need separate tests.
 
 For the pre-decoration comparison, capture `pilot negative square zero`
-with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/reference-26.3.md).
+with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/reference-26.3.md).
 Set `CRABGEN_TERRAIN_263` to the absolute output directory containing
 `pilot.bin` and its companion files, then run the isolated library tests.
 

@@ -188,6 +188,7 @@ impl OreDecorator {
         Ok(Self {
             seed,
             zoom: BiomeZoom::new(seed),
+            crabgen_zoom: crabgen_engine::BiomeZoom::java_26_3(seed),
             min_y,
             noise_height: height,
             height: if (profile >= Profile::NetherPatches && preset == BiomePreset::Nether)

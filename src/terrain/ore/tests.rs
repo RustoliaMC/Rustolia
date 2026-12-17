@@ -4,6 +4,7 @@ pub(super) fn decorator() -> OreDecorator {
     OreDecorator {
         seed: -9123432,
         zoom: BiomeZoom::new(-9123432),
+        crabgen_zoom: crabgen_engine::BiomeZoom::java_26_3(-9123432),
         min_y: 0,
         height: 16,
         noise_height: 16,
