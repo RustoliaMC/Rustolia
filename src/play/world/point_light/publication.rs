@@ -2,7 +2,10 @@
 //! beside the holder, separate from copied NBT and partial terrain saves.
 use super::{Arc, ChunkData, ChunkPos, Light, Point, Terrain, Weak};
 use crate::lighting::ChunkLight;
-use crate::play::world::World;
+use crate::play::world::{RequestMode, World};
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::sync::atomic::Ordering;
 
 // Most light arrays are either empty or entirely sunlit.
 enum Nibbles {
@@ -68,7 +71,106 @@ fn neighbors(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
     (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| ChunkPos::new(center.x + dx, center.z + dz)))
 }
 
+fn same_blocks(a: &ChunkData, b: &ChunkData) -> bool {
+    fn sections(chunk: &ChunkData) -> impl Iterator<Item = &crate::chunk::ChunkSection> {
+        chunk
+            .sections()
+            .iter()
+            .filter(|s| s.block_palette().is_some())
+    }
+    let packed = |section: &crate::chunk::ChunkSection| section.y();
+    sections(a).map(packed).eq(sections(b).map(packed))
+        && sections(a).zip(sections(b)).all(|(a, b)| {
+            a.block_palette() == b.block_palette() && a.block_storage() == b.block_storage()
+        })
+}
+
 impl World {
+    pub(in crate::play::world) fn persist_stream_light(
+        &self,
+        center: ChunkPos,
+        chunks: &mut [Arc<ChunkData>],
+        lights: &[ChunkLight],
+    ) -> io::Result<()> {
+        if self.save.is_copy() && !self.in_place_java() {
+            return Ok(());
+        }
+        let inputs: HashMap<_, _> = chunks.iter().map(|c| (c.pos(), c)).collect();
+        let mut updates = HashMap::new();
+        for light in lights {
+            let pos = light.pos();
+            // Only the tile interior has a complete halo. Preserve existing
+            // complete Anvil layers even if they predate the lit marker.
+            if !neighbors(pos).all(|p| inputs.get(&p).is_some_and(|c| c.block_revision() == 0)) {
+                continue;
+            }
+            let source = inputs[&pos];
+            let bottom = source.min_section_y() - 1;
+            if source.is_lit()
+                || light.layers().enumerate().all(|(i, (sky, _))| {
+                    source.section(bottom + i as i32).is_some_and(|section| {
+                        section.block_light_bytes().is_some()
+                            && (sky.is_none() || section.sky_light_bytes().is_some())
+                    })
+                })
+            {
+                continue;
+            }
+            let mut lit = (**source).clone();
+            for (i, (sky, block)) in light.layers().enumerate() {
+                lit.set_section_light(
+                    bottom + i as i32,
+                    block.map(<[u8]>::to_vec),
+                    sky.map(<[u8]>::to_vec),
+                )
+                .map_err(io::Error::other)?;
+            }
+            lit.mark_lit();
+            updates.insert(pos, Arc::new(lit));
+        }
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let inputs: HashMap<_, _> = inputs.into_iter().map(|(p, c)| (p, c.clone())).collect();
+        let dirty = self.dirty.clone();
+        let applied = self.dispatch(center, RequestMode::FullTile, move |live| {
+            // Validate against the entire original halo on its owner before
+            // swapping any pointers. An overlapping tile may have published
+            // light on a neighbor since capture, so compare its block data
+            // when the publication identity alone cannot establish validity.
+            let unchanged: HashSet<_> = inputs
+                .iter()
+                .filter_map(|(&pos, source)| {
+                    let loaded = live.get(&pos)?;
+                    let current = loaded.chunk.read().unwrap();
+                    (loaded.writing.strong_count() == 0
+                        && loaded.chunk.light.load(Ordering::Acquire) == 0
+                        && current.block_revision() == 0
+                        && (Arc::ptr_eq(&current, source) || same_blocks(&current, source)))
+                    .then_some(pos)
+                })
+                .collect();
+            updates.retain(|&pos, _| {
+                neighbors(pos).all(|p| unchanged.contains(&p))
+                    && live.get(&pos).is_some_and(|c| {
+                        c.editable && Arc::ptr_eq(&c.chunk.read().unwrap(), &inputs[&pos])
+                    })
+            });
+            for (&pos, lit) in &updates {
+                let loaded = &live[&pos];
+                *loaded.chunk.write().unwrap() = lit.clone();
+                dirty.mark(pos, loaded);
+            }
+            updates
+        })?;
+        for chunk in chunks {
+            if let Some(lit) = applied.get(&chunk.pos()) {
+                *chunk = lit.clone();
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::play) fn publish_light<'a>(
         &self,
         columns: impl Iterator<Item = &'a Arc<ChunkData>>,

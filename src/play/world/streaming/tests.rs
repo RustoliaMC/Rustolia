@@ -72,6 +72,14 @@ pub(in crate::play) fn outer_stamp(world: &World, pos: ChunkPos) -> io::Result<S
     })
 }
 
+pub(in crate::play) fn test_column(world: &World, pos: ChunkPos) -> io::Result<Column> {
+    Ok(Column {
+        pos,
+        payload: ColumnPayload::Encoded(Arc::default()),
+        stamp: outer_stamp(world, pos)?,
+    })
+}
+
 #[test]
 fn delta_window_only_refreshes_a_reader_that_falls_behind() {
     let pos = ChunkPos::new(0, 0);
@@ -136,6 +144,7 @@ fn prepare_terrain_reuses_complete_anvil_layers_and_published_neighbors() -> io:
         .chunk(stored, world.registry.as_ref().unwrap().as_ref())?;
     world.save.write_group(&chunks.iter().collect::<Vec<_>>())?;
 
+    let cache = Mutex::default();
     let prepare = |wanted| {
         world.prepare_terrain(
             &Request {
@@ -144,10 +153,12 @@ fn prepare_terrain_reuses_complete_anvil_layers_and_published_neighbors() -> io:
                 tile: Arc::default(),
                 generate: true,
                 light_only: false,
+                compression: Some(256),
                 reply: mpsc::channel().0,
                 cancelled: Arc::default(),
             },
             &Arc::default(),
+            &cache,
         )
     };
     LIGHT_COMPUTATIONS.set(0);
@@ -164,6 +175,99 @@ fn prepare_terrain_reuses_complete_anvil_layers_and_published_neighbors() -> io:
         computed[0].payload(&world, false)?
     );
     assert_eq!(LIGHT_COMPUTATIONS.get(), 1);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn fresh_tile_saves_complete_light_and_reloads_without_recomputing() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(crate::registry::terrain_registry(&["minecraft:stone"]));
+    let center = ChunkPos::new(10, 10);
+    let wanted: Arc<[_]> = grid(center)
+        .filter(|p| p.x.abs_diff(center.x) <= 1 && p.z.abs_diff(center.z) <= 1)
+        .collect();
+    let request = Request {
+        center,
+        wanted,
+        tile: Arc::default(),
+        generate: true,
+        light_only: false,
+        compression: Some(256),
+        reply: mpsc::channel().0,
+        cancelled: Arc::default(),
+    };
+    let stopped = Arc::default();
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    let dim = world.dimension();
+    let originals = grid(center)
+        .map(|pos| {
+            ChunkData::new_flat(
+                pos,
+                dim.min_section(),
+                dim.sections(),
+                &[(31, BlockState::new("minecraft:stone"))],
+                "minecraft:plains",
+            )
+            .map_err(io::Error::other)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    // Save the unlit tile first. The interior's light must reach disk
+    // through the ordinary dirty-chunk checkpoint.
+    world
+        .save
+        .write_group(&originals.iter().collect::<Vec<_>>())?;
+    let tile = world.full_tile(center, true, None, || false)?.unwrap();
+    let cache = Mutex::default();
+    LIGHT_COMPUTATIONS.set(0);
+    let first = world.prepare_terrain(&request, &stopped, &cache)?;
+    assert_eq!(LIGHT_COMPUTATIONS.get(), 1);
+    let cached = world.prepare_terrain(&request, &stopped, &cache)?;
+    assert_eq!(LIGHT_COMPUTATIONS.get(), 1);
+    assert_eq!(first.len(), request.wanted.len());
+    let mut expected = Vec::new();
+    for (first, cached) in first.iter().zip(&cached) {
+        let chunk = tile.visible[&first.pos].read().unwrap();
+        assert!(chunk.is_lit());
+        assert_eq!(chunk.block_revision(), 0);
+        let golden = stored_light(&chunk, dim.sections(), dim.skylight())
+            .unwrap()
+            .chunk(&chunk, registry.as_ref())?;
+        let (ColumnPayload::Encoded(first), ColumnPayload::Encoded(cached)) =
+            (&first.payload, &cached.payload)
+        else {
+            panic!("expected encoded chunk packets");
+        };
+        assert!(Arc::ptr_eq(first, cached));
+        assert_eq!(first.payload, golden);
+        let mut outgoing = Connection::new(io::Cursor::new(Vec::new()));
+        outgoing.set_compression(256);
+        outgoing.send_prepared(first.frame.as_ref().unwrap())?;
+        let mut incoming = Connection::new(io::Cursor::new(outgoing.into_inner().into_inner()));
+        incoming.set_compression(256);
+        let frame = incoming.receive()?;
+        assert_eq!(frame.id, 46);
+        assert_eq!(frame.payload, golden);
+        expected.push(golden);
+    }
+    world.save_chunks()?;
+    drop(cached);
+    drop(first);
+    drop(tile);
+    executor.shutdown().unwrap();
+    drop(world);
+
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry);
+    LIGHT_COMPUTATIONS.set(0);
+    let warm = world.prepare_terrain(&request, &stopped, &Mutex::default())?;
+    assert_eq!(LIGHT_COMPUTATIONS.get(), 0);
+    assert_eq!(warm.len(), expected.len());
+    for (column, expected) in warm.iter().zip(expected) {
+        assert!(world.resident_column(column.pos).unwrap().is_lit());
+        assert_eq!(column.payload(&world, false)?.as_ref(), expected);
+    }
     executor.shutdown().unwrap();
     Ok(())
 }

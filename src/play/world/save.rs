@@ -159,7 +159,24 @@ impl Prepared {
 #[derive(Default)]
 struct GenerationActivity {
     workers: usize,
+    background_workers: usize,
     foreground_waiters: usize,
+    background_waiters: usize,
+}
+
+impl GenerationActivity {
+    fn available(&self, limit: usize, foreground: bool) -> usize {
+        let free = limit - self.workers;
+        let background_floor = (limit / 3).max(1);
+        let reserve = background_floor.saturating_sub(self.background_workers);
+        if foreground && self.background_waiters != 0 {
+            free.saturating_sub(reserve)
+        } else if !foreground && self.foreground_waiters != 0 {
+            free.min(reserve)
+        } else {
+            free
+        }
+    }
 }
 
 #[derive(Default)]
@@ -172,6 +189,7 @@ struct GenerationSlots<'a> {
     budget: &'a GenerationBudget,
     background: &'a Condvar,
     workers: usize,
+    foreground: bool,
 }
 
 impl GenerationBudget {
@@ -180,32 +198,40 @@ impl GenerationBudget {
         requested: usize,
         background: &'a Condvar,
         foreground: bool,
+        limit: usize,
     ) -> GenerationSlots<'a> {
-        let limit = streaming::terrain_workers();
         let mut active = self.active.lock().unwrap();
         let available = if foreground {
             active.foreground_waiters += 1;
             &self.foreground
         } else {
+            active.background_waiters += 1;
             background
         };
         let mut active = available
-            .wait_while(active, |active| {
-                active.workers == limit || (!foreground && active.foreground_waiters != 0)
+            .wait_while(active, |active: &mut GenerationActivity| {
+                active.available(limit, foreground) == 0
             })
             .unwrap();
+        let workers = requested.min(active.available(limit, foreground));
+        active.workers += workers;
         if foreground {
             active.foreground_waiters -= 1;
-        }
-        let workers = requested.min(limit - active.workers);
-        active.workers += workers;
-        if foreground && active.foreground_waiters == 0 && active.workers < limit {
-            background.notify_all();
+            if active.foreground_waiters == 0 && active.workers < limit {
+                background.notify_all();
+            }
+        } else {
+            active.background_waiters -= 1;
+            active.background_workers += workers;
+            if active.workers < limit {
+                self.foreground.notify_all();
+            }
         }
         GenerationSlots {
             budget: self,
             background,
             workers,
+            foreground,
         }
     }
 
@@ -217,6 +243,9 @@ impl GenerationBudget {
         foreground: bool,
         build: impl Fn(ChunkPos) -> io::Result<Arc<ChunkData>> + Sync,
     ) -> io::Result<()> {
+        if !missing.is_empty() && TickWorld::is_worker() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         let generate = |batch: &[ChunkPos]| {
             batch
                 .iter()
@@ -231,7 +260,12 @@ impl GenerationBudget {
                 .collect::<io::Result<Vec<_>>>()
         };
         while !missing.is_empty() {
-            let slots = self.admit(missing.len(), background, foreground);
+            let slots = self.admit(
+                missing.len(),
+                background,
+                foreground,
+                streaming::terrain_workers(),
+            );
             // Revisit admission after at most two columns per worker.
             // Capacity can become available while another caller builds.
             let (batch, remaining) = missing.split_at(missing.len().min(slots.workers * 2));
@@ -265,7 +299,13 @@ impl GenerationBudget {
 
 impl Drop for GenerationSlots<'_> {
     fn drop(&mut self) {
-        self.budget.active.lock().unwrap().workers -= self.workers;
+        {
+            let mut active = self.budget.active.lock().unwrap();
+            active.workers -= self.workers;
+            if !self.foreground {
+                active.background_workers -= self.workers;
+            }
+        }
         self.budget.foreground.notify_all();
         self.background.notify_all();
     }
@@ -366,8 +406,8 @@ pub(super) struct Save {
     // Bounded load caches for pristine generated columns and Anvil readers.
     // On-disk terrain and live publications take precedence over generation.
     pristine: terrain::LoadCache,
-    // Share the worker cap across both queues while giving views the next
-    // available slots when background work has filled the level's budget.
+    // Share the worker cap across both queues and reserve slots for each
+    // when foreground and background generation are both waiting.
     foreground: GenerationBudget,
     background: Condvar,
     pub(super) spawn: Pose,
@@ -1319,6 +1359,76 @@ mod tests {
             missing
         );
         assert_eq!(budget.active.lock().unwrap().workers, 0);
+    }
+
+    #[test]
+    fn terrain_admission_reserves_background_progress_during_foreground_contention() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        const LIMIT: usize = 6;
+        let budget = GenerationBudget::default();
+        let background = Condvar::new();
+        let timeout = Duration::from_secs(5);
+        let (admitted_tx, admitted_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let held = budget.admit(LIMIT, &background, true, LIMIT);
+            assert_eq!(held.workers, LIMIT);
+            let mut releases = Vec::new();
+            for foreground in [false, true] {
+                let (budget, background) = (&budget, &background);
+                let admitted = admitted_tx.clone();
+                let (release_tx, release_rx) = mpsc::channel::<()>();
+                releases.push(release_tx);
+                scope.spawn(move || {
+                    let slots = budget.admit(LIMIT, background, foreground, LIMIT);
+                    admitted.send((foreground, slots.workers)).unwrap();
+                    let _ = release_rx.recv();
+                    drop(slots);
+                });
+            }
+
+            let deadline = Instant::now() + timeout;
+            loop {
+                let active = budget.active.lock().unwrap();
+                if active.foreground_waiters == 1 && active.background_waiters == 1 {
+                    break;
+                }
+                drop(active);
+                assert!(Instant::now() < deadline, "generation queues did not fill");
+                std::thread::yield_now();
+            }
+            drop(held);
+            let mut admissions = [
+                admitted_rx.recv_timeout(timeout).unwrap(),
+                admitted_rx.recv_timeout(timeout).unwrap(),
+            ];
+            drop(releases);
+            admissions.sort_unstable();
+            assert_eq!(admissions, [(false, 2), (true, 4)]);
+        });
+        let active = budget.active.lock().unwrap();
+        assert_eq!(active.workers, 0);
+        assert_eq!(active.background_workers, 0);
+    }
+
+    #[test]
+    fn terrain_generation_returns_would_block_on_tick_workers() {
+        let budget = GenerationBudget::default();
+        let background = Condvar::new();
+        let checked = AtomicBool::new(false);
+        let pos = ChunkPos::new(0, 0);
+        let mut scheduler = Scheduler::default();
+        scheduler.load(pos).unwrap();
+        scheduler.run_ticks_with(1, std::num::NonZeroUsize::MIN, |_, _| {
+            assert!(TickWorld::is_worker());
+            let result = budget.generate(&mut Vec::new(), &[pos], &background, true, |_| {
+                panic!("a tick worker started terrain generation")
+            });
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            checked.store(true, Ordering::Relaxed);
+        });
+        assert!(checked.into_inner());
     }
 
     #[test]

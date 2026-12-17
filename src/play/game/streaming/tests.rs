@@ -1,4 +1,67 @@
 use super::*;
+
+#[test]
+fn ready_tiles_overtake_slow_jobs_and_use_same_tick_ack_credit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    let center = ChunkPos::new(0, 0);
+    let slow = ChunkPos::new(3, 0);
+    let near = ChunkPos::new(4, 0);
+    let far = ChunkPos::new(5, 0);
+    let (slow_job, _slow_reply) = Job::test_channel(slow, vec![slow]);
+    let (done_job, done_reply) = Job::test_channel(near, vec![far, near]);
+    let columns = [far, near]
+        .into_iter()
+        .map(|pos| world::streaming::test_column(&world, pos))
+        .collect::<io::Result<_>>()?;
+    done_reply.send(Ok(columns)).unwrap();
+    let (view, _) = world.watch(center)?;
+    let mut stream = Stream {
+        jobs: vec![slow_job, done_job],
+        location: Some((center, 6, view.load_bounds(6))),
+        pending: 1,
+        ..Stream::default()
+    };
+    assert!(stream.active());
+    assert_eq!(stream.poll(&world, 1, -1., false)?, 0);
+    assert_eq!(stream.jobs.len(), 1);
+    assert_eq!(stream.ready.len(), 2);
+    stream.acknowledged(1.);
+    assert_eq!(stream.poll(&world, 1, 0., false)?, 0);
+    assert_eq!(stream.poll(&world, 1, -1., false)?, 1);
+    assert_eq!(stream.ready.pop_front().unwrap().1.pos, near);
+    stream.sent_batch();
+    stream.quota = 0.;
+    stream.pending = stream.limit;
+    assert_eq!(stream.poll(&world, 1, -1., false)?, 0);
+    stream.pending -= 1;
+    assert_eq!(stream.poll(&world, 1, -1., false)?, 1);
+    assert_eq!(stream.ready.pop_front().unwrap().1.pos, far);
+    drop(stream);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn paper_send_setting_distinguishes_uncapped_zero_and_positive_rates() -> io::Result<()> {
+    let mut settings = PlaySettings::default();
+    for rate in [-1., 0., 0.25, 10_000.] {
+        settings.chunk_delivery.send_rate = if rate == 0.25 { 1. } else { 10_000. };
+        settings.paper = Some(Arc::new(crate::config::PaperConfig::from_yaml(
+            &format!("chunk-loading-basic:\n  player-max-chunk-send-rate: {rate}\n"),
+            "",
+            Default::default(),
+            &mut crate::paper_config_runtime::migrations::ServerProperties::new(),
+            None,
+        )?));
+        assert_eq!(delivery(&settings).send_rate, rate);
+    }
+    settings.paper = Some(Arc::default());
+    settings.chunk_delivery.send_rate = 120.;
+    assert_eq!(delivery(&settings).send_rate, 120.);
+    Ok(())
+}
 use std::{
     collections::HashSet,
     thread,
@@ -85,7 +148,7 @@ fn sent_outer_block_edits_emit_updates_without_queuing_a_chunk() -> io::Result<(
     let state = BlockState::new("minecraft:stone");
     world.edit(&actor, block, Some(state.clone()))?;
 
-    let mut stream = Stream::joining();
+    let mut stream = Stream::joining(-1);
     stream.sent.insert(pos, stamp);
     // Updates are available even while initial columns are still pending.
     let waiting = ChunkPos::new(pos.x + 5, pos.z);

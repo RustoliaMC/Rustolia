@@ -39,14 +39,22 @@ impl Limiter {
         self.take_at(maximum, rate, Instant::now())
     }
 
+    pub(in crate::play) fn take_send(&mut self, maximum: usize, rate: f64) -> usize {
+        self.allocate(maximum, rate.min(10_000.), Instant::now())
+    }
+
     fn take_at(&mut self, maximum: usize, rate: f64, now: Instant) -> usize {
-        let initial = maximum.min(self.initial);
-        self.initial -= initial;
         let rate = if rate <= 0. {
             10_000.
         } else {
             rate.clamp(1., 10_000.)
         };
+        self.allocate(maximum, rate, now)
+    }
+
+    fn allocate(&mut self, maximum: usize, rate: f64, now: Instant) -> usize {
+        let initial = maximum.min(self.initial);
+        self.initial -= initial;
         let dt = now.duration_since(self.updated).as_secs_f64();
         self.updated = now;
         // StaggeredRateLimiter takes the minimum allocation over the four intervals.

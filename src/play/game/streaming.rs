@@ -10,6 +10,32 @@ mod spectator;
 const MAX_IN_FLIGHT_JOBS: usize = 24;
 const COLUMNS_PER_TILE: usize = 9;
 
+pub(super) fn delivery(settings: &PlaySettings) -> crate::config::ChunkDelivery {
+    let mut delivery = settings.chunk_delivery;
+    // The legacy delivery loader normalizes negative rates to 10,000.
+    // The Paper document retains the explicit send setting.
+    let configured_rate = settings.paper.as_ref().and_then(|paper| {
+        paper
+            .global
+            .loaded
+            .document
+            .get(&["chunk-loading-basic", "player-max-chunk-send-rate"])
+            .and_then(crate::paper_config_runtime::Node::as_f64)
+    });
+    if let Some(rate) = configured_rate {
+        let normalized = if rate <= 0. {
+            10_000.
+        } else {
+            rate.clamp(1., 10_000.)
+        };
+        if delivery.send_rate != normalized {
+            return delivery;
+        }
+        delivery.send_rate = rate;
+    }
+    delivery
+}
+
 fn distance(center: ChunkPos, pos: ChunkPos) -> (u32, u64, ChunkPos) {
     let x = center.x.abs_diff(pos.x);
     let z = center.z.abs_diff(pos.z);
@@ -37,6 +63,9 @@ pub(super) struct Stream {
     last_delta_tick: Option<i64>,
     ready: VecDeque<(ChunkPos, Column)>,
     jobs: Vec<Job>,
+    // Negotiated at login and retained across view resets.
+    compression: Option<i32>,
+    refill: bool,
     last_tick: Option<i64>,
     rate: f32,
     quota: f32,
@@ -56,6 +85,8 @@ impl Default for Stream {
             last_delta_tick: None,
             ready: Default::default(),
             jobs: Vec::new(),
+            compression: None,
+            refill: false,
             last_tick: None,
             rate: 9.,
             quota: 0.,
@@ -66,8 +97,16 @@ impl Default for Stream {
 }
 
 impl Stream {
-    pub(super) fn joining() -> Self {
+    pub(super) fn active(&self) -> bool {
+        !self.waiting.is_empty()
+            || !self.jobs.is_empty()
+            || !self.ready.is_empty()
+            || self.light_job.is_some()
+    }
+
+    pub(super) fn joining(compression: i32) -> Self {
         Self {
+            compression: (compression >= 0).then_some(compression),
             rate: 24.,
             ..Self::default()
         }
@@ -110,6 +149,7 @@ impl Stream {
             rate: self.rate,
             pending: self.pending,
             limit: self.limit,
+            compression: self.compression,
             ..Self::default()
         };
         Ok(())
@@ -152,7 +192,6 @@ impl Stream {
         }
         self.ready.retain(|(_, column)| outer(column.pos));
         self.jobs.retain(|job| load.covers(job.center));
-        self.order_jobs(center, outer);
         self.ready
             .make_contiguous()
             .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
@@ -188,19 +227,6 @@ impl Stream {
         self.sent.contains_key(&pos)
     }
 
-    fn order_jobs(&mut self, center: ChunkPos, outer: impl Fn(ChunkPos) -> bool) {
-        self.jobs.sort_unstable_by_key(|job| {
-            let nearest = job
-                .wanted
-                .iter()
-                .copied()
-                .filter(|&p| outer(p))
-                .map(|p| distance(center, p))
-                .min();
-            (nearest.is_none(), nearest)
-        });
-    }
-
     fn poll(
         &mut self,
         level: &Arc<World>,
@@ -217,9 +243,6 @@ impl Stream {
             self.jobs.retain(|job| !job.generate);
         }
         let blocked = self.pending >= self.limit;
-        if blocked && generate {
-            return Ok(0);
-        }
         let next_tick = self.last_tick != Some(tick);
         if next_tick {
             self.last_tick = Some(tick);
@@ -227,11 +250,15 @@ impl Stream {
                 self.quota = (self.quota + self.rate).min(self.rate.max(1.));
             }
         }
-        // Drain in priority order even when a farther worker finishes first.
-        while let Some(job) = self.jobs.first()
-            && let Some(columns) = job.poll()?
-        {
-            let tile = self.jobs.remove(0).center;
+        let mut progressed = false;
+        let mut index = 0;
+        while index < self.jobs.len() {
+            let Some(columns) = self.jobs[index].poll()? else {
+                index += 1;
+                continue;
+            };
+            let tile = self.jobs.swap_remove(index).center;
+            progressed |= !columns.is_empty();
             for column in columns {
                 if outer(column.pos)
                     && !self.ready.iter().any(|(_, ready)| ready.pos == column.pos)
@@ -254,19 +281,24 @@ impl Stream {
             self.waiting.push_front(column.pos);
             false
         });
-        if generate || next_tick {
+        if progressed {
+            self.ready
+                .make_contiguous()
+                .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
+        }
+        let refill = std::mem::take(&mut self.refill);
+        if (generate && !blocked) || (!generate && (next_tick || progressed || refill)) {
             self.fill_pipeline(level, load, generate)?;
-            self.order_jobs(center, outer);
         }
         if blocked {
             return Ok(0);
         }
-        self.ready
-            .make_contiguous()
-            .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
+        if send_rate < 0. {
+            return Ok(self.ready.len().min(self.rate.max(1.) as usize));
+        }
         Ok(self
             .send_limit
-            .take(self.ready.len().min(self.quota as usize), send_rate))
+            .take_send(self.ready.len().min(self.quota as usize), send_rate))
     }
 
     fn collect_changes(&mut self, tick: i64) -> Vec<world::Change> {
@@ -368,7 +400,9 @@ impl Stream {
                 .copied()
                 .filter(|&p| load.tile(p) == tile && available(p))
                 .collect();
-            let Some(job) = level.request_terrain(tile, wanted, generate)? else {
+            let Some(job) =
+                level.request_stream_terrain(tile, wanted, generate, self.compression)?
+            else {
                 break;
             };
             self.jobs.push(job);
@@ -378,6 +412,10 @@ impl Stream {
 }
 
 impl Session<'_> {
+    pub(super) fn stream_active(&self) -> bool {
+        self.send_distance() != 0 && self.stream.active()
+    }
+
     pub(super) fn send_join_terrain(
         &mut self,
         chunks: &[Arc<crate::chunk::ChunkData>],
@@ -478,7 +516,11 @@ impl Session<'_> {
             for _ in 0..count {
                 let (center, mut column) = self.stream.ready.pop_front().unwrap();
                 if startup {
-                    self.conn.send(46, &column.payload(self.world, bypass)?)?;
+                    if let Some(frame) = column.prepared_frame() {
+                        self.conn.send_prepared(frame)?;
+                    } else {
+                        self.conn.send(46, &column.payload(self.world, bypass)?)?;
+                    }
                 } else {
                     let inputs = match snapshots.entry(center) {
                         std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -496,7 +538,10 @@ impl Session<'_> {
             }
             self.conn.send(11, &[count as u8])?;
             self.stream.sent_batch();
-            self.stream.quota -= count as f32;
+            self.stream.refill = true;
+            if self.delivery.send_rate >= 0. {
+                self.stream.quota -= count as f32;
+            }
         }
         for column in self.stream.poll_light(&mounted.world, tick)? {
             self.conn.send(49, &column.payload(self.world, false)?)?;
