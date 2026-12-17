@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface block {
+    use types.{namespaced-key, block-pos};
+    record block-state { pos: block-pos, material: namespaced-key, properties: list<tuple<string, string>> }
+}

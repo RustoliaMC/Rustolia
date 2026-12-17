@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface logging {
+    type fields = list<tuple<string, string>>;
+    trace: func(message: string, context: fields);
+    debug: func(message: string, context: fields);
+    info: func(message: string, context: fields);
+    warn: func(message: string, context: fields);
+    error: func(message: string, context: fields);
+}

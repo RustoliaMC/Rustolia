@@ -498,6 +498,9 @@ pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             command
                 .env("RUSTOLIA_PLUGIN_SERVER_ROOT", root.canonicalize()?)
                 .env("RUSTOLIA_PLUGIN_LEVEL_NAME", &properties.level_name);
+            if rustolia::rust_plugins::has_components(root)? {
+                return Ok(rustolia::rust_plugins::run_mixed_console(command)?);
+            }
             // The adapter owns the server listener and the console. On Unix,
             // keep the same PID so signals reach the launcher and then Java.
             #[cfg(unix)]
@@ -521,6 +524,7 @@ pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
     canvas.apply_dimension(directory)?;
     let autosave = canvas.autosave_interval()?;
     let mut settings = configured(root, directory, &properties, &canvas)?;
+    settings.rust_plugins_enabled = plugins.is_some();
     settings.proxy_forwarding = ProxyForwarding::load(root)?;
     assets::load(&mut settings, &registry, true)?;
     let mode = if properties.online_mode {
@@ -699,6 +703,17 @@ fn dispatch(
     let max_players = server.max_players();
     let line = line.trim();
     let line = line.strip_prefix('/').unwrap_or(line);
+    let edited;
+    let line = if let Some(plugins) = server.rust_plugins() {
+        let Some(command) = plugins.console_event(line) else {
+            return Ok(false);
+        };
+        edited = command;
+        let line = edited.trim();
+        line.strip_prefix('/').unwrap_or(line)
+    } else {
+        line
+    };
     if line == "data" || line.starts_with("data ") {
         match server.storage_command(line) {
             Ok(message) => output.line("", format_args!("{message}")),
@@ -715,6 +730,13 @@ fn dispatch(
     match command.as_slice() {
         ["stop"] => return Ok(true),
         [] => (),
+        ["plugins" | "pl" | "bukkit:plugins" | "bukkit:pl"] => {
+            let listing = server.rust_plugins().map_or_else(
+                || "Rust plugins (0):".into(),
+                rustolia::rust_plugins::WasmPluginManager::listing,
+            );
+            output.line("", format_args!("{listing}"));
+        }
         ["status"] => output.line("", format_args!("{}", server.runtime_summary())),
         ["say", message @ ..] if !message.is_empty() => {
             let text = message.join(" ");
@@ -891,9 +913,12 @@ fn dispatch(
                 Err(error) => output.error("Operator change failed: ", format_args!("{error}")),
             }
         }
+        _ if server
+            .rust_plugins()
+            .is_some_and(|plugins| plugins.console_command(line)) => {}
         _ => {
             println!(
-                "list [uuids] | kick <targets> [reason] | transfer <hostname> [port] [players] | say <message> | status | version | setidletimeout <minutes> | save-on | save-off | save-all [flush] | stop"
+                "plugins | list [uuids] | kick <targets> [reason] | transfer <hostname> [port] [players] | say <message> | status | version | setidletimeout <minutes> | save-on | save-off | save-all [flush] | stop"
             );
             println!(
                 "tick query [target] | tick rate <tps> | tick pause|play|walk <target> | tick sprint <ticks> <target>"

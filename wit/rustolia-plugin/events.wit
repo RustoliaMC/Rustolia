@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface events {
+    use types.{uuid, location, block-pos, chunk-pos, error};
+    use text.{text-component};
+    use block.{block-state};
+    enum event-priority { lowest, low, normal, high, highest, monitor }
+    enum event-kind {
+        player-join, player-quit, player-chat, player-move, player-command-preprocess,
+        server-command, block-break, block-place, player-interact, entity-damage,
+        entity-death, world-load, chunk-load, chunk-unload, server-list-ping, server-ready,
+    }
+    record join { player: uuid, name: string, at: location, message: text-component }
+    record interaction { player: uuid, %world: uuid, pos: block-pos, action: string }
+    variant payload {
+        player-join(join), player-quit(tuple<uuid, text-component>),
+        player-chat(tuple<uuid, text-component>), player-move(tuple<uuid, location, location>),
+        player-command-preprocess(tuple<uuid, string>), server-command(string),
+        block-break(tuple<uuid, uuid, block-state>), block-place(tuple<uuid, uuid, block-state>),
+        player-interact(interaction), entity-damage(tuple<uuid, f32>), entity-death(uuid),
+        world-load(uuid), chunk-load(tuple<uuid, chunk-pos>), chunk-unload(tuple<uuid, chunk-pos>),
+        server-list-ping(tuple<text-component, u32>), server-ready,
+    }
+    /// Host validates edits and ignores writes at monitor priority.
+    record event { data: payload, cancelled: bool }
+    listen: func(kind: event-kind, priority: event-priority, ignore-cancelled: bool, handler: u64) -> result<_, error>;
+}

@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/// Delays and periods in ticks. Task ids are plugin scoped.
+interface global-region-scheduler {
+    use types.{error};
+    run: func(handler: u64) -> result<u64, error>;
+    run-delayed: func(handler: u64, delay: u64) -> result<u64, error>;
+    run-at-fixed-rate: func(handler: u64, delay: u64, period: u64) -> result<u64, error>;
+    cancel: func(task: u64) -> bool;
+}
+
+/// Delays and periods in ticks. Task ids are plugin scoped.
+interface region-scheduler {
+    use types.{uuid, error};
+    run: func(%world: uuid, chunk-x: s32, chunk-z: s32, handler: u64) -> result<u64, error>;
+    run-delayed: func(%world: uuid, chunk-x: s32, chunk-z: s32, handler: u64, delay: u64) -> result<u64, error>;
+    run-at-fixed-rate: func(%world: uuid, chunk-x: s32, chunk-z: s32, handler: u64, delay: u64, period: u64) -> result<u64, error>;
+    cancel: func(task: u64) -> bool;
+}
+
+/// Delays and periods in ticks. Task ids are plugin scoped.
+interface entity-scheduler {
+    use types.{uuid, error};
+    run: func(entity-id: uuid, handler: u64, retired-handler: option<u64>) -> result<u64, error>;
+    run-delayed: func(entity-id: uuid, handler: u64, retired-handler: option<u64>, delay: u64) -> result<u64, error>;
+    run-at-fixed-rate: func(entity-id: uuid, handler: u64, retired-handler: option<u64>, delay: u64, period: u64) -> result<u64, error>;
+    cancel: func(task: u64) -> bool;
+}
+
+/// Delays and periods in milliseconds. Task ids are plugin scoped.
+interface async-scheduler {
+    use types.{error};
+    run-now: func(handler: u64) -> result<u64, error>;
+    run-delayed-ms: func(handler: u64, delay: u64) -> result<u64, error>;
+    run-at-fixed-rate-ms: func(handler: u64, delay: u64, period: u64) -> result<u64, error>;
+    cancel: func(task: u64) -> bool;
+}
+

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/// Position-sensitive operations require the owning region or return wrong-region.
+interface %world {
+    use types.{uuid, block-pos, vector3, namespaced-key, dimension-id, difficulty, error};
+    use block.{block-state};
+    use item.{item-stack};
+    record border { x: f64, z: f64, diameter: f64 }
+    enum weather { clear, rain, thunder }
+    record world-info {
+        name: string, id: uuid, dimension: dimension-id, seed: s64, time: u64,
+        climate: weather, boundary: border, rules: list<tuple<string, string>>, level: difficulty,
+    }
+    info: func(id: uuid) -> result<world-info, error>;
+    get-block: func(id: uuid, pos: block-pos) -> result<block-state, error>;
+    set-block: func(id: uuid, state: block-state, physics: bool) -> result<_, error>;
+    get-highest-block-y: func(id: uuid, x: s32, z: s32) -> result<s32, error>;
+    spawn-entity: func(id: uuid, pos: vector3, kind: namespaced-key) -> result<uuid, error>;
+    drop-item: func(id: uuid, pos: vector3, stack: item-stack) -> result<uuid, error>;
+    play-sound: func(id: uuid, pos: vector3, sound: namespaced-key, volume: f32, pitch: f32) -> result<_, error>;
+    spawn-particle: func(id: uuid, pos: vector3, kind: namespaced-key, count: u32) -> result<_, error>;
+}

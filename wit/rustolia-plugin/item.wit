@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface item {
+    use types.{namespaced-key};
+    use text.{text-component};
+    use pdc.{value};
+    record item-stack {
+        material: namespaced-key, count: u32, display-name: option<text-component>,
+        lore: list<text-component>, custom-model-data: option<s32>,
+        enchantments: list<tuple<namespaced-key, u32>>, pdc: list<tuple<namespaced-key, value>>,
+    }
+}

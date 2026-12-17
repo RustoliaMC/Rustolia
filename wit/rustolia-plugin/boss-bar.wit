@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface boss-bar {
+    use types.{uuid, error};
+    use text.{text-component};
+    update: func(id: string, title: text-component, progress: f32, color: string) -> result<_, error>;
+    show: func(id: string, player: uuid) -> result<_, error>;
+    hide: func(id: string, player: uuid) -> result<_, error>;
+}

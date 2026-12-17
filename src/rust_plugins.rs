@@ -1,0 +1,1608 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Live Rust plugin components. Each component has one store and one set of
+//! registrations. Calls into that store are serialized across scheduler owners.
+use crate::{
+    level::BuiltinDimension,
+    nbt::{self, Compound, Tag},
+    play::{
+        PlaySettings, PlayerEntities, PlayerEvent, PlayerEventKind, PlayerSnapshot,
+        PluginBlockError, PluginCommand, WorldAccess,
+    },
+    region::ChunkPos,
+    task::TaskHandle,
+};
+use rustolia_plugin_api::scheduler::Owner;
+use rustolia_wasm_host::{
+    Host, ServerBackend, abi,
+    abi::{
+        command::{CommandSender, Invocation, Node, NodeKind},
+        events::{Event, EventKind, Payload},
+        types::{Error, Location, NamespacedKey, Uuid, Vector3},
+    },
+    event_bridge::{self, Subscription},
+    lifecycle::Instance,
+    scheduler_bridge::Job,
+};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const MAX_REGISTRATIONS: usize = 256;
+type Store = Mutex<Instance<Backend>>;
+
+type PlayerSnapshots = Arc<dyn Fn() -> Vec<PlayerSnapshot> + Send + Sync>;
+
+struct LiveServer {
+    players: PlayerEntities,
+    snapshots: PlayerSnapshots,
+    worlds: Vec<LiveWorld>,
+    operators: Option<Arc<crate::play::Operators>>,
+}
+
+pub(crate) struct PendingPlugins {
+    root: PathBuf,
+    manager: Arc<OnceLock<Arc<WasmPluginManager>>>,
+    snapshots: PlayerSnapshots,
+}
+
+impl PendingPlugins {
+    pub(crate) fn install(
+        root: Option<&Path>,
+        settings: &mut PlaySettings,
+        snapshots: impl FnOnce() -> PlayerSnapshots,
+    ) -> io::Result<Option<Self>> {
+        let Some(root) = root.or(settings.config_root.as_deref()) else {
+            return Ok(None);
+        };
+        if !settings.rust_plugins_enabled || !has_components(root)? {
+            return Ok(None);
+        }
+        let pending = Self {
+            root: root.to_path_buf(),
+            manager: Arc::default(),
+            snapshots: snapshots(),
+        };
+        let events = pending.manager.clone();
+        let prior = settings.player_events.take();
+        settings.player_events = Some(Arc::new(move |event| {
+            if let Some(prior) = &prior {
+                prior(event.clone());
+            }
+            if let Some(plugins) = events.get() {
+                plugins.player_event(event);
+            }
+        }));
+        let commands = pending.manager.clone();
+        let prior = settings.plugin_commands.take();
+        settings.plugin_commands = Some(Arc::new(move |id, request| {
+            let wasm = || commands.get()?.player_command(id, &request);
+            let java = || prior.as_ref().and_then(|prior| prior(id, request.clone()));
+            match &request {
+                PluginCommand::Roots | PluginCommand::Help => {
+                    let mut labels = java().unwrap_or_default();
+                    labels.extend(wasm().unwrap_or_default());
+                    labels.sort_unstable();
+                    labels.dedup();
+                    Some(labels)
+                }
+                PluginCommand::Execute(line) if line.trim().eq_ignore_ascii_case("plugins") => {
+                    let mut lines = java().unwrap_or_default();
+                    lines.extend(wasm().unwrap_or_default());
+                    Some(lines)
+                }
+                _ => java().or_else(wasm),
+            }
+        }));
+        Ok(Some(pending))
+    }
+
+    pub(crate) fn start(
+        self,
+        players: PlayerEntities,
+        operators: Option<Arc<crate::play::Operators>>,
+        worlds: Vec<LiveWorld>,
+    ) -> io::Result<Arc<WasmPluginManager>> {
+        let live = LiveServer {
+            players,
+            snapshots: self.snapshots,
+            operators,
+            worlds,
+        };
+        let plugins =
+            Arc::new(WasmPluginManager::boot(&self.root, live).map_err(io::Error::other)?);
+        let _ = self.manager.set(plugins.clone());
+        Ok(plugins)
+    }
+}
+
+pub(crate) struct LiveWorld {
+    pub name: String,
+    pub access: WorldAccess,
+    pub rules: crate::play::GameRuleAccess,
+    pub border: Box<dyn Fn(i64) -> Option<crate::level::BorderState> + Send + Sync>,
+}
+
+impl LiveServer {
+    fn world_id(world: &WorldAccess) -> Uuid {
+        world.uid().map_or_else(
+            || {
+                (
+                    0,
+                    match world.dimension() {
+                        BuiltinDimension::Overworld => 1,
+                        BuiltinDimension::Nether => 2,
+                        BuiltinDimension::End => 3,
+                    },
+                )
+            },
+            uuid,
+        )
+    }
+
+    fn world(&self, id: Uuid) -> Result<&LiveWorld, Error> {
+        self.worlds
+            .iter()
+            .find(|world| Self::world_id(&world.access) == id && world.access.is_mounted())
+            .ok_or(Error::Retired)
+    }
+
+    fn location(&self, id: i32, pos: [f64; 3]) -> Option<Location> {
+        let dimension = self.players.dimension(id)?;
+        let world = &self
+            .worlds
+            .iter()
+            .find(|w| w.access.dimension() == dimension)?
+            .access;
+        let [x, y, z] = pos;
+        Some(Location {
+            world: Self::world_id(world),
+            position: Vector3 { x, y, z },
+            yaw: 0.,
+            pitch: 0.,
+        })
+    }
+
+    fn player(&self, id: Uuid) -> Result<i32, Error> {
+        let entity = self.players.get(uuid_bytes(id)).ok_or(Error::Retired)?;
+        i32::try_from(entity.id()).map_err(|_| Error::Retired)
+    }
+
+    fn is_op(&self, id: Uuid) -> bool {
+        self.operators
+            .as_ref()
+            .and_then(|ops| ops.level(uuid_bytes(id)))
+            .is_some()
+    }
+
+    fn send(&self, id: i32, message: String) -> Result<(), Error> {
+        match self.players.plugin_messages(id, vec![message]) {
+            Some(true) => Ok(()),
+            Some(false) => Err(Error::Retired),
+            None => Err(unavailable()),
+        }
+    }
+}
+
+fn uuid(bytes: [u8; 16]) -> Uuid {
+    let (high, low) = bytes.split_at(8);
+    (
+        u64::from_be_bytes(high.try_into().unwrap()),
+        u64::from_be_bytes(low.try_into().unwrap()),
+    )
+}
+
+fn uuid_bytes((high, low): Uuid) -> [u8; 16] {
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&high.to_be_bytes());
+    bytes[8..].copy_from_slice(&low.to_be_bytes());
+    bytes
+}
+
+#[derive(Default)]
+struct Registrations {
+    commands: BTreeMap<String, (Vec<Node>, u64)>,
+    listeners: Vec<(EventKind, Subscription<()>)>,
+}
+
+struct Plugin {
+    name: String,
+    store: Arc<Store>,
+    registrations: Arc<Mutex<Registrations>>,
+    enabled: Arc<AtomicBool>,
+}
+
+pub struct WasmPluginManager {
+    plugins: Vec<Plugin>,
+    live: Arc<LiveServer>,
+    pool: Arc<AsyncPool>,
+}
+
+/// Check for regular top-level components before allocating an engine, store
+/// or scheduler. Missing plugin directories are normal for local play.
+pub fn has_components(root: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(root.join("plugins")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|ext| ext == "wasm") && entry.file_type()?.is_file()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+impl WasmPluginManager {
+    fn boot(
+        root: &Path,
+        live: LiveServer,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let host = Host::new()?;
+        let candidates = host.discover(root)?;
+        let mut manager = Self {
+            plugins: Vec::new(),
+            live: Arc::new(live),
+            pool: Arc::default(),
+        };
+        let metadata = Arc::new(
+            candidates
+                .iter()
+                .map(|candidate| {
+                    let m = candidate.metadata();
+                    abi::types::PluginMeta {
+                        name: m.name.clone(),
+                        version: m.version.clone(),
+                        api_version: m.api_version.clone(),
+                        authors: m.authors.clone(),
+                        description: m.description.clone(),
+                        depend: m.depend.clone(),
+                        soft_depend: m.soft_depend.clone(),
+                        load_before: m.load_before.clone(),
+                        folia_supported: m.folia_supported,
+                    }
+                })
+                .collect(),
+        );
+        for candidate in candidates {
+            let name = &candidate.metadata().name;
+            let registrations = Arc::default();
+            let enabled = Arc::new(AtomicBool::new(false));
+            let store_ref = Arc::new(OnceLock::new());
+            let backend = Backend {
+                name: name.clone(),
+                live: manager.live.clone(),
+                metadata: Arc::clone(&metadata),
+                pool: manager.pool.clone(),
+                store: store_ref.clone(),
+                registrations: Arc::clone(&registrations),
+                enabled: enabled.clone(),
+                next_task: 0,
+                tasks: BTreeMap::new(),
+                visible_player: None,
+            };
+            let instance = host.instantiate(root, &candidate, backend).map_err(|e| {
+                io::Error::other(format!("Rust plugin {name} instantiation: {e:#}"))
+            })?;
+            let store = Arc::new(Mutex::new(instance));
+            store_ref.set(Arc::downgrade(&store)).ok().unwrap();
+            let plugin = Plugin {
+                name: name.clone(),
+                store,
+                registrations,
+                enabled,
+            };
+            manager.plugins.push(plugin);
+            manager
+                .plugins
+                .last()
+                .unwrap()
+                .store
+                .lock()
+                .unwrap()
+                .load()
+                .map_err(|e| io::Error::other(format!("Rust plugin {name} on_load: {e:#}")))?;
+        }
+        for plugin in &manager.plugins {
+            let mut instance = plugin.store.lock().unwrap();
+            instance.enable().map_err(|e| {
+                io::Error::other(format!("Rust plugin {} on_enable: {e:#}", plugin.name))
+            })?;
+            plugin.enabled.store(true, Ordering::Release);
+            instance.backend_mut().activate().map_err(|e| {
+                io::Error::other(format!("Rust plugin {} startup task: {e:?}", plugin.name))
+            })?;
+        }
+        for world in &manager.live.worlds {
+            manager.event(
+                EventKind::WorldLoad,
+                Payload::WorldLoad(LiveServer::world_id(&world.access)),
+                None,
+            );
+        }
+        Ok(manager)
+    }
+
+    pub(crate) fn ready(&self) {
+        self.event(EventKind::ServerReady, Payload::ServerReady, None);
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        self.plugins
+            .iter()
+            .filter(|plugin| plugin.enabled.load(Ordering::Acquire))
+            .map(|plugin| plugin.name.as_str())
+            .collect()
+    }
+
+    pub fn listing(&self) -> String {
+        let names = self.names();
+        format!("Rust plugins ({}): {}", names.len(), names.join(", "))
+    }
+
+    fn event(&self, kind: EventKind, data: Payload, join: Option<(Uuid, i32, Location)>) -> Event {
+        let mut input = Event {
+            data,
+            cancelled: false,
+        };
+        let mut listeners = Vec::new();
+        for plugin in &self.plugins {
+            if plugin.enabled.load(Ordering::Acquire) {
+                listeners.extend(
+                    plugin
+                        .registrations
+                        .lock()
+                        .unwrap()
+                        .listeners
+                        .iter()
+                        .filter(|(registered, _)| *registered == kind)
+                        .map(|(_, sub)| Subscription {
+                            target: plugin,
+                            priority: sub.priority,
+                            handler: sub.handler,
+                            ignore_cancelled: sub.ignore_cancelled,
+                        }),
+                );
+            }
+        }
+        event_bridge::order(&mut listeners);
+        for listener in listeners {
+            let plugin = listener.target;
+            let mut store = plugin.store.lock().unwrap();
+            if plugin.enabled.load(Ordering::Acquire) {
+                store.backend_mut().visible_player = join;
+                let result = store.event(&listener, &mut input);
+                store.backend_mut().visible_player = None;
+                if let Err(error) = result {
+                    eprintln!("[{}] event failed: {error:#}", plugin.name);
+                }
+            }
+        }
+        input
+    }
+
+    fn player_event(&self, event: PlayerEvent) {
+        let player = uuid(event.uuid);
+        match event.kind {
+            PlayerEventKind::Join => {
+                let snapshot = (self.live.snapshots)()
+                    .into_iter()
+                    .find(|player| player.id == event.id);
+                let pos = snapshot.map_or(
+                    [
+                        f64::from(event.chunk.x) * 16.,
+                        0.,
+                        f64::from(event.chunk.z) * 16.,
+                    ],
+                    |p| p.pos,
+                );
+                if let Some(at) = self.live.location(event.id, pos) {
+                    let join = abi::events::Join {
+                        player,
+                        name: event.name,
+                        at,
+                        message: Vec::new(),
+                    };
+                    self.event(
+                        EventKind::PlayerJoin,
+                        Payload::PlayerJoin(join),
+                        Some((player, event.id, at)),
+                    );
+                }
+            }
+            PlayerEventKind::Quit => {
+                self.event(
+                    EventKind::PlayerQuit,
+                    Payload::PlayerQuit((player, Vec::new())),
+                    None,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Return the console command after event listeners have had a chance to
+    /// edit or cancel it.
+    pub fn console_event(&self, line: &str) -> Option<String> {
+        let event = self.event(
+            EventKind::ServerCommand,
+            Payload::ServerCommand(line.into()),
+            None,
+        );
+        match event.data {
+            Payload::ServerCommand(line)
+                if !event.cancelled && line.len() <= 8192 && !line.contains(['\r', '\n', '\0']) =>
+            {
+                Some(line)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn console_command(&self, line: &str) -> bool {
+        let Some(lines) = self.invoke(CommandSender::Console, line, false) else {
+            return false;
+        };
+        for line in lines {
+            println!("{line}");
+        }
+        true
+    }
+
+    fn labels(&self, sender: &CommandSender) -> Vec<String> {
+        self.plugins
+            .iter()
+            .filter(|plugin| plugin.enabled.load(Ordering::Acquire))
+            .flat_map(|plugin| {
+                plugin
+                    .registrations
+                    .lock()
+                    .unwrap()
+                    .commands
+                    .iter()
+                    .filter(|(_, (tree, _))| self.allowed(sender, &tree[0]))
+                    .map(|(label, _)| label.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn allowed(&self, sender: &CommandSender, node: &Node) -> bool {
+        node.permission.is_none()
+            || match sender {
+                CommandSender::Console => true,
+                CommandSender::Player(id) => self.live.is_op(*id),
+            }
+    }
+
+    fn invoke(&self, sender: CommandSender, line: &str, suggest: bool) -> Option<Vec<String>> {
+        let mut words = line.split_whitespace();
+        let label = words.next()?.to_ascii_lowercase();
+        let args = words.map(str::to_owned).collect::<Vec<_>>();
+        for plugin in &self.plugins {
+            if !plugin.enabled.load(Ordering::Acquire) {
+                continue;
+            }
+            let registration = plugin
+                .registrations
+                .lock()
+                .unwrap()
+                .commands
+                .get(&label)
+                .cloned();
+            let Some((tree, handler)) = registration else {
+                continue;
+            };
+            if !self.allowed(&sender, &tree[0]) {
+                continue;
+            }
+            let input = Invocation {
+                sender,
+                label,
+                args,
+            };
+            let mut store = plugin.store.lock().unwrap();
+            if !plugin.enabled.load(Ordering::Acquire) {
+                return None;
+            }
+            let result = if suggest {
+                store.tab_complete(handler, &input)
+            } else if accepts(&tree, &input.args, |node| self.allowed(&input.sender, node)) {
+                store.command(handler, &input).map(|handled| {
+                    if handled {
+                        Vec::new()
+                    } else {
+                        vec!["Command was not handled".into()]
+                    }
+                })
+            } else {
+                return Some(vec!["Invalid command arguments".into()]);
+            };
+            return Some(result.unwrap_or_else(|error| {
+                eprintln!("[{}] command failed: {error:#}", plugin.name);
+                vec!["Rust plugin command failed".into()]
+            }));
+        }
+        None
+    }
+
+    pub(crate) fn player_command(&self, id: i32, request: &PluginCommand) -> Option<Vec<String>> {
+        let sender = CommandSender::Player(uuid(self.live.players.plugin_player_uuid(id)?));
+        match request {
+            PluginCommand::Help | PluginCommand::Roots => {
+                let mut labels = self.labels(&sender);
+                labels.push("plugins".into());
+                Some(labels)
+            }
+            PluginCommand::Execute(line) if line.trim().eq_ignore_ascii_case("plugins") => {
+                Some(vec![self.listing()])
+            }
+            PluginCommand::Execute(line) => self.invoke(sender, line, false),
+            PluginCommand::Suggest(line) => self.invoke(sender, line, true),
+            PluginCommand::Permissions(_) => None,
+        }
+    }
+
+    pub fn shutdown(&self) {
+        for plugin in self.plugins.iter().rev() {
+            if let Err(error) = plugin.store.lock().unwrap().disable() {
+                eprintln!("[{}] disable failed: {error:#}", plugin.name);
+            }
+        }
+        self.pool.close();
+    }
+}
+
+impl Drop for WasmPluginManager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn accepts(tree: &[Node], args: &[String], allowed: impl Fn(&Node) -> bool) -> bool {
+    use abi::command::ArgumentType;
+    let mut pending = vec![(0, args)];
+    while let Some((parent, remaining)) = pending.pop() {
+        let Some(word) = remaining.first() else {
+            if tree[parent as usize].executable {
+                return true;
+            }
+            continue;
+        };
+        for (index, node) in tree
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.parent == Some(parent) && allowed(n))
+        {
+            let consumed = match node.kind {
+                NodeKind::Literal if node.name.eq_ignore_ascii_case(word) => 1,
+                NodeKind::Argument(ArgumentType::Int) if word.parse::<i32>().is_ok() => 1,
+                NodeKind::Argument(ArgumentType::Float)
+                    if word.parse::<f64>().is_ok_and(f64::is_finite) =>
+                {
+                    1
+                }
+                NodeKind::Argument(ArgumentType::Bool)
+                    if matches!(word.as_str(), "true" | "false") =>
+                {
+                    1
+                }
+                NodeKind::Argument(ArgumentType::BlockPos)
+                    if remaining
+                        .get(..3)
+                        .is_some_and(|pos| pos.iter().all(|v| v.parse::<i32>().is_ok())) =>
+                {
+                    3
+                }
+                NodeKind::Argument(
+                    ArgumentType::String | ArgumentType::Player | ArgumentType::World,
+                ) => 1,
+                NodeKind::Argument(ArgumentType::GreedyString) => remaining.len(),
+                _ => continue,
+            };
+            pending.push((index as u32, &remaining[consumed..]));
+        }
+    }
+    false
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+#[derive(Default)]
+struct AsyncQueue {
+    closed: bool,
+    serial: u64,
+    jobs: BTreeMap<(Instant, u64), Work>,
+}
+
+#[derive(Default)]
+struct AsyncPool {
+    queue: Arc<(Mutex<AsyncQueue>, Condvar)>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl AsyncPool {
+    fn submit(&self, delay: Duration, work: Work) -> Result<(Instant, u64), Error> {
+        let deadline = Instant::now()
+            .checked_add(delay)
+            .ok_or_else(|| invalid("async delay overflow"))?;
+        let (queue, changed) = &*self.queue;
+        let mut state = queue.lock().unwrap();
+        if state.closed || state.jobs.len() >= 1024 {
+            return Err(unavailable());
+        }
+        let mut workers = self.workers.lock().unwrap();
+        if workers.is_empty() {
+            for _ in 0..2 {
+                let queue = self.queue.clone();
+                match thread::Builder::new()
+                    .name("rust-plugin-async".into())
+                    .spawn(move || {
+                        while let Some(work) = Self::next(&queue) {
+                            work();
+                        }
+                    }) {
+                    Ok(worker) => workers.push(worker),
+                    Err(_) if workers.is_empty() => return Err(unavailable()),
+                    Err(_) => break,
+                }
+            }
+        }
+        let key = (deadline, state.serial);
+        state.serial = state.serial.checked_add(1).ok_or_else(unavailable)?;
+        state.jobs.insert(key, work);
+        changed.notify_one();
+        Ok(key)
+    }
+
+    fn next((queue, changed): &(Mutex<AsyncQueue>, Condvar)) -> Option<Work> {
+        let mut state = queue.lock().unwrap();
+        while !state.closed {
+            if let Some((&(deadline, _), _)) = state.jobs.first_key_value() {
+                let delay = deadline.saturating_duration_since(Instant::now());
+                if delay.is_zero() {
+                    return state.jobs.pop_first().map(|(_, work)| work);
+                }
+                (state, _) = changed
+                    .wait_timeout(state, delay.min(Duration::from_secs(3600)))
+                    .unwrap();
+            } else {
+                state = changed.wait(state).unwrap();
+            }
+        }
+        None
+    }
+
+    fn cancel(&self, key: (Instant, u64)) {
+        self.queue.0.lock().unwrap().jobs.remove(&key);
+        self.queue.1.notify_one();
+    }
+
+    fn close(&self) {
+        {
+            let mut state = self.queue.0.lock().unwrap();
+            state.closed = true;
+            state.jobs.clear();
+            self.queue.1.notify_all();
+        }
+        for worker in self.workers.lock().unwrap().drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+enum Task {
+    Pending(Job),
+    Tick(TaskHandle),
+    Async((Instant, u64)),
+}
+
+struct Backend {
+    name: String,
+    live: Arc<LiveServer>,
+    metadata: Arc<Vec<abi::types::PluginMeta>>,
+    pool: Arc<AsyncPool>,
+    store: Arc<OnceLock<Weak<Store>>>,
+    registrations: Arc<Mutex<Registrations>>,
+    enabled: Arc<AtomicBool>,
+    next_task: u64,
+    tasks: BTreeMap<u64, Task>,
+    visible_player: Option<(Uuid, i32, Location)>,
+}
+
+impl Backend {
+    fn activate(&mut self) -> Result<(), Error> {
+        for (id, task) in std::mem::take(&mut self.tasks) {
+            if let Task::Pending(job) = task {
+                self.schedule(id, job)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn schedule(&mut self, id: u64, job: Job) -> Result<(), Error> {
+        let store = self.store.get().unwrap().clone();
+        let finished = job.schedule.period.is_none();
+        let task = if job.schedule.owner == Owner::Async {
+            Task::Async(self.pool.submit(
+                Duration::from_millis(job.schedule.delay),
+                Box::new(move || {
+                    Self::run(&store, id, job.handler, finished, Some(job));
+                }),
+            )?)
+        } else {
+            let delay = i64::try_from(job.schedule.delay.max(1))
+                .map_err(|_| invalid("tick delay overflow"))?;
+            let period = job
+                .schedule
+                .period
+                .map(i64::try_from)
+                .transpose()
+                .map_err(|_| invalid("tick period overflow"))?;
+            let retired = {
+                let store = store.clone();
+                Box::new(move || {
+                    if let Some(handler) = job.retired {
+                        Self::run(&store, id, handler, true, None);
+                    } else if let Some(store) = store.upgrade() {
+                        store.lock().unwrap().backend_mut().tasks.remove(&id);
+                    }
+                }) as crate::entity::RetiredCallback
+            };
+            let handle = match job.schedule.owner {
+                Owner::Global => self
+                    .live
+                    .worlds
+                    .first()
+                    .ok_or_else(unavailable)?
+                    .access
+                    .scheduler()
+                    .schedule_global(delay, period, move |_, _| {
+                        Self::run(&store, id, job.handler, finished, None);
+                    }),
+                Owner::Region(world, x, z) => {
+                    if !(-1_875_000..1_875_000).contains(&x)
+                        || !(-1_875_000..1_875_000).contains(&z)
+                    {
+                        return Err(invalid("chunk out of bounds"));
+                    }
+                    self.live.world(world)?.access.scheduler().schedule(
+                        ChunkPos::new(x, z),
+                        delay,
+                        period,
+                        move |_, _| {
+                            Self::run(&store, id, job.handler, finished, None);
+                        },
+                    )
+                }
+                Owner::Entity(entity) => self
+                    .live
+                    .players
+                    .get(uuid_bytes(entity))
+                    .ok_or(Error::Retired)?
+                    .add(
+                        delay,
+                        period,
+                        move |_, _| Self::run(&store, id, job.handler, finished, None),
+                        Some(retired),
+                    ),
+                Owner::Async => unreachable!(),
+            }
+            .map_err(|error| Error::Unavailable(format!("scheduler: {error:?}")))?;
+            Task::Tick(handle)
+        };
+        self.tasks.insert(id, task);
+        Ok(())
+    }
+
+    fn run(store: &Weak<Store>, id: u64, handler: u64, finished: bool, async_job: Option<Job>) {
+        let Some(store) = store.upgrade() else { return };
+        let mut store = store.lock().unwrap();
+        let backend = store.backend_mut();
+        if !backend.enabled.load(Ordering::Acquire) || !backend.tasks.contains_key(&id) {
+            return;
+        }
+        if finished {
+            backend.tasks.remove(&id);
+        }
+        if let Err(error) = store.task(handler, finished) {
+            eprintln!("[{}] task failed: {error:#}", store.backend_mut().name);
+        }
+        let backend = store.backend_mut();
+        if let Some(mut job) = async_job
+            && let Some(period) = job.schedule.period
+            && let Some(Task::Async((deadline, _))) = backend.tasks.remove(&id)
+        {
+            let elapsed = deadline.elapsed();
+            job.schedule.delay = u64::try_from(
+                Duration::from_millis(period)
+                    .saturating_sub(elapsed)
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            if let Err(error) = backend.schedule(id, job) {
+                eprintln!("[{}] async task reschedule failed: {error:?}", backend.name);
+            }
+        }
+    }
+
+    fn log(&self, level: &str, message: &str, fields: abi::logging::Fields) {
+        println!(
+            "[Rust plugin {}] [{level}] {message:?} {fields:?}",
+            self.name
+        );
+    }
+
+    fn pdc(&self, id: u64) -> Result<(i32, Compound), Error> {
+        let id = i32::try_from(id).map_err(|_| Error::Retired)?;
+        if !self.live.players.owns_entity(id) {
+            return Err(Error::WrongRegion);
+        }
+        self.live
+            .players
+            .plugin_persistent_data(id, None)
+            .map(|data| (id, data))
+            .map_err(block_error)
+    }
+}
+
+impl ServerBackend for Backend {
+    fn enqueue(&mut self, job: Job) -> Result<u64, Error> {
+        if self.tasks.len() >= MAX_REGISTRATIONS || self.store.get().is_none() {
+            return Err(unavailable());
+        }
+        let id = self.next_task;
+        self.next_task = id.checked_add(1).ok_or_else(unavailable)?;
+        if self.enabled.load(Ordering::Acquire) {
+            self.schedule(id, job)?;
+        } else {
+            self.tasks.insert(id, Task::Pending(job));
+        }
+        Ok(id)
+    }
+
+    fn cancel(&mut self, id: u64) -> bool {
+        match self.tasks.remove(&id) {
+            Some(Task::Tick(handle)) => {
+                handle.cancel();
+                true
+            }
+            Some(Task::Async(key)) => {
+                self.pool.cancel(key);
+                true
+            }
+            Some(Task::Pending(_)) => true,
+            None => false,
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.enabled.store(false, Ordering::Release);
+        for id in self.tasks.keys().copied().collect::<Vec<_>>() {
+            self.cancel(id);
+        }
+        *self.registrations.lock().unwrap() = Registrations::default();
+    }
+}
+
+fn invalid(message: &str) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn unavailable() -> Error {
+    Error::Unavailable("operation unavailable".into())
+}
+
+fn block_error(error: PluginBlockError) -> Error {
+    match error {
+        PluginBlockError::WrongOwner => Error::WrongRegion,
+        PluginBlockError::Unavailable => unavailable(),
+    }
+}
+
+fn text(spans: abi::text::TextComponent) -> String {
+    spans
+        .into_iter()
+        .map(|span| match span.value {
+            abi::text::Content::Plain(text) => text,
+            abi::text::Content::Translatable((key, args)) if args.is_empty() => key,
+            abi::text::Content::Translatable((_, args)) => args.join(" "),
+        })
+        .collect()
+}
+
+fn plain(input: String) -> abi::text::TextComponent {
+    vec![abi::text::Span {
+        value: abi::text::Content::Plain(input),
+        color: None,
+        style: abi::text::Decorations::empty(),
+        click: None,
+        hover: None,
+    }]
+}
+
+impl abi::server::Host for Backend {
+    fn name(&mut self) -> String {
+        "Rustolia".into()
+    }
+    fn version(&mut self) -> String {
+        env!("CARGO_PKG_VERSION").into()
+    }
+    fn minecraft_version(&mut self) -> String {
+        "26.3".into()
+    }
+    fn online_players(&mut self) -> Vec<Uuid> {
+        (self.live.snapshots)()
+            .into_iter()
+            .map(|player| uuid(player.uuid))
+            .collect()
+    }
+    fn worlds(&mut self) -> Vec<Uuid> {
+        self.live
+            .worlds
+            .iter()
+            .filter(|w| w.access.is_mounted())
+            .map(|w| LiveServer::world_id(&w.access))
+            .collect()
+    }
+    fn broadcast(&mut self, message: abi::text::TextComponent) {
+        let message = text(message);
+        self.log("INFO", &message, Vec::new());
+        for player in (self.live.snapshots)() {
+            let _ = self.live.send(player.id, message.clone());
+        }
+    }
+    fn dispatch_command(&mut self, _: String) -> Result<bool, Error> {
+        Err(Error::Denied)
+    }
+    fn data_folder(&mut self) -> String {
+        "/data".into()
+    }
+    fn plugin_list(&mut self) -> Vec<abi::types::PluginMeta> {
+        self.metadata.as_ref().clone()
+    }
+}
+
+impl abi::logging::Host for Backend {
+    fn trace(&mut self, message: String, context: abi::logging::Fields) {
+        self.log("TRACE", &message, context);
+    }
+    fn debug(&mut self, message: String, context: abi::logging::Fields) {
+        self.log("DEBUG", &message, context);
+    }
+    fn info(&mut self, message: String, context: abi::logging::Fields) {
+        self.log("INFO", &message, context);
+    }
+    fn warn(&mut self, message: String, context: abi::logging::Fields) {
+        self.log("WARN", &message, context);
+    }
+    fn error(&mut self, message: String, context: abi::logging::Fields) {
+        self.log("ERROR", &message, context);
+    }
+}
+
+impl abi::text::Host for Backend {
+    fn from_mini_message(&mut self, input: String) -> Result<abi::text::TextComponent, Error> {
+        Ok(plain(input))
+    }
+    fn to_mini_message(&mut self, value: abi::text::TextComponent) -> String {
+        text(value)
+    }
+    fn from_json(&mut self, input: String) -> Result<abi::text::TextComponent, Error> {
+        serde_json::from_str::<String>(&input)
+            .map(plain)
+            .map_err(|_| invalid("expected a JSON string"))
+    }
+    fn to_json(&mut self, value: abi::text::TextComponent) -> String {
+        serde_json::Value::String(text(value)).to_string()
+    }
+}
+
+impl abi::command::Host for Backend {
+    fn register(&mut self, tree: Vec<Node>, handler: u64) -> Result<(), Error> {
+        let Some(root) = tree.first() else {
+            return Err(invalid("empty command tree"));
+        };
+        if root.parent.is_some()
+            || !matches!(root.kind, NodeKind::Literal)
+            || tree.len() > MAX_REGISTRATIONS
+            || tree.iter().enumerate().any(|(i, node)| {
+                node.name.is_empty()
+                    || node.name.len() > 64
+                    || !node
+                        .name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                    || (i > 0 && node.parent.is_none_or(|parent| parent as usize >= i))
+            })
+        {
+            return Err(invalid("invalid command tree"));
+        }
+        let label = root.name.to_ascii_lowercase();
+        let commands = crate::commands::CommandSet::only(&[crate::commands::CommandKind::Raid]);
+        if !commands.plugin_label(&label)
+            || matches!(
+                label.as_str(),
+                "plugins"
+                    | "pl"
+                    | "stop"
+                    | "status"
+                    | "workers"
+                    | "profiler"
+                    | "spark"
+                    | "reload-config"
+            )
+        {
+            return Err(invalid("reserved command label"));
+        }
+        let mut registrations = self.registrations.lock().unwrap();
+        if registrations.commands.len() >= MAX_REGISTRATIONS
+            || registrations.commands.contains_key(&label)
+        {
+            return Err(invalid("duplicate command or too many commands"));
+        }
+        registrations.commands.insert(label, (tree, handler));
+        Ok(())
+    }
+}
+
+impl abi::events::Host for Backend {
+    fn listen(
+        &mut self,
+        kind: EventKind,
+        priority: abi::events::EventPriority,
+        ignore_cancelled: bool,
+        handler: u64,
+    ) -> Result<(), Error> {
+        if !matches!(
+            kind,
+            EventKind::PlayerJoin
+                | EventKind::PlayerQuit
+                | EventKind::WorldLoad
+                | EventKind::ServerReady
+                | EventKind::ServerCommand
+        ) {
+            return Err(unavailable());
+        }
+        let mut registrations = self.registrations.lock().unwrap();
+        if registrations.listeners.len() >= MAX_REGISTRATIONS {
+            return Err(unavailable());
+        }
+        registrations.listeners.push((
+            kind,
+            Subscription {
+                target: (),
+                priority,
+                ignore_cancelled,
+                handler,
+            },
+        ));
+        Ok(())
+    }
+}
+
+impl abi::permissions::Host for Backend {
+    fn has_permission(&mut self, player: Uuid, _: String) -> bool {
+        self.live.is_op(player)
+    }
+    fn is_op(&mut self, player: Uuid) -> bool {
+        self.live.is_op(player)
+    }
+    fn register(&mut self, _: String, _: abi::permissions::PermissionDefault) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+fn key_string(key: NamespacedKey) -> Result<String, Error> {
+    if key.namespace.len() + key.key.len() > 256 {
+        return Err(invalid("persistent data key too long"));
+    }
+    rustolia_plugin_api::pdc::NamespacedKey::new(&key.namespace, &key.key)
+        .map(|key| format!("{}:{}", key.namespace, key.key))
+        .map_err(|_| invalid("invalid persistent data key"))
+}
+
+impl abi::pdc::Host for Backend {
+    fn get(&mut self, id: u64, key: NamespacedKey) -> Result<Option<abi::pdc::Value>, Error> {
+        use abi::pdc::Value;
+        let key = key_string(key)?;
+        let (_, data) = self.pdc(id)?;
+        data.get(&key)
+            .map(|tag| {
+                Ok(match tag {
+                    Tag::Byte(v) => Value::Byte(*v),
+                    Tag::Short(v) => Value::Short(*v),
+                    Tag::Int(v) => Value::Int(*v),
+                    Tag::Long(v) => Value::Long(*v),
+                    Tag::Float(v) => Value::Float(f32::from_bits(*v)),
+                    Tag::Double(v) => Value::Double(f64::from_bits(*v)),
+                    Tag::String(v) => Value::String(v.to_string_lossy()),
+                    Tag::ByteArray(v) => Value::ByteArray(v.clone()),
+                    Tag::IntArray(v) => Value::IntArray(v.clone()),
+                    Tag::LongArray(v) => Value::LongArray(v.clone()),
+                    Tag::Compound(v) => {
+                        Value::CompoundNbt(nbt::write_file(v).map_err(|_| unavailable())?)
+                    }
+                    _ => return Err(invalid("unsupported persistent data type")),
+                })
+            })
+            .transpose()
+    }
+
+    fn set(&mut self, id: u64, key: NamespacedKey, value: abi::pdc::Value) -> Result<(), Error> {
+        use abi::pdc::Value;
+        let key = key_string(key)?;
+        let (id, mut data) = self.pdc(id)?;
+        let tag = match value {
+            Value::Byte(v) => Tag::Byte(v),
+            Value::Short(v) => Tag::Short(v),
+            Value::Int(v) => Tag::Int(v),
+            Value::Long(v) => Tag::Long(v),
+            Value::Float(v) => Tag::Float(v.to_bits()),
+            Value::Double(v) => Tag::Double(v.to_bits()),
+            Value::String(v) if v.len() <= 8192 => Tag::String(v.into()),
+            Value::ByteArray(v) if v.len() <= 8192 => Tag::ByteArray(v),
+            Value::IntArray(v) if v.len() <= 2048 => Tag::IntArray(v),
+            Value::LongArray(v) if v.len() <= 1024 => Tag::LongArray(v),
+            Value::CompoundNbt(v) if v.len() <= 8192 => Tag::Compound(
+                nbt::read_file(&v, nbt::Limits::default()).map_err(|_| invalid("invalid NBT"))?,
+            ),
+            _ => return Err(invalid("persistent data value too large")),
+        };
+        if data.len() >= MAX_REGISTRATIONS && data.get(&key).is_none() {
+            return Err(unavailable());
+        }
+        data.insert(key, tag);
+        self.live
+            .players
+            .plugin_persistent_data(id, Some(data))
+            .map_err(block_error)?;
+        Ok(())
+    }
+
+    fn has(&mut self, id: u64, key: NamespacedKey) -> Result<bool, Error> {
+        Ok(self.pdc(id)?.1.get(&key_string(key)?).is_some())
+    }
+
+    fn remove(&mut self, id: u64, key: NamespacedKey) -> Result<(), Error> {
+        let (id, mut data) = self.pdc(id)?;
+        data.remove(&key_string(key)?);
+        self.live
+            .players
+            .plugin_persistent_data(id, Some(data))
+            .map_err(block_error)?;
+        Ok(())
+    }
+
+    fn keys(&mut self, id: u64) -> Result<Vec<NamespacedKey>, Error> {
+        Ok(self
+            .pdc(id)?
+            .1
+            .iter()
+            .filter_map(|(name, _)| {
+                let name = name.to_string_lossy();
+                let (namespace, key) = name.split_once(':')?;
+                Some(NamespacedKey {
+                    namespace: namespace.into(),
+                    key: key.into(),
+                })
+            })
+            .collect())
+    }
+}
+
+impl abi::types::Host for Backend {}
+impl abi::block::Host for Backend {}
+impl abi::item::Host for Backend {}
+
+impl abi::entity::Host for Backend {
+    fn inspect(&mut self, uuid: Uuid) -> Result<abi::entity::Snapshot, Error> {
+        let (id, position) = if let Some((player, id, position)) = &self.visible_player
+            && *player == uuid
+        {
+            (*id, *position)
+        } else {
+            let id = self.live.player(uuid)?;
+            let player = (self.live.snapshots)()
+                .into_iter()
+                .find(|player| player.id == id)
+                .ok_or(Error::Retired)?;
+            (
+                id,
+                self.live.location(id, player.pos).ok_or(Error::Retired)?,
+            )
+        };
+        Ok(abi::entity::Snapshot {
+            id,
+            unique_id: uuid,
+            kind: NamespacedKey {
+                namespace: "minecraft".into(),
+                key: "player".into(),
+            },
+            position,
+            velocity: Vector3 {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+            },
+            custom_name: None,
+            pdc: id as u64,
+        })
+    }
+    fn set_velocity(&mut self, _: Uuid, _: Vector3) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn set_custom_name(
+        &mut self,
+        _: Uuid,
+        _: Option<abi::text::TextComponent>,
+    ) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn teleport_async(&mut self, _: Uuid, _: Location, _: u64) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn remove(&mut self, _: Uuid) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+impl abi::player::Host for Backend {
+    fn inspect(&mut self, _: Uuid) -> Result<abi::player::Snapshot, Error> {
+        Err(unavailable())
+    }
+    fn send_message(&mut self, id: Uuid, message: abi::text::TextComponent) -> Result<(), Error> {
+        self.live.send(self.live.player(id)?, text(message))
+    }
+    fn send_action_bar(&mut self, _: Uuid, _: abi::text::TextComponent) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn send_title(
+        &mut self,
+        _: Uuid,
+        _: abi::text::TextComponent,
+        _: abi::text::TextComponent,
+    ) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn kick(&mut self, _: Uuid, _: abi::text::TextComponent) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn perform_command(&mut self, _: Uuid, _: String) -> Result<bool, Error> {
+        Err(Error::Denied)
+    }
+    fn teleport_async(&mut self, _: Uuid, _: Location, _: u64) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn play_sound(&mut self, _: Uuid, _: NamespacedKey, _: f32, _: f32) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+impl abi::world::Host for Backend {
+    fn info(&mut self, id: Uuid) -> Result<abi::world::WorldInfo, Error> {
+        use crate::properties::Difficulty;
+        let world = self.live.world(id)?;
+        let game_time = world.rules.game_time().ok_or_else(unavailable)?;
+        let boundary = (world.border)(game_time).ok_or_else(unavailable)?;
+        let weather = world.rules.weather().ok_or_else(unavailable)?;
+        let rules = world.rules.read().ok_or_else(unavailable)?;
+        let level = match world.rules.difficulty().ok_or_else(unavailable)? {
+            Difficulty::Peaceful => abi::types::Difficulty::Peaceful,
+            Difficulty::Easy => abi::types::Difficulty::Easy,
+            Difficulty::Normal => abi::types::Difficulty::Normal,
+            Difficulty::Hard => abi::types::Difficulty::Hard,
+        };
+        Ok(abi::world::WorldInfo {
+            name: world.name.clone(),
+            id,
+            dimension: NamespacedKey {
+                namespace: "minecraft".into(),
+                key: world
+                    .access
+                    .dimension()
+                    .id()
+                    .trim_start_matches("minecraft:")
+                    .into(),
+            },
+            seed: world.access.seed().unwrap_or_default(),
+            time: game_time as u64,
+            climate: if weather.thundering {
+                abi::world::Weather::Thunder
+            } else if weather.raining {
+                abi::world::Weather::Rain
+            } else {
+                abi::world::Weather::Clear
+            },
+            boundary: abi::world::Border {
+                x: boundary.center_x,
+                z: boundary.center_z,
+                diameter: boundary.size,
+            },
+            rules: crate::gamerules::Rule::ALL
+                .iter()
+                .map(|&rule| (rule.identifier().into(), rules.get(rule).to_string()))
+                .collect(),
+            level,
+        })
+    }
+    fn get_block(
+        &mut self,
+        id: Uuid,
+        pos: abi::types::BlockPos,
+    ) -> Result<abi::block::BlockState, Error> {
+        let world = &self.live.world(id)?.access;
+        let chunk = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+        if !world.scheduler().owns(chunk) {
+            return Err(Error::WrongRegion);
+        }
+        let data = world.owned_chunk(chunk).ok_or_else(unavailable)?;
+        let block = data.block(pos.x, pos.y, pos.z).ok_or_else(unavailable)?;
+        let name = block.name().to_string_lossy();
+        let (namespace, key) = name.split_once(':').unwrap_or(("minecraft", &name));
+        let properties = block
+            .properties()
+            .into_iter()
+            .flat_map(Compound::iter)
+            .filter_map(|(k, v)| match v {
+                Tag::String(v) => Some((k.to_string_lossy(), v.to_string_lossy())),
+                _ => None,
+            })
+            .collect();
+        Ok(abi::block::BlockState {
+            pos,
+            material: NamespacedKey {
+                namespace: namespace.into(),
+                key: key.into(),
+            },
+            properties,
+        })
+    }
+    fn set_block(&mut self, _: Uuid, _: abi::block::BlockState, _: bool) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn get_highest_block_y(&mut self, id: Uuid, x: i32, z: i32) -> Result<i32, Error> {
+        self.live
+            .world(id)?
+            .access
+            .plugin_highest_block_y(x, z)
+            .map_err(block_error)
+    }
+    fn spawn_entity(&mut self, _: Uuid, _: Vector3, _: NamespacedKey) -> Result<Uuid, Error> {
+        Err(unavailable())
+    }
+    fn drop_item(&mut self, _: Uuid, _: Vector3, _: abi::item::ItemStack) -> Result<Uuid, Error> {
+        Err(unavailable())
+    }
+    fn play_sound(
+        &mut self,
+        _: Uuid,
+        _: Vector3,
+        _: NamespacedKey,
+        _: f32,
+        _: f32,
+    ) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn spawn_particle(
+        &mut self,
+        _: Uuid,
+        _: Vector3,
+        _: NamespacedKey,
+        _: u32,
+    ) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+impl abi::inventory::Host for Backend {
+    fn inspect(&mut self, _: u64) -> Result<abi::inventory::View, Error> {
+        Err(unavailable())
+    }
+    fn get_slot(&mut self, _: u64, _: u32) -> Result<Option<abi::item::ItemStack>, Error> {
+        Err(unavailable())
+    }
+    fn set_slot(&mut self, _: u64, _: u32, _: Option<abi::item::ItemStack>) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+impl abi::boss_bar::Host for Backend {
+    fn update(
+        &mut self,
+        _: String,
+        _: abi::text::TextComponent,
+        _: f32,
+        _: String,
+    ) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn show(&mut self, _: String, _: Uuid) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn hide(&mut self, _: String, _: Uuid) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+impl abi::scoreboard::Host for Backend {
+    fn assign(&mut self, _: Uuid, _: String) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn objective(
+        &mut self,
+        _: String,
+        _: String,
+        _: abi::text::TextComponent,
+    ) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn set_score(&mut self, _: String, _: String, _: String, _: i32) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn team(&mut self, _: String, _: String, _: Vec<String>) -> Result<(), Error> {
+        Err(unavailable())
+    }
+    fn remove(&mut self, _: String) -> Result<(), Error> {
+        Err(unavailable())
+    }
+}
+
+/// Keep JVM console input in the launcher while a WASM host is active in the
+/// child. Only the dedicated launcher that owns stdin can reach this bridge.
+pub fn run_mixed_console(mut command: std::process::Command) -> io::Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{Ipv4Addr, TcpListener},
+        process::Stdio,
+    };
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let mut token = [0; 16];
+    getrandom::fill(&mut token).map_err(io::Error::other)?;
+    let token = format!("{:032x}", u128::from_be_bytes(token));
+    let mut child = command
+        .env(
+            "RUSTOLIA_WASM_CONSOLE_ADDR",
+            listener.local_addr()?.to_string(),
+        )
+        .env("RUSTOLIA_WASM_CONSOLE_TOKEN", &token)
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let stdin = Arc::new(Mutex::new(child.stdin.take()));
+    let signals = stdin.clone();
+    if let Err(error) = ctrlc::set_handler(move || {
+        if let Some(mut pipe) = signals.lock().unwrap().take() {
+            let _ = writeln!(pipe, "stop");
+        }
+    }) {
+        stdin.lock().unwrap().take();
+        let _ = child.wait();
+        return Err(io::Error::other(error));
+    }
+
+    thread::spawn(move || {
+        let forward = || -> io::Result<()> {
+            let mut bridge = loop {
+                let (socket, _) = listener.accept()?;
+                socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+                let mut bridge = BufReader::new(socket);
+                let mut handshake = String::new();
+                if std::io::Read::take(&mut bridge, 40)
+                    .read_line(&mut handshake)
+                    .is_ok()
+                    && handshake.trim_end() == token
+                {
+                    bridge
+                        .get_ref()
+                        .set_read_timeout(Some(Duration::from_secs(30)))?;
+                    bridge
+                        .get_ref()
+                        .set_write_timeout(Some(Duration::from_secs(30)))?;
+                    break bridge;
+                }
+            };
+            drop(listener);
+            for line in io::stdin().lock().lines() {
+                let line = line?;
+                writeln!(bridge.get_mut(), "{line}")?;
+                let mut response = String::new();
+                if bridge.read_line(&mut response)? == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "plugin console bridge closed",
+                    ));
+                }
+                if let Some(line) = serde_json::from_str::<Option<String>>(&response)? {
+                    let mut stdin = stdin.lock().unwrap();
+                    let Some(child) = stdin.as_mut() else { break };
+                    writeln!(child, "{line}")?;
+                }
+            }
+            Ok(())
+        };
+        if let Err(error) = forward() {
+            eprintln!("Rust plugin console bridge: {error}");
+        }
+        stdin.lock().unwrap().take();
+    });
+
+    let status = child.wait()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "Plugin sidecar exited with {status}"
+        )))
+    }
+}
+
+impl WasmPluginManager {
+    pub(crate) fn serve_mixed_console(self: &Arc<Self>) -> io::Result<()> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::{SocketAddr, TcpStream},
+        };
+
+        let (Ok(addr), Ok(token)) = (
+            std::env::var("RUSTOLIA_WASM_CONSOLE_ADDR"),
+            std::env::var("RUSTOLIA_WASM_CONSOLE_TOKEN"),
+        ) else {
+            return Ok(());
+        };
+        let addr: SocketAddr = addr
+            .parse()
+            .map_err(|_| io::Error::other("invalid plugin console address"))?;
+        if !addr.ip().is_loopback() {
+            return Err(io::Error::other("plugin console address must be loopback"));
+        }
+        let mut socket = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+        writeln!(socket, "{token}")?;
+        let plugins = Arc::downgrade(self);
+        thread::Builder::new()
+            .name("rust-plugin-console".into())
+            .spawn(move || {
+                let mut input = BufReader::new(socket);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match input.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let Some(plugins) = plugins.upgrade() else {
+                        break;
+                    };
+                    let edited = plugins.console_event(line.trim_end());
+                    let forward = edited.filter(|line| {
+                        let body = line.trim().trim_start_matches('/');
+                        if matches!(
+                            body.to_ascii_lowercase().as_str(),
+                            "plugins" | "pl" | "bukkit:plugins" | "bukkit:pl"
+                        ) {
+                            println!("{}", plugins.listing());
+                            true
+                        } else {
+                            !plugins.console_command(body)
+                        }
+                    });
+                    let output = input.get_mut();
+                    if serde_json::to_writer(&mut *output, &forward).is_err()
+                        || writeln!(output).is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        Ok(())
+    }
+}

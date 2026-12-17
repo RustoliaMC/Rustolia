@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface player {
+    use types.{uuid, location, game-mode, namespaced-key, error};
+    use text.{text-component};
+    record snapshot {
+        name: string, id: uuid, mode: game-mode, health: f32, food: u32, exp: f32,
+        inventory: u64, ping: u32, permissions: list<string>,
+    }
+    inspect: func(id: uuid) -> result<snapshot, error>;
+    send-message: func(id: uuid, message: text-component) -> result<_, error>;
+    send-action-bar: func(id: uuid, message: text-component) -> result<_, error>;
+    send-title: func(id: uuid, title: text-component, subtitle: text-component) -> result<_, error>;
+    kick: func(id: uuid, reason: text-component) -> result<_, error>;
+    perform-command: func(id: uuid, command: string) -> result<bool, error>;
+    teleport-async: func(id: uuid, target: location, completion: u64) -> result<_, error>;
+    play-sound: func(id: uuid, sound: namespaced-key, volume: f32, pitch: f32) -> result<_, error>;
+}

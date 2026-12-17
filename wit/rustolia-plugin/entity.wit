@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface entity {
+    use types.{uuid, namespaced-key, location, vector3, error};
+    use text.{text-component};
+    use pdc.{container};
+    record snapshot {
+        id: s32, unique-id: uuid, kind: namespaced-key, position: location,
+        velocity: vector3, custom-name: option<text-component>, pdc: container,
+    }
+    inspect: func(id: uuid) -> result<snapshot, error>;
+    set-velocity: func(id: uuid, velocity: vector3) -> result<_, error>;
+    set-custom-name: func(id: uuid, name: option<text-component>) -> result<_, error>;
+    teleport-async: func(id: uuid, target: location, completion: u64) -> result<_, error>;
+    remove: func(id: uuid) -> result<_, error>;
+}

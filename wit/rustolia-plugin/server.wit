@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface server {
+    use types.{uuid, error, plugin-meta};
+    use text.{text-component};
+    name: func() -> string;
+    version: func() -> string;
+    minecraft-version: func() -> string;
+    online-players: func() -> list<uuid>;
+    worlds: func() -> list<uuid>;
+    broadcast: func(message: text-component);
+    dispatch-command: func(command: string) -> result<bool, error>;
+    data-folder: func() -> string;
+    plugin-list: func() -> list<plugin-meta>;
+}

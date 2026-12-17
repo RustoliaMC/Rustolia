@@ -1,0 +1,16 @@
+[package]
+name = "rustolia-plugin-api"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[features]
+default = ["native"]
+native = []
+wasm = ["dep:wit-bindgen"]
+
+[dependencies]
+wit-bindgen = { version = "0.64", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"

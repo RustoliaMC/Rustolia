@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface permissions {
+    use types.{uuid, error};
+    enum permission-default { everyone, op, non-op, nobody }
+    has-permission: func(player: uuid, node: string) -> bool;
+    is-op: func(player: uuid) -> bool;
+    register: func(node: string, default-value: permission-default) -> result<_, error>;
+}
