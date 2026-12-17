@@ -423,3 +423,22 @@ each touched column, including the partial outer ring. The test routes
 effects to the receiving column and lets a later write remove an earlier
 room entity. The plan only runs in the test. Live decoration still builds
 independent windows for adjacent destinations.
+
+A one-chunk movement control retains 81 columns from the first 49
+sources, adds the missing eastern strip and checks the updated results
+against a continuous history. A second control visits the two birch
+sources in both orders. Both use isolated, discardable inputs.
+
+To include two stock forest orders, prepare the seed-zero Java 26.3
+[recordings](https://github.com/RustoliaMC/CrabGen/blob/57cff6ca567a3060f327dcd886399cec96cb4bf1/docs/project/feature-order-26.3.md)
+and set `CRABGEN_ORDER_263` to the absolute path of the resulting
+`forest-order/evidence` directory. Set `CRABGEN_ORDER_CAPTURE_263` to a
+new directory outside the save if you want the images for independent
+comparison. Then run the history command above. Without either variable
+the optional recording comparison is skipped.
+
+Each recording and a control traversal with X advancing fastest use
+the same 81 input columns. The center 25 outputs contain blocks, quart
+biomes and requests for block ticks before activation. Compare each
+replay against both stock saves. These observations cannot establish
+the live ordering of a different request.

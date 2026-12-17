@@ -5,7 +5,9 @@ use super::*;
 use crate::{
     climate::BiomePreset,
     generation::{Decoration, Generator},
+    terrain::DecoratedVolume,
 };
+use std::io::{BufWriter, Write};
 
 type Pos = [i32; 3];
 
@@ -16,6 +18,10 @@ struct Trial {
 
 impl Trial {
     fn new() -> io::Result<Self> {
+        Self::with_inputs(ChunkPos::new(0, -16), [6, 8])
+    }
+
+    fn with_inputs(nw: ChunkPos, [width, depth]: [i32; 2]) -> io::Result<Self> {
         let controls = Controls::load();
         let registry = Arc::new(controls.registry);
         let host = Generator::load(Arc::clone(&registry), BiomePreset::Overworld, 0)?
@@ -23,8 +29,8 @@ impl Trial {
         let provider = Provider::open(&controls.data, &registry, 0, 1, false)?;
         let mut worker = provider.worker();
         let mut inputs = HashMap::new();
-        for z in -16..=-9 {
-            for x in 0..=5 {
+        for z in nw.z..nw.z + depth {
+            for x in nw.x..nw.x + width {
                 let pos = ChunkPos::new(x, z);
                 inputs.insert(pos, worker.carve(pos)?);
             }
@@ -231,4 +237,266 @@ fn source_plan_preserves_actual_tree_and_terrain_histories() -> io::Result<()> {
     let nw = ChunkPos::new(0, -14);
     compare(nw, [5, 6], None)?;
     compare(nw, [6, 6], None)
+}
+
+impl Trial {
+    fn continuation(&self, centers: [ChunkPos; 2], radius: i32) -> io::Result<Vec<CarvedVolume>> {
+        let Decoration::Features(features) = &self.host.decoration else {
+            return Err(io::Error::other("missing structure-free decoration"));
+        };
+        features.check_feature_continuation(
+            centers,
+            radius,
+            |pos| {
+                let input = &self.inputs[&pos];
+                (Arc::clone(&input.volume), Arc::clone(&input.floor))
+            },
+            (&self.host.registry, self.host.sampler.inner()),
+        )
+    }
+}
+
+#[test]
+#[ignore = "requires local Java 26.3 registry, data and terrain captures"]
+fn feature_steps_continue_birch_history_in_both_directions() -> io::Result<()> {
+    let start = std::time::Instant::now();
+    let trial = Trial::with_inputs(ChunkPos::new(0, -14), [5, 6])?;
+    eprintln!("Seed 0 setup and 30 carved inputs: {:?}", start.elapsed());
+    let north = ChunkPos::new(2, -12);
+    let south = ChunkPos::new(2, -11);
+    let log = trial
+        .host
+        .registry
+        .default_block_state("minecraft:birch_log")
+        .unwrap();
+    for (centers, expected) in [([north, south], 5), ([south, north], 0)] {
+        // The second request adds just one source row. Its order in the
+        // serial control follows all nine sources of the first request.
+        let volumes = trial.continuation(centers, 0)?;
+        assert_eq!(volumes.len(), 30);
+        let logs = (89..=93)
+            .filter(|&y| trial.sample(&volumes, -14, [34, y, -176]) == log)
+            .count();
+        let state = trial.sample(&volumes, -14, [34, 92, -177]);
+        let leaf = trial.host.registry.block_state(state).unwrap();
+        eprintln!("{centers:?} logs={logs} northern leaf={leaf:?}");
+        assert_eq!(logs, expected);
+        if expected == 5 {
+            assert_eq!(leaf.name, "minecraft:birch_leaves");
+            assert!(leaf.pairs().any(|p| p == ("distance", "1")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local Java 26.3 registry, data and terrain captures"]
+fn feature_steps_continue_a_five_by_five_view_one_chunk_east() -> io::Result<()> {
+    let start = std::time::Instant::now();
+    let trial = Trial::with_inputs(ChunkPos::new(0, -16), [10, 9])?;
+    eprintln!("Seed 0 setup and 90 carved inputs: {:?}", start.elapsed());
+    let volumes = trial.continuation([ChunkPos::new(4, -12), ChunkPos::new(5, -12)], 2)?;
+    assert_eq!(volumes.len(), 90);
+    Ok(())
+}
+
+fn read_order(path: &Path, expected: &[ChunkPos]) -> io::Result<Vec<ChunkPos>> {
+    let mut text = String::new();
+    fs::File::open(path)?.take(4097).read_to_string(&mut text)?;
+    if text.len() > 4096 || !text.is_ascii() {
+        return Err(invalid("expected a small ASCII feature order"));
+    }
+    let mut order = Vec::with_capacity(expected.len());
+    for (index, line) in text.lines().enumerate() {
+        let mut fields = line.split_ascii_whitespace();
+        let bad = || {
+            invalid(format!(
+                "invalid source at {}:{}",
+                path.display(),
+                index + 1
+            ))
+        };
+        let x = fields.next().ok_or_else(bad)?.parse().map_err(invalid)?;
+        let z = fields.next().ok_or_else(bad)?.parse().map_err(invalid)?;
+        let at = ChunkPos::new(x, z);
+        if fields.next().is_some() || !expected.contains(&at) || order.contains(&at) {
+            return Err(bad());
+        }
+        order.push(at);
+    }
+    if order.len() != expected.len() {
+        return Err(invalid(format!("incomplete order at {}", path.display())));
+    }
+    Ok(order)
+}
+
+fn order_destination(path: &Path) -> io::Result<PathBuf> {
+    let allowed = Path::new(option_env!("CARGO_MANIFEST_DIR").unwrap_or("."))
+        .join("target/probes")
+        .canonicalize()?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("missing capture parent"))?
+        .canonicalize()?;
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| invalid("missing capture folder name"))?;
+    if !parent.starts_with(allowed)
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        || name.ends_with('.')
+    {
+        return Err(invalid("use a fresh local directory under target/probes"));
+    }
+    let root = parent.join(name);
+    fs::create_dir(&root)?;
+    Ok(root)
+}
+
+const BIOME_TABLE: &str = "minecraft:worldgen/biome";
+
+fn write_biome_table(root: &Path, registry: &RegistrySnapshot) -> io::Result<()> {
+    let mut table = BufWriter::new(fs::File::create_new(root.join("biomes.tsv"))?);
+    for (id, name) in registry.entries(BIOME_TABLE).unwrap().iter().enumerate() {
+        assert_eq!(registry.id(BIOME_TABLE, name), Some(id as u32));
+        writeln!(table, "{id}\t{name}")?;
+    }
+    table.flush()
+}
+
+// columns.bin uses little-endian <8siqI (magic, DataVersion, seed, count).
+// Each <ii chunk X,Z is followed by 98,304 u32 block states and 1,536 u32
+// unzoomed quart biomes. Both arrays are X-fast, then Z, then ascending Y
+// from -64 blocks or -16 quarts. Controls::load verifies the block ID table.
+fn write_order_capture(
+    directory: &Path,
+    order: &[ChunkPos],
+    columns: &[(ChunkPos, DecoratedVolume)],
+) -> io::Result<()> {
+    fs::create_dir(directory)?;
+    let mut sources = BufWriter::new(fs::File::create_new(directory.join("order.txt"))?);
+    for pos in order {
+        writeln!(sources, "{} {}", pos.x, pos.z)?;
+    }
+    sources.flush()?;
+    let mut file = BufWriter::new(fs::File::create_new(directory.join("columns.bin"))?);
+    let mut ticks = BufWriter::new(fs::File::create_new(directory.join("block_ticks.tsv"))?);
+    file.write_all(b"CG263ORD")?;
+    file.write_all(&DATA_VERSION.to_le_bytes())?;
+    file.write_all(&0_i64.to_le_bytes())?;
+    file.write_all(&25_u32.to_le_bytes())?;
+    for (pos, column) in columns {
+        file.write_all(&pos.x.to_le_bytes())?;
+        file.write_all(&pos.z.to_le_bytes())?;
+        let states = &column.volume.cells.states;
+        for i in 0..VOLUME {
+            file.write_all(&states[(i % 256) * HEIGHT + i / 256].to_le_bytes())?;
+        }
+        for biome in column.volume.biomes.iter().flatten() {
+            file.write_all(&biome.to_le_bytes())?;
+        }
+        // Raw requests before activation or queue coalescing. Indices restart
+        // at zero for each destination chunk. An absent chunk has no requests.
+        for (index, tick) in column.block_ticks.iter().enumerate() {
+            let [x, y, z] = tick.pos;
+            assert_eq!((x >> 4, z >> 4), (pos.x, pos.z));
+            writeln!(
+                ticks,
+                "{}\t{}\t{index}\t{x}\t{y}\t{z}\t{}\t{}\t{}",
+                pos.x, pos.z, tick.id, tick.delay, tick.priority
+            )?;
+        }
+    }
+    ticks.flush()?;
+    file.flush()?;
+    assert_eq!(file.get_ref().metadata()?.len(), 9_984_224);
+    Ok(())
+}
+
+impl Trial {
+    fn observed_order(&self, order: &[ChunkPos]) -> io::Result<Vec<(ChunkPos, DecoratedVolume)>> {
+        let Decoration::Features(features) = &self.host.decoration else {
+            return Err(invalid("missing structure-free decoration"));
+        };
+        let columns = features.replay_observed_order(
+            ChunkPos::new(3, -12),
+            order,
+            |pos| {
+                let input = self
+                    .inputs
+                    .get(&pos)
+                    .expect("input outside observed 9×9 terrain");
+                (Arc::clone(&input.volume), Arc::clone(&input.floor))
+            },
+            (&self.host.registry, self.host.sampler.inner()),
+        )?;
+        let registry = &self.host.registry;
+        let state_count = registry.block_states().len();
+        let biome_count = registry.entries(BIOME_TABLE).unwrap().len();
+        assert_eq!(columns.len(), 25);
+        for (i, (at, column)) in columns.iter().enumerate() {
+            assert_eq!(*at, ChunkPos::new(1 + (i % 5) as i32, -14 + (i / 5) as i32));
+            let volume = &column.volume;
+            assert_eq!(volume.cells.states.len(), VOLUME);
+            assert!(
+                volume
+                    .cells
+                    .states
+                    .iter()
+                    .all(|&v| (v as usize) < state_count)
+            );
+            assert_eq!(volume.biomes.len(), 24);
+            assert_eq!(volume.biomes, self.inputs[at].volume.biomes);
+            assert!(
+                volume
+                    .biomes
+                    .iter()
+                    .flatten()
+                    .all(|&v| (v as usize) < biome_count)
+            );
+        }
+        Ok(columns)
+    }
+}
+
+#[test]
+#[ignore = "requires local Java 26.3 terrain captures and observed feature orders"]
+fn observed_feature_orders_seed_zero_forest() -> io::Result<()> {
+    let source = env::var_os("CRABGEN_ORDER_263").map(PathBuf::from);
+    let output = env::var_os("CRABGEN_ORDER_CAPTURE_263").map(PathBuf::from);
+    if source.is_none() && output.is_none() {
+        return Ok(());
+    }
+    let root = source.ok_or_else(|| invalid("capture requires CRABGEN_ORDER_263"))?;
+    let baseline: Vec<_> = (-15..=-9)
+        .flat_map(|z| (0..=6).map(move |x| ChunkPos::new(x, z)))
+        .collect();
+    let cases = [
+        (
+            "01-frozen",
+            read_order(&root.join("01-frozen/order.txt"), &baseline)?,
+        ),
+        (
+            "02-frozen",
+            read_order(&root.join("02-frozen/order.txt"), &baseline)?,
+        ),
+        ("x-fast", baseline),
+    ];
+    let output = output.as_deref().map(order_destination).transpose()?;
+    let trial = Trial::with_inputs(ChunkPos::new(-1, -16), [9, 9])?;
+    assert_eq!(trial.inputs.len(), 81);
+    assert_eq!(trial.host.registry.data_version(), DATA_VERSION as u32);
+    if let Some(path) = &output {
+        write_biome_table(path, &trial.host.registry)?;
+    }
+    for (name, order) in cases {
+        eprintln!("Seed 0, structure-free forest, {name}");
+        let columns = trial.observed_order(&order)?;
+        if let Some(path) = &output {
+            write_order_capture(&path.join(name), &order, &columns)?;
+        }
+    }
+    Ok(())
 }
