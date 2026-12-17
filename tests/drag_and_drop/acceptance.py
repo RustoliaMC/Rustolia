@@ -87,6 +87,119 @@ def write_region(world, version, x=128, z=128, *, min_section=-4):
     path.write_bytes(header + (struct.pack(">I", len(chunk)) + chunk).ljust(4096, b"\0"))
 
 
+def write_entities(world):
+    """Write a 26.3 entities/r.0.0.mca chunk with custom-NBT mobs, non-mobs, passengers and unknown IDs."""
+    def int_array(name, values):
+        return nbt_field(11, name, struct.pack(">i", len(values)) + b"".join(struct.pack(">i", v) for v in values))
+
+    def double_list(name, values):
+        return nbt_field(9, name, b"\x06" + struct.pack(">i", len(values)) + b"".join(struct.pack(">d", v) for v in values))
+
+    def float_list(name, values):
+        return nbt_field(9, name, b"\x05" + struct.pack(">i", len(values)) + b"".join(struct.pack(">f", v) for v in values))
+
+    def entity_body(name, uid, x, *extra):
+        return (
+            nbt_string("id", name)
+            + int_array("UUID", uid)
+            + double_list("Pos", [x, 64.0, 8.5])
+            + double_list("Motion", [0.0, 0.0, 0.0])
+            + float_list("Rotation", [0.0, 0.0])
+            + nbt_field(1, "OnGround", b"\x01")
+            + b"".join(extra)
+            + b"\0"
+        )
+
+    villager = entity_body(
+        "minecraft:villager",
+        [1, 0, 0, 1],
+        2.5,
+        nbt_field(5, "Health", struct.pack(">f", 20.0)),
+        nbt_field(2, "HurtTime", struct.pack(">h", 0)),
+        nbt_field(1, "PersistenceRequired", b"\x01"),
+        compound("CustomCompound", nbt_int("Score", 42)),
+    )
+    passenger = entity_body(
+        "minecraft:cow",
+        [2, 0, 0, 2],
+        6.5,
+        nbt_field(5, "Health", struct.pack(">f", 10.0)),
+        nbt_field(2, "HurtTime", struct.pack(">h", 0)),
+        nbt_field(1, "PersistenceRequired", b"\x01"),
+        nbt_string("CustomRider", "cow-ok"),
+    )
+    boat = entity_body(
+        "minecraft:oak_boat",
+        [3, 0, 0, 3],
+        6.5,
+        nbt_string("CustomVehicle", "boat-ok"),
+        nbt_field(9, "Passengers", b"\x0a" + struct.pack(">i", 1) + passenger),
+    )
+    stand = entity_body(
+        "minecraft:armor_stand",
+        [4, 0, 0, 4],
+        10.5,
+        nbt_field(1, "ShowArms", b"\x01"),
+        nbt_field(5, "Health", struct.pack(">f", 20.0)),
+        nbt_string("CustomStand", "stand-ok"),
+    )
+    unknown = entity_body(
+        "somemod:unknown",
+        [5, 0, 0, 5],
+        14.5,
+        nbt_string("SomeModData", "keep-me"),
+    )
+    raw = compound(
+        "",
+        nbt_int("DataVersion", CURRENT),
+        int_array("Position", [0, 0]),
+        nbt_field(9, "Entities", b"\x0a" + struct.pack(">i", 4) + villager + boat + stand + unknown),
+    )
+    chunk = b"\x02" + zlib.compress(raw)
+    header = bytearray(8192)
+    header[0:4] = b"\x00\x00\x02\x01"
+    struct.pack_into(">I", header, 4096, 42)
+    path = world / "entities" / "r.0.0.mca"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(header + (struct.pack(">I", len(chunk)) + chunk).ljust(4096, b"\0"))
+
+
+def write_zip_datapack(world):
+    """Write a standard MC 26.3 .zip datapack covering registries, tags, recipes, functions and worldgen."""
+    packs = world / "datapacks"
+    packs.mkdir(parents=True, exist_ok=True)
+    files = {
+        "pack.mcmeta": '{"pack":{"description":"Acceptance","min_format":[121,0],"max_format":[121,1]}}',
+        "data/demo/painting_variant/custom.json": '{"asset_id":"demo:custom","width":2,"height":2}',
+        "data/demo/jukebox_song/custom.json": (
+            '{"sound_event":"minecraft:music_disc.cat","description":{"text":"Custom"},'
+            '"length_in_seconds":40,"comparator_output":4}'
+        ),
+        "data/demo/tags/item/custom.json": '{"values":["minecraft:stone"]}',
+        "data/demo/recipe/custom.json": (
+            '{"type":"minecraft:crafting_shaped","pattern":["a"],'
+            '"key":{"a":"#demo:custom"},"result":{"id":"minecraft:dirt","count":1}}'
+        ),
+        "data/demo/worldgen/density_function/flat_sky.json": '{"type":"minecraft:constant","value":0.5}',
+        "data/demo/dimension_type/sky.json": (
+            '{"min_y":0,"height":256,"logical_height":256,"coordinate_scale":1.0,'
+            '"has_skylight":true,"has_ceiling":false,"ultrawarm":false,"natural":true,'
+            '"ambient_light":0.0,"infiniburn":"#minecraft:infiniburn_overworld",'
+            '"monster_spawn_block_light_limit":0,"monster_spawn_light_level":0}'
+        ),
+        "data/demo/dimension/sky_islands.json": (
+            '{"type":"demo:sky","generator":{"type":"minecraft:flat","settings":'
+            '{"biome":"minecraft:plains","layers":[{"block":"minecraft:stone","height":4}]}}}'
+        ),
+        "data/minecraft/tags/function/load.json": '{"values":["demo:load"]}',
+        "data/demo/function/load.mcfunction": "data merge storage demo:state {loaded:1b}\n",
+        "data/demo/function/ping.mcfunction": "data merge storage demo:state {ping:42}\n",
+    }
+    with zipfile.ZipFile(packs / "acceptance.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, body in files.items():
+            archive.writestr(name, body)
+
+
 def assert_version(raw, version, label):
     # Match the typed NBT field name and value in this controlled fixture.
     require(nbt_int("DataVersion", version) in raw, f"{label} is missing DataVersion {version}")
@@ -393,7 +506,34 @@ def run(work, root, java_home):
     assert_upgraded(world, backup, before)
     print("PASS legacy upgrade | DataVersion 99 -> 5023 in level and chunk, intact backup, clean boot and stop",
           flush=True)
-    print("PASS drag-and-drop acceptance (4 scenarios)", flush=True)
+
+    sandbox = work / "sandbox"
+    world = sandbox / "world"
+    world.mkdir(parents=True)
+    write_world(world, CURRENT)
+    write_region(world, CURRENT, x=0, z=0)
+    write_entities(world)
+    write_zip_datapack(world)
+    write_properties(sandbox)
+    drop_bundle(work, sandbox)
+    sandbox_console = [
+        ("datapack list", r"Enabled data packs \(2\): vanilla, file/acceptance\.zip"),
+        ("data get storage demo:state loaded", r"1b"),
+        ("function demo:ping", r"Executed 1 function command"),
+        ("data get storage demo:state ping", r"42"),
+        ("reload", r"Reloaded data packs\."),
+        ("datapack disable acceptance.zip", r'Disabled data pack "file/acceptance\.zip"'),
+        ("datapack list available", r"Available data packs \(1\): file/acceptance\.zip"),
+        ("datapack enable acceptance.zip", r'Enabled data pack "file/acceptance\.zip"'),
+        ("save-all flush", "Saved the game"),
+    ]
+    boot(root, sandbox, native_env, "sandbox-datapack-entities", sandbox_console)
+    require(not (world / "rustolia.mobs.dat").exists(),
+            "mounted Java world created rustolia.mobs.dat instead of saving to entities/")
+    require((world / "entities/r.0.0.mca").is_file(), "entities/r.0.0.mca missing after save")
+    print("PASS sandbox parity | custom-NBT entities + passengers, .zip datapack registries/tags/recipes/functions/worldgen, reload and disable/enable",
+          flush=True)
+    print("PASS drag-and-drop acceptance (5 scenarios)", flush=True)
 
 
 if __name__ == "__main__":
