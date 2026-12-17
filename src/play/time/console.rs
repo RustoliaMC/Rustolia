@@ -35,6 +35,7 @@ impl LocalServer {
             CommandKind::Loot,
             CommandKind::Attribute,
             CommandKind::DataPack,
+            CommandKind::Reload,
             CommandKind::Tag,
             CommandKind::DefaultGameMode,
             CommandKind::IdleTimeout,
@@ -290,7 +291,8 @@ impl LocalServer {
                 Ok(action) => mailbox::console(&self.world, &self.roster, &target, action),
                 Err(reply) => reply.console(),
             },
-            Command::DataPackList => datapack::list().console(),
+            Command::DataPack(request) => datapack::run(&self.world, request).console(),
+            Command::Reload => datapack::reload(&self.world).console(),
             Command::Data(request) => {
                 data::console(&self.worlds, world, &self.roster, origin, *request)
             }

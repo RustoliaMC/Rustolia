@@ -10,7 +10,7 @@ use crate::scheduler::{GuardError, GuardOutcome, Scheduler, TickGuard, TickWorld
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{RwLock, Weak, mpsc};
+use std::sync::{OnceLock, RwLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
 mod async_save;
@@ -195,16 +195,62 @@ impl LiveAntiXray {
     }
 }
 
-pub(super) struct DataPacks {
+struct DataPacks {
     overlay: Arc<DataPackOverlay>,
     summary: String,
+    selection: PackSelection,
+    client: Option<Arc<PackConfiguration>>,
 }
 
-impl From<DataPackLoad> for DataPacks {
-    fn from(load: DataPackLoad) -> Self {
+#[derive(Clone)]
+pub(super) struct PackSelection {
+    pub enabled: Vec<String>,
+    pub available: Vec<String>,
+    pub disabled: Vec<String>,
+}
+
+pub(super) struct PackConfiguration {
+    pub registry: Arc<RegistrySnapshot>,
+    pub packets: PreparedConfiguration,
+}
+
+struct PackRuntime {
+    base: Arc<RegistrySnapshot>,
+    brand: String,
+    threshold: i32,
+}
+
+impl PackRuntime {
+    fn configuration(
+        &self,
+        custom: bool,
+        overlay: &DataPackOverlay,
+    ) -> io::Result<Arc<PackConfiguration>> {
+        let registry = if custom {
+            Arc::new(self.base.with_datapacks(overlay)?)
+        } else {
+            self.base.clone()
+        };
+        let packets = PreparedConfiguration::new(&registry, &self.brand, self.threshold)?;
+        Ok(Arc::new(PackConfiguration { registry, packets }))
+    }
+}
+
+impl DataPacks {
+    fn new(
+        load: DataPackLoad,
+        disabled: Vec<String>,
+        client: Option<Arc<PackConfiguration>>,
+    ) -> Self {
         Self {
             summary: load.summary(),
             overlay: Arc::new(load.overlay),
+            selection: PackSelection {
+                enabled: load.enabled,
+                available: load.available,
+                disabled,
+            },
+            client,
         }
     }
 }
@@ -1336,6 +1382,9 @@ pub(super) struct World {
     pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
     pub(super) live_anti_xray: Arc<LiveAntiXray>,
     datapacks: Arc<RwLock<DataPacks>>,
+    primary_datapacks: OnceLock<Arc<RwLock<DataPacks>>>,
+    datapack_runtime: OnceLock<PackRuntime>,
+    datapack_reload: Mutex<()>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
     streaming_closed: AtomicBool,
@@ -1519,7 +1568,16 @@ impl World {
         settings: &PlaySettings,
         save: Save,
     ) -> io::Result<(Self, Executor)> {
-        let datapacks = DataPackOverlay::discover(save.root(), &[], &[])?;
+        let pack_root = Self::datapack_root(&save);
+        let copied_root = save.root().join("world");
+        let metadata_root = if save.is_copy() && save.java.is_none() {
+            copied_root.as_path()
+        } else {
+            pack_root
+        };
+        let summary = crate::level::saved::LevelSummary::read(metadata_root)?;
+        let (enabled, disabled) = summary.datapacks();
+        let datapacks = DataPackOverlay::discover(pack_root, enabled, disabled)?;
         let border = Arc::new(border::Live::open(&save, settings.max_world_size)?);
         let world_spawn = Arc::new(save::WorldSpawn::open(&save)?);
         let persistent_data = save::WorldPersistentData::open(&save)?;
@@ -1881,7 +1939,17 @@ impl World {
                 lights: Default::default(),
                 anti_xray: None,
                 live_anti_xray: Default::default(),
-                datapacks: Arc::new(RwLock::new(datapacks.into())),
+                datapacks: Arc::new(RwLock::new(DataPacks::new(
+                    datapacks,
+                    disabled
+                        .iter()
+                        .map(|id| crate::datapack::pack_id(id))
+                        .collect(),
+                    None,
+                ))),
+                primary_datapacks: OnceLock::new(),
+                datapack_runtime: OnceLock::new(),
+                datapack_reload: Mutex::new(()),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
                 streaming_closed: AtomicBool::new(false),
@@ -2011,7 +2079,11 @@ impl World {
             spawn_limits: self.spawn_limits.clone(),
             distances: self.distances.clone(),
             anti_xray: self.live_anti_xray.clone(),
-            datapacks: self.datapacks.clone(),
+            datapacks: self
+                .primary_datapacks
+                .get()
+                .unwrap_or(&self.datapacks)
+                .clone(),
             live: self.live.clone(),
             guard_severity: self.guard_severity.clone(),
             index: self.index.clone(),
@@ -2045,11 +2117,84 @@ impl World {
         self.datapacks.read().unwrap().summary.clone()
     }
 
-    pub(super) fn replace_datapacks(&self, load: DataPackLoad) -> String {
-        let packs = DataPacks::from(load);
+    pub(super) fn pack_selection(&self) -> io::Result<PackSelection> {
+        let mut selection = self.datapacks.read().unwrap().selection.clone();
+        selection.available =
+            crate::datapack::available_packs(Self::datapack_root(&self.save), &selection.enabled)?;
+        Ok(selection)
+    }
+
+    fn datapack_root(save: &Save) -> &Path {
+        save.java
+            .as_ref()
+            .map_or_else(|| save.root(), |mount| mount.primary_path())
+    }
+
+    pub(super) fn inherit_datapacks(&self, primary: &World) {
+        let _ = self.primary_datapacks.set(primary.datapacks.clone());
+    }
+
+    pub(super) fn configure_datapacks(
+        &self,
+        base: Arc<RegistrySnapshot>,
+        settings: &PlaySettings,
+    ) -> io::Result<Arc<RegistrySnapshot>> {
+        let runtime = PackRuntime {
+            base,
+            brand: settings.brand.clone(),
+            threshold: settings.threshold,
+        };
+        let mut packs = self.datapacks.write().unwrap();
+        let configuration =
+            runtime.configuration(packs.selection.enabled.len() > 1, &packs.overlay)?;
+        let registry = configuration.registry.clone();
+        packs.client = Some(configuration);
+        let _ = self.datapack_runtime.set(runtime);
+        Ok(registry)
+    }
+
+    pub(super) fn datapack_configuration(&self) -> io::Result<Arc<PackConfiguration>> {
+        self.datapacks
+            .read()
+            .unwrap()
+            .client
+            .clone()
+            .ok_or_else(|| invalid("world data pack configuration unavailable"))
+    }
+
+    pub(super) fn reload_datapacks(
+        &self,
+        edit: impl FnOnce(&mut PackSelection) -> io::Result<Option<String>>,
+    ) -> io::Result<String> {
+        let _reload = self.datapack_reload.lock().unwrap();
+        let mut selection = self.pack_selection()?;
+        let required = edit(&mut selection)?;
+        let load = DataPackOverlay::discover(
+            Self::datapack_root(&self.save),
+            &selection.enabled,
+            &selection.disabled,
+        )?;
+        if let Some(id) = required
+            && !load.enabled.contains(&id)
+        {
+            return Err(io::Error::other(format!(
+                "Could not enable {id:?}\n{}",
+                load.summary()
+            )));
+        }
+        self.replace_datapacks(load, selection.disabled)
+    }
+
+    fn replace_datapacks(&self, load: DataPackLoad, disabled: Vec<String>) -> io::Result<String> {
+        let runtime = self
+            .datapack_runtime
+            .get()
+            .ok_or_else(|| invalid("world data pack configuration unavailable"))?;
+        let configuration = runtime.configuration(load.enabled.len() > 1, &load.overlay)?;
+        let packs = DataPacks::new(load, disabled, Some(configuration));
         let summary = packs.summary.clone();
         *self.datapacks.write().unwrap() = packs;
-        summary
+        Ok(summary)
     }
 
     pub fn spawn(&self) -> super::roster::Pose {

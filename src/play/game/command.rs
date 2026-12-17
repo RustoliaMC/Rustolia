@@ -148,6 +148,7 @@ pub(super) fn available(world: &World, level: Option<u8>, regionbar: bool) -> Co
         Attribute,
         Data,
         DataPack,
+        Reload,
         Difficulty,
         Stopwatch,
         Summon,
@@ -694,7 +695,18 @@ impl Player {
             }
             Command::SaveAll { flush } => server::save_all(session, flush),
             Command::Admin(request) => admin::player(session, self.pose.pos, *request),
-            Command::DataPackList => session.command_reply(datapack::list()),
+            Command::DataPack(request) => {
+                let world = session
+                    .worlds
+                    .map_or(session.world, |worlds| worlds.primary().as_ref());
+                session.command_reply(datapack::run(world, request))
+            }
+            Command::Reload => {
+                let world = session
+                    .worlds
+                    .map_or(session.world, |worlds| worlds.primary().as_ref());
+                session.command_reply(datapack::reload(world))
+            }
             Command::Data(request) => data::player(self, session, *request),
             Command::Loot(request) => item::loot::player(self, session, *request),
             Command::Item(request) => item::player(self, session, *request),

@@ -161,6 +161,7 @@ pub enum CommandKind {
     Clone,
     Data,
     DataPack,
+    Reload,
     Raid,
     Item,
     Loot,
@@ -190,6 +191,26 @@ pub enum TimeQuery {
     DayRepetition,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackPosition {
+    First,
+    Last,
+    Before(String),
+    After(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DataPackCommand {
+    List,
+    ListEnabled,
+    ListAvailable,
+    Enable {
+        name: String,
+        position: PackPosition,
+    },
+    Disable(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Teleport([f64; 3]),
@@ -206,7 +227,8 @@ pub enum Command {
     Attribute(Box<attribute::Request>),
     View(Box<view::Request>),
     WaypointList,
-    DataPackList,
+    DataPack(DataPackCommand),
+    Reload,
     TeleportTo {
         target: Option<String>,
         destination: String,
@@ -453,6 +475,7 @@ impl CommandSet {
     /// Built-in names stay reserved even when currently filtered out.
     pub(crate) fn plugin_label(self, name: &str) -> bool {
         !name.is_empty()
+            && name != "reload"
             && name.len() <= 128
             && (!tree::ROOTS.contains(&name)
                 || (name == "raid" && !self.contains(CommandKind::Raid)))
@@ -482,7 +505,7 @@ impl CommandSet {
             (Clear, "/clear [@s|player] [item|#tag|*] [maxCount]"),
             (Clone, "/clone [from <dimension>] <begin> <end> [to <dimension>] <destination> [strict] [replace|masked|filtered <filter>] [force|move|normal]"),
             (Data, "/data <get|merge|modify|remove> <entity|block|storage> <target> ..."),
-            (DataPack, "/datapack list [enabled]"),
+            (DataPack, "/datapack <list [enabled|available]|enable <name> [first|last|before <pack>|after <pack>]|disable <name>>"),
             (Difficulty, "/difficulty [peaceful|easy|normal|hard]"),
             (
                 Effect,
@@ -522,6 +545,7 @@ impl CommandSet {
             (PlaySound,"/playsound <sound> [source] [targets] [x y z] [volume] [pitch] [minVolume]"),
             (Raid, "/raid <start|stop|check|sound|spawnleader|setomen|glow> ..."),
             (Recipe, "/recipe <give|take> <@s|@a|player> <recipe|*>"),
+            (Reload, "/reload"),
             (
                 RegionBar,
                 "/regionbar <tps_bar|ram_bar> [players] [action_bar|boss_bar]",
@@ -668,9 +692,8 @@ impl CommandSet {
                     spawnpoint::destination((!args.is_empty()).then_some(args), origin)?;
                 Ok(Command::SetWorldSpawn { pos, rotation })
             }
-            CommandKind::DataPack if matches!(args, "list" | "list enabled") => {
-                Ok(Command::DataPackList)
-            }
+            CommandKind::DataPack => parse_datapack(args).map(Command::DataPack),
+            CommandKind::Reload if args.is_empty() => Ok(Command::Reload),
             CommandKind::Data => data::parse(args)
                 .map(|request| Command::Data(Box::new(request)))
                 .map_err(|_| CommandError(data::USAGE)),
@@ -901,6 +924,7 @@ impl CommandSet {
             "clone" => Clone,
             "data" => Data,
             "datapack" => DataPack,
+            "reload" => Reload,
             "item" => Item,
             "loot" => Loot,
             "attribute" => Attribute,
@@ -999,6 +1023,74 @@ impl CommandSet {
             _ => Err(UNKNOWN),
         }
     }
+}
+
+fn parse_datapack(args: &str) -> Result<DataPackCommand, CommandError> {
+    use DataPackCommand::*;
+    let (action, rest) = args.split_once(' ').unwrap_or((args, ""));
+    let rest = rest.trim_start();
+    match (action, rest) {
+        ("list", "") => Ok(List),
+        ("list", "enabled") => Ok(ListEnabled),
+        ("list", "available") => Ok(ListAvailable),
+        ("enable" | "disable", rest) => {
+            let (name, rest) = pack_argument(rest)?;
+            if action == "disable" {
+                return if rest.is_empty() {
+                    Ok(Disable(name))
+                } else {
+                    Err(UNKNOWN)
+                };
+            }
+            let position = match rest {
+                "" | "last" => PackPosition::Last,
+                "first" => PackPosition::First,
+                _ => {
+                    let (side, anchor) = rest.split_once(' ').ok_or(UNKNOWN)?;
+                    let (anchor, tail) = pack_argument(anchor.trim_start())?;
+                    match (side, tail) {
+                        ("before", "") => PackPosition::Before(anchor),
+                        ("after", "") => PackPosition::After(anchor),
+                        _ => return Err(UNKNOWN),
+                    }
+                }
+            };
+            Ok(Enable { name, position })
+        }
+        _ => Err(UNKNOWN),
+    }
+}
+
+fn pack_argument(input: &str) -> Result<(String, &str), CommandError> {
+    if let Some(quote @ ('"' | '\'')) = input.chars().next() {
+        let mut name = String::new();
+        let mut escaped = false;
+        for (offset, c) in input[1..].char_indices() {
+            if escaped {
+                if c != quote && c != '\\' {
+                    return Err(UNKNOWN);
+                }
+                name.push(c);
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == quote {
+                let rest = &input[offset + 2..];
+                if name.is_empty() || (!rest.is_empty() && !rest.starts_with(' ')) {
+                    return Err(UNKNOWN);
+                }
+                return Ok((name, rest.trim()));
+            } else {
+                name.push(c);
+            }
+        }
+        return Err(UNKNOWN);
+    }
+    let end = input.find(' ').unwrap_or(input.len());
+    if end == 0 || input[..end].contains(['"', '\'']) {
+        return Err(UNKNOWN);
+    }
+    Ok((input[..end].to_owned(), input[end..].trim()))
 }
 
 fn parse_enchant(args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
@@ -1188,6 +1280,68 @@ fn position_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn datapack_and_reload_subcommands() {
+        use DataPackCommand::*;
+        let registry = crate::registry::terrain_registry(&[]);
+        let commands = CommandSet::all();
+        let enable = |position| Enable {
+            name: "file/demo".into(),
+            position,
+        };
+        for (input, request) in [
+            ("/datapack list", List),
+            ("/datapack list enabled", ListEnabled),
+            ("datapack list available", ListAvailable),
+            ("datapack disable file/demo", Disable("file/demo".into())),
+            ("datapack enable file/demo", enable(PackPosition::Last)),
+            ("datapack enable file/demo last", enable(PackPosition::Last)),
+            (
+                "datapack enable file/demo first",
+                enable(PackPosition::First),
+            ),
+            (
+                "datapack enable file/demo before vanilla",
+                enable(PackPosition::Before("vanilla".into())),
+            ),
+            (
+                r#"datapack enable "file/test pack" after "file/other pack""#,
+                Enable {
+                    name: "file/test pack".into(),
+                    position: PackPosition::After("file/other pack".into()),
+                },
+            ),
+        ] {
+            assert_eq!(
+                commands.parse(input, [0.0; 3], &registry),
+                Ok(Command::DataPack(request))
+            );
+        }
+        assert_eq!(
+            commands.parse("/reload", [0.0; 3], &registry),
+            Ok(Command::Reload)
+        );
+        assert_eq!(
+            commands.parse("/canvas reload", [0.0; 3], &registry),
+            Ok(Command::CanvasReload)
+        );
+        for input in [
+            "datapack list extra",
+            "datapack enable foo before",
+            "datapack enable foo first x",
+            "datapack disable",
+            "datapack disable foo first",
+            "reload config",
+        ] {
+            assert!(
+                commands.parse(input, [0.0; 3], &registry).is_err(),
+                "{input}"
+            );
+        }
+        let filtered = commands.without(CommandKind::Reload);
+        assert!(filtered.parse("reload", [0.0; 3], &registry).is_err());
+    }
 
     #[test]
     fn save_all_parses_only_the_optional_flush_literal() {

@@ -148,6 +148,7 @@ pub struct ItemMetadata {
     pub crafting_remainder: Option<(u32, u8)>,
 }
 
+#[derive(Clone)]
 pub(super) struct Metadata {
     items: Vec<ItemMetadata>,
     states: Vec<BlockMetadata>,

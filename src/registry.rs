@@ -2,6 +2,7 @@
 //! server. Generate the local snapshot as described in parity/registry/README.md.
 //! No Minecraft data files are compiled into this crate.
 
+mod datapack;
 mod display;
 mod metadata;
 mod mining;
@@ -46,20 +47,20 @@ impl BlockState {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Table {
     entries: Vec<String>,
     ids: HashMap<String, u32>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Family {
     base: Option<u32>,
     // Sorted by the complete property vector, independent of Java ID order.
     ids: Vec<u32>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct States {
     entries: Vec<BlockState>,
     families: HashMap<String, Family>,
@@ -95,6 +96,7 @@ pub(crate) struct JukeboxSong {
     pub signal: u8,
 }
 
+#[derive(Clone)]
 pub struct RegistrySnapshot {
     protocol: u32,
     data_version: u32,
@@ -120,7 +122,9 @@ impl RegistrySnapshot {
     }
 
     pub(crate) fn jukebox_song(&self, item: &str) -> Option<JukeboxSong> {
-        self.songs.get(item).copied()
+        self.id("minecraft:item", item)?;
+        let name = item.strip_prefix("minecraft:music_disc_")?;
+        self.songs.get(&format!("minecraft:{name}")).copied()
     }
 
     pub fn protocol_version(&self) -> u32 {

@@ -7,7 +7,7 @@ pub use overlay::DataPackOverlay;
 
 use crate::packs::{
     FilePackResources, PackHandle, PackLocationInfo, PackType, PathPackResources,
-    metadata::pack::PackMetadataSection, repository::PackSource,
+    metadata::pack::PackMetadataSection, repository::PackSource, resources::ResourceFilterSection,
 };
 use overlay::Layer;
 use serde_json::Value;
@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -24,7 +24,56 @@ pub const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_PACK_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_OVERLAY_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_RESOURCES: usize = 65_535;
-const RESOURCE_DIRECTORIES: [&str; 5] = ["recipe", "loot_table", "tags", "function", "predicate"];
+// RegistryDataLoader's root-level registries, plus gameplay resources.
+// Listing worldgen once also picks up its nested registry directories.
+const RESOURCE_DIRECTORIES: &[&str] = &[
+    "advancement",
+    "banner_pattern",
+    "block_transformer",
+    "cat_sound_variant",
+    "cat_variant",
+    "chat_type",
+    "chicken_sound_variant",
+    "chicken_variant",
+    "context_float_provider",
+    "context_int_provider",
+    "cow_sound_variant",
+    "cow_variant",
+    "damage_type",
+    "decorated_pot_pattern",
+    "dialog",
+    "dimension",
+    "dimension_type",
+    "enchantment",
+    "enchantment_provider",
+    "frog_variant",
+    "function",
+    "instrument",
+    "item_modifier",
+    "jukebox_song",
+    "loot_table",
+    "painting_variant",
+    "pig_sound_variant",
+    "pig_variant",
+    "predicate",
+    "recipe",
+    "slot_source",
+    "sulfur_cube_archetype",
+    "tags",
+    "test_environment",
+    "test_instance",
+    "timeline",
+    "trade_set",
+    "trial_spawner",
+    "trim_material",
+    "trim_pattern",
+    "villager_trade",
+    "wolf_sound_variant",
+    "wolf_variant",
+    "world_clock",
+    "worldgen",
+    "zombie_nautilus_variant",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackDiagnosticKind {
@@ -48,15 +97,16 @@ pub struct DataPackLoad {
     pub overlay: DataPackOverlay,
     /// Low to high priority, using the IDs stored in the world's data pack settings.
     pub enabled: Vec<String>,
+    pub available: Vec<String>,
     pub diagnostics: Vec<PackDiagnostic>,
 }
 
 impl DataPackLoad {
     pub(crate) fn summary(&self) -> String {
         let mut message = format!(
-            "Enabled data packs ({}): {}\nOverlay: {}",
-            self.enabled.len(),
-            self.enabled.join(", "),
+            "{}\n{}\nOverlay: {}",
+            pack_list("Enabled", &self.enabled),
+            pack_list("Available", &self.available),
             self.overlay.summary()
         );
         for diagnostic in &self.diagnostics {
@@ -72,8 +122,47 @@ impl DataPackLoad {
     }
 }
 
+pub(crate) fn pack_list(label: &str, packs: &[String]) -> String {
+    format!("{label} data packs ({}): {}", packs.len(), packs.join(", "))
+}
+
+pub(crate) fn pack_id(id: &str) -> String {
+    if id == "vanilla" || id.starts_with("file/") {
+        id.to_owned()
+    } else {
+        format!("file/{id}")
+    }
+}
+
+pub(crate) fn available_packs(world: &Path, enabled: &[String]) -> io::Result<Vec<String>> {
+    let enabled: BTreeSet<_> = enabled.iter().collect();
+    Ok(pack_files(world)?
+        .into_keys()
+        .filter(|id| !enabled.contains(id))
+        .collect())
+}
+
+fn pack_files(world: &Path) -> io::Result<BTreeMap<String, (PathBuf, bool)>> {
+    let mut packs = BTreeMap::new();
+    let entries = match fs::read_dir(world.join("datapacks")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(packs),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if kind.is_dir() || (kind.is_file() && name.ends_with(".zip")) {
+            packs.insert(format!("file/{name}"), (entry.path(), kind.is_file()));
+        }
+    }
+    Ok(packs)
+}
+
 impl DataPackOverlay {
-    /// Load the built-in pack first, then the selected packs in order. Newly
+    /// Load the selected packs in order, inserting vanilla first if omitted. Newly
     /// discovered world packs follow in ID order unless listed as disabled.
     /// Disabled takes precedence if the same ID appears in both lists.
     pub fn discover(
@@ -82,45 +171,32 @@ impl DataPackOverlay {
         disabled: &[String],
     ) -> io::Result<DataPackLoad> {
         let mut overlay = Self::vanilla();
-        let mut available = BTreeMap::new();
-        let directory = world.as_ref().join("datapacks");
-        match fs::read_dir(&directory) {
-            Ok(entries) => {
-                for entry in entries {
-                    let entry = entry?;
-                    let kind = entry.file_type()?;
-                    let name = entry.file_name();
-                    let Some(name) = name.to_str() else { continue };
-                    if kind.is_dir() || (kind.is_file() && name.ends_with(".zip")) {
-                        available.insert(format!("file/{name}"), (entry.path(), kind.is_file()));
-                    }
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        let available = pack_files(world.as_ref())?;
 
-        let canonical = |id: &str| {
-            if id == "vanilla" || id.starts_with("file/") {
-                id.to_owned()
-            } else {
-                format!("file/{id}")
-            }
-        };
         let disabled = disabled
             .iter()
-            .map(|id| canonical(id))
+            .map(|id| pack_id(id))
             .collect::<BTreeSet<_>>();
-        let mut seen = BTreeSet::from(["vanilla".to_owned()]);
-        let mut selected = vec!["vanilla".to_owned()];
+        let mut seen = BTreeSet::new();
+        let mut selected = Vec::new();
         let mut diagnostics = Vec::new();
         let mut remaining = MAX_OVERLAY_BYTES;
-        for id in enabled
-            .iter()
-            .map(|id| canonical(id))
+        let mut after_vanilla = false;
+        let vanilla = (!enabled.iter().any(|id| id == "vanilla")).then(|| "vanilla".to_owned());
+        for id in vanilla
+            .into_iter()
+            .chain(enabled.iter().map(|id| pack_id(id)))
             .chain(available.keys().cloned())
         {
-            if disabled.contains(&id) || !seen.insert(id.clone()) {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if id == "vanilla" {
+                after_vanilla = true;
+                selected.push(id);
+                continue;
+            }
+            if disabled.contains(&id) {
                 continue;
             }
             let result = if let Some((path, zip)) = available.get(&id) {
@@ -134,16 +210,22 @@ impl DataPackOverlay {
                 ))
             };
             match result {
-                Ok((layer, bytes)) => {
+                Ok((layer, filter, bytes)) => {
                     remaining -= bytes;
-                    overlay.apply(layer);
+                    overlay.apply(layer, filter, after_vanilla);
                     selected.push(id);
                 }
                 Err(error) => diagnostics.push(error),
             }
         }
+        let selected_ids: BTreeSet<_> = selected.iter().collect();
+        let available = available
+            .into_keys()
+            .filter(|id| !selected_ids.contains(id))
+            .collect();
         Ok(DataPackLoad {
             overlay,
+            available,
             enabled: selected,
             diagnostics,
         })
@@ -155,7 +237,7 @@ fn read_pack(
     path: &Path,
     zip: bool,
     budget: u64,
-) -> Result<(Layer, u64), PackDiagnostic> {
+) -> Result<(Layer, ResourceFilterSection, u64), PackDiagnostic> {
     let location = PackLocationInfo {
         id: id.to_owned(),
         title: Value::String(id.to_owned()),
@@ -202,9 +284,14 @@ fn read_pack(
         let bytes = read_bounded(supplier.get()?, limit.min(MAX_ENTRY_BYTES))?;
         let value: Value = serde_json::from_slice(&bytes)?;
         let section = PackMetadataSection::parse(&value["pack"], KIND)?;
-        Ok((section, bytes.len() as u64))
+        let filter = value
+            .get("filter")
+            .map(parse_filter)
+            .transpose()?
+            .unwrap_or_default();
+        Ok((section, filter, bytes.len() as u64))
     };
-    let (metadata, mut bytes) = metadata().map_err(|error| {
+    let (metadata, filter, mut bytes) = metadata().map_err(|error| {
         diagnostic(
             id,
             PackDiagnosticKind::InvalidMetadata,
@@ -229,7 +316,7 @@ fn read_pack(
     let mut layer = Layer::default();
     let mut count = 0;
     for namespace in pack.namespaces(KIND) {
-        for directory in RESOURCE_DIRECTORIES {
+        for &directory in RESOURCE_DIRECTORIES {
             let mut result = Ok(());
             pack.list_resources(KIND, &namespace, directory, &mut |resource, supplier| {
                 if result.is_err() {
@@ -265,7 +352,24 @@ fn read_pack(
             result?;
         }
     }
-    Ok((layer, bytes))
+    Ok((layer, filter, bytes))
+}
+
+fn parse_filter(value: &Value) -> io::Result<ResourceFilterSection> {
+    if let Some(block) = value.get("block").and_then(Value::as_array)
+        && (block.len() > 256
+            || block.iter().any(|entry| {
+                ["namespace", "path"].iter().any(|key| {
+                    entry
+                        .get(*key)
+                        .and_then(Value::as_str)
+                        .is_some_and(|pattern| pattern.len() > 256)
+                })
+            }))
+    {
+        return Err(invalid("data pack filter exceeds pattern limits"));
+    }
+    ResourceFilterSection::parse(value)
 }
 
 fn check_data_directory(root: &Path) -> io::Result<()> {
@@ -312,12 +416,142 @@ fn invalid(message: impl Into<String>) -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::nbt::{Compound, Tag};
+    use serde_json::json;
+
+    pub(crate) fn write_pack(
+        world: &Path,
+        id: &str,
+        filter: Option<Value>,
+        files: &[(&str, &str)],
+    ) -> io::Result<()> {
+        let path = world.join("datapacks").join(id);
+        fs::create_dir_all(&path)?;
+        let mut metadata = json!({
+            "pack": {"description": id, "min_format": [121, 0], "max_format": [121, 1]}
+        });
+        if let Some(filter) = filter {
+            metadata["filter"] = filter;
+        }
+        fs::write(path.join("pack.mcmeta"), metadata.to_string())?;
+        for (name, body) in files {
+            let file = path.join("data").join(name);
+            fs::create_dir_all(file.parent().unwrap())?;
+            fs::write(file, body)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn bounded_reads_probe_one_byte_beyond_the_limit() {
         assert_eq!(read_bounded(&b"abc"[..], 3).unwrap(), b"abc");
         assert!(read_bounded(&b"abcd"[..], 3).is_err());
+    }
+
+    #[test]
+    fn level_dat_pack_lists_are_used_in_saved_order() -> io::Result<()> {
+        let world = tempfile::tempdir()?;
+        let list = |names: &[&str]| {
+            Tag::List(
+                names
+                    .iter()
+                    .map(|name| Tag::String((*name).into()))
+                    .collect(),
+            )
+        };
+        let packs: Compound = [
+            ("Enabled", list(&["vanilla", "file/z", "file/a"])),
+            ("Disabled", list(&["file/d"])),
+        ]
+        .into_iter()
+        .collect();
+        let data: Compound = [
+            ("version", Tag::Int(crate::level::ANVIL_VERSION)),
+            ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
+            ("DataPacks", Tag::Compound(packs)),
+        ]
+        .into_iter()
+        .collect();
+        let root = [("Data", Tag::Compound(data))].into_iter().collect();
+        fs::write(
+            world.path().join("level.dat"),
+            crate::nbt::encode_gzip_save(&root)?,
+        )?;
+        let summary = crate::level::saved::LevelSummary::read(world.path())?;
+        for id in ["a", "z", "d", "new"] {
+            write_pack(world.path(), id, None, &[])?;
+        }
+        let (enabled, disabled) = summary.datapacks();
+        let load = DataPackOverlay::discover(world.path(), enabled, disabled)?;
+        assert_eq!(load.enabled, ["vanilla", "file/z", "file/a", "file/new"]);
+        assert_eq!(load.available, ["file/d"]);
+        let empty_world = tempfile::tempdir()?;
+        let summary = crate::level::saved::LevelSummary::read(empty_world.path())?;
+        let (enabled, disabled) = summary.datapacks();
+        assert!(enabled.is_empty() && disabled.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn filters_apply_to_lower_layers_and_keep_same_pack_resources() -> io::Result<()> {
+        let world = tempfile::tempdir()?;
+        write_pack(
+            world.path(),
+            "low",
+            None,
+            &[
+                ("demo/recipe/drop.json", "{}"),
+                ("demo/recipe/keep.json", "{}"),
+                ("other/recipe/drop.json", "{}"),
+                (
+                    "demo/tags/item/shared.json",
+                    r#"{"values":["minecraft:stone"]}"#,
+                ),
+                ("demo/painting_variant/drop.json", "{}"),
+            ],
+        )?;
+        write_pack(
+            world.path(),
+            "high",
+            Some(json!({"block": [{
+                "namespace": "^demo$", "path": "^(recipe/drop|tags/item/shared|painting_variant/drop)\\.json$"
+            }]})),
+            &[
+                (
+                    "demo/tags/item/shared.json",
+                    r#"{"values":["minecraft:dirt"]}"#,
+                ),
+                ("demo/worldgen/biome/custom.json", "{}"),
+                ("demo/advancement/sample.json", "{}"),
+            ],
+        )?;
+        let enabled = ["file/low".into(), "file/high".into()];
+        let load = DataPackOverlay::discover(world.path(), &enabled, &[])?;
+        assert!(load.diagnostics.is_empty(), "{:?}", load.diagnostics);
+        assert!(load.overlay.recipe_json("demo:drop").is_none());
+        assert!(load.overlay.recipe_json("other:drop").is_some());
+        assert!(load.overlay.recipe_json("demo:keep").is_some());
+        assert!(
+            load.overlay
+                .resource_json("painting_variant", "demo:drop")
+                .is_none()
+        );
+        assert!(
+            load.overlay
+                .resource_json("worldgen/biome", "demo:custom")
+                .is_some()
+        );
+        assert!(
+            load.overlay
+                .resource_json("advancement", "demo:sample")
+                .is_some()
+        );
+        assert_eq!(
+            load.overlay.resolve_tag("item", "demo:shared")?.unwrap(),
+            [crate::data_core::Identifier::parse("minecraft:dirt")?]
+        );
+        Ok(())
     }
 }

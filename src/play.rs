@@ -1101,7 +1101,6 @@ pub struct LocalServer {
     // Fence asynchronous checkpoints before writing the final shutdown save.
     region_save_io: Arc<Mutex<()>>,
     live_config: Mutex<crate::config::LiveServerConfig>,
-    datapack_reload: Mutex<()>,
 }
 
 /// Receives progress and errors for an asynchronous operator checkpoint.
@@ -1267,8 +1266,6 @@ impl LocalServer {
             TcpListener::bind((Ipv4Addr::LOCALHOST, port))?
         };
         let session = LoginRoute::new(&settings)?;
-        let configuration =
-            PreparedConfiguration::new(&registry, &settings.brand, settings.threshold)?;
         let (mut world, executor) = match settings.terrain_seed {
             Some(seed) => {
                 let superflat = dedicated
@@ -1304,6 +1301,7 @@ impl LocalServer {
                 None => World::configured(directory.as_ref(), &settings)?,
             },
         };
+        let registry = world.configure_datapacks(registry, &settings)?;
         if dedicated && let Some(operators) = settings.operators.clone() {
             world.protect_spawn(properties.spawn_protection, operators);
         }
@@ -1378,6 +1376,9 @@ impl LocalServer {
         .load()?;
         let service = worlds.primary().clone();
         for mounted in &worlds.levels {
+            if !Arc::ptr_eq(&mounted.world, &service) {
+                mounted.world.inherit_datapacks(&service);
+            }
             let suffix = match mounted.world.dimension() {
                 crate::level::BuiltinDimension::Overworld => "",
                 crate::level::BuiltinDimension::Nether => "_nether",
@@ -1413,6 +1414,7 @@ impl LocalServer {
         let login_state = admission_mount.state.clone();
         let players = roster.clone();
         let rules = admission.clone();
+        let datapacks = service.clone();
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
             let result = (|| {
                 let (mut conn, profile, handshake) = session.accept(stream, handshake)?;
@@ -1498,6 +1500,8 @@ impl LocalServer {
                         events,
                     });
                 let mut handler = |request| login.as_ref().unwrap().handle(request);
+                let packs = datapacks.datapack_configuration()?;
+                let configuration = &packs.packets;
                 let client = if login.is_some() {
                     configuration.configure_with_handler(
                         &mut conn,
@@ -1521,7 +1525,7 @@ impl LocalServer {
                     client,
                     &profile,
                     destination,
-                    &registry,
+                    &packs.registry,
                     &slot,
                     &destinations,
                     saved,
@@ -1567,7 +1571,6 @@ impl LocalServer {
             worlds,
             region_save_io: Arc::default(),
             live_config: Mutex::new(live_config),
-            datapack_reload: Mutex::new(()),
         })
     }
 
@@ -1628,9 +1631,7 @@ impl LocalServer {
     }
 
     pub fn reload_datapacks(&self) -> io::Result<String> {
-        let _reload = self.datapack_reload.lock().unwrap();
-        let load = crate::datapack::DataPackOverlay::discover(&self.directory, &[], &[])?;
-        Ok(self.world.replace_datapacks(load))
+        self.world.reload_datapacks(|_| Ok(None))
     }
 
     pub fn player_entities(&self) -> PlayerEntities {

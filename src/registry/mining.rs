@@ -4,7 +4,7 @@ use super::read::Reader;
 use super::{RegistrySnapshot, invalid};
 use std::io;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MiningTool {
     pub default_speed: f32,
     pub damage_per_block: u32,
@@ -12,7 +12,7 @@ pub struct MiningTool {
     rules: Vec<Rule>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Rule {
     speed: Option<f32>,
     correct: Option<bool>,

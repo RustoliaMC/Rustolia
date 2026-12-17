@@ -6,6 +6,7 @@ use crate::nbt::{Limits, Tag, read_network_prefix};
 use std::collections::HashSet;
 
 type TagMembers<'a> = BTreeMap<(&'a str, &'a str), Vec<u32>>;
+pub(super) type RegistryTags<'a> = BTreeMap<&'a str, BTreeMap<&'a str, Vec<u32>>>;
 
 impl JukeboxSong {
     fn read(id: u32, tag: &Tag) -> io::Result<Self> {
@@ -31,7 +32,7 @@ impl JukeboxSong {
 }
 
 impl<'a> Reader<'a> {
-    fn varint(&mut self) -> io::Result<usize> {
+    pub(super) fn varint(&mut self) -> io::Result<usize> {
         let mut n = 0;
         for shift in (0..=28).step_by(7) {
             let byte = self.byte()?;
@@ -46,7 +47,7 @@ impl<'a> Reader<'a> {
         Err(invalid("overlong registry packet VarInt"))
     }
 
-    fn identifier(&mut self) -> io::Result<&'a str> {
+    pub(super) fn identifier(&mut self) -> io::Result<&'a str> {
         let len = self.varint()?;
         self.text(len, true)
     }
@@ -64,27 +65,27 @@ impl<'a> Reader<'a> {
             return Err(invalid("synchronized registry length mismatch"));
         }
         for (id, entry) in table.entries.iter().enumerate() {
-            if self.identifier()? != entry || self.byte()? != 1 {
+            if self.identifier()? != entry {
                 return Err(invalid("missing or misordered synchronized registry entry"));
             }
-            let (tag, size) = read_network_prefix(self.0, Limits::default())
-                .map_err(|_| invalid("invalid synchronized registry NBT"))?;
-            if tag == Tag::End {
-                return Err(invalid("missing synchronized registry data"));
+            let (tag, _) = self.registry_entry()?;
+            if name == "minecraft:jukebox_song" {
+                songs.insert(entry.clone(), JukeboxSong::read(id as u32, &tag)?);
             }
-            // The vanilla jukebox_playable prototype names a synchronized
-            // song with the same suffix. Use the actual packet order for 1010.
-            if name == "minecraft:jukebox_song"
-                && let Some(key) = entry.strip_prefix("minecraft:")
-            {
-                let item = format!("minecraft:music_disc_{key}");
-                if tables["minecraft:item"].ids.contains_key(&item) {
-                    songs.insert(item, JukeboxSong::read(id as u32, &tag)?);
-                }
-            }
-            self.take(size)?;
         }
         Ok(name)
+    }
+
+    pub(super) fn registry_entry(&mut self) -> io::Result<(Tag, &'a [u8])> {
+        if self.byte()? != 1 {
+            return Err(invalid("missing synchronized registry entry"));
+        }
+        let (tag, size) = read_network_prefix(self.0, Limits::default())
+            .map_err(|_| invalid("invalid synchronized registry NBT"))?;
+        if tag == Tag::End {
+            return Err(invalid("missing synchronized registry data"));
+        }
+        Ok((tag, self.take(size)?))
     }
 
     fn tags(
@@ -92,17 +93,32 @@ impl<'a> Reader<'a> {
         tables: &BTreeMap<String, Table>,
         requested: impl Fn(&str, &str) -> bool,
     ) -> io::Result<TagMembers<'a>> {
-        let mut result = TagMembers::new();
-        let mut registries = HashSet::new();
+        Ok(self
+            .registry_tags(tables, requested)?
+            .into_iter()
+            .flat_map(|(name, tags)| {
+                tags.into_iter()
+                    .map(move |(key, members)| ((name, key), members))
+            })
+            .collect())
+    }
+
+    pub(super) fn registry_tags(
+        &mut self,
+        tables: &BTreeMap<String, Table>,
+        requested: impl Fn(&str, &str) -> bool,
+    ) -> io::Result<RegistryTags<'a>> {
+        let mut result = RegistryTags::new();
         for _ in 0..self.varint()? {
             let name = self.identifier()?;
-            if !registries.insert(name) {
+            if result.contains_key(name) {
                 return Err(invalid("duplicate tag registry"));
             }
             let table = tables
                 .get(name)
                 .ok_or_else(|| invalid("unknown tag registry"))?;
             let mut tags = HashSet::new();
+            let mut registry = BTreeMap::new();
             for _ in 0..self.varint()? {
                 let key = self.identifier()?;
                 if !tags.insert(key) {
@@ -119,11 +135,12 @@ impl<'a> Reader<'a> {
                     }
                 }
                 if let Some(members) = selected {
-                    result.insert((name, key), members);
+                    registry.insert(key, members);
                 }
             }
+            result.insert(name, registry);
         }
-        if !registries.contains("minecraft:block") || !registries.contains("minecraft:item") {
+        if !result.contains_key("minecraft:block") || !result.contains_key("minecraft:item") {
             return Err(invalid("missing block or item tags"));
         }
         Ok(result)
@@ -136,42 +153,57 @@ impl<'a> Reader<'a> {
     ) -> io::Result<Vec<ConfigPacket>> {
         let count = self.length(256)?;
         let mut packets = Vec::new();
-        let mut synced = HashSet::new();
-        for i in 0..count {
+        for _ in 0..count {
             let id = self.number()?;
             let size = self.length((1 << 21) - 2)?;
             let payload = self.take(size)?;
-            let mut data = Reader(payload);
-            match (i, id) {
-                (0, 13) if data.varint()? == 1 && data.identifier()? == "minecraft:vanilla" => {}
-                (1, 15) if data.varint()? == 0 => {}
-                (_, 7) if i >= 2 && i + 1 < count => {
-                    if !synced.insert(data.registry_data(tables, songs)?) {
-                        return Err(invalid("duplicate synchronized registry"));
-                    }
-                }
-                (_, 14) if i + 1 == count => {
-                    data.tags(tables, |_, _| false)?;
-                }
-                _ => return Err(invalid("unexpected configuration packet")),
-            }
-            if !data.0.is_empty() {
-                return Err(invalid("trailing configuration packet data"));
-            }
             packets.push(ConfigPacket {
                 id,
                 payload: payload.to_vec(),
             });
         }
-        // RegistryDataLoader.SYNCHRONIZED_REGISTRIES for protocol 777.
-        if synced.len() != 32
-            || !synced.contains("minecraft:worldgen/biome")
-            || !synced.contains("minecraft:dimension_type")
-        {
-            return Err(invalid("incomplete registry synchronization"));
-        }
+        validate_configuration(&packets, tables, songs)?;
         Ok(packets)
     }
+}
+
+pub(super) fn validate_configuration(
+    packets: &[ConfigPacket],
+    tables: &BTreeMap<String, Table>,
+    songs: &mut HashMap<String, JukeboxSong>,
+) -> io::Result<()> {
+    let count = packets.len();
+    let mut synced = HashSet::new();
+    for (i, packet) in packets.iter().enumerate() {
+        if packet.payload.len() > (1 << 21) - 2 {
+            return Err(invalid("configuration packet exceeds size limit"));
+        }
+        let mut data = Reader(&packet.payload);
+        match (i, packet.id) {
+            (0, 13) if data.varint()? == 1 && data.identifier()? == "minecraft:vanilla" => {}
+            (1, 15) if data.varint()? == 0 => {}
+            (_, 7) if i >= 2 && i + 1 < count => {
+                if !synced.insert(data.registry_data(tables, songs)?) {
+                    return Err(invalid("duplicate synchronized registry"));
+                }
+            }
+            (_, 14) if i + 1 == count => {
+                data.registry_tags(tables, |_, _| false)?;
+            }
+            _ => return Err(invalid("unexpected configuration packet")),
+        }
+        if !data.0.is_empty() {
+            return Err(invalid("trailing configuration packet data"));
+        }
+    }
+    // RegistryDataLoader.SYNCHRONIZED_REGISTRIES for protocol 777.
+    if synced.len() != 32
+        || !synced.contains("minecraft:worldgen/biome")
+        || !synced.contains("minecraft:dimension_type")
+    {
+        return Err(invalid("incomplete registry synchronization"));
+    }
+    Ok(())
 }
 
 impl RegistrySnapshot {

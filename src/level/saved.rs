@@ -8,6 +8,50 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+#[derive(Default)]
+pub(crate) struct LevelSummary {
+    enabled_packs: Vec<String>,
+    disabled_packs: Vec<String>,
+}
+
+impl LevelSummary {
+    pub(crate) fn read(root: &Path) -> io::Result<Self> {
+        if !super::has_level_data(root)? {
+            return Ok(Self::default());
+        }
+        let save = super::LevelSave::inspect(root)?;
+        Ok(Self::from_nbt(save.metadata.as_nbt()))
+    }
+
+    fn from_nbt(root: &Compound) -> Self {
+        let Some(Tag::Compound(data)) = root.get("Data") else {
+            return Self::default();
+        };
+        let Some(Tag::Compound(packs)) = data.get("DataPacks") else {
+            return Self::default();
+        };
+        let strings = |key| match packs.get(key) {
+            Some(Tag::List(values)) => values
+                .iter()
+                .map(|value| match value {
+                    Tag::String(name) => Some(name.to_string_lossy()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        Self {
+            enabled_packs: strings("Enabled"),
+            disabled_packs: strings("Disabled"),
+        }
+    }
+
+    pub(crate) fn datapacks(&self) -> (&[String], &[String]) {
+        (&self.enabled_packs, &self.disabled_packs)
+    }
+}
+
 /// Generated dimensions each have their own locked disposable directory.
 /// Imported dimensions keep distinct writable overlays in the outer lab,
 /// never in the Java dimension's SavedData directory.
