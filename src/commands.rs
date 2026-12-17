@@ -83,6 +83,8 @@ use crate::registry::RegistrySnapshot;
 use crate::weather::Weather;
 use std::fmt;
 
+pub mod vanilla;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
     Teleport,
@@ -173,6 +175,14 @@ pub enum CommandKind {
     Swing,
     PostEffect,
     Waypoint,
+    Stop,
+    Schedule,
+    Return,
+    Dialog,
+    FetchProfile,
+    Debug,
+    Perf,
+    Test,
     Help,
 }
 
@@ -214,6 +224,14 @@ pub enum DataPackCommand {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
+    Stop,
+    Schedule(vanilla::Schedule),
+    Return(vanilla::Return),
+    Dialog(vanilla::Dialog),
+    FetchProfile(vanilla::ProfileQuery),
+    Debug(vanilla::Debug),
+    Perf(bool),
+    Test(crate::gametest::TestCommand),
     Teleport([f64; 3]),
     Execute(execute::Execute),
     SpreadPlayers(Spread),
@@ -505,6 +523,14 @@ impl CommandSet {
     pub fn usage(self) -> Vec<&'static str> {
         use CommandKind::*;
         [
+            (Stop, "/stop"),
+            (Schedule, "/schedule <function <id|#tag> <time> [append|replace]|clear <id>>"),
+            (Return, "/return <value|fail|run <command>>"),
+            (Dialog, "/dialog <show|clear> <targets> [dialog]"),
+            (FetchProfile, "/fetchprofile <name|id|entity> <profile>"),
+            (Debug, "/debug <start|stop|function <name>>"),
+            (Perf, "/perf <start|stop>"),
+            (Test, "/test <run|runall|clearall|pos|locate> ..."),
             (Advancement, "/advancement <grant|revoke> <@s|@a|player> <only|from|until|through|everything> [advancement] [criterion]"),
             (Attribute, "/attribute <target> <attribute> <get|base|modifier> ..."),
             (BossBar, "/bossbar <add|remove|list|set|get> ..."),
@@ -667,6 +693,22 @@ impl CommandSet {
         };
         let kind = self.root_kind(root).ok_or(UNKNOWN)?;
         match kind {
+            CommandKind::Stop
+            | CommandKind::Schedule
+            | CommandKind::Dialog
+            | CommandKind::FetchProfile
+            | CommandKind::Debug
+            | CommandKind::Perf
+            | CommandKind::Test => vanilla::parse(kind, args),
+            CommandKind::Return => {
+                let action = vanilla::parse_return(args)?;
+                if let vanilla::Return::Run(nested) = &action {
+                    let nested = nested.strip_prefix("minecraft:").unwrap_or(nested);
+                    self.parse_for_dispatch(nested, origin, registry)
+                        .map_err(|error| error.plain())?;
+                }
+                Ok(Command::Return(action))
+            }
             CommandKind::PlaySound => sound::play(args, origin),
             CommandKind::StopSound => sound::stop(args),
             CommandKind::Message => match args.split_once(' ') {
@@ -909,6 +951,14 @@ impl CommandSet {
     fn root_kind(self, name: &str) -> Option<CommandKind> {
         use CommandKind::*;
         let kind = match name {
+            "stop" => Stop,
+            "schedule" => Schedule,
+            "return" => Return,
+            "dialog" => Dialog,
+            "fetchprofile" => FetchProfile,
+            "debug" => Debug,
+            "perf" => Perf,
+            "test" => Test,
             "advancement" => Advancement,
             "bossbar" => BossBar,
             "playsound" => PlaySound,

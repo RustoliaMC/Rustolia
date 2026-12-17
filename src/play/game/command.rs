@@ -38,6 +38,7 @@ pub(in crate::play) mod tags;
 pub(in crate::play) mod targets;
 pub(in crate::play) mod team;
 mod title;
+pub(in crate::play) mod vanilla;
 
 // EntityArgument.getPlayers runs before GiveCommand checks the quantity.
 // Rejection happens before the recipient's owner or mailbox is involved.
@@ -151,6 +152,11 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
         DataPack,
         Reload,
         Function,
+        Schedule,
+        Return,
+        Dialog,
+        FetchProfile,
+        Test,
         Difficulty,
         Stopwatch,
         Summon,
@@ -175,6 +181,7 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
     ]);
     if level.is_none_or(|n| n >= 3) {
         commands = commands
+            .with(Debug)
             .with(Op)
             .with(Deop)
             .with(Kick)
@@ -195,6 +202,9 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
             .with(CanvasReload);
     }
     commands = commands.with_save_commands(level);
+    if level.is_none_or(|level| level >= 4) {
+        commands = commands.with(Stop).with(Perf);
+    }
     if !world.dev_commands || level.is_some_and(|level| level < 3) {
         commands = commands.without(Raid);
     }
@@ -393,9 +403,18 @@ impl Session<'_> {
                 );
                 commands.entity_tag_suggestions(id, input, prefix, &names)
             }
-            None if commands.contains(CommandKind::Function)
-                && let Some(prefix) = body.strip_prefix("function ")
-                && !prefix.contains(' ') =>
+            None if let Some(prefix) = [
+                (CommandKind::Function, "function "),
+                (CommandKind::Schedule, "schedule function "),
+                (CommandKind::Debug, "debug function "),
+            ]
+            .into_iter()
+            .find_map(|(kind, root)| {
+                commands
+                    .contains(kind)
+                    .then(|| body.strip_prefix(root))
+                    .flatten()
+            }) && !prefix.contains(' ') =>
             {
                 let library = self.world.function_library();
                 let names = library
@@ -404,6 +423,15 @@ impl Session<'_> {
                     .map(ToString::to_string)
                     .chain(library.tag_names().map(|id| format!("#{id}")))
                     .collect::<Vec<_>>();
+                commands.entity_tag_suggestions(id, input, prefix, &names)
+            }
+            None if commands.contains(CommandKind::Schedule)
+                && let Some(prefix) = body.strip_prefix("schedule clear ")
+                && !prefix.contains(' ') =>
+            {
+                let names = self
+                    .vanilla
+                    .map_or_else(Vec::new, vanilla::Runtime::scheduled_ids);
                 commands.entity_tag_suggestions(id, input, prefix, &names)
             }
             None if commands.contains(CommandKind::Advancement)
@@ -727,9 +755,12 @@ impl Player {
         commands: CommandSet,
         run: &mut functions::Run,
     ) -> io::Result<()> {
+        session.command_result = Some(1);
         let command = match commands.parse_for_dispatch(input, self.pose.pos, session.registry) {
             Ok(command) => command,
             Err(error) => {
+                session.command_result = None;
+                run.result = None;
                 if let Some(reply) = give_limit_error(
                     error,
                     session.registry,
@@ -742,13 +773,39 @@ impl Player {
             }
         };
         if command.uses_selector(input) && !run.is_nested() && !message::selectors(session)? {
+            run.result = None;
             return session.command_reply(team::argument_error(
                 "argument.entity.selector.not_allowed",
                 Vec::new(),
                 "Selector not allowed".into(),
             ));
         }
+        let keeps_result = matches!(command, Command::Return(_) | Command::Function(_));
+        let result = self.dispatch_native_command(session, command, commands, run);
+        if result.is_err() {
+            run.result = None;
+        } else if !keeps_result {
+            run.result = session.command_result;
+        }
+        result
+    }
+
+    fn dispatch_native_command(
+        &mut self,
+        session: &mut Session<'_>,
+        command: Command,
+        commands: CommandSet,
+        run: &mut functions::Run,
+    ) -> io::Result<()> {
         match command {
+            command @ (Command::Stop
+            | Command::Schedule(_)
+            | Command::Return(_)
+            | Command::Dialog(_)
+            | Command::FetchProfile(_)
+            | Command::Debug(_)
+            | Command::Perf(_)
+            | Command::Test(_)) => self.vanilla_command(session, command, commands, run),
             Command::Version => {
                 for reply in server::version() {
                     session.system_message(reply.component)?;
@@ -779,7 +836,10 @@ impl Player {
             }
             Command::Function(call) => match self.run_datapack_function(session, call, run) {
                 Ok(count) => session.message(&format!("Executed {count} function commands")),
-                Err(error) => session.message(&error.to_string()),
+                Err(error) => {
+                    run.result = None;
+                    session.message(&error.to_string())
+                }
             },
             Command::Data(request) => data::player(self, session, *request),
             Command::Loot(request) => item::loot::player(self, session, *request),
@@ -1090,7 +1150,9 @@ impl Player {
             }
             Command::Seed => session.success(&format!("Seed: [{}]", session.world.seed().unwrap())),
             Command::TimeQuery(crate::commands::TimeQuery::GameTime) => {
-                session.success(&format!("The time is {}", session.level_time.game_time()))
+                let ticks = session.level_time.game_time();
+                session.command_result = Some(ticks.rem_euclid(i64::from(i32::MAX)) as i32);
+                session.success(&format!("The time is {ticks}"))
             }
             Command::TimeQuery(_) | Command::TimeSet(_) | Command::TimeMarker(_) => {
                 let dimension = session.world.dimension();
@@ -1116,10 +1178,11 @@ impl Player {
                 };
                 if let Command::TimeQuery(kind) = command {
                     return match manager.query_clock(clock, kind) {
-                        Ok(ticks) => session.success(&format!("The time is {ticks}")),
-                        Err(error) => {
-                            session.system_message(time::global_failure(error.to_string()))
+                        Ok(ticks) => {
+                            session.command_result = Some(ticks as i32);
+                            session.success(&format!("The time is {ticks}"))
                         }
+                        Err(error) => session.command_reply(team::failure(error.to_string())),
                     };
                 }
                 match manager.set_clock(owner, clock, command) {

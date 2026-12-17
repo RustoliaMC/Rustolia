@@ -4,6 +4,7 @@ use crate::random::RandomSource;
 
 pub(super) enum FarmItem {
     Hoe,
+    Shovel,
     Shears,
     Axe,
     Honeycomb,
@@ -21,6 +22,7 @@ pub(super) fn item(id: &str) -> Option<FarmItem> {
         | "minecraft:golden_hoe"
         | "minecraft:diamond_hoe"
         | "minecraft:netherite_hoe" => FarmItem::Hoe,
+        name if name.starts_with("minecraft:") && name.ends_with("_shovel") => FarmItem::Shovel,
         "minecraft:bone_meal" => FarmItem::Bonemeal,
         "minecraft:shears" => FarmItem::Shears,
         "minecraft:honeycomb" => FarmItem::Honeycomb,
@@ -162,7 +164,7 @@ impl Player {
             return Ok(false);
         }
         // BlockTransformer yields to an offhand shield unless sneaking.
-        let tool = matches!(kind, FarmItem::Hoe | FarmItem::Axe);
+        let tool = matches!(kind, FarmItem::Hoe | FarmItem::Axe | FarmItem::Shovel);
         if tool
             && hand == 0
             && !self.motion.shift
@@ -193,6 +195,7 @@ impl Player {
         };
         let sound = match kind {
             FarmItem::Hoe => Some(("minecraft:item.hoe.till", 1.)),
+            FarmItem::Shovel => Some(("minecraft:item.shovel.flatten", 1.)),
             FarmItem::Shears => Some(("minecraft:block.growing_plant.crop", 1.)),
             FarmItem::Plant(name) => Some((name, 0.8)),
             FarmItem::Bonemeal | FarmItem::Water | FarmItem::Axe | FarmItem::Honeycomb => None,
@@ -291,5 +294,95 @@ impl Player {
             self.send_slot(session.conn, registry, index)?;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn shovel_interactions_recognize_each_material() {
+        for material in [
+            "wooden",
+            "stone",
+            "copper",
+            "iron",
+            "golden",
+            "diamond",
+            "netherite",
+        ] {
+            assert!(matches!(
+                item(&format!("minecraft:{material}_shovel")),
+                Some(FarmItem::Shovel)
+            ));
+        }
+        assert!(item("example:wooden_shovel").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn shovel_flattening_wears_and_breaks_only_in_survival() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let settings = PlaySettings::default();
+        let (mut world, executor) = World::open(dir.path(), settings.rate)?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        world.time = Some(time.clone());
+        let roster = Roster::default();
+        world.install_mobs(
+            dir.path(),
+            registry.clone(),
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let profile = Profile {
+            id: [5; 16],
+            name: "Digger".into(),
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            waiting: false,
+            ..Default::default()
+        };
+        let pos = [40, 66, 40];
+        let mut shovel = Item::new("iron_shovel", 1)?;
+        let max = crate::menu::metadata(&registry, &shovel)?.max_damage;
+        shovel.set_damage(max - 2)?;
+        player.inventory[0] = Some(shovel);
+
+        for (mode, damage) in [
+            (GameMode::Creative, Some(max - 2)),
+            (GameMode::Survival, Some(max - 1)),
+            (GameMode::Survival, None),
+        ] {
+            player.abilities = PlayerAbilities::new(mode);
+            world.set_block(&session.view, pos, BlockState::new("minecraft:dirt"))?;
+            let before = player.inventory[0].as_ref().map(Item::damage);
+            assert!(!player.use_farm_item(&mut session, pos, 0, 0, FarmItem::Shovel)?);
+            assert_eq!(player.inventory[0].as_ref().map(Item::damage), before);
+            assert!(player.place(&mut session, [40, 67, 40], 0, 1, [0.5; 3])?);
+            assert_eq!(
+                *session.view.block(pos).unwrap().name(),
+                "minecraft:dirt_path"
+            );
+            assert_eq!(player.inventory[0].as_ref().map(Item::damage), damage);
+        }
+        drop(session);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 }

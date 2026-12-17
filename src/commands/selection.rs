@@ -44,6 +44,10 @@ impl Command {
             .split_once(' ')
             .map_or("", |(_, args)| args.trim_start());
         match self {
+            Self::Dialog(
+                super::vanilla::Dialog::Show(target, _) | super::vanilla::Dialog::Clear(target),
+            ) => selector(&target.0),
+            Self::FetchProfile(super::vanilla::ProfileQuery::Entity(target)) => selector(&target.0),
             Self::Admin(r) => r.targets.as_ref().is_some_and(|p| selector(&p.0)),
             Self::Attribute(r) => selector(&r.target),
             Self::View(r) => r.uses_selector(selector),

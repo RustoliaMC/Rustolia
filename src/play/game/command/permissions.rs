@@ -29,6 +29,8 @@ const LEVELLED: &[Node] = roots![
     Op=>"op",Deop=>"deop",Kick=>"kick",Transfer=>"transfer",
     IdleTimeout=>"setidletimeout",SaveOn=>"save-on",SaveOff=>"save-off",Version=>"version",
     BanIp=>"ban-ip",PardonIp=>"pardon-ip",Pardon=>"pardon",Ban=>"ban",BanList=>"banlist",Whitelist=>"whitelist",
+    Schedule=>"schedule",Return=>"return",Dialog=>"dialog",FetchProfile=>"fetchprofile",
+    Debug=>"debug",Perf=>"perf",Test=>"test",
     Advancement=>"advancement", Attribute=>"attribute",BossBar=>"bossbar", Clear=>"clear",
     Clone=>"clone",Damage=>"damage",Data=>"data",DataPack=>"datapack",
     DefaultGameMode=>"defaultgamemode",Difficulty=>"difficulty",Effect=>"effect",Enchant=>"enchant",

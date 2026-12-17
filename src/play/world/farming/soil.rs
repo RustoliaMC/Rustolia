@@ -198,11 +198,7 @@ pub(super) fn till(
         patch.drop_item(pos, roots, face);
         return Ok(true);
     }
-    if face == 0
-        || !cover(patch, pos)
-            .and_then(|above| patch.registry.chunk_metadata(&above))
-            .is_some_and(|meta| meta.is_air)
-    {
+    if face == 0 || !air_above(patch, pos) {
         return Ok(false);
     }
     match state.name().to_string_lossy().as_str() {
@@ -215,6 +211,33 @@ pub(super) fn till(
         "minecraft:coarse_dirt" => to_dirt(patch, pos),
         _ => Ok(false),
     }
+}
+
+fn air_above(patch: &Patch<'_>, pos: [i32; 3]) -> bool {
+    cover(patch, pos).is_some_and(|above| patch.registry.is_air(&above))
+}
+
+pub(super) fn flatten(
+    patch: &mut Patch<'_>,
+    pos: [i32; 3],
+    state: &BlockState,
+    face: usize,
+) -> io::Result<bool> {
+    if face == 0
+        || !matches!(
+            state.name().to_string_lossy().as_str(),
+            "minecraft:grass_block"
+                | "minecraft:dirt"
+                | "minecraft:coarse_dirt"
+                | "minecraft:rooted_dirt"
+                | "minecraft:podzol"
+                | "minecraft:mycelium"
+        )
+        || !air_above(patch, pos)
+    {
+        return Ok(false);
+    }
+    patch.set(pos, BlockState::new(DIRT_PATH))
 }
 
 #[cfg(test)]

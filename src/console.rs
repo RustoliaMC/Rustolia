@@ -577,6 +577,15 @@ pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
                     }
                 };
                 let result = host::run(server, autosave, &canvas.server.autosave, output);
+                let result = match result {
+                    Err(error)
+                        if server.shutdown_requested()
+                            && error.to_string() == "region executor stopped" =>
+                    {
+                        Ok(())
+                    }
+                    result => result,
+                };
                 if let Some(metrics) = metrics {
                     metrics.shutdown();
                 }
@@ -673,21 +682,44 @@ pub fn play(
         ),
     );
     let (server, input) = server.with_player_saves(true, |server| {
-        play_console(server, io::stdin().lock(), config_root.is_some(), output)
+        play_console(server, config_root.is_some(), output)
     });
     Ok(input.and(server.shutdown())?)
 }
 
 // Only the trusted host's stdin reaches this dispatcher.
 fn play_console(
-    server: &rustolia::play::LocalServer,
-    input: impl BufRead,
+    server: &LocalServer,
     configured: bool,
     mut output: ConsoleOutput,
 ) -> io::Result<()> {
-    for line in input.lines() {
-        if dispatch(server, &line?, configured, None, &mut output)? {
-            break;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    use std::time::Duration;
+    let (sender, input) = sync_channel(1);
+    std::thread::Builder::new()
+        .name("rustolia-stdin".into())
+        .spawn(move || {
+            for line in io::stdin().lock().lines() {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        })?;
+    while !server.shutdown_requested() {
+        match input.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => {
+                if dispatch(server, &line?, configured, None, &mut output)? {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => server.check_health().or_else(|error| {
+                if server.shutdown_requested() && error.to_string() == "region executor stopped" {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })?,
         }
     }
     Ok(())

@@ -100,6 +100,13 @@ impl Player {
             delayed: false,
         };
         if self.abilities.mode == GameMode::Creative {
+            if self.inventory[self.selected]
+                .as_ref()
+                .is_some_and(|item| item.id == super::interaction::debug_stick::ID)
+            {
+                self.use_debug_stick(session, pos, dig.state, self.selected, false)?;
+                return Ok(false);
+            }
             if self
                 .tool(session.registry)
                 .is_some_and(|t| !t.can_destroy_in_creative)

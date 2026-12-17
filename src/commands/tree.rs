@@ -8,6 +8,14 @@ use super::{
 use crate::protocol::{put_string, put_varint};
 
 pub(super) const ROOTS: &[&str] = &[
+    "stop",
+    "schedule",
+    "return",
+    "dialog",
+    "fetchprofile",
+    "debug",
+    "perf",
+    "test",
     "advancement",
     "attribute",
     "ban",
@@ -143,6 +151,118 @@ fn add<'a>(
         ..Node::default()
     });
     index
+}
+
+fn vanilla_branch(nodes: &mut Vec<Node<'_>>, index: usize) -> bool {
+    let root = nodes[index].root;
+    let name = nodes[root].name;
+    if !matches!(
+        name,
+        "stop" | "schedule" | "return" | "dialog" | "fetchprofile" | "debug" | "perf" | "test"
+    ) {
+        return false;
+    }
+    if index != root {
+        return true;
+    }
+    let int = |nodes: &mut Vec<Node<'_>>, parent, name, min| {
+        let argument = add(nodes, parent, name, EXEC, Some(3));
+        nodes[argument].bounds = Some((min, i32::MAX));
+        argument
+    };
+    match name {
+        "schedule" => {
+            let function = add(nodes, root, "function", 0, None);
+            let id = add(nodes, function, "function", CUSTOM, Some(37));
+            let time = add(nodes, id, "time", EXEC, Some(43));
+            add(nodes, time, "append", EXEC, None);
+            add(nodes, time, "replace", EXEC, None);
+            let clear = add(nodes, root, "clear", 0, None);
+            add(nodes, clear, "function", EXEC | CUSTOM, Some(36));
+        }
+        "return" => {
+            int(nodes, root, "value", i32::MIN);
+            add(nodes, root, "fail", EXEC, None);
+            let run = add(nodes, root, "run", REDIRECT, None);
+            nodes[run].redirect = Some(0);
+        }
+        "dialog" => {
+            let show = add(nodes, root, "show", 0, None);
+            let targets = add(nodes, show, "targets", 0, Some(6));
+            add(nodes, targets, "dialog", EXEC, Some(58));
+            let clear = add(nodes, root, "clear", 0, None);
+            add(nodes, clear, "targets", EXEC, Some(6));
+        }
+        "fetchprofile" => {
+            for (name, parser) in [("name", 5), ("id", 61), ("entity", 6)] {
+                let branch = add(nodes, root, name, 0, None);
+                add(nodes, branch, name, EXEC, Some(parser));
+            }
+        }
+        "debug" | "perf" => {
+            add(nodes, root, "start", EXEC, None);
+            add(nodes, root, "stop", EXEC, None);
+            if name == "debug" {
+                let function = add(nodes, root, "function", RESTRICTED, None);
+                add(nodes, function, "name", EXEC | CUSTOM, Some(37));
+            }
+        }
+        "test" => {
+            let run = add(nodes, root, "run", 0, None);
+            let tests = add(nodes, run, "tests", EXEC | CUSTOM, Some(48));
+            test_retry_nodes(nodes, tests, true);
+            let multiple = add(nodes, root, "runmultiple", 0, None);
+            let tests = add(nodes, multiple, "tests", EXEC | CUSTOM, Some(48));
+            int(nodes, tests, "amount", i32::MIN);
+            for action in ["runthese", "runclosest", "runthat"] {
+                let branch = add(nodes, root, action, EXEC, None);
+                test_retry_nodes(nodes, branch, false);
+            }
+            let failed = add(nodes, root, "runfailed", EXEC, None);
+            let required = add(nodes, failed, "onlyRequiredTests", EXEC, Some(0));
+            test_retry_nodes(nodes, failed, true);
+            test_retry_nodes(nodes, required, true);
+            for action in [
+                "resetclosest",
+                "resetthese",
+                "resetthat",
+                "clearthat",
+                "clearthese",
+                "stop",
+                "runall",
+            ] {
+                add(nodes, root, action, EXEC, None);
+            }
+            let clear = add(nodes, root, "clearall", EXEC, None);
+            int(nodes, clear, "radius", i32::MIN);
+            let pos = add(nodes, root, "pos", EXEC, None);
+            add(nodes, pos, "var", EXEC, Some(5));
+            for action in ["locate", "verify"] {
+                let branch = add(nodes, root, action, 0, None);
+                add(nodes, branch, "tests", EXEC | CUSTOM, Some(48));
+            }
+            let create = add(nodes, root, "create", 0, None);
+            let id = add(nodes, create, "id", EXEC, Some(36));
+            let width = int(nodes, id, "width", i32::MIN);
+            let height = int(nodes, width, "height", i32::MIN);
+            nodes[height].flags &= !EXEC;
+            int(nodes, height, "depth", i32::MIN);
+        }
+        _ => {}
+    }
+    true
+}
+
+fn test_retry_nodes(nodes: &mut Vec<Node<'_>>, parent: usize, configurable: bool) {
+    let times = add(nodes, parent, "numberOfTimes", EXEC, Some(3));
+    nodes[times].bounds = Some((0, i32::MAX));
+    let until = add(nodes, times, "untilFailed", EXEC, Some(0));
+    if configurable {
+        let rotation = add(nodes, until, "rotationSteps", EXEC, Some(3));
+        nodes[rotation].bounds = Some((i32::MIN, i32::MAX));
+        let rows = add(nodes, rotation, "testsPerRow", EXEC, Some(3));
+        nodes[rows].bounds = Some((i32::MIN, i32::MAX));
+    }
 }
 
 fn place_child(nodes: &mut Vec<Node<'_>>, index: usize, parent: &str) {
@@ -810,7 +930,9 @@ impl CommandSet {
                 "tell" | "w" | "tm" => REDIRECT,
                 "banlist" | "kill" | "spectate" | "swing" | "clear" | "difficulty" | "seed"
                 | "spawnpoint" | "setworldspawn" => EXEC | RESTRICTED,
-                "save-on" | "save-off" | "save-all" | "version" | "reload" => EXEC | RESTRICTED,
+                "stop" | "save-on" | "save-off" | "save-all" | "version" | "reload" => {
+                    EXEC | RESTRICTED
+                }
                 "tp" | "xp" => REDIRECT | RESTRICTED,
                 _ => RESTRICTED,
             };
@@ -837,6 +959,10 @@ impl CommandSet {
         while index < nodes.len() {
             if (first_plugin..after_plugins).contains(&index) {
                 add(&mut nodes, index, "args", EXEC | CUSTOM, Some(5));
+                index += 1;
+                continue;
+            }
+            if vanilla_branch(&mut nodes, index) {
                 index += 1;
                 continue;
             }
@@ -1792,7 +1918,7 @@ impl CommandSet {
                     5 if node.name == "hostname" || nodes[node.root].name == "datapack" => {
                         bytes.push(1)
                     }
-                    5 if nodes[node.root].name == "tag" => bytes.push(0),
+                    5 if matches!(nodes[node.root].name, "tag" | "test") => bytes.push(0),
                     5 => bytes.push(2), // greedy phrase
                     6 if nodes[node.root].name == "loot" && node.name == "entities" => {
                         bytes.push(0)
@@ -1818,7 +1944,9 @@ impl CommandSet {
                     6 if matches!(nodes[node.root].name, "spectate" | "rotate" | "ride") => {
                         bytes.push(1)
                     }
-                    6 if nodes[node.root].name == "damage" => bytes.push(1),
+                    6 if matches!(nodes[node.root].name, "damage" | "fetchprofile") => {
+                        bytes.push(1)
+                    }
                     6 if matches!(nodes[node.root].name, "data" | "attribute") => bytes.push(1), // entity()
                     6 if nodes[node.parent].name == "query" => bytes.push(3), // player()
                     6 => bytes.push(2), // EntityArgument.players()
@@ -1845,6 +1973,7 @@ impl CommandSet {
                         put_string(&mut bytes, "minecraft:worldgen/structure")
                     }
                     47 if node.name == "recipe" => put_string(&mut bytes, "minecraft:recipe"),
+                    48 => put_string(&mut bytes, "minecraft:test_instance"),
                     47 => put_string(&mut bytes, "minecraft:advancement"),
                     _ => {}
                 }
@@ -1870,6 +1999,78 @@ impl CommandSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanilla_roots_have_protocol_777_argument_types_and_redirects() {
+        let roots = [
+            "stop",
+            "schedule",
+            "return",
+            "dialog",
+            "fetchprofile",
+            "debug",
+            "perf",
+            "test",
+        ];
+        let kinds = [
+            CommandKind::Stop,
+            CommandKind::Schedule,
+            CommandKind::Return,
+            CommandKind::Dialog,
+            CommandKind::FetchProfile,
+            CommandKind::Debug,
+            CommandKind::Perf,
+            CommandKind::Test,
+        ];
+        let full = CommandSet::only(&kinds).tree();
+        let hidden = CommandSet::only(&[]).tree_with_plugins(&roots.map(String::from));
+        for name in roots {
+            assert!(full.windows(name.len()).any(|word| word == name.as_bytes()));
+            assert!(
+                !hidden
+                    .windows(name.len())
+                    .any(|word| word == name.as_bytes())
+            );
+        }
+
+        let mut nodes = vec![Node::default()];
+        for root in roots {
+            let index = add(&mut nodes, 0, root, RESTRICTED, None);
+            assert!(vanilla_branch(&mut nodes, index));
+        }
+        let find = |path: &[&str]| {
+            path.iter().fold(0, |parent, name| {
+                *nodes[parent]
+                    .children
+                    .iter()
+                    .find(|&&id| nodes[id].name == *name)
+                    .unwrap()
+            })
+        };
+        for (path, parser, flags) in [
+            (&["schedule", "function", "function"][..], 37, CUSTOM),
+            (&["schedule", "function", "function", "time"], 43, EXEC),
+            (&["schedule", "clear", "function"], 36, EXEC | CUSTOM),
+            (&["return", "value"], 3, EXEC),
+            (&["dialog", "show", "targets"], 6, 0),
+            (&["dialog", "show", "targets", "dialog"], 58, EXEC),
+            (&["fetchprofile", "id", "id"], 61, EXEC),
+            (&["debug", "function", "name"], 37, EXEC | CUSTOM),
+            (&["test", "run", "tests"], 48, EXEC | CUSTOM),
+        ] {
+            let node = &nodes[find(path)];
+            assert_eq!(node.parser, Some(parser));
+            assert_eq!(node.flags, 2 | flags);
+        }
+        assert_eq!(nodes[find(&["return", "run"])].redirect, Some(0));
+        for path in [&["perf", "stop"][..], &["test", "runall"], &["test", "pos"]] {
+            assert_ne!(nodes[find(path)].flags & EXEC, 0);
+        }
+        assert!(
+            full.windows(25)
+                .any(|word| word == b"\x30\x17minecraft:test_instance")
+        );
+    }
 
     #[test]
     fn stopwatch_alias_remains_reserved_below_gamemaster() {

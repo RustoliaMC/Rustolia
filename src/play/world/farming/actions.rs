@@ -139,6 +139,10 @@ impl Patch<'_> {
             if soil::till(self, pos, expected, face)? {
                 return Ok(FarmResult::Till);
             }
+        } else if place.item.id.ends_with("_shovel") {
+            if soil::flatten(self, pos, expected, face)? {
+                return Ok(FarmResult::Till);
+            }
         } else if makes_mud(expected, face, &place.item) {
             if crate::menu::metadata(self.registry, &place.item).is_err() {
                 return Ok(FarmResult::Denied);
@@ -179,6 +183,19 @@ impl Patch<'_> {
 }
 
 impl World {
+    pub(in crate::play) fn update_debug_stick_block(
+        &self,
+        view: &View,
+        pos: Pos,
+        expected: BlockState,
+        state: BlockState,
+    ) -> io::Result<bool> {
+        Ok(self
+            .modify(view, pos, Some(state), true, None, Some(expected))?
+            .1
+            .is_some())
+    }
+
     pub(in crate::play) fn trample(&self, view: &View, pos: Pos) -> io::Result<bool> {
         if self.copied() || !visible(view.center, cell(pos)) {
             return Ok(false);
@@ -397,6 +414,63 @@ impl World {
         }
         Ok(result)
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn shovel_flattens_all_six_soils_only_with_air_and_a_non_down_face() -> io::Result<()> {
+    crops::with_owner(PlaySettings::default(), |patch| {
+        let pos = [40, 66, 40];
+        let above = offset(pos, 1);
+        let action = FarmAction::Use(BlockPlacement {
+            against: pos,
+            hand: 0,
+            item: Item::new("copper_shovel", 1)?,
+            door: None,
+        });
+        for name in [
+            "grass_block",
+            "dirt",
+            "coarse_dirt",
+            "rooted_dirt",
+            "podzol",
+            "mycelium",
+        ] {
+            let soil = BlockState::new(format!("minecraft:{name}"));
+            patch.set(pos, soil.clone())?;
+            patch.set(above, BlockState::new("minecraft:stone"))?;
+            assert_eq!(
+                patch.interact([0; 16], &action, 1, &soil)?,
+                FarmResult::Pass
+            );
+            patch.set(above, BlockState::new("minecraft:water"))?;
+            assert_eq!(
+                patch.interact([0; 16], &action, 2, &soil)?,
+                FarmResult::Pass
+            );
+            patch.set(above, BlockState::new("minecraft:cave_air"))?;
+            assert_eq!(
+                patch.interact([0; 16], &action, 0, &soil)?,
+                FarmResult::Pass
+            );
+            assert_eq!(patch.block(pos).as_ref(), Some(&soil));
+            for face in 1..6 {
+                patch.set(pos, soil.clone())?;
+                assert_eq!(
+                    patch.interact([0; 16], &action, face, &soil)?,
+                    FarmResult::Till
+                );
+                assert_eq!(*patch.block(pos).unwrap().name(), "minecraft:dirt_path");
+            }
+        }
+        let stone = BlockState::new("minecraft:stone");
+        patch.set(pos, stone.clone())?;
+        assert_eq!(
+            patch.interact([0; 16], &action, 1, &stone)?,
+            FarmResult::Pass
+        );
+        Ok(())
+    })
 }
 
 #[test]
