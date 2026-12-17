@@ -127,7 +127,7 @@ Run the first group from the Rustolia checkout after preparing both inputs.
 cargo test --locked --release -p rustolia --lib terrain::ore::common::terrain_updates::
 cargo test --locked --release -p rustolia --lib -- chunk::post::activation:: play::world::terrain_activation:: --include-ignored
 cargo test --locked --release -p rustolia --lib generation::tests::sparse_feature_batch_preserves_order_and_duplicates -- --ignored
-cargo test --locked --release -p rustolia --test crabgen_live -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p rustolia --test crabgen_live -- --ignored --skip square:: --nocapture --test-threads=1
 ```
 
 The [player test](tests/crabgen_live.rs) uses protocol 777 over loopback,
@@ -194,3 +194,27 @@ These checks compare terrain states, quart biomes, both world-generation
 heightmaps, projected flags and ordered updates after conversion to host
 storage. Engine tests cover block-resolution biome lookup and additional
 live heightmaps.
+
+## Frozen owner square
+
+The [square test](tests/crabgen_live/square.rs) takes a separate forced
+ticket for each requested 5 × 5 window. It captures each inner 3 × 3 on
+a paused owner. Four separate fresh saves keep same-pass requests
+disjoint. Only the selected columns are written to the capture directory.
+This tests the forced path independently of the player packet checks.
+
+Set `CRABGEN_SQUARE_CAPTURE_263` to a new directory under `target/`.
+The default capture spans 32 × 32 chunks, X and Z 1008 through 1039 at
+seed 12345. For a smaller preview, set `CRABGEN_SQUARE_SIDE_263` to an
+integer from 1 to 32. Set `CRABGEN_SQUARE_SEED_ZERO_263=1` for seed 0
+centered around the origin. With that setting, side 32 covers −16 through
+15 and side 3 covers −2 through 0 on both axes.
+
+```sh
+cargo test --locked --release -p rustolia --test crabgen_live -- square::frozen_forced_owner_square --ignored --nocapture --test-threads=1
+```
+
+Compare the flat directory of `X.Z.nbt` files with the matching frozen
+[reference squares](https://github.com/RustoliaMC/CrabGen/blob/3a4529c7028d0a54626ec0b543e95c0806e4cfd7/docs/project/square-26.3.md).
+The test checks capture integrity. Use the independent comparator to
+measure agreement with stock.

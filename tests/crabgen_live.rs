@@ -45,6 +45,8 @@ mod overlap;
 mod parallel;
 #[path = "crabgen_live/retained.rs"]
 mod retained;
+#[path = "crabgen_live/square.rs"]
+mod square;
 
 #[derive(Clone, Copy)]
 enum Arrival {
@@ -98,12 +100,23 @@ fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn write_at(world: &Path, spawn: [f64; 3]) -> io::Result<Vec<u8>> {
+    write_configured(world, spawn, SEED, false)
+}
+
+fn write_configured(
+    world: &Path,
+    spawn: [f64; 3],
+    seed: i64,
+    structures: bool,
+) -> io::Result<Vec<u8>> {
     fs::create_dir_all(world.join("players/data"))?;
     fs::create_dir(world.join("region"))?;
     let generation = [
-        ("seed", Tag::Long(SEED)),
-        ("generate_features", Tag::Byte(0)),
+        ("seed", Tag::Long(seed)),
+        ("generate_features", Tag::Byte(i8::from(structures))),
     ];
+    // Keep the seed-zero capture around the origin cold through startup.
+    let world_spawn = if seed == 0 { -16_384 } else { 0 };
     let data = [
         ("DataVersion", Tag::Int(5023)),
         (
@@ -111,9 +124,9 @@ fn write_at(world: &Path, spawn: [f64; 3]) -> io::Result<Vec<u8>> {
             Tag::Compound([("Id", Tag::Int(5023))].into_iter().collect()),
         ),
         ("version", Tag::Int(ANVIL_VERSION)),
-        ("SpawnX", Tag::Int(0)),
+        ("SpawnX", Tag::Int(world_spawn)),
         ("SpawnY", Tag::Int(64)),
-        ("SpawnZ", Tag::Int(0)),
+        ("SpawnZ", Tag::Int(world_spawn)),
         (
             "WorldGenSettings",
             Tag::Compound(generation.into_iter().collect()),
