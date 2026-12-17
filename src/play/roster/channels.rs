@@ -66,6 +66,25 @@ impl PlayerEntities {
         };
         channels.lock().unwrap().enqueue(packet)
     }
+    /// Queue an encoded Protocol 777 play packet for this login's existing TCP writer.
+    pub fn send_virtual_packet(&self, id: i32, mut bytes: &[u8]) -> bool {
+        let Ok(packet_id) = crate::protocol::varint(&mut bytes, 5) else {
+            return false;
+        };
+        let Some(registration) = crate::protocol_game::CLIENTBOUND_TEMPLATE.by_id(packet_id as i32)
+        else {
+            return false;
+        };
+        if registration.packet_type.is_terminal() || bytes.len() > 1024 * 1024 {
+            return false;
+        }
+        self.channels(id).is_some_and(|channels| {
+            channels.lock().unwrap().enqueue(Packet {
+                id: packet_id,
+                payload: bytes.to_vec(),
+            })
+        })
+    }
     pub fn request_cookie(&self, id: i32, key: &str) -> bool {
         let Some(channels) = self.channels(id) else {
             return false;

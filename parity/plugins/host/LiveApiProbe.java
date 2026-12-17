@@ -239,6 +239,7 @@ final class LiveApiProbe {
         }
     }
     private static final String MESSAGE = "Rust bridge says héllo";
+    private static final String VIRTUAL_PACKET = "Rust bridge virtual packet";
     private static final String BROADCAST = "Rust bridge user broadcast";
     private static final String COMPONENT_BROADCAST = "Rust bridge component broadcast";
     private static final String PERMITTED_BROADCAST = "Rust bridge permitted broadcast";
@@ -3991,9 +3992,41 @@ final class LiveApiProbe {
         }
     }
 
+    private static void verifyVirtualPacket(Player player) {
+        var craft = (org.bukkit.craftbukkit.entity.CraftPlayer) player;
+        var server = ((org.bukkit.craftbukkit.CraftServer) Bukkit.getServer()).getServer();
+        var game = craft.getHandle().connection;
+        var connection = game.connection;
+        var channel = connection.channel;
+        if (!channel.isActive() || !server.getConnection().getConnections().contains(connection)
+            || channel.pipeline().get(net.minecraft.network.HandlerNames.PACKET_HANDLER) != connection
+            || !player.getAddress().equals(channel.remoteAddress())) {
+            throw new AssertionError("Missing player virtual connection");
+        }
+        channel.eventLoop().submit(() -> {
+            var pipeline = channel.pipeline();
+            pipeline.addLast("virtual_packet_probe", new io.netty.channel.ChannelOutboundHandlerAdapter() {
+                @Override public void write(io.netty.channel.ChannelHandlerContext ctx, Object message,
+                                            io.netty.channel.ChannelPromise promise) {
+                    if (message instanceof ClientboundSystemChatPacket) {
+                        message = new ClientboundSystemChatPacket(net.minecraft.network.chat.Component.literal(VIRTUAL_PACKET), false);
+                    }
+                    ctx.write(message, promise);
+                }
+            });
+            try {
+                channel.writeAndFlush(new ClientboundSystemChatPacket(net.minecraft.network.chat.Component.empty(), false))
+                    .syncUninterruptibly();
+            } finally {
+                pipeline.remove("virtual_packet_probe");
+            }
+        }).syncUninterruptibly();
+    }
+
     static void verify(LiveHost host, Player player) {
         if (!previewVerified) throw new AssertionError("Missing live block placement preview");
         verifyAdmissionPlayer(player, false);
+        verifyVirtualPacket(player);
         try {
             verifyAdmission(host, 0);
         } catch (Exception error) {
@@ -4460,7 +4493,7 @@ final class LiveApiProbe {
             boolean swordSlot = false;
             var lightningSpawns = new HashSet<Integer>();
             var broadcasts = new HashSet<String>();
-            var expectedBroadcasts = Set.of(BROADCAST, COMPONENT_BROADCAST, PERMITTED_BROADCAST, LEGACY_BROADCAST);
+            var expectedBroadcasts = Set.of(BROADCAST, COMPONENT_BROADCAST, PERMITTED_BROADCAST, LEGACY_BROADCAST, VIRTUAL_PACKET);
             var cowSpawns = new HashSet<Integer>();
             var cowRemovals = new HashSet<Integer>();
             var cowMetadata = new java.util.HashMap<Integer, SpawnedMetadata>();

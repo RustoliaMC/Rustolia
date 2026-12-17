@@ -20,6 +20,7 @@ public final class SchedulingProbe extends JavaPlugin {
     @Override
     public void onEnable() {
         verifyServerApi();
+        verifyPluginHost();
         getLogger().info("Folia server API verified");
         var key = new NamespacedKey(this, "acceptance_marker");
         for (var world : Bukkit.getWorlds()) {
@@ -50,6 +51,55 @@ public final class SchedulingProbe extends JavaPlugin {
     public void onDisable() {
         Bukkit.getScheduler().cancelTasks(this);
         getLogger().info("Folia legacy scheduler cleanup verified");
+    }
+
+    private static void verifyPluginHost() {
+        try {
+            var manager = Bukkit.getPluginManager();
+            var simple = Class.forName("org.bukkit.plugin.SimplePluginManager");
+            if (manager.getClass() != simple || manager != Bukkit.getServer().getPluginManager()) {
+                throw new AssertionError("Bukkit did not expose Canvas's SimplePluginManager");
+            }
+            var probe = new org.bukkit.permissions.Permission("acceptance.manager",
+                org.bukkit.permissions.PermissionDefault.OP);
+            var console = Bukkit.getConsoleSender();
+            manager.addPermission(probe);
+            manager.subscribeToPermission(probe.getName(), console);
+            try {
+                var permissions = (java.util.Map<?, ?>) simple.getDeclaredField("permissions").get(manager);
+                var defaults = (java.util.Map<?, ?>) simple.getDeclaredField("defaultPerms").get(manager);
+                var subscriptions = (java.util.Map<?, ?>) simple.getDeclaredField("permSubs").get(manager);
+                if (permissions.get(probe.getName()) != probe
+                    || !((java.util.Set<?>) defaults.get(true)).contains(probe)
+                    || !((java.util.Map<?, ?>) subscriptions.get(probe.getName())).containsKey(console)) {
+                    throw new AssertionError("Paper permission storage is detached from SimplePluginManager");
+                }
+            } finally {
+                probe.setDefault(org.bukkit.permissions.PermissionDefault.FALSE);
+                manager.unsubscribeFromPermission(probe.getName(), console);
+                manager.removePermission(probe);
+            }
+
+            var craft = Bukkit.getServer();
+            var dedicated = craft.getClass().getMethod("getServer").invoke(craft);
+            var listener = dedicated.getClass().getMethod("getConnection").invoke(dedicated);
+            var listenerType = Class.forName("net.minecraft.server.network.ServerConnectionListener");
+            var channels = listenerType.getDeclaredField("channels");
+            channels.setAccessible(true);
+            var futures = (java.util.List<?>) channels.get(listener);
+            var future = Class.forName("io.netty.channel.ChannelFuture");
+            var channelType = Class.forName("io.netty.channel.Channel");
+            if (listener.getClass() != listenerType || futures.isEmpty() || !future.isInstance(futures.getFirst())) {
+                throw new AssertionError("Missing virtual listener bind future");
+            }
+            var channel = future.getMethod("channel").invoke(futures.getFirst());
+            if (!(boolean) channelType.getMethod("isActive").invoke(channel)
+                || channelType.getMethod("pipeline").invoke(channel) == null) {
+                throw new AssertionError("Missing live virtual server channel");
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError("Plugin host reflection contract failed", error);
+        }
     }
 
     private void verifyServerApi() {

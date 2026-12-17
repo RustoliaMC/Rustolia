@@ -19,6 +19,24 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Enqueue a packet ID and payload from the virtual channel on the live play writer.
+///
+/// # Safety
+/// `data` must point to `len` readable bytes for the duration of this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_live_virtual_packet(id: i32, data: *const u8, len: i32) -> i32 {
+    ffi(|| {
+        let len = usize::try_from(len).ok()?;
+        if !(1..=1024 * 1024).contains(&len) || data.is_null() {
+            return None;
+        }
+        let live = live_access()?;
+        // SAFETY: the confined Java arena owns the buffer until this downcall returns.
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        Some(i32::from(live.players.send_virtual_packet(id, bytes)))
+    })
+}
+
 mod animals;
 pub(crate) mod arrows;
 pub(crate) use animals::write_mob;
