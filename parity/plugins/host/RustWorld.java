@@ -106,6 +106,7 @@ final class RustWorld {
     }
     private final AtomicInteger ticketCleanups = new AtomicInteger();
     final World world;
+    private net.minecraft.server.level.ServerLevel levelHandle;
     RuleBridge rules;
     ViewDistances distances;
     ServerLimits limits;
@@ -210,12 +211,16 @@ final class RustWorld {
             default -> "overworld";
         });
         var levelName = System.getenv().getOrDefault("RUSTOLIA_PLUGIN_LEVEL_NAME", "fixture");
+        var hardcore = live && Boolean.parseBoolean(
+            PluginProbe.serverProperties(PluginLibraries.serverRoot()).getProperty("hardcore", "false"));
         var worldName = switch (dimension) {
             case 1 -> levelName + "_nether";
             case 2 -> levelName + "_the_end";
             default -> levelName;
         };
         world = CraftHandles.world((proxy, method, args) -> switch (method.getName()) {
+            case "getHandle" -> levelHandle((org.bukkit.craftbukkit.CraftWorld) proxy);
+            case "isHardcore" -> hardcore;
             case "getPersistentDataContainer" -> {
                 requireLive();
                 yield new LivePersistentData(api, RustApiBridge.PersistentHolder.WORLD, dimension, 0, 0);
@@ -1535,6 +1540,26 @@ final class RustWorld {
             throw new AssertionError("Unknown block state ID " + id);
         }
         return state;
+    }
+
+    private synchronized net.minecraft.server.level.ServerLevel levelHandle(org.bukkit.craftbukkit.CraftWorld craft) {
+        if (levelHandle == null) levelHandle = CraftHandles.level(craft, this::loadedBlockState);
+        return levelHandle;
+    }
+
+    private BlockState loadedBlockState(net.minecraft.core.BlockPos pos) {
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        if (!live || y < world.getMinHeight() || y >= world.getMaxHeight()
+            || x < -30_000_000 || x >= 30_000_000 || z < -30_000_000 || z >= 30_000_000
+            || !world.isChunkLoaded(x >> 4, z >> 4)) {
+            return null;
+        }
+        try {
+            return ((org.bukkit.craftbukkit.block.data.CraftBlockData) world.getBlockData(x, y, z)).getState();
+        } catch (IllegalStateException unavailable) {
+            // The FFM reader refuses off-owner access and chunks that have since retired.
+            return null;
+        }
     }
 
     private int checked(int result) {

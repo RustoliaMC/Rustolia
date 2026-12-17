@@ -315,7 +315,7 @@ impl<'a> Session<'a> {
             worlds: None,
             slot,
             view,
-            stream: Default::default(),
+            stream: streaming::Stream::joining(),
             load_budget: Arc::new(world::streaming::Budget::new(settings.chunk_delivery)),
             delivery: settings.chunk_delivery,
             sent_distance: None,
@@ -1104,7 +1104,7 @@ pub(super) fn run(
         player.sync_health(&mut session)?;
     }
     session.conn.flush_packets()?;
-    session.relight(&chunks)?;
+    session.send_join_terrain(&chunks)?;
     drop(chunks);
     if !player.dead() {
         session.slot.remember_attributes(&player.attributes);

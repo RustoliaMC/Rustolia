@@ -1,6 +1,7 @@
 package fixture;
 
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
 import java.util.Arrays;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
@@ -24,6 +25,7 @@ public final class SchedulingProbe extends JavaPlugin {
         getLogger().info("Folia server API verified");
         var key = new NamespacedKey(this, "acceptance_marker");
         for (var world : Bukkit.getWorlds()) {
+            verifyWorldHandle(world);
             Bukkit.getRegionScheduler().run(this, world, CHUNK, CHUNK, task -> {
                 checkOwner(world);
                 world.getChunkAtAsync(CHUNK, CHUNK, false, chunk -> {
@@ -156,6 +158,26 @@ public final class SchedulingProbe extends JavaPlugin {
         return type;
     }
 
+    private static void verifyWorldHandle(World world) {
+        try {
+            var handle = craft("CraftWorld", world).getMethod("getHandle").invoke(world);
+            var type = Class.forName("net.minecraft.server.level.ServerLevel");
+            if (!type.isInstance(handle) || type.getMethod("getWorld").invoke(handle) != world
+                || type.getMethod("dimension").invoke(handle) == null
+                || type.getMethod("dimensionType").invoke(handle) == null
+                || type.getMethod("registryAccess").invoke(handle) == null
+                || !(type.getMethod("players").invoke(handle) instanceof java.util.List<?>)
+                || (int) type.getMethod("getMinY").invoke(handle) != world.getMinHeight()
+                || (int) type.getMethod("getMaxY").invoke(handle) != world.getMaxHeight() - 1
+                || (long) type.getMethod("getSeed").invoke(handle) != world.getSeed()
+                || type.getMethod("getWorldBorder").invoke(handle) == null) {
+                throw new AssertionError("Inconsistent ServerLevel view in " + world.getName());
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError("ServerLevel lookup failed", error);
+        }
+    }
+
     private static void verifyCraftHandles(World world, Chunk chunk) {
         try {
             var server = craft("CraftServer", Bukkit.getServer());
@@ -181,6 +203,19 @@ public final class SchedulingProbe extends JavaPlugin {
                 || (int) pos.getClass().getMethod("getY").invoke(pos) != block.getY()
                 || (int) pos.getClass().getMethod("getZ").invoke(pos) != block.getZ()) {
                 throw new AssertionError("Wrong block position");
+            }
+            var levelType = Class.forName("net.minecraft.server.level.ServerLevel");
+            var level = craft("CraftWorld", world).getMethod("getHandle").invoke(world);
+            var state = data.getMethod("getState").invoke(block.getBlockData());
+            if (levelType.getMethod("getBlockStateIfLoaded", pos.getClass()).invoke(level, pos) != state) {
+                throw new AssertionError("ServerLevel did not read the owner region's loaded block");
+            }
+            var stateType = Class.forName("net.minecraft.world.level.block.state.BlockState");
+            try {
+                levelType.getMethod("setBlock", pos.getClass(), stateType, int.class).invoke(level, pos, state, 3);
+                throw new AssertionError("ServerLevel accepted a direct block mutation");
+            } catch (InvocationTargetException error) {
+                if (!(error.getCause() instanceof UnsupportedOperationException)) throw error;
             }
 
             var stacks = Class.forName("org.bukkit.craftbukkit.inventory.CraftItemStack");

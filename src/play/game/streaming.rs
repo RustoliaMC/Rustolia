@@ -7,7 +7,7 @@ use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
 
-const MAX_IN_FLIGHT_JOBS: usize = 4;
+const MAX_IN_FLIGHT_JOBS: usize = 12;
 const COLUMNS_PER_TILE: usize = 9;
 
 fn distance(center: ChunkPos, pos: ChunkPos) -> (u32, u64, ChunkPos) {
@@ -64,6 +64,13 @@ impl Default for Stream {
 }
 
 impl Stream {
+    pub(super) fn joining() -> Self {
+        Self {
+            rate: 24.,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn acknowledged(&mut self, rate: f32) {
         self.pending = self.pending.saturating_sub(1);
         self.rate = if rate.is_nan() {
@@ -97,9 +104,10 @@ impl Stream {
         for pos in forget {
             conn.send(38, &pos.packed().to_be_bytes())?;
         }
-        let rate = self.rate;
         *self = Self {
-            rate,
+            rate: self.rate,
+            pending: self.pending,
+            limit: self.limit,
             ..Self::default()
         };
         Ok(())
@@ -206,13 +214,16 @@ impl Stream {
         if !generate {
             self.jobs.retain(|job| !job.generate);
         }
-        if self.pending >= self.limit {
+        let blocked = self.pending >= self.limit;
+        if blocked && generate {
             return Ok(0);
         }
         let next_tick = self.last_tick != Some(tick);
         if next_tick {
             self.last_tick = Some(tick);
-            self.quota = (self.quota + self.rate).min(self.rate.max(1.));
+            if !blocked {
+                self.quota = (self.quota + self.rate).min(self.rate.max(1.));
+            }
             // Tile revisions include edits in adjacent light columns.
             if (self.waiting.is_empty() || !generate)
                 && self.ready.is_empty()
@@ -257,9 +268,12 @@ impl Stream {
             self.waiting.push_front(column.pos);
             false
         });
-        if self.ready.len() < COLUMNS_PER_TILE && (generate || next_tick) {
+        if generate || next_tick {
             self.fill_pipeline(level, load, generate)?;
             self.order_jobs(center, outer);
+        }
+        if blocked {
+            return Ok(0);
         }
         self.ready
             .make_contiguous()
@@ -277,7 +291,8 @@ impl Stream {
             // Look past unfinished tiles, with a bounded search each tick.
             self.waiting.len().min(96)
         };
-        while self.jobs.len() < MAX_IN_FLIGHT_JOBS {
+        // Completed columns use the same per-player budget as queued tiles.
+        while self.jobs.len() + self.ready.len().div_ceil(COLUMNS_PER_TILE) < MAX_IN_FLIGHT_JOBS {
             let available = |p| !self.jobs.iter().any(|job| job.wanted.contains(&p));
             let mut candidates = self
                 .waiting
@@ -314,6 +329,17 @@ impl Stream {
 }
 
 impl Session<'_> {
+    pub(super) fn send_join_terrain(
+        &mut self,
+        chunks: &[Arc<crate::chunk::ChunkData>],
+    ) -> io::Result<()> {
+        // The foreground window already owns its columns. Send it as one
+        // batch before player setup, independently of the outer loader's budget.
+        self.relight(chunks)?;
+        self.conn.flush_packets()?;
+        self.stream_terrain()
+    }
+
     pub(super) fn flush_biomes(&mut self) -> io::Result<()> {
         let current = self.world.biome_revision();
         if self.view.biome_revision == current {
@@ -422,3 +448,86 @@ impl Session<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    let world = Arc::new(world);
+    let settings = PlaySettings {
+        chunk_delivery: crate::config::ChunkDelivery {
+            load_rate: 1.,
+            generate_rate: 1.,
+            send_rate: 1.,
+            concurrent_loads: 1,
+            concurrent_generates: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let profile = Profile {
+        name: "Joining".into(),
+        id: [1; 16],
+        properties: Vec::new(),
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let center = world.spawn().chunk();
+    let (view, chunks) = world.watch_player(&slot, center, None)?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    conn.batch_play();
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    session.send_join_terrain(&chunks)?;
+    let transport::Transport::Memory(bytes) = session.conn.stream() else {
+        unreachable!()
+    };
+    let mut client = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 12,
+            payload: vec![]
+        }
+    );
+    for _ in world::grid(center) {
+        assert_eq!(client.receive()?.id, 46);
+    }
+    let finished = client.receive()?;
+    assert_eq!(finished.id, 11);
+    assert_eq!(finished.payload, [world::grid(center).count() as u8]);
+
+    let stream = &mut session.stream;
+    stream.relocate(session.conn, &session.view, 6)?;
+    assert_eq!(stream.pending, 1);
+    assert_eq!(stream.limit, 1);
+    assert_eq!(stream.poll(&world, 0, -1., true)?, 0);
+    assert!(stream.jobs.is_empty());
+    stream.acknowledged(2.);
+    assert_eq!(stream.pending, 0);
+    assert_eq!(stream.poll(&world, 1, -1., true)?, 0);
+    assert!(!stream.jobs.is_empty());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for tick in 2.. {
+        assert!(
+            Instant::now() < deadline,
+            "outer chunk jobs did not deliver"
+        );
+        let count = stream.poll(&world, tick, -1., true)?;
+        assert!(count <= 2);
+        if count != 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    stream.sent_batch();
+    stream.reset(session.conn, None)?;
+    assert_eq!(stream.pending, 1);
+    world.stop_streaming()?;
+    drop(slot);
+    executor.shutdown().unwrap();
+    Ok(())
+}
