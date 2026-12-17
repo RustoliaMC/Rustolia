@@ -11,7 +11,7 @@ mod zoom;
 pub use zoom::BiomeZoom;
 
 pub use sampler::{BiomePreset, BiomeResolver, ClimateColumn, ClimateSampler};
-pub(crate) use sampler::{Knot, Spline};
+pub(crate) use sampler::{Knot, OwnedClimateSampler, Spline};
 
 use index::Node;
 use std::io;

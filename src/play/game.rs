@@ -75,6 +75,71 @@ mod transfer;
 use super::roster::{Pose, Slot};
 use super::world::View;
 type Socket = Connection<transport::Transport>;
+
+fn send_block_change(
+    conn: &mut Socket,
+    registry: &RegistrySnapshot,
+    update: world::Change,
+    chunk_at: impl FnOnce(ChunkPos) -> Option<Arc<crate::chunk::ChunkData>>,
+) -> io::Result<()> {
+    let chunk = ChunkPos::new(update.pos[0] >> 4, update.pos[2] >> 4);
+    let block = registry
+        .block_id(&update.state)
+        .ok_or_else(|| invalid("unknown updated block"))?;
+    let mut payload = crate::protocol::pack_position(update.pos)
+        .to_be_bytes()
+        .to_vec();
+    crate::protocol::put_varint(&mut payload, block as usize);
+    conn.send(8, &payload)?;
+    if let Some(sign) = update.sign {
+        // Use the sign paired with this revision, even if a later
+        // change has already replaced the block in the live view.
+        let kind = crate::chunk::Sign::entity_id(&update.state.name().to_string_lossy())
+            .ok_or_else(|| invalid("sign block entity lacks a matching block"))?;
+        let body = crate::protocol::sign::block_entity_for(registry, update.pos, &sign, kind)?;
+        conn.send(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?;
+    } else if let Some(banner) = update.banner {
+        let kind = registry
+            .block_entity_id(crate::chunk::BANNER)
+            .ok_or_else(|| invalid("missing banner block entity"))?;
+        let mut body = crate::protocol::pack_position(update.pos)
+            .to_be_bytes()
+            .to_vec();
+        crate::protocol::put_varint(&mut body, kind as usize);
+        body.extend(crate::nbt::write_network(&banner.update_tag()).map_err(io::Error::other)?);
+        conn.send(6, &body)?;
+    } else if let Some(tag) = update.entity_tag {
+        let kind = registry
+            .block_entity_id(tag.0)
+            .ok_or_else(|| invalid("missing container block entity"))?;
+        let mut body = crate::protocol::pack_position(update.pos)
+            .to_be_bytes()
+            .to_vec();
+        crate::protocol::put_varint(&mut body, kind as usize);
+        body.extend(crate::nbt::write_network(&tag.1).map_err(io::Error::other)?);
+        conn.send(6, &body)?;
+    } else if *update.state.name() == "minecraft:end_gateway"
+        && let Some(tag) = chunk_at(chunk).and_then(|data| data.gateway_update(update.pos).ok())
+    {
+        let kind = registry
+            .block_entity_id("minecraft:end_gateway")
+            .ok_or_else(|| invalid("missing End gateway block entity"))?;
+        let mut body = crate::protocol::pack_position(update.pos)
+            .to_be_bytes()
+            .to_vec();
+        crate::protocol::put_varint(&mut body, kind as usize);
+        body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
+        conn.send(6, &body)?;
+    }
+    if update.fizz {
+        let mut effect = 1501i32.to_be_bytes().to_vec(); // LevelEvent.LAVA_FIZZ
+        effect.extend(crate::protocol::pack_position(update.pos).to_be_bytes());
+        effect.extend([0; 5]);
+        conn.send(47, &effect)?;
+    }
+    Ok(())
+}
+
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SERVERBOUND_PUNCH: u32 = 46;

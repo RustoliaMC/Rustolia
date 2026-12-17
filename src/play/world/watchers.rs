@@ -316,7 +316,7 @@ impl Publication {
                 return false;
             };
             if let Some(tile) = &subscribers.1 {
-                tile.changed(pos, relight);
+                tile.changed(&change());
             } else if self.limit <= 1 {
                 subscribers.send(|| Message::Single(change()));
             } else if !subscribers.0.lock().unwrap().is_empty() {

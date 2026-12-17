@@ -268,10 +268,15 @@ pub(crate) struct LightPacket {
 
 impl LightPacket {
     pub(crate) fn new(light: &ChunkLight) -> Self {
-        let pos = light.pos();
+        Self::from_layers(light.pos(), light.layers())
+    }
+
+    pub(crate) fn from_layers<'a>(
+        pos: ChunkPos,
+        layers: impl ExactSizeIterator<Item = (Option<&'a [u8]>, Option<&'a [u8]>)>,
+    ) -> Self {
         let mut update = light_position(pos);
         let offset = update.len();
-        let layers = light.layers();
         let count = (layers.len() - 2) as u16;
         write_layers(&mut update, layers);
         Self {

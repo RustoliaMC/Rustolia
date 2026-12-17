@@ -141,12 +141,34 @@ struct Graph {
 type StartKey = (i64, BiomePreset, ChunkPos);
 type Cached = Arc<OnceLock<io::Result<Option<Graph>>>>;
 
+#[derive(Default)]
+struct StartCache {
+    order: VecDeque<StartKey>,
+    entries: HashMap<StartKey, Cached>,
+}
+
+impl StartCache {
+    fn slot(&mut self, key: StartKey) -> Cached {
+        if let Some(slot) = self.entries.get(&key) {
+            return Arc::clone(slot);
+        }
+        if self.entries.len() == 1024 {
+            let oldest = self.order.pop_front().expect("full jigsaw cache");
+            self.entries.remove(&oldest);
+        }
+        let slot = Arc::new(OnceLock::new());
+        self.order.push_back(key);
+        self.entries.insert(key, Arc::clone(&slot));
+        slot
+    }
+}
+
 pub struct VillageCatalog {
     family: Family,
     camp_features: HashMap<String, crate::terrain::ore::CampFeature>,
     sculk: Option<Arc<Sculk>>,
     archaeology: Option<trail::Archaeology>,
-    cache: Mutex<VecDeque<(StartKey, Cached)>>,
+    cache: Mutex<StartCache>,
     pools: HashMap<String, Pool>,
     elements: Vec<Element>,
     shapes: HashMap<String, Shape>,
@@ -326,19 +348,7 @@ impl<'a> StructurePlan<'a> {
         } else {
             // Density shaping, decoration and locate share the natural layout.
             let key = (self.seed, self.dimension, source);
-            let slot = {
-                let mut cache = catalog.cache.lock().unwrap();
-                if let Some((_, entry)) = cache.iter().find(|(at, _)| *at == key) {
-                    entry.clone()
-                } else {
-                    let value = Arc::new(OnceLock::new());
-                    if cache.len() >= 64 {
-                        cache.pop_front();
-                    }
-                    cache.push_back((key, value.clone()));
-                    value
-                }
-            };
+            let slot = catalog.cache.lock().unwrap().slot(key);
             slot.get_or_init(|| self.pool_graph(terrain, source, catalog, set))
                 .as_ref()
                 .map_err(|err| invalid(err.to_string()))?

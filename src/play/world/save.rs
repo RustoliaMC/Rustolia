@@ -271,6 +271,87 @@ impl Drop for GenerationSlots<'_> {
     }
 }
 
+// Keys also serve as links, so updating recency does not allocate or scan.
+struct Lru<K, V> {
+    entries: HashMap<K, LruEntry<K, V>>,
+    oldest: Option<K>,
+    newest: Option<K>,
+}
+
+struct LruEntry<K, V> {
+    value: V,
+    older: Option<K>,
+    newer: Option<K>,
+}
+
+impl<K, V> Default for Lru<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            oldest: None,
+            newest: None,
+        }
+    }
+}
+
+impl<K: Copy + Eq + std::hash::Hash, V> Lru<K, V> {
+    fn unlink(&mut self, older: Option<K>, newer: Option<K>) {
+        if let Some(key) = older {
+            self.entries.get_mut(&key).unwrap().newer = newer;
+        } else {
+            self.oldest = newer;
+        }
+        if let Some(key) = newer {
+            self.entries.get_mut(&key).unwrap().older = older;
+        } else {
+            self.newest = older;
+        }
+    }
+
+    fn append(&mut self, key: K, value: V) {
+        if let Some(last) = self.newest {
+            self.entries.get_mut(&last).unwrap().newer = Some(key);
+        } else {
+            self.oldest = Some(key);
+        }
+        self.entries.insert(
+            key,
+            LruEntry {
+                value,
+                older: self.newest,
+                newer: None,
+            },
+        );
+        self.newest = Some(key);
+    }
+
+    fn get(&mut self, key: K) -> Option<&V> {
+        if self.newest != Some(key) {
+            let entry = self.entries.remove(&key)?;
+            self.unlink(entry.older, entry.newer);
+            self.append(key, entry.value);
+        }
+        self.entries.get(&key).map(|entry| &entry.value)
+    }
+
+    fn remove(&mut self, key: K) -> Option<V> {
+        let entry = self.entries.remove(&key)?;
+        self.unlink(entry.older, entry.newer);
+        Some(entry.value)
+    }
+
+    fn insert(&mut self, key: K, value: V, capacity: usize) {
+        self.remove(key);
+        if self.entries.len() == capacity {
+            self.remove(self.oldest.unwrap());
+        }
+        self.append(key, value);
+    }
+}
+
+type RegionReader = Arc<Mutex<RegionFile>>;
+type RegionReaders = Mutex<Lru<(i32, i32), (fs::Metadata, RegionReader)>>;
+
 pub(super) struct Save {
     directory: PathBuf,
     marker: PathBuf,
@@ -282,9 +363,9 @@ pub(super) struct Save {
     copies: Copies,
     generator: Option<Arc<Generator>>,
     poi: poi::Index,
-    // Only untouched generator output can enter this bounded halo cache.
-    // On-disk terrain and live publications always take precedence.
-    pristine: terrain::Pristine,
+    // Bounded load caches for pristine generated columns and Anvil readers.
+    // On-disk terrain and live publications take precedence over generation.
+    pristine: terrain::LoadCache,
     // Share the worker cap across both queues while giving views the next
     // available slots when background work has filled the level's budget.
     foreground: GenerationBudget,
@@ -824,6 +905,37 @@ impl Save {
         self.read_for_load(columns, portal, true)
     }
 
+    fn region_reader(&self, region: RegionPos) -> io::Result<Option<RegionReader>> {
+        const CAPACITY: usize = 32;
+        let key = (region.x, region.z);
+        let path = self.directory.join(region.name());
+        let before = activation::region_metadata(&path)?;
+        {
+            let mut cache = self.pristine.readers.lock().unwrap();
+            if let Some((cached, reader)) = cache.get(key)
+                && activation::same_region(Some(cached), before.as_ref())
+            {
+                return Ok(Some(reader.clone()));
+            }
+            cache.remove(key);
+        }
+        let Some(before) = before else {
+            return Ok(None);
+        };
+        let Some(file) = self.open_region(region)? else {
+            return Ok(None);
+        };
+        let reader = Arc::new(Mutex::new(file));
+        if activation::same_region(Some(&before), activation::region_metadata(&path)?.as_ref()) {
+            self.pristine
+                .readers
+                .lock()
+                .unwrap()
+                .insert(key, (before, reader.clone()), CAPACITY);
+        }
+        Ok(Some(reader))
+    }
+
     fn read_for_load(
         &self,
         columns: impl Iterator<Item = ChunkPos>,
@@ -845,12 +957,13 @@ impl Save {
             let region = RegionPos::from(pos);
             let key = (region.x, region.z);
             if let std::collections::hash_map::Entry::Vacant(slot) = regions.entry(key) {
-                slot.insert(self.open_region(region)?);
+                slot.insert(self.region_reader(region)?);
             }
             let copied = self.is_copy();
             let mut external = false;
             let mut copy = None;
-            let value = if let Some(file) = regions.get_mut(&key).unwrap() {
+            let value = if let Some(file) = &regions[&key] {
+                let mut file = file.lock().unwrap();
                 external = file.entry(pos)?.is_some_and(|e| e.external);
                 if external {
                     if !copied {
@@ -1154,6 +1267,30 @@ impl Save {
 mod tests {
     use super::*;
     use crate::chunk::BlockState;
+
+    #[test]
+    #[cfg(unix)]
+    fn region_reader_reopens_after_save_replaces_the_region() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let save = Save::open(dir.path())?;
+        let pos = ChunkPos::new(0, 0);
+        let region = RegionPos::from(pos);
+        let mut chunk = storage::flat_chunk(pos);
+        save.write(&chunk)?;
+        let before = save.region_reader(region)?.unwrap();
+        assert!(Arc::ptr_eq(&before, &save.region_reader(region)?.unwrap()));
+
+        let gold = BlockState::new("minecraft:gold_block");
+        chunk.set_block(0, 65, 0, gold.clone()).unwrap();
+        save.write(&chunk)?;
+        let (loaded, missing) = save.read_for_load(std::iter::once(pos), None, false)?;
+        assert!(missing.is_empty());
+        assert_eq!(loaded[0].data.block(0, 65, 0), Some(&gold));
+        let after = save.region_reader(region)?.unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(Arc::ptr_eq(&after, &save.region_reader(region)?.unwrap()));
+        Ok(())
+    }
 
     #[test]
     fn terrain_admission_releases_the_mutex_before_multiple_workers_build() {

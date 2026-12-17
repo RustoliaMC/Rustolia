@@ -420,6 +420,12 @@ impl ChunkData {
         Ok(changed)
     }
 
+    pub(crate) fn is_lit(&self) -> bool {
+        !self.invalidated
+            && (self.fields.get("isLightOn") == Some(&Tag::Byte(1))
+                || self.fields.get("starlight.light_version") == Some(&Tag::Int(LIGHT_VERSION)))
+    }
+
     pub(crate) fn mark_lit(&mut self) -> bool {
         // SerializableChunkData.write sets isLightOn to false deliberately.
         // Canvas checks for presence and a matching version. Vanilla will

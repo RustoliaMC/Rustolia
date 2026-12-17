@@ -6,8 +6,9 @@ use crate::noise::{EndIslands, Noise, NoiseStack, NormalNoise};
 use crate::random::{
     LegacyRandomSource, PositionalRandomFactory, RandomSource, XoroshiroRandomSource,
 };
+use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BiomePreset {
     Nether,
     Overworld,
@@ -21,45 +22,60 @@ pub enum BiomePreset {
 pub struct ClimateSampler<'a> {
     pub(crate) fixed: Option<u32>,
     list: &'a ParameterList,
-    weather: Option<(NoiseStack, NoiseStack)>,
-    end: Option<(&'a super::end::EndBiomes, Box<EndIslands>)>,
-    overworld: Option<Overworld<'a>>,
+    noise: Arc<ClimateNoise>,
+    end: Option<&'a super::end::EndBiomes>,
+    offset: Option<&'a Spline>,
 }
 
-struct Overworld<'a> {
+/// Seeded noise shared by samplers bound to the generator's climate tables.
+pub(crate) struct OwnedClimateSampler {
+    preset: BiomePreset,
+    noise: Arc<ClimateNoise>,
+}
+
+enum ClimateNoise {
+    End(Box<EndIslands>),
+    Nether(NoiseStack, NoiseStack),
+    Overworld(Box<Overworld>),
+}
+
+struct Overworld {
+    temperature: NoiseStack,
+    humidity: NoiseStack,
     shift: NoiseStack,
     continents: NoiseStack,
     erosion: NoiseStack,
     ridge: NoiseStack,
-    offset: &'a Spline,
 }
 
 impl Climate {
     pub fn sampler(&self, preset: BiomePreset, seed: i64) -> ClimateSampler<'_> {
-        if preset == BiomePreset::End {
-            return ClimateSampler {
-                fixed: None,
-                list: &self.end.outer,
-                weather: None,
-                overworld: None,
-                end: Some((&self.end, Box::new(EndIslands::new(seed)))),
-            };
+        OwnedClimateSampler::new(preset, seed).bind(self)
+    }
+}
+
+impl OwnedClimateSampler {
+    pub(crate) fn new(preset: BiomePreset, seed: i64) -> Self {
+        let noise = match preset {
+            BiomePreset::End => ClimateNoise::End(Box::new(EndIslands::new(seed))),
+            BiomePreset::Nether => {
+                let settings = NormalNoise::create_parity(-7, &[1., 1.]).unwrap();
+                let nether = |seed| {
+                    settings
+                        .create_for_legacy_nether_biome(&mut LegacyRandomSource::new(seed))
+                        .unwrap()
+                };
+                ClimateNoise::Nether(nether(seed), nether(seed.wrapping_add(1)))
+            }
+            _ => ClimateNoise::Overworld(Box::new(Self::overworld(preset, seed))),
+        };
+        Self {
+            preset,
+            noise: Arc::new(noise),
         }
-        if preset == BiomePreset::Nether {
-            let settings = NormalNoise::create_parity(-7, &[1., 1.]).unwrap();
-            let nether = |seed| {
-                settings
-                    .create_for_legacy_nether_biome(&mut LegacyRandomSource::new(seed))
-                    .unwrap()
-            };
-            return ClimateSampler {
-                fixed: None,
-                list: &self.nether,
-                weather: Some((nether(seed), nether(seed.wrapping_add(1)))),
-                end: None,
-                overworld: None,
-            };
-        }
+    }
+
+    fn overworld(preset: BiomePreset, seed: i64) -> Overworld {
         let factory = XoroshiroRandomSource::new(seed).fork_positional();
         let noise = |name: &str, first, mods: &[f64]| {
             let mut source = factory.from_hash_of(&format!("minecraft:{name}"));
@@ -76,21 +92,32 @@ impl Climate {
                 noise(key, first, mods)
             }
         };
+        Overworld {
+            temperature: climate("temperature", -10, &[1.5, 0., 1., 0., 0., 0.]),
+            humidity: climate("vegetation", -8, &[1., 1., 0., 0., 0., 0.]),
+            shift: noise("offset", -3, &[1., 1., 1., 0.]),
+            continents: climate("continentalness", -9, &[1., 1., 2., 2., 2., 1., 1., 1., 1.]),
+            erosion: climate("erosion", -9, &[1., 1., 0., 1., 1.]),
+            ridge: noise("ridge", -7, &[1., 2., 1., 0., 0., 0.]),
+        }
+    }
+
+    pub(crate) fn bind<'a>(&self, climate: &'a Climate) -> ClimateSampler<'a> {
+        let (list, end, offset) = match self.preset {
+            BiomePreset::End => (&climate.end.outer, Some(&climate.end), None),
+            BiomePreset::Nether => (&climate.nether, None, None),
+            _ => (
+                &climate.overworld,
+                None,
+                Some(&climate.offsets[usize::from(self.preset == BiomePreset::Amplified)]),
+            ),
+        };
         ClimateSampler {
             fixed: None,
-            list: &self.overworld,
-            weather: Some((
-                climate("temperature", -10, &[1.5, 0., 1., 0., 0., 0.]),
-                climate("vegetation", -8, &[1., 1., 0., 0., 0., 0.]),
-            )),
-            end: None,
-            overworld: Some(Overworld {
-                shift: noise("offset", -3, &[1., 1., 1., 0.]),
-                continents: climate("continentalness", -9, &[1., 1., 2., 2., 2., 1., 1., 1., 1.]),
-                erosion: climate("erosion", -9, &[1., 1., 0., 1., 1.]),
-                ridge: noise("ridge", -7, &[1., 2., 1., 0., 0., 0.]),
-                offset: &self.offsets[usize::from(preset == BiomePreset::Amplified)],
-            }),
+            list,
+            noise: Arc::clone(&self.noise),
+            end,
+            offset,
         }
     }
 }
@@ -121,27 +148,29 @@ impl<'a> ClimateSampler<'a> {
     }
 
     pub fn column(&self, block_x: i32, block_z: i32) -> ClimateColumn {
-        if let Some((_, islands)) = &self.end {
-            return ClimateColumn {
-                raw: [0., 0., 0., islands.erosion(block_x, block_z), 0., 0.],
-                has_depth: false,
-            };
-        }
-        let (temperature, humidity) = self.weather.as_ref().unwrap();
         let x = f64::from(block_x) * 0.25;
         let z = f64::from(block_z) * 0.25;
-        let Some(over) = &self.overworld else {
-            return ClimateColumn {
-                raw: [
-                    temperature.get(x, 0., z),
-                    humidity.get(x, 0., z),
-                    0.,
-                    0.,
-                    0.,
-                    0.,
-                ],
-                has_depth: false,
-            };
+        let over = match self.noise.as_ref() {
+            ClimateNoise::End(islands) => {
+                return ClimateColumn {
+                    raw: [0., 0., 0., islands.erosion(block_x, block_z), 0., 0.],
+                    has_depth: false,
+                };
+            }
+            ClimateNoise::Nether(temperature, humidity) => {
+                return ClimateColumn {
+                    raw: [
+                        temperature.get(x, 0., z),
+                        humidity.get(x, 0., z),
+                        0.,
+                        0.,
+                        0.,
+                        0.,
+                    ],
+                    has_depth: false,
+                };
+            }
+            ClimateNoise::Overworld(over) => over,
         };
         let shifted_x = x + f64::from(over.shift.get(x, 0., z) * 4.);
         let shifted_z = z + f64::from(over.shift.get(z, x, 0.) * 4.);
@@ -150,11 +179,11 @@ impl<'a> ClimateSampler<'a> {
         let erosion = value(&over.erosion);
         let weirdness = value(&over.ridge);
         let folded = ((weirdness.abs() - 0.6666667).abs() - 0.33333334) * -3.;
-        let offset = -0.50375 + over.offset.sample([continents, erosion, folded]);
+        let offset = -0.50375 + self.offset.unwrap().sample([continents, erosion, folded]);
         ClimateColumn {
             raw: [
-                value(temperature),
-                value(humidity),
+                value(&over.temperature),
+                value(&over.humidity),
                 continents,
                 erosion,
                 offset,
@@ -227,8 +256,15 @@ pub struct BiomeResolver<'a> {
 
 impl ClimateSampler<'_> {
     pub(crate) fn end_ids(&self) -> Option<[u32; 5]> {
-        self.end.as_ref().map(|(biomes, _)| biomes.ids)
+        self.end.map(|biomes| biomes.ids)
     }
+    fn end_sampler(&self) -> Option<(&super::end::EndBiomes, &EndIslands)> {
+        match self.noise.as_ref() {
+            ClimateNoise::End(islands) => Some((self.end.unwrap(), islands)),
+            _ => None,
+        }
+    }
+
     pub fn resolver(&self) -> BiomeResolver<'_> {
         BiomeResolver {
             sampler: self,
@@ -241,7 +277,7 @@ impl BiomeResolver<'_> {
     pub fn biome_quart(&mut self, quart: [i32; 3]) -> u32 {
         if let Some(biome) = self.sampler.fixed {
             biome
-        } else if let Some((biomes, islands)) = &self.sampler.end {
+        } else if let Some((biomes, islands)) = self.sampler.end_sampler() {
             biomes.resolve(islands, (quart[0] << 2) >> 4, (quart[2] << 2) >> 4)
         } else {
             self.search.find(self.sampler.sample_quart(quart))
@@ -261,7 +297,7 @@ impl BiomeResolver<'_> {
             sections.fill([biome; 64]);
             return;
         }
-        if let Some((biomes, islands)) = &self.sampler.end {
+        if let Some((biomes, islands)) = self.sampler.end_sampler() {
             sections.fill([biomes.resolve(islands, chunk_x, chunk_z); 64]);
             return;
         }

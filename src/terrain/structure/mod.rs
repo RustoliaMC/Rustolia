@@ -378,9 +378,19 @@ impl StructureCatalog {
         climate: &'a Climate,
         preset: BiomePreset,
         seed: i64,
+        config: StructureSeeds,
+    ) -> StructurePlan<'a> {
+        self.plan_with_sampler(climate.sampler(preset, seed), preset, seed, config)
+    }
+
+    /// Build a plan from a sampler seeded for this preset and world seed.
+    pub fn plan_with_sampler<'a>(
+        &'a self,
+        mut sampler: ClimateSampler<'a>,
+        preset: BiomePreset,
+        seed: i64,
         mut config: StructureSeeds,
     ) -> StructurePlan<'a> {
-        let mut sampler = climate.sampler(preset, seed);
         let dimension = preset;
         let preset = &self.presets[match preset {
             BiomePreset::Nether => 0,
