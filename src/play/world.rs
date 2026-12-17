@@ -450,6 +450,12 @@ struct PluginContainerEdit {
 }
 
 impl WorldAccess {
+    /// Access this world's terrain counters without loading a chunk or pinning the save.
+    /// Unbound providers and expired handles return `None`.
+    pub fn crabgen_metrics(&self) -> Option<crate::generation::TerrainMetrics> {
+        self.world.upgrade()?.save.generator()?.crabgen_metrics()
+    }
+
     pub fn anti_xray(&self) -> Option<Arc<ChunkPacketBlockControllerAntiXray>> {
         self.anti_xray.get()
     }

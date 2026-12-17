@@ -1,0 +1,117 @@
+# Live Java 26.3 terrain
+
+This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/6b753349b8c4a2a45770eff1b74042bce3846d27/docs/project/engine.md)
+for **new, unblended terrain** in the normal Overworld with structures
+disabled. Cargo pins the revision and enables only the Java 26.3 provider.
+The engine runs in Rustolia's generation workers. It does not start a JVM,
+run simulation ticks or own the save.
+
+## Prepare the two inputs
+
+Keep game files, snapshots, reports and trial worlds local. Use disposable
+test worlds while evaluating this branch.
+
+1. Prepare the usual Rustolia registry, gameplay and generation snapshots
+   with `scripts/start-rustolia.sh --prepare-only` in a shell with Bash,
+   Cargo and JDK 25. The host still needs its snapshots for later stages.
+2. In a separate CrabGen checkout at the revision in
+   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/6b753349b8c4a2a45770eff1b74042bce3846d27/docs/project/version-data.md).
+   Place your stock bundle at `test/vanilla/vanilla26.3server.jar`. From
+   that checkout run the following with Python 3.10+ and JDK 25 available.
+
+```sh
+python test/vanilla/prepare_data.py --version 26.3 --reports
+python test/vanilla/prepare_data.py --version 26.3 --verify
+```
+
+Set `CRABGEN_DATA_263` to the absolute path of the resulting
+`test/runs/data-dev/26.3` directory. Alternatively place that directory
+under the name `crabgen-26.3` beside the resolved `vanilla.bin`.
+For eligible profiles a missing, modified or incompatible cache fails
+during binding. Do not point this at a 26.4 cache.
+
+## Try a fresh world
+
+In a fresh server directory, put the following in `server.properties`
+and launch with `rustolia server <directory>`. The loopback integration
+tests create their own temporary offline fixtures.
+
+```properties
+server-ip=127.0.0.1
+level-type=minecraft:normal
+level-seed=12345
+generate-structures=false
+view-distance=2
+simulation-distance=2
+```
+
+An existing world's recorded profile controls subsequent generation.
+Loading a saved full chunk preserves its contents. Structure-enabled
+worlds, blended requests, other presets and dimensions, and custom
+generators retain the host implementations. Full Java parity through
+decoration and activation is open.
+
+## Execution and diagnostics
+
+The [adapter](src/generation/crabgen.rs) resolves complete block states
+and biome names against the loaded registry at startup. Each engine
+request supplies the pristine 3 × 3 quart neighborhood internally.
+The [bridge](src/generation/live.rs) caches immutable terrain per generator
+in 16 shards with up to 1,024 completed inputs. A miss runs outside the
+shard lock. Concurrent misses share a per-coordinate result. Separate
+generator instances and blended inputs cannot reuse this cache.
+
+Rustolia still plans decoration windows, applies features, promotes chunks,
+runs lighting and activation, dispatches callbacks and saves on its usual
+paths. Ordered terrain offsets precede feature postprocessing, including
+duplicate offsets and marks later overwritten by a feature. A boolean
+projection of these offsets never creates a second set of events.
+
+`WorldAccess::crabgen_metrics()` samples the current generator without
+loading or pinning a chunk. It returns `None` for an expired world or
+unbound profile. The five fields in `TerrainMetrics` distinguish
+completed terrain cache fills, their ordered marks, decorated outputs,
+active computations and peak parallelism. Separate atomic reads can
+observe concurrent activity. The owner can discard decorated outputs.
+
+## Reproduce the checks
+
+Run the first group from the Rustolia checkout after preparing both inputs.
+
+```sh
+cargo test --locked --release -p rustolia --lib terrain::ore::common::terrain_updates::
+cargo test --locked --release -p rustolia --lib generation::tests::sparse_feature_batch_preserves_order_and_duplicates -- --ignored
+cargo test --locked --release -p rustolia --test crabgen_live -- --ignored --nocapture --test-threads=1
+```
+
+The [player test](tests/crabgen_live.rs) uses protocol 777 over loopback,
+crosses a boundary, edits a full chunk from the owner and verifies the
+region contents after restart. The [overlap test](tests/crabgen_live/overlap.rs)
+submits normal and urgent loads from one owner, cancels a separate queued
+producer, verifies the shared edit and checks a stale handle after shutdown.
+The [parallel test](tests/crabgen_live/parallel.rs) crosses four regions.
+It compares all nine published chunks with one request at a time and nine
+in flight. Both schedules should fill exactly 49 pristine terrain inputs.
+
+Set `CRABGEN_CAPTURE_263` to a new directory under `target/` for optional
+evidence. The player test creates `cold/` and `rejoin/` there. Each has
+`client.46.bin` (the packet payload), `owner.nbt` (the full chunk before
+any test edit) and `persisted.nbt` (read back after shutdown). The directory
+must have an existing parent. No existing file or directory is replaced.
+
+Cancellation of already-running terrain and replacement of a live holder
+need separate tests.
+
+For the pre-decoration comparison, capture `pilot negative square zero`
+with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/6b753349b8c4a2a45770eff1b74042bce3846d27/docs/project/reference-26.3.md).
+Set `CRABGEN_TERRAIN_263` to the absolute output directory containing
+`pilot.bin` and its companion files, then run the isolated library tests.
+
+```sh
+cargo test --locked --release -p rustolia --lib generation::crabgen::shadow:: -- --ignored --nocapture --test-threads=1
+```
+
+These checks compare terrain states, quart biomes, both world-generation
+heightmaps, projected flags and ordered updates after conversion to host
+storage. Engine tests cover block-resolution biome lookup and additional
+live heightmaps.

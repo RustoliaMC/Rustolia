@@ -371,6 +371,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "crabgen-data"
+version = "0.1.0"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+dependencies = [
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+]
+
+[[package]]
+name = "crabgen-engine"
+version = "0.1.0"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+dependencies = [
+ "crabgen-data",
+ "crabgen-java-26-3",
+ "crabgen-worldgen",
+ "thiserror",
+]
+
+[[package]]
+name = "crabgen-java-26-3"
+version = "0.1.0"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+dependencies = [
+ "crabgen-data",
+ "crabgen-worldgen",
+]
+
+[[package]]
+name = "crabgen-worldgen"
+version = "0.1.0"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=6b753349b8c4a2a45770eff1b74042bce3846d27#6b753349b8c4a2a45770eff1b74042bce3846d27"
+dependencies = [
+ "crabgen-data",
+ "md5",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror",
+]
+
+[[package]]
 name = "cranelift-assembler-x64"
 version = "0.138.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1802,6 +1844,7 @@ dependencies = [
  "aes",
  "base64",
  "cfb8",
+ "crabgen-engine",
  "ctrlc",
  "flate2",
  "getrandom 0.4.4",

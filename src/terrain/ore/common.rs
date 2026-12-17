@@ -4,6 +4,8 @@
 mod compile;
 pub(super) use compile::state;
 #[cfg(test)]
+mod terrain_updates;
+#[cfg(test)]
 mod tests;
 use super::*;
 pub const VANILLA_DECORATIONS: &str = "target/registry/decorations.bin";
@@ -72,6 +74,66 @@ pub struct DecoratedVolume {
 }
 
 impl DecoratedVolume {
+    /// Apply once to the final Overworld target, before chunk conversion.
+    /// Supply that target's terrain events from before decoration. Updates
+    /// cleared by later writes and repeated offsets are still events. The
+    /// existing post list must contain only later structure and feature calls.
+    pub(crate) fn prepend_terrain_updates(
+        &mut self,
+        pos: ChunkPos,
+        min_section_y: i32,
+        marks: &[Vec<u16>; 24],
+    ) -> io::Result<()> {
+        // Match the bounds of ChunkData::fluid_post_positions.
+        const LIMIT: usize = 24 * 4096;
+        if min_section_y != -4
+            || self.volume.biomes.len() != marks.len()
+            || self.volume.cells.states.len() != LIMIT
+            || self.volume.cells.updates.len() != LIMIT
+        {
+            return Err(invalid("terrain updates require a normal Overworld volume"));
+        }
+        let [Some(x0), Some(z0)] = [pos.x.checked_mul(16), pos.z.checked_mul(16)] else {
+            return Err(invalid(
+                "terrain update chunk outside block coordinate range",
+            ));
+        };
+        let count = marks
+            .iter()
+            .try_fold(self.post_processing.len(), |count, row| {
+                count.checked_add(row.len()).filter(|&n| n <= LIMIT)
+            })
+            .ok_or_else(|| invalid("too many combined post-processing entries"))?;
+        if self
+            .post_processing
+            .iter()
+            .any(|&[x, y, z]| x >> 4 != pos.x || z >> 4 != pos.z || !(-64..320).contains(&y))
+        {
+            return Err(invalid("decoration update outside target volume"));
+        }
+        let mut ordered = Vec::with_capacity(count);
+        for (section, row) in marks.iter().enumerate() {
+            let y0 = (min_section_y + section as i32) * 16;
+            for &packed in row {
+                if packed > 4095 {
+                    return Err(invalid("invalid packed terrain update"));
+                }
+                let offset = i32::from(packed);
+                ordered.push([
+                    x0 + (offset & 15),
+                    y0 + ((offset >> 4) & 15),
+                    z0 + (offset >> 8),
+                ]);
+            }
+        }
+        ordered.append(&mut self.post_processing);
+        self.post_processing = ordered;
+        // Overworld decoration only clears terrain flags. Its own marks go
+        // into post_processing. Suppress from_noise's lossy flag traversal.
+        self.volume.cells.updates.fill(false);
+        Ok(())
+    }
+
     pub(super) fn target(volume: CarvedVolume, report: DecorationReport, cx: i32, cz: i32) -> Self {
         let local = |[x, _, z]: [i32; 3]| x >> 4 == cx && z >> 4 == cz;
         Self {

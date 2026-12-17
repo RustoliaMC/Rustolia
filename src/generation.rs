@@ -2,12 +2,15 @@
 //! section palettes, decoration, buried treasure and optional surface
 //! structures. Old chunk borders can supply density and biome blending.
 pub mod brute;
+mod crabgen;
 pub mod datapack;
 pub use datapack::{CustomGenerator, DataPackWorldgen};
 pub(crate) mod dimension;
 mod flat;
 use crate::assets_path::resolve;
 pub(crate) use flat::{PROFILE_LIMIT, is_superflat};
+mod live;
+pub use live::TerrainMetrics;
 pub(crate) mod locate;
 mod place;
 mod worldgen_bridge;
@@ -600,6 +603,7 @@ pub struct Generator {
     stage: Stage,
     decoration: Decoration,
     cache: Cache,
+    live: Option<Box<live::LiveTerrain>>,
     beards: InputCache<Beardifier>,
     strongholds: OnceLock<Vec<ChunkPos>>,
     custom: Option<Box<CustomGenerator>>,
@@ -608,6 +612,11 @@ pub struct Generator {
 }
 
 impl Generator {
+    /// Read the current provider's counters without waiting for any worker.
+    pub fn crabgen_metrics(&self) -> Option<TerrainMetrics> {
+        self.live.as_ref().map(|terrain| terrain.metrics())
+    }
+
     pub fn load(
         registry: Arc<RegistrySnapshot>,
         preset: BiomePreset,
@@ -635,6 +644,7 @@ impl Generator {
             stage: Stage::Carved,
             decoration: Decoration::None,
             cache: Cache::default(),
+            live: None,
             beards: InputCache::default(),
             strongholds: OnceLock::new(),
             custom: None,
@@ -853,6 +863,7 @@ impl Generator {
         self.beards = InputCache::default();
         self.strongholds = OnceLock::new();
         self.stage = stage;
+        self.live = live::LiveTerrain::bind(&self)?;
         Ok(self)
     }
 
@@ -1265,6 +1276,12 @@ impl Generator {
             return custom.generate_preview(pos, self.stage());
         }
         Self::validate(pos)?;
+        if let Some(live) = &self.live {
+            return live
+                .generate(self, pos, [1, 1])?
+                .pop()
+                .ok_or_else(|| io::Error::other("missing CrabGen target"));
+        }
         let plan = self.decoration_plan();
         self.generate_decorated(
             pos,
@@ -1522,6 +1539,9 @@ impl Generator {
         size: [usize; 2],
         plan: Option<&StructurePlan<'_>>,
     ) -> io::Result<Vec<ChunkData>> {
+        if let Some(live) = &self.live {
+            return live.generate(self, nw, size);
+        }
         if size == [1, 1] {
             return Ok(vec![self.generate_decorated(
                 nw,
@@ -1700,10 +1720,15 @@ impl Generator {
         let section = ((y >> 4) - (self.sampler.settings().min_y >> 4)) as usize;
         let cell = (((y & 12) << 2) | (z & 12) | ((x & 12) >> 2)) as usize;
         let sample = |palette: &[[u32; 64]]| palette.get(section).map(|row| row[cell]);
-        let id = match self.cache.ready(pos) {
-            Some(volume) => sample(&volume.biomes),
-            None => sample(&self.biomes(pos).2),
-        };
+        let id = if let Some(live) = &self.live {
+            // Simulation probes must not block on pending terrain work.
+            live.ready_biome(pos, section, cell)
+        } else {
+            self.cache
+                .ready(pos)
+                .and_then(|volume| sample(&volume.biomes))
+        }
+        .or_else(|| sample(&self.biomes(pos).2));
         id.and_then(|id| self.registry.name("minecraft:worldgen/biome", id))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing generated biome"))
     }

@@ -7,6 +7,8 @@ Rustolia is a native Rust implementation of the region-threaded [CanvasMC](https
 
 ## Quick Start
 
+On this branch, prepare [CrabGen's Java 26.3 data](CRABGEN.md) for normal Overworld generation with structures disabled.
+
 **Requirements:** Stable Rust & Cargo. JDK 25 is only needed to build the initial Minecraft registry snapshots, run Java parity checks, or host plugins.
 
 ```sh

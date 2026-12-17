@@ -1,0 +1,502 @@
+//! Live player and plugin requests into empty mounted Java saves.
+//! Uses protocol 777, the local 26.3 snapshots and the CrabGen data directory
+//! selected by `CRABGEN_DATA_263` (default `target/registry/crabgen-26.3`).
+//! `CRABGEN_CAPTURE_263` optionally names a new directory for the player test.
+//! The server
+//! listens only on loopback. No launcher, Java process or existing save is used.
+//! The five-second region metrics are observations, not performance assertions.
+
+use flate2::{Compression, write::GzEncoder};
+use rustolia::{
+    level::{ANVIL_VERSION, LevelMetadata},
+    nbt::{Compound, Tag, write_file},
+    play::{DedicatedWorld, LocalServer, PlaySettings},
+    player_data::{PlayerData, PlayerPose, player_path},
+    properties::ServerProperties,
+    protocol::{Connection, Profile},
+    queue::Priority,
+    region::ChunkPos,
+    registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
+    storage::{RegionFile, RegionPos},
+    ticket::ENTITY_TICKING_LEVEL,
+};
+use std::{
+    fs,
+    io::{self, Write},
+    net::TcpStream,
+    path::Path,
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const SEED: i64 = 12345;
+const TARGET: ChunkPos = ChunkPos::new(1024, 1024);
+const PLAYER: [f64; 3] = [16384.5, 272., 16384.5];
+const EDIT: [i32; 3] = [16392, 280, 16392];
+const GEM: &str = "minecraft:diamond_block";
+const TIMEOUT: Duration = Duration::from_secs(120);
+type Peer = Connection<TcpStream>;
+
+#[path = "crabgen_live/overlap.rs"]
+mod overlap;
+#[path = "crabgen_live/parallel.rs"]
+mod parallel;
+
+// Keep the world spawn far from the test. Loading this profile should be the
+// first demand for the target column, without a command or a plugin ticket.
+fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
+    fs::create_dir_all(world.join("players/data"))?;
+    fs::create_dir(world.join("region"))?;
+    let generation = [
+        ("seed", Tag::Long(SEED)),
+        ("generate_features", Tag::Byte(0)),
+    ];
+    let data = [
+        ("DataVersion", Tag::Int(5023)),
+        (
+            "Version",
+            Tag::Compound([("Id", Tag::Int(5023))].into_iter().collect()),
+        ),
+        ("version", Tag::Int(ANVIL_VERSION)),
+        ("SpawnX", Tag::Int(0)),
+        ("SpawnY", Tag::Int(64)),
+        ("SpawnZ", Tag::Int(0)),
+        (
+            "WorldGenSettings",
+            Tag::Compound(generation.into_iter().collect()),
+        ),
+    ]
+    .into_iter()
+    .collect::<Compound>();
+    let metadata = LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
+    let path = world.join("level.dat");
+    metadata.write_new(&path)?;
+
+    let profile = Profile::offline("Tester")?;
+    let player = PlayerData::new_creative(
+        &profile.name,
+        profile.id,
+        PlayerPose {
+            pos: PLAYER,
+            ..Default::default()
+        },
+    )?;
+    let bytes = write_file(player.as_nbt()).map_err(io::Error::other)?;
+    let mut encoder = GzEncoder::new(
+        fs::File::create_new(player_path(world, profile.id))?,
+        Compression::default(),
+    );
+    encoder.write_all(&bytes)?;
+    encoder.finish()?;
+    fs::read(path)
+}
+
+fn connect(server: &LocalServer) -> io::Result<Peer> {
+    let addr = server.address();
+    assert!(addr.ip().is_loopback());
+    let socket = TcpStream::connect(addr)?;
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    socket.set_nodelay(true)?;
+    let mut peer = Peer::new(socket);
+    let mut handshake = b"\x89\x06\x09localhost".to_vec();
+    handshake.extend(addr.port().to_be_bytes());
+    handshake.push(2);
+    peer.send(0, &handshake)?;
+    let mut hello = b"\x06Tester".to_vec();
+    hello.extend([0; 16]);
+    peer.send(0, &hello)?;
+    assert_eq!(peer.receive()?.id, 2);
+    peer.send(3, &[])?;
+    for id in [1, 13, 15] {
+        let packet = peer.receive()?;
+        assert_eq!(
+            packet.id,
+            id,
+            "configuration payload {:?}",
+            String::from_utf8_lossy(&packet.payload)
+        );
+    }
+    peer.send(0, b"\x05en_us\x02\x00\x01\x7f\x01\x00\x01\x00")?;
+    peer.send(7, &[0])?;
+    loop {
+        let packet = peer.receive()?;
+        match packet.id {
+            3 => break,
+            4 => peer.send(4, &packet.payload)?,
+            7 | 14 => {}
+            other => panic!("unexpected configuration packet {other}"),
+        }
+    }
+    peer.send(3, &[])?;
+    Ok(peer)
+}
+
+fn varint(wire: &mut &[u8]) -> usize {
+    let mut result = 0;
+    for shift in (0..35).step_by(7) {
+        let (byte, rest) = wire.split_first().expect("truncated VarInt");
+        *wire = rest;
+        result |= usize::from(byte & 127) << shift;
+        if byte & 128 == 0 {
+            return result;
+        }
+    }
+    panic!("VarInt overflow")
+}
+
+// Protocol 777 omits the array length. Values never span two longs.
+fn palette(wire: &mut &[u8], count: usize, local_limit: usize, index: usize) -> usize {
+    let bits = usize::from(wire[0]);
+    *wire = &wire[1..];
+    if bits == 0 {
+        return varint(wire);
+    }
+    assert!(bits < 32);
+    let table = if bits <= local_limit {
+        let size = varint(wire);
+        assert!((1..=1 << bits).contains(&size));
+        (0..size).map(|_| varint(wire)).collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let per_word = 64 / bits;
+    let offset = index / per_word * 8;
+    let word = u64::from_be_bytes(wire[offset..offset + 8].try_into().unwrap());
+    let value = ((word >> ((index % per_word) * bits)) & ((1 << bits) - 1)) as usize;
+    *wire = &wire[count.div_ceil(per_word) * 8..];
+    if table.is_empty() {
+        value
+    } else {
+        table[value]
+    }
+}
+
+// Decode the actual client terrain independently of the world readback.
+fn marker_state(payload: &[u8]) -> usize {
+    let mut wire = &payload[8..];
+    assert_eq!(varint(&mut wire), 3);
+    for map in [1, 4, 5] {
+        assert_eq!(varint(&mut wire), map);
+        let longs = varint(&mut wire);
+        assert_eq!(longs, 37);
+        wire = &wire[longs * 8..];
+    }
+    let length = varint(&mut wire);
+    wire = &wire[..length];
+    let [x, y, z] = EDIT.map(|v| (v & 15) as usize);
+    let mut marker = None;
+    for section in -4..20 {
+        wire = &wire[4..]; // Nonempty block count and fluid count.
+        let block = palette(&mut wire, 4096, 8, y * 256 + z * 16 + x);
+        palette(&mut wire, 64, 3, 0);
+        if section == EDIT[1] >> 4 {
+            marker = Some(block);
+        }
+    }
+    assert!(wire.is_empty());
+    marker.unwrap()
+}
+
+fn confirm_spawn(peer: &mut Peer, payload: &[u8]) -> io::Result<()> {
+    let mut coords = payload;
+    varint(&mut coords);
+    for (index, expected) in PLAYER.iter().enumerate() {
+        let start = index * 8;
+        assert_eq!(
+            f64::from_be_bytes(coords[start..start + 8].try_into().unwrap()),
+            *expected
+        );
+    }
+    // Acknowledge teleport ID, final position and rotation, skipping velocity.
+    let id_len = payload.len() - coords.len();
+    let mut reply = payload[..id_len + 24].to_vec();
+    reply.extend_from_slice(&coords[48..56]);
+    peer.send(0, &reply)?;
+    peer.send(44, &[])
+}
+
+// Keep capture I/O on the test thread, outside generation and owner callbacks.
+fn capture(dir: Option<&Path>, name: &str, bytes: &[u8]) -> io::Result<()> {
+    if let Some(path) = dir {
+        fs::File::create_new(path.join(name))?.write_all(bytes)?;
+    }
+    Ok(())
+}
+
+fn capture_chunk(
+    dir: Option<&Path>,
+    name: &str,
+    data: &rustolia::chunk::ChunkData,
+) -> io::Result<()> {
+    if dir.is_some() {
+        let bytes = write_file(&data.to_nbt()).map_err(io::Error::other)?;
+        capture(dir, name, &bytes)?;
+    }
+    Ok(())
+}
+
+fn join(server: &LocalServer, expected: u32, dir: Option<&Path>) -> io::Result<Peer> {
+    let start = Instant::now();
+    let mut peer = connect(server)?;
+    let mut accepted = false;
+    let mut batch = None;
+    let mut seen = false;
+    while !accepted || !seen || batch.is_some() {
+        assert!(start.elapsed() < TIMEOUT, "waiting for target packet");
+        let packet = peer.receive()?;
+        match packet.id {
+            12 => assert!(batch.replace(0).is_none()),
+            46 => {
+                *batch.as_mut().expect("chunk outside batch") += 1;
+                let data = &packet.payload;
+                let x = i32::from_be_bytes(data[..4].try_into().unwrap());
+                let z = i32::from_be_bytes(data[4..8].try_into().unwrap());
+                if ChunkPos::new(x, z) == TARGET {
+                    assert!(!seen, "duplicate target packet");
+                    seen = true;
+                    let received = start.elapsed();
+                    assert_eq!(marker_state(data), expected as usize);
+                    capture(dir, "client.46.bin", data)?;
+                    eprintln!(
+                        "Login to {TARGET:?} packet {received:?}, {} bytes, marker {expected}",
+                        data.len()
+                    );
+                }
+            }
+            11 => {
+                assert_eq!(
+                    varint(&mut packet.payload.as_slice()),
+                    batch.take().expect("batch start")
+                );
+                peer.send(11, &32_f32.to_be_bytes())?;
+            }
+            73 => {
+                assert!(!accepted, "duplicate spawn");
+                confirm_spawn(&mut peer, &packet.payload)?;
+                accepted = true;
+            }
+            45 => peer.send(28, &packet.payload)?,
+            32 => panic!(
+                "play disconnect {:?}",
+                String::from_utf8_lossy(&packet.payload)
+            ),
+            _ => {}
+        }
+    }
+    Ok(peer)
+}
+
+// Continue reading while waiting for the next published pose. Otherwise the
+// server can fill its send buffer before it gets to the movement packet.
+fn pump(peer: &mut Peer, wait: Duration) -> io::Result<bool> {
+    peer.stream().set_read_timeout(Some(wait))?;
+    match peer.stream().peek(&mut [0u8; 1]) {
+        Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "play closed")),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(err) => return Err(err),
+        Ok(_) => {}
+    }
+    peer.stream().set_read_timeout(Some(TIMEOUT))?;
+    let packet = peer.receive()?;
+    match packet.id {
+        11 => peer.send(11, &32_f32.to_be_bytes())?,
+        45 => peer.send(28, &packet.payload)?,
+        32 => panic!(
+            "play disconnect {:?}",
+            String::from_utf8_lossy(&packet.payload)
+        ),
+        73 => panic!("unexpected teleport during movement"),
+        _ => {}
+    }
+    Ok(true)
+}
+
+fn wait_for_pose(server: &LocalServer, peer: &mut Peer, expected: [f64; 3]) -> io::Result<()> {
+    let start = Instant::now();
+    while !server
+        .players()
+        .iter()
+        .any(|player| player.name == "Tester" && player.pos == expected)
+    {
+        assert!(
+            start.elapsed() < TIMEOUT,
+            "missing published pose {expected:?}"
+        );
+        pump(peer, Duration::from_millis(20))?;
+    }
+    Ok(())
+}
+
+fn tick_report(server: &LocalServer, phase: &str) {
+    let live = server.world_access().scheduler();
+    assert!(live.ticket_level(TARGET) <= ENTITY_TICKING_LEVEL);
+    if let Some(m) = live.region_metrics(TARGET) {
+        eprintln!(
+            "{phase} target region tick {}, 5s window {:.2} TPS, {:.3} ms/tick, {:.2}% busy",
+            m.tick,
+            m.tps,
+            m.mspt,
+            m.utilisation * 100.
+        );
+    }
+}
+
+fn cross_boundary(server: &LocalServer, peer: &mut Peer) -> io::Result<()> {
+    for x in [PLAYER[0] - 1.0, PLAYER[0]] {
+        let to = [x, PLAYER[1], PLAYER[2]];
+        let mut payload = Vec::new();
+        for v in to {
+            payload.extend_from_slice(&v.to_be_bytes());
+        }
+        payload.push(0);
+        let start = Instant::now();
+        peer.send(30, &payload)?;
+        wait_for_pose(server, peer, to)?;
+        eprintln!("Movement to x={x} confirmed in {:?}", start.elapsed());
+        tick_report(server, "Moved");
+    }
+    Ok(())
+}
+
+// Query an already published column. A new async load here could conceal a
+// missing player ticket or generate a replacement via an unrelated API.
+fn check_resident(server: &LocalServer, edit: Option<u32>, dir: Option<&Path>) -> io::Result<()> {
+    let access = server.world_access();
+    assert!(access.is_chunk_loaded(TARGET.x, TARGET.z));
+    assert!(access.is_chunk_generated(TARGET));
+    let (send, recv) = mpsc::channel();
+    let live = access.scheduler();
+    let _task = live
+        .queue_or_execute(TARGET, Priority::Normal, move || {
+            let before = access.owned_chunk(TARGET);
+            let written = edit.map(|state| access.plugin_set_block(EDIT, state));
+            let after = access.owned_chunk(TARGET);
+            let _ = send.send((access.scheduler().owns(TARGET), before, written, after));
+        })
+        .unwrap();
+    let (owned, before, written, after) = recv.recv_timeout(TIMEOUT).unwrap();
+    assert!(owned);
+    let chunk = before.expect("published player column");
+    assert_eq!(chunk.pos(), TARGET);
+    assert_eq!(chunk.data_version(), 5023);
+    assert_eq!(*chunk.status(), "minecraft:full");
+    let [x, y, z] = EDIT;
+    assert_eq!(
+        *chunk.block(x, y, z).unwrap().name(),
+        if edit.is_some() { "minecraft:air" } else { GEM }
+    );
+    assert_eq!(written, edit.map(|_| Ok(true)));
+    assert_eq!(*after.unwrap().block(x, y, z).unwrap().name(), GEM);
+    capture_chunk(dir, "owner.nbt", &chunk)
+}
+
+fn play(
+    server: &LocalServer,
+    registry: &RegistrySnapshot,
+    cold: bool,
+    dir: Option<&Path>,
+) -> io::Result<()> {
+    let access = server.world_access();
+    let before = access.crabgen_metrics().expect("mounted CrabGen provider");
+    assert_eq!(access.seed(), Some(SEED));
+    assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
+    assert_eq!(access.is_chunk_generated(TARGET), !cold);
+    let expected = if cold { "minecraft:air" } else { GEM };
+    let mut peer = join(server, registry.default_block_state(expected).unwrap(), dir)?;
+    wait_for_pose(server, &mut peer, PLAYER)?;
+    let delivered = access.crabgen_metrics().expect("live CrabGen provider");
+    eprintln!("Player demand, cold={cold}: {before:?} -> {delivered:?}");
+    if cold {
+        assert!(delivered.terrain_inputs > before.terrain_inputs);
+        assert!(delivered.decorated_chunks > before.decorated_chunks);
+        assert!(delivered.peak_workers > 0);
+    }
+    tick_report(server, if cold { "Cold" } else { "Rejoined" });
+    check_resident(
+        server,
+        cold.then(|| registry.default_block_state(GEM).unwrap()),
+        dir,
+    )?;
+    if cold {
+        cross_boundary(server, &mut peer)?;
+    }
+
+    let drain = Instant::now();
+    while drain.elapsed() < Duration::from_secs(2) && pump(&mut peer, Duration::from_millis(120))? {
+    }
+    let start = Instant::now();
+    server.save_all(true)?;
+    eprintln!("Checkpoint completed in {:?}", start.elapsed());
+    drop(peer);
+    let start = Instant::now();
+    while !server.players().is_empty() {
+        assert!(start.elapsed() < TIMEOUT, "logout timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local 26.3 registry and structure-free terrain inputs"]
+fn player_generates_edits_and_reopens_mounted_overworld() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let world = root.path().join("world");
+    let region = world.join("region");
+    let level_bytes = write_fixture(&world)?;
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    assert_eq!(registry.protocol_version(), 777);
+    assert_eq!(registry.data_version(), 5023);
+    let properties = ServerProperties::from_bytes(
+        b"server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nwhite-list=false\n\
+        enforce-secure-profile=false\nspawn-protection=0\nlevel-name=world\n\
+        level-type=minecraft:normal\nlevel-seed=12345\ngenerate-structures=false\n\
+        view-distance=2\nsimulation-distance=2\n",
+    )?;
+
+    let output = std::env::var_os("CRABGEN_CAPTURE_263").map(std::path::PathBuf::from);
+    if let Some(path) = &output {
+        fs::create_dir(path)?;
+    }
+    for cold in [true, false] {
+        let phase = output
+            .as_ref()
+            .map(|p| p.join(if cold { "cold" } else { "rejoin" }));
+        if let Some(dir) = &phase {
+            fs::create_dir(dir)?;
+        }
+        let server = LocalServer::with_properties(
+            DedicatedWorld::resolve(root.path(), &properties)?,
+            registry.clone(),
+            PlaySettings {
+                threshold: -1,
+                ..Default::default()
+            },
+        )?;
+        if cold {
+            assert!(!region.join(RegionPos::from(TARGET).name()).try_exists()?);
+        }
+        let result = play(&server, &registry, cold, phase.as_deref());
+        let shutdown = server.shutdown();
+        result?;
+        shutdown?;
+
+        let mut file = RegionFile::open(&region, TARGET.into())?;
+        let chunk = file.read_chunk(TARGET)?.expect("saved terrain");
+        let [x, y, z] = EDIT;
+        assert_eq!(chunk.pos(), TARGET);
+        assert_eq!(chunk.data_version(), 5023);
+        assert_eq!(*chunk.status(), "minecraft:full");
+        assert_eq!(*chunk.block(x, y, z).unwrap().name(), GEM);
+        assert_eq!(fs::read(world.join("level.dat"))?, level_bytes);
+        capture_chunk(phase.as_deref(), "persisted.nbt", &chunk)?;
+    }
+    Ok(())
+}
