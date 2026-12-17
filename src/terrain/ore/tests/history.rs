@@ -17,13 +17,16 @@ pub(crate) struct Attempt {
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct History {
     pub(in crate::terrain::ore) only_slot: bool,
+    slots: Option<&'static [(i32, i32)]>,
     pub(crate) attempts: Vec<Attempt>,
     pub(crate) draws: Vec<(ChunkPos, i32)>,
 }
 
 impl History {
     pub(in crate::terrain::ore) fn observes(&self, feature: &Placed) -> bool {
-        (feature.step, feature.index) == (9, 28)
+        self.slots
+            .unwrap_or(&[(9, 28)])
+            .contains(&(feature.step, feature.index))
     }
 
     pub(in crate::terrain::ore) fn attempt(
@@ -60,9 +63,11 @@ impl History {
     }
 }
 
+type IsolatedSlots<'a> = (&'a [ChunkPos], &'static [(i32, i32)]);
+
 impl TerrainDecorator {
     /// Run all interior sources in X-fast order or just the given sources
-    /// and slot. This control only receives private, fully carved columns.
+    /// and slots. This control only receives private, fully carved columns.
     pub(crate) fn shared_decoration_control(
         &self,
         nw: ChunkPos,
@@ -73,7 +78,7 @@ impl TerrainDecorator {
             &crate::registry::RegistrySnapshot,
             &crate::terrain::TerrainSampler,
         ),
-        sources: Option<&[ChunkPos]>,
+        sources: Option<IsolatedSlots<'_>>,
     ) -> io::Result<History> {
         assert!(width >= 3 && volumes.len().is_multiple_of(width));
         let depth = volumes.len() / width;
@@ -93,6 +98,7 @@ impl TerrainDecorator {
         );
         let mut history = History {
             only_slot: sources.is_some(),
+            slots: sources.map(|(_, slots)| slots),
             ..History::default()
         };
         let mut run = |source: ChunkPos| -> io::Result<()> {
@@ -102,7 +108,7 @@ impl TerrainDecorator {
             grid.center = z * width + x;
             grid.source(source.x, source.z, None, Some(&mut history))
         };
-        if let Some(sources) = sources {
+        if let Some((sources, _)) = sources {
             for &source in sources {
                 run(source)?;
             }

@@ -150,7 +150,7 @@ impl Trial {
             &mut volumes,
             &floors,
             (&self.host.registry, self.host.sampler.inner()),
-            Some(sources),
+            Some((sources, &[(9, 28)])),
         )?;
         let sample = |[x, y, z]: Pos| {
             let chunk = ((x >> 4) - 2 + 3 * ((z >> 4) + 16)) as usize;
@@ -205,6 +205,109 @@ fn seed_zero_cross_border_litter_observes_source_order() -> io::Result<()> {
     let forward = trial.isolated(&[north, south], &[4732, 3952], [33703, 140, 140]);
     let reversed = trial.isolated(&[south, north], &[3944, 5499], [140, 0, 33698]);
     alone.and(forward).and(reversed)
+}
+
+impl Trial {
+    fn lower_rocks(&self, sources: &[ChunkPos]) -> io::Result<Vec<u32>> {
+        let Decoration::Features(features) = &self.host.decoration else {
+            return Err(io::Error::other("missing structure-free decoration"));
+        };
+        let mut volumes = Vec::new();
+        let mut floors = Vec::new();
+        for z in -13..=-10 {
+            for x in 2..=4 {
+                let input = &self.inputs[&ChunkPos::new(x, z)];
+                volumes.push((*input.volume).clone());
+                floors.push(Arc::clone(&input.floor));
+            }
+        }
+        // Granite, diorite and andesite in their normal biome-gated source loop.
+        let trace = features.shared_decoration_control(
+            ChunkPos::new(2, -13),
+            3,
+            &mut volumes,
+            &floors,
+            (&self.host.registry, self.host.sampler.inner()),
+            Some((sources, &[(6, 3), (6, 5), (6, 7)])),
+        )?;
+        assert_eq!(trace.attempts.len(), 6 * sources.len());
+        assert_eq!(trace.draws.len(), 3 * sources.len());
+        eprintln!("Lower rock draws {:?}", trace.draws);
+        for (&source, attempts) in sources.iter().zip(trace.attempts.chunks_exact(6)) {
+            assert!(attempts.iter().all(|a| a.source == source));
+            let origins = attempts
+                .iter()
+                .map(|a| {
+                    let [x, z] = a.xz;
+                    [x, a.y.unwrap(), z]
+                })
+                .collect::<Vec<_>>();
+            eprintln!("{source:?} lower granite, diorite, andesite {origins:?}");
+            if source.z == -11 {
+                assert_eq!(origins[..2], [[61, 17, -170], [52, 14, -170]]);
+            } else {
+                assert_eq!([origins[3], origins[5]], [[61, 18, -184], [49, 17, -180]]);
+            }
+        }
+        // Center (3, -12) has grid index 4. Host storage is Y-fastest.
+        Ok(volumes.swap_remove(4).cells.states)
+    }
+}
+
+#[test]
+#[ignore = "requires local Java 26.3 registry and data"]
+fn seed_zero_lower_rocks_observe_source_order() -> io::Result<()> {
+    let north = ChunkPos::new(3, -12);
+    let south = ChunkPos::new(3, -11);
+    let trial = Trial::with_inputs(ChunkPos::new(2, -13), [3, 4])?;
+    let before = &trial.inputs[&north].volume.cells.states;
+    // Two distinct JFR orders, plus pristine single-source controls.
+    let a = trial.lower_rocks(&[south, north])?;
+    let b = trial.lower_rocks(&[north, south])?;
+    let n = trial.lower_rocks(&[north])?;
+    let s = trial.lower_rocks(&[south])?;
+    let mut rows = Vec::new();
+    let mut counts = [0, 0];
+    // Every changed position below Y 64, in ascending Y/Z/X order.
+    for y in -64..64 {
+        for z in -192..-176 {
+            for x in 48..64 {
+                let i = (x - 48 + 16 * (z + 192)) as usize * HEIGHT + (y + 64) as usize;
+                if a[i] == b[i] {
+                    continue;
+                }
+                let pair = (a[i], b[i]);
+                assert_eq!(before[i], 1, "expected stone at {x} {y} {z}");
+                assert_eq!(pair, (n[i], s[i]), "last writer at {x} {y} {z}");
+                match pair {
+                    (4, 2) => counts[0] += 1, // diorite / granite
+                    (6, 2) => counts[1] += 1, // andesite / granite
+                    _ => panic!("unexpected {pair:?} at {x} {y} {z}"),
+                }
+                writeln!(rows, "{x}\t{y}\t{z}\t{}\t{}\t{}", before[i], a[i], b[i])?;
+            }
+        }
+    }
+    // Optional raw rows give the first divergent coordinate. The digest
+    // pins all rows even without local copies of the two frozen saves.
+    if let Some(path) = env::var_os("CRABGEN_ROCK_263") {
+        let expected = fs::read_to_string(path)?;
+        let actual = std::str::from_utf8(&rows).unwrap();
+        for (i, (row, want)) in actual.lines().zip(expected.lines()).enumerate() {
+            assert_eq!(row, want, "rock evidence line {}", i + 1);
+        }
+        assert_eq!(actual.lines().count(), expected.lines().count());
+    }
+    assert_eq!(counts, [50, 11]);
+    assert_eq!(
+        crate::crypto::sha256(&rows),
+        [
+            0x21, 0x41, 0xa9, 0x41, 0x5a, 0xa4, 0x85, 0x20, 0x86, 0x53, 0xd5, 0x7d, 0xa6, 0xc4,
+            0x86, 0x51, 0x17, 0x6e, 0x51, 0x64, 0x61, 0x15, 0xd3, 0xd7, 0x1f, 0x90, 0xfa, 0x1b,
+            0x75, 0x9b, 0x87, 0x4f,
+        ]
+    );
+    Ok(())
 }
 
 #[test]

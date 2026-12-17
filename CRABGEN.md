@@ -496,3 +496,21 @@ delivered six water requests to the east. Releasing the center ticket
 must preserve the edit, both queues and both sets of source marks.
 A normal retry and checkpoint check that the stale plan stays rejected.
 The delay is controlled through admission to make this race repeatable.
+
+## Isolated lower rock placement
+
+The history suite runs seed-zero sources (3, −12) and (3, −11) alone
+and in both orders on one 3 × 4 carved snapshot. It enables only the
+three lower granite, diorite and andesite slots in step 6. It checks
+every changed coordinate below Y 64 against the single-source winners,
+the total counts and a digest from two stopped Java 26.3 saves.
+
+For a row-by-row comparison, set `CRABGEN_ROCK_263` to the absolute
+path of `forest-order/rocks.tsv` from CrabGen's `live263_order.py --verify
+--rocks test/runs/live263/forest-order/rocks.tsv`. The two recordings
+must have opposite orders for this pair. The test still checks the
+pinned digest if the optional table is unavailable.
+
+```sh
+cargo test --locked --release -p rustolia --lib seed_zero_lower_rocks_observe_source_order -- --ignored --nocapture --test-threads=1
+```
