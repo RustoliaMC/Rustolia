@@ -3,8 +3,9 @@
 //! generation pool per login. The foreground view owns interactive chunks.
 use super::*;
 use crate::chunk_wire::{ChunkAntiXray, LightPacket};
+use crate::protocol::{Connection, PreparedFrame};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::thread::{self, JoinHandle};
 
 mod limits;
@@ -93,8 +94,9 @@ enum Work {
 
 pub(super) fn terrain_workers() -> usize {
     static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *WORKERS
-        .get_or_init(|| thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 12)))
+    *WORKERS.get_or_init(|| {
+        thread::available_parallelism().map_or(2, |n| (n.get() * 3 / 4).clamp(2, 16))
+    })
 }
 
 pub(super) fn terrain_batch_size() -> usize {
@@ -113,6 +115,7 @@ impl Worker {
         let count = terrain_workers();
         let (input, queue) = mpsc::sync_channel::<Work>(256);
         let queue = Arc::new(Mutex::new(queue));
+        let encoded = Arc::new(Mutex::new(EncodedCache::default()));
         let mut pool = Self {
             input,
             joins: Vec::with_capacity(count),
@@ -120,7 +123,12 @@ impl Worker {
             tiles: HashMap::new(),
         };
         for i in 0..count {
-            let (level, queue, stopped) = (level.clone(), queue.clone(), pool.stopped.clone());
+            let (level, queue, stopped, encoded) = (
+                level.clone(),
+                queue.clone(),
+                pool.stopped.clone(),
+                encoded.clone(),
+            );
             match thread::Builder::new()
                 .name(format!("terrain-stream-{i}"))
                 .spawn(move || {
@@ -152,7 +160,7 @@ impl Worker {
                         // Serialize those requests while allowing other tiles to run.
                         let _tile = request.tile.lock().unwrap();
                         if !cancelled() {
-                            let result = world.prepare_terrain(&request, &stopped);
+                            let result = world.prepare_terrain(&request, &stopped, &encoded);
                             let _ = request.reply.send(result);
                         }
                     }
@@ -186,6 +194,7 @@ struct Request {
     tile: Arc<Mutex<()>>,
     generate: bool,
     light_only: bool,
+    compression: Option<i32>,
     reply: mpsc::Sender<io::Result<Vec<Column>>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -197,7 +206,7 @@ pub(in crate::play) struct Column {
 }
 
 enum ColumnPayload {
-    Encoded(Vec<u8>),
+    Encoded(Arc<EncodedPacket>),
     Light(LightPacket),
     // The connection checks the current permission when it drains this batch.
     Pending {
@@ -207,14 +216,121 @@ enum ColumnPayload {
     },
 }
 
+const ENCODED_COLUMNS: usize = 512;
+const ENCODED_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct EncodedPacket {
+    payload: Vec<u8>,
+    // Prepared frames contain no connection-specific encryption state.
+    frame: Option<PreparedFrame>,
+}
+
+impl EncodedPacket {
+    fn cache_bytes(&self) -> usize {
+        // Budget for frame headers and zlib expansion on incompressible input.
+        self.payload.capacity()
+            + self
+                .frame
+                .as_ref()
+                .map_or(0, |_| self.payload.len() * 2 + 32)
+    }
+}
+
+struct EncodedColumn {
+    source: Weak<ChunkData>,
+    revision: TileRevision,
+    biome_revision: u64,
+    last_access: u64,
+    light_len: usize,
+    compression: Option<i32>,
+    packet: Arc<EncodedPacket>,
+}
+
+#[derive(Default)]
+struct EncodedCache {
+    columns: HashMap<ChunkPos, EncodedColumn>,
+    recent: BTreeMap<u64, ChunkPos>,
+    clock: u64,
+    bytes: usize,
+}
+
+impl EncodedCache {
+    fn get(
+        &mut self,
+        source: &Arc<ChunkData>,
+        revisions: (TileRevision, u64),
+        light: &LightPacket,
+        compression: Option<i32>,
+    ) -> Option<Arc<EncodedPacket>> {
+        let entry = self.columns.get_mut(&source.pos())?;
+        let layers = light.chunk_layers();
+        if entry.source.as_ptr() != Arc::as_ptr(source)
+            || (entry.revision, entry.biome_revision) != revisions
+            || entry.compression != compression
+            || entry.light_len != layers.len()
+            || !entry.packet.payload.ends_with(layers)
+        {
+            return None;
+        }
+        self.clock += 1;
+        self.recent.remove(&entry.last_access);
+        entry.last_access = self.clock;
+        self.recent.insert(entry.last_access, source.pos());
+        Some(entry.packet.clone())
+    }
+
+    fn insert(
+        &mut self,
+        source: &Arc<ChunkData>,
+        (revision, biome_revision): (TileRevision, u64),
+        light: &LightPacket,
+        compression: Option<i32>,
+        packet: Arc<EncodedPacket>,
+    ) {
+        let size = packet.cache_bytes();
+        if size > ENCODED_BYTES {
+            return;
+        }
+        let pos = source.pos();
+        self.clock += 1;
+        self.bytes += size;
+        let entry = EncodedColumn {
+            source: Arc::downgrade(source),
+            revision,
+            biome_revision,
+            last_access: self.clock,
+            light_len: light.chunk_layers().len(),
+            compression,
+            packet,
+        };
+        if let Some(old) = self.columns.insert(pos, entry) {
+            self.bytes -= old.packet.cache_bytes();
+            self.recent.remove(&old.last_access);
+        }
+        self.recent.insert(self.clock, pos);
+        while self.columns.len() > ENCODED_COLUMNS || self.bytes > ENCODED_BYTES {
+            let (_, pos) = self.recent.pop_first().unwrap();
+            self.bytes -= self.columns.remove(&pos).unwrap().packet.cache_bytes();
+        }
+    }
+}
+
 impl Column {
+    pub(in crate::play) fn prepared_frame(&self) -> Option<&PreparedFrame> {
+        match &self.payload {
+            ColumnPayload::Encoded(packet) => packet.frame.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(in crate::play) fn payload(
         &self,
         world: &World,
         bypass: bool,
     ) -> io::Result<Cow<'_, [u8]>> {
         match &self.payload {
-            ColumnPayload::Encoded(payload) => Ok(Cow::Borrowed(payload)),
+            ColumnPayload::Encoded(packet) => Ok(Cow::Borrowed(&packet.payload)),
             ColumnPayload::Light(light) => Ok(Cow::Borrowed(&light.update)),
             ColumnPayload::Pending {
                 light,
@@ -252,7 +368,7 @@ impl Column {
 
 const DELTA_HISTORY: usize = 64;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct TileRevision {
     seq: u64,
     full: u64,
@@ -481,6 +597,24 @@ impl Drop for Job {
 }
 
 impl Job {
+    #[cfg(test)]
+    pub(in crate::play) fn test_channel(
+        center: ChunkPos,
+        wanted: Vec<ChunkPos>,
+    ) -> (Self, mpsc::Sender<io::Result<Vec<Column>>>) {
+        let (send, receiver) = mpsc::channel();
+        (
+            Self {
+                center,
+                generate: false,
+                wanted: wanted.into(),
+                receiver,
+                cancelled: Arc::default(),
+            },
+            send,
+        )
+    }
+
     pub fn poll(&self) -> io::Result<Option<Vec<Column>>> {
         match self.receiver.try_recv() {
             Ok(result) => result.map(Some),
@@ -550,13 +684,24 @@ fn ready_lights(
 }
 
 impl World {
+    #[cfg(test)]
     pub(in crate::play) fn request_terrain(
         self: &Arc<Self>,
         center: ChunkPos,
         wanted: Vec<ChunkPos>,
         generate: bool,
     ) -> io::Result<Option<Job>> {
-        self.queue_terrain(center, wanted, generate, false)
+        self.request_stream_terrain(center, wanted, generate, None)
+    }
+
+    pub(in crate::play) fn request_stream_terrain(
+        self: &Arc<Self>,
+        center: ChunkPos,
+        wanted: Vec<ChunkPos>,
+        generate: bool,
+        compression: Option<i32>,
+    ) -> io::Result<Option<Job>> {
+        self.queue_terrain(center, wanted, generate, false, compression)
     }
 
     pub(in crate::play) fn request_outer_light(
@@ -564,7 +709,7 @@ impl World {
         center: ChunkPos,
         wanted: Vec<ChunkPos>,
     ) -> io::Result<Option<Job>> {
-        self.queue_terrain(center, wanted, false, true)
+        self.queue_terrain(center, wanted, false, true, None)
     }
 
     fn queue_terrain(
@@ -573,6 +718,7 @@ impl World {
         wanted: Vec<ChunkPos>,
         generate: bool,
         light_only: bool,
+        compression: Option<i32>,
     ) -> io::Result<Option<Job>> {
         if wanted.len() > 9
             || wanted
@@ -605,6 +751,7 @@ impl World {
             tile,
             generate,
             light_only,
+            compression,
             reply,
             cancelled: cancelled.clone(),
         };
@@ -709,6 +856,7 @@ impl World {
         &self,
         request: &Request,
         stopped: &Arc<AtomicBool>,
+        encoded: &Mutex<EncodedCache>,
     ) -> io::Result<Vec<Column>> {
         let registry = self
             .registry
@@ -742,7 +890,7 @@ impl World {
                 )
             })
             .collect();
-        let chunks: Vec<_> = grid(request.center)
+        let mut chunks: Vec<_> = grid(request.center)
             .map(|pos| tile.visible[&pos].read().unwrap().clone())
             .collect();
         let dim = self.dimension();
@@ -759,6 +907,7 @@ impl World {
             if cancelled() {
                 return Ok(Vec::new());
             }
+            self.persist_stream_light(request.center, &mut chunks, &lights)?;
             self.publish_light(chunks.iter(), &lights);
             for (&pos, packet) in request.wanted.iter().zip(&mut packets_light) {
                 if packet.is_none() {
@@ -778,6 +927,11 @@ impl World {
             .as_ref()
             .map(|_| Arc::<[_]>::from(chunks.as_slice()));
         let mut packets = Vec::with_capacity(request.wanted.len());
+        let framer = request.compression.map(|threshold| {
+            let mut connection = Connection::new(io::Cursor::new(Vec::new()));
+            connection.set_compression(threshold);
+            connection
+        });
         for ((pos, (revision, biome_revision)), light) in
             request.wanted.iter().zip(revisions).zip(packets_light)
         {
@@ -804,7 +958,34 @@ impl World {
                         index: i,
                     }
                 } else {
-                    ColumnPayload::Encoded(light.chunk(&chunks[i], registry)?)
+                    let source = &chunks[i];
+                    // Tiles already encode on the bounded terrain pool.
+                    // Release the cache lock before doing any wire work.
+                    let revisions = (revision, biome_revision);
+                    let hit =
+                        encoded
+                            .lock()
+                            .unwrap()
+                            .get(source, revisions, &light, request.compression);
+                    let packet = if let Some(packet) = hit {
+                        packet
+                    } else {
+                        let payload = light.chunk(source, registry)?;
+                        let frame = framer
+                            .as_ref()
+                            .map(|conn| conn.prepare(46, &payload))
+                            .transpose()?;
+                        let packet = Arc::new(EncodedPacket { payload, frame });
+                        encoded.lock().unwrap().insert(
+                            source,
+                            revisions,
+                            &light,
+                            request.compression,
+                            packet.clone(),
+                        );
+                        packet
+                    };
+                    ColumnPayload::Encoded(packet)
                 },
             });
         }
@@ -819,4 +1000,4 @@ thread_local! {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(in crate::play) use tests::outer_stamp;
+pub(in crate::play) use tests::{outer_stamp, test_column};

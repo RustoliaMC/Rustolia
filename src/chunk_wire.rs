@@ -170,7 +170,7 @@ pub fn encode_chunk_with_anti_xray(
     lighting: Lighting,
     anti_xray: Option<ChunkAntiXray<'_>>,
 ) -> Result<Vec<u8>, ChunkWireError> {
-    let mut out = chunk_data(chunk, ids, section_count, anti_xray)?;
+    let mut out = chunk_data(chunk, ids, section_count, anti_xray, 0)?;
     write_lighting(&mut out, chunk, section_count, lighting);
     Ok(out)
 }
@@ -180,6 +180,7 @@ fn chunk_data(
     ids: &impl ChunkIds,
     section_count: u16,
     anti_xray: Option<ChunkAntiXray<'_>>,
+    light_len: usize,
 ) -> Result<Vec<u8>, ChunkWireError> {
     let bottom = chunk.min_section_y();
     if section_count == 0
@@ -226,6 +227,9 @@ fn chunk_data(
     out.extend_from_slice(&chunk.pos().x.to_be_bytes());
     out.extend_from_slice(&chunk.pos().z.to_be_bytes());
     maps.write(&mut out, chunk, u32::from(section_count) * 16)?;
+    // Reserve the section and light bodies together. Leave room for the
+    // section length and block entity count VarInts.
+    out.reserve(sections.len() + light_len + 10);
     bytes(&mut out, &sections);
     entities::append(&mut out, chunk, ids, section_count)?;
     Ok(out)
@@ -304,9 +308,14 @@ impl LightPacket {
         if self.pos != chunk.pos() {
             return Err(ChunkWireError::InvalidSections);
         }
-        let mut out = chunk_data(chunk, ids, self.count, anti_xray)?;
-        out.extend_from_slice(&self.update[self.offset..]);
+        let light = self.chunk_layers();
+        let mut out = chunk_data(chunk, ids, self.count, anti_xray, light.len())?;
+        out.extend_from_slice(light);
         Ok(out)
+    }
+
+    pub(crate) fn chunk_layers(&self) -> &[u8] {
+        &self.update[self.offset..]
     }
 }
 

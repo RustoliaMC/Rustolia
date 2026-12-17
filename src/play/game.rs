@@ -142,6 +142,7 @@ fn send_block_change(
 
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const SERVERBOUND_PUNCH: u32 = 46;
 
 fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
@@ -382,9 +383,9 @@ impl<'a> Session<'a> {
             worlds: None,
             slot,
             view,
-            stream: streaming::Stream::joining(),
+            stream: streaming::Stream::joining(settings.threshold),
             load_budget: Arc::new(world::streaming::Budget::new(settings.chunk_delivery)),
-            delivery: settings.chunk_delivery,
+            delivery: streaming::delivery(settings),
             sent_distance: None,
             lights: Default::default(),
             revisions: Default::default(),
@@ -1578,13 +1579,22 @@ pub(super) fn run(
                     return Ok(());
                 }
             }
+            let poll_interval = if !player.watching_credits()
+                && !player.waiting
+                && player.client_load.ready()
+                && session.stream_active()
+            {
+                STREAM_POLL_INTERVAL
+            } else {
+                NETWORK_POLL_INTERVAL
+            };
             let conn = &mut *session.conn;
             conn.flush_packets()?;
             // Time out only at a frame boundary. A partial read during a packet
             // terminates the session instead of reinterpreting the next byte.
             conn.stream()
                 .socket()
-                .set_read_timeout(Some(NETWORK_POLL_INTERVAL))?;
+                .set_read_timeout(Some(poll_interval))?;
             match conn.stream().socket().peek(&mut [0]) {
                 Ok(0) => return Ok(()),
                 Ok(_) => (),

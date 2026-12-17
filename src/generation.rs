@@ -44,13 +44,22 @@ use std::sync::{Arc, Mutex, OnceLock};
 type Cache = InputCache<CarvedVolume>;
 type Input<T> = Arc<OnceLock<io::Result<Arc<T>>>>;
 
+pub(crate) const SHARDS: usize = 16;
+
+pub(crate) fn chunk_cache_shard(pos: ChunkPos) -> usize {
+    let x = (pos.x as u32).wrapping_mul(3_418_731_287);
+    let z = (pos.z as u32).wrapping_mul(1_328_979_875);
+    (x ^ z) as usize & (SHARDS - 1)
+}
+
 struct InputCache<T> {
-    capacity: usize,
-    state: Mutex<CacheState<T>>,
+    shards: [Mutex<CacheState<T>>; SHARDS],
 }
 
 struct CacheState<T> {
+    capacity: usize,
     entries: HashMap<ChunkPos, CacheEntry<T>>,
+    building: HashMap<ChunkPos, Input<T>>,
     oldest: Option<ChunkPos>,
     newest: Option<ChunkPos>,
 }
@@ -71,46 +80,24 @@ impl<T> InputCache<T> {
     fn with_capacity(capacity: usize) -> Self {
         assert!(capacity > 0);
         Self {
-            capacity,
-            state: Mutex::new(CacheState {
-                entries: HashMap::new(),
-                oldest: None,
-                newest: None,
+            shards: std::array::from_fn(|index: usize| {
+                Mutex::new(CacheState {
+                    capacity: (capacity / SHARDS + usize::from(index < capacity % SHARDS)).max(1),
+                    entries: HashMap::new(),
+                    building: HashMap::new(),
+                    oldest: None,
+                    newest: None,
+                })
             }),
         }
     }
 
-    // A biome probe must neither reserve a slot nor wait for a terrain job.
+    // A biome probe can sample directly when the shard or input is busy.
     fn ready(&self, pos: ChunkPos) -> Option<Arc<T>> {
-        let mut cache = self.state.lock().expect("generation cache");
+        let mut cache = self.shards[chunk_cache_shard(pos)].try_lock().ok()?;
         let value = Arc::clone(cache.entries.get(&pos)?.slot.get()?.as_ref().ok()?);
         cache.touch(pos);
         Some(value)
-    }
-
-    fn slot(&self, pos: ChunkPos) -> Input<T> {
-        let mut cache = self.state.lock().expect("generation cache");
-        if let Some(entry) = cache.entries.get(&pos) {
-            let slot = Arc::clone(&entry.slot);
-            cache.touch(pos);
-            return slot;
-        }
-        if cache.entries.len() == self.capacity {
-            let oldest = cache.oldest.expect("full cache");
-            cache.unlink(oldest);
-            cache.entries.remove(&oldest);
-        }
-        let slot = Arc::new(OnceLock::new());
-        cache.entries.insert(
-            pos,
-            CacheEntry {
-                slot: Arc::clone(&slot),
-                older: None,
-                newer: None,
-            },
-        );
-        cache.append(pos);
-        slot
     }
 
     fn get_or_init(
@@ -118,15 +105,57 @@ impl<T> InputCache<T> {
         pos: ChunkPos,
         init: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<Arc<T>> {
-        self.slot(pos)
-            .get_or_init(|| init().map(Arc::new))
+        let shard = &self.shards[chunk_cache_shard(pos)];
+        let slot = {
+            let mut cache = shard.lock().expect("generation cache");
+            if let Some(entry) = cache.entries.get(&pos) {
+                let result = Self::clone_result(entry.slot.get().expect("completed cache entry"));
+                cache.touch(pos);
+                return result;
+            }
+            // Only finished entries participate in eviction.
+            Arc::clone(cache.building.entry(pos).or_default())
+        };
+        let result = slot.get_or_init(|| init().map(Arc::new));
+        let mut cache = shard.lock().expect("generation cache");
+        if cache
+            .building
+            .get(&pos)
+            .is_some_and(|current| Arc::ptr_eq(current, &slot))
+        {
+            let finished = cache.building.remove(&pos).unwrap();
+            cache.insert(pos, finished);
+        }
+        drop(cache);
+        Self::clone_result(result)
+    }
+
+    fn clone_result(result: &io::Result<Arc<T>>) -> io::Result<Arc<T>> {
+        result
             .as_ref()
-            .map(Arc::clone)
-            .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+            .cloned()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
     }
 }
 
 impl<T> CacheState<T> {
+    fn insert(&mut self, pos: ChunkPos, slot: Input<T>) {
+        if self.entries.len() == self.capacity {
+            let oldest = self.oldest.expect("full cache");
+            self.unlink(oldest);
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(
+            pos,
+            CacheEntry {
+                slot,
+                older: None,
+                newer: None,
+            },
+        );
+        self.append(pos);
+    }
+
     fn touch(&mut self, pos: ChunkPos) {
         if self.newest != Some(pos) {
             self.unlink(pos);
@@ -1049,6 +1078,16 @@ impl Generator {
         )
     }
 
+    fn decoration_plan(&self) -> Option<StructurePlan<'_>> {
+        let Decoration::Structures(_, catalog) = &self.decoration else {
+            return None;
+        };
+        let mut plan = self.structure_plan(catalog);
+        // Share the relocated, biome-checked candidates with eyes and locate.
+        plan.strongholds = self.ring_positions();
+        Some(plan)
+    }
+
     /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch
     /// that enables structures. Both use the same exported spawn targets.
     pub(crate) fn spawn_origin(&self) -> io::Result<ChunkPos> {
@@ -1226,7 +1265,13 @@ impl Generator {
             return custom.generate_preview(pos, self.stage());
         }
         Self::validate(pos)?;
-        self.generate_decorated(pos, |x, z| self.load_carved(x, z), || self.carve(pos, None))
+        let plan = self.decoration_plan();
+        self.generate_decorated(
+            pos,
+            |x, z| self.load_carved(x, z),
+            || self.carve(pos, None),
+            plan.as_ref(),
+        )
     }
 
     /// Generate a new chunk using the saved borders collected for this position.
@@ -1246,6 +1291,7 @@ impl Generator {
         }
         Self::validate(pos)?;
         let mut target = None;
+        let plan = self.decoration_plan();
         self.generate_decorated(
             pos,
             |x, z| {
@@ -1261,6 +1307,7 @@ impl Generator {
                 Ok(volume)
             },
             || self.carve(pos, Some(blender)),
+            plan.as_ref(),
         )
     }
 
@@ -1269,6 +1316,7 @@ impl Generator {
         pos: ChunkPos,
         load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
         carve: impl FnOnce() -> io::Result<CarvedVolume>,
+        plan: Option<&StructurePlan<'_>>,
     ) -> io::Result<ChunkData> {
         let decorate = |volume| {
             (
@@ -1286,15 +1334,11 @@ impl Generator {
         };
         let mut generated = None;
         let (decorated, nests) = match &self.decoration {
-            Decoration::Structures(features, structures) => {
-                let mut plan = self.structure_plan(structures);
-                // Reuse the same relocated, biome-checked candidates as eyes
-                // and locate commands across the parallel generation workers.
-                plan.strongholds = self.ring_positions();
+            Decoration::Structures(features, _) => {
                 let (volume, nests, pieces) = features.decorate_structure_target(
                     pos,
                     load,
-                    &plan,
+                    plan.expect("structure decoration plan"),
                     self.sampler.inner(),
                     &self.registry,
                     self.structure_profile(),
@@ -1350,25 +1394,69 @@ impl Generator {
             return Ok(chunks);
         }
 
+        let plan = self.decoration_plan();
+        let plan = plan.as_ref();
+        let bands = depth.div_ceil(3);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |cpus| (cpus.get() / 2).clamp(1, 12))
+            .min(bands);
+        if workers == 1 {
+            self.generate_decoration_rows(nw, se, plan, &mut chunks)?;
+        } else {
+            // Keep tile boundaries and append each worker's rows in order.
+            std::thread::scope(|scope| -> io::Result<()> {
+                let jobs = (0..workers)
+                    .map(|worker: usize| {
+                        let first = worker * bands / workers;
+                        let end = (worker + 1) * bands / workers;
+                        let start = ChunkPos::new(nw.x, nw.z + (first * 3) as i32);
+                        let end = ChunkPos::new(se.x, (nw.z + (end * 3 - 1) as i32).min(se.z));
+                        scope.spawn(move || {
+                            let mut rows = Vec::new();
+                            self.generate_decoration_rows(start, end, plan, &mut rows)?;
+                            Ok::<_, io::Error>(rows)
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                for job in jobs {
+                    chunks.extend(
+                        job.join()
+                            .map_err(|_| io::Error::other("terrain generation failed"))??,
+                    );
+                }
+                Ok(())
+            })?;
+        }
+        Ok(chunks)
+    }
+
+    fn generate_decoration_rows(
+        &self,
+        nw: ChunkPos,
+        se: ChunkPos,
+        plan: Option<&StructurePlan<'_>>,
+        chunks: &mut Vec<ChunkData>,
+    ) -> io::Result<()> {
         for z in (nw.z..=se.z).step_by(3) {
             let depth = (se.z - z + 1).min(3) as usize;
             let mut rows: [Vec<ChunkData>; 3] = std::array::from_fn(|_| Vec::new());
             for x in (nw.x..=se.x).step_by(3) {
                 let width = (se.x - x + 1).min(3) as usize;
-                let tile = self.generate_decoration_rect(ChunkPos::new(x, z), [width, depth])?;
+                let tile =
+                    self.generate_decoration_rect(ChunkPos::new(x, z), [width, depth], plan)?;
                 for (index, chunk) in tile.into_iter().enumerate() {
                     rows[index / width].push(chunk);
                 }
             }
             chunks.extend(rows.into_iter().flatten());
         }
-        Ok(chunks)
+        Ok(())
     }
 
     /// Generate a sparse set of chunks in caller order, including duplicates.
     /// Dense rectangles of up to 3×3 share terrain inputs and replay buffers.
     pub fn generate_batch(&self, positions: &[ChunkPos]) -> io::Result<Vec<(ChunkPos, ChunkData)>> {
-        if !self.replays_decoration() {
+        if positions.is_empty() || !self.replays_decoration() {
             return positions
                 .iter()
                 .map(|&pos| Ok((pos, self.generate(pos)?)))
@@ -1383,6 +1471,7 @@ impl Generator {
         let mut order: Vec<_> = remaining.keys().copied().collect();
         order.sort_unstable_by_key(|pos| (pos.z, pos.x));
         let mut result: Vec<_> = positions.iter().map(|_| None).collect();
+        let plan = self.decoration_plan();
         for nw in order {
             if !remaining.contains_key(&nw) {
                 continue;
@@ -1403,7 +1492,7 @@ impl Generator {
                 }
             }
 
-            for chunk in self.generate_rect(nw, size[0], size[1])? {
+            for chunk in self.generate_decoration_rect(nw, size, plan.as_ref())? {
                 let pos = chunk.pos();
                 let indices = remaining.remove(&pos).expect("requested tile position");
                 let (&last, duplicates) = indices.split_last().expect("requested tile indices");
@@ -1431,29 +1520,31 @@ impl Generator {
         &self,
         nw: ChunkPos,
         size: [usize; 2],
+        plan: Option<&StructurePlan<'_>>,
     ) -> io::Result<Vec<ChunkData>> {
         if size == [1, 1] {
-            return Ok(vec![self.generate(nw)?]);
+            return Ok(vec![self.generate_decorated(
+                nw,
+                |x, z| self.load_carved(x, z),
+                || self.carve(nw, None),
+                plan,
+            )?]);
         }
         let load = |x, z| self.load_carved(x, z);
         let targets = match &self.decoration {
-            Decoration::Structures(features, catalog) => {
-                let mut plan = self.structure_plan(catalog);
-                plan.strongholds = self.ring_positions();
-                features
-                    .decorate_structure_rect(
-                        nw,
-                        size,
-                        load,
-                        &plan,
-                        self.sampler.inner(),
-                        &self.registry,
-                        self.structure_profile(),
-                    )?
-                    .into_iter()
-                    .map(|(volume, nests, structures)| (volume, nests, Some(structures)))
-                    .collect::<Vec<_>>()
-            }
+            Decoration::Structures(features, _) => features
+                .decorate_structure_rect(
+                    nw,
+                    size,
+                    load,
+                    plan.expect("structure decoration plan"),
+                    self.sampler.inner(),
+                    &self.registry,
+                    self.structure_profile(),
+                )?
+                .into_iter()
+                .map(|(volume, nests, structures)| (volume, nests, Some(structures)))
+                .collect::<Vec<_>>(),
             Decoration::Features(features) => features
                 .decorate_feature_rect(
                     nw,
@@ -1678,19 +1769,83 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_terrain_requests_share_a_bounded_set_of_inputs() {
-        let cache = Cache::with_capacity(128);
-        let slot = |x| cache.slot(ChunkPos::new(x, 0));
-        let first = slot(0);
-        let second = slot(1);
-        for x in 2..128 {
-            slot(x);
-        }
-        assert!(Arc::ptr_eq(&first, &slot(0)));
-        slot(128);
-        assert!(!Arc::ptr_eq(&second, &slot(1)));
-        assert!(Arc::ptr_eq(&first, &slot(0)));
-        assert_eq!(cache.state.lock().unwrap().entries.len(), 128);
+    fn terrain_cache_evicts_only_the_oldest_input_in_its_shard() {
+        let cache = InputCache::with_capacity(2 * SHARDS);
+        let input = |x: i32| cache.get_or_init(ChunkPos::new(x, 0), || Ok(x)).unwrap();
+        let first = input(0);
+        input(SHARDS as i32);
+        let other_shard = input(1);
+        assert!(Arc::ptr_eq(&first, &input(0)));
+        input(2 * SHARDS as i32);
+        assert!(cache.ready(ChunkPos::new(SHARDS as i32, 0)).is_none());
+        assert!(Arc::ptr_eq(&first, &input(0)));
+        assert!(Arc::ptr_eq(&other_shard, &input(1)));
+    }
+
+    #[test]
+    fn terrain_cache_deduplicates_in_flight_inputs_during_eviction() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let cache = InputCache::with_capacity(SHARDS);
+        let pos = ChunkPos::new(0, 0);
+        let (started_tx, started_rx) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let cache = &cache;
+            let (finish_tx, finish_rx) = mpsc::channel();
+            let owner = scope.spawn(move || {
+                cache
+                    .get_or_init(pos, || {
+                        started_tx.send(()).unwrap();
+                        finish_rx.recv().unwrap();
+                        Ok(42)
+                    })
+                    .unwrap()
+            });
+            started_rx.recv_timeout(timeout).unwrap();
+            for x in 1..=4 {
+                let collision = ChunkPos::new(x * SHARDS as i32, 0);
+                cache.get_or_init(collision, || Ok(x)).unwrap();
+            }
+            let shard = &cache.shards[chunk_cache_shard(pos)];
+            assert!(shard.lock().unwrap().building.contains_key(&pos));
+            assert!(cache.ready(pos).is_none());
+
+            const WAITERS: usize = 8;
+            let waiters = (0..WAITERS)
+                .map(|_| {
+                    scope.spawn(move || {
+                        cache
+                            .get_or_init(pos, || panic!("duplicate input build"))
+                            .unwrap()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let deadline = Instant::now() + timeout;
+            loop {
+                let state = shard.lock().unwrap();
+                // The shard and owner hold two references in addition to the waiters.
+                if Arc::strong_count(&state.building[&pos]) == WAITERS + 2 {
+                    break;
+                }
+                drop(state);
+                assert!(
+                    Instant::now() < deadline,
+                    "callers did not join the input build"
+                );
+                std::thread::yield_now();
+            }
+            finish_tx.send(()).unwrap();
+            let input = owner.join().unwrap();
+            assert_eq!(*input, 42);
+            for waiter in waiters {
+                assert!(Arc::ptr_eq(&input, &waiter.join().unwrap()));
+            }
+            let shard = shard.lock().unwrap();
+            assert!(shard.building.is_empty());
+            assert_eq!(shard.entries.len(), 1);
+        });
     }
 
     #[test]
@@ -1704,20 +1859,17 @@ mod tests {
 
     #[test]
     fn terrain_cache_keeps_a_1024_chunk_working_set() {
-        let cache = Cache::default();
+        let cache = InputCache::default();
         let positions = (0..1024).map(|x| ChunkPos::new(x % 32, x / 32));
-        let slots: Vec<_> = positions.clone().map(|pos| cache.slot(pos)).collect();
-        for (pos, slot) in positions.rev().zip(slots.iter().rev()) {
-            assert!(Arc::ptr_eq(slot, &cache.slot(pos)));
+        for pos in positions.clone() {
+            cache.get_or_init(pos, || Ok(pos)).unwrap();
         }
-        cache.slot(ChunkPos::new(-1, -1));
-        // Reverse-order hits promote the earliest insertion to newest.
-        assert!(Arc::ptr_eq(&slots[0], &cache.slot(ChunkPos::new(0, 0))));
-        assert!(!Arc::ptr_eq(
-            &slots[1023],
-            &cache.slot(ChunkPos::new(31, 31))
-        ));
-        assert_eq!(cache.state.lock().unwrap().entries.len(), 1024);
+        for pos in positions {
+            assert_eq!(cache.ready(pos).as_deref(), Some(&pos));
+        }
+        for shard in &cache.shards {
+            assert_eq!(shard.lock().unwrap().entries.len(), 1024 / SHARDS);
+        }
     }
 
     fn snapshot_generator(preset: BiomePreset, stage: Stage) -> Generator {
@@ -1874,7 +2026,7 @@ mod tests {
                     .map(|_| source)
             })
             .expect("trial chamber in the test area");
-        assert_rect_parity(&generator, ChunkPos::new(start.x - 1, start.z - 1), 3, 3);
+        assert_rect_parity(&generator, ChunkPos::new(start.x - 1, start.z - 1), 4, 4);
     }
 
     #[test]
@@ -1888,7 +2040,7 @@ mod tests {
             ),
             (BiomePreset::End, Stage::EndCities, ChunkPos::new(286, -258)),
         ] {
-            assert_rect_parity(&snapshot_generator(preset, stage), nw, 3, 3);
+            assert_rect_parity(&snapshot_generator(preset, stage), nw, 4, 4);
         }
     }
 
