@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: GPL-3.0-only
+world runtime {
+    use events.{event};
+    use command.{invocation, suggestions};
+    import logging;
+    import text;
+    import global-region-scheduler;
+    import region-scheduler;
+    import entity-scheduler;
+    import async-scheduler;
+    import pdc;
+    import permissions;
+    import item;
+    import inventory;
+    import block;
+    import %world;
+    import entity;
+    import player;
+    import command;
+    import events;
+    import scoreboard;
+    import boss-bar;
+    import server;
+
+    export on-load: func() -> result<_, string>;
+    export on-enable: func() -> result<_, string>;
+    export on-disable: func();
+    export handle-event: func(handler: u64, input: event) -> event;
+    export handle-command: func(handler: u64, input: invocation) -> bool;
+    export handle-tab-complete: func(handler: u64, input: invocation) -> suggestions;
+    /// Finished releases both callbacks for a one-shot or retired task.
+    export handle-task: func(handler: u64, finished: bool);
+}
+
+/// Components with an operator-supplied sidecar may implement runtime alone.
+world plugin {
+    include runtime;
+    use types.{plugin-meta};
+    export metadata: func() -> plugin-meta;
+}

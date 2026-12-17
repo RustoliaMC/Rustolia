@@ -10,10 +10,21 @@ description = "Incremental Rust port of Canvas region threading"
 unsafe_code = "forbid"
 
 [workspace]
-members = ["parity/jvm"]
+members = [
+    "parity/jvm",
+    "crates/rustolia-plugin-api",
+    "crates/rustolia-wasm-host",
+    "examples/rust-plugins/hello-folia",
+]
 resolver = "3"
 
+[workspace.dependencies]
+rustolia-plugin-api = { path = "crates/rustolia-plugin-api" }
+rustolia-wasm-host = { path = "crates/rustolia-wasm-host" }
+
 [dependencies]
+rustolia-plugin-api.workspace = true
+rustolia-wasm-host.workspace = true
 ctrlc = { version = "3.5.4", features = ["termination"] }
 flate2 = "1"
 getrandom = "0.4"

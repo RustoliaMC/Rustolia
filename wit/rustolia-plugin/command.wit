@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface command {
+    use types.{uuid, error};
+    variant command-sender { player(uuid), console }
+    enum argument-type { %string, int, float, %bool, player, %world, block-pos, greedy-string }
+    variant node-kind { literal, argument(argument-type) }
+    /// Parent is an earlier index. Only the root omits it.
+    record node { parent: option<u32>, name: string, kind: node-kind, permission: option<string>, executable: bool }
+    record invocation { sender: command-sender, label: string, args: list<string> }
+    type suggestions = list<string>;
+    register: func(tree: list<node>, handler: u64) -> result<_, error>;
+}

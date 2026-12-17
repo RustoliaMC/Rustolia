@@ -437,6 +437,7 @@ pub struct PlaySettings {
     pub inventory_pickup_events: Option<InventoryPickupEvents>,
     /// Join and quit are delivered on the current player region.
     pub player_events: Option<PlayerEvents>,
+    pub rust_plugins_enabled: bool,
     pub plugin_commands: Option<PluginCommands>,
     pub chat_events: Option<ChatEvents>,
     pub game_rule_events: Option<GameRuleEvents>,
@@ -693,6 +694,7 @@ impl Default for PlaySettings {
             inventory_prepare_events: None,
             inventory_pickup_events: None,
             player_events: None,
+            rust_plugins_enabled: true,
             plugin_commands: None,
             chat_events: None,
             game_rule_events: None,
@@ -915,6 +917,7 @@ impl PlaySettings {
             inventory_prepare_events: None,
             inventory_pickup_events: None,
             player_events: None,
+            rust_plugins_enabled: true,
             plugin_commands: None,
             chat_events: None,
             game_rule_events: None,
@@ -1218,6 +1221,7 @@ pub struct LocalServer {
     world: Arc<World>,
     directory: std::path::PathBuf,
     command_storage: command_storage::Storage,
+    rust_plugins: Option<Arc<crate::rust_plugins::WasmPluginManager>>,
     time: time::Time,
     roster: Roster,
     admission: Option<Arc<Admission>>,
@@ -1465,6 +1469,11 @@ impl LocalServer {
             ));
         let capacity = roster.configure_limit(max_players, root, caps);
         roster.limits.init_idle(settings.player_idle_timeout);
+        let rust_plugins =
+            crate::rust_plugins::PendingPlugins::install(root, &mut settings, || {
+                let online = roster.clone();
+                Arc::new(move || online.snapshots())
+            })?;
         let config_root = settings
             .config_root
             .as_deref()
@@ -1520,6 +1529,35 @@ impl LocalServer {
                 .border
                 .bind(&service, &mounted.world, settings.border_events.clone())?;
         }
+        let rust_plugins = rust_plugins
+            .map(|pending| {
+                pending.start(
+                    roster.entities(),
+                    settings.operators.clone(),
+                    worlds
+                        .active_levels()
+                        .map(|mounted| {
+                            let name = mounted
+                                .directory
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            let world = &mounted.world;
+                            let border = Arc::downgrade(world);
+                            crate::rust_plugins::LiveWorld {
+                                name,
+                                access: world.access(),
+                                rules: world.time.as_ref().unwrap_or(&time).access(world),
+                                border: Box::new(move |tick| {
+                                    Some(border.upgrade()?.border_at(tick))
+                                }),
+                            }
+                        })
+                        .collect(),
+                )
+            })
+            .transpose()?;
         let destinations = worlds.clone();
         let limits = roster.limits.clone();
         let counts = roster.clone();
@@ -1667,6 +1705,10 @@ impl LocalServer {
             result
         };
         let functions = FunctionWorker::start(&worlds, &roster, &time)?;
+        if let Some(plugins) = &rust_plugins {
+            plugins.ready();
+            plugins.serve_mixed_console()?;
+        }
         let network = if dedicated {
             StatusService::with_sessions(
                 listener,
@@ -1685,6 +1727,7 @@ impl LocalServer {
         };
         Ok(Self {
             world: service,
+            rust_plugins,
             directory,
             command_storage: worlds.command_storage.clone(),
             time,
@@ -1701,6 +1744,10 @@ impl LocalServer {
 
     pub fn advancements(&self) -> Option<Arc<crate::advancements::Advancements>> {
         self.world.active_advancements()
+    }
+
+    pub fn rust_plugins(&self) -> Option<&crate::rust_plugins::WasmPluginManager> {
+        self.rust_plugins.as_deref()
     }
 
     pub fn world_access(&self) -> WorldAccess {
@@ -1877,6 +1924,9 @@ impl LocalServer {
             );
         }
         crate::scheduler::TickGuard::with_shutdown(|| {
+            if let Some(plugins) = &self.rust_plugins {
+                plugins.shutdown();
+            }
             after_workers();
             let _save = self
                 .region_save_io

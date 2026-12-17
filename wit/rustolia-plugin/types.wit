@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package rustolia:plugin@0.1.0;
+
+interface types {
+    type uuid = tuple<u64, u64>;
+    record block-pos { x: s32, y: s32, z: s32 }
+    record chunk-pos { x: s32, z: s32 }
+    record vector3 { x: f64, y: f64, z: f64 }
+    record location { %world: uuid, position: vector3, yaw: f32, pitch: f32 }
+    enum game-mode { survival, creative, adventure, spectator }
+    enum difficulty { peaceful, easy, normal, hard }
+    record namespaced-key { namespace: string, key: string }
+    type dimension-id = namespaced-key;
+    variant error { wrong-region, retired, denied, invalid(string), unavailable(string) }
+    record plugin-meta {
+        name: string, version: string, api-version: string, authors: list<string>,
+        description: string, depend: list<string>, soft-depend: list<string>,
+        load-before: list<string>, folia-supported: bool,
+    }
+}

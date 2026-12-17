@@ -126,6 +126,7 @@ pub mod random;
 mod redstone;
 pub mod region;
 pub mod registry;
+pub mod rust_plugins;
 pub mod scheduler;
 pub(crate) mod sculk;
 pub mod server;

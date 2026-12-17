@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface inventory {
+    use types.{error, uuid};
+    use item.{item-stack};
+    use text.{text-component};
+    record view { id: u64, title: text-component, size: u32, viewers: list<uuid> }
+    inspect: func(id: u64) -> result<view, error>;
+    get-slot: func(id: u64, slot: u32) -> result<option<item-stack>, error>;
+    set-slot: func(id: u64, slot: u32, stack: option<item-stack>) -> result<_, error>;
+}

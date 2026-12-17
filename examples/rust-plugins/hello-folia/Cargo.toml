@@ -1,0 +1,19 @@
+[package]
+name = "hello-folia"
+version = "0.1.0"
+license = "GPL-3.0-only"
+edition = "2024"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = ["native"]
+native = ["rustolia-plugin-api/native"]
+wasm = ["rustolia-plugin-api/wasm"]
+
+[dependencies]
+rustolia-plugin-api = { path = "../../../crates/rustolia-plugin-api", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

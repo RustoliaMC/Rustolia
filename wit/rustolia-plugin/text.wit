@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface text {
+    use types.{error};
+    variant content { plain(string), translatable(tuple<string, list<string>>) }
+    flags decorations { bold, italic, underlined, strikethrough, obfuscated }
+    variant click-event { open-url(string), run-command(string), suggest-command(string), copy(string) }
+    variant hover-event { show-text(string), show-item(string), show-entity(string) }
+    record span {
+        value: content, color: option<string>, style: decorations,
+        click: option<click-event>, hover: option<hover-event>,
+    }
+    type text-component = list<span>;
+    from-mini-message: func(input: string) -> result<text-component, error>;
+    to-mini-message: func(value: text-component) -> string;
+    from-json: func(input: string) -> result<text-component, error>;
+    to-json: func(value: text-component) -> string;
+}

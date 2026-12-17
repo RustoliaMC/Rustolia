@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-only
+interface scoreboard {
+    use types.{uuid, error};
+    use text.{text-component};
+    assign: func(player: uuid, board: string) -> result<_, error>;
+    objective: func(board: string, name: string, title: text-component) -> result<_, error>;
+    set-score: func(board: string, objective: string, entry: string, score: s32) -> result<_, error>;
+    team: func(board: string, name: string, members: list<string>) -> result<_, error>;
+    remove: func(board: string) -> result<_, error>;
+}
