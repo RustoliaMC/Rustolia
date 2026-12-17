@@ -87,10 +87,13 @@ fn read_yaml<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match fs::read_to_string(path) {
         Ok(contents) => serde_saphyr::from_str::<Option<T>>(&contents)
             .map(Option::unwrap_or_default)
-            .map_err(|_| {
+            .map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Invalid forwarding configuration in {}", path.display()),
+                    format!(
+                        "Invalid forwarding configuration in {}: {error}",
+                        path.display()
+                    ),
                 )
             }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
@@ -146,7 +149,8 @@ impl ProxyForwarding {
             Self::Velocity { secret, .. } => {
                 let mut id = [0; 4];
                 getrandom::fill(&mut id).map_err(io::Error::other)?;
-                let query = VelocityQuery::new(u32::from_be_bytes(id), MODERN_LAZY_SESSION)?;
+                let query =
+                    VelocityQuery::new(u32::from_be_bytes(id) & 0x7fff_ffff, MODERN_LAZY_SESSION)?;
                 let packet = query.packet();
                 connection.send(packet.id, &packet.payload)?;
                 connection
@@ -651,5 +655,91 @@ mod tests {
             "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn loads_full_paper_global_yaml_and_populates_play_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_paper_config(
+            root,
+            r#"_version: 31
+chunk-loading-advanced:
+  auto-config-send-distance: true
+messages:
+  kick:
+    connection-throttle: Connection throttled! Please wait before reconnecting.
+proxies:
+  bungee-cord:
+    online-mode: true
+  proxy-protocol: false
+  velocity:
+    enabled: true
+    online-mode: true
+    secret: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+spam-limiter:
+  incoming-packet-threshold: 300
+"#,
+        );
+        let properties =
+            crate::properties::ServerProperties::from_bytes(b"online-mode=false\n").unwrap();
+        let settings = crate::play::PlaySettings::from_config_at(
+            &properties,
+            &crate::config::CanvasConfig::default(),
+            root,
+        )
+        .unwrap();
+        assert!(
+            settings.proxy_forwarding
+                == ProxyForwarding::Velocity {
+                    secret: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                        .into(),
+                    online_mode: true,
+                }
+        );
+    }
+
+    #[test]
+    fn forward_login_sends_non_negative_java_transaction_id() {
+        struct Capture {
+            written: Vec<u8>,
+        }
+        impl Read for Capture {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+        }
+        impl Write for Capture {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.written.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let forwarding = ProxyForwarding::Velocity {
+            secret: SECRET.into(),
+            online_mode: true,
+        };
+        for _ in 0..32 {
+            let mut conn = Connection::new(Capture {
+                written: Vec::new(),
+            });
+            assert!(forwarding.forward_login(&mut conn, HOST, NAME).is_err());
+            let written = conn.into_inner().written;
+            let mut reader = Connection::new(Cursor::new(written));
+            let query = reader.receive().unwrap();
+            assert_eq!(query.id, QUERY_ID);
+            let mut body = query.payload.as_slice();
+            let tx_id = varint(&mut body, 5).unwrap();
+            assert!(
+                tx_id <= i32::MAX as u32,
+                "transaction id {tx_id} must fit positive Java int"
+            );
+            assert_eq!(read_string(&mut body, 256).unwrap(), VELOCITY_CHANNEL);
+            assert_eq!(body, &[MODERN_LAZY_SESSION]);
+        }
     }
 }

@@ -632,7 +632,10 @@ pub extern "C" fn rustolia_live_run_debug(
             .as_ref()
             .map_or(std::path::Path::new(&root), |world| world.directory());
         let config_root = std::env::var_os("RUSTOLIA_PLUGIN_CONFIG").map(std::path::PathBuf::from);
-        let defaults = config_root.as_deref().or_else(|| directory.parent())?;
+        let defaults = config_root
+            .as_deref()
+            .or(dedicated_root.as_deref())
+            .or_else(|| directory.parent())?;
         let mut config = rustolia::config::CanvasConfig::load(defaults)
             .inspect_err(|err| eprintln!("Live Canvas configuration failed: {err}"))
             .ok()?;
@@ -923,6 +926,25 @@ pub extern "C" fn rustolia_live_run_debug(
         settings.config_root = config_root;
         let permissions = settings.player_permissions.clone();
         let is_dedicated = dedicated_world.is_some();
+        if is_dedicated {
+            match &settings.proxy_forwarding {
+                rustolia::protocol::proxy::ProxyForwarding::None => {}
+                rustolia::protocol::proxy::ProxyForwarding::Velocity { .. } => {
+                    println!("Proxy forwarding: Velocity (modern)");
+                }
+                rustolia::protocol::proxy::ProxyForwarding::BungeeCord => {
+                    println!("Proxy forwarding: BungeeCord (legacy)");
+                    eprintln!("Warning: Restrict backend access to the trusted BungeeCord proxy");
+                }
+            }
+            if dedicated.as_ref().is_some_and(|p| p.online_mode)
+                && settings.proxy_forwarding != rustolia::protocol::proxy::ProxyForwarding::None
+            {
+                eprintln!(
+                    "Warning: Proxy forwarding handles login authentication; set backend online-mode=false"
+                );
+            }
+        }
         let server = match dedicated_world {
             Some(world) => LocalServer::with_properties(world, registry.clone(), settings),
             None => start_server(directory, registry.clone(), settings),

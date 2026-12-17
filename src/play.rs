@@ -991,6 +991,7 @@ impl PlaySettings {
             disable_chat_verification_order: config.server.chat.disable_chat_verification_order,
             max_world_size: properties.max_world_size,
             player_idle_timeout: properties.player_idle_timeout,
+            proxy_forwarding: ProxyForwarding::load(root)?,
             verifier: if properties.online_mode {
                 Some(Arc::new(
                     crate::protocol::online::MinecraftSessionVerifier::new(
