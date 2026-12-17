@@ -2,6 +2,7 @@
 //! order matters because its RNG tests every side of each registered leaf.
 mod azalea;
 pub(super) use azalea::Azalea;
+mod edges;
 mod woodlands;
 use super::*;
 use crate::registry::RegistrySnapshot;
@@ -393,6 +394,7 @@ impl Tree {
     // exposed voxel faces in Java's three axis cycles, without recursively
     // notifying the next block down.
     fn shape_edges(&self, grid: &mut Grid, low: Pos, high: Pos, shape: &HashSet<Pos>) {
+        let mut ticks = edges::Pending::for_run(grid.generation_floors);
         for [a, b, c] in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
             let mut pos = low;
             for i in low[a]..=high[a] {
@@ -426,6 +428,9 @@ impl Tree {
                             }
                             self.check_vine(grid, prev);
                             let [inside, outside] = if full { [pos, prev] } else { [prev, pos] };
+                            if let Some(pending) = &mut ticks {
+                                pending.face(self, grid, inside, outside);
+                            }
                             self.carpet.update(self, grid, inside);
                             self.carpet.update(self, grid, outside);
                         }

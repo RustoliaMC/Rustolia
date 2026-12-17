@@ -67,6 +67,14 @@ if an earlier feature raises the live floor. Using the later floor for
 the ore height test can change the number of random draws. Magma placements
 also mark the position immediately above, preserving the insertion order.
 
+For each new tree, [exposed faces](src/terrain/ore/vegetation/tree/edges.rs)
+visit the occupied block first and its neighbor second. In bound terrain
+the two visits can request a leaf, sand or gravel tick and a separate
+fluid tick. A waterlogged leaf at distance one from a log still requests
+water. The saved generation queues keep the first request at each
+position for each registry key, with delay zero. The full frozen square
+still differs in tree placement, tick membership and order.
+
 Rustolia still plans decoration windows, applies features, promotes chunks,
 runs lighting and activation, dispatches callbacks and saves on its usual
 paths. Ordered terrain offsets precede feature postprocessing, including
