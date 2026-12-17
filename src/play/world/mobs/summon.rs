@@ -332,13 +332,13 @@ impl Simulation {
         ) {
             mob.villager.set_dimension(self.dimension)?;
         }
-        // Import user values only into retained fields. The normal living
-        // entity codec validates species-specific constraints and references.
+        // The living entity codec validates managed fields and retains opaque
+        // user data alongside them.
         if let Some(uuid) = uuid {
             mob.uuid = uuid;
         }
         if fields.get("attributes").is_some() {
-            mob.attributes = crate::attributes::Attributes::load(fields, false)?;
+            mob.attributes = Mob::load_attributes(fields)?;
             if kind == Kind::Shulker && mob.attributes.take_covered()? {
                 mob.brain.covered = true;
             }
@@ -346,8 +346,7 @@ impl Simulation {
         }
         let mut saved = mob.save();
         for (key, value) in fields.iter() {
-            let key = key.to_string_lossy();
-            let tag = match key.as_str() {
+            let tag = match key.to_string_lossy().as_str() {
                 "BatFlags" if kind == Kind::Bat => Tag::Byte(number(value)? as i8),
                 "ExplosionPower" if kind == Kind::Ghast => Tag::Byte(number(value)? as i8),
                 "CanPickUpLoot" | "GotFish" if kind == Kind::Dolphin => {
@@ -376,57 +375,10 @@ impl Simulation {
                 "Health" => {
                     Tag::Float((number(value)?.min(f64::from(mob.max_health())) as f32).to_bits())
                 }
-                "attributes" => continue, // already applied before Health
-                "locator_bar_icon" => value.clone(),
                 "Fire" | "Air" | "HurtTime" => Tag::Short(number(value)? as i16),
-                "Tags"
-                | "CustomName"
-                | "CustomNameVisible"
-                | "Johnny"
-                | "NoAI"
-                | "Silent"
-                | "Invulnerable"
-                | "NoGravity"
-                | "Glowing"
-                | "PersistenceRequired"
-                | "TicksFrozen"
-                | "PortalCooldown"
-                | "equipment"
-                | "active_effects"
-                | "AbsorptionAmount"
-                | "LeftHanded"
-                | "IsBaby"
-                | "Age"
-                | "AgeLocked"
-                | "ForcedAge"
-                | "InLove"
-                | "variant"
-                | "Color"
-                | "sheared"
-                | "Sheared"
-                | "Size"
-                | "EggLayTime"
-                | "IsChickenJockey"
-                | "PlayerCreated"
-                | "Variant"
-                | "FromBucket"
-                | "type"
-                | "PuffState"
-                | "Peek"
-                | "AttachFace"
-                | "DespawnDelay"
-                | "powered"
-                | "ignited"
-                | "Fuse"
-                | "ExplosionRadius" => value.clone(),
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("unsupported summon field {key}"),
-                    ));
-                }
+                _ => value.clone(),
             };
-            saved.insert(key.as_str(), tag);
+            saved.insert(key.clone(), tag);
         }
         let mut mob = Mob::load(mob.id, &saved)?;
         mob.baby_speed = self.baby_zombie_movement_modifier;
@@ -617,8 +569,9 @@ impl World {
         pos: [f64; 3],
     ) -> io::Result<i32> {
         let name = entity.id.as_str();
-        let simple_mob = entity.data.is_none() && Kind::from_id(name).is_some();
-        if self.copied() && !(self.in_place_java() && simple_mob)
+        let living_mob = Kind::from_id(name).is_some();
+        let mounted = self.in_place_java();
+        if self.copied() && !(mounted && living_mob)
             || !game::allowed(pos)
             || !self
                 .dimension()
@@ -627,12 +580,19 @@ impl World {
         {
             return Err(invalid("summon position outside writable world"));
         }
-        if simple_mob {
+        if living_mob && entity.data.is_none() {
             return self.summon(view, name, pos);
         }
         let mut data = entity.data.as_deref().cloned().unwrap_or_default();
         if name == "minecraft:lightning_bolt" && data.is_empty() {
             return self.summon_lightning(view, pos);
+        }
+        if mounted
+            && data.get("Passengers").is_some_and(
+                |passengers| !matches!(passengers, Tag::List(entries) if entries.is_empty()),
+            )
+        {
+            return Err(invalid("mounted Java summon requires a standalone mob"));
         }
         let pose = pose(pos, &mut data)?;
         let key = pose.chunk();
@@ -645,9 +605,10 @@ impl World {
         let name = entity.id.clone();
         self.call(view.center, move |chunks| {
             if !live.owns(key)
-                || chunks
-                    .get(&key)
-                    .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
+                || chunks.get(&key).is_none_or(|c| {
+                    !c.editable || !mounted && c.copied || c.writing.strong_count() != 0
+                })
+                || ground.get().is_some_and(|g| !g.writable_entities(key))
             {
                 return Err(invalid("summon position is not writable"));
             }

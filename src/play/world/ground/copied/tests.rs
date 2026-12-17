@@ -392,7 +392,7 @@ fn protected_stacks_mounts_and_external_markers_survive_a_neighbor_edit() {
         stack.insert(
             "components",
             Tag::Compound(
-                [("minecraft:custom_data", Tag::Compound(Compound::new()))]
+                [("fixture:unsupported_component", Tag::Int(1))]
                     .into_iter()
                     .collect(),
             ),
@@ -412,7 +412,10 @@ fn protected_stacks_mounts_and_external_markers_survive_a_neighbor_edit() {
             "Paper.ExpData",
             Tag::Compound([("plugin:reward", Tag::Int(99))].into_iter().collect()),
         );
+        let custom_data = Tag::List(vec![Tag::IntArray(vec![17, 42])]);
+        custom_orb.insert("fixture:orb", custom_data.clone());
         let mut active = item(1, -1., 0.).to_nbt().unwrap();
+        active.insert("fixture:item", custom_data);
         active.insert("Paper.SpawnReason", Tag::String("CUSTOM".into()));
         let mut neighbor = chunk(external, [item(6, -22., 0.).to_nbt().unwrap()]);
         neighbor.insert("fixture:large", Tag::ByteArray(vec![47; 1024 * 1024]));
@@ -439,7 +442,9 @@ fn protected_stacks_mounts_and_external_markers_survive_a_neighbor_edit() {
     assert_eq!(items.len(), 1);
     let ground = world.ground.get().unwrap();
     assert!(!ground.copied.as_ref().unwrap().writable(external));
-    assert!(world.drops(WEST, 0).orbs.is_empty());
+    let mut orb = world.drops(WEST, 0).orbs.into_values().next().unwrap();
+    assert_eq!(orb.uuid(), [8; 16]);
+    assert!(!ground.copied.as_ref().unwrap().protects(orb.uuid()));
     let mut item = items.into_values().next().unwrap();
     assert_eq!(item.uuid(), [1; 16]);
     item.set_pickup_delay(45);
@@ -449,15 +454,36 @@ fn protected_stacks_mounts_and_external_markers_survive_a_neighbor_edit() {
         .unwrap()
         .items
         .insert(WEST, Arc::new(vec![item]));
+    orb.arrive_portal(crate::auxiliary::EntityPose {
+        pos: [-6., 64., 8.5],
+        ..Default::default()
+    });
+    ground
+        .state
+        .lock()
+        .unwrap()
+        .orbs
+        .insert(WEST, Arc::new(vec![orb]));
     world.save_ground().unwrap();
     let result = fixture.read(WEST);
-    for id in [2, 3, 4, 5, 8] {
+    for id in [2, 3, 4, 5] {
         assert_eq!(original.record_nbt([id; 16]), result.record_nbt([id; 16]));
     }
     assert_eq!(
         result.record_nbt([1; 16]).unwrap().get("PickupDelay"),
         Some(&Tag::Short(45))
     );
+    let dropped = result.record_nbt([1; 16]).unwrap();
+    assert_eq!(
+        dropped.get("fixture:item"),
+        original.record_nbt([1; 16]).unwrap().get("fixture:item")
+    );
+    let orb = result.record_nbt([8; 16]).unwrap();
+    assert_eq!(orb.get("PortalCooldown"), Some(&Tag::Int(300)));
+    let original_orb = original.record_nbt([8; 16]).unwrap();
+    for key in ["fixture:orb", "Paper.ExpData"] {
+        assert_eq!(orb.get(key), original_orb.get(key));
+    }
     assert_eq!(fs::read(sidecar).unwrap(), side_bytes);
     assert_eq!(fs::read(fixture.path(EAST)).unwrap(), before);
     assert_eq!(fixture.read(external).entity_count(), 1);

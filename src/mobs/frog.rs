@@ -113,7 +113,11 @@ impl Frog {
                 };
                 self.jump_cooldown = ticks;
             }
-            if self.memories() != *brain {
+            if !super::saved::matches_brain(
+                brain,
+                &self.memories(),
+                &["minecraft:is_pregnant", "minecraft:long_jump_cooling_down"],
+            ) {
                 return Err(invalid("unsupported frog memories"));
             }
         }

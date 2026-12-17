@@ -248,7 +248,12 @@ fn skeleton_freezing_countdown_reset_and_saved_fields() -> io::Result<()> {
     assert!(Mob::load(3, &tag).is_err());
     tag.insert("StrayConversionTime", Tag::Int(0));
     tag.insert("id", Tag::String("minecraft:stray".into()));
-    assert!(Mob::load(3, &tag).is_err());
+    let stray = Mob::load(3, &tag)?;
+    assert_eq!((stray.affliction_time, stray.conversion_time), (0, None));
+    let saved = stray.save();
+    for key in ["FreezingTime", "StrayConversionTime"] {
+        assert_eq!(saved.get(key), tag.get(key));
+    }
     Ok(())
 }
 

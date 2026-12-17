@@ -112,17 +112,14 @@ impl Armadillo {
         let Some(Tag::Compound(memories)) = brain.get("memories") else {
             return Err(invalid("invalid armadillo memories"));
         };
-        if brain.len() != 1 || memories.len() > 1 {
-            return Err(invalid("unsupported armadillo memory"));
-        }
-        if !memories.is_empty() {
-            let Some(Tag::Compound(entry)) = memories.get(DANGER) else {
-                return Err(invalid("unknown armadillo memory"));
+        if let Some(entry) = memories.get(DANGER) {
+            let Tag::Compound(entry) = entry else {
+                return Err(invalid("invalid armadillo memory"));
             };
             let Some(&Tag::Long(ticks @ 0..=80)) = entry.get("ttl") else {
                 return Err(invalid("invalid armadillo danger lifetime"));
             };
-            if entry.len() != 2 || entry.get("value") != Some(&Tag::Byte(1)) {
+            if entry.get("value") != Some(&Tag::Byte(1)) {
                 return Err(invalid("invalid armadillo danger flag"));
             }
             self.danger = ticks as u8;

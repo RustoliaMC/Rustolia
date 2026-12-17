@@ -212,7 +212,7 @@ mod tests {
     #[test]
     #[ignore = "requires the Canvas registry snapshot"]
     fn mounted_java_adopts_living_mobs_and_preserves_unknown_entities() -> io::Result<()> {
-        use crate::auxiliary::{EntityChunk, EntityPose};
+        use crate::auxiliary::{EntityChunk, EntityPose, EntityRecord};
         use crate::mobs::{Kind, Mob};
         use crate::player_data::Item;
         use crate::trading::Offer;
@@ -276,9 +276,15 @@ mod tests {
         let zombie = Mob::new(3, Kind::Zombie, pose(12.5), true)?;
         let mut zombie_tag = zombie.save();
         zombie_tag.insert("SomeModData", Tag::String("keep-me".into()));
+        let custom_compound = Tag::Compound([("Score", Tag::Int(42))].into_iter().collect());
+        zombie_tag.insert("CustomCompound", custom_compound.clone());
+        let unknown_uuid = [0x71; 16];
+        let mut unknown = EntityRecord::create("somemod:unknown_entity", unknown_uuid, pose(2.5))?;
+        unknown.insert("CustomCompound", custom_compound.clone());
         let mut entities = EntityChunk::new(pos);
         entities.insert(villager_tag.clone())?;
         entities.insert(zombie_tag.clone())?;
+        entities.insert(unknown.clone())?;
         entities.insert(golem.save())?;
         let directory = root.join("entities");
         fs::create_dir(&directory)?;
@@ -304,7 +310,7 @@ mod tests {
                 .iter()
                 .flat_map(|group| group.iter())
                 .collect::<Vec<_>>();
-            assert_eq!(active.len(), 2);
+            assert_eq!(active.len(), 3);
             let farmer = active.iter().find(|mob| mob.uuid == villager.uuid).unwrap();
             assert_eq!(farmer.villager.profession, "minecraft:farmer");
             assert_eq!(farmer.villager.level, 2);
@@ -312,11 +318,20 @@ mod tests {
             assert_eq!(farmer.save().get("Offers"), villager_tag.get("Offers"));
             let iron = active.iter().find(|mob| mob.uuid == golem.uuid).unwrap();
             assert!(iron.golem.player_created);
-            assert_eq!(iron.health, health);
-            assert!(!active.iter().any(|mob| mob.uuid == zombie.uuid));
-            iron.id
+            assert_eq!(iron.health, 100.);
+            let live = active.iter().find(|mob| mob.uuid == zombie.uuid).unwrap();
+            assert_eq!(live.health, health);
+            let saved = live.save();
+            for key in ["SomeModData", "CustomCompound"] {
+                assert_eq!(saved.get(key), zombie_tag.get(key));
+            }
+            let ground = world.ground.get().unwrap();
+            assert!(ground.has_identity(unknown_uuid));
+            assert!(!ground.has_identity(zombie.uuid));
+            live.id
         };
         let mut checkpoint_bytes = None;
+        let mut health = 20.;
         for round in 0..2 {
             let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
             assert!(world.in_place_java());
@@ -343,16 +358,16 @@ mod tests {
             };
             world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
 
-            let iron = check(&world, if round == 0 { 100. } else { 93. });
+            let zombie_id = check(&world, health);
             if let Some(view) = view {
                 let (hit, _) = world
                     .hit_mob(
                         &view,
                         crate::play::world::Hit {
-                            entity: iron,
+                            entity: zombie_id,
                             player: 1,
                             uuid: villager.uuid,
-                            eye: golem.pose.pos,
+                            eye: zombie.pose.pos,
                             reach: 3.,
                             damage: 7.,
                             knockback: [0.; 2],
@@ -364,7 +379,9 @@ mod tests {
                     )?
                     .unwrap();
                 assert!(hit.hurt);
-                check(&world, 93.);
+                assert!(hit.lost > 0.);
+                health -= hit.lost;
+                check(&world, health);
             }
             world.save_ground_and_chunks(crate::play::PearlSave::All)?;
             let bytes = fs::read(directory.join("r.0.0.mca"))?;
@@ -372,7 +389,15 @@ mod tests {
                 assert_eq!(fs::read(directory.join("r.0.0.mca"))?, previous);
             }
             let disk = read_entities()?;
-            assert_eq!(disk.entity_count(), 3);
+            assert_eq!(disk.entity_count(), 4);
+            assert_eq!(
+                disk.entities()
+                    .iter()
+                    .map(|e| e.uuid)
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                4
+            );
             let Some(Tag::List(records)) = disk.as_nbt().get("Entities") else {
                 panic!("missing entity records");
             };
@@ -383,19 +408,24 @@ mod tests {
                 };
                 fields
             };
-            let [farmer, unknown, iron] = [villager.uuid, zombie.uuid, golem.uuid].map(by_uuid);
-            for (saved, original) in [(farmer, &villager_tag), (unknown, &zombie_tag)] {
+            let [farmer, opaque, iron, saved_zombie] =
+                [villager.uuid, unknown_uuid, golem.uuid, zombie.uuid].map(by_uuid);
+            for (saved, original) in [(farmer, &villager_tag), (opaque, &unknown)] {
                 assert_eq!(
                     nbt::write_file(saved).map_err(io::Error::other)?,
                     nbt::write_file(original).map_err(io::Error::other)?
                 );
             }
             assert_eq!(
-                unknown.get("SomeModData"),
+                saved_zombie.get("SomeModData"),
                 Some(&Tag::String("keep-me".into()))
             );
+            assert_eq!(saved_zombie.get("CustomCompound"), Some(&custom_compound));
+            assert_eq!(
+                saved_zombie.get("Health"),
+                Some(&Tag::Float(health.to_bits()))
+            );
             assert_eq!(iron.get("PlayerCreated"), Some(&Tag::Byte(1)));
-            assert_eq!(iron.get("Health"), Some(&Tag::Float(93_f32.to_bits())));
             assert!(!root.join("rustolia.mobs.dat").exists());
             assert_eq!(fs::read(&level_path)?, level_bytes);
             assert_eq!(fs::read(&lock_path)?, lock_bytes);
@@ -407,7 +437,7 @@ mod tests {
                     .mob_snapshot(pos)
                     .iter()
                     .flat_map(|group| group.iter())
-                    .any(|mob| mob.uuid == villager.uuid && mob.ticks > villager.ticks)
+                    .any(|mob| mob.uuid == zombie.uuid && mob.ticks > zombie.ticks)
                 {
                     assert!(Instant::now() < deadline, "mounted mobs did not tick");
                     std::thread::sleep(Duration::from_millis(10));
@@ -415,6 +445,101 @@ mod tests {
             }
             executor.shutdown().unwrap();
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn in_place_java_summon_custom_nbt_persists_live_mob() -> io::Result<()> {
+        use crate::auxiliary::EntityChunk;
+        use crate::commands::{Command, CommandSet};
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::rename(
+            crate::play::world::tests::java_world(root),
+            root.join("region"),
+        )?;
+        let settings = PlaySettings::default();
+        let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+            VANILLA_SNAPSHOT,
+        ))?);
+        let roster = crate::play::Roster::default();
+        let open = || {
+            let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
+            world.registry = Some(registry.clone());
+            world.time = Some(crate::play::time::Time::start(
+                root, &registry, &world, None,
+            )?);
+            world.install_ground(
+                root,
+                registry.clone(),
+                settings.drop_settings,
+                settings.orb_settings,
+            )?;
+            Ok::<_, io::Error>((world, executor))
+        };
+        let pos = ChunkPos::new(-1, 0);
+        let origin = [-6.5, 64., 8.5];
+        let custom = Tag::String("hello".into());
+        let uuid = {
+            let (world, executor) = open()?;
+            assert!(world.in_place_java());
+            let (view, _) = world.watch(pos)?;
+            let control = world.live.control(pos).unwrap();
+            control.post(crate::tick::Action::Pause).unwrap();
+            world.call(pos, |_| ())?;
+            world.call(pos, |_| ())?;
+            assert!(control.is_frozen());
+            world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+
+            let Command::Summon { entity, pos: at } = CommandSet::all()
+                .parse(
+                    r#"/summon minecraft:zombie ~ ~ ~ {CustomTag:"hello",Health:12.0f}"#,
+                    origin,
+                    &registry,
+                )
+                .unwrap()
+            else {
+                panic!("expected a summon command");
+            };
+            let id = world.summon_command(&view, &entity, at)?;
+            let mobs = world.mob_snapshot(pos);
+            let mob = mobs
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.id == id)
+                .unwrap();
+            assert_eq!(mob.health, 12.);
+            assert_eq!(mob.save().get("CustomTag"), Some(&custom));
+            world.save_ground_and_chunks(crate::play::PearlSave::All)?;
+            executor.shutdown().unwrap();
+            mob.uuid
+        };
+
+        let raw = RegionFile::open(root.join("entities"), pos.into())?
+            .read(pos)?
+            .unwrap();
+        let disk = EntityChunk::from_nbt(
+            pos,
+            nbt::read_file(&raw, nbt::Limits::uncompressed()).map_err(io::Error::other)?,
+        )?;
+        assert_eq!(disk.entity_count(), 1);
+        let saved = disk.record_nbt(uuid).unwrap();
+        assert_eq!(saved.get("Health"), Some(&Tag::Float(12_f32.to_bits())));
+        assert_eq!(saved.get("CustomTag"), Some(&custom));
+        let (world, executor) = open()?;
+        world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+        let mobs = world.mob_snapshot(pos);
+        let mob = mobs
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.uuid == uuid)
+            .unwrap();
+        assert_eq!(mob.health, 12.);
+        assert_eq!(mob.save().get("CustomTag"), Some(&custom));
+        assert!(!root.join("rustolia.mobs.dat").exists());
+        executor.shutdown().unwrap();
         Ok(())
     }
 

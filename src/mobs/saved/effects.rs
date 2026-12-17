@@ -7,10 +7,43 @@ use crate::effects::ActiveEffects;
 pub(super) const ACTIVE: &str = "active_effects";
 pub(super) const ABSORPTION: &str = "AbsorptionAmount";
 
+fn project_layer(fields: &Compound, root: bool) -> Compound {
+    let mut layer = overlay::project(
+        fields,
+        &[
+            "amplifier",
+            "duration",
+            "ambient",
+            "show_particles",
+            "show_icon",
+        ],
+    );
+    if root && let Some(id) = fields.get("id") {
+        layer.insert("id", id.clone());
+    }
+    if let Some(child) = fields.get("hidden_effect") {
+        let child = match child {
+            Tag::Compound(child) => Tag::Compound(project_layer(child, false)),
+            _ => child.clone(),
+        };
+        layer.insert("hidden_effect", child);
+    }
+    layer
+}
+
 pub(super) fn read(tag: &Compound) -> io::Result<ActiveEffects> {
     let mut effects = match tag.get(ACTIVE) {
         None => ActiveEffects::default(),
-        Some(Tag::List(rows)) => ActiveEffects::parse(rows)?,
+        Some(Tag::List(rows)) => {
+            let managed = rows
+                .iter()
+                .map(|row| match row {
+                    Tag::Compound(fields) => Tag::Compound(project_layer(fields, true)),
+                    _ => row.clone(),
+                })
+                .collect::<Vec<_>>();
+            ActiveEffects::parse(&managed)?
+        }
         Some(_) => return Err(invalid("invalid mob effect list")),
     };
     if let Some(tag) = tag.get(ABSORPTION) {
@@ -77,7 +110,7 @@ mod tests {
     }
 
     #[test]
-    fn mob_checkpoint_rejects_unknown_duplicate_and_invalid_effect_state() -> io::Result<()> {
+    fn mob_checkpoint_retains_extra_effect_fields_and_rejects_invalid_state() -> io::Result<()> {
         let mut tag = Mob::new(1, Kind::Pig, EntityPose::default(), false)?.save();
         for amount in [
             Tag::Int(0),
@@ -96,7 +129,17 @@ mod tests {
         Mob::load(2, &tag)?;
         tag.insert(ACTIVE, Tag::List(vec![effect.clone(), effect]));
         assert!(Mob::load(2, &tag).is_err());
-        row.insert("unsupported", Tag::Byte(1));
+        row.insert("custom", Tag::Byte(1));
+        tag.insert(ACTIVE, Tag::List(vec![Tag::Compound(row.clone())]));
+        let saved = Mob::load(2, &tag)?.save();
+        let Some(Tag::List(rows)) = saved.get(ACTIVE) else {
+            panic!("missing saved effects");
+        };
+        let [Tag::Compound(effect)] = rows.as_slice() else {
+            panic!("expected one saved effect");
+        };
+        assert_eq!(effect.get("custom"), Some(&Tag::Byte(1)));
+        row.insert("duration", Tag::Short(1));
         tag.insert(ACTIVE, Tag::List(vec![Tag::Compound(row)]));
         assert!(Mob::load(2, &tag).is_err());
         Ok(())

@@ -266,7 +266,14 @@ impl Fish {
                         };
                         self.playing_dead = ticks as u8;
                     }
-                    if self.axolotl_brain() != *brain {
+                    if !super::saved::matches_brain(
+                        brain,
+                        &self.axolotl_brain(),
+                        &[
+                            "minecraft:has_hunting_cooldown",
+                            "minecraft:play_dead_ticks",
+                        ],
+                    ) {
                         return Err(invalid("unsupported axolotl memories"));
                     }
                 }

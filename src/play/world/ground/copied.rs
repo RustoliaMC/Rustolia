@@ -148,14 +148,15 @@ fn orb_origin(value: &Tag) -> bool {
                     | "GRINDSTONE"
                     | "UNKNOWN"
             ),
-            _ => false,
+            ("source" | "trigger" | "reason", _) => false,
+            _ => true,
         },
     )
 }
 
 fn standalone(entity: &EntityRecord, root: &Compound) -> bool {
-    // An unsupported root can hold data that must survive a pickup, merge
-    // or despawn. Leave it entirely in the file, including plugin metadata.
+    // Ground codecs carry opaque root tags through checkpoints. Keep entities
+    // whose base state requires unsupported simulation behavior in the file.
     let state = &entity.state;
     if !entity.passengers.is_empty()
         || !entity.persist
@@ -174,50 +175,7 @@ fn standalone(entity: &EntityRecord, root: &Compound) -> bool {
     {
         return false;
     }
-    root.iter()
-        .all(|(name, value)| match name.to_string_lossy().as_str() {
-            "id"
-            | "UUID"
-            | "Pos"
-            | "Motion"
-            | "Rotation"
-            | "OnGround"
-            | "fall_distance"
-            | "Fire"
-            | "Air"
-            | "Invulnerable"
-            | "PortalCooldown"
-            | "invulnerable_time"
-            | "WorldUUIDLeast"
-            | "WorldUUIDMost"
-            | "Bukkit.updateLevel"
-            | "Bukkit.persist"
-            | "Bukkit.visibleByDefault"
-            | "Bukkit.invisible"
-            | "Bukkit.MaxAirSupply"
-            | "Spigot.ticksLived"
-            | "NoGravity"
-            | "CustomNameVisible"
-            | "Silent"
-            | "Glowing"
-            | "TicksFrozen"
-            | "Tags"
-            | "Paper.OriginWorld"
-            | "Paper.Origin"
-            | "Paper.SpawnReason"
-            | "Paper.FromMobSpawner"
-            | "Paper.FromNetherPortal"
-            | "Paper.FreezeLock"
-            | "Health"
-            | "Age"
-            | "Passengers" => true,
-            "Item" | "PickupDelay" | "Thrower" | "Owner" | "Paper.FrictionState" => {
-                entity.id == "minecraft:item"
-            }
-            "Value" | "Count" => entity.id == "minecraft:experience_orb",
-            "Paper.ExpData" => entity.id == "minecraft:experience_orb" && orb_origin(value),
-            _ => false,
-        })
+    entity.id != "minecraft:experience_orb" || root.get("Paper.ExpData").is_none_or(orb_origin)
 }
 
 // A few loaders project a subset of a compound (for example VillagerData).
@@ -367,14 +325,18 @@ impl Copied {
                         else {
                             continue;
                         };
-                        let raw = encode(&item.to_nbt()?)?;
+                        let Ok(raw) = encode(&item.to_nbt()?) else {
+                            continue;
+                        };
                         store.state.get_mut().unwrap().add_item(item);
                         raw
                     } else {
                         let Ok(orb) = Orb::from_nbt(store.id()?, fields) else {
                             continue;
                         };
-                        let raw = encode(&orb.to_nbt()?)?;
+                        let Ok(raw) = encode(&orb.to_nbt()?) else {
+                            continue;
+                        };
                         store.state.get_mut().unwrap().add_orb(orb);
                         raw
                     };

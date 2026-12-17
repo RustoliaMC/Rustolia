@@ -231,11 +231,14 @@ impl Mob {
             _ => return Err(bad()),
         };
         if tag.get("drop_chances").is_some()
-            || tag.get("Brain")
-                != Some(&liked(
+            || !matches_brain(
+                tag.get("Brain").expect("validated allay brain"),
+                &liked(
                     self.allay.liked,
                     self.allay.listener.as_deref().and_then(|l| l.liked),
-                ))
+                ),
+                &["minecraft:liked_player", LOCATION, TICKS],
+            )
             || tag.get("equipment") != self.equipment().as_ref()
             || self.allay.held.is_some() != self.allay.liked.is_some()
         {

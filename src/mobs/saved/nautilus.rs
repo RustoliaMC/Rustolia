@@ -109,7 +109,19 @@ impl Mob {
             "equipment",
             "drop_chances",
         ] {
-            if canonical.get(key) != tag.get(key) {
+            let valid = match (tag.get(key), canonical.get(key)) {
+                (Some(original), Some(saved)) if key == "Brain" => matches_brain(
+                    original,
+                    saved,
+                    &[
+                        "minecraft:attack_target_cooldown",
+                        "minecraft:charge_cooldown_ticks",
+                        "minecraft:angry_at",
+                    ],
+                ),
+                (original, saved) => original == saved,
+            };
+            if !valid {
                 return Err(invalid("noncanonical nautilus state"));
             }
         }

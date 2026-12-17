@@ -131,7 +131,14 @@ impl Goat {
                     *ticks = value;
                 }
             }
-            if self.memories() != *brain {
+            if !super::saved::matches_brain(
+                brain,
+                &self.memories(),
+                &[
+                    "minecraft:long_jump_cooling_down",
+                    "minecraft:ram_cooldown_ticks",
+                ],
+            ) {
                 return Err(invalid("unsupported goat memories"));
             }
         }

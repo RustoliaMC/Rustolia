@@ -1,6 +1,5 @@
 //! VillagerData.CODEC, InventoryCarrier and selected long-lived memories.
-//! These records are private snapshots. A foreign memory, unrecognized
-//! inventory component or conflicting dimension must not be discarded.
+//! The mob overlay retains fields outside this codec.
 use super::*;
 use crate::level::BuiltinDimension;
 use crate::mobs::Villager;
@@ -30,6 +29,65 @@ pub(super) const ZOMBIE_KEYS: &[&str] = &[
     "ConversionTime",
     "ConversionPlayer",
 ];
+
+// The shared trade codec requires canonical offers. Pass it the fields it
+// owns, and keep the original compounds available to the mob overlay.
+pub(super) fn load_trades(tag: &Compound) -> io::Result<crate::trading::Trades> {
+    const RECIPE_FIELDS: &[&str] = &[
+        "buy",
+        "buyB",
+        "sell",
+        "uses",
+        "maxUses",
+        "xp",
+        "specialPrice",
+        "demand",
+        "priceMultiplier",
+        "rewardExp",
+        "Paper.IgnoreDiscounts",
+    ];
+    let mut fields: Compound = ["LastRestock", "RestocksToday"]
+        .into_iter()
+        .filter_map(|key| Some((key, tag.get(key)?.clone())))
+        .collect();
+    if let Some(offers) = tag.get("Offers") {
+        let offers = object(Some(offers))?;
+        let mut managed = Compound::new();
+        if let Some(recipes) = offers.get("Recipes") {
+            let Tag::List(rows) = recipes else {
+                return Err(invalid("invalid villager offer list"));
+            };
+            if rows.len() > 256 {
+                return Err(invalid("too many villager offers"));
+            }
+            let rows = rows
+                .iter()
+                .map(|row| {
+                    let recipe = object(Some(row))?;
+                    let mut managed = Compound::new();
+                    for &key in RECIPE_FIELDS {
+                        if let Some(value) = recipe.get(key) {
+                            let value = match (key, value) {
+                                ("buy" | "buyB" | "sell", Tag::Compound(stack)) => Tag::Compound(
+                                    ["id", "count", "components"]
+                                        .into_iter()
+                                        .filter_map(|key| Some((key, stack.get(key)?.clone())))
+                                        .collect(),
+                                ),
+                                _ => value.clone(),
+                            };
+                            managed.insert(key, value);
+                        }
+                    }
+                    Ok(Tag::Compound(managed))
+                })
+                .collect::<io::Result<_>>()?;
+            managed.insert("Recipes", Tag::List(rows));
+        }
+        fields.insert("Offers", Tag::Compound(managed));
+    }
+    crate::trading::Trades::load(&fields)
+}
 
 fn object(tag: Option<&Tag>) -> io::Result<&Compound> {
     if let Some(Tag::Compound(fields)) = tag {
@@ -252,7 +310,10 @@ impl Mob {
                     .into_iter()
                     .find(|d| *dim == d.id())
                     .ok_or_else(|| invalid("unknown villager POI dimension"))?;
-                    *slot = location(value.get("pos"))?;
+                    *slot = Some(
+                        location(value.get("pos"))?
+                            .ok_or_else(|| invalid("missing villager POI position"))?,
+                    );
                 }
             }
             for (name, slot) in [
@@ -294,7 +355,7 @@ impl Mob {
         if !rep.is_empty() {
             v.gossip = Some(std::sync::Arc::new(rep));
         }
-        v.trades = crate::trading::Trades::load(tag)?;
+        v.trades = load_trades(tag)?;
         let mut canonical = Compound::new();
         self.save_villager(&mut canonical);
         let keys = if self.kind == Kind::ZombieVillager {
@@ -303,7 +364,18 @@ impl Mob {
             KEYS
         };
         for &key in keys {
-            if canonical.get(key) != tag.get(key) {
+            let valid = match (tag.get(key), canonical.get(key)) {
+                (Some(original), Some(saved))
+                    if matches!(
+                        key,
+                        "VillagerData" | "Brain" | "Offers" | "Gossips" | "Inventory"
+                    ) =>
+                {
+                    matches_managed(original, saved)
+                }
+                (original, saved) => original == saved,
+            };
+            if !valid {
                 return Err(invalid("noncanonical villager snapshot"));
             }
         }

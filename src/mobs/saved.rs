@@ -5,6 +5,7 @@ mod happy_ghast;
 mod horse;
 mod nautilus;
 mod nether;
+mod overlay;
 mod villager;
 mod wildlife;
 mod wolf;
@@ -14,6 +15,10 @@ use crate::auxiliary::EntityRecord;
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
+
+pub(crate) use overlay::ExtraNbt;
+pub(super) use overlay::{matches_brain, matches_managed};
 
 const LAST_PLAYER: &str = "last_hurt_by_player";
 const MEMORY_TIME: &str = "last_hurt_by_player_memory_time";
@@ -75,7 +80,7 @@ fn player_tag(uuid: [u8; 16]) -> Tag {
 impl super::Leash {
     pub(crate) fn read(value: &Tag, uuid: [u8; 16]) -> io::Result<Self> {
         Ok(match value {
-            Tag::Compound(link) if link.len() == 1 => {
+            Tag::Compound(link) => {
                 let Some(Tag::IntArray(parts)) = link.get("UUID") else {
                     return Err(invalid("missing leash holder UUID"));
                 };
@@ -149,28 +154,50 @@ impl Mob {
         Ok(())
     }
 
-    /// Only accept our own standalone, living mobs. Foreign entities can have
-    /// equipment, passengers or attributes that this runtime cannot retain.
+    pub(crate) fn load_attributes(tag: &Compound) -> io::Result<crate::attributes::Attributes> {
+        let load = |tag| crate::attributes::Attributes::load(tag, false);
+        let Some(Tag::List(entries)) = tag.get("attributes") else {
+            return load(tag);
+        };
+        let entries = entries
+            .iter()
+            .map(|entry| {
+                let Tag::Compound(fields) = entry else {
+                    return entry.clone();
+                };
+                let mut managed = overlay::project(fields, &["id", "base", "modifiers"]);
+                if let Some(Tag::List(modifiers)) = fields.get("modifiers") {
+                    let modifiers = modifiers
+                        .iter()
+                        .map(|modifier| match modifier {
+                            Tag::Compound(fields) => Tag::Compound(overlay::project(
+                                fields,
+                                &["id", "amount", "operation"],
+                            )),
+                            _ => modifier.clone(),
+                        })
+                        .collect();
+                    managed.insert("modifiers", Tag::List(modifiers));
+                }
+                Tag::Compound(managed)
+            })
+            .collect();
+        load(&[("attributes", Tag::List(entries))].into_iter().collect())
+    }
+
+    /// Restore a standalone living mob and retain fields outside its codec.
     pub fn load(id: i32, tag: &Compound) -> io::Result<Self> {
+        let original = tag;
+        let managed_stacks = overlay::equipment(tag);
+        let tag = managed_stacks.as_ref().unwrap_or(tag);
         let detached = super::protection::separate(tag)?;
         let tag = detached.as_ref().map_or(tag, |(base, _)| base);
-        // Keep the original ten required fields and accept only the optional
-        // environment, species, effects and last player hit fields we can round-trip.
         let animal_fields = ANIMAL_TAGS
             .iter()
             .filter(|key| tag.get(key).is_some())
             .count();
         let record = EntityRecord::read(tag)?;
         let conversion = Kind::from_id(&record.id).and_then(Kind::conversion);
-        let conversion_fields = conversion.as_ref().map_or(0, |c| {
-            usize::from(tag.get(c.affliction_tag).is_some())
-                + usize::from(tag.get(c.countdown_tag).is_some())
-        });
-        let creeper_fields = if record.id == "minecraft:creeper" {
-            4
-        } else {
-            0
-        };
         let equine = Kind::from_id(&record.id).is_some_and(Kind::horse_family);
         let extra_keys = if equine {
             horse::KEYS
@@ -273,11 +300,18 @@ impl Mob {
         } else {
             &[]
         };
-        let extra = extra_keys
-            .iter()
-            .filter(|key| tag.get(key).is_some())
-            .count();
-        let optional = [
+        let managed = [
+            "id",
+            "UUID",
+            "Pos",
+            "Motion",
+            "Rotation",
+            "OnGround",
+            "Health",
+            "HurtTime",
+            "Spigot.ticksLived",
+            "PersistenceRequired",
+            "Tags",
             "Air",
             "TicksFrozen",
             "Paper.FreezeLock",
@@ -327,19 +361,15 @@ impl Mob {
             CANVAS_SPAWNER,
             LAST_PLAYER,
             MEMORY_TIME,
-        ]
-        .into_iter()
-        .filter(|key| tag.get(key).is_some())
-        .count();
+        ];
         if id <= 0
-            || tag.len()
-                != 10 + optional + animal_fields + conversion_fields + creeper_fields + extra
+            || tag.get("Passengers").is_some()
             || !matches!(tag.get("BukkitValues"), None | Some(Tag::Compound(_)))
             || !matches!(tag.get("OnGround"), Some(Tag::Byte(0 | 1)))
             || !matches!(tag.get("Glowing"), None | Some(Tag::Byte(0 | 1)))
             || !matches!(tag.get("TicksFrozen"), None | Some(Tag::Int(0..)))
             || !matches!(tag.get("Paper.FreezeLock"), None | Some(Tag::Byte(0 | 1)))
-            || !matches!(tag.get("Spigot.ticksLived"), Some(Tag::Int(_)))
+            || !matches!(tag.get("Spigot.ticksLived"), None | Some(Tag::Int(_)))
         {
             return Err(invalid("invalid standalone mob record"));
         }
@@ -829,7 +859,7 @@ impl Mob {
             mob.powered = powered != 0;
             mob.ignited = ignited != 0;
         }
-        if let Some(spec) = conversion {
+        if let Some(spec) = &conversion {
             if let Some(value) = tag.get(spec.affliction_tag) {
                 let &Tag::Int(ticks) = value else {
                     return Err(invalid("invalid mob affliction time"));
@@ -922,7 +952,7 @@ impl Mob {
             };
             mob.trader.target = villager::location(tag.get("wander_target"))?;
             mob.trader.home = villager::location(tag.get("home_pos"))?;
-            mob.villager.trades = crate::trading::Trades::load(tag)?;
+            mob.villager.trades = villager::load_trades(tag)?;
         }
         if let Some(value) = tag.get("leash") {
             if !kind.supports_lead() {
@@ -1156,7 +1186,7 @@ impl Mob {
             }
             mob.brain.shulker_face = face as u8;
             mob.brain.peek = peek as u8;
-            mob.attributes = crate::attributes::Attributes::load(tag, false)?;
+            mob.attributes = Self::load_attributes(tag)?;
             mob.brain.covered = mob.attributes.take_covered()?;
             if mob.brain.covered && peek != 0 {
                 return Err(invalid("covered shulker cannot peek"));
@@ -1164,7 +1194,7 @@ impl Mob {
         } else if tag.get("AttachFace").is_some() || tag.get("Peek").is_some() {
             return Err(invalid("unexpected shulker fields"));
         } else if !kind.horse_family() {
-            mob.attributes = crate::attributes::Attributes::load(tag, false)?;
+            mob.attributes = Self::load_attributes(tag)?;
         }
         if mob
             .attributes
@@ -1220,7 +1250,7 @@ impl Mob {
         if let Some((_, hands)) = &detached {
             mob.install_protectors(hands.clone())?;
         }
-        Ok(Self {
+        let mut mob = Self {
             health,
             air,
             scoreboard_tags: crate::auxiliary::EntityTags::read(tag),
@@ -1237,11 +1267,36 @@ impl Mob {
             spawn_origin,
             from_spawner,
             ..mob
-        })
+        };
+        let is_managed = |key: &crate::nbt::NbtString| {
+            managed
+                .iter()
+                .chain(extra_keys)
+                .chain(&ANIMAL_TAGS)
+                .any(|name| *key == *name)
+                || conversion
+                    .as_ref()
+                    .is_some_and(|spec| *key == spec.affliction_tag || *key == spec.countdown_tag)
+                || (kind == Kind::Creeper
+                    && ["powered", "ignited", "Fuse", "ExplosionRadius"]
+                        .into_iter()
+                        .any(|name| *key == name))
+        };
+        let canonical = mob.save_managed();
+        mob.extra_nbt = ExtraNbt::read(original, &canonical, is_managed).map(Arc::new);
+        Ok(mob)
     }
 
     /// The world validates the live pose and filters dying mobs before saving.
     pub fn save(&self) -> Compound {
+        let mut tag = self.save_managed();
+        if let Some(extra) = &self.extra_nbt {
+            extra.apply(&mut tag);
+        }
+        tag
+    }
+
+    fn save_managed(&self) -> Compound {
         let mut tag = EntityRecord::create(self.kind.id(), self.uuid, self.pose)
             .expect("validated mob pose and type");
         self.scoreboard_tags.write(&mut tag);
@@ -1620,5 +1675,123 @@ fn frozen_mobs_keep_the_counter_and_paper_lock() -> io::Result<()> {
     data.insert("Paper.FreezeLock", Tag::Byte(1));
     data.insert("TicksFrozen", Tag::Int(-1));
     assert!(Mob::load(8, &data).is_err());
+    Ok(())
+}
+
+#[test]
+fn opaque_mob_nbt_survives_live_field_updates() -> io::Result<()> {
+    use crate::nbt::NbtString;
+
+    let mut mob = Mob::new(1, Kind::Villager, Default::default(), true)?;
+    mob.villager.ai.golem_ttl = 20;
+    mob.custom_name = Some("Before".into());
+    let mut fields = mob.save();
+    let opaque_key = NbtString::from_utf16(&[0xd800, 0]);
+    let opaque = Tag::List(vec![Tag::Compound(
+        [("value", Tag::LongArray(vec![i64::MIN, 42]))]
+            .into_iter()
+            .collect(),
+    )]);
+    fields.insert(opaque_key.clone(), opaque.clone());
+    let Some(Tag::Compound(data)) = fields.get_mut("VillagerData") else {
+        panic!("missing villager data");
+    };
+    data.insert("mod:job_data", Tag::ByteArray(vec![255, 0, 1]));
+    let Some(Tag::Compound(brain)) = fields.get_mut("Brain") else {
+        panic!("missing villager brain");
+    };
+    let Some(Tag::Compound(memories)) = brain.get_mut("memories") else {
+        panic!("missing villager memories");
+    };
+    memories.insert("mod:unmodeled_memory", opaque);
+    let Some(Tag::Compound(detection)) = memories.get_mut("minecraft:golem_detected_recently")
+    else {
+        panic!("missing golem memory");
+    };
+    detection.insert("mod:memory_data", Tag::Int(42));
+    fields.insert(
+        "Offers",
+        crate::nbt::snbt::compound(
+            r#"{Offers:{Recipes:[{buy:{id:"minecraft:wheat",count:20},sell:{id:"minecraft:emerald",count:1},modExtra:42}],modExtra:"trade data"}}"#,
+        )
+        .unwrap()
+        .remove("Offers")
+        .unwrap(),
+    );
+
+    let mut restored = Mob::load(2, &fields)?;
+    assert!(restored.extra_nbt.is_some());
+    assert_eq!(restored.save(), fields);
+    restored.health = 12.;
+    restored.pose.pos[0] = 2.;
+    restored.custom_name = None;
+    restored.villager.level = 3;
+    restored.villager.ai.golem_ttl = 10;
+    restored
+        .villager
+        .trades
+        .offers
+        .as_mut()
+        .map(Arc::make_mut)
+        .unwrap()[0]
+        .uses = 1;
+
+    let saved = restored.save();
+    assert_eq!(
+        saved.get_utf16(opaque_key.as_utf16()),
+        fields.get_utf16(opaque_key.as_utf16())
+    );
+    for (path, key, original) in [
+        (
+            &["VillagerData"][..],
+            "mod:job_data",
+            Tag::ByteArray(vec![255, 0, 1]),
+        ),
+        (
+            &["Brain", "memories", "minecraft:golem_detected_recently"],
+            "mod:memory_data",
+            Tag::Int(42),
+        ),
+        (&["Offers"], "modExtra", Tag::String("trade data".into())),
+    ] {
+        let mut compound = &saved;
+        for step in path {
+            let Some(Tag::Compound(nested)) = compound.get(step) else {
+                panic!("missing {step}");
+            };
+            compound = nested;
+        }
+        assert_eq!(compound.get(key), Some(&original));
+    }
+    let Some(Tag::Compound(offers)) = saved.get("Offers") else {
+        panic!("missing trades");
+    };
+    let Some(Tag::List(rows)) = offers.get("Recipes") else {
+        panic!("missing recipes");
+    };
+    let [Tag::Compound(recipe)] = rows.as_slice() else {
+        panic!("expected one trade recipe");
+    };
+    assert_eq!(recipe.get("modExtra"), Some(&Tag::Int(42)));
+    let reloaded = Mob::load(4, &saved)?;
+    assert_eq!(reloaded.health, 12.);
+    assert_eq!(reloaded.pose.pos[0], 2.);
+    assert!(reloaded.custom_name.is_none());
+    assert_eq!(reloaded.villager.level, 3);
+    assert_eq!(reloaded.villager.ai.golem_ttl, 10);
+    assert_eq!(reloaded.villager.trades.offers.as_ref().unwrap()[0].uses, 1);
+    assert_eq!(reloaded.save(), saved);
+
+    for (key, value) in [
+        ("OnGround", Tag::Byte(2)),
+        ("Health", Tag::Float(f32::NAN.to_bits())),
+        ("BukkitValues", Tag::Int(1)),
+        ("VillagerData", Tag::String("invalid".into())),
+        ("Offers", Tag::List(vec![])),
+    ] {
+        let mut invalid = saved.clone();
+        invalid.insert(key, value);
+        assert!(Mob::load(5, &invalid).is_err(), "{key}");
+    }
     Ok(())
 }

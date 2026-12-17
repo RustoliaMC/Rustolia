@@ -166,7 +166,19 @@ impl Mob {
                 );
             }
         }
-        if tag.get("Brain").is_some_and(|b| *b != n.brain()) {
+        if tag.get("Brain").is_some_and(|brain| {
+            !matches_brain(
+                brain,
+                &n.brain(),
+                &[
+                    "minecraft:home",
+                    "minecraft:hunted_recently",
+                    "minecraft:admiring_item",
+                    "minecraft:admiring_disabled",
+                    "minecraft:angry_at",
+                ],
+            )
+        }) {
             return Err(invalid("unsupported piglin memories"));
         }
         if let Some(Tag::Compound(slots)) = tag.get("equipment") {
