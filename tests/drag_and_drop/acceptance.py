@@ -282,7 +282,8 @@ def build_plugins(work, root, java_home):
     library_jar(plugins / "paper-libs.jar", "", "$Loader", descriptor=(
         "paper-plugin.yml", common + "name: PaperLibraries\nloader: fixture.LibraryProbe$Loader\n"))
     legacy = ("plugin.yml", common + "name: ManifestLibraries\n")
-    library_jar(plugins / "manifest.jar", "", descriptor=legacy, manifest="libs/manifest.jar")
+    library_jar(plugins / "manifest.jar", "", descriptor=legacy,
+                manifest="missing-optional.jar libs/manifest.jar missing-dir/absent.jar")
     library_jar(work / "rejected/plugins/manifest.jar", "", descriptor=legacy, manifest="../../escape.jar")
     library_jar(work / "escape.jar", "$Manifest")
     library_jar(plugins / "spigot-libs.jar", "", "$Loader", descriptor=(
