@@ -92,7 +92,7 @@ final class CraftHandles {
         var minY = world.getMinHeight();
         // Canvas 26.3 uses an inclusive maximum, Bukkit uses an exclusive maximum.
         var maxY = world.getMaxHeight() - 1;
-        var data = mock(ServerLevelData.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+        var data = mock(io.papermc.paper.world.saveddata.PaperLevelOverrides.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getLevelName" -> world.getName();
             case "isHardcore" -> world.isHardcore();
             case "getDifficulty" -> net.minecraft.world.Difficulty.valueOf(world.getDifficulty().name());
@@ -100,7 +100,7 @@ final class CraftHandles {
             case "isThundering" -> world.isThundering();
             case "getGameTime" -> world.getGameTime();
             case "getRespawnData" -> respawn(world, dimension);
-            case "toString" -> "ServerLevelData{" + world.getKey() + "}";
+            case "toString" -> "PaperLevelOverrides{" + world.getKey() + "}";
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
         var chunks = mock(ServerChunkCache.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
@@ -117,6 +117,7 @@ final class CraftHandles {
             case "dimensionType" -> CraftRegistry.getMinecraftRegistry(Registries.DIMENSION_TYPE).getOrThrow(typeKey).value();
             case "dimensionTypeRegistration" -> CraftRegistry.getMinecraftRegistry(Registries.DIMENSION_TYPE).getOrThrow(typeKey);
             case "registryAccess" -> CraftRegistry.getMinecraftRegistry();
+            case "palettedContainerFactory" -> net.minecraft.world.level.chunk.PalettedContainerFactory.create(CraftRegistry.getMinecraftRegistry());
             case "getMinY" -> minY;
             case "getMaxY" -> maxY;
             case "getHeight" -> {
@@ -147,6 +148,13 @@ final class CraftHandles {
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
         doReturn(handle).when(chunks).getLevel();
+        try {
+            var levelDataField = ServerLevel.class.getDeclaredField("serverLevelData");
+            levelDataField.setAccessible(true);
+            levelDataField.set(handle, data);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Could not bind ServerLevel.serverLevelData", error);
+        }
         return handle;
     }
 
