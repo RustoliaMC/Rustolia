@@ -49,8 +49,17 @@ final class VirtualChannelManager implements AutoCloseable {
         send = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_virtual_packet"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
         var server = craft.getServer();
+        var consoleField = CraftServer.class.getDeclaredField("console");
+        consoleField.setAccessible(true);
+        consoleField.set(craft, server);
+        var serverField = net.minecraft.server.MinecraftServer.class.getDeclaredField("SERVER");
+        serverField.setAccessible(true);
+        serverField.set(null, server);
         when(server.getConnection()).thenCallRealMethod();
         listener = server.getConnection();
+        var connectionField = net.minecraft.server.MinecraftServer.class.getDeclaredField("connection");
+        connectionField.setAccessible(true);
+        connectionField.set(server, listener);
         var channels = ServerConnectionListener.class.getDeclaredField("channels");
         channels.setAccessible(true);
         // This parent exposes the same accept notification as a server channel.
