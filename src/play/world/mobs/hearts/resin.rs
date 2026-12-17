@@ -64,6 +64,21 @@ impl Simulation {
         mob: Option<&Mob>,
         state: &BlockState,
     ) -> io::Result<()> {
+        // The heart already resolved the UUID on this owner. Check the
+        // leash every tick, before emitting resin or tracking a new strike.
+        if let Some(m) = mob
+            && !Mob::within_heart(m.pose.pos, pos)
+        {
+            if let Some(live) = self.owner.upgrade() {
+                self.remove_protector(&live, pos, m.uuid, true);
+                c.uuid = None;
+                c.strikes = 0;
+                c.emitter = 0;
+                c.stuck = 0;
+                c.last = None;
+            }
+            return Ok(());
+        }
         if let Some(m) = mob
             && m.creaking_resin != c.strikes
         {
