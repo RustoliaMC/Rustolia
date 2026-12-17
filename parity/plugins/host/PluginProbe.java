@@ -54,6 +54,7 @@ import org.bukkit.Material;
 import org.bukkit.UnsafeValues;
 import org.bukkit.World;
 import org.bukkit.command.CommandMap;
+import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftServer;
@@ -66,6 +67,7 @@ import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.permissions.Permissible;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicesManager;
+import org.bukkit.plugin.SimplePluginManager;
 import org.bukkit.plugin.SimpleServicesManager;
 import org.bukkit.plugin.UnknownDependencyException;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -118,7 +120,7 @@ public final class PluginProbe {
         when(server.getLogger()).thenReturn(Logger.getLogger("Rustolia"));
         when(server.getWarningState()).thenReturn(org.bukkit.Warning.WarningState.DEFAULT);
         bindServerDirectory();
-        when(server.getPluginManager()).thenAnswer(call -> manager);
+        when(server.getPluginManager()).thenCallRealMethod();
         when(server.getScheduler()).thenReturn(new FoliaBukkitScheduler());
         when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
         when(server.getGlobalRegionScheduler()).thenAnswer(call -> global);
@@ -375,9 +377,18 @@ public final class PluginProbe {
         owner.join();
     }
 
-    private void setupManager() throws Exception {
-        manager = new PaperPluginManagerImpl(server, mock(CommandMap.class), null);
+    @SuppressWarnings("removal")
+    private void setupManager(SimpleCommandMap map, boolean live) throws Exception {
+        var wrapper = new SimplePluginManager(server, map);
+        manager = live ? new LivePluginManager(server, map, wrapper)
+            : new PaperPluginManagerImpl(server, map, wrapper);
+        wrapper.paperPluginManager = manager;
+        field(server, "pluginManager", wrapper);
         field(server, "paperPluginManager", manager);
+    }
+
+    private void setupManager() throws Exception {
+        setupManager(mock(SimpleCommandMap.class), false);
     }
 
     private JavaPlugin load(Path path, JarFile jar) throws Exception {
@@ -407,8 +418,8 @@ public final class PluginProbe {
         return host;
     }
 
-    private org.bukkit.command.SimpleCommandMap commands() {
-        var map = new org.bukkit.command.SimpleCommandMap(server, new java.util.LinkedHashMap<>());
+    private SimpleCommandMap commands() {
+        var map = new SimpleCommandMap(server, new java.util.LinkedHashMap<>());
         var console = mock(org.bukkit.command.ConsoleCommandSender.class);
         when(console.getName()).thenReturn("CONSOLE");
         when(console.isOp()).thenReturn(true);
@@ -435,49 +446,52 @@ public final class PluginProbe {
         }).when(console).sendMessage(any(Component.class));
     }
 
-    @SuppressWarnings("removal")
+    private static final class LivePluginManager extends PaperPluginManagerImpl {
+        private final CraftServer server;
+
+        @SuppressWarnings("removal")
+        LivePluginManager(CraftServer server, CommandMap map, SimplePluginManager wrapper) {
+            super(server, map, wrapper);
+            this.server = server;
+        }
+
+        @Override public Set<Permissible> getPermissionSubscriptions(String permission) {
+            var subscribers = new HashSet<>(super.getPermissionSubscriptions(permission));
+            subscribers.removeIf(subscriber -> subscriber instanceof Player player && !player.isOnline());
+            var registered = getPermission(permission);
+            if (registered != null) {
+                for (var player : server.getOnlinePlayers()) {
+                    if (player.isOnline() && registered.getDefault().getValue(player.isOp())) {
+                        subscribers.add(player);
+                    }
+                }
+            }
+            return Set.copyOf(subscribers);
+        }
+
+        @Override public void callEvent(Event event) {
+            if (event instanceof LightningStrikeEvent lightning) {
+                var dispatched = RustWorld.pluginLightningEvent(lightning);
+                super.callEvent(dispatched);
+                lightning.setCancelled(dispatched.isCancelled());
+            } else {
+                super.callEvent(event);
+            }
+        }
+    }
+
     static PluginLauncher launcher(Arena arena, Path library) throws Exception {
         var probe = new PluginProbe();
         var map = probe.commands();
-        probe.manager = new PaperPluginManagerImpl(probe.server, map, null) {
-            @Override public Set<Permissible> getPermissionSubscriptions(String permission) {
-                var subscribers = new HashSet<>(super.getPermissionSubscriptions(permission));
-                subscribers.removeIf(subscriber -> subscriber instanceof Player player && !player.isOnline());
-                var registered = getPermission(permission);
-                if (registered != null) {
-                    for (var player : probe.server.getOnlinePlayers()) {
-                        if (player.isOnline() && registered.getDefault().getValue(player.isOp())) {
-                            subscribers.add(player);
-                        }
-                    }
-                }
-                return Set.copyOf(subscribers);
-            }
-
-            @Override public void callEvent(Event event) {
-                if (event instanceof LightningStrikeEvent lightning) {
-                    var dispatched = RustWorld.pluginLightningEvent(lightning);
-                    super.callEvent(dispatched);
-                    lightning.setCancelled(dispatched.isCancelled());
-                } else {
-                    super.callEvent(event);
-                }
-            }
-        };
-        field(probe.server, "paperPluginManager", probe.manager);
+        probe.setupManager(map, true);
         probe.broadcastConsole();
         return probe.attach(new PluginLauncher(arena, library, probe.manager, map));
     }
 
-    @SuppressWarnings("removal")
     static void permissionReference(Path foundation, Path garden) throws Exception {
         var probe = new PluginProbe();
         var map = probe.commands();
-        var wrapper = new org.bukkit.plugin.SimplePluginManager(probe.server, map);
-        probe.manager = new PaperPluginManagerImpl(probe.server, map, wrapper);
-        wrapper.paperPluginManager = probe.manager;
-        field(probe.server, "pluginManager", wrapper);
-        field(probe.server, "paperPluginManager", probe.manager);
+        probe.setupManager(map, false);
         probe.global = new FoliaGlobalRegionScheduler();
         when(probe.server.isPrimaryThread()).thenReturn(true);
         when(probe.canvasWorld.getName()).thenReturn("fixture");

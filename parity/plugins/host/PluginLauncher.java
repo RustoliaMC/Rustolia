@@ -32,6 +32,8 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.craftbukkit.CraftServer;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -49,7 +51,7 @@ import static org.mockito.Mockito.*;
 
 /** Opt-in local host. JARs run as trusted code with the user's full permissions. */
 public final class PluginLauncher extends LiveHost {
-    private record Actor(Player player, PermissibleBase permissions, AtomicBoolean online) {}
+    private record Actor(CraftPlayer player, PermissibleBase permissions, AtomicBoolean online) {}
 
     private final ConcurrentHashMap<Integer, Actor> actors = new ConcurrentHashMap<>();
     // Bukkit exposes one unmodifiable, live collection. An iterator remains
@@ -66,6 +68,7 @@ public final class PluginLauncher extends LiveHost {
     private final PlayerStatistics statistics;
     final PlayerVisibility visibility;
     private final PlayerConnections connections;
+    private final VirtualChannelManager virtualChannels;
     private final PlayerFeedback feedback;
     private final ServerLimits limits;
     private final PlayerWarnings warnings;
@@ -81,6 +84,7 @@ public final class PluginLauncher extends LiveHost {
         statistics = new PlayerStatistics(this, symbols);
         visibility = new PlayerVisibility(this, symbols);
         connections = commands.channels.connections;
+        virtualChannels = new VirtualChannelManager((CraftServer) Bukkit.getServer(), symbols);
         feedback = new PlayerFeedback(this, symbols);
         limits = new ServerLimits(scheduler, symbols);
         worlds.bindLimits(limits);
@@ -308,8 +312,10 @@ public final class PluginLauncher extends LiveHost {
 
     @Override void onPlayer(String name, UUID uuid, int id, int x, int z, Lifecycle event) {
         if (!ready) return;
-        if (event == Lifecycle.JOIN && actors.putIfAbsent(id, actor(id, name, uuid)) != null) {
-            throw new IllegalStateException("Duplicate player join");
+        if (event == Lifecycle.JOIN) {
+            var joining = actor(id, name, uuid);
+            if (actors.putIfAbsent(id, joining) != null) throw new IllegalStateException("Duplicate player join");
+            virtualChannels.attach(joining.player, joining.player.getAddress());
         }
         var actor = actors.get(id);
         if (actor == null) return;
@@ -324,6 +330,7 @@ public final class PluginLauncher extends LiveHost {
         } finally {
             if (event == Lifecycle.QUIT) {
                 actor.online.set(false);
+                virtualChannels.detach(actor.player);
                 commands.bossBars.detach(actor.player);
                 commands.scoreboards.detach(actor.player);
                 commands.presentation.detach(id);
@@ -522,7 +529,12 @@ public final class PluginLauncher extends LiveHost {
         ready = false;
         teleports.close();
         scheduler.quiesce();
-        regions.disablePlugins(manager::disablePlugins);
+        try {
+            regions.disablePlugins(manager::disablePlugins);
+        } finally {
+            actors.forEach((id, actor) -> virtualChannels.detach(actor.player));
+            virtualChannels.close();
+        }
         actors.forEach((id, actor) -> {
             commands.bossBars.detach(actor.player);
             commands.scoreboards.detach(actor.player);
