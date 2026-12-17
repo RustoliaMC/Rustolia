@@ -185,7 +185,14 @@ fn host_stage_costs_with_and_without_structures() -> io::Result<()> {
             None
         };
         let baseline = request.carve(TRIAL)?;
-        assert!(baseline.floor.iter().all(|y| (-64..=320).contains(y)));
+        assert!(
+            baseline
+                .floor
+                .ocean
+                .iter()
+                .chain(&baseline.floor.surface)
+                .all(|y| (-64..=320).contains(y))
+        );
         assert!(
             baseline
                 .volume

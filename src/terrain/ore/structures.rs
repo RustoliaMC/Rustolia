@@ -219,7 +219,7 @@ impl StructurePass<'_> {
                 let floor = |x: i32, z: i32| {
                     let (_, map) = input(ChunkPos::new(x >> 4, z >> 4))?;
                     let column = ((x & 15) + 16 * (z & 15)) as usize;
-                    Some(i32::from(map?[column]))
+                    Some(i32::from(map?.ocean[column]))
                 };
                 let slices = if !floors.is_empty() && start.kind() == TemplateKind::ColdRuin {
                     start.place_window(self.registry, read, None, Some(&floor))?

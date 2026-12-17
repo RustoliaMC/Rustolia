@@ -71,8 +71,14 @@ request. Rustolia still places the pieces and writes structure metadata
 through its own plan. Other structure profiles and blended inputs keep
 their prior decorator.
 
-The cached input retains the world-generation ocean floor from the terrain
-stage. Ore, disk and other generation-floor checks use that snapshot even
+Fresh inputs retain the terrain-stage ocean floor and world surface.
+The two arrays share one allocation. The additional surface costs 512
+bytes per cached input. Explicit `WORLD_SURFACE_WG` placement uses that
+snapshot even if a tree has since raised the canopy. Ordinary live surface
+and water-depth checks keep reading the mutable grid. Existing full chunks
+cannot reconstruct a missing historical height from their current blocks.
+
+Ore, disk and other generation-floor checks use the original floor even
 if an earlier feature raises the live floor. Using the later floor for
 the ore height test can change the number of random draws. Magma placements
 also mark the position immediately above, preserving the insertion order.
@@ -519,3 +525,17 @@ pinned digest if the optional table is unavailable.
 ```sh
 cargo test --locked --release -p rustolia --lib seed_zero_lower_rocks_observe_source_order -- --ignored --nocapture --test-threads=1
 ```
+
+## World generation surface control
+
+The isolated seed-zero grass test uses only step 9 slot 62 at the two
+forest sources. It repeats the run with earlier writes over the sampled
+origins. The terrain heights must remain 83 and 87 even when the live
+surface becomes 88. Run the history tests with the two recorded orders,
+then compare the full 25-column areas in CrabGen. Keep raw requests
+and first retained tick keys separate.
+
+The two recorded orders each reproduced all 2,457,600 block states,
+38,400 quart biomes and 25 retained block tick queues of the corresponding
+Java save. This evidence concerns a shared decoration grid with supplied
+orders. The live server still has to coordinate neighboring source history.

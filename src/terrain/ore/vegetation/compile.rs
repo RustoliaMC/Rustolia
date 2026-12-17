@@ -524,7 +524,7 @@ impl Patch {
             return Err(invalid("unsupported patch placement"));
         }
         let map = match height["heightmap"].as_str() {
-            Some("WORLD_SURFACE_WG") => PlantMap::World,
+            Some("WORLD_SURFACE_WG") => PlantMap::WorldWg,
             Some("MOTION_BLOCKING") => PlantMap::Motion,
             Some("MOTION_BLOCKING_NO_LEAVES") => PlantMap::WithoutLeaves,
             _ => return Err(invalid("unsupported vegetation heightmap")),

@@ -311,6 +311,86 @@ fn seed_zero_lower_rocks_observe_source_order() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires local Java 26.3 registry and data"]
+fn seed_zero_grass_uses_terrain_height_after_earlier_writes() -> io::Result<()> {
+    let nw = ChunkPos::new(2, -14);
+    let trial = Trial::with_inputs(nw, [3, 4])?;
+    let Decoration::Features(features) = &trial.host.decoration else {
+        return Err(io::Error::other("missing structure-free decoration"));
+    };
+    let sources = [ChunkPos::new(3, -13), ChunkPos::new(3, -12)];
+    let state = |name| trial.host.registry.default_block_state(name).unwrap();
+    let index = |[x, y, z]: Pos| {
+        let chunk = ((x >> 4) - nw.x + 3 * ((z >> 4) - nw.z)) as usize;
+        let cell = ((x & 15) + 16 * (z & 15)) as usize * HEIGHT + (y + 64) as usize;
+        (chunk, cell)
+    };
+    let targets = [
+        [55, 85, -189],
+        [59, 82, -190],
+        [48, 87, -185],
+        [48, 87, -186],
+        [54, 85, -184],
+        [48, 87, -183],
+    ];
+    for raised in [false, true] {
+        let mut volumes = Vec::new();
+        let mut floors = Vec::new();
+        for z in nw.z..nw.z + 4 {
+            for x in nw.x..nw.x + 3 {
+                let input = &trial.inputs[&ChunkPos::new(x, z)];
+                volumes.push((*input.volume).clone());
+                floors.push(Arc::clone(&input.floor));
+            }
+        }
+        for p in targets {
+            let (chunk, cell) = index(p);
+            assert_eq!(volumes[chunk].cells.states[cell], state("minecraft:air"));
+            assert_eq!(
+                volumes[chunk].cells.states[cell - 1],
+                state("minecraft:grass_block")
+            );
+        }
+        if raised {
+            // Controlled blockers at the two patch origins. No canopy or
+            // litter scatter RNG is needed for this heightmap-only witness.
+            for (p, cover) in [
+                ([58, 87, -193], "minecraft:oak_leaves"),
+                ([49, 87, -185], "minecraft:leaf_litter"),
+            ] {
+                let (chunk, cell) = index(p);
+                assert_eq!(volumes[chunk].cells.states[cell], state("minecraft:air"));
+                volumes[chunk].cells.states[cell] = state(cover);
+            }
+        }
+        let trace = features.shared_decoration_control(
+            nw,
+            3,
+            &mut volumes,
+            &floors,
+            (&trial.host.registry, trial.host.sampler.inner()),
+            Some((&sources, &[(9, 62)])),
+        )?;
+        assert_eq!(trace.attempts.len(), 4);
+        // Sample coordinates are independently derived from the slot seed.
+        for (event, xz, y) in [(1, [58, -193], 83), (3, [49, -185], 87)] {
+            let a = &trace.attempts[event];
+            assert_eq!((a.xz, a.y), (xz, Some(y)));
+            assert_eq!(a.surface, if raised { 88 } else { y });
+        }
+        for p in targets {
+            let (chunk, cell) = index(p);
+            assert_eq!(
+                volumes[chunk].cells.states[cell],
+                state("minecraft:short_grass"),
+                "{p:?}, raised={raised}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires local Java 26.3 registry and terrain"]
 fn source_plan_preserves_actual_tree_and_terrain_histories() -> io::Result<()> {
     let trial = Trial::new()?;

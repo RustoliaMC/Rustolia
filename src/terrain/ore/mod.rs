@@ -376,11 +376,30 @@ impl Rule {
 
 type FeatureTarget = (DecoratedVolume, Vec<GeneratedNest>);
 type CarvedLoader<'a, I> = dyn FnMut(i32, i32) -> io::Result<I> + 'a;
-type GenerationFloor = Arc<[i16; 256]>;
+
+/// Absolute first-free heights, X fastest. Fresh 26.3 proto chunks retain
+/// both world-generation maps while decoration updates the four live maps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GenerationHeights {
+    pub(crate) ocean: [i16; 256],
+    pub(crate) surface: [i16; 256],
+}
+
+#[cfg(test)]
+impl GenerationHeights {
+    pub(crate) fn flat(height: i16) -> Self {
+        Self {
+            ocean: [height; 256],
+            surface: [height; 256],
+        }
+    }
+}
+
+type GenerationFloor = Arc<GenerationHeights>;
 type TerrainInput = (Arc<CarvedVolume>, Option<GenerationFloor>);
 
 impl TerrainDecorator {
-    /// Fresh CrabGen inputs retain the absolute, first-available OCEAN_FLOOR_WG
+    /// Fresh CrabGen inputs retain the OCEAN_FLOOR_WG and WORLD_SURFACE_WG
     /// heights from the end of terrain generation, X fastest. Cache the pair
     /// together so eviction or an overlapping request cannot split the input.
     pub(crate) fn decorate_crabgen_rect(
@@ -648,7 +667,7 @@ impl OreDecorator {
         if !floors.is_empty()
             && (floors.len() != chunks.len()
                 || floors.iter().any(|map| {
-                    map.iter().any(|&y| {
+                    map.ocean.iter().chain(&map.surface).any(|&y| {
                         !(self.min_y..=self.min_y + self.height as i32).contains(&i32::from(y))
                     })
                 }))
@@ -990,7 +1009,7 @@ impl Grid<'_, '_> {
             return self.ocean_floor(x, z);
         }
         let (chunk, column) = self.column(x, z);
-        i32::from(self.generation_floors[chunk][column])
+        i32::from(self.generation_floors[chunk].ocean[column])
     }
 
     // Live OCEAN_FLOOR. Writes invalidate the affected column in this cache.

@@ -125,14 +125,17 @@ fn a_later_disk_uses_the_frozen_floor_below_new_ice() {
             volumes.swap_remove(4).cells.states[column * 16..column * 16 + 16].to_vec(),
         )
     };
-    let mut maps = vec![Arc::new([-16; 256]); 9];
-    Arc::make_mut(&mut maps[4])[column] = -8;
+    let mut maps = vec![Arc::new(GenerationHeights::flat(-16)); 9];
+    Arc::make_mut(&mut maps[4]).ocean[column] = -8;
     let frozen = run(&maps).unwrap();
     assert_eq!((frozen[7], frozen[11]), (0, 1));
     let legacy = run(&[]).unwrap();
     assert_eq!((legacy[7], legacy[11]), (1, 0));
     assert!(run(&maps[..8]).is_err());
-    Arc::make_mut(&mut maps[4])[column] = 1;
+    Arc::make_mut(&mut maps[4]).surface[column] = 1;
+    assert!(run(&maps).is_err());
+    Arc::make_mut(&mut maps[4]).surface[column] = -8;
+    Arc::make_mut(&mut maps[4]).ocean[column] = 1;
     assert!(run(&maps).is_err());
 }
 
@@ -169,7 +172,7 @@ fn bound_biome_filter_uses_the_26_3_near_tie_quart() {
             .unwrap()
             .fluid_ticks
     };
-    let paired = vec![Arc::new([64; 256]); 9];
+    let paired = vec![Arc::new(GenerationHeights::flat(64)); 9];
     assert_eq!(run(&paired), [SpringTick::immediate(at, 2)]);
     assert!(run(&[]).is_empty());
 }

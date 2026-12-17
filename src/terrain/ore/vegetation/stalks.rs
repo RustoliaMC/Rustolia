@@ -119,7 +119,7 @@ impl Stalk {
             return Err(invalid("invalid stalk modifiers"));
         }
         let map = match height["heightmap"].as_str() {
-            Some("WORLD_SURFACE_WG") if name == "minecraft:bamboo" => PlantMap::World,
+            Some("WORLD_SURFACE_WG") if name == "minecraft:bamboo" => PlantMap::WorldWg,
             Some("MOTION_BLOCKING") => PlantMap::Motion,
             _ => return Err(invalid("unsupported stalk heightmap")),
         };

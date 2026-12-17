@@ -8,7 +8,7 @@ use crate::chunk::{ChunkData, DATA_VERSION};
 use crate::chunk_wire::ChunkIds;
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
-use crate::terrain::{CarvedVolume, SurfaceChunk};
+use crate::terrain::{CarvedVolume, GenerationHeights, SurfaceChunk};
 use crabgen_engine::activation::{Column, Planner};
 use crabgen_engine::{
     ChunkPos as Position, References, StartChunk, StateId, Worker, World, WorldId,
@@ -29,7 +29,7 @@ pub(super) type Marks = [Vec<u16>; 24];
 pub(super) struct Inputs {
     pub volume: Arc<CarvedVolume>,
     pub marks: Arc<Marks>,
-    pub floor: Arc<[i16; 256]>,
+    pub floor: Arc<GenerationHeights>,
 }
 
 pub(super) struct Provider {
@@ -292,19 +292,22 @@ impl Request<'_> {
         }
         // Heightmaps are X-fast and relative to the bottom of the
         // Overworld. Store the first available Y, including empty columns.
-        let floor = result
-            .heights
-            .get(crabgen_engine::Kind::OceanFloor)
-            .relative();
-        let mut absolute = [-64_i16; 256];
-        for (y, &height) in absolute.iter_mut().zip(floor) {
-            if usize::from(height) > HEIGHT {
-                return Err(invalid("CrabGen ocean floor outside dimension"));
+        let absolute = |kind| -> io::Result<[i16; 256]> {
+            let mut values = [-64_i16; 256];
+            for (y, &height) in values.iter_mut().zip(result.heights.get(kind).relative()) {
+                if usize::from(height) > HEIGHT {
+                    return Err(invalid("CrabGen generation height outside dimension"));
+                }
+                *y += i16::try_from(height).map_err(invalid)?;
             }
-            *y += i16::try_from(height).map_err(invalid)?;
-        }
+            Ok(values)
+        };
+        let heights = GenerationHeights {
+            ocean: absolute(crabgen_engine::Kind::OceanFloor)?,
+            surface: absolute(crabgen_engine::Kind::WorldSurface)?,
+        };
         Ok(Inputs {
-            floor: Arc::new(absolute),
+            floor: Arc::new(heights),
             volume: Arc::new(CarvedVolume {
                 cells: SurfaceChunk { states, updates },
                 biomes: self.provider.convert(result.quarts.sections()),

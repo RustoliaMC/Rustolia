@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn only_bound_generation_runs_tree_ticks() {
         assert!(Pending::for_run(&[]).is_none());
-        let maps = vec![Arc::new([63; 256]); 25];
+        let maps = vec![Arc::new(crate::terrain::GenerationHeights::flat(63)); 25];
         assert!(Pending::for_run(&maps).is_some());
     }
 

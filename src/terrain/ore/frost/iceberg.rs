@@ -396,7 +396,7 @@ mod tests {
             .iter_mut()
             .map(CarvedVolume::as_decoration_chunk)
             .collect::<Vec<_>>();
-        let floors = vec![Arc::new([48; 256]); 9];
+        let floors = vec![Arc::new(crate::terrain::GenerationHeights::flat(48)); 9];
         let report = sample
             .run_grid_with_floors(1029, 1021, 3, &mut chunks, None, &floors)
             .unwrap();

@@ -97,7 +97,7 @@ fn an_ore_above_the_generation_floor_skips_all_sphere_draws() {
             .iter_mut()
             .map(CarvedVolume::as_decoration_chunk)
             .collect::<Vec<_>>();
-        let maps = vec![Arc::new([floor; 256]); 9];
+        let maps = vec![Arc::new(crate::terrain::GenerationHeights::flat(floor)); 9];
         sample
             .run_grid_with_floors(-2, -3, 3, &mut chunks, None, &maps)
             .unwrap()

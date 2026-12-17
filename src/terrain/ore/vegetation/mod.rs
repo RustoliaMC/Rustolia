@@ -49,6 +49,7 @@ pub(super) struct PlantState {
 
 pub(super) enum PlantMap {
     World,
+    WorldWg,
     Motion,
     WithoutLeaves,
 }
@@ -57,12 +58,20 @@ impl PlantMap {
     pub(super) fn top(&self, grid: &Grid, x: i32, z: i32) -> Option<[i32; 3]> {
         let (chunk, column) = grid.column(x, z);
         let d = grid.decorator;
+        // Only explicit WORLD_SURFACE_WG modifiers read the frozen map.
+        // Legacy callers supply no maps and keep their live scan.
+        if matches!(self, Self::WorldWg)
+            && let Some(map) = grid.generation_floors.get(chunk)
+        {
+            let y = i32::from(map.surface[column]);
+            return (y > d.min_y).then_some([x, y, z]);
+        }
         let start = column * d.height;
         let states = &grid.chunks[chunk].cells.states[start..start + d.height];
         let y = states.iter().rposition(|&id| {
             let state = &d.states[id as usize];
             match self {
-                Self::World => !state.air,
+                Self::World | Self::WorldWg => !state.air,
                 Self::Motion => state.motion_blocking,
                 Self::WithoutLeaves => state.plant.no_leaves,
             }
@@ -220,6 +229,55 @@ mod tests {
     use crate::terrain::ore::tests::{decorator, volume};
 
     #[test]
+    fn generation_surface_ignores_subsequent_writes_and_excludes_empty_columns() {
+        let mut sample = decorator();
+        sample.states[2].water = true;
+        sample.states[2].motion = false;
+        let position = [12, 14, 13];
+        let column = 13 * 16 + 12;
+        let mut terrain = volume();
+        for row in terrain.cells.states.chunks_exact_mut(16) {
+            row[6..].fill(0);
+        }
+        let mut maps = vec![Arc::new(GenerationHeights::flat(6)); 9];
+        let center = Arc::make_mut(&mut maps[4]);
+        // Generation water above the ocean floor. Absolute Y is first free.
+        center.surface[column] = 9;
+        center.surface[column + 1] = 0;
+        center.ocean[column + 1] = 0;
+
+        for bound in [false, true] {
+            let mut volumes = vec![terrain.clone(); 9];
+            volumes[4].cells.states[column * 16 + 6..column * 16 + 9].fill(2);
+            volumes[4].cells.states[(column + 1) * 16..(column + 2) * 16].fill(0);
+            let mut chunks = volumes
+                .iter_mut()
+                .map(CarvedVolume::as_decoration_chunk)
+                .collect::<Vec<_>>();
+            let floors = if bound { maps.as_slice() } else { &[] };
+            let mut grid = Grid::new(
+                &sample,
+                ChunkPos::new(-1, -1),
+                3,
+                &mut chunks,
+                None,
+                None,
+                floors,
+            );
+            grid.center = 4;
+            // A prior feature has already written into these two columns.
+            grid.set(position, 1);
+            grid.set([13, 14, 13], 1);
+            let top = |map: PlantMap, x| map.top(&grid, x, 13).map(|p| p[1]);
+            assert_eq!(top(PlantMap::World, 12), Some(15));
+            assert_eq!(top(PlantMap::WorldWg, 12), Some(if bound { 9 } else { 15 }));
+            assert_eq!(top(PlantMap::WorldWg, 13), (!bound).then_some(15));
+            assert_eq!(grid.ocean_floor_wg(12, 13), if bound { 6 } else { 15 });
+            assert_eq!(grid.ocean_floor(12, 13), 15);
+        }
+    }
+
+    #[test]
     fn fresh_patch_mushrooms_enqueue_only_successful_writes() {
         let pos = [-4, 7, -2];
         let slot = ((pos[2] & 15) * 256 + (pos[0] & 15) * 16 + pos[1]) as usize;
@@ -246,7 +304,7 @@ mod tests {
             let mut terrain = volume();
             terrain.cells.states[slot] = 0;
             let cached = Arc::new(terrain);
-            let floor = fresh.then(|| Arc::new([16; 256]));
+            let floor = fresh.then(|| Arc::new(GenerationHeights::flat(16)));
             let (result, _) = sample
                 .replay_window(
                     -1,
