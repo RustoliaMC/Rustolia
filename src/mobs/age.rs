@@ -214,6 +214,9 @@ impl Mob {
     /// getDefaultDimensions returns the species' explicit baby dimensions.
     /// A chick is larger than half the size of an adult chicken.
     pub(super) fn default_dimensions(&self) -> [f64; 2] {
+        if let Some(mannequin) = &self.mannequin {
+            return mannequin.dimensions();
+        }
         if let Some(goat) = &self.goat {
             let size = if self.baby() {
                 [0.45f32, 0.65]

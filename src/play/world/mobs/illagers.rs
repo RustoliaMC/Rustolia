@@ -42,6 +42,7 @@ pub(super) struct Goals<'a> {
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
     summons: Vec<Mob>,
     red: HashSet<i32>,
+    blinded: HashMap<i32, crate::effects::Details>,
     orders: HashMap<i32, [i32; 3]>,
     pub(super) doors: doors::Changes,
 }
@@ -62,6 +63,7 @@ impl<'a> Goals<'a> {
             block,
             summons: Vec::new(),
             red: HashSet::new(),
+            blinded: HashMap::new(),
             orders: HashMap::new(),
             doors: doors::Changes::default(),
         }
@@ -94,10 +96,12 @@ impl<'a> Goals<'a> {
 
     fn enemy(&self, mob: &mut Mob) -> Option<Target> {
         let vex = mob.kind == Kind::Vex;
-        let evoker = mob.kind == Kind::Evoker;
+        let spellcaster = matches!(mob.kind, Kind::Evoker | Kind::Illusioner);
         let witch = mob.kind == Kind::Witch;
         let wide = matches!(mob.kind, Kind::Pillager | Kind::Ravager);
-        let range = if wide {
+        let range = if mob.kind == Kind::Illusioner {
+            mob.follow_range()
+        } else if wide {
             32.
         } else if vex || witch {
             16.
@@ -175,10 +179,10 @@ impl<'a> Goals<'a> {
             if !visible
                 && !(mob.kind == Kind::Pillager
                     && matches!(kind, Some(Kind::Villager | Kind::WanderingTrader)))
-                && (!evoker || kind.is_none())
+                && (!spellcaster || kind.is_none())
                 && (matches!(rank, 3..=5 | 7)
                     || (matches!(rank, 2 | 6)
-                        && mob.brain.unseen_ticks >= if evoker { 300 } else { 60 }))
+                        && mob.brain.unseen_ticks >= if spellcaster { 300 } else { 60 }))
             {
                 return;
             }
@@ -214,7 +218,10 @@ impl<'a> Goals<'a> {
                 // ILLAGER_FRIENDS tag only when neither is on a team.
                 if m.invulnerable
                     || (team.is_none()
-                        && matches!(m.kind, Kind::Vindicator | Kind::Evoker | Kind::Pillager)
+                        && matches!(
+                            m.kind,
+                            Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Pillager
+                        )
                         && teams.by_member(&format_uuid(m.uuid)).is_none())
                 {
                     continue;
@@ -233,6 +240,7 @@ impl<'a> Goals<'a> {
                 m.kind,
                 Kind::Vindicator
                     | Kind::Evoker
+                    | Kind::Illusioner
                     | Kind::Vex
                     | Kind::Witch
                     | Kind::Ravager
@@ -327,12 +335,20 @@ impl<'a> Goals<'a> {
             }
             Kind::Vex => Ok(self.vex(mob, prey)),
             Kind::Evoker => self.evoker(mob, chunks, prey),
+            Kind::Illusioner => self.illusioner(mob, chunks, prey),
             Kind::Pillager => self.pillager(mob, chunks, prey),
             _ => unreachable!(),
         }
     }
 
     pub(super) fn finish(self, next: &mut HashMap<ChunkPos, Vec<Mob>>) {
+        if !self.blinded.is_empty() {
+            for mob in next.values_mut().flatten().filter(|mob| mob.health > 0.) {
+                if let Some(&details) = self.blinded.get(&mob.id) {
+                    let _ = mob.effects.give(crate::effects::Kind::Blindness, details);
+                }
+            }
+        }
         if !self.red.is_empty() {
             for sheep in next
                 .values_mut()
@@ -359,6 +375,7 @@ impl<'a> Goals<'a> {
 }
 
 mod doors;
+mod illusioner;
 mod march;
 mod pillager;
 mod spells;

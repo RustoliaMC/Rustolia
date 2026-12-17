@@ -1,7 +1,7 @@
 //! Anvil reads and owner installation need one stable set of region files.
 //! Missing terrain can take considerably longer than either operation.
 use super::*;
-use std::sync::MutexGuard;
+use std::sync::{RwLockReadGuard, TryLockError};
 
 #[cfg(test)]
 thread_local! {
@@ -10,7 +10,7 @@ thread_local! {
 
 pub(in crate::play::world) struct Reserved<'a> {
     pub(in crate::play::world) prepared: Vec<Prepared>,
-    _files: Vec<MutexGuard<'a, ()>>,
+    _files: Vec<RwLockReadGuard<'a, ()>>,
     _tiles: Vec<Arc<simulation::Tile>>,
     _windows: Vec<Arc<Window>>,
 }
@@ -66,7 +66,7 @@ impl World {
         let lock = || {
             stripes
                 .iter()
-                .map(|&i| self.files[i].lock().unwrap())
+                .map(|&i| self.files[i].read().unwrap())
                 .collect::<Vec<_>>()
         };
         // Another view can move or disconnect during generation. Retain
@@ -91,7 +91,32 @@ impl World {
             | Activation::Plugin { generate, .. } => generate,
             Activation::Forced => true,
         };
-        let mut guards = lock();
+        // A checkpoint can cover every lane's next tile. Defer staged
+        // requests before charging them so the pool can serve other stripes.
+        let mut guards = if permit.is_some() {
+            stripes
+                .iter()
+                .map(|&i| match self.files[i].try_read() {
+                    Ok(guard) => Ok(guard),
+                    Err(TryLockError::WouldBlock) => {
+                        Err(io::Error::from(io::ErrorKind::WouldBlock))
+                    }
+                    Err(TryLockError::Poisoned(error)) => panic!("{error}"),
+                })
+                .collect::<io::Result<Vec<_>>>()?
+        } else {
+            lock()
+        };
+        if cancelled() || self.live.is_stopped() {
+            return Ok(None);
+        }
+        let mut regions = LoadRegions::new();
+        let split_saved = permit.is_some() && !self.save.is_copy();
+        let (saved, probe) = if split_saved {
+            self.save.split_saved_columns(&wanted, &mut regions)?
+        } else {
+            (Vec::new(), wanted.clone())
+        };
         let admission = permit.map(streaming::Permit::admission);
         if cancelled() || self.live.is_stopped() {
             return Ok(None);
@@ -99,11 +124,16 @@ impl World {
         if permit.is_some_and(|p| !p.load(wanted.len(), generate)) {
             return Ok(None);
         }
-        let (mut prepared, mut missing) = self.save.read_for_load(
-            wanted.iter().copied(),
-            portal,
-            generate && permit.is_none(),
-        )?;
+        let (mut prepared, mut missing) = if split_saved && probe.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            self.save.read_load_regions(
+                probe.into_iter(),
+                portal,
+                generate && permit.is_none(),
+                &mut regions,
+            )?
+        };
         // Empty flat columns also count as generation. Delay creating
         // them, and charge no generation for cached or saved FULL data.
         if !generate || permit.is_some() {
@@ -136,6 +166,16 @@ impl World {
         if !generate && !missing.is_empty() {
             return Ok(None);
         }
+        if !saved.is_empty() {
+            let (stored, absent) =
+                self.save
+                    .read_load_regions(saved.into_iter(), portal, false, &mut regions)?;
+            if !absent.is_empty() {
+                return Err(invalid("saved column disappeared during activation"));
+            }
+            prepared.extend(stored);
+        }
+        drop(regions);
         if !missing.is_empty() {
             let mut regions = Vec::new();
             for region in wanted.iter().copied().map(RegionPos::from) {
@@ -214,6 +254,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_reservations_share_stripes_and_exclude_writers() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (world, executor) = World::open(directory.path(), TickRate::default())?;
+        let activation = Activation::Tile { generate: true };
+        let west = ChunkPos::new(4, 4);
+        let east = ChunkPos::new(7, 4);
+        let reserve =
+            |center| world.reserve_columns(center, grid(center), None, activation, None, || false);
+
+        let first = reserve(west)?.unwrap();
+        let second = reserve(east)?.unwrap();
+        assert_eq!(first.prepared.len(), 25);
+        assert_eq!(second.prepared.len(), 25);
+        let lock = &world.files[stripe(west)].0;
+        assert!(matches!(
+            lock.try_write(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        drop(first);
+        assert!(matches!(
+            lock.try_write(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        drop(second);
+        assert!(lock.try_write().is_ok());
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires the terrain and registry snapshots"]
     fn activation_reuses_generated_columns_and_revalidates_a_concurrent_save() -> io::Result<()> {
         let directory = tempfile::tempdir()?;
@@ -252,7 +322,7 @@ mod tests {
         let reserved = world
             .reserve_columns(center, positions(12), None, activation, None, || {
                 if !wrote.get() && positions(12).all(|p| world.save.pristine.ready(p).is_some()) {
-                    let _stripe = world.files[stripe(pos)].try_lock().unwrap();
+                    let _stripe = world.files[stripe(pos)].0.try_write().unwrap();
                     let mut chunk = world.save.pristine.ready(pos).unwrap();
                     Arc::make_mut(&mut chunk)
                         .set_block(

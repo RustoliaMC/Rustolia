@@ -87,6 +87,9 @@ impl Mob {
             Kind::Villager
             | Kind::WanderingTrader
             | Kind::Vex
+            | Kind::Giant
+            | Kind::Illusioner
+            | Kind::Mannequin
             | Kind::Axolotl
             | Kind::Frog
             | Kind::Tadpole => {}
@@ -753,7 +756,8 @@ impl Mob {
             | Kind::CopperGolem
             | Kind::Allay
             | Kind::Tadpole
-            | Kind::Bat => 0,
+            | Kind::Bat
+            | Kind::Mannequin => 0,
             Kind::Cod
             | Kind::Salmon
             | Kind::TropicalFish
@@ -781,7 +785,10 @@ impl Mob {
             | Kind::Parched
             | Kind::Shulker
             | Kind::Enderman
-            | Kind::Silverfish => 5,
+            | Kind::Silverfish
+            | Kind::Giant => 5,
+            Kind::Illusioner if self.armed_archer() => 6 + rng.next_bounded(3),
+            Kind::Illusioner => 5,
             Kind::Guardian | Kind::ElderGuardian | Kind::Blaze | Kind::Breeze | Kind::Evoker => 10,
             Kind::Pillager if self.main_hand().is_none() => 5,
             Kind::Pillager | Kind::ZombifiedPiglin | Kind::WitherSkeleton | Kind::Vindicator => {

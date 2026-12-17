@@ -250,3 +250,57 @@ fn water_protected_anchor_removes_only_itself_and_hits_across_a_seam() -> io::Re
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+#[ignore = "requires Canvas registry and fluids snapshots"]
+fn creeper_detonation_drops_one_head_only_when_charged() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor, _view, _neighbor, _slot) = setup(dir.path())?;
+    let live = world.live.clone();
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let ground = ground.get().unwrap();
+        for (powered, y) in [(false, 100.), (true, 132.)] {
+            let source = [40.5, y, 40.5];
+            let mut creeper = sim.spawn(Kind::Creeper, source, false)?;
+            creeper.powered = powered;
+            creeper.swell = creeper.fuse;
+            let mut victims = Vec::new();
+            {
+                let mut state = sim.state.lock().unwrap();
+                state.insert(creeper.clone());
+                for (kind, x) in [(Kind::Skeleton, 41.5), (Kind::Piglin, 42.5)] {
+                    let mut victim = sim.spawn(kind, [x, y, 40.5], false)?;
+                    victim.health = 1.;
+                    victims.push(victim.id);
+                    state.insert(victim);
+                }
+            }
+            assert!(sim.detonate_creeper(&creeper, chunks, &live, ground, None)?);
+            let killed = sim.state.lock().unwrap().by_chunk[&CENTER]
+                .iter()
+                .filter(|mob| victims.contains(&mob.id) && mob.health == 0.)
+                .count();
+            assert_eq!(killed, victims.len());
+            let heads: usize = ground
+                .village_items(chunks)
+                .values()
+                .flat_map(|group| group.iter())
+                .filter_map(|drop| drop.item())
+                .filter(|item| {
+                    matches!(
+                        item.id.as_str(),
+                        "minecraft:skeleton_skull" | "minecraft:piglin_head"
+                    )
+                })
+                .map(|item| usize::from(item.count))
+                .sum();
+            assert_eq!(heads, usize::from(powered));
+        }
+        Ok(())
+    })??;
+    drop(executor);
+    Ok(())
+}

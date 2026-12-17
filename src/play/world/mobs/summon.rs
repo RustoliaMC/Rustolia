@@ -346,6 +346,10 @@ impl Simulation {
             }
             mob.health = mob.health.min(mob.max_health());
         }
+        if kind == Kind::Illusioner {
+            // Explicit entity data bypasses finalizeSpawn's bow.
+            mob.brain.bow.unarmed = true;
+        }
         let mut saved = mob.save();
         for (key, value) in fields.iter() {
             let tag = match key.to_string_lossy().as_str() {
@@ -712,5 +716,16 @@ impl World {
             sim.summon_record(chunks, ground.get(), &name, pose, data)
                 .map(SummonOutcome::command_id)
         })?
+    }
+}
+
+#[test]
+fn wave_4b_species_are_available_to_summon_commands() {
+    for species in [
+        "minecraft:giant",
+        "minecraft:illusioner",
+        "minecraft:mannequin",
+    ] {
+        assert!(can_summon(species), "{species}");
     }
 }

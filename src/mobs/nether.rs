@@ -26,6 +26,26 @@ pub(crate) struct Nether {
     pub attacks: u32,
     pub flee: Option<([f64; 3], i32)>,
     pub repellent: Option<[f64; 3]>,
+    pub nearest_adult_piglin: Option<[f64; 3]>,
+    pub piglins_outnumber_hoglins: bool,
+    pub hoglin_returning_home: bool,
+}
+
+impl Nether {
+    pub(crate) fn hoglin_repellent(block: &str) -> bool {
+        matches!(
+            block,
+            "minecraft:warped_fungus"
+                | "minecraft:potted_warped_fungus"
+                | "minecraft:nether_portal"
+                | "minecraft:respawn_anchor"
+        )
+    }
+
+    pub(crate) fn nearby_repellent(&self, pos: [f64; 3]) -> Option<[f64; 3]> {
+        self.repellent
+            .filter(|point| (0..3).map(|i| (pos[i] - point[i]).powi(2)).sum::<f64>() < 64.)
+    }
 }
 
 impl Kind {
@@ -38,6 +58,28 @@ impl Kind {
 }
 
 impl Mob {
+    pub(crate) fn start_hoglin_retreat(&mut self, threat: [f64; 3]) {
+        let Some(nether) = &mut self.nether else {
+            return;
+        };
+        let pos = self.pose.pos;
+        let distance = |point: [f64; 3]| (0..3).map(|i| (pos[i] - point[i]).powi(2)).sum::<f64>();
+        let nearest = nether
+            .flee
+            .map(|(point, _)| point)
+            .filter(|point| distance(*point) < distance(threat))
+            .unwrap_or(threat);
+        let mut random = self.brain.rng();
+        nether.flee = Some((nearest, random.next_int_inclusive(100, 400)));
+        nether.angry_at = None;
+        nether.anger = 0;
+        self.brain.random = random.state().seed;
+        self.brain.prey = None;
+        self.brain.pursuing = false;
+        self.brain.target = None;
+        self.brain.path.clear();
+    }
+
     pub(crate) fn offhand(&self) -> Option<Item> {
         self.nether
             .as_ref()
@@ -144,4 +186,29 @@ impl Mob {
         }
         false
     }
+}
+
+#[test]
+fn hoglin_retreat_replaces_combat_and_tracks_the_closest_threat() -> io::Result<()> {
+    let mut hoglin = Mob::new(
+        1,
+        Kind::Hoglin,
+        crate::auxiliary::EntityPose::default(),
+        false,
+    )?;
+    hoglin.brain.prey = Some(2);
+    hoglin.brain.pursuing = true;
+    hoglin.brain.target = Some([2., 0., 0.]);
+    hoglin.brain.path.push([2, 0, 0]);
+    hoglin.start_hoglin_retreat([4., 0., 0.]);
+    hoglin.start_hoglin_retreat([1., 0., 0.]);
+    hoglin.start_hoglin_retreat([8., 0., 0.]);
+    let (threat, duration) = hoglin.nether.as_ref().unwrap().flee.unwrap();
+    assert_eq!(threat, [1., 0., 0.]);
+    assert!((100..=400).contains(&duration));
+    assert_eq!(hoglin.brain.prey, None);
+    assert!(!hoglin.brain.pursuing);
+    assert_eq!(hoglin.brain.target, None);
+    assert!(hoglin.brain.path.is_empty());
+    Ok(())
 }

@@ -213,7 +213,14 @@ impl Mob {
             &["Patrolling", "patrol_target", "Inventory"]
         } else if record.id == "minecraft:vex" {
             &["bound_pos", "life_ticks", "owner"]
-        } else if record.id == "minecraft:evoker" {
+        } else if record.id == "minecraft:mannequin" {
+            super::mannequin::Mannequin::FIELDS
+        } else if record.id == "minecraft:blaze" {
+            &["home_pos", "home_radius"]
+        } else if matches!(
+            record.id.as_str(),
+            "minecraft:evoker" | "minecraft:illusioner"
+        ) {
             &["SpellTicks"]
         } else if record.id == "minecraft:wither" {
             &["Invul"]
@@ -261,6 +268,8 @@ impl Mob {
                 "IsImmuneToZombification",
                 "TimeInOverworld",
                 "CannotBeHunted",
+                "home_pos",
+                "home_radius",
             ]
         } else if record.id == "minecraft:zoglin" {
             &["Brain"]
@@ -981,11 +990,25 @@ impl Mob {
             None => false,
             _ => return Err(invalid("invalid zombie baby flag")),
         };
-        if kind == Kind::Evoker {
-            let Some(&Tag::Int(ticks @ 0..=100)) = tag.get("SpellTicks") else {
-                return Err(invalid("invalid evoker spell ticks"));
+        if matches!(kind, Kind::Blaze | Kind::Hoglin) {
+            mob.home_restriction = match tag.get("home_radius") {
+                None | Some(Tag::Int(-1)) => None,
+                Some(&Tag::Int(radius @ 0..)) => Some((
+                    villager::location(tag.get("home_pos"))?.unwrap_or([0; 3]),
+                    radius,
+                )),
+                _ => return Err(invalid("invalid mob home radius")),
             };
-            mob.brain.casting.ticks = ticks;
+        }
+        if kind == Kind::Mannequin {
+            mob.mannequin = Some(super::mannequin::Mannequin::load(tag)?);
+        }
+        if matches!(kind, Kind::Evoker | Kind::Illusioner) {
+            mob.brain.casting.ticks = match tag.get("SpellTicks") {
+                Some(&Tag::Int(ticks @ 0..=100)) => ticks,
+                None if kind == Kind::Illusioner => 0,
+                _ => return Err(invalid("invalid illager spell ticks")),
+            };
         }
         if kind == Kind::Vex {
             let vex = &mut mob.brain.vex;
@@ -1014,6 +1037,13 @@ impl Mob {
             }
         } else if kind == Kind::Pillager {
             mob.load_pillager(tag)?;
+        } else if kind == Kind::Illusioner {
+            mob.brain.bow.unarmed = tag.get("equipment").is_none();
+            if tag.get("equipment") != mob.equipment().as_ref()
+                || tag.get("drop_chances") != mob.captain_chances().as_ref()
+            {
+                return Err(invalid("unsupported illusioner equipment"));
+            }
         } else if matches!(kind, Kind::Vindicator | Kind::Evoker) {
             if tag.get("equipment") != mob.equipment().as_ref()
                 || tag.get("drop_chances") != mob.captain_chances().as_ref()
@@ -1511,8 +1541,15 @@ impl Mob {
             }
             tag.insert("drop_chances", vex_chances());
         }
-        if self.kind == Kind::Evoker {
+        if matches!(self.kind, Kind::Evoker | Kind::Illusioner) {
             tag.insert("SpellTicks", Tag::Int(self.brain.casting.ticks));
+        }
+        if let Some((pos, radius)) = self.home_restriction {
+            tag.insert("home_pos", Tag::IntArray(pos.to_vec()));
+            tag.insert("home_radius", Tag::Int(radius));
+        }
+        if let Some(mannequin) = &self.mannequin {
+            mannequin.save(&mut tag);
         } else if self.kind == Kind::Allay {
             self.save_allay(&mut tag);
         }
@@ -1807,4 +1844,76 @@ impl Mob {
             extra.apply(fields);
         }
     }
+}
+
+#[test]
+fn wave_4b_species_round_trip_ids_dimensions_and_attributes() -> io::Result<()> {
+    use crate::attributes::Key;
+    use crate::entity_core::EntityTypeIds;
+    for (kind, entity_type, protocol_id, name, health, dimensions, speed) in [
+        (
+            Kind::Giant,
+            EntityTypeIds::GIANT,
+            60,
+            "minecraft:giant",
+            100.,
+            [3.6f32, 12.],
+            0.5,
+        ),
+        (
+            Kind::Illusioner,
+            EntityTypeIds::ILLUSIONER,
+            69,
+            "minecraft:illusioner",
+            32.,
+            [0.6, 1.95],
+            0.5,
+        ),
+        (
+            Kind::Mannequin,
+            EntityTypeIds::MANNEQUIN,
+            84,
+            "minecraft:mannequin",
+            20.,
+            [0.6, 1.8],
+            0.7,
+        ),
+    ] {
+        assert_eq!(Kind::from_id(name), Some(kind));
+        assert_eq!(kind.id(), name);
+        assert_eq!(entity_type.key(), name);
+        assert_eq!(entity_type.id(), protocol_id);
+        assert_eq!(kind.max_health(), health);
+        assert_eq!(kind.dimensions(), dimensions.map(f64::from));
+        assert_eq!(kind.speed(), speed);
+        let mob = Mob::new(1, kind, crate::auxiliary::EntityPose::default(), false)?;
+        let saved = mob.save();
+        let loaded = Mob::load(1, &saved)?;
+        assert_eq!(loaded.kind, kind);
+        assert_eq!(loaded.health, health);
+        assert_eq!(loaded.save(), saved);
+        assert_eq!(loaded.kind.hostile(), kind != Kind::Mannequin);
+        if kind == Kind::Giant {
+            assert_eq!(loaded.melee_damage(), 50.);
+            assert!(loaded.native_attribute(Key::Camera).is_some());
+        }
+        if kind == Kind::Illusioner {
+            assert_eq!(loaded.follow_range(), 18.);
+            assert!(loaded.armed_archer());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn blaze_and_hoglin_restore_home_restrictions() -> io::Result<()> {
+    for kind in [Kind::Blaze, Kind::Hoglin] {
+        let mut mob = Mob::new(1, kind, crate::auxiliary::EntityPose::default(), false)?;
+        mob.home_restriction = Some(([12, 65, -8], 6));
+        let saved = mob.save();
+        let loaded = Mob::load(1, &saved)?;
+        assert_eq!(loaded.home_restriction, mob.home_restriction);
+        assert_eq!(loaded.save(), saved);
+    }
+    Ok(())
 }
