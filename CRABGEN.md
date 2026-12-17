@@ -1,6 +1,6 @@
 # Live Java 26.3 terrain
 
-This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/d9b9a525b022b9952251a9aabc3b9f4dcef7a6fe/docs/project/engine.md)
+This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/5c47144c97f291af82efb4c916c53acedceda2af/docs/project/engine.md)
 for **new, unblended terrain** in the normal Overworld with structures
 disabled. Cargo pins the revision and enables only the Java 26.3 provider.
 The engine runs in Rustolia's generation workers. It does not start a JVM,
@@ -15,7 +15,7 @@ test worlds while evaluating this branch.
    with `scripts/start-rustolia.sh --prepare-only` in a shell with Bash,
    Cargo and JDK 25. The host still needs its snapshots for later stages.
 2. In a separate CrabGen checkout at the revision in
-   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/d9b9a525b022b9952251a9aabc3b9f4dcef7a6fe/docs/project/version-data.md).
+   [Cargo.toml](Cargo.toml), follow the [version data guide](https://github.com/RustoliaMC/CrabGen/blob/5c47144c97f291af82efb4c916c53acedceda2af/docs/project/version-data.md).
    Place your stock bundle at `test/vanilla/vanilla26.3server.jar`. From
    that checkout run the following with Python 3.10+ and JDK 25 available.
 
@@ -83,10 +83,12 @@ A stale publication, resumed queue, active writer, incomplete neighborhood
 or unsupported transition leaves the original marks intact. Stored chunks,
 plugin loads and standalone send tiles retain their existing paths.
 
-This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/d9b9a525b022b9952251a9aabc3b9f4dcef7a6fe/docs/project/activation-26.3.md)
-covers confined source water, supported solid blocks, gravel and attached
-glow lichen. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/d9b9a525b022b9952251a9aabc3b9f4dcef7a6fe/docs/project/activation-bubble-26.3.md)
-can also install downward interior columns over magma. The host checks the
+This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/5c47144c97f291af82efb4c916c53acedceda2af/docs/project/activation-26.3.md)
+covers confined source water, supported solid blocks, gravel, sand and
+attached glow lichen. The [bubble pass](https://github.com/RustoliaMC/CrabGen/blob/5c47144c97f291af82efb4c916c53acedceda2af/docs/project/activation-bubble-26.3.md)
+can also install downward interior columns over magma. A repeated mark
+can revisit a newly written column and queue both a bubble block tick
+and a water tick. The two requests use separate keys. The host checks the
 before and after states, their support, all affected positions and the
 ordered tick requests on a private image before publication. Edge writes,
 unknown callbacks and unsupported transitions keep the original marks.
@@ -155,7 +157,7 @@ Cancellation of already-running terrain and replacement of a live holder
 need separate tests.
 
 For the pre-decoration comparison, capture `pilot negative square zero`
-with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/d9b9a525b022b9952251a9aabc3b9f4dcef7a6fe/docs/project/reference-26.3.md).
+with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/5c47144c97f291af82efb4c916c53acedceda2af/docs/project/reference-26.3.md).
 Set `CRABGEN_TERRAIN_263` to the absolute output directory containing
 `pilot.bin` and its companion files, then run the isolated library tests.
 

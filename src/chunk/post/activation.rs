@@ -57,7 +57,13 @@ impl ChunkData {
     /// need to cross the provider boundary. Flowing water has its own key.
     pub(crate) fn terrain_tick_keys(&self) -> Option<BTreeSet<(Kind, [i32; 3])>> {
         let mut pending = BTreeSet::new();
-        for (queue, kind) in [("block_ticks", Kind::Gravel), ("fluid_ticks", Kind::Water)] {
+        for (queue, kinds) in [
+            (
+                "block_ticks",
+                &[Kind::Gravel, Kind::Sand, Kind::BubbleColumn][..],
+            ),
+            ("fluid_ticks", &[Kind::Water][..]),
+        ] {
             let Tag::List(rows) = self.fields.get(queue)? else {
                 return None;
             };
@@ -80,23 +86,18 @@ impl ChunkData {
                 {
                     return None;
                 }
-                if *id == kind.id() {
+                if let Some(&kind) = kinds.iter().find(|kind| *id == kind.id()) {
                     pending.insert((kind, [x, y, z]));
-                } else {
-                    let name = id.to_string_lossy();
-                    match kind {
-                        Kind::Gravel => {
-                            self.live_blocks
-                                .as_ref()?
-                                .registry()
-                                .id("minecraft:block", &name)?;
-                        }
-                        Kind::Water => {
-                            if FluidKind::from_name(&name)?.name() != name {
-                                return None;
-                            }
-                        }
-                    }
+                    continue;
+                }
+                let name = id.to_string_lossy();
+                if queue == "block_ticks" {
+                    self.live_blocks
+                        .as_ref()?
+                        .registry()
+                        .id("minecraft:block", &name)?;
+                } else if FluidKind::from_name(&name)?.name() != name {
+                    return None;
                 }
             }
         }
@@ -115,6 +116,15 @@ impl ChunkData {
         }
         let replacement = BlockState::new("minecraft:bubble_column");
         let callbacks = self.bubble_callbacks(&transition.changes, &replacement, map)?;
+        let changed: BTreeSet<_> = transition.changes.iter().map(|c| c.position).collect();
+        if transition
+            .queues
+            .ticks
+            .iter()
+            .any(|tick| tick.kind == Kind::BubbleColumn && !changed.contains(&tick.position))
+        {
+            return Err(invalid("unverified bubble column tick"));
+        }
         let mut staged = self.clone();
         staged.apply_terrain_queues(&transition.queues, transition.changes.len(), |position| {
             callbacks.contains(&position)
@@ -230,10 +240,12 @@ impl ChunkData {
         let mut pending = self
             .terrain_tick_keys()
             .ok_or_else(|| invalid("invalid terrain tick queue"))?;
-        // Each mark and change can schedule at most once per face.
+        // Six faces per mark or change, plus one block request when
+        // revisiting an already changed bubble column.
         // Rejected attempts leave gaps in the order of accepted requests.
         let count = marks.iter().map(Vec::len).sum::<usize>();
-        if plan.attempts as usize > 6 * (count + changes) {
+        let repeats = if changes == 0 { 0 } else { count };
+        if plan.attempts as usize > 6 * (count + changes) + repeats {
             return Err(invalid("too many terrain tick attempts"));
         }
         let mut sources = marks.iter().enumerate().flat_map(|(index, row)| {
@@ -261,7 +273,10 @@ impl ChunkData {
                 return Err(invalid("terrain tick does not follow its source marks"));
             }
             let queue = match tick.kind {
-                Kind::Gravel => &mut blocks,
+                Kind::BubbleColumn if changes == 0 => {
+                    return Err(invalid("unexpected bubble column tick"));
+                }
+                Kind::Gravel | Kind::Sand | Kind::BubbleColumn => &mut blocks,
                 Kind::Water => &mut fluids,
             };
             if queue.len() >= MAX_TICKS {

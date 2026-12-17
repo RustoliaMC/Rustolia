@@ -220,7 +220,7 @@ fn bound_registry_allows_unrelated_saved_block_ticks() {
     let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
     data.bind_live_blocks(BuiltinDimension::Overworld, registry.into());
     let row = saved_tick(&tick(Kind::Gravel, LOW, 0));
-    let other = change(row.clone(), "i", Tag::String("minecraft:sand".into()));
+    let other = change(row.clone(), "i", Tag::String("minecraft:red_sand".into()));
     data.set_block_ticks(vec![other.clone()]);
     assert!(data.terrain_tick_keys().unwrap().is_empty());
     data.apply_terrain_plan(&Plan::default()).unwrap();
@@ -454,4 +454,25 @@ fn rejects_stale_mappings_broken_columns_and_unrelated_callbacks_atomically() {
     assert!(data.apply_terrain_transition(&column(), map).is_err());
     assert_eq!(data.to_nbt(), before);
     assert!(data.is_lit());
+}
+
+#[test]
+fn water_and_bubble_ticks_at_the_same_position_keep_separate_keys() {
+    let mut data = sample();
+    let water = saved_tick(&tick(Kind::Water, MID, 0));
+    let bubble = saved_tick(&tick(Kind::BubbleColumn, MID, 0));
+    let sand = saved_tick(&tick(Kind::Sand, LOW, 0));
+    data.set_block_ticks(vec![bubble.clone(), sand.clone()]);
+    data.set_fluid_ticks(vec![water.clone()]);
+    assert_eq!(
+        data.terrain_tick_keys(),
+        Some(BTreeSet::from([
+            (Kind::Water, MID),
+            (Kind::BubbleColumn, MID),
+            (Kind::Sand, LOW)
+        ]))
+    );
+    data.apply_terrain_plan(&Plan::default()).unwrap();
+    assert_eq!(data.block_ticks().unwrap(), [bubble, sand]);
+    assert_eq!(data.fluid_ticks().unwrap(), [water]);
 }
