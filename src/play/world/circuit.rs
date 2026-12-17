@@ -141,6 +141,14 @@ impl Shape {
 }
 
 impl Queue {
+    pub(super) fn before_terrain_activation(&self) -> bool {
+        !self.unpacked
+            && self.registration.is_none()
+            && self.orders.is_empty()
+            && self.due.is_empty()
+            && self.active.is_none()
+    }
+
     #[cfg(test)]
     pub(super) fn tick_order(&self, index: usize) -> i64 {
         self.orders[index]

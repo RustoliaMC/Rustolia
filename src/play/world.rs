@@ -144,6 +144,9 @@ struct Watch {
 // Hold the per-chunk lock only for the pointer swap or clone.
 struct Snapshot {
     data: std::sync::RwLock<Arc<ChunkData>>,
+    // Points only at the exact, freshly generated image that first won
+    // publication. A swap or Arc::make_mut permanently breaks eligibility.
+    fresh_terrain: Weak<ChunkData>,
     // An accepted entity-ticking ticket keeps its FULL neighborhood
     // resident even if its previous send tile has just been retired.
     simulating: AtomicBool,
@@ -158,6 +161,7 @@ impl Snapshot {
     fn new(data: Arc<ChunkData>) -> Self {
         Self {
             data: std::sync::RwLock::new(data),
+            fresh_terrain: Weak::new(),
             simulating: AtomicBool::new(false),
             biome_revision: Default::default(),
             light: Default::default(),
@@ -2722,6 +2726,9 @@ impl World {
             subscribers,
             Activation::View { generate },
         )?;
+        if generate && old.is_some() {
+            terrain_activation::Batch::promote(self, center, &window.visible)?;
+        }
         let window = Arc::new(window);
         {
             let mut windows = self.windows.lock().unwrap();

@@ -87,6 +87,13 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn before_terrain_activation(&self) -> bool {
+        !self.unpacked
+            && !self.awaiting_posts
+            && self.registration.is_none()
+            && self.ticks.next_due().is_none()
+    }
+
     fn schedule(&mut self, tick: FluidTick, counter: &AtomicI64) -> bool {
         let order = counter.fetch_add(1, Ordering::Relaxed);
         if !self.ticks.schedule_ordered(self.now, tick, order) {

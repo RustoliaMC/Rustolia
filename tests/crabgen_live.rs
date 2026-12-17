@@ -43,6 +43,8 @@ mod departure;
 mod overlap;
 #[path = "crabgen_live/parallel.rs"]
 mod parallel;
+#[path = "crabgen_live/retained.rs"]
+mod retained;
 
 #[derive(Clone, Copy)]
 enum Arrival {
@@ -238,6 +240,10 @@ fn palette(wire: &mut &[u8], count: usize, local_limit: usize, index: usize) -> 
 
 // Decode the actual client terrain independently of the world readback.
 fn marker_state(payload: &[u8]) -> usize {
+    wire_state(payload, EDIT)
+}
+
+fn wire_state(payload: &[u8], at: [i32; 3]) -> usize {
     let mut wire = &payload[8..];
     assert_eq!(varint(&mut wire), 3);
     for map in [1, 4, 5] {
@@ -248,13 +254,13 @@ fn marker_state(payload: &[u8]) -> usize {
     }
     let length = varint(&mut wire);
     wire = &wire[..length];
-    let [x, y, z] = EDIT.map(|v| (v & 15) as usize);
+    let [x, y, z] = at.map(|v| (v & 15) as usize);
     let mut marker = None;
     for section in -4..20 {
         wire = &wire[4..]; // Nonempty block count and fluid count.
         let block = palette(&mut wire, 4096, 8, y * 256 + z * 16 + x);
         palette(&mut wire, 64, 3, 0);
-        if section == EDIT[1] >> 4 {
+        if section == at[1] >> 4 {
             marker = Some(block);
         }
     }
@@ -396,6 +402,25 @@ fn pump(peer: &mut Peer, wait: Duration) -> io::Result<bool> {
         _ => {}
     }
     Ok(true)
+}
+
+// A checkpoint asks every active play session to save. Keep consuming the
+// network stream while the server waits, even when a batch arrives after
+// the first quiet poll. Otherwise loopback socket backpressure can prevent
+// the session from reaching its checkpoint.
+fn checkpoint(server: &LocalServer, peer: &mut Peer) -> io::Result<()> {
+    let start = Instant::now();
+    thread::scope(|scope| {
+        let save = scope.spawn(|| server.save_all(true));
+        while !save.is_finished() {
+            pump(peer, Duration::from_millis(50))?;
+        }
+        save.join().expect("checkpoint worker")?;
+        eprintln!("Checkpoint completed in {:?}", start.elapsed());
+        let drain = Instant::now();
+        while drain.elapsed() < Duration::from_secs(2) && pump(peer, Duration::from_millis(120))? {}
+        Ok(())
+    })
 }
 
 fn wait_for_pose(server: &LocalServer, peer: &mut Peer, expected: [f64; 3]) -> io::Result<()> {
@@ -631,12 +656,7 @@ fn play(
         cross_boundary(server, &mut peer, arrival)?;
     }
 
-    let drain = Instant::now();
-    while drain.elapsed() < Duration::from_secs(2) && pump(&mut peer, Duration::from_millis(120))? {
-    }
-    let start = Instant::now();
-    server.save_all(true)?;
-    eprintln!("Checkpoint completed in {:?}", start.elapsed());
+    checkpoint(server, &mut peer)?;
     drop(peer);
     let start = Instant::now();
     while !server.players().is_empty() {

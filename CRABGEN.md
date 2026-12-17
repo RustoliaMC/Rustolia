@@ -77,11 +77,19 @@ On an in-place Java mount with this provider and no separate liquid
 promotion, [terrain activation](src/play/world/terrain_activation.rs)
 prepares tick queues off the region owner. For a generating player view
 or forced window, only the inner 3 × 3 columns can qualify. Each target
-requires nine newly generated, editable images. The owner rechecks all
-nine identities before installing replacements or exposing snapshots.
-A stale publication, resumed queue, active writer, incomplete neighborhood
-or unsupported transition leaves the original marks intact. Stored chunks,
-plugin loads and standalone send tiles retain their existing paths.
+requires nine editable images. The owner rechecks all nine identities
+before installing replacements or exposing snapshots. A stale publication,
+active writer, incomplete neighborhood or unsupported transition leaves
+the original marks intact. Stored chunks, plugin loads and standalone
+send tiles retain their existing paths.
+
+On player movement, an old view can provide immutable neighbors. A
+previously visible target can receive a queue-only update when it still
+holds the original generated image, the same publication is resident,
+no unsaved write is pending and both queues are idle before unpacking.
+The owner discards any idle fluid cache so the revised saved ticks load
+together. Active queues and visible changes requiring client updates
+remain deferred. This does not retroactively activate saved worlds.
 
 This revision clears marks and appends ticks to validated snapshots. The [verified rule subset](https://github.com/RustoliaMC/CrabGen/blob/c67d983121e45f7f7d8a8c4e29feed8983431dd1/docs/project/activation-26.3.md)
 covers confined source water, supported solid blocks, gravel, sand and
@@ -147,6 +155,13 @@ and two water ticks in the order and with the delays from frozen Java.
 The other player test keeps the normal clock running. Its block queue
 can already have advanced by the time a packet arrives. The frozen test
 cannot establish subsequent simulation behavior.
+
+The [movement test](tests/crabgen_live/retained.rs) starts at (1026, 1024)
+and steps west, east and west again. It checks the retained (1024, 1024)
+queues after every step and on disk after a marker edit. The overlapping
+column (1026, 1023) must preserve all five bubble blocks and 19 water
+ticks. During a checkpoint the loopback peer continues acknowledging
+network batches while the server waits for all sessions to save.
 
 The [second frozen player](tests/crabgen_live/bubbles.rs) arrives in
 chunk (1026, 1023) and checks the five bubble replacements and all 19

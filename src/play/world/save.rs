@@ -143,7 +143,11 @@ impl Prepared {
             // the basis for unsaved changes from a previous view.
             return (pending, false);
         }
-        let publication = Arc::new(Snapshot::new(self.data));
+        let fresh = self.generated && self.editable;
+        let original = fresh.then(|| Arc::downgrade(&self.data));
+        let mut snapshot = Snapshot::new(self.data);
+        snapshot.fresh_terrain = original.unwrap_or_default();
+        let publication = Arc::new(snapshot);
         if let Some((copies, digest)) = self.copy {
             copies.lock().unwrap().insert(
                 pos,
@@ -153,7 +157,7 @@ impl Prepared {
                 },
             );
         }
-        (publication, self.generated && self.editable)
+        (publication, fresh)
     }
 }
 

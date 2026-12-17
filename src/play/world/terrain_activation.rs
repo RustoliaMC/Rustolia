@@ -5,13 +5,17 @@
 //! client or adjacent chunk sees a partial installation.
 
 use super::{Activation, ChunkData, ChunkPos, Chunks, Dirty, World, save};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
 
 type Images = HashMap<ChunkPos, Arc<ChunkData>>;
 
 #[derive(Default)]
 pub(super) struct Batch {
     sources: Images,
+    retained: HashMap<ChunkPos, Weak<super::Snapshot>>,
     replacements: Images,
 }
 
@@ -52,22 +56,80 @@ impl Batch {
             })
             .map(|entry| (entry.data.pos(), entry.data.clone()))
             .collect();
+        Self::plan(generator, center, sources, HashMap::new())
+    }
+
+    /// A concurrent send tile can beat a prepared fringe image to publication.
+    /// Once the view owns its full window, use the actual winners for a
+    /// second, queue-only plan. No lock spans the computation or owner call.
+    pub(super) fn promote(
+        world: &World,
+        center: ChunkPos,
+        visible: &HashMap<ChunkPos, super::Published>,
+    ) -> std::io::Result<()> {
+        if !world.in_place_java() || world.fluid_post_processing.is_some() {
+            return Ok(());
+        }
+        let Some(generator) = world
+            .save
+            .generator()
+            .filter(|g| g.crabgen_metrics().is_some())
+        else {
+            return Ok(());
+        };
+        let mut sources = Images::new();
+        let mut retained = HashMap::new();
+        for (&pos, publication) in visible {
+            if let Ok(image) = publication.read()
+                && image.has_live_blocks()
+            {
+                sources.insert(pos, Arc::clone(&image));
+                retained.insert(pos, Arc::downgrade(publication));
+            }
+        }
+        let batch = Self::plan(generator, center, sources, retained);
+        if batch.replacements.is_empty() {
+            return Ok(());
+        }
+        let dirty = world.dirty.clone();
+        world.call(center, move |chunks| batch.install(chunks, &dirty))
+    }
+
+    fn plan(
+        generator: &crate::generation::Generator,
+        center: ChunkPos,
+        sources: Images,
+        retained: HashMap<ChunkPos, Weak<super::Snapshot>>,
+    ) -> Self {
         let mut replacements = Images::new();
         // Raw sky and block light reach at most 14 blocks horizontally.
         // Every required image is rechecked in the target's 3x3 read set.
         let mut light = super::point_light::Light::for_level(None, true);
         for pos in neighbors(center) {
+            if let Some(held) = retained.get(&pos) {
+                let Some(publication) = held.upgrade() else {
+                    continue;
+                };
+                if publication.fresh_terrain.as_ptr() != Arc::as_ptr(&sources[&pos]) {
+                    continue;
+                }
+            }
             if neighbors(pos).all(|p| sources.contains_key(&p))
                 && let Some(updated) = generator.activated_terrain(pos, &sources, |registry, at| {
                     let (sky, block) = light.sample(&sources, registry, at).ok()?;
                     Some(sky.max(block))
                 })
             {
-                replacements.insert(pos, Arc::new(updated));
+                // A previously visible state change also needs a client
+                // update. Queue-only activation leaves every block intact.
+                if !retained.contains_key(&pos) || updated.block_revision() == 0 {
+                    replacements.insert(pos, Arc::new(updated));
+                }
             }
         }
         Self {
             sources,
+            retained,
             replacements,
         }
     }
@@ -84,7 +146,7 @@ impl Batch {
 
     /// One owner turn and one existing Dirty publication guard. Validate
     /// every read set before replacing the first image, since they overlap.
-    pub(super) fn install(mut self, chunks: &Chunks, dirty: &Dirty) {
+    pub(super) fn install(mut self, chunks: &mut Chunks, dirty: &Dirty) {
         if self.replacements.is_empty() {
             return;
         }
@@ -92,8 +154,10 @@ impl Batch {
             chunks.get(pos).is_some_and(|loaded| {
                 loaded.editable
                     && loaded.writing.strong_count() == 0
-                    && loaded.liquid.is_none()
-                    && loaded.circuit.registration.is_none()
+                    && self.retained.get(pos).map_or_else(
+                        || loaded.liquid.is_none() && loaded.circuit.registration.is_none(),
+                        |held| held.as_ptr() == Arc::as_ptr(&loaded.chunk),
+                    )
                     && loaded
                         .chunk
                         .read()
@@ -102,13 +166,34 @@ impl Batch {
         });
         for (pos, updated) in self.replacements {
             if neighbors(pos).all(|p| self.sources.contains_key(&p))
-                && let Some(loaded) = chunks.get(&pos)
+                && let Some(loaded) = chunks.get_mut(&pos)
             {
+                let retained = self.retained.contains_key(&pos);
+                if retained
+                    && (loaded.chunk.fresh_terrain.as_ptr() != Arc::as_ptr(&self.sources[&pos])
+                        || updated.block_revision() != 0
+                        || dirty.pending(pos).is_some()
+                        || !loaded.circuit.before_terrain_activation()
+                        || loaded
+                            .liquid
+                            .as_ref()
+                            .is_some_and(|q| !q.before_terrain_activation()))
+                {
+                    continue;
+                }
                 let Ok(mut image) = loaded.chunk.write() else {
                     continue;
                 };
+                if !Arc::ptr_eq(&image, &self.sources[&pos]) {
+                    continue;
+                }
                 *image = updated;
                 drop(image);
+                if retained {
+                    // The idle liquid cache may have read the old saved list.
+                    // Rebuild it from this replacement before first unpack.
+                    loaded.liquid = None;
+                }
                 dirty.mark(pos, loaded);
             }
         }
@@ -121,6 +206,75 @@ mod tests {
     use crate::{play::CENTER, tick::TickRate};
 
     #[test]
+    fn retained_queue_activation_requires_the_original_idle_publication() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (world, executor) = World::open(root.path(), TickRate::default())?;
+        let (_view, _) = world.watch(CENTER)?;
+        world.commit(CENTER, |chunks| {
+            let before = chunks[&CENTER].chunk.read().unwrap().clone();
+            let original = chunks[&CENTER].chunk.clone();
+            let mut fresh = super::super::Snapshot::new(before.clone());
+            fresh.fresh_terrain = Arc::downgrade(&before);
+            let publication = Arc::new(fresh);
+            let loaded = chunks.get_mut(&CENTER).unwrap();
+            loaded.chunk = publication.clone();
+            let old_blocks = std::mem::take(&mut loaded.circuit);
+            let old_liquid = loaded.liquid.take();
+            let sources: Images = neighbors(CENTER)
+                .map(|pos| (pos, chunks[&pos].chunk.read().unwrap().clone()))
+                .collect();
+            let held: HashMap<_, _> = neighbors(CENTER)
+                .map(|pos| (pos, Arc::downgrade(&chunks[&pos].chunk)))
+                .collect();
+            let updated = Arc::new((*before).clone());
+            let batch = || Batch {
+                sources: sources.clone(),
+                retained: held.clone(),
+                replacements: [(CENTER, updated.clone())].into(),
+            };
+            let dirty = Dirty::default();
+            let unchanged = || assert!(Arc::ptr_eq(&publication.read().unwrap(), &before));
+
+            let mut stale = batch();
+            let east = ChunkPos::new(CENTER.x + 1, CENTER.z);
+            stale.retained.insert(east, Arc::downgrade(&original));
+            stale.install(chunks, &dirty);
+            unchanged();
+
+            let writer = chunks.get_mut(&CENTER).unwrap().begin_write();
+            batch().install(chunks, &dirty);
+            unchanged();
+            drop(writer);
+            let unsaved = Dirty::default();
+            unsaved.mark(CENTER, &chunks[&CENTER]);
+            batch().install(chunks, &unsaved);
+            unchanged();
+            chunks.get_mut(&CENTER).unwrap().circuit.registration = Some(4);
+            batch().install(chunks, &dirty);
+            unchanged();
+            let loaded = chunks.get_mut(&CENTER).unwrap();
+            loaded.circuit.registration = None;
+            loaded.liquid = Some(Default::default());
+            loaded.liquid.as_mut().unwrap().registration = Some(5);
+            batch().install(chunks, &dirty);
+            unchanged();
+            assert!(dirty.pending(CENTER).is_none());
+
+            chunks.get_mut(&CENTER).unwrap().liquid = Some(Default::default());
+            batch().install(chunks, &dirty);
+            assert!(Arc::ptr_eq(&publication.read().unwrap(), &updated));
+            assert!(Arc::ptr_eq(&dirty.pending(CENTER).unwrap(), &publication));
+            assert!(chunks[&CENTER].liquid.is_none());
+            let loaded = chunks.get_mut(&CENTER).unwrap();
+            loaded.circuit = old_blocks;
+            loaded.liquid = old_liquid;
+            loaded.chunk = original;
+        })?;
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn revalidate_all_neighbors_before_replacing_any_image() -> std::io::Result<()> {
         let root = tempfile::tempdir()?;
         let (world, executor) = World::open(root.path(), TickRate::default())?;
@@ -129,8 +283,12 @@ mod tests {
             let dirty = Dirty::default();
             let adjacent = ChunkPos::new(CENTER.x + 1, CENTER.z);
             let edge = ChunkPos::new(CENTER.x - 1, CENTER.z);
-            let snapshot = |pos: ChunkPos| chunks[&pos].chunk.read().unwrap().clone();
+            let holders: HashMap<_, _> = super::super::grid(CENTER)
+                .map(|pos| (pos, chunks[&pos].chunk.clone()))
+                .collect();
+            let snapshot = |pos: ChunkPos| holders[&pos].read().unwrap().clone();
             let batch = || Batch {
+                retained: HashMap::new(),
                 sources: super::super::grid(CENTER)
                     .map(|pos| (pos, snapshot(pos)))
                     .collect(),
