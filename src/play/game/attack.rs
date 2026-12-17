@@ -274,11 +274,11 @@ impl Player {
                 "minecraft:entity.wind_charge.wind_burst",
             )
             .ok_or_else(|| invalid("missing Wind Burst sound"))?;
-        let motion = self.launch_wind_burst(
-            multiplier,
-            session.world.combat_settings().use_legacy_blast_protection,
-        );
-        if let Some(players) = session.world.effects.recipients.get() {
+        if !session
+            .world
+            .mace_wind_burst(center, WIND_BURST_RADIUS, session.slot.id, multiplier)?
+            && let Some(players) = session.world.effects.recipients.get()
+        {
             players.broadcast_except(
                 center,
                 64.,
@@ -286,6 +286,10 @@ impl Player {
                 Some(session.slot.id),
             );
         }
+        let motion = self.launch_wind_burst(
+            multiplier,
+            session.world.combat_settings().use_legacy_blast_protection,
+        );
         let packet = wind_burst_packet(
             center,
             particle,

@@ -429,23 +429,9 @@ impl Simulation {
             breeze,
         }: Burst,
     ) -> io::Result<()> {
-        // A ray reaches at most 10.1 blocks. An entity within 2r and its
-        // exposure samples fit in the source chunk and its eight neighbours.
         let [x, _, z] = center.map(|v| v.floor() as i32 >> 4);
-        let mut terrain = HashMap::with_capacity(9);
-        for cx in x - 1..=x + 1 {
-            for cz in z - 1..=z + 1 {
-                let key = ChunkPos::new(cx, cz);
-                if let Some(loaded) = chunks.get(&key)
-                    && loaded.editable
-                    && !loaded.copied
-                    && live.owns(key)
-                {
-                    terrain.insert(key, loaded.chunk.read().unwrap().clone());
-                }
-            }
-        }
-        if !terrain.contains_key(&ChunkPos::new(x, z)) {
+        let mut gust = self.wind_gust(chunks, live, center, radius);
+        if !gust.loaded(ChunkPos::new(x, z)) {
             return Ok(());
         }
         if let Some(circuit) = self.circuit.upgrade()
@@ -453,14 +439,6 @@ impl Simulation {
         {
             power.game_event(chunks, center, "minecraft:explode", None);
         }
-        let mut gust = Gust {
-            center,
-            radius,
-            count: 0,
-            registry: &self.registry,
-            legacy_blast: self.combat_settings().use_legacy_blast_protection,
-            terrain,
-        };
         // Canvas draws the ray strengths and shuffle from Level.random,
         // separately from the dying mob. Use the native independent stream.
         let blocks = positions(center, radius, &mut reward_random()?, |p| {
@@ -525,6 +503,33 @@ impl Simulation {
             }
         }
         Ok(())
+    }
+
+    fn wind_gust(&self, chunks: &Chunks, live: &TickWorld, center: Point, radius: f32) -> Gust<'_> {
+        // A ray reaches at most 10.1 blocks. An entity within 2r and its
+        // exposure samples fit in the source chunk and its eight neighbours.
+        let [x, _, z] = center.map(|v| v.floor() as i32 >> 4);
+        let mut terrain = HashMap::with_capacity(9);
+        for cx in x - 1..=x + 1 {
+            for cz in z - 1..=z + 1 {
+                let key = ChunkPos::new(cx, cz);
+                if let Some(loaded) = chunks.get(&key)
+                    && loaded.editable
+                    && !loaded.copied
+                    && live.owns(key)
+                {
+                    terrain.insert(key, loaded.chunk.read().unwrap().clone());
+                }
+            }
+        }
+        Gust {
+            center,
+            radius,
+            count: 0,
+            registry: &self.registry,
+            legacy_blast: self.combat_settings().use_legacy_blast_protection,
+            terrain,
+        }
     }
 
     fn push_shots(&self, gust: &Gust<'_>, strength: f64) {
@@ -611,6 +616,34 @@ impl Simulation {
     }
 }
 
+impl World {
+    pub(in crate::play) fn mace_wind_burst(
+        &self,
+        center: Point,
+        radius: f32,
+        attacker: i32,
+        strength: f64,
+    ) -> io::Result<bool> {
+        if self.mobs.get().is_none() {
+            return Ok(false);
+        }
+        let mobs = self.mobs.clone();
+        let origin = cell(center.map(|v| v.floor() as i32));
+        let live = self.live.clone();
+        self.dispatch(origin, RequestMode::Resident, move |chunks: &mut Chunks| {
+            let sim = mobs.get().unwrap();
+            let gust = sim.wind_gust(chunks, &live, center, radius);
+            if !gust.loaded(origin) {
+                return false;
+            }
+            sim.push_mobs(&gust, strength);
+            sim.players
+                .mace_wind_burst(&gust, &live, attacker, strength);
+            true
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,6 +709,121 @@ mod tests {
             legacy_blast: false,
             terrain: HashMap::from([(key, Arc::new(chunk))]),
         }
+    }
+
+    #[test]
+    #[ignore = "requires Canvas registry and fluids snapshots"]
+    fn mace_wind_burst_pushes_nearby_mob_and_player_without_damaging_attacker() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let fluids = Arc::new(Fluids::load(crate::fluids::VANILLA_FLUIDS, &registry)?);
+        let (mut world, executor) = World::open(directory.path(), TickRate::new(50.).unwrap())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        world.registry = Some(registry.clone());
+        world.effects.attach(players.clone())?;
+        world.install_ground(
+            directory.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(time::Time::start(
+            directory.path(),
+            &registry,
+            &world,
+            None,
+        )?);
+        world.install_fluids(fluids);
+        world.install_circuit(false, 1_000_000, None);
+        world.install_mobs(
+            directory.path(),
+            registry,
+            players.clone(),
+            &PlaySettings::default(),
+            false,
+        )?;
+        let origin = world.spawn().chunk();
+        let (_view, _) = world.watch(origin)?;
+        let center = [
+            f64::from(origin.x) * 16. + 4.5,
+            200.,
+            f64::from(origin.z) * 16. + 8.5,
+        ];
+        let reserve = |name: &str, uuid: [u8; 16], pos: Point| -> io::Result<roster::Slot> {
+            let slot = roster
+                .reserve(
+                    &world,
+                    &Profile {
+                        name: name.into(),
+                        id: uuid,
+                        properties: Vec::new(),
+                    },
+                )?
+                .unwrap();
+            let mut pose = world.spawn();
+            pose.pos = pos;
+            slot.stage(
+                pose,
+                Default::default(),
+                GameMode::Survival,
+                Default::default(),
+            );
+            slot.set_mob_active(true);
+            Ok(slot)
+        };
+        let [x, y, z] = center;
+        let attacker = reserve("Alex", [1; 16], center)?;
+        let nearby = reserve("Steve", [2; 16], [x + 2., y, z])?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while players.shot_owners().len() != 2 {
+            assert!(Instant::now() < deadline, "players did not publish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let control = world.live.control(origin).unwrap();
+        control.post(crate::tick::Action::Pause).unwrap();
+        world.call(origin, |_| ())?;
+        world.call(origin, |_| ())?;
+        assert!(control.is_frozen());
+
+        let mobs = world.mobs.clone();
+        let ids = world.call(origin, move |_: &mut Chunks| -> io::Result<[i32; 2]> {
+            let sim = mobs.get().unwrap();
+            let near = sim.spawn(Kind::Pig, [x, y, z - 2.], false)?;
+            let far = sim.spawn(Kind::Pig, [x + 8., y, z], false)?;
+            let ids = [near.id, far.id];
+            let mut state = sim.state.lock().unwrap();
+            state.insert(near);
+            state.insert(far);
+            Ok(ids)
+        })??;
+        assert!(world.mace_wind_burst(center, 3.5, attacker.id, 1.75)?);
+        let sim = world.mobs.get().unwrap();
+        let group = sim.state.lock().unwrap().by_chunk[&origin].clone();
+        let [near, far] = ids.map(|id| group.iter().find(|mob| mob.id == id).unwrap());
+        assert_eq!([near.health, far.health], [10., 10.]);
+        assert_eq!(near.brain.impulse_revision, 1);
+        assert!(near.pose.motion[1] > 0. && near.pose.motion[2] < 0.);
+        assert_eq!(far.pose.motion, [0.; 3]);
+
+        assert!(attacker.effects.blasts()?.is_empty());
+        assert!(
+            attacker
+                .effects
+                .deliveries(false)?
+                .all(|(packet, _)| packet.id != 36)
+        );
+        let blasts = nearby.effects.blasts()?;
+        assert_eq!(blasts.len(), 1);
+        let blast = &blasts[0];
+        assert_eq!(blast.damage, 0.);
+        assert_eq!(blast.wind_point, None);
+        assert_eq!(blast.pushed.id, 36);
+        let [vx, vy, vz] = blast.velocity().unwrap();
+        assert!(vx > 0. && vy > 0.);
+        assert_eq!(vz, 0.);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

@@ -126,9 +126,26 @@ fn packet(
     Arc::new(Packet { id: 36, payload })
 }
 
+enum Explosion<'a> {
+    Damage(BlastSource<'a>),
+    WindCharged,
+    WindProjectile(bool),
+    Mace { attacker: i32, strength: f64 },
+}
+
 impl PlayerEntities {
     pub(in crate::play) fn wind_charged(&self, gust: &world::Gust<'_>, live: &TickWorld) {
-        self.explosion(gust, live, None, None);
+        self.explosion(gust, live, Explosion::WindCharged);
+    }
+
+    pub(in crate::play) fn mace_wind_burst(
+        &self,
+        gust: &world::Gust<'_>,
+        live: &TickWorld,
+        attacker: i32,
+        strength: f64,
+    ) {
+        self.explosion(gust, live, Explosion::Mace { attacker, strength });
     }
 
     pub(in crate::play) fn wind_contact(
@@ -172,7 +189,7 @@ impl PlayerEntities {
         live: &TickWorld,
         breeze: bool,
     ) {
-        self.explosion(gust, live, None, Some(breeze));
+        self.explosion(gust, live, Explosion::WindProjectile(breeze));
     }
 
     pub(in crate::play) fn damaging_blast(
@@ -181,16 +198,21 @@ impl PlayerEntities {
         live: &TickWorld,
         source: BlastSource,
     ) {
-        self.explosion(gust, live, Some(source), None);
+        self.explosion(gust, live, Explosion::Damage(source));
     }
 
-    fn explosion(
-        &self,
-        gust: &world::Gust<'_>,
-        live: &TickWorld,
-        source: Option<BlastSource>,
-        breeze: Option<bool>,
-    ) {
+    fn explosion(&self, gust: &world::Gust<'_>, live: &TickWorld, explosion: Explosion<'_>) {
+        let (source, breeze, mace_attacker, strength) = match explosion {
+            Explosion::Damage(source) => (Some(source), None, None, 1.),
+            Explosion::WindCharged => (None, None, None, 1.),
+            Explosion::WindProjectile(breeze) => (
+                None,
+                Some(breeze),
+                None,
+                if breeze { 1. } else { f64::from(1.22f32) },
+            ),
+            Explosion::Mace { attacker, strength } => (None, None, Some(attacker), strength),
+        };
         let [x, _, z] = gust.center;
         let chunk = ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4);
         let (Some(region), Some(peers)) = (live.owner(chunk), self.peers.upgrade()) else {
@@ -235,7 +257,7 @@ impl PlayerEntities {
                 } else {
                     "minecraft:gust_emitter_large"
                 },
-                if breeze == Some(false) {
+                if breeze == Some(false) || mace_attacker.is_some() {
                     "minecraft:entity.wind_charge.wind_burst"
                 } else {
                     "minecraft:entity.breeze.wind_burst"
@@ -290,11 +312,19 @@ impl PlayerEntities {
                 }),
                 _ => None,
             };
-            for (_, peer) in self.iter(&peers) {
+            let mace_source = mace_attacker.and_then(|id| self.peer(&peers, id).map(|p| (id, p)));
+            for (&id, peer) in self.iter(&peers) {
                 let Some((pose, at)) = peer.pose else {
                     continue;
                 };
-                if at != region || peer.quitting || peer.kick.get().is_some() {
+                if mace_attacker == Some(id)
+                    || mace_source.is_some_and(|(sender, source)| {
+                        !peer.visibility.sees(sender, &source.visibility)
+                    })
+                    || (at != region && mace_attacker.is_none())
+                    || peer.quitting
+                    || peer.kick.get().is_some()
+                {
                     continue;
                 }
                 let distance: f64 = pose
@@ -306,7 +336,8 @@ impl PlayerEntities {
                 if distance >= 4096. {
                     continue;
                 }
-                if !peer.mob_active
+                if at != region
+                    || !peer.mob_active
                     || peer.mode == GameMode::Spectator
                     || (peer.mode == GameMode::Creative && peer.metadata.flying)
                     || distance > f64::from(gust.radius * 2.).powi(2)
@@ -423,11 +454,6 @@ impl PlayerEntities {
                 }
                 continue;
             }
-            let strength = if breeze == Some(false) {
-                f64::from(1.22f32)
-            } else {
-                1.
-            };
             let velocity = if flying {
                 Some([0.; 3])
             } else {
@@ -437,11 +463,9 @@ impl PlayerEntities {
                 inbox.send(&visual);
                 continue;
             };
-            if breeze.is_some() || flight {
-                // Preserve the feet at impact even if the client has already
-                // started moving by the time the session drains its queue.
-                // A wind-charged death also needs the connection's active
-                // flight velocity, but never grants wind-charge fall grace.
+            if breeze.is_some() || mace_attacker.is_some() || flight {
+                // Apply to the connection's current motion. Only a player
+                // wind charge grants fall grace from the feet at impact.
                 let mut pending = inbox.1.blasts.lock().unwrap();
                 if pending.len() <= CAPACITY {
                     pending.push(Blast {

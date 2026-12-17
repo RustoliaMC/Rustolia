@@ -58,7 +58,11 @@ impl Boat {
             drops = ground.scatter_contents(chunks, self.pose.pos, chest, &mut reward_random()?)?;
         }
         if drop_hull {
-            let mut hull = Item::new(self.kind, 1)?;
+            let item = match self.kind {
+                Self::COMMAND_CART | Self::SPAWNER_CART => Self::CART,
+                kind => kind,
+            };
+            let mut hull = Item::new(item, 1)?;
             hull.set_custom_name(self.name.as_deref())?;
             drops.extend(ground.prepare(chunks, ground::Source::Mob(self.pose.pos), vec![hull])?);
         }

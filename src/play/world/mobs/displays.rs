@@ -1,0 +1,605 @@
+//! Displays are non-colliding decorations with an independent Anvil record.
+use super::*;
+use crate::auxiliary::EntityRecord;
+use crate::core_math::transform::{TransformComponents, Transformation};
+use crate::entity_core::display::{
+    BillboardConstraints, Brightness, ItemDisplayContext, TextAlign, TextFlags,
+};
+use crate::nbt::{Compound, Tag};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::play) enum DisplayKind {
+    Block,
+    Item,
+    Text,
+}
+
+impl DisplayKind {
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "minecraft:block_display" => Some(Self::Block),
+            "minecraft:item_display" => Some(Self::Item),
+            "minecraft:text_display" => Some(Self::Text),
+            _ => None,
+        }
+    }
+
+    pub(in crate::play) fn id(self) -> &'static str {
+        match self {
+            Self::Block => "minecraft:block_display",
+            Self::Item => "minecraft:item_display",
+            Self::Text => "minecraft:text_display",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::play) struct Display {
+    pub id: i32,
+    pub uuid: [u8; 16],
+    pub pose: EntityPose,
+    pub kind: DisplayKind,
+    pub metadata: Arc<[u8]>,
+    pub item: Option<Arc<crate::player_data::Item>>,
+    pub item_transform: u8,
+    fields: Arc<Compound>,
+}
+
+pub(super) fn integer(fields: &Compound, key: &str, default: i32) -> io::Result<i32> {
+    let Some(value) = fields.get(key) else {
+        return Ok(default);
+    };
+    let n = summon::number(value)?;
+    if n.fract() != 0. || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&n) {
+        return Err(invalid("invalid integer entity field"));
+    }
+    Ok(n as i32)
+}
+
+fn name<'a>(
+    fields: &'a Compound,
+    key: &str,
+    default: &'a str,
+) -> io::Result<std::borrow::Cow<'a, str>> {
+    match fields.get(key) {
+        None => Ok(default.into()),
+        Some(Tag::String(s)) => Ok(s.to_string_lossy().into()),
+        _ => Err(invalid("expected string display field")),
+    }
+}
+
+pub(super) fn block_state(
+    tag: &Tag,
+    registry: &RegistrySnapshot,
+) -> io::Result<(crate::chunk::BlockState, u32)> {
+    let (id, properties) = match tag {
+        Tag::String(id) => (id, None),
+        Tag::Compound(fields) => {
+            let Some(Tag::String(id)) = fields.get("id").or_else(|| fields.get("Name")) else {
+                return Err(invalid("missing display block ID"));
+            };
+            let properties = match fields
+                .get("properties")
+                .or_else(|| fields.get("Properties"))
+            {
+                None => None,
+                Some(Tag::Compound(properties)) => Some(properties),
+                _ => return Err(invalid("invalid display block properties")),
+            };
+            (id, properties)
+        }
+        _ => return Err(invalid("invalid display block state")),
+    };
+    let mut id = id.to_string_lossy();
+    if !id.contains(':') {
+        id = format!("minecraft:{id}");
+    }
+    let default = registry
+        .default_block_state(&id)
+        .ok_or_else(|| invalid("unknown display block"))?;
+    let mut state = crate::chunk::BlockState::new(id);
+    if let Some(properties) = properties {
+        if let Some(entry) = registry.block_state(default) {
+            for (key, value) in &entry.properties {
+                state = state.with_property(key.as_str(), value.as_str());
+            }
+        }
+        for (key, value) in properties.iter() {
+            let Tag::String(value) = value else {
+                return Err(invalid("invalid display block property"));
+            };
+            state = state.with_property(key.clone(), value.clone());
+        }
+    }
+    let id = registry
+        .block_id(&state)
+        .ok_or_else(|| invalid("unknown display block state"))?;
+    if id == default {
+        state = crate::chunk::BlockState::new(state.name().clone());
+    }
+    Ok((state, id))
+}
+
+fn float(tag: &Tag) -> io::Result<f32> {
+    let value = summon::number(tag)? as f32;
+    if !value.is_finite() {
+        return Err(invalid("display float out of range"));
+    }
+    Ok(value)
+}
+
+fn transform_json(tag: &Tag) -> io::Result<serde_json::Value> {
+    match tag {
+        Tag::Compound(fields) => {
+            let entries = fields
+                .iter()
+                .map(|(key, value)| Ok((key.to_string_lossy(), transform_json(value)?)));
+            Ok(serde_json::Value::Object(
+                entries.collect::<io::Result<_>>()?,
+            ))
+        }
+        Tag::List(values) => Ok(serde_json::Value::Array(
+            values
+                .iter()
+                .map(transform_json)
+                .collect::<io::Result<_>>()?,
+        )),
+        _ => Ok(serde_json::json!(float(tag)?)),
+    }
+}
+
+fn transformation(fields: &Compound) -> io::Result<TransformComponents> {
+    let Some(tag) = fields.get("transformation") else {
+        return Ok(Default::default());
+    };
+    let value = Transformation::decode_extended(transform_json(tag)?).map_err(io::Error::other)?;
+    let components = *value.components();
+    if components
+        .translation
+        .into_iter()
+        .chain(components.scale)
+        .chain(components.left_rotation.0)
+        .chain(components.right_rotation.0)
+        .any(|n| !n.is_finite())
+    {
+        return Err(invalid("invalid display transformation"));
+    }
+    Ok(components)
+}
+
+pub(super) fn component(value: &Tag) -> io::Result<Vec<u8>> {
+    crate::chat::ComponentSerialization::from_nbt(value).map_err(io::Error::other)?;
+    crate::nbt::write_network(value).map_err(io::Error::other)
+}
+
+fn int_data(out: &mut Vec<u8>, id: u8, value: i32, default: i32) {
+    if value != default {
+        out.extend([id, 1]);
+        crate::protocol::put_varint(out, value as u32 as usize);
+    }
+}
+
+fn byte_data(out: &mut Vec<u8>, id: u8, value: u8, default: u8) {
+    if value != default {
+        out.extend([id, 0, value]);
+    }
+}
+
+fn float_data<const N: usize>(
+    out: &mut Vec<u8>,
+    id: u8,
+    serializer: u8,
+    value: [f32; N],
+    default: [f32; N],
+) {
+    if value.map(f32::to_bits) != default.map(f32::to_bits) {
+        out.extend([id, serializer]);
+        for n in value {
+            out.extend(n.to_be_bytes());
+        }
+    }
+}
+
+impl Display {
+    pub(super) fn load(id: i32, fields: Compound, registry: &RegistrySnapshot) -> io::Result<Self> {
+        let record = EntityRecord::read(&fields)?;
+        let kind =
+            DisplayKind::from_id(&record.id).ok_or_else(|| invalid("unknown display type"))?;
+        if !record.passengers.is_empty() {
+            return Err(invalid("unsupported display passengers"));
+        }
+        let num = |key, default| integer(&fields, key, default);
+        let flag = |key| num(key, 0).map(|n| n != 0);
+        let mut metadata = Vec::new();
+        let flags = u8::from(record.state.fire_ticks > 0)
+            | u8::from(record.state.persistent_invisibility) << 5
+            | u8::from(record.state.glowing) << 6;
+        byte_data(&mut metadata, 0, flags, 0);
+        if let Some(custom_name) = fields.get("CustomName") {
+            metadata.extend([2, 6, 1]);
+            metadata.extend(component(custom_name)?);
+        }
+        for (id, flag) in [
+            (3, record.state.custom_name_visible),
+            (4, record.state.silent),
+            (5, record.state.no_gravity),
+        ] {
+            if flag {
+                metadata.extend([id, 8, 1]);
+            }
+        }
+        int_data(&mut metadata, 7, record.state.ticks_frozen, 0);
+        int_data(&mut metadata, 8, num("start_interpolation", 0)?, 0);
+        int_data(&mut metadata, 9, num("interpolation_duration", 0)?, 0);
+        int_data(
+            &mut metadata,
+            10,
+            num("teleport_duration", 0)?.clamp(0, 59),
+            0,
+        );
+        let transform = transformation(&fields)?;
+        float_data(&mut metadata, 11, 39, transform.translation, [0.; 3]);
+        float_data(&mut metadata, 12, 39, transform.scale, [1.; 3]);
+        let identity = [0., 0., 0., 1.];
+        float_data(&mut metadata, 13, 40, transform.left_rotation.0, identity);
+        float_data(&mut metadata, 14, 40, transform.right_rotation.0, identity);
+        let billboard = BillboardConstraints::by_name(&name(&fields, "billboard", "fixed")?)
+            .ok_or_else(|| invalid("invalid display billboard"))?;
+        byte_data(&mut metadata, 15, billboard.id(), 0);
+        if let Some(brightness) = fields.get("brightness") {
+            let Tag::Compound(brightness) = brightness else {
+                return Err(invalid("invalid display brightness"));
+            };
+            let level = |key| u8::try_from(integer(brightness, key, -1)?).map_err(io::Error::other);
+            let value = Brightness::new(level("block")?, level("sky")?)
+                .ok_or_else(|| invalid("invalid display brightness"))?;
+            int_data(&mut metadata, 16, value.pack(), -1);
+        }
+        for (id, key, default) in [
+            (17, "view_range", 1.),
+            (18, "shadow_radius", 0.),
+            (19, "shadow_strength", 1.),
+            (20, "width", 0.),
+            (21, "height", 0.),
+        ] {
+            let value = fields.get(key).map(float).transpose()?.unwrap_or(default);
+            float_data(&mut metadata, id, 3, [value], [default]);
+        }
+        int_data(&mut metadata, 22, num("glow_color_override", -1)?, -1);
+        let mut item = None;
+        let mut item_transform = 0;
+        match kind {
+            DisplayKind::Block => {
+                if let Some(state) = fields.get("block_state") {
+                    let (_, state) = block_state(state, registry)?;
+                    if state != registry.default_block_state("minecraft:air").unwrap_or(0) {
+                        metadata.extend([23, 14]);
+                        crate::protocol::put_varint(&mut metadata, state as usize);
+                    }
+                }
+            }
+            DisplayKind::Item => {
+                if let Some(tag) = fields.get("item") {
+                    let Tag::Compound(raw) = tag else {
+                        return Err(invalid("invalid display item"));
+                    };
+                    if !raw.is_empty() {
+                        item = Some(Arc::new(summon::objects::item(raw.clone(), registry)?));
+                    }
+                }
+                item_transform =
+                    ItemDisplayContext::by_name(&name(&fields, "item_display", "none")?)
+                        .ok_or_else(|| invalid("invalid item display transform"))?
+                        .id();
+            }
+            DisplayKind::Text => {
+                if let Some(text) = fields.get("text")
+                    && !matches!(text, Tag::String(s) if *s == "")
+                {
+                    metadata.extend([23, 5]);
+                    metadata.extend(component(text)?);
+                }
+                int_data(&mut metadata, 24, num("line_width", 200)?, 200);
+                int_data(
+                    &mut metadata,
+                    25,
+                    num("background", 0x40000000)?,
+                    0x40000000,
+                );
+                byte_data(&mut metadata, 26, num("text_opacity", -1)? as u8, 255);
+                let align = TextAlign::by_name(&name(&fields, "alignment", "center")?)
+                    .ok_or_else(|| invalid("invalid text display alignment"))?;
+                let flags = TextFlags::new(
+                    flag("shadow")?,
+                    flag("see_through")?,
+                    flag("default_background")?,
+                    align,
+                );
+                byte_data(&mut metadata, 27, flags.0, 0);
+            }
+        }
+        Ok(Self {
+            id,
+            uuid: record.uuid,
+            pose: record.pose,
+            kind,
+            metadata: metadata.into(),
+            item,
+            item_transform,
+            fields: Arc::new(fields),
+        })
+    }
+
+    pub(super) fn save(&self) -> Compound {
+        (*self.fields).clone()
+    }
+}
+
+impl World {
+    pub(in crate::play) fn displays(&self, view: TrackingView<'_>) -> Vec<Display> {
+        let Some(sim) = self.mobs.get() else {
+            return Vec::new();
+        };
+        let displays = sim.displays.lock().unwrap();
+        if displays.is_empty() {
+            return Vec::new();
+        }
+        view.grid()
+            .filter_map(|key| displays.get(&key))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+}
+
+impl Simulation {
+    pub(super) fn insert_display(&self, display: Display) {
+        self.displays
+            .lock()
+            .unwrap()
+            .entry(display.pose.chunk())
+            .or_default()
+            .push(display);
+    }
+
+    pub(super) fn display_records(&self) -> Vec<(i32, Compound)> {
+        let displays = self.displays.lock().unwrap();
+        let mut displays: Vec<_> = displays.values().flatten().collect();
+        displays.sort_unstable_by_key(|display| display.uuid);
+        displays
+            .into_iter()
+            .map(|display| (display.id, display.save()))
+            .collect()
+    }
+}
+
+impl Display {
+    pub(in crate::play) fn packet(
+        &self,
+        registry: &crate::registry::RegistrySnapshot,
+        strip_lore: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut data = crate::drops::wire::header(self.id);
+        let start = data.len();
+        data.extend_from_slice(&self.metadata);
+        if let Some(item) = self.item.as_deref() {
+            data.extend([23, 7]);
+            crate::menu::write_stack_filtered(&mut data, registry, Some(item), strip_lore)?;
+        }
+        if self.item_transform != 0 {
+            data.extend([24, 0, self.item_transform]);
+        }
+        if data.len() == start {
+            return Ok(None);
+        }
+        data.push(255);
+        Ok(Some(data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{Command, CommandSet};
+
+    // Packet fields are listed in Protocol 777 order, including their
+    // serializer IDs. Registry wire IDs are looked up from the same snapshot.
+    const BLOCK: &str = r#"{start_interpolation:2,interpolation_duration:10,teleport_duration:4,transformation:{translation:[1f,2f,3f],scale:[2f,1f,1f],left_rotation:[0f,0f,1f,0f],right_rotation:[1f,0f,0f,0f]},billboard:"center",brightness:{block:3,sky:7},view_range:2f,shadow_radius:0.5f,shadow_strength:0.75f,width:3f,height:4f,glow_color_override:255,block_state:{id:"oak_log",properties:{axis:"x"}}}"#;
+    const ITEM: &str = r#"{item:{id:"minecraft:stone",count:1},item_display:"gui"}"#;
+    const TEXT: &str = r#"{text:"Hello",line_width:100,background:0,text_opacity:80b,shadow:1b,see_through:1b,default_background:1b,alignment:"right"}"#;
+    const CASES: [(DisplayKind, &str); 3] = [
+        (DisplayKind::Block, BLOCK),
+        (DisplayKind::Item, ITEM),
+        (DisplayKind::Text, TEXT),
+    ];
+
+    fn summon(
+        kind: DisplayKind,
+        snbt: &str,
+        registry: &RegistrySnapshot,
+    ) -> (crate::commands::SummonEntity, [f64; 3]) {
+        let input = format!("/summon {} ~ ~ ~ {snbt}", kind.id());
+        let Command::Summon { entity, pos } = CommandSet::all()
+            .parse(&input, [-6.5, 64., 8.5], registry)
+            .unwrap()
+        else {
+            panic!("expected summon")
+        };
+        (entity, pos)
+    }
+
+    #[test]
+    fn display_matrix_and_axis_angle_transforms() -> io::Result<()> {
+        let fields = crate::nbt::snbt::compound(
+            "{transformation:[1f,0f,0f,2f,0f,1f,0f,3f,0f,0f,1f,4f,0f,0f,0f,1f]}",
+        )
+        .map_err(io::Error::other)?;
+        let matrix = transformation(&fields)?;
+        assert_eq!(matrix.translation, [2., 3., 4.]);
+        assert_eq!(matrix.scale, [1.; 3]);
+        let fields = crate::nbt::snbt::compound(
+            "{transformation:{translation:[0f,0f,0f],scale:[1f,1f,1f],left_rotation:[0f,0f,0f,1f],right_rotation:{axis:[0f,1f,0f],angle:0f}}}",
+        ).map_err(io::Error::other)?;
+        assert_eq!(transformation(&fields)?.right_rotation.0, [0., 0., 0., 1.]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn display_summon_metadata_protocol_777_snapshot() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        for (kind, snbt) in CASES {
+            let (entity, pos) = summon(kind, snbt, &registry);
+            let pose = EntityPose {
+                pos,
+                ..Default::default()
+            };
+            let uuid = [0, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 1];
+            let mut record = EntityRecord::create(kind.id(), uuid, pose)?;
+            for (key, value) in entity.data.unwrap().iter() {
+                record.insert(key.clone(), value.clone());
+            }
+            let display = Display::load(42, record.clone(), &registry)?;
+            assert_eq!(display.save(), record);
+            let mut expected = vec![42];
+            match kind {
+                DisplayKind::Block => {
+                    expected.extend([8, 1, 2, 9, 1, 10, 10, 1, 4]);
+                    for (index, serializer, values) in [
+                        (11, 39, &[1f32, 2., 3.][..]),
+                        (12, 39, &[2., 1., 1.]),
+                        (13, 40, &[0., 0., 1., 0.]),
+                        (14, 40, &[1., 0., 0., 0.]),
+                    ] {
+                        expected.extend([index, serializer]);
+                        for &value in values {
+                            expected.extend(value.to_be_bytes());
+                        }
+                    }
+                    expected.extend([15, 0, 3, 16, 1, 0xb0, 0x80, 0xc0, 0x03]);
+                    for (index, value) in [(17, 2f32), (18, 0.5), (19, 0.75), (20, 3.), (21, 4.)] {
+                        expected.extend([index, 3]);
+                        expected.extend(value.to_be_bytes());
+                    }
+                    expected.extend([22, 1, 0xff, 1, 23, 14]);
+                    let state = registry
+                        .block_state_id("minecraft:oak_log", &[("axis", "x")])
+                        .unwrap();
+                    crate::protocol::put_varint(&mut expected, state as usize);
+                }
+                DisplayKind::Item => {
+                    expected.extend([23, 7, 1]);
+                    let state = registry.id("minecraft:item", "minecraft:stone").unwrap();
+                    crate::protocol::put_varint(&mut expected, state as usize);
+                    expected.extend([0, 0, 24, 0, 6]);
+                }
+                DisplayKind::Text => {
+                    expected.extend([23, 5, 8, 0, 5]);
+                    expected.extend(b"Hello");
+                    expected.extend([24, 1, 100, 25, 1, 0, 26, 0, 80, 27, 0, 23]);
+                }
+            }
+            expected.push(255);
+            assert_eq!(
+                display.packet(&registry, false)?.unwrap(),
+                expected,
+                "{kind:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn display_and_special_minecart_summon_survive_anvil_restart() -> io::Result<()> {
+        use crate::auxiliary::EntityChunk;
+        use crate::level::MountedJava;
+        use crate::play::{PearlSave, Roster};
+        use crate::storage::RegionFile;
+
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        std::fs::rename(
+            crate::play::world::tests::java_world(root),
+            root.join("region"),
+        )?;
+        let settings = PlaySettings::default();
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let roster = Roster::default();
+        let key = ChunkPos::new(-1, 0);
+        let open = || {
+            let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
+            world.registry = Some(registry.clone());
+            world.time = Some(crate::play::time::Time::start(
+                root, &registry, &world, None,
+            )?);
+            world.install_ground(
+                root,
+                registry.clone(),
+                settings.drop_settings,
+                settings.orb_settings,
+            )?;
+            let (view, _) = world.watch(key)?;
+            let control = world.live.control(key).unwrap();
+            control.post(crate::tick::Action::Pause).unwrap();
+            world.call(key, |_| ())?;
+            world.call(key, |_| ())?;
+            assert!(control.is_frozen());
+            world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+            let world = Arc::new(world);
+            world.bind_projectile_gateways();
+            Ok::<_, io::Error>((world, executor, view))
+        };
+
+        let (world, executor, view) = open()?;
+        for (kind, snbt) in CASES {
+            let (entity, pos) = summon(kind, snbt, &registry);
+            world.summon_command(&view, &entity, pos)?;
+        }
+        for input in [
+            r#"/summon command_block_minecart ~ ~ ~ {Command:"say test",SuccessCount:3,LastOutput:{text:"done",color:"green"},TrackOutput:1b,CustomName:{text:"runner",bold:1b},DisplayState:"minecraft:diamond_block",DisplayOffset:12}"#,
+            r#"/summon spawner_minecart ~ ~ ~ {SpawnData:{entity:{id:"minecraft:pig",Age:-10}},SpawnPotentials:[{weight:3,data:{entity:{id:"minecraft:cow"}}},{weight:2,data:{entity:{id:"minecraft:pig"}}}],Delay:18s,MinSpawnDelay:25s,MaxSpawnDelay:50s,SpawnCount:2s,MaxNearbyEntities:3s,RequiredPlayerRange:8s,SpawnRange:2s}"#,
+        ] {
+            let Command::Summon { entity, pos } = CommandSet::all()
+                .parse(input, [-6.5, 64., 8.5], &registry)
+                .unwrap()
+            else {
+                panic!("expected summon")
+            };
+            world.summon_command(&view, &entity, pos)?;
+        }
+        world.save_ground_and_chunks(PearlSave::All)?;
+        executor.shutdown().expect("region worker shutdown");
+        drop(view);
+        drop(world);
+
+        let disk = || {
+            let raw = RegionFile::open(root.join("entities"), key.into())?
+                .read(key)?
+                .unwrap();
+            EntityChunk::from_nbt(
+                key,
+                crate::nbt::read_file(&raw, crate::nbt::Limits::uncompressed())
+                    .map_err(io::Error::other)?,
+            )
+        };
+        let before = disk()?;
+        assert_eq!(before.entities().len(), 5);
+        let (world, executor, _view) = open()?;
+        assert_eq!(world.displays(key.into()).len(), 3);
+        assert_eq!(world.boat_snapshot(key).len(), 2);
+        world.save_ground_and_chunks(PearlSave::All)?;
+        let after = disk()?;
+        for entity in before.entities() {
+            assert_eq!(
+                before.record_nbt(entity.uuid),
+                after.record_nbt(entity.uuid),
+                "{}",
+                entity.id
+            );
+        }
+        executor.shutdown().expect("region worker shutdown");
+        Ok(())
+    }
+}
