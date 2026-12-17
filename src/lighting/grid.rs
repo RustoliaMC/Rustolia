@@ -19,7 +19,7 @@ impl Cell {
 
 pub(super) enum Section {
     Uniform(Cell),
-    Mixed(Box<[Cell]>),
+    Mixed { cells: Box<[Cell]>, emits: bool },
 }
 
 impl Section {
@@ -30,30 +30,31 @@ impl Section {
         let Some(entries) = section.block_palette() else {
             return Ok(Self::Uniform(air));
         };
-        let palette = entries
-            .iter()
-            .map(|state| {
-                registry.cell(state).ok_or_else(|| {
-                    invalid(format!(
-                        "unknown lighting state {}",
-                        state.name().to_string_lossy()
-                    ))
-                })
+        let optics = |state: &BlockState| {
+            registry.cell(state).ok_or_else(|| {
+                invalid(format!(
+                    "unknown lighting state {}",
+                    state.name().to_string_lossy()
+                ))
             })
-            .collect::<io::Result<Vec<_>>>()?;
-        if palette.len() == 1 {
-            return Ok(Self::Uniform(palette[0]));
+        };
+        if let [state] = entries {
+            return Ok(Self::Uniform(optics(state)?));
         }
+        let palette = entries.iter().map(optics).collect::<io::Result<Vec<_>>>()?;
         let mut cells = Vec::with_capacity(VOLUME);
         for index in 0..VOLUME {
             let id = section.block_index(index).expect("validated block palette");
             cells.push(palette[id]);
         }
-        Ok(Self::Mixed(cells.into_boxed_slice()))
+        Ok(Self::Mixed {
+            cells: cells.into_boxed_slice(),
+            emits: palette.iter().any(|cell| cell.emission > 0),
+        })
     }
 
     pub fn transparent(&self) -> bool {
-        matches!(self, Self::Uniform(cell) if cell.opacity==0 && !cell.sided)
+        matches!(self, Self::Uniform(cell) if cell.opacity == 0 && !cell.sided && cell.emission == 0)
     }
 }
 
@@ -111,7 +112,7 @@ impl Grid {
     pub fn cell(&self, index: usize) -> Cell {
         match &self.sections[index / VOLUME] {
             Section::Uniform(cell) => *cell,
-            Section::Mixed(cells) => cells[index % VOLUME],
+            Section::Mixed { cells, .. } => cells[index % VOLUME],
         }
     }
 

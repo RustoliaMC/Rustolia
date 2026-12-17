@@ -92,7 +92,9 @@ impl<S: Read + Write> Connection<S> {
     }
 
     /// Start after configuration, once encryption and compression are fixed.
+    /// Read ahead only on the final transport, after its cipher (if any).
     pub(crate) fn batch_play(&mut self) {
+        self.play_input.get_or_insert_with(PlayInput::new);
         self.batching = true;
     }
 

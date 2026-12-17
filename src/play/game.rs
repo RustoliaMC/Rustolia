@@ -5,8 +5,12 @@ use crate::chunk::BlockState;
 use crate::chunk_wire::{ChunkIds, LightPacket};
 use crate::commands::view::Swing;
 use crate::level::BuiltinDimension;
-use crate::protocol::{ClientInformation, ConfiguredClient, Packet, keepalive::Reply};
+use crate::protocol::{
+    ClientInformation, ConfiguredClient, Packet, PreparedFrame, keepalive::Reply, pack_position,
+};
+use crate::protocol_game::{ClientboundSectionBlocksUpdatePacket, SectionBlockChange, SectionPos};
 use crate::protocol_game::{SERVERBOUND_TEMPLATE, ServerboundPingRequestPacket, WireCodec};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -77,33 +81,106 @@ use super::roster::{Pose, Slot};
 use super::world::View;
 type Socket = Connection<transport::Transport>;
 
+const BLOCK_UPDATE: u32 = 8;
+const SECTION_BLOCKS_UPDATE: u32 = 86;
+
+struct BlockBatch<T>(BTreeMap<[i32; 3], SectionChanges<T>>);
+
+type SectionChanges<T> = BTreeMap<u16, (u32, Option<T>)>;
+
+impl<T> BlockBatch<T> {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn insert(&mut self, pos: [i32; 3], state: u32, entity: Option<T>) {
+        let [x, y, z] = pos.map(|n| (n & 15) as u16);
+        let relative = (x << 8) | (z << 4) | y;
+        self.0
+            .entry(pos.map(|n| n >> 4))
+            .or_default()
+            .insert(relative, (state, entity));
+    }
+}
+
+fn single_block_packet(pos: [i32; 3], state: u32) -> Packet {
+    let mut payload = pack_position(pos).to_be_bytes().to_vec();
+    put_varint(&mut payload, state as usize);
+    Packet {
+        id: BLOCK_UPDATE,
+        payload,
+    }
+}
+
+fn section_block_packet<T>([x, y, z]: [i32; 3], changes: &SectionChanges<T>) -> io::Result<Packet> {
+    if changes.len() == 1 {
+        let (&relative, &(state, _)) = changes.first_key_value().expect("one change");
+        let [dx, dy, dz] = SectionBlockChange {
+            relative_pos: relative,
+            state_id: state,
+        }
+        .relative_coordinates();
+        return Ok(single_block_packet(
+            [
+                (x << 4) | i32::from(dx),
+                (y << 4) | i32::from(dy),
+                (z << 4) | i32::from(dz),
+            ],
+            state,
+        ));
+    }
+    let payload = ClientboundSectionBlocksUpdatePacket {
+        section_pos: SectionPos { x, y, z },
+        changes: changes
+            .iter()
+            .map(|(&relative_pos, &(state_id, _))| SectionBlockChange {
+                relative_pos,
+                state_id,
+            })
+            .collect(),
+    }
+    .encode()?;
+    Ok(Packet {
+        id: SECTION_BLOCKS_UPDATE,
+        payload,
+    })
+}
+
 fn prepare_block_change(
     conn: &Socket,
     registry: &RegistrySnapshot,
     update: world::Change,
-) -> io::Result<Vec<crate::protocol::PreparedFrame>> {
-    use crate::protocol::{pack_position, put_varint};
+) -> io::Result<Vec<PreparedFrame>> {
+    let (state, entity, fizz) = prepare_block_details(conn, registry, &update)?;
+    let packet = single_block_packet(update.pos, state);
+    let mut frames = vec![conn.prepare(packet.id, &packet.payload)?];
+    frames.extend(entity);
+    frames.extend(fizz);
+    Ok(frames)
+}
 
+fn prepare_block_details(
+    conn: &Socket,
+    registry: &RegistrySnapshot,
+    update: &world::Change,
+) -> io::Result<(u32, Option<PreparedFrame>, Option<PreparedFrame>)> {
     let position = pack_position(update.pos).to_be_bytes();
     let block = registry
         .block_id(&update.state)
         .ok_or_else(|| invalid("unknown updated block"))?;
-    let mut payload = position.to_vec();
-    put_varint(&mut payload, block as usize);
-    let mut frames = vec![conn.prepare(8, &payload)?];
     let name = update.state.name().to_string_lossy();
-    if let Some(sign) = update.sign {
+    let entity = if let Some(sign) = &update.sign {
         let kind = crate::chunk::Sign::entity_id(&name)
             .ok_or_else(|| invalid("sign block entity lacks a matching block"))?;
-        let body = crate::protocol::sign::block_entity_for(registry, update.pos, &sign, kind)?;
-        frames.push(conn.prepare(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?);
+        let body = crate::protocol::sign::block_entity_for(registry, update.pos, sign, kind)?;
+        Some(conn.prepare(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?)
     } else {
-        let entity = if let Some(banner) = update.banner {
+        let entity = if let Some(banner) = &update.banner {
             if crate::chunk::Banner::dye(&update.state).is_none() {
                 return Err(invalid("banner block entity lacks a matching block"));
             }
             Some((crate::chunk::BANNER, banner.update_tag()))
-        } else if let Some(tag) = update.entity_tag {
+        } else if let Some(tag) = &update.entity_tag {
             Some((tag.0, tag.1.clone()))
         } else if name == "minecraft:end_gateway" || crate::chunk::Sign::entity_id(&name).is_some()
         {
@@ -118,22 +195,27 @@ fn prepare_block_change(
             let mut body = position.to_vec();
             put_varint(&mut body, kind as usize);
             body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
-            frames.push(conn.prepare(6, &body)?);
+            Some(conn.prepare(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?)
+        } else {
+            None
         }
-    }
-    if update.fizz {
+    };
+    let fizz = if update.fizz {
         let mut effect = 1501i32.to_be_bytes().to_vec(); // LevelEvent.LAVA_FIZZ
         effect.extend(position);
         effect.extend([0; 5]);
-        frames.push(conn.prepare(47, &effect)?);
-    }
-    Ok(frames)
+        Some(conn.prepare(47, &effect)?)
+    } else {
+        None
+    };
+    Ok((block, entity, fizz))
 }
 
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const SERVERBOUND_PUNCH: u32 = 46;
+const PLAY_PACKET_BUDGET: usize = 64;
 
 fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
     dimension_info(
@@ -1620,99 +1702,126 @@ pub(super) fn run(
             };
             let conn = &mut *session.conn;
             conn.flush_packets()?;
-            // Time out only at a frame boundary. A partial read during a packet
-            // terminates the session instead of reinterpreting the next byte.
-            conn.stream()
-                .socket()
-                .set_read_timeout(Some(poll_interval))?;
-            match conn.stream().socket().peek(&mut [0]) {
-                Ok(0) => return Ok(()),
-                Ok(_) => (),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
+            if !conn.has_buffered_input() {
+                conn.stream()
+                    .socket()
+                    .set_read_timeout(Some(poll_interval))?;
+                match conn.poll_play_input() {
+                    Ok(false) => return Ok(()),
+                    Ok(true) => (),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Err(e) => return Err(e.into()),
             }
             let remaining = keepalive.remaining(start.elapsed().as_nanos() as i64);
             if remaining.is_zero() {
                 continue;
             }
-            conn.stream()
-                .socket()
-                .set_read_timeout(Some(remaining.min(Duration::from_secs(15))))?;
-            let packet = conn.receive().map_err(|error| {
-                if error.kind() == io::ErrorKind::UnexpectedEof {
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "unexpected EOF while reading or decoding a play frame",
-                    )
-                } else {
-                    error
-                }
-            })?;
-            if keepalive
-                .remaining(start.elapsed().as_nanos() as i64)
-                .is_zero()
-            {
-                continue;
+            // A timeout after consuming any part of a frame ends the session.
+            // Complete buffered frames need neither a socket read nor a timeout change.
+            if !conn.has_buffered_frame() {
+                conn.stream()
+                    .socket()
+                    .set_read_timeout(Some(remaining.min(Duration::from_secs(15))))?;
             }
-            if SERVERBOUND_TEMPLATE.by_id(packet.id as i32).is_none() {
-                session.packet_diagnostics.rejected(
-                    PacketOutcome::Ignored,
-                    format_args!("unknown game packet {}", packet.id),
-                );
-                continue;
-            }
-            if packet.id == 28 {
-                let id = i64::from_be_bytes(
-                    packet
-                        .payload
-                        .try_into()
-                        .map_err(|_| invalid("invalid keepalive response"))?,
-                );
-                if keepalive.reply(start.elapsed().as_nanos() as i64, id) == Reply::Accepted {
-                    slot.set_latency(keepalive.latency_ms());
-                } else {
-                    session
-                        .packet_diagnostics
-                        .rejected(PacketOutcome::Ignored, "unmatched keep-alive response");
+            for index in 0..PLAY_PACKET_BUDGET {
+                if index != 0 && !session.conn.has_buffered_frame() {
+                    break;
                 }
-            } else if packet.id == 38 {
-                // Ping requests use the same listener while the player watches credits.
-                let ping = ServerboundPingRequestPacket::decode(&packet.payload)
-                    .map_err(|_| invalid("invalid ping request"))?;
-                conn.send(63, &ping.time.to_be_bytes())?;
-                conn.flush_packets()?;
-            } else {
-                let id = packet.id;
-                if player.watching_credits() && (id != 12 || packet.payload != [0]) {
-                    player.operator_packet(&mut session, id, &packet.payload)?;
+                let conn = &mut *session.conn;
+                let packet = conn.receive_play().map_err(|error| {
+                    if error.kind() == io::ErrorKind::UnexpectedEof {
+                        io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "unexpected EOF while reading or decoding a play frame",
+                        )
+                    } else {
+                        error
+                    }
+                })?;
+                if keepalive
+                    .remaining(start.elapsed().as_nanos() as i64)
+                    .is_zero()
+                {
+                    break;
+                }
+                if SERVERBOUND_TEMPLATE.by_id(packet.id as i32).is_none() {
+                    session.packet_diagnostics.rejected(
+                        PacketOutcome::Ignored,
+                        format_args!("unknown game packet {}", packet.id),
+                    );
                     continue;
                 }
-                let previous = player.pose.pos;
-                player.handle(packet, &mut session)?;
-                if player.waiting || player.dead() {
-                    if player.dead() || !player.arriving_ride(session.world) {
-                        player.release_ride(world);
-                    }
-                    slot.set_mob_active(false);
-                }
-                if player.active_input(id, previous, slot) {
-                    last_action = Instant::now();
-                }
-                if !player.waiting {
-                    session.refresh(&player)?;
-                    if player.confirmed.is_none() {
-                        player.finish_join(&mut session, settings)?;
+                if packet.id == 28 {
+                    let id = i64::from_be_bytes(
+                        packet
+                            .payload
+                            .try_into()
+                            .map_err(|_| invalid("invalid keepalive response"))?,
+                    );
+                    if keepalive.reply(start.elapsed().as_nanos() as i64, id) == Reply::Accepted {
+                        slot.set_latency(keepalive.latency_ms());
                     } else {
-                        player.confirm_pose(session.world);
+                        session
+                            .packet_diagnostics
+                            .rejected(PacketOutcome::Ignored, "unmatched keep-alive response");
+                    }
+                } else if packet.id == 38 {
+                    // Ping requests use the same listener while the player watches credits.
+                    let ping = ServerboundPingRequestPacket::decode(&packet.payload)
+                        .map_err(|_| invalid("invalid ping request"))?;
+                    conn.send(63, &ping.time.to_be_bytes())?;
+                    conn.flush_packets()?;
+                } else {
+                    let id = packet.id;
+                    if player.watching_credits() && (id != 12 || packet.payload != [0]) {
+                        player.operator_packet(&mut session, id, &packet.payload)?;
+                        break;
+                    }
+                    let previous = player.pose.pos;
+                    let transition = (
+                        player.teleport,
+                        player.waiting,
+                        player.confirmed.is_some(),
+                        player.watching_credits(),
+                        player.dead(),
+                    );
+                    player.handle(packet, &mut session)?;
+                    if player.waiting || player.dead() {
+                        if player.dead() || !player.arriving_ride(session.world) {
+                            player.release_ride(world);
+                        }
+                        slot.set_mob_active(false);
+                    }
+                    if player.active_input(id, previous, slot) {
+                        last_action = Instant::now();
+                    }
+                    if !player.waiting {
+                        session.refresh(&player)?;
+                        if player.confirmed.is_none() {
+                            player.finish_join(&mut session, settings)?;
+                        } else {
+                            player.confirm_pose(session.world);
+                        }
+                    }
+                    if !std::ptr::eq(world, session.world)
+                        || transition
+                            != (
+                                player.teleport,
+                                player.waiting,
+                                player.confirmed.is_some(),
+                                player.watching_credits(),
+                                player.dead(),
+                            )
+                    {
+                        break;
                     }
                 }
             }

@@ -25,6 +25,7 @@ use std::io::{self, Read, Write};
 pub const VERSION: u32 = crate::protocol_game::PROTOCOL_VERSION;
 const FRAME_LIMIT: usize = (1 << 21) - 1;
 const INFLATED_LIMIT: usize = crate::protocol_game::MAX_PACKET_BODY;
+const PLAY_READ_SIZE: usize = 8192;
 
 pub(crate) fn invalid(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -106,15 +107,41 @@ pub struct Packet {
 
 pub struct Connection<S> {
     stream: S,
+    play_input: Option<PlayInput>,
     output: Vec<u8>,
     batching: bool,
     compression: Option<usize>,
+}
+
+struct PlayInput {
+    bytes: Box<[u8]>,
+    unread: std::ops::Range<usize>,
+}
+
+impl PlayInput {
+    fn new() -> Self {
+        Self {
+            bytes: vec![0; PLAY_READ_SIZE].into_boxed_slice(),
+            unread: 0..0,
+        }
+    }
+
+    // Invalid prefixes are ready for decoding too, so they fail without a
+    // socket read. A partial prefix or body needs the frame completion timeout.
+    fn has_frame(&self) -> bool {
+        let mut data = &self.bytes[self.unread.clone()];
+        match varint(&mut data, 3) {
+            Ok(length) => data.len() >= length as usize,
+            Err(error) => error.kind() != io::ErrorKind::UnexpectedEof,
+        }
+    }
 }
 
 impl<S: Read + Write> Connection<S> {
     pub fn new(stream: S) -> Self {
         Self {
             stream,
+            play_input: None,
             output: Vec::new(),
             batching: false,
             compression: None,
@@ -127,6 +154,7 @@ impl<S: Read + Write> Connection<S> {
     pub(crate) fn map_stream<T>(self, map: impl FnOnce(S) -> T) -> Connection<T> {
         Connection {
             stream: map(self.stream),
+            play_input: self.play_input,
             output: self.output,
             batching: self.batching,
             compression: self.compression,
@@ -143,14 +171,74 @@ impl<S: Read + Write> Connection<S> {
 
     pub fn receive(&mut self) -> io::Result<Packet> {
         self.flush_packets()?;
+        if self.play_input.is_some() {
+            if !self.poll_play_input()? {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            return self.receive_play();
+        }
         let encoded = frame(&mut self.stream, FRAME_LIMIT)?;
         self.decode_frame(&encoded)
     }
 
+    pub(crate) fn has_buffered_input(&self) -> bool {
+        self.play_input
+            .as_ref()
+            .is_some_and(|input| !input.unread.is_empty())
+    }
+
+    pub(crate) fn has_buffered_frame(&self) -> bool {
+        self.play_input.as_ref().is_some_and(PlayInput::has_frame)
+    }
+
+    /// Wait for bytes at a frame boundary. A zero-byte read here is idle EOF.
+    pub(crate) fn poll_play_input(&mut self) -> io::Result<bool> {
+        let input = self.play_input.as_mut().expect("play input enabled");
+        if input.unread.is_empty() {
+            loop {
+                match self.stream.read(&mut input.bytes) {
+                    Ok(count) => {
+                        input.unread = 0..count;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => (),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(!input.unread.is_empty())
+    }
+
+    pub(crate) fn receive_play(&mut self) -> io::Result<Packet> {
+        let input = self.play_input.as_mut().expect("play input enabled");
+        let bytes = &input.bytes[input.unread.clone()];
+        let mut data = bytes;
+        match varint(&mut data, 3) {
+            Ok(0) => Err(invalid("invalid packet size")),
+            Ok(length) if data.len() >= length as usize => {
+                let length = length as usize;
+                input.unread.start += bytes.len() - data.len() + length;
+                Self::decode_frame_with(self.compression, &data[..length])
+            }
+            Err(error) if error.kind() != io::ErrorKind::UnexpectedEof => Err(error),
+            _ => {
+                // The prefix/body straddles reads or the frame exceeds the
+                // read buffer. Consume the buffered bytes before the stream.
+                input.unread = 0..0;
+                let encoded = frame(&mut bytes.chain(&mut self.stream), FRAME_LIMIT)?;
+                self.decode_frame(&encoded)
+            }
+        }
+    }
+
     fn decode_frame(&self, encoded: &[u8]) -> io::Result<Packet> {
+        Self::decode_frame_with(self.compression, encoded)
+    }
+
+    fn decode_frame_with(compression: Option<usize>, encoded: &[u8]) -> io::Result<Packet> {
         let inflated;
         let mut data = encoded;
-        if let Some(threshold) = self.compression {
+        if let Some(threshold) = compression {
             let length = varint(&mut data, 5)? as usize;
             if length != 0 {
                 if length < threshold || length > INFLATED_LIMIT {
@@ -175,6 +263,52 @@ impl<S: Read + Write> Connection<S> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn play_input_drains_compressed_and_uncompressed_frames_from_one_read() {
+        let mut writer = Connection::new(Cursor::new(Vec::new()));
+        writer.send(3, &[]).unwrap(); // Login handoff precedes play buffering.
+        writer.set_compression(4);
+        writer.send(1, &[1]).unwrap();
+        writer.send(128, &[2; 128]).unwrap();
+        let bytes = writer.into_inner().into_inner();
+        let length = bytes.len() as u64;
+        let mut reader = Connection::new(Cursor::new(bytes));
+        assert_eq!(reader.receive().unwrap().id, 3);
+        assert_eq!(reader.stream().position(), 2);
+        reader.set_compression(4);
+        reader.batch_play();
+        assert!(reader.poll_play_input().unwrap());
+        assert_eq!(reader.stream().position(), length);
+        assert_eq!(reader.receive_play().unwrap().payload, [1]);
+        assert!(reader.has_buffered_frame());
+        assert_eq!(reader.receive_play().unwrap().payload, [2; 128]);
+        assert!(!reader.has_buffered_input());
+        assert!(!reader.poll_play_input().unwrap());
+    }
+
+    #[test]
+    fn play_input_handles_split_prefixes_and_preserves_truncated_eof() {
+        let mut writer = Connection::new(Cursor::new(Vec::new()));
+        writer.send(1, &vec![0; PLAY_READ_SIZE - 4]).unwrap();
+        writer.send(2, &[7; 128]).unwrap();
+        let bytes = writer.into_inner().into_inner();
+        for end in [PLAY_READ_SIZE, bytes.len() - 1, bytes.len()] {
+            let mut reader = Connection::new(Cursor::new(bytes[..end].to_vec()));
+            reader.batch_play();
+            assert!(reader.poll_play_input().unwrap());
+            assert_eq!(reader.receive_play().unwrap().id, 1);
+            assert!(reader.has_buffered_input());
+            assert!(!reader.has_buffered_frame());
+            let packet = reader.receive_play();
+            if end == bytes.len() {
+                assert_eq!(packet.unwrap().payload, [7; 128]);
+                assert!(!reader.poll_play_input().unwrap());
+            } else {
+                assert_eq!(packet.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+            }
+        }
+    }
 
     #[test]
     fn compression_changes_at_the_packet_id_inclusive_threshold() {

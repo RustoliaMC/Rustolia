@@ -41,20 +41,20 @@ fn light(chunks: &mut [ChunkData], sky: bool) -> Vec<bool> {
 }
 
 #[test]
-fn parallel_passes_pack_identically_to_sequential_passes() {
+fn calculate_packs_grid_passes_in_layer_order() {
     let mut chunks = [empty(-1, 0), empty(0, 0)];
     for (index, x, material) in [(0, -1, "lamp"), (1, 0, "slab"), (1, 1, "water")] {
         chunks[index]
             .set_block(x, 0, 3, BlockState::new(material))
             .unwrap();
     }
-    let parallel = calculate(&chunks, &Materials, 2, true).unwrap();
-    assert_sequential_light(&chunks, &Materials, parallel);
+    let calculated = calculate(&chunks, &Materials, 2, true).unwrap();
+    assert_packed_grid_light(&chunks, &Materials, calculated);
 }
 
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]
-fn compute_matches_sequential_passes_with_vanilla_registry() {
+fn calculate_packs_grid_passes_with_vanilla_registry() {
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
     let mut chunks = [empty(-1, 0), empty(0, 0)];
     chunks[0]
@@ -63,20 +63,20 @@ fn compute_matches_sequential_passes_with_vanilla_registry() {
     chunks[1]
         .set_block(0, 0, 3, BlockState::new("minecraft:stone"))
         .unwrap();
-    let parallel = compute(&chunks, &registry, 2, true).unwrap();
-    assert_sequential_light(&chunks, &registry, parallel);
+    let calculated = compute(&chunks, &registry, 2, true).unwrap();
+    assert_packed_grid_light(&chunks, &registry, calculated);
 }
 
-fn assert_sequential_light(
+fn assert_packed_grid_light(
     chunks: &[ChunkData],
     registry: &impl Optics,
-    parallel: Vec<ChunkLight>,
+    calculated: Vec<ChunkLight>,
 ) {
     let grid = Grid::new(&chunks.iter().collect::<Vec<_>>(), registry, -1, 2).unwrap();
-    let block = grid.block_light(registry);
-    let sky = grid.sky_light(registry);
-    assert_eq!(parallel.len(), chunks.len());
-    for (index, result) in parallel.iter().enumerate() {
+    let (block, sky) = grid.lights(registry, true);
+    let sky = sky.unwrap();
+    assert_eq!(calculated.len(), chunks.len());
+    for (index, result) in calculated.iter().enumerate() {
         assert_eq!(result.pos(), chunks[index].pos());
         for (layer, actual) in result.layers().enumerate() {
             let start = (index * 4 + layer) * VOLUME;
@@ -238,6 +238,80 @@ fn live_light_packets_match_materialized_chunks_after_source_removal() {
                     packet.chunk(chunk, &Materials).unwrap(),
                     encode_chunk_with(&stored, &Materials, 2, Lighting::Stored).unwrap()
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn uniform_air_sections_match_cell_by_cell_propagation() {
+    use std::collections::VecDeque;
+
+    let mut chunks = [-1, 0, 1].map(|x| {
+        ChunkData::new_flat(ChunkPos::new(x, 0), -4, 12, &[], "minecraft:plains").unwrap()
+    });
+    for (chunk, x, y, z, state) in [
+        (0, -1, 48, 5, "slab"), // Its underside faces a uniform air section.
+        (0, -1, 49, 6, "fog"),
+        (0, -2, -20, 5, "stone"),
+        (0, -1, -17, 5, "lamp"),
+        (1, 0, 96, 5, "water"),
+        (1, 2, 0, 7, "slab"),
+        (1, 3, -49, 9, "candle"),
+    ] {
+        chunks[chunk]
+            .set_block(x, y, z, BlockState::new(state))
+            .unwrap();
+    }
+    let registry = Materials;
+    let grid = Grid::new(&chunks.iter().collect::<Vec<_>>(), &registry, -4, 12).unwrap();
+
+    let mut block: Vec<_> = (0..chunks.len() * grid.stride)
+        .map(|i| grid.cell(i).emission)
+        .collect();
+    let mut sky = vec![0_u8; block.len()];
+    for column in sky.chunks_exact_mut(grid.stride).enumerate() {
+        let (chunk, direct) = column;
+        for xz in 0..AREA {
+            for i in (xz..grid.stride).step_by(AREA).rev() {
+                let current = grid.cell(chunk * grid.stride + i);
+                if current.opacity != 0
+                    || (i + AREA < grid.stride
+                        && grid
+                            .cell(chunk * grid.stride + i + AREA)
+                            .blocked(current, 0, &registry))
+                {
+                    break;
+                }
+                direct[i] = 15;
+            }
+        }
+    }
+    for values in [&mut block, &mut sky] {
+        let mut queue: VecDeque<_> = (0..values.len()).filter(|&i| values[i] > 1).collect();
+        while let Some(from) = queue.pop_front() {
+            for (face, to) in grid.neighbors(from).into_iter().enumerate() {
+                let Some(to) = to else { continue };
+                let target = grid.cell(to);
+                let next = values[from].saturating_sub(target.opacity.max(1));
+                if next > values[to] && !grid.cell(from).blocked(target, face as u8, &registry) {
+                    values[to] = next;
+                    if next > 1 {
+                        queue.push_back(to);
+                    }
+                }
+            }
+        }
+    }
+
+    // Run again on the same thread to cover reused propagation buckets.
+    for _ in 0..2 {
+        let actual = calculate(&chunks, &registry, 12, true).unwrap();
+        for (chunk, result) in actual.iter().enumerate() {
+            for (layer, (actual_sky, actual_block)) in result.layers().enumerate() {
+                let start = chunk * grid.stride + layer * VOLUME;
+                assert_eq!(actual_sky.unwrap(), pack(&sky[start..start + VOLUME]));
+                assert_eq!(actual_block.unwrap(), pack(&block[start..start + VOLUME]));
             }
         }
     }

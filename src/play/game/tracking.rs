@@ -24,7 +24,7 @@ use super::*;
 use crate::config::Visuals;
 use crate::effects::Kind;
 use crate::play::roster::{
-    EffectAttributes, EffectParticles, EntityUpdate, Metadata, Pose, Slot, Stance,
+    EffectAttributes, EffectParticles, EntityUpdate, Metadata, Peer, Pose, Slot, Stance, TabRoster,
 };
 use std::collections::BTreeMap;
 
@@ -303,12 +303,17 @@ impl TabState {
     }
 }
 
+struct TrackedTab {
+    state: TabState,
+    profile: [u8; 16],
+    mode: GameMode,
+}
+
+#[derive(Default)]
 struct Tracked {
-    tab: TabState,
     waypoint: Option<locator::Waypoint>,
     passives: crate::enchantments::Passives,
     armor: crate::armor::ArmorStats,
-    mode: GameMode,
     profile: [u8; 16],
     shown: Option<movement::Movement>,
     equipment: super::roster::Equipment,
@@ -319,6 +324,8 @@ struct Tracked {
 #[derive(Default)]
 pub(super) struct Tracker {
     own_tab: TabState,
+    tab_roster: Option<Arc<TabRoster>>,
+    tab_peers: BTreeMap<i32, TrackedTab>,
     peers: BTreeMap<i32, Tracked>,
     pub(super) boosts: boosts::Tracker,
     hide_players: bool,
@@ -406,14 +413,7 @@ impl Tracker {
         self.receiver = None;
         self.mob_waypoints.clear();
         self.boosts = Default::default();
-        for peer in self.peers.values_mut() {
-            peer.shown = None;
-            peer.waypoint = None;
-            peer.equipment = Default::default();
-            peer.metadata = Default::default();
-            peer.armor = Default::default();
-            peer.passives = Default::default();
-        }
+        self.peers.clear();
     }
 
     pub(super) fn new(visuals: &Visuals, legacy_attack: bool) -> Self {
@@ -422,6 +422,67 @@ impl Tracker {
             legacy_attack,
             ..Self::default()
         }
+    }
+
+    fn sync_tab(
+        &mut self,
+        conn: &mut Socket,
+        slot: &Slot,
+        chat: &mut chat::Chat<'_>,
+        tab: Arc<TabRoster>,
+    ) -> io::Result<()> {
+        let changed = self
+            .tab_roster
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, &tab));
+        for (_, old) in self.tab_peers.extract_if(.., |&id, _| {
+            tab.get(&id)
+                .is_none_or(|peer| !slot.sees_peer(id, &peer.visibility))
+        }) {
+            let mut data = vec![1];
+            data.extend(old.profile);
+            conn.send(70, &data)?;
+            chat.forget(old.profile);
+        }
+        for (&id, peer) in tab.iter() {
+            if id == slot.id {
+                continue;
+            }
+            let uuid = peer.profile.id;
+            let (tracked, added) = match self.tab_peers.entry(id) {
+                std::collections::btree_map::Entry::Occupied(entry) => (entry.into_mut(), false),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    if !slot.sees_peer(id, &peer.visibility) {
+                        continue;
+                    }
+                    let listed = slot.visibility.listed(uuid);
+                    tab_entry(conn, &peer.profile, peer.mode, listed)?;
+                    (
+                        entry.insert(TrackedTab {
+                            state: TabState {
+                                listed,
+                                ..Default::default()
+                            },
+                            profile: uuid,
+                            mode: peer.mode,
+                        }),
+                        true,
+                    )
+                }
+            };
+            if (changed || added)
+                && let Some(key) = &peer.chat_session
+            {
+                chat.show_key(conn, uuid, key)?;
+            }
+            tracked.state.sync(conn, slot, uuid, &peer.visibility)?;
+            if tracked.mode != peer.mode {
+                mode(conn, uuid, peer.mode)?;
+                tracked.mode = peer.mode;
+            }
+        }
+        self.tab_roster = Some(tab);
+        Ok(())
     }
 
     pub(super) fn sync(
@@ -438,7 +499,19 @@ impl Tracker {
         if let Some(header) = slot.visibility.take_header() {
             conn.send(125, &header)?;
         }
-        let (peers, updates) = slot.tracking_updates();
+        let hide_players = self.hide_players;
+        let spectator = slot.spectator_view();
+        // Pairing follows the viewer's camera and loaded chunk window.
+        // Waypoints can still reach same-level players outside that window.
+        let track_entity = |peer: &Peer, pose| {
+            let watching = if spectator {
+                peer.camera.is_some()
+            } else {
+                peer.mode == GameMode::Spectator
+            };
+            !hide_players && !watching && visible(pose)
+        };
+        let (tab, peers, updates) = slot.tracking_updates(track_entity, self.receiver.is_some());
         let mut events = Vec::new();
         // An owner edit can be followed by thawing or another write before
         // this viewer samples the roster. Deliver its metadata first and
@@ -462,75 +535,34 @@ impl Tracker {
                 }
             }
         }
-        for (&id, old) in &self.peers {
-            if !peers.contains_key(&id) {
-                if old.waypoint.is_some() {
-                    locator::disconnect(conn, old.profile)?;
-                }
-                if old.shown.is_some() {
-                    remove(conn, id)?;
-                    slot.visibility.untrack(id, old.profile);
-                }
-                let mut data = vec![1];
-                data.extend(old.profile);
-                conn.send(70, &data)?;
-                chat.forget(old.profile);
+        for (id, old) in self.peers.extract_if(.., |id, _| !peers.contains_key(id)) {
+            if old.waypoint.is_some() {
+                locator::disconnect(conn, old.profile)?;
+            }
+            if old.shown.is_some() {
+                remove(conn, id)?;
+                slot.visibility.untrack(id, old.profile);
             }
         }
-        self.peers.retain(|id, _| peers.contains_key(id));
+        self.sync_tab(conn, slot, chat, tab)?;
         for (id, peer) in peers {
-            let (pose, _) = peer.pose.unwrap();
-            if let std::collections::btree_map::Entry::Vacant(entry) = self.peers.entry(id) {
-                let listed = slot.visibility.listed(peer.profile.id);
-                tab_entry(conn, &peer.profile, peer.mode, listed)?;
-                entry.insert(Tracked {
-                    tab: TabState {
-                        listed,
-                        ..Default::default()
-                    },
-                    waypoint: None,
-                    profile: peer.profile.id,
-                    mode: peer.mode,
-                    shown: None,
-                    equipment: Default::default(),
-                    command_attributes: None,
-                    metadata: Metadata::default(),
-                    armor: Default::default(),
-                    passives: Default::default(),
-                });
-            }
-            if let Some(key) = peer.chat_session.as_ref() {
-                chat.show_key(conn, peer.profile.id, key)?;
-            }
-            let tracked = self.peers.get_mut(&id).unwrap();
-            tracked
-                .tab
-                .sync(conn, slot, peer.profile.id, &peer.visibility)?;
-            if tracked.mode != peer.mode {
-                mode(conn, peer.profile.id, peer.mode)?;
-                tracked.mode = peer.mode;
-            }
-            // The player list spans levels. Waypoints and entity trackers
-            // belong to a single level, regardless of matching coordinates.
-            let local = peer.dimension == slot.dimension();
+            let (pose, _) = peer.pose.expect("published tracking pose");
+            let paired = self.tab_peers.contains_key(&id) && track_entity(&peer, pose);
+            let tracked = self.peers.entry(id).or_insert_with(|| Tracked {
+                profile: peer.profile.id,
+                ..Default::default()
+            });
             locator::sync(
                 conn,
-                self.receiver.as_mut().filter(|_| local),
+                self.receiver
+                    .as_mut()
+                    .filter(|_| self.tab_peers.contains_key(&id)),
                 &mut tracked.waypoint,
                 &peer,
                 pose,
             )?;
             let previous = &mut tracked.shown;
-            // ChunkMap.TrackedEntity.updatePlayer gates entity pairing after
-            // the separate player-list and mode updates above.
-            // ServerPlayer.broadcastToPlayer keeps the tab entry while
-            // suppressing spectators, including those behind another camera.
-            let watching = if slot.spectator_view() {
-                peer.camera.is_some()
-            } else {
-                peer.mode == GameMode::Spectator
-            };
-            if !local || self.hide_players || watching || !visible(pose) {
+            if !paired {
                 if previous.take().is_some() {
                     tracked.equipment = Default::default();
                     tracked.command_attributes = None;

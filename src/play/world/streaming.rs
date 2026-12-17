@@ -3,9 +3,11 @@
 //! generation pool per login. The foreground view owns interactive chunks.
 use super::*;
 use crate::chunk_wire::{ChunkAntiXray, LightPacket};
+use crate::generation::{SHARDS, chunk_cache_shard};
 use crate::protocol::{Connection, PreparedFrame};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Condvar;
 use std::thread::{self, JoinHandle};
 
 mod limits;
@@ -92,6 +94,64 @@ enum Work {
     Plugin(PluginChunkWork),
 }
 
+const QUEUE_CAPACITY: usize = 256;
+const TILE_PRUNE_THRESHOLD: usize = 1024;
+
+#[derive(Default)]
+struct WorkQueue {
+    state: Mutex<QueueState>,
+    available: Condvar,
+}
+
+#[derive(Default)]
+struct QueueState {
+    pending: VecDeque<Work>,
+    closed: bool,
+}
+
+impl WorkQueue {
+    fn try_send(&self, work: Work) -> Result<(), mpsc::TrySendError<Work>> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return Err(mpsc::TrySendError::Disconnected(work));
+        }
+        if state.pending.len() == QUEUE_CAPACITY {
+            return Err(mpsc::TrySendError::Full(work));
+        }
+        state.pending.push_back(work);
+        drop(state);
+        self.available.notify_one();
+        Ok(())
+    }
+
+    fn recv(&self) -> Option<Work> {
+        let mut state = self
+            .available
+            .wait_while(self.state.lock().unwrap(), |state| {
+                state.pending.is_empty() && !state.closed
+            })
+            .unwrap();
+        state.pending.pop_front()
+    }
+
+    fn close(&self) {
+        self.state.lock().unwrap().closed = true;
+        self.available.notify_all();
+    }
+}
+
+fn tile_lock(tiles: &mut HashMap<ChunkPos, Weak<Mutex<()>>>, center: ChunkPos) -> Arc<Mutex<()>> {
+    if let Some(tile) = tiles.get(&center).and_then(Weak::upgrade) {
+        return tile;
+    }
+    if tiles.len() >= TILE_PRUNE_THRESHOLD {
+        tiles.retain(|_, tile| tile.strong_count() != 0);
+    }
+    let tile = Arc::new(Mutex::new(()));
+    tiles.insert(center, Arc::downgrade(&tile));
+    tile
+}
+
 pub(super) fn terrain_workers() -> usize {
     static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *WORKERS.get_or_init(|| {
@@ -104,7 +164,7 @@ pub(super) fn terrain_batch_size() -> usize {
 }
 
 pub(super) struct Worker {
-    input: mpsc::SyncSender<Work>,
+    queue: Weak<WorkQueue>,
     joins: Vec<JoinHandle<()>>,
     stopped: Arc<AtomicBool>,
     tiles: HashMap<ChunkPos, Weak<Mutex<()>>>,
@@ -113,11 +173,10 @@ pub(super) struct Worker {
 impl Worker {
     fn start(level: Weak<World>) -> io::Result<Self> {
         let count = terrain_workers();
-        let (input, queue) = mpsc::sync_channel::<Work>(256);
-        let queue = Arc::new(Mutex::new(queue));
-        let encoded = Arc::new(Mutex::new(EncodedCache::default()));
+        let queue = Arc::new(WorkQueue::default());
+        let encoded = Arc::new(EncodedCache::default());
         let mut pool = Self {
-            input,
+            queue: Arc::downgrade(&queue),
             joins: Vec::with_capacity(count),
             stopped: Arc::new(AtomicBool::new(false)),
             tiles: HashMap::new(),
@@ -132,10 +191,7 @@ impl Worker {
             match thread::Builder::new()
                 .name(format!("terrain-stream-{i}"))
                 .spawn(move || {
-                    loop {
-                        // Release the receiver before preparing a tile.
-                        let request = queue.lock().unwrap().recv();
-                        let Ok(work) = request else { break };
+                    while let Some(work) = queue.recv() {
                         let request = match work {
                             Work::Terrain(request) => request,
                             Work::Plugin(work) => {
@@ -160,7 +216,8 @@ impl Worker {
                         // Serialize those requests while allowing other tiles to run.
                         let _tile = request.tile.lock().unwrap();
                         if !cancelled() {
-                            let result = world.prepare_terrain(&request, &stopped, &encoded);
+                            let result =
+                                world.prepare_terrain_columns(&request, &stopped, &encoded);
                             let _ = request.reply.send(result);
                         }
                     }
@@ -175,16 +232,35 @@ impl Worker {
         Ok(pool)
     }
 
-    fn stop(self) -> io::Result<()> {
+    fn try_send(&self, work: Work) -> Result<(), mpsc::TrySendError<Work>> {
+        match self.queue.upgrade() {
+            Some(queue) => queue.try_send(work),
+            None => Err(mpsc::TrySendError::Disconnected(work)),
+        }
+    }
+
+    fn close(&self) {
         self.stopped.store(true, Ordering::Release);
-        drop(self.input);
+        if let Some(queue) = self.queue.upgrade() {
+            queue.close();
+        }
+    }
+
+    fn stop(mut self) -> io::Result<()> {
+        self.close();
         let mut result = Ok(());
-        for join in self.joins {
+        for join in self.joins.drain(..) {
             if join.join().is_err() {
                 result = Err(io::Error::other("terrain worker failed"));
             }
         }
         result
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -250,13 +326,24 @@ struct EncodedColumn {
 
 #[derive(Default)]
 struct EncodedCache {
+    shards: [Mutex<EncodedShard>; SHARDS],
+}
+
+impl EncodedCache {
+    fn shard(&self, pos: ChunkPos) -> std::sync::MutexGuard<'_, EncodedShard> {
+        self.shards[chunk_cache_shard(pos)].lock().unwrap()
+    }
+}
+
+#[derive(Default)]
+struct EncodedShard {
     columns: HashMap<ChunkPos, EncodedColumn>,
     recent: BTreeMap<u64, ChunkPos>,
     clock: u64,
     bytes: usize,
 }
 
-impl EncodedCache {
+impl EncodedShard {
     fn get(
         &mut self,
         source: &Arc<ChunkData>,
@@ -290,7 +377,7 @@ impl EncodedCache {
         packet: Arc<EncodedPacket>,
     ) {
         let size = packet.cache_bytes();
-        if size > ENCODED_BYTES {
+        if size > ENCODED_BYTES / SHARDS {
             return;
         }
         let pos = source.pos();
@@ -310,7 +397,7 @@ impl EncodedCache {
             self.recent.remove(&old.last_access);
         }
         self.recent.insert(self.clock, pos);
-        while self.columns.len() > ENCODED_COLUMNS || self.bytes > ENCODED_BYTES {
+        while self.columns.len() > ENCODED_COLUMNS / SHARDS || self.bytes > ENCODED_BYTES / SHARDS {
             let (_, pos) = self.recent.pop_first().unwrap();
             self.bytes -= self.columns.remove(&pos).unwrap().packet.cache_bytes();
         }
@@ -823,13 +910,7 @@ impl World {
             *slot = Some(Worker::start(Arc::downgrade(self))?);
         }
         let pool = slot.as_mut().unwrap();
-        pool.tiles.retain(|_, tile| tile.strong_count() != 0);
-        let entry = pool.tiles.entry(center).or_default();
-        let tile = entry.upgrade().unwrap_or_else(|| {
-            let tile = Arc::new(Mutex::new(()));
-            *entry = Arc::downgrade(&tile);
-            tile
-        });
+        let tile = tile_lock(&mut pool.tiles, center);
         let (reply, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let wanted: Arc<[_]> = wanted.into();
@@ -843,7 +924,7 @@ impl World {
             reply,
             cancelled: cancelled.clone(),
         };
-        match pool.input.try_send(Work::Terrain(request)) {
+        match pool.try_send(Work::Terrain(request)) {
             Ok(()) => Ok(Some(Job {
                 center,
                 generate,
@@ -873,7 +954,6 @@ impl World {
                 }
                 slot.as_ref()
                     .unwrap()
-                    .input
                     .try_send(Work::Plugin(Box::new(work)))
                     .map_err(|error| io::Error::other(error.to_string()))
             })
@@ -940,11 +1020,22 @@ impl World {
         }
     }
 
+    // Existing streaming fixtures own a synchronized cache.
+    #[cfg(test)]
     fn prepare_terrain(
         &self,
         request: &Request,
         stopped: &Arc<AtomicBool>,
         encoded: &Mutex<EncodedCache>,
+    ) -> io::Result<Vec<Column>> {
+        self.prepare_terrain_columns(request, stopped, &encoded.lock().unwrap())
+    }
+
+    fn prepare_terrain_columns(
+        &self,
+        request: &Request,
+        stopped: &Arc<AtomicBool>,
+        encoded: &EncodedCache,
     ) -> io::Result<Vec<Column>> {
         let registry = self
             .registry
@@ -1053,8 +1144,7 @@ impl World {
                     let revisions = (revision, biome_revision);
                     let hit =
                         encoded
-                            .lock()
-                            .unwrap()
+                            .shard(*pos)
                             .get(source, revisions, &light, request.compression);
                     if let Some(packet) = hit {
                         ColumnPayload::Encoded(packet)
@@ -1069,7 +1159,7 @@ impl World {
                         })();
                         match packet {
                             Ok(packet) => {
-                                encoded.lock().unwrap().insert(
+                                encoded.shard(*pos).insert(
                                     source,
                                     revisions,
                                     &light,
@@ -1096,3 +1186,95 @@ thread_local! {
 mod tests;
 #[cfg(test)]
 pub(in crate::play) use tests::{outer_stamp, test_column};
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    type TestColumn = (Arc<ChunkData>, LightPacket, Arc<EncodedPacket>);
+
+    fn cache_column(x: i32, bytes: usize) -> TestColumn {
+        let pos = ChunkPos::new(x, 0);
+        let source = Arc::new(ChunkData::new_flat(pos, 0, 1, &[], "minecraft:plains").unwrap());
+        let light = LightPacket::from_layers(pos, [(None, None); 3].into_iter());
+        let mut payload = vec![0; bytes];
+        payload.extend_from_slice(light.chunk_layers());
+        let packet = Arc::new(EncodedPacket {
+            payload: payload.into_boxed_slice().into_vec(),
+            frame: None,
+        });
+        (source, light, packet)
+    }
+
+    #[test]
+    fn encoded_cache_shards_keep_independent_lru_and_byte_budgets() {
+        let cache = EncodedCache::default();
+        let revisions = (TileRevision::default(), 0);
+        let insert = |(source, light, packet): &TestColumn| {
+            cache
+                .shard(source.pos())
+                .insert(source, revisions, light, None, Arc::clone(packet));
+        };
+        let hit = |(source, light, packet): &TestColumn| {
+            cache
+                .shard(source.pos())
+                .get(source, revisions, light, None)
+                .is_some_and(|found| Arc::ptr_eq(&found, packet))
+        };
+        let columns: Vec<_> = (0..SHARDS).map(|x| cache_column(x as i32, 0)).collect();
+        for column in &columns {
+            insert(column);
+        }
+        assert!(
+            cache
+                .shards
+                .iter()
+                .all(|shard| shard.lock().unwrap().columns.len() == 1)
+        );
+        for column in &columns {
+            assert!(hit(column));
+        }
+
+        let collision = |i: usize| cache_column((i * SHARDS) as i32, 0);
+        let oldest = collision(1);
+        insert(&oldest);
+        for i in 2..ENCODED_COLUMNS / SHARDS {
+            insert(&collision(i));
+        }
+        assert!(hit(&columns[0])); // Refresh the original entry.
+        insert(&collision(ENCODED_COLUMNS / SHARDS));
+        assert!(!hit(&oldest));
+        assert!(columns.iter().all(hit));
+
+        let bytes = ENCODED_BYTES / SHARDS / 2;
+        let first = cache_column(SHARDS as i32, bytes);
+        let second = cache_column(2 * SHARDS as i32, bytes);
+        insert(&first);
+        insert(&second);
+        assert!(!hit(&first));
+        assert!(hit(&second));
+        assert!(columns[1..].iter().all(hit));
+        assert!(
+            cache
+                .shards
+                .iter()
+                .all(|shard| shard.lock().unwrap().bytes <= ENCODED_BYTES / SHARDS)
+        );
+    }
+
+    #[test]
+    fn tile_pruning_removes_dead_keys_and_preserves_live_locks() {
+        let mut tiles = HashMap::new();
+        let live_pos = ChunkPos::new(-1, 0);
+        let live = tile_lock(&mut tiles, live_pos);
+        for x in 0..(TILE_PRUNE_THRESHOLD - 1) as i32 {
+            drop(tile_lock(&mut tiles, ChunkPos::new(x, 0)));
+        }
+        assert_eq!(tiles.len(), TILE_PRUNE_THRESHOLD);
+        let new_pos = ChunkPos::new(0, 1);
+        let new = tile_lock(&mut tiles, new_pos);
+        assert_eq!(tiles.len(), 2);
+        assert!(Arc::ptr_eq(&live, &tile_lock(&mut tiles, live_pos)));
+        assert!(Arc::ptr_eq(&new, &tile_lock(&mut tiles, new_pos)));
+    }
+}

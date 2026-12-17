@@ -3,6 +3,7 @@
 use super::*;
 use BaseBlock::*;
 use graph::Id;
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -344,6 +345,15 @@ impl<'a> Aquifer<'a> {
     }
 }
 
+#[derive(Default)]
+struct Scratch {
+    density: Vec<f32>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = RefCell::default();
+}
+
 impl TerrainSampler {
     /// Vanilla base generation before surface replacement and carvers.
     /// Same layout as density_chunk, Y contiguous, then X, then Z.
@@ -403,51 +413,54 @@ impl TerrainSampler {
         beard: Option<&super::structure::Beardifier>,
         blender: Option<&crate::worldgen_density::blending::Blender>,
     ) -> Vec<BaseCell> {
-        let mut density = self.volume(x, z, width);
-        let settings @ TerrainSettings {
-            min_y,
-            height,
-            sea_level,
-        } = self.settings();
-        if let Some(blender) = blender {
-            for (col, values) in density.chunks_exact_mut(height).enumerate() {
-                let bx = x + (col % width) as i32;
-                let bz = z + (col / width) as i32;
-                for (dy, value) in values.iter_mut().enumerate() {
-                    *value = blender.blend_density([bx, min_y + dy as i32, bz], *value);
+        SCRATCH.with_borrow_mut(|scratch| {
+            let density = &mut scratch.density;
+            self.fill_volume(x, z, width, density);
+            let settings @ TerrainSettings {
+                min_y,
+                height,
+                sea_level,
+            } = self.settings();
+            if let Some(blender) = blender {
+                for (col, values) in density.chunks_exact_mut(height).enumerate() {
+                    let bx = x + (col % width) as i32;
+                    let bz = z + (col / width) as i32;
+                    for (dy, value) in values.iter_mut().enumerate() {
+                        *value = blender.blend_density([bx, min_y + dy as i32, bz], *value);
+                    }
                 }
             }
-        }
-        if let Some(adjustment) = beard {
-            adjustment.apply(x, z, settings, &mut density);
-        }
-        let mut aquifer = self
-            .program
-            .aquifer
-            .map(|config| Aquifer::new(self, config, x, z, width));
-        let solid = if aquifer.is_some() {
-            Stone
-        } else if self.islands.is_some() {
-            EndStone
-        } else {
-            Netherrack
-        };
-        let mut out = vec![BaseCell::still(solid); density.len()];
-        for (col, values) in density.chunks_exact(height).enumerate() {
-            let bx = x.wrapping_add((col % width) as i32);
-            let bz = z.wrapping_add((col / width) as i32);
-            for (dy, &value) in values.iter().enumerate().rev() {
-                if value > 0. {
-                    continue;
-                }
-                let y = min_y + dy as i32;
-                out[col * height + dy] = if let Some(cache) = &mut aquifer {
-                    cache.substance([bx, y, bz], f64::from(value))
-                } else {
-                    BaseCell::still(if y < sea_level { Lava } else { Air })
-                };
+            if let Some(adjustment) = beard {
+                adjustment.apply(x, z, settings, density);
             }
-        }
-        out
+            let mut aquifer = self
+                .program
+                .aquifer
+                .map(|config| Aquifer::new(self, config, x, z, width));
+            let solid = if aquifer.is_some() {
+                Stone
+            } else if self.islands.is_some() {
+                EndStone
+            } else {
+                Netherrack
+            };
+            let mut out = vec![BaseCell::still(solid); density.len()];
+            for (col, values) in density.chunks_exact(height).enumerate() {
+                let bx = x.wrapping_add((col % width) as i32);
+                let bz = z.wrapping_add((col / width) as i32);
+                for (dy, &value) in values.iter().enumerate().rev() {
+                    if value > 0. {
+                        continue;
+                    }
+                    let y = min_y + dy as i32;
+                    out[col * height + dy] = if let Some(cache) = &mut aquifer {
+                        cache.substance([bx, y, bz], f64::from(value))
+                    } else {
+                        BaseCell::still(if y < sea_level { Lava } else { Air })
+                    };
+                }
+            }
+            out
+        })
     }
 }

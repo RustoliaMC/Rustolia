@@ -117,7 +117,7 @@ impl TerrainSampler {
                 offset: [x.rem_euclid(*w) as usize, z.rem_euclid(*w) as usize],
             });
         }
-        let mut eval = Evaluator::new(self);
+        eval.reset();
         eval.columns.resize(self.program.nodes.len(), None);
         for grid in &grids {
             eval.columns[grid.index] = Some(vec![0.; height]);
@@ -126,9 +126,16 @@ impl TerrainSampler {
     }
 
     pub(super) fn volume(&self, x: i32, z: i32, width: usize) -> Vec<f32> {
+        let mut output = Vec::new();
+        self.fill_volume(x, z, width, &mut output);
+        output
+    }
+
+    pub(super) fn fill_volume(&self, x: i32, z: i32, width: usize, output: &mut Vec<f32>) {
         let TerrainSettings { min_y, height, .. } = self.settings();
+        output.clear();
+        output.reserve(width * width * height);
         let mut grid = self.grids(x, z, width, false);
-        let mut output = Vec::with_capacity(width * width * height);
         for dz in 0..width {
             for dx in 0..width {
                 grid.column(dx, dz);
@@ -144,6 +151,5 @@ impl TerrainSampler {
                 }
             }
         }
-        output
     }
 }

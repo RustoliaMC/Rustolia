@@ -430,6 +430,15 @@ impl Peer {
     }
 }
 
+pub(super) struct TabPeer {
+    pub profile: Profile,
+    pub visibility: Arc<visibility::Visibility>,
+    pub mode: GameMode,
+    pub chat_session: Option<Arc<crate::protocol::chat::SessionKey>>,
+}
+
+pub(super) type TabRoster = BTreeMap<i32, TabPeer>;
+
 type SelectorState = (
     GameMode,
     i32,
@@ -446,6 +455,7 @@ pub(super) struct Roster {
     pub verified: bool,
     controls: Option<PlayerControls>,
     peers: Arc<Mutex<BTreeMap<i32, Peer>>>,
+    tab_roster: Arc<Mutex<Option<Arc<TabRoster>>>>,
     list: Arc<Mutex<player_list::PlayerList>>,
 }
 
@@ -467,6 +477,7 @@ impl Default for Roster {
             verified: false,
             controls: None,
             peers: Default::default(),
+            tab_roster: Default::default(),
             list: Default::default(),
         }
     }
@@ -1998,6 +2009,7 @@ impl Roster {
         // The roster now holds a queue producer. Keep the queue's publisher
         // from retaining the roster through its repeating callback.
         let roster = Arc::downgrade(&self.peers);
+        let tab_roster = self.tab_roster.clone();
         let list = self.list.clone();
         slot.entity
             .add(
@@ -2020,6 +2032,9 @@ impl Roster {
                         && let Some(roster) = roster.upgrade()
                         && let Some(peer) = roster.lock().unwrap().get_mut(&id)
                     {
+                        if peer.pose.is_none() || peer.mode != *mode {
+                            tab_roster.lock().unwrap().take();
+                        }
                         if peer.pose.is_none() {
                             list.lock().unwrap().add_visible(
                                 peer.visibility.clone(),
@@ -2477,6 +2492,7 @@ impl Slot {
     pub fn set_chat_key(&self, key: Arc<crate::protocol::chat::SessionKey>) {
         if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
             peer.chat_session = Some(key);
+            self.roster.tab_roster.lock().unwrap().take();
         }
     }
 
@@ -2687,10 +2703,57 @@ impl Slot {
         self.other_peers(&self.roster.peers.lock().unwrap(), false)
     }
 
-    pub(super) fn tracking_updates(&self) -> (BTreeMap<i32, Peer>, Vec<EntityEvent>) {
+    pub(super) fn tracking_updates(
+        &self,
+        track_entity: impl Fn(&Peer, Pose) -> bool,
+        waypoints: bool,
+    ) -> (Arc<TabRoster>, BTreeMap<i32, Peer>, Vec<EntityEvent>) {
         let peers = self.roster.peers.lock().unwrap();
+        // The global tab data is shared across viewers until a published
+        // login, logout, mode or chat key changes it. Visibility remains live.
+        let tab = self
+            .roster
+            .tab_roster
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| {
+                Arc::new(
+                    peers
+                        .iter()
+                        .filter(|(_, peer)| peer.pose.is_some())
+                        .map(|(&id, peer)| {
+                            (
+                                id,
+                                TabPeer {
+                                    profile: peer.profile.clone(),
+                                    visibility: peer.visibility.clone(),
+                                    mode: peer.mode,
+                                    chat_session: peer.chat_session.clone(),
+                                },
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .clone();
         let events = self.notifications.try_iter().collect();
-        (self.other_peers(&peers, false), events)
+        let dimension = self.dimension();
+        let spatial = peers
+            .iter()
+            .filter_map(|(&id, peer)| {
+                let (pose, _) = peer.pose?;
+                (id != self.id
+                    && peer.dimension == dimension
+                    && (track_entity(peer, pose) || waypoints && peer.transmits())
+                    && self.sees_peer(id, &peer.visibility))
+                .then(|| (id, peer.clone()))
+            })
+            .collect();
+        (tab, spatial, events)
+    }
+
+    pub(super) fn sees_peer(&self, id: i32, visibility: &visibility::Visibility) -> bool {
+        self.visibility.sees(id, visibility)
     }
 
     fn other_peers(&self, peers: &BTreeMap<i32, Peer>, local: bool) -> BTreeMap<i32, Peer> {
@@ -2735,7 +2798,12 @@ impl Drop for Slot {
         self.notify_quit();
         {
             let mut peers = self.roster.peers.lock().unwrap();
-            peers.remove(&self.id);
+            if peers
+                .remove(&self.id)
+                .is_some_and(|peer| peer.pose.is_some())
+            {
+                self.roster.tab_roster.lock().unwrap().take();
+            }
             for peer in peers.values() {
                 peer.visibility.forget(self.id)
             }
@@ -2748,6 +2816,58 @@ impl Drop for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracking_filters_spatial_peers_and_shares_the_global_tab_snapshot() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let login = |name: &str, id: u8| {
+            roster
+                .reserve(
+                    &world,
+                    &Profile {
+                        name: name.into(),
+                        id: [id; 16],
+                        properties: Vec::new(),
+                    },
+                )
+                .map(Option::unwrap)
+        };
+        let viewer = login("Viewer", 1)?;
+        let nearby = login("Nearby", 2)?;
+        let far = login("Far", 3)?;
+        let remote = login("Remote", 4)?;
+        {
+            let mut peers = roster.peers.lock().unwrap();
+            for (id, x) in [(nearby.id, 1.), (far.id, 1024.), (remote.id, 1.)] {
+                peers.get_mut(&id).unwrap().pose = Some((
+                    Pose {
+                        pos: [x, 64., 0.],
+                        ..Default::default()
+                    },
+                    1,
+                ));
+            }
+            peers.get_mut(&remote.id).unwrap().dimension = BuiltinDimension::Nether;
+        }
+
+        let (tab, spatial, _) = viewer.tracking_updates(|_, pose| pose.pos[0] < 16., false);
+        assert_eq!(spatial.into_keys().collect::<Vec<_>>(), [nearby.id]);
+        assert!(tab.contains_key(&far.id) && tab.contains_key(&remote.id));
+        let (same_tab, spatial, _) = viewer.tracking_updates(|_, pose| pose.pos[0] > 16., false);
+        assert!(Arc::ptr_eq(&tab, &same_tab));
+        assert_eq!(spatial.into_keys().collect::<Vec<_>>(), [far.id]);
+
+        let remote_id = remote.id;
+        drop(remote);
+        let (new_tab, _, _) = viewer.tracking_updates(|_, _| false, false);
+        assert!(!Arc::ptr_eq(&tab, &new_tab));
+        assert!(!new_tab.contains_key(&remote_id));
+        drop((viewer, nearby, far));
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn swing_broadcast_uses_paired_viewers_and_protocol_777_body() -> io::Result<()> {

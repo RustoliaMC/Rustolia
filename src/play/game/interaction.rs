@@ -1522,9 +1522,24 @@ impl Session<'_> {
             if refresh && self.send_distance() != 0 {
                 self.core_refresh.extend(world::grid(self.view.anchor()));
             }
-            for packet in packets {
-                self.conn.send(packet.id, &packet.payload)?;
+            let mut batch = BlockBatch::new();
+            let mut packets = packets.into_iter().peekable();
+            while let Some(packet) = packets.next() {
+                if packet.id == BLOCK_UPDATE {
+                    let block = crate::protocol_game::ClientboundBlockUpdatePacket::decode(
+                        &packet.payload,
+                    )?;
+                    let entity = packets.next_if(|next| {
+                        next.id == crate::protocol::sign::BLOCK_ENTITY_DATA
+                            && next.payload.get(..8) == packet.payload.get(..8)
+                    });
+                    batch.insert(block.pos, block.state_id, entity);
+                } else {
+                    self.send_effect_block_batch(std::mem::replace(&mut batch, BlockBatch::new()))?;
+                    self.conn.send(packet.id, &packet.payload)?;
+                }
             }
+            self.send_effect_block_batch(batch)?;
         }
         let mut pushed = None;
         for (effect, impulse) in self.slot.effects.deliveries(sounds_only)? {
@@ -1544,6 +1559,17 @@ impl Session<'_> {
         Ok(())
     }
 
+    fn send_effect_block_batch(&mut self, batch: BlockBatch<Arc<Packet>>) -> io::Result<()> {
+        for (section, changes) in batch.0 {
+            let packet = section_block_packet(section, &changes)?;
+            self.conn.send(packet.id, &packet.payload)?;
+            for entity in changes.into_values().filter_map(|(_, entity)| entity) {
+                self.conn.send(entity.id, &entity.payload)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn flush(&mut self) -> io::Result<()> {
         self.flush_effects(false)?;
         self.flush_biomes()?;
@@ -1552,6 +1578,8 @@ impl Session<'_> {
             self.core_refresh.extend(world::grid(self.view.anchor()));
         }
         let mut relight = false;
+        let mut batch = BlockBatch::new();
+        let mut fizz = Vec::new();
         for update in self.view.block_changes() {
             if hidden {
                 continue;
@@ -1577,21 +1605,38 @@ impl Session<'_> {
                 self.core_refresh.insert(chunk);
                 continue;
             }
-            let next = update.revision;
-            let needs_light = update.relight;
-            let frames = match prepare_block_change(self.conn, self.registry, update) {
-                Ok(frames) => frames,
+            let (state, entity, effect) =
+                match prepare_block_details(self.conn, self.registry, &update) {
+                    Ok(details) => details,
+                    Err(error) => {
+                        streaming::report_terrain_error("Preparing block update", &error);
+                        self.core_refresh.insert(chunk);
+                        continue;
+                    }
+                };
+            batch.insert(update.pos, state, entity);
+            fizz.extend(effect);
+            *revision = update.revision;
+            relight |= update.relight;
+        }
+        for (section @ [x, _, z], changes) in batch.0 {
+            let frame = match section_block_packet(section, &changes)
+                .and_then(|packet| self.conn.prepare(packet.id, &packet.payload))
+            {
+                Ok(frame) => frame,
                 Err(error) => {
-                    streaming::report_terrain_error("Preparing block update", &error);
-                    self.core_refresh.insert(chunk);
+                    streaming::report_terrain_error("Preparing section block update", &error);
+                    self.core_refresh.insert(ChunkPos::new(x, z));
                     continue;
                 }
             };
-            for frame in &frames {
-                self.conn.send_prepared(frame)?;
+            self.conn.send_prepared(&frame)?;
+            for entity in changes.into_values().filter_map(|(_, entity)| entity) {
+                self.conn.send_prepared(&entity)?;
             }
-            *revision = next;
-            relight |= needs_light;
+        }
+        for frame in fizz {
+            self.conn.send_prepared(&frame)?;
         }
         if self.view.resubscribe_blocks() && !hidden {
             self.core_refresh.extend(world::grid(self.view.anchor()));
@@ -1613,6 +1658,68 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol_game::{CLIENTBOUND_TEMPLATE, game_packet_types};
+
+    #[test]
+    fn section_batch_matches_protocol_777_wire_bytes() -> io::Result<()> {
+        let mut batch = BlockBatch::new();
+        batch.insert([-6, 44, -37], 12, Some("old entity"));
+        batch.insert([-15, 35, -46], 700_000, None);
+        batch.insert([-6, 44, -37], 300, Some("latest entity"));
+        let changes = &batch.0[&[-1, 2, -3]];
+        let packet = section_block_packet([-1, 2, -3], changes)?;
+
+        assert_eq!(packet.id, 86);
+        assert_eq!(
+            CLIENTBOUND_TEMPLATE
+                .by_id(packet.id as i32)
+                .unwrap()
+                .packet_type,
+            game_packet_types::CLIENTBOUND_SECTION_BLOCKS_UPDATE
+        );
+        assert_eq!(
+            packet.payload,
+            [
+                0xff, 0xff, 0xff, 0xff, 0xff, 0xd0, 0x00, 0x02, 0x02, 0xa3, 0x82, 0x98, 0xd7, 0x0a,
+                0xbc, 0x95, 0x4b
+            ]
+        );
+        assert_eq!(
+            ClientboundSectionBlocksUpdatePacket::decode(&packet.payload)?,
+            ClientboundSectionBlocksUpdatePacket {
+                section_pos: SectionPos { x: -1, y: 2, z: -3 },
+                changes: vec![
+                    SectionBlockChange {
+                        relative_pos: 0x123,
+                        state_id: 700_000
+                    },
+                    SectionBlockChange {
+                        relative_pos: 0xabc,
+                        state_id: 300
+                    },
+                ],
+            }
+        );
+        assert_eq!(changes[&0xabc].1, Some("latest entity"));
+        Ok(())
+    }
+
+    #[test]
+    fn sections_split_at_chunk_and_height_boundaries_and_keep_single_updates() -> io::Result<()> {
+        let mut batch = BlockBatch::<()>::new();
+        batch.insert([-1, -1, -1], 5, None);
+        batch.insert([-1, 0, -1], 6, None);
+        batch.insert([0, -1, -1], 7, None);
+        batch.insert([-1, -1, -1], 8, None);
+        assert_eq!(batch.0.len(), 3);
+        let packet = section_block_packet([-1, -1, -1], &batch.0[&[-1, -1, -1]])?;
+        assert_eq!(packet.id, 8);
+        assert_eq!(
+            packet.payload,
+            [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 8]
+        );
+        Ok(())
+    }
 
     #[test]
     fn signed_block_positions_and_faces_round_trip() {
