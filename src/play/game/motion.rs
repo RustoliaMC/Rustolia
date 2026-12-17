@@ -7,6 +7,7 @@ mod flight;
 mod glide;
 mod riptide;
 mod steps;
+mod teleport;
 
 pub(super) fn obstacles(
     view: &View,
@@ -62,6 +63,8 @@ impl Player {
     }
 
     pub(super) fn push_lids(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        // Service the pending position before applying any external movement.
+        self.retry_teleport(session)?;
         let step = self.step_height();
         let mut changed = false;
         for (strip, delta) in session.slot.effects.shulker_pushes()? {
@@ -179,6 +182,11 @@ impl Player {
         registry: &RegistrySnapshot,
         world: &World,
     ) -> io::Result<bool> {
+        if id == 0 {
+            self.pose.rotation = teleport::confirmed_rotation(data)?;
+            self.motion.pending_position = None;
+            return Ok(false);
+        }
         let old = self.pose;
         if self.movement(id, data)? {
             return Ok(true);
@@ -276,6 +284,7 @@ pub(super) struct Movement {
     pub sprint: bool,
     pub swimming: bool,
     pub stance: Stance,
+    pending_position: Option<(u32, i64)>,
     boots: boots::SoulSpeed,
     steps: steps::Steps,
     glide: glide::Glide,

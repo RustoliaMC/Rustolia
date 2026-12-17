@@ -111,6 +111,37 @@ impl Simulation {
             }
             self.play_ambient(&mut mob);
             mob.creaking_home = Some(origin);
+            // Publish the first pose with the correct freeze flag, before
+            // the protector has had its first entity tick.
+            let eyes = mob.eyes();
+            mob.brain.creaking.frozen = players.iter().any(|p| {
+                let Some((_, rotation, pumpkin)) = self.players.enderman_view(p.id) else {
+                    return false;
+                };
+                let from = [p.pos[0], p.eye, p.pos[2]];
+                let invisible = self
+                    .players
+                    .state(p.id)
+                    .is_some_and(|s| s.flags & 0x20 != 0);
+                Mob::is_looked_at(
+                    p.vulnerable,
+                    invisible,
+                    pumpkin,
+                    from,
+                    crate::targeting::view_vector(rotation),
+                    eyes,
+                    || {
+                        crate::targeting::clear_path(&self.registry, from, eyes, |q @ [x, y, z]| {
+                            let key = cell(q);
+                            if !live.owns(key) {
+                                return None;
+                            }
+                            let snapshot = chunks.get(&key)?.chunk.read().unwrap();
+                            self.registry.block_id(snapshot.block(x, y, z)?)
+                        }) == Some(true)
+                    },
+                )
+            });
             mob.brain.creaking.poof = true;
             return Ok(Some(mob));
         }

@@ -11,7 +11,10 @@ use crate::{
     worldgen_templates::rule_tests::{RuleTest, RuleWorld},
 };
 
+mod pale_moss;
+
 enum Action {
+    PaleOak(Box<pale_moss::Oak>),
     Simple(BlockStateProvider),
     Replace(Vec<(RuleTest, u32)>),
     Ore(crate::terrain::OreShape, f32, Vec<(RuleTest, u32)>),
@@ -27,6 +30,9 @@ fn action(holder: &FeatureHolder, reg: &RegistrySnapshot) -> io::Result<Action> 
         .cloned()
         .unwrap_or_else(|| Value::Object(fields.clone()));
     match type_id.as_str() {
+        "minecraft:tree" => Ok(Action::PaleOak(Box::new(pale_moss::Oak::read(
+            &config, reg,
+        )?))),
         "minecraft:simple_block" => {
             let mut v = &config["to_place"];
             if v["type"] == "minecraft:simple_state_provider" {
@@ -280,6 +286,7 @@ impl FeatureExecutor<Volume<'_>, CustomGenerator, Random> for Executor<'_> {
             return Ok(false);
         };
         let n = match f {
+            Action::PaleOak(oak) => return Ok(oak.place(w, r, p)),
             Action::NoOp => return Ok(false),
             Action::Simple(provider) => {
                 let b = provider

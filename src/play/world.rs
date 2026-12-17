@@ -25,6 +25,7 @@ mod wooden_shelf;
 pub(super) use bookshelf::ShelfAction;
 mod bed_pair;
 pub(super) use barrels::BarrelViewer;
+mod beacons;
 mod brewing;
 mod circuit;
 pub(in crate::play) use circuit::PistonSweep;
@@ -1906,7 +1907,7 @@ impl World {
                                 .pressure_plates(chunks, live, mobs, ground)
                                 .and_then(|()| power.tick_sensors(chunks, live, mobs, ground))
                                 .and_then(|()| {
-                                    power.tick_conduits(chunks, live, mobs, ground, redstone_time)
+                                    beacons::tick(power, chunks, live, mobs, ground, redstone_time)
                                 }),
                             None => Ok(()),
                         })
