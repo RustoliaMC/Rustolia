@@ -464,7 +464,7 @@ the local Java registry, fluid snapshot and generation cache in place,
 run the ignored test on a disposable primary Java mount.
 
 ```sh
-cargo test --locked --release -p rustolia --lib mounted_generated_ticks -- --ignored --nocapture --test-threads=1
+cargo test --locked --release -p rustolia --lib -- mounted_generated_ticks mounted_grain_dispatch --ignored --nocapture --test-threads=1
 ```
 
 The test prepares three block and three fluid requests with CrabGen,
@@ -475,10 +475,15 @@ the immediate writer neighborhood to clear. The test checks the
 resulting water and outlet, then closes and reopens the save to detect
 duplicate effects. Ordinary detached copies remain outside this path.
 
-The current guard retains mounted sand and gravel requests, including
-two over stone which stock consumes at tick 2. The control covers a
-supported floor only. Keep falling-entity behavior and additional
-block callbacks open until their execution is verified.
+Ordinary, normal-priority sand and gravel requests over a verified
+solid floor are consumed on their due dispatch turn. Keep the original
+entry until both the live block and support have been rechecked. The
+stock control covers supported grains over stone, the bubble and outlet,
+including ordered fluid follow-ups through tick 10. A missing or
+unknown floor, a changed request, unavailable simulation or an
+undispatched leaf update keeps the protected record. No falling entity
+is created on this path. Falling behavior over open space remains
+unqualified.
 
 ## Replacement after activation planning
 

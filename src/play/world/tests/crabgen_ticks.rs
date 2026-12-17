@@ -278,7 +278,7 @@ fn mounted_generated_ticks_recheck_the_state_and_do_not_replay() -> io::Result<(
     let registry = Arc::new(RegistrySnapshot::load(resolve(VANILLA_SNAPSHOT))?);
     let fluids = Arc::new(Fluids::load(resolve(VANILLA_FLUIDS), &registry)?);
     let activated = source(registry.clone())?;
-    let protected = activated.block_ticks().map_err(io::Error::other)?[..2].to_vec();
+    let initial = activated.block_ticks().map_err(io::Error::other)?.to_vec();
     mounted(&dir, activated)?;
     let (images, changes) = drive(&dir, &registry, &fluids, true)?;
     let state = |chunk: &ChunkData, [x, y, z]: [i32; 3]| {
@@ -287,6 +287,10 @@ fn mounted_generated_ticks_recheck_the_state_and_do_not_replay() -> io::Result<(
     for (step, chunk) in images.iter().enumerate() {
         assert!(chunk.terrain_rows_empty());
         assert_eq!(state(chunk, BASE), "minecraft:stone");
+        for (x, name) in [(39, "minecraft:gravel"), (41, "minecraft:sand")] {
+            assert_eq!(state(chunk, [x, 64, 40]), name);
+            assert_eq!(state(chunk, [x, 63, 40]), "minecraft:stone");
+        }
         if step < 5 {
             assert_eq!(state(chunk, TOP), "minecraft:bubble_column");
             assert_eq!(state(chunk, OUTLET), "minecraft:air");
@@ -303,18 +307,50 @@ fn mounted_generated_ticks_recheck_the_state_and_do_not_replay() -> io::Result<(
     assert_eq!(changes, [TOP, OUTLET]);
     for (step, chunk) in images.iter().enumerate() {
         let blocks = chunk.block_ticks().unwrap();
-        // No simulation for Java falling entities yet. Preserve their
-        // records byte-for-byte while processing the other queue entries.
-        assert_eq!(blocks.get(..2), Some(protected.as_slice()));
-        if step < 5 {
-            assert_eq!(blocks.len(), 3);
-            assert_eq!(field(&blocks[2], "t"), &Tag::Int(5 - step as i32));
-            assert_eq!(chunk.fluid_ticks().unwrap().len(), 3);
-            for row in chunk.fluid_ticks().unwrap() {
-                assert_eq!(field(row, "t"), &Tag::Int(5 - step as i32));
+        // Stock 26.3 has a supported no-op at t2 and a bubble recheck
+        // at t5. Compare complete saved records and their relative order.
+        let mut expected = initial.clone();
+        expected.retain_mut(|row| {
+            let Tag::Compound(entry) = row else {
+                panic!("expected tick")
+            };
+            let Some(Tag::Int(delay)) = entry.get_mut("t") else {
+                panic!("expected delay")
+            };
+            *delay -= step as i32;
+            *delay > 0
+        });
+        assert_eq!(blocks, expected.as_slice(), "block queue at {step}");
+        let fluids = chunk.fluid_ticks().unwrap();
+        let pending: &[(&str, [i32; 3])] = match step {
+            0..5 => &[("water", TOP), ("water", NORTH), ("water", BASE)],
+            5..10 => &[("flowing_water", OUTLET), ("water", NORTH)],
+            _ => &[],
+        };
+        assert_eq!(
+            fluids.len(),
+            pending.len(),
+            "fluid queue at {step}: {fluids:?}"
+        );
+        for (row, (kind, [x, y, z])) in fluids.iter().zip(pending) {
+            assert_eq!(
+                field(row, "i"),
+                &Tag::String(format!("minecraft:{kind}").into()),
+                "step {step}"
+            );
+            for (key, value) in [
+                ("x", *x),
+                ("y", *y),
+                ("z", *z),
+                ("p", 0),
+                ("t", 5 - (step % 5) as i32),
+            ] {
+                assert_eq!(
+                    field(row, key),
+                    &Tag::Int(value),
+                    "fluid queue at {step}: {fluids:?}"
+                );
             }
-        } else {
-            assert_eq!(blocks.len(), 2);
         }
     }
     assert!(images.last().unwrap().fluid_ticks().unwrap().is_empty());
@@ -323,9 +359,61 @@ fn mounted_generated_ticks_recheck_the_state_and_do_not_replay() -> io::Result<(
     for chunk in reopened {
         assert_eq!(state(&chunk, TOP), "minecraft:water");
         assert_eq!(state(&chunk, OUTLET), "minecraft:water");
-        assert_eq!(chunk.block_ticks().unwrap(), protected.as_slice());
+        assert!(chunk.block_ticks().unwrap().is_empty());
         assert!(chunk.fluid_ticks().unwrap().is_empty());
         assert!(chunk.terrain_rows_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires 26.3 registry, generation and fluids snapshots and CRABGEN_DATA_263"]
+fn mounted_generated_ticks_preserve_unsupported_grains_and_undispatched_leaves() -> io::Result<()> {
+    let dir = TestDir::new();
+    let registry = Arc::new(RegistrySnapshot::load(resolve(VANILLA_SNAPSHOT))?);
+    let fluids = Arc::new(Fluids::load(resolve(VANILLA_FLUIDS), &registry)?);
+    let mut activated = source(registry.clone())?;
+    // Remove only the gravel's floor. The sand's independent no-op must
+    // still drain on the second step. Add one unrelated leaf request.
+    activated
+        .set_block(39, 63, 40, BlockState::new("minecraft:air"))
+        .map_err(io::Error::other)?;
+    activated
+        .set_block(44, 65, 40, BlockState::new("minecraft:oak_leaves"))
+        .map_err(io::Error::other)?;
+    let gravel = activated.block_ticks().map_err(io::Error::other)?[0].clone();
+    let mut fields = Compound::new();
+    fields.insert("i", Tag::String("minecraft:oak_leaves".into()));
+    for (k, v) in [("x", 44), ("y", 65), ("z", 40), ("t", 1), ("p", 0)] {
+        fields.insert(k, Tag::Int(v));
+    }
+    let leaf = Tag::Compound(fields);
+    activated.push_block_tick(leaf.clone());
+    mounted(&dir, activated)?;
+    for first in [true, false] {
+        let (images, changes) = drive(&dir, &registry, &fluids, false)?;
+        if first {
+            assert_eq!(changes, [TOP, OUTLET]);
+        } else {
+            assert!(changes.is_empty());
+        }
+        for (step, image) in images.iter().enumerate() {
+            let rows = image.block_ticks().unwrap();
+            assert_eq!(rows.first(), Some(&gravel));
+            assert_eq!(rows.last(), Some(&leaf));
+            assert_eq!(
+                rows.len(),
+                if !first || step >= 5 {
+                    2
+                } else if step >= 2 {
+                    3
+                } else {
+                    4
+                }
+            );
+            assert_eq!(*image.block(39, 64, 40).unwrap().name(), "minecraft:gravel");
+            assert_eq!(*image.block(39, 63, 40).unwrap().name(), "minecraft:air");
+        }
     }
     Ok(())
 }

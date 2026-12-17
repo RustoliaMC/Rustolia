@@ -12,6 +12,9 @@ pub(super) struct Tick {
     pub name: String,
     pub delay: i32,
     pub priority: i32,
+    // Keep this request in block_ticks until its no-op can be proved
+    // at dispatch. This sub-tick order survives intervening queue edits.
+    pub(super) held_grain: Option<i64>,
 }
 
 impl Tick {
@@ -79,7 +82,36 @@ impl Tick {
             name: name.to_string(),
             delay: int("t")?,
             priority: int("p")?.clamp(-3, 3),
+            held_grain: None,
         })
+    }
+
+    fn supported_grain(&self, registry: &RegistrySnapshot, data: &ChunkData, entry: &Tag) -> bool {
+        // Restrict acknowledgements to plain, normal-priority Overworld
+        // records. Preserve unknown payloads and indeterminate support.
+        let [x, y, z] = self.pos;
+        if data.min_section_y() != -4
+            || y <= -64
+            || !matches!(self.name.as_str(), "minecraft:gravel" | "minecraft:sand")
+            || !matches!(entry, Tag::Compound(fields) if fields.len() == 6
+                && fields.get("p") == Some(&Tag::Int(0)))
+            || !Self::matches(entry, self.pos, &self.name)
+        {
+            return false;
+        }
+        let (Some(block), Some(floor)) = (data.block(x, y, z), data.block(x, y - 1, z)) else {
+            return false;
+        };
+        *block.name() == self.name.as_str()
+            && registry
+                .chunk_metadata(block)
+                .is_some_and(|m| !m.has_block_entity && !m.has_fluid)
+            && registry
+                .chunk_metadata(floor)
+                .is_some_and(|m| m.blocks_motion && !m.has_fluid && !m.has_block_entity)
+            && !farming::gravity::free(registry, floor)
+            && data.bed_space(self.pos)
+            && data.bed_space([x, y - 1, z])
     }
 }
 
@@ -100,6 +132,41 @@ impl Queue {
         } else {
             self.orders.partition_point(|&order| order < 0)
         }
+    }
+
+    fn finish_grains(
+        &mut self,
+        registry: &RegistrySnapshot,
+        image: &mut Arc<ChunkData>,
+        due: &HashMap<i64, &Tick>,
+    ) -> io::Result<bool> {
+        let entries = image.block_ticks().map_err(io::Error::other)?;
+        if entries.len() != self.orders.len() {
+            return Ok(false);
+        }
+        let mut saved = Vec::with_capacity(entries.len());
+        for (index, row) in entries.iter().enumerate() {
+            let order = self.orders[index];
+            if let Some(tick) = due.get(&order)
+                && matches!(row, Tag::Compound(fields) if matches!(fields.get("t"),
+                    Some(Tag::Int(delay)) if delay.saturating_sub(1) == tick.delay))
+                && tick.supported_grain(registry, image, row)
+            {
+                continue;
+            }
+            self.orders[saved.len()] = order;
+            saved.push(row.clone());
+        }
+        if saved.len() == entries.len() {
+            return Ok(false);
+        }
+        self.orders.truncate(saved.len());
+        if saved.is_empty() {
+            self.active = Some(false);
+            self.registration = None;
+        }
+        Arc::make_mut(image).set_block_ticks(saved);
+        Ok(true)
     }
 }
 
@@ -133,6 +200,13 @@ impl Container {
     }
 
     fn publish(self, loaded: &mut Loaded, dirty: &Dirty) -> io::Result<()> {
+        if self
+            .updates
+            .iter()
+            .all(|update| matches!(update, Update::Preserve))
+        {
+            return Ok(());
+        }
         let mut snapshot = loaded.chunk.write().unwrap();
         let entries = snapshot.block_ticks().map_err(io::Error::other)?;
         let mut saved = Vec::with_capacity(entries.len());
@@ -166,6 +240,41 @@ impl Container {
 }
 
 impl Simulation {
+    // This run is all no-ops, so each owner needs just one compaction pass.
+    // No block edit, falling actor, or plugin callback is produced here.
+    pub(super) fn finish_grains(&self, chunks: &mut Chunks, ticks: &[Tick]) -> io::Result<()> {
+        let mut groups = HashMap::<ChunkPos, HashMap<i64, &Tick>>::new();
+        for tick in ticks {
+            if let Some(order) = tick.held_grain {
+                groups
+                    .entry(chunk(tick.pos))
+                    .or_default()
+                    .insert(order, tick);
+            }
+        }
+        for (key, due) in groups {
+            let Some(loaded) = chunks.get_mut(&key) else {
+                continue;
+            };
+            if !self.in_place_java
+                || !loaded.copied
+                || !loaded.editable
+                || loaded.writing.strong_count() != 0
+            {
+                continue;
+            }
+            let mut image = loaded.chunk.write().unwrap();
+            if loaded
+                .circuit
+                .finish_grains(&self.registry, &mut image, &due)?
+            {
+                drop(image);
+                self.dirty.mark(key, loaded);
+            }
+        }
+        Ok(())
+    }
+
     // startTickingChunk unpacks in holder transition order. A promotion
     // followed by suspension still starts the saved requests' clocks.
     pub(super) fn activate_blocks(
@@ -204,7 +313,7 @@ impl TickIndex {
         keys: Vec<ChunkPos>,
         limit: usize,
     ) -> io::Result<Vec<Tick>> {
-        self.collect_for_world(chunks, dirty, keys, limit, false)
+        self.collect_for_world(chunks, dirty, keys, limit, None)
     }
 
     pub(super) fn collect_for_world(
@@ -213,33 +322,20 @@ impl TickIndex {
         dirty: &Dirty,
         mut keys: Vec<ChunkPos>,
         limit: usize,
-        mounted_bubbles: bool,
+        mounted: Option<(&RegistrySnapshot, &HashSet<ChunkPos>)>,
     ) -> io::Result<Vec<Tick>> {
-        // A vertical bubble edit also asks the fluid simulation to notify
-        // adjacent cells. Match its one-chunk write fence, including dormant
-        // holders, before detaching or aging a mounted block request.
-        let mut blocked = HashSet::new();
-        if mounted_bubbles {
-            for (key, loaded, _) in chunks.clocks() {
-                if loaded.writing.strong_count() != 0 {
-                    for dz in -1..=1 {
-                        for dx in -1..=1 {
-                            blocked.insert(ChunkPos::new(
-                                key.x.saturating_add(dx),
-                                key.z.saturating_add(dz),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
         self.sync(chunks, |loaded| loaded.circuit.registration);
         keys.sort_by_key(|key| (key.z, key.x));
         let mut containers = HashMap::new();
         let mut eligible = HashMap::new();
         for &key in &keys {
-            let bubbles = mounted_bubbles && !blocked.contains(&key);
-            if let Some(container) = chunks.get_mut(&key).unwrap().advance(key, true, bubbles)? {
+            let dispatcher = mounted
+                .and_then(|(registry, blocked)| (!blocked.contains(&key)).then_some(registry));
+            if let Some(container) = chunks
+                .get_mut(&key)
+                .unwrap()
+                .advance(key, true, dispatcher)?
+            {
                 self.add(key);
                 if !container.ready.is_empty() {
                     eligible.insert(key, container.head());
@@ -262,7 +358,7 @@ impl TickIndex {
                 if loaded.editable
                     && !loaded.copied
                     && loaded.writing.strong_count() == 0
-                    && let Some(container) = loaded.advance(key, false, false)?
+                    && let Some(container) = loaded.advance(key, false, None)?
                 {
                     container.publish(loaded, dirty)?;
                 }
@@ -271,7 +367,15 @@ impl TickIndex {
         let due = self.drain(eligible, limit, |key| {
             let container = containers.get_mut(&key).unwrap();
             let entry = container.ready.pop().unwrap();
-            container.updates[entry.index] = Update::Remove;
+            if entry.tick.held_grain.is_some() {
+                // Preserve the exact due entry in case its support changes
+                // between collection and the callback's turn.
+                container.updates[entry.index] = Update::Preserve;
+                container.future = true;
+                container.awaiting_dispatcher = true;
+            } else {
+                container.updates[entry.index] = Update::Remove;
+            }
             let next = if !container.ready.is_empty() {
                 Next::Due(container.head())
             } else if container.future {
@@ -400,7 +504,7 @@ impl Loaded {
         &mut self,
         key: ChunkPos,
         ticking: bool,
-        mounted_bubbles: bool,
+        mounted: Option<&RegistrySnapshot>,
     ) -> io::Result<Option<Container>> {
         self.circuit.unpacked |= ticking;
         self.circuit.advance_clock();
@@ -416,20 +520,27 @@ impl Loaded {
         let pending = self.circuit.pending_count();
         for (index, entry) in entries.iter().enumerate().skip(pending) {
             if let Some(mut tick) = Tick::read(key, entry) {
+                let mut grain = false;
                 if self.copied {
-                    // No mounted falling-entity lifecycle. Keep the original
-                    // records in place even if a different tick is due.
-                    if matches!(tick.name.as_str(), "minecraft:sand" | "minecraft:gravel") {
+                    // Mounted farm patches cannot dispatch leaf-distance
+                    // checks yet. Leave the saved request untouched.
+                    if farming::leaf_name(&tick.name) {
                         continue;
                     }
-                    if !mounted_bubbles
-                        && matches!(
+                    grain = matches!(tick.name.as_str(), "minecraft:sand" | "minecraft:gravel");
+                    if grain
+                        || matches!(
                             tick.name.as_str(),
                             "minecraft:water" | "minecraft:bubble_column"
                         )
                     {
-                        awaiting_dispatcher = true;
-                        continue;
+                        let Some(registry) = mounted else {
+                            awaiting_dispatcher = true;
+                            continue;
+                        };
+                        if grain && !tick.supported_grain(registry, &snapshot, entry) {
+                            continue;
+                        }
                     }
                 }
                 if updates.is_empty() {
@@ -439,6 +550,9 @@ impl Loaded {
                 tick.delay = tick.delay.saturating_sub(1);
                 updates[index] = Update::Delay(tick.delay);
                 if ticking && tick.delay <= 0 {
+                    if grain {
+                        tick.held_grain = Some(self.circuit.orders[index]);
+                    }
                     ready.push(Ready {
                         index,
                         order: self.circuit.orders[index],
@@ -466,4 +580,61 @@ impl Loaded {
             awaiting_dispatcher,
         }))
     }
+}
+
+#[test]
+#[ignore = "requires the 26.3 registry snapshot"]
+fn mounted_grain_dispatch_requires_live_support_and_the_same_request() -> io::Result<()> {
+    use crate::assets_path::resolve;
+    use crate::registry::VANILLA_SNAPSHOT;
+
+    let registry = RegistrySnapshot::load(resolve(VANILLA_SNAPSHOT))?;
+    let key = ChunkPos::new(2, 2);
+    let at = [39, 64, 40];
+    let grain = saved_tick(at, "minecraft:gravel", 1, 0);
+    let leaf = saved_tick([41, 64, 40], "minecraft:oak_leaves", 1, 0);
+    let mut data = crate::storage::flat_chunk(key);
+    data.set_block(39, 64, 40, BlockState::new("minecraft:gravel"))
+        .map_err(io::Error::other)?;
+    data.set_block(39, 63, 40, BlockState::new("minecraft:stone"))
+        .map_err(io::Error::other)?;
+    data.set_block_ticks(vec![grain.clone(), leaf.clone()]);
+    let mut tick = Tick::read(key, &grain).unwrap();
+    assert!(tick.supported_grain(&registry, &data, &grain));
+    tick.delay -= 1;
+    tick.held_grain = Some(-2);
+    let due = HashMap::from([(-2, &tick)]);
+    let mut queue = Queue::default();
+    queue.ensure_orders(2);
+    // Between admission and dispatch the floor may have changed. No
+    // falling actor exists for mounts. Keep the exact request and order.
+    for (y, name) in [
+        (63, "minecraft:air"),
+        (63, "minecraft:water"),
+        (63, "minecraft:fire"),
+        (63, "example:unknown"),
+        (64, "minecraft:sand"),
+    ] {
+        let mut changed = data.clone();
+        changed
+            .set_block(39, y, 40, BlockState::new(name))
+            .map_err(io::Error::other)?;
+        let mut image = Arc::new(changed);
+        let before = image.clone();
+        assert!(!queue.finish_grains(&registry, &mut image, &due)?);
+        assert!(Arc::ptr_eq(&before, &image), "{name}");
+        assert_eq!(queue.orders, [-2, -1]);
+    }
+    let mut image = Arc::new(data.clone());
+    Arc::make_mut(&mut image)
+        .set_block_ticks(vec![saved_tick(at, "minecraft:gravel", 7, 0), leaf.clone()]);
+    assert!(!queue.finish_grains(&registry, &mut image, &due)?);
+    assert_eq!(queue.orders, [-2, -1]);
+
+    let mut image = Arc::new(data);
+    assert!(queue.finish_grains(&registry, &mut image, &due)?);
+    assert_eq!(image.block_ticks().unwrap(), &[leaf]);
+    assert_eq!(queue.orders, [-1]);
+    assert!(!queue.finish_grains(&registry, &mut image, &due)?);
+    Ok(())
 }

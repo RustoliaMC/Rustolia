@@ -1495,7 +1495,24 @@ impl Simulation {
         let mut deferred = Vec::new();
         let mut fresh = HashSet::new();
         let mut resume = Vec::new();
+        let mut mounted = (self.in_place_java
+            && farming.as_ref().is_some_and(|farm| farm.flow.is_some()))
+        .then(HashSet::new);
         for (key, loaded, visible) in chunks.clocks() {
+            // Match the fluid simulation's writer fence in this existing walk,
+            // including invisible holders. Do not pause unrelated circuits.
+            if let Some(blocked) = &mut mounted
+                && loaded.writing.strong_count() != 0
+            {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        blocked.insert(ChunkPos::new(
+                            key.x.saturating_add(dx),
+                            key.z.saturating_add(dz),
+                        ));
+                    }
+                }
+            }
             if !loaded.editable || !self.allows_chunk(loaded) {
                 continue;
             }
@@ -1573,7 +1590,15 @@ impl Simulation {
         }
         deferred.sort_unstable();
         deferred.dedup();
-        self.run_indexed(chunks, ground, keys, deferred, index, farming)?;
+        self.run_indexed(
+            chunks,
+            ground,
+            keys,
+            deferred,
+            index,
+            farming,
+            mounted.as_ref(),
+        )?;
         for action in resume {
             self.apply(chunks, ground, &[action], None)?;
         }
@@ -1634,6 +1659,7 @@ impl Simulation {
             deferred,
             &mut TickIndex::default(),
             None,
+            None,
         )
     }
 
@@ -1645,6 +1671,7 @@ impl Simulation {
         deferred: Vec<Pos>,
         index: &mut TickIndex,
         farming: Option<farming::Scheduled<'_>>,
+        mounted: Option<&HashSet<ChunkPos>>,
     ) -> io::Result<()> {
         // Collect all due blocks before applying any. A lamp scheduled
         // by a button release must keep its full four ticks of delay.
@@ -1653,7 +1680,7 @@ impl Simulation {
             &self.dirty,
             keys,
             ticks::MAX_TICKS,
-            self.in_place_java && farming.as_ref().is_some_and(|farm| farm.flow.is_some()),
+            mounted.map(|blocked| (self.registry.as_ref(), blocked)),
         )?;
         for tick in &due {
             if let Some(ty) = pending(&tick.name) {
@@ -1678,8 +1705,13 @@ impl Simulation {
         let plant_or_fire = |tick: &ticks::Tick| {
             tick.name == "minecraft:fire" || farming::scheduled_plant(&tick.name)
         };
-        for run in due.chunk_by(|a, b| plant_or_fire(a) == plant_or_fire(b)) {
-            if plant_or_fire(&run[0]) {
+        let dispatch = |tick: &ticks::Tick| (tick.held_grain.is_some(), plant_or_fire(tick));
+        for run in due.chunk_by(|a, b| dispatch(a) == dispatch(b)) {
+            if run[0].held_grain.is_some() {
+                // Recheck after earlier redstone and shape callbacks. A lost
+                // floor still needs an entity lifecycle that mounts lack.
+                self.finish_grains(chunks, run)?;
+            } else if plant_or_fire(&run[0]) {
                 if let Some(farming) = &farming {
                     farming.run(
                         chunks,
