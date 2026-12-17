@@ -1,5 +1,5 @@
 //! Resolve terrain marks off the owner on a complete fresh neighborhood.
-//! Each result is local to one chunk. Interior bubble columns have the
+//! Fresh columns linked by callbacks commit together. Bubble columns have the
 //! same light and height predicates as the water they replace. Mushroom
 //! removals use raw light from the same immutable neighborhood. No visible
 //! client or adjacent chunk sees a partial installation.
@@ -17,6 +17,7 @@ pub(super) struct Batch {
     sources: Images,
     retained: HashMap<ChunkPos, Weak<super::Snapshot>>,
     replacements: Images,
+    fresh: Vec<Vec<Arc<ChunkData>>>,
 }
 
 fn neighbors(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
@@ -115,6 +116,21 @@ impl Batch {
         // Raw sky and block light reach at most 14 blocks horizontally.
         // Every required image is rechecked in the target's 3x3 read set.
         let mut light = super::point_light::Light::for_level(None, true);
+        if retained.is_empty() {
+            let eligible: Vec<_> = neighbors(center)
+                .filter(|&p| neighbors(p).all(|q| sources.contains_key(&q)))
+                .collect();
+            let fresh = generator.fresh_activation(&eligible, &sources, |registry, at| {
+                let (sky, block) = light.sample(&sources, registry, at).ok()?;
+                Some(sky.max(block))
+            });
+            return Self {
+                sources,
+                retained,
+                replacements,
+                fresh,
+            };
+        }
         for pos in neighbors(center) {
             if let Some(held) = retained.get(&pos) {
                 let Some(publication) = held.upgrade() else {
@@ -141,6 +157,7 @@ impl Batch {
             sources,
             retained,
             replacements,
+            fresh: Vec::new(),
         }
     }
 
@@ -159,7 +176,7 @@ impl Batch {
     /// Return true if an unchanged holder acquired a different image in
     /// the read set of a retained target. Never install from the stale set.
     pub(super) fn install(mut self, chunks: &mut Chunks, dirty: &Dirty) -> bool {
-        if self.replacements.is_empty() {
+        if self.replacements.is_empty() && self.fresh.is_empty() {
             return false;
         }
         let mut changed = false;
@@ -184,6 +201,9 @@ impl Batch {
                     })
             })
         });
+        for group in self.fresh {
+            install_fresh(chunks, dirty, &self.sources, group);
+        }
         for (pos, updated) in self.replacements {
             if neighbors(pos).all(|p| self.sources.contains_key(&p))
                 && let Some(loaded) = chunks.get_mut(&pos)
@@ -221,6 +241,37 @@ impl Batch {
     }
 }
 
+/// Only new, unpublished images are eligible. Acquire every destination in
+/// traversal order without waiting, then validate again before the first swap.
+/// An alias, unavailable guard or stale read leaves the whole group untouched.
+fn install_fresh(chunks: &Chunks, dirty: &Dirty, sources: &Images, group: Vec<Arc<ChunkData>>) {
+    let mut guards = Vec::with_capacity(group.len());
+    for image in &group {
+        let pos = image.pos();
+        if !neighbors(pos).all(|p| sources.contains_key(&p)) {
+            return;
+        }
+        let Some(loaded) = chunks.get(&pos) else {
+            return;
+        };
+        let Ok(guard) = loaded.chunk.try_write() else {
+            return;
+        };
+        if !Arc::ptr_eq(&guard, &sources[&pos]) {
+            return;
+        }
+        guards.push(guard);
+    }
+    for (guard, updated) in guards.iter_mut().zip(&group) {
+        **guard = Arc::clone(updated);
+    }
+    drop(guards);
+    for image in group {
+        let pos = image.pos();
+        dirty.mark(pos, &chunks[&pos]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +300,7 @@ mod tests {
                 .collect();
             let updated = Arc::new((*before).clone());
             let batch = || Batch {
+                fresh: Vec::new(),
                 sources: sources.clone(),
                 retained: held.clone(),
                 replacements: [(CENTER, updated.clone())].into(),
@@ -326,6 +378,7 @@ mod tests {
                 .collect();
             let snapshot = |pos: ChunkPos| holders[&pos].read().unwrap().clone();
             let batch = || Batch {
+                fresh: Vec::new(),
                 retained: HashMap::new(),
                 sources: super::super::grid(CENTER)
                     .map(|pos| (pos, snapshot(pos)))
@@ -336,6 +389,33 @@ mod tests {
             };
 
             let before = snapshot(CENTER);
+            // Two linked columns, including a queued tick on the receiver,
+            // must not install separately even when only one input is stale.
+            let linked = || {
+                let mut b = batch();
+                b.fresh.push(
+                    [CENTER, adjacent]
+                        .map(|p| b.replacements.remove(&p).unwrap())
+                        .to_vec(),
+                );
+                b
+            };
+            let mut stale_group = linked();
+            stale_group.reused(edge);
+            let other_before = snapshot(adjacent);
+            stale_group.install(chunks, &dirty);
+            assert!(Arc::ptr_eq(&snapshot(CENTER), &before));
+            assert!(Arc::ptr_eq(&snapshot(adjacent), &other_before));
+            assert!(dirty.pending(CENTER).is_none() && dirty.pending(adjacent).is_none());
+
+            let blocked = linked();
+            let busy = holders[&adjacent].read().unwrap();
+            blocked.install(chunks, &dirty);
+            drop(busy);
+            assert!(Arc::ptr_eq(&snapshot(CENTER), &before));
+            assert!(Arc::ptr_eq(&snapshot(adjacent), &other_before));
+            assert!(dirty.pending(CENTER).is_none() && dirty.pending(adjacent).is_none());
+
             let mut retained = batch();
             retained.exclude_retained(chunks);
             retained.install(chunks, &dirty);
@@ -356,8 +436,11 @@ mod tests {
             assert!(dirty.pending(CENTER).is_none());
             assert!(Arc::ptr_eq(&snapshot(adjacent), &expected));
 
-            let all = batch();
-            let expected = all.replacements.clone();
+            let all = linked();
+            let expected: Images = all.fresh[0]
+                .iter()
+                .map(|image| (image.pos(), image.clone()))
+                .collect();
             all.install(chunks, &dirty);
             for (pos, target) in expected {
                 assert!(Arc::ptr_eq(&snapshot(pos), &target));

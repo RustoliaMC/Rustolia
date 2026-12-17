@@ -373,7 +373,7 @@ dependencies = [
 [[package]]
 name = "crabgen-data"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=b0460aeaf551cff1e32a406e87728844326a043d#b0460aeaf551cff1e32a406e87728844326a043d"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=c764e9cf470d061217d9aa01f1dd281388288598#c764e9cf470d061217d9aa01f1dd281388288598"
 dependencies = [
  "serde_json",
  "sha2 0.11.3",
@@ -383,7 +383,7 @@ dependencies = [
 [[package]]
 name = "crabgen-engine"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=b0460aeaf551cff1e32a406e87728844326a043d#b0460aeaf551cff1e32a406e87728844326a043d"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=c764e9cf470d061217d9aa01f1dd281388288598#c764e9cf470d061217d9aa01f1dd281388288598"
 dependencies = [
  "crabgen-data",
  "crabgen-java-26-3",
@@ -394,7 +394,7 @@ dependencies = [
 [[package]]
 name = "crabgen-java-26-3"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=b0460aeaf551cff1e32a406e87728844326a043d#b0460aeaf551cff1e32a406e87728844326a043d"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=c764e9cf470d061217d9aa01f1dd281388288598#c764e9cf470d061217d9aa01f1dd281388288598"
 dependencies = [
  "crabgen-data",
  "crabgen-nbt",
@@ -405,7 +405,7 @@ dependencies = [
 [[package]]
 name = "crabgen-nbt"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=b0460aeaf551cff1e32a406e87728844326a043d#b0460aeaf551cff1e32a406e87728844326a043d"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=c764e9cf470d061217d9aa01f1dd281388288598#c764e9cf470d061217d9aa01f1dd281388288598"
 dependencies = [
  "flate2",
 ]
@@ -413,7 +413,7 @@ dependencies = [
 [[package]]
 name = "crabgen-worldgen"
 version = "0.1.0"
-source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=b0460aeaf551cff1e32a406e87728844326a043d#b0460aeaf551cff1e32a406e87728844326a043d"
+source = "git+https://github.com/RustoliaMC/CrabGen.git?rev=c764e9cf470d061217d9aa01f1dd281388288598#c764e9cf470d061217d9aa01f1dd281388288598"
 dependencies = [
  "crabgen-data",
  "crabgen-nbt",

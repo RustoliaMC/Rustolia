@@ -1,0 +1,242 @@
+//! Join fresh columns only when an edge callback needs another destination.
+//! The caller supplies a stable X-fast traversal of its inner 3 × 3 window.
+
+use super::{ChunkData, ChunkIds, ChunkPos, HashMap, Provider, RegistrySnapshot};
+use crabgen_engine::activation_263::{Column, Error};
+use std::{collections::BTreeSet, sync::Arc};
+
+enum Blocked {
+    Destination(ChunkPos),
+    Unsupported,
+}
+
+type Images = HashMap<ChunkPos, Arc<ChunkData>>;
+
+impl Provider {
+    pub(in crate::generation) fn fresh_activation(
+        &self,
+        registry: &RegistrySnapshot,
+        targets: &[ChunkPos],
+        inputs: &Images,
+        mut light: impl FnMut([i32; 3]) -> Option<u8>,
+    ) -> Vec<Vec<Arc<ChunkData>>> {
+        if targets.len() > 9 {
+            return Vec::new();
+        }
+        linked(
+            targets,
+            |pos| {
+                inputs
+                    .get(&pos)
+                    .is_some_and(|data| data.terrain_rows_empty())
+            },
+            |group| self.stage_group(registry, group, inputs, &mut light),
+        )
+    }
+
+    fn stage_group(
+        &self,
+        registry: &RegistrySnapshot,
+        group: &[ChunkPos],
+        inputs: &Images,
+        light: impl FnMut([i32; 3]) -> Option<u8>,
+    ) -> Result<Vec<Arc<ChunkData>>, Blocked> {
+        let mut originals = Vec::with_capacity(group.len());
+        let mut marks = Vec::with_capacity(group.len());
+        let mut pending = BTreeSet::new();
+        for pos in group {
+            let data = inputs.get(pos).ok_or(Blocked::Unsupported)?;
+            originals.push(data.as_ref());
+            marks.push(data.terrain_window_marks().ok_or(Blocked::Unsupported)?);
+            pending.extend(data.terrain_tick_keys().ok_or(Blocked::Unsupported)?);
+        }
+        let columns = group
+            .iter()
+            .zip(&marks)
+            .map(|(pos, marks)| Column {
+                chunk: [pos.x, pos.z],
+                marks,
+            })
+            .collect::<Vec<_>>();
+        let read = |[x, y, z]: [i32; 3]| {
+            let chunk = inputs.get(&ChunkPos::new(x >> 4, z >> 4))?;
+            let host = registry.block_id(chunk.block(x, y, z)?)?;
+            self.source.get(host as usize).copied().flatten()
+        };
+        let transition = self
+            .activation
+            .transition_window(
+                &columns,
+                read,
+                |kind, pos| pending.contains(&(kind, pos)),
+                light,
+            )
+            .map_err(|error| match error {
+                Error::Destination([x, z]) => Blocked::Destination(ChunkPos::new(x, z)),
+                _ => Blocked::Unsupported,
+            })?;
+        let updated = ChunkData::stage_terrain_window(&originals, &transition, |id| {
+            self.states.get(usize::from(id.get())).copied()
+        })
+        .map_err(|_| Blocked::Unsupported)?;
+        Ok(updated
+            .into_iter()
+            .zip(originals)
+            .filter(|(after, before)| needs_publication(before, after))
+            .map(|(after, _)| Arc::new(after))
+            .collect())
+    }
+}
+
+// Both queues are validated and append-only. An unchanged passive neighbor
+// remains in the sender's read set without acquiring a new image or dirty bit.
+fn needs_publication(before: &ChunkData, after: &ChunkData) -> bool {
+    let counts = |data: &ChunkData| {
+        Some((
+            data.block_ticks().ok()?.len(),
+            data.fluid_ticks().ok()?.len(),
+        ))
+    };
+    !before.terrain_rows_empty() || counts(before) != counts(after)
+}
+
+/// At most nine initial attempts and eight unions. An accepted receiver
+/// may acquire a new sender later. Recompute the entire union in the
+/// original traversal so an earlier plan never survives the merge.
+fn linked<T>(
+    targets: &[ChunkPos],
+    mut passive: impl FnMut(ChunkPos) -> bool,
+    mut plan: impl FnMut(&[ChunkPos]) -> Result<Vec<T>, Blocked>,
+) -> Vec<Vec<T>> {
+    // A passive singleton has no work of its own. Keep its position available
+    // for a later union, irrespective of the traversal order.
+    let mut groups = targets
+        .iter()
+        .map(|&p| (vec![p], passive(p).then(Vec::new)))
+        .collect::<Vec<_>>();
+    while let Some(index) = groups.iter().position(|(_, result)| result.is_none()) {
+        let (mut members, _) = groups.remove(index);
+        match plan(&members) {
+            Ok(value) => groups.push((members, Some(value))),
+            Err(Blocked::Destination(pos)) => {
+                // Unavailable and failed destinations both defer the source.
+                if let Some(other) = groups.iter().position(|(cols, _)| cols.contains(&pos)) {
+                    members.extend(groups.remove(other).0);
+                    members.sort_unstable_by_key(|p| (p.z, p.x));
+                    groups.push((members, None));
+                }
+            }
+            Err(Blocked::Unsupported) => {}
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, value)| value.filter(|images| !images.is_empty()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_callbacks_merge_transitive_destinations_in_traversal_order() {
+        let [a, b, c, d] = [-2, -1, 0, 1].map(|x| ChunkPos::new(x, -1));
+        let mut attempts = Vec::new();
+        let groups = linked(
+            &[a, b, c, d],
+            |_| false,
+            |positions| {
+                attempts.push(positions.to_vec());
+                if positions.contains(&b) && !positions.contains(&a) {
+                    return Err(Blocked::Destination(a));
+                }
+                if positions.contains(&c) && !positions.contains(&b) {
+                    return Err(Blocked::Destination(b));
+                }
+                Ok(positions.to_vec())
+            },
+        );
+        assert_eq!(
+            attempts,
+            [vec![a], vec![b], vec![c], vec![d], vec![a, b, c]]
+        );
+        assert_eq!(groups.len(), 2);
+        assert!(groups.contains(&vec![a, b, c]));
+        assert!(groups.contains(&vec![d]));
+    }
+
+    #[test]
+    fn empty_receivers_are_planned_only_when_requested_in_either_order() {
+        let [receiver, source, idle] = [-1, 0, 1].map(|x| ChunkPos::new(x, -1));
+        for targets in [[receiver, source, idle], [source, receiver, idle]] {
+            let mut attempts = Vec::new();
+            let groups = linked(
+                &targets,
+                |pos| pos != source,
+                |positions| {
+                    attempts.push(positions.to_vec());
+                    if !positions.contains(&receiver) {
+                        return Err(Blocked::Destination(receiver));
+                    }
+                    Ok(positions.to_vec())
+                },
+            );
+            assert_eq!(attempts, [vec![source], vec![receiver, source]]);
+            assert_eq!(groups, [vec![receiver, source]]);
+        }
+        let groups: Vec<Vec<ChunkPos>> = linked(&[idle, receiver], |_| true, |_| unreachable!());
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn unchanged_receiver_is_only_a_read_dependency() {
+        use crate::nbt::Tag;
+        let mut fields = ChunkData::new_flat(ChunkPos::new(0, 0), -4, 24, &[], "minecraft:plains")
+            .unwrap()
+            .into_nbt();
+        fields.insert("PostProcessing", Tag::List(vec![Tag::List(Vec::new()); 24]));
+        let data = ChunkData::from_nbt(fields).unwrap();
+        assert!(data.terrain_rows_empty());
+        assert!(!needs_publication(&data, &data.clone()));
+        for (id, delay) in [("minecraft:gravel", 2), ("minecraft:water", 5)] {
+            let row = Tag::Compound(
+                [
+                    ("i", Tag::String(id.into())),
+                    ("x", Tag::Int(0)),
+                    ("y", Tag::Int(0)),
+                    ("z", Tag::Int(0)),
+                    ("p", Tag::Int(0)),
+                    ("t", Tag::Int(delay)),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let mut updated = data.clone();
+            if id == "minecraft:water" {
+                updated.set_fluid_ticks(vec![row]);
+            } else {
+                updated.set_block_ticks(vec![row]);
+            }
+            assert_eq!(updated.terrain_tick_keys().unwrap().len(), 1);
+            assert!(needs_publication(&data, &updated));
+            assert!(!needs_publication(&updated, &updated.clone()));
+        }
+    }
+
+    #[test]
+    fn failed_or_unavailable_neighbor_retains_source_work() {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|x| ChunkPos::new(x, 1));
+        let groups = linked(
+            &[a, b, c],
+            |_| false,
+            |positions| match positions[0] {
+                p if p == a => Err(Blocked::Unsupported),
+                p if p == b => Err(Blocked::Destination(a)),
+                p if p == c => Err(Blocked::Destination(d)),
+                _ => Ok(positions.to_vec()),
+            },
+        );
+        assert!(groups.is_empty());
+    }
+}

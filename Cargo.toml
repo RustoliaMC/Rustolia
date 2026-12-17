@@ -23,7 +23,7 @@ rustolia-plugin-api = { path = "crates/rustolia-plugin-api" }
 rustolia-wasm-host = { path = "crates/rustolia-wasm-host" }
 
 [dependencies]
-crabgen-engine = { git = "https://github.com/RustoliaMC/CrabGen.git", rev = "b0460aeaf551cff1e32a406e87728844326a043d", default-features = false, features = ["java-26-3"] }
+crabgen-engine = { git = "https://github.com/RustoliaMC/CrabGen.git", rev = "c764e9cf470d061217d9aa01f1dd281388288598", default-features = false, features = ["java-26-3"] }
 rustolia-plugin-api.workspace = true
 rustolia-wasm-host.workspace = true
 ctrlc = { version = "3.5.4", features = ["termination"] }

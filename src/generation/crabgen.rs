@@ -1,6 +1,8 @@
 //! Fresh normal Overworld terrain from the pinned, in-process Java 26.3 provider.
 //! All IDs crossing the library boundary are local to their source registry.
 
+mod activation;
+
 use super::InputCache;
 use crate::chunk::{ChunkData, DATA_VERSION};
 use crate::chunk_wire::ChunkIds;

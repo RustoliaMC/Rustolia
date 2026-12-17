@@ -1,6 +1,8 @@
 use super::*;
 use crate::region::ChunkPos;
 
+mod window;
+
 const LOW: [i32; 3] = [-16, -64, 32];
 const MID: [i32; 3] = [-14, 0, 37];
 const HIGH: [i32; 3] = [-1, 319, 47];

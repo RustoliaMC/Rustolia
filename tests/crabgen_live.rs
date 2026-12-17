@@ -39,12 +39,16 @@ type Peer = Connection<TcpStream>;
 
 #[path = "crabgen_live/departure.rs"]
 mod departure;
+#[path = "crabgen_live/edge.rs"]
+mod edge;
 #[path = "crabgen_live/overlap.rs"]
 mod overlap;
 #[path = "crabgen_live/parallel.rs"]
 mod parallel;
 #[path = "crabgen_live/retained.rs"]
 mod retained;
+#[path = "crabgen_live/running.rs"]
+mod running;
 #[path = "crabgen_live/square.rs"]
 mod square;
 #[path = "crabgen_live/trial.rs"]
@@ -55,6 +59,7 @@ enum Arrival {
     Solo,
     Frozen,
     Bubbles,
+    Edge,
     Trial,
     NeighborLeaves,
 }
@@ -63,6 +68,7 @@ impl Arrival {
     fn center(self) -> ChunkPos {
         match self {
             Self::Bubbles => ChunkPos::new(1026, 1023),
+            Self::Edge => edge::SOURCE,
             Self::Trial => ChunkPos::new(1022, 1029),
             _ => TARGET,
         }
@@ -70,8 +76,14 @@ impl Arrival {
 
     fn spawn(self) -> [f64; 3] {
         let pos = self.center();
+        // Start half a block from the seam we will cross and return over.
+        let local_x = if matches!(self, Self::Edge) {
+            15.5
+        } else {
+            0.5
+        };
         [
-            f64::from(pos.x * 16) + 0.5,
+            f64::from(pos.x * 16) + local_x,
             PLAYER[1],
             f64::from(pos.z * 16) + 0.5,
         ]
@@ -83,13 +95,17 @@ impl Arrival {
     }
 
     fn paused(self) -> bool {
-        matches!(self, Self::Frozen | Self::Bubbles | Self::Trial)
+        matches!(
+            self,
+            Self::Frozen | Self::Bubbles | Self::Edge | Self::Trial
+        )
     }
 
     fn check(self, chunk: &rustolia::chunk::ChunkData) {
         match self {
             Self::Frozen => check_activation(chunk),
             Self::Bubbles => bubbles::verify(chunk),
+            Self::Edge => edge::verify_source(chunk),
             Self::Trial => trial::verify(chunk),
             _ => {}
         }
@@ -361,8 +377,10 @@ fn receive_join(
                     let received = start.elapsed();
                     assert_eq!(marker_state(data), expected as usize);
                     capture(dir, "client.46.bin", data)?;
-                    if let Arrival::Trial = arrival {
-                        trial::check_packet(data);
+                    match arrival {
+                        Arrival::Trial => trial::check_packet(data),
+                        Arrival::Edge => edge::check_packet(data),
+                        _ => {}
                     }
                     eprintln!(
                         "Login to {target:?} packet {received:?}, {} bytes, marker {expected}",
@@ -474,9 +492,19 @@ fn tick_report(server: &LocalServer, phase: &str, target: ChunkPos) {
     }
 }
 
-fn cross_boundary(server: &LocalServer, peer: &mut Peer, arrival: Arrival) -> io::Result<()> {
+fn cross_boundary(
+    server: &LocalServer,
+    peer: &mut Peer,
+    arrival: Arrival,
+    dir: Option<&Path>,
+) -> io::Result<()> {
     let player = arrival.spawn();
-    for x in [player[0] - 1.0, player[0]] {
+    let step = if matches!(arrival, Arrival::Edge) {
+        1.0
+    } else {
+        -1.0
+    };
+    for (outbound, x) in [(true, player[0] + step), (false, player[0])] {
         let to = [x, player[1], player[2]];
         let mut payload = Vec::new();
         for v in to {
@@ -488,8 +516,26 @@ fn cross_boundary(server: &LocalServer, peer: &mut Peer, arrival: Arrival) -> io
         wait_for_pose(server, peer, to)?;
         eprintln!("Movement to x={x} confirmed in {:?}", start.elapsed());
         tick_report(server, "Moved", arrival.center());
+        if matches!(arrival, Arrival::Edge) {
+            edge::moved(server, dir, outbound)?;
+        }
     }
     Ok(())
+}
+
+fn saved_tick(id: &str, [x, y, z]: [i32; 3], t: i32) -> Tag {
+    Tag::Compound(
+        [
+            ("i", Tag::String(id.into())),
+            ("x", Tag::Int(x)),
+            ("y", Tag::Int(y)),
+            ("z", Tag::Int(z)),
+            ("p", Tag::Int(0)),
+            ("t", Tag::Int(t)),
+        ]
+        .into_iter()
+        .collect(),
+    )
 }
 
 // Ordered queues from the frozen Java pilot, including an existing water
@@ -508,20 +554,6 @@ fn check_activation(chunk: &rustolia::chunk::ChunkData) {
         })
         .sum::<usize>();
     assert_eq!(remaining, 0, "unprocessed terrain marks");
-    let tick = |id: &str, [x, y, z]: [i32; 3], t| {
-        Tag::Compound(
-            [
-                ("i", Tag::String(id.into())),
-                ("x", Tag::Int(x)),
-                ("y", Tag::Int(y)),
-                ("z", Tag::Int(z)),
-                ("p", Tag::Int(0)),
-                ("t", Tag::Int(t)),
-            ]
-            .into_iter()
-            .collect(),
-        )
-    };
     let gravel = [
         (15, 2),
         (14, 3),
@@ -532,10 +564,10 @@ fn check_activation(chunk: &rustolia::chunk::ChunkData) {
         (15, 5),
         (15, 6),
     ]
-    .map(|(x, z)| tick("minecraft:gravel", [16384 + x, 42, 16384 + z], 2));
+    .map(|(x, z)| saved_tick("minecraft:gravel", [16384 + x, 42, 16384 + z], 2));
     let water = [
-        tick("minecraft:water", [16397, -49, 16392], 0),
-        tick("minecraft:water", [16385, 22, 16397], 5),
+        saved_tick("minecraft:water", [16397, -49, 16392], 0),
+        saved_tick("minecraft:water", [16385, 22, 16397], 5),
     ];
     assert_eq!(chunk.block_ticks().unwrap(), gravel);
     assert_eq!(chunk.fluid_ticks().unwrap(), water);
@@ -623,6 +655,10 @@ fn play(
     assert_eq!(access.seed(), Some(SEED));
     assert!(!access.is_chunk_loaded(arrival.center().x, arrival.center().z));
     assert_eq!(access.is_chunk_generated(arrival.center()), !cold);
+    if matches!(arrival, Arrival::Edge) {
+        assert!(!access.is_chunk_loaded(edge::EAST.x, edge::EAST.z));
+        assert_eq!(access.is_chunk_generated(edge::EAST), !cold);
+    }
     if arrival.paused() {
         // Keep an otherwise inaccessible holder alive just to control its
         // region clock. Only player demand can generate and publish terrain.
@@ -681,8 +717,11 @@ fn play(
         dir,
         arrival,
     )?;
+    if matches!(arrival, Arrival::Edge) {
+        edge::observe_east(server, dir, "east-owner.nbt")?;
+    }
     if cold {
-        cross_boundary(server, &mut peer, arrival)?;
+        cross_boundary(server, &mut peer, arrival, dir)?;
     }
 
     checkpoint(server, &mut peer)?;
@@ -774,6 +813,9 @@ fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> 
         assert_eq!(fs::read(world.join("level.dat"))?, level_bytes);
         capture_chunk(phase.as_deref(), "persisted.nbt", &chunk)?;
         arrival.check(&chunk);
+        if matches!(arrival, Arrival::Edge) {
+            edge::saved(&mut file, phase.as_deref())?;
+        }
     }
     Ok(())
 }

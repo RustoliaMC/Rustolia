@@ -84,6 +84,23 @@ impl Generator {
         Ok(chunk)
     }
 
+    /// A group includes all columns touched by a chain of callbacks.
+    /// Retained, already visible targets stay on the queue-only path.
+    pub(crate) fn fresh_activation(
+        &self,
+        targets: &[ChunkPos],
+        inputs: &HashMap<ChunkPos, Arc<ChunkData>>,
+        mut sample: impl FnMut(&crate::registry::RegistrySnapshot, [i32; 3]) -> Option<u8>,
+    ) -> Vec<Vec<Arc<ChunkData>>> {
+        let Some(live) = &self.live else {
+            return Vec::new();
+        };
+        live.provider
+            .fresh_activation(&self.registry, targets, inputs, |at| {
+                sample(&self.registry, at)
+            })
+    }
+
     pub(crate) fn activated_terrain(
         &self,
         pos: ChunkPos,
