@@ -479,3 +479,20 @@ The current guard retains mounted sand and gravel requests, including
 two over stone which stock consumes at tick 2. The control covers a
 supported floor only. Keep falling-entity behavior and additional
 block callbacks open until their execution is verified.
+
+## Replacement after activation planning
+
+Use the same local inputs as the mounted check to run the
+[publication test](src/play/world/terrain_activation/commit_guard.rs).
+
+```sh
+cargo test --locked --release -p rustolia --lib prepared_edge_rejects_replaced_receiver_before_owner_publication -- --ignored --test-threads=1
+```
+
+This test delays the center ticket until the prepared view is waiting
+at the owner. It retires the east holder and edits its replacement through
+a plugin request. The original pair would have promoted a bubble and
+delivered six water requests to the east. Releasing the center ticket
+must preserve the edit, both queues and both sets of source marks.
+A normal retry and checkpoint check that the stale plan stays rejected.
+The delay is controlled through admission to make this race repeatable.

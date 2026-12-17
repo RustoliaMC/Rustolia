@@ -455,3 +455,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod commit_guard;
