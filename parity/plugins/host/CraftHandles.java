@@ -1,6 +1,9 @@
 import com.mojang.authlib.GameProfile;
+import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
@@ -53,6 +56,43 @@ final class CraftHandles {
     }
 
     static final Object WORLD_DEFAULT = new Object();
+    private static final Method MISSING_WORLD_METHOD;
+    private static final ConcurrentHashMap<Method, Method> WORLD_METHODS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Method, MethodHandle> WORLD_DEFAULTS = new ConcurrentHashMap<>();
+
+    static {
+        try {
+            MISSING_WORLD_METHOD = Object.class.getMethod("toString");
+        } catch (NoSuchMethodException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
+
+    private static Method worldMethod(Method method) {
+        var resolved = WORLD_METHODS.computeIfAbsent(method, key -> {
+            try {
+                return World.class.getMethod(key.getName(), key.getParameterTypes());
+            } catch (NoSuchMethodException unsupported) {
+                return MISSING_WORLD_METHOD;
+            }
+        });
+        if (resolved == MISSING_WORLD_METHOD) {
+            throw new UnsupportedOperationException(method.toString());
+        }
+        return resolved;
+    }
+
+    private static MethodHandle worldDefault(Method method) {
+        return WORLD_DEFAULTS.computeIfAbsent(method, key -> {
+            try {
+                var owner = key.getDeclaringClass();
+                return MethodHandles.privateLookupIn(owner, MethodHandles.lookup())
+                    .unreflectSpecial(key, owner).asFixedArity();
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Failed to bind default World method " + key, error);
+            }
+        });
+    }
 
     static CraftWorld world(InvocationHandler dispatch) {
         return mock(CraftWorld.class, withSettings().stubOnly().defaultAnswer(call -> {
@@ -63,11 +103,7 @@ final class CraftHandles {
             }
             // Resolve Bukkit defaults even when CraftWorld overrides them. Reject
             // Craft-only overloads before they reach the name-based dispatcher.
-            try {
-                method = World.class.getMethod(method.getName(), method.getParameterTypes());
-            } catch (NoSuchMethodException unsupported) {
-                throw new UnsupportedOperationException(method.toString());
-            }
+            method = worldMethod(method);
             var args = call.getRawArguments();
             var result = dispatch.invoke(call.getMock(), method, args.length == 0 ? null : args);
             if (result != WORLD_DEFAULT) return result;
@@ -75,9 +111,7 @@ final class CraftHandles {
             // Mockito must suppress interception for the immediate default call.
             // Never call a CraftWorld override, even for a Bukkit default.
             if (call.getMethod().isDefault()) return call.callRealMethod();
-            var owner = method.getDeclaringClass();
-            return MethodHandles.privateLookupIn(owner, MethodHandles.lookup())
-                .unreflectSpecial(method, owner).bindTo(call.getMock()).asFixedArity().invokeWithArguments(args);
+            return worldDefault(method).bindTo(call.getMock()).invokeWithArguments(args);
         }));
     }
 
