@@ -1,5 +1,7 @@
 use super::*;
 
+mod water;
+
 fn image(pos: ChunkPos, layers: &[&str], marks: &[i16]) -> ChunkData {
     let layers: Vec<_> = layers
         .iter()

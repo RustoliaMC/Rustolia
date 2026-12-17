@@ -78,7 +78,7 @@ impl ChunkData {
                 "block_ticks",
                 &[Kind::Gravel, Kind::Sand, Kind::BubbleColumn][..],
             ),
-            ("fluid_ticks", &[Kind::Water][..]),
+            ("fluid_ticks", &[Kind::Water, Kind::FlowingWater][..]),
         ] {
             let Tag::List(rows) = self.fields.get(queue)? else {
                 return None;

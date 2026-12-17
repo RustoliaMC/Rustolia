@@ -59,7 +59,10 @@ fn preserves_offsets_and_appends_saved_requests_once() {
     data.set_fluid_ticks(vec![flowing.clone()]);
     assert_eq!(
         data.terrain_tick_keys(),
-        Some(BTreeSet::from([(Kind::Gravel, LOW)]))
+        Some(BTreeSet::from([
+            (Kind::Gravel, LOW),
+            (Kind::FlowingWater, MID)
+        ]))
     );
     let plan = Plan {
         attempts: 24,
@@ -71,7 +74,7 @@ fn preserves_offsets_and_appends_saved_requests_once() {
         ],
     };
     data.apply_terrain_plan(&plan).unwrap();
-    assert_eq!(data.terrain_tick_keys().unwrap().len(), 3);
+    assert_eq!(data.terrain_tick_keys().unwrap().len(), 4);
     for (queue, original, kind, at) in [
         (
             data.block_ticks().unwrap(),

@@ -7,6 +7,8 @@ use super::{
 use crate::registry;
 use std::collections::BTreeMap;
 
+mod water;
+
 type Pos = [i32; 3];
 type Key = (Kind, Pos);
 const MAX_COLUMNS: usize = 9;
@@ -20,6 +22,7 @@ struct Window<'a> {
 #[derive(Default)]
 struct Writes {
     bubbles: BTreeSet<Pos>,
+    pockets: water::Pockets,
     removals: BTreeSet<Pos>,
     reduced_lichen: BTreeMap<Pos, BlockState>,
     // A face callback can schedule an unmarked neighbor. A later visit to
@@ -56,13 +59,15 @@ pub(super) fn stage(
             data.block_revision = data.block_revision.wrapping_add(1);
             continue;
         }
-        let name = if writes.removals.contains(&change.position) {
-            "minecraft:air"
+        let state = if writes.pockets.is_target(change.position) {
+            // The new fluid changes both light and live height predicates.
+            BlockState::new("minecraft:water").with_property("level", "1")
+        } else if writes.removals.contains(&change.position) {
+            BlockState::new("minecraft:air")
         } else {
-            "minecraft:bubble_column"
+            BlockState::new("minecraft:bubble_column")
         };
-        data.set_block(x, y, z, BlockState::new(name))
-            .map_err(io::Error::other)?;
+        data.set_block(x, y, z, state).map_err(io::Error::other)?;
     }
     for chunk in &mut output {
         chunk.fields.insert(
@@ -133,15 +138,30 @@ impl<'a> Window<'a> {
         if changes.len() > self.inputs.len() * MAX_MARKS {
             return Err(invalid("too many terrain changes"));
         }
-        let mut writes = Writes::default();
         if changes.is_empty() {
-            return Ok(writes);
+            return Ok(Writes::default());
         }
+        let mut writes = Writes {
+            pockets: water::Pockets::discover(self, changes, &map)?,
+            ..Writes::default()
+        };
         let mut remaining = changes.iter().peekable();
         for &at in &self.marks {
             if writes.bubbles.contains(&at) {
+                writes.pockets.attempts += 7;
                 writes.callbacks.insert((Kind::Water, at));
                 writes.callbacks.insert((Kind::BubbleColumn, at));
+                continue;
+            }
+            if let Some(target) = writes.pockets.visit(self, at)? {
+                if remaining
+                    .next()
+                    .is_none_or(|change| change.position != target)
+                {
+                    return Err(invalid("repeated or disordered water source"));
+                }
+                writes.callbacks.insert((Kind::FlowingWater, target));
+                writes.callbacks.insert((Kind::Water, at));
                 continue;
             }
             if remaining.peek().is_none_or(|change| change.position != at) {
@@ -256,6 +276,7 @@ impl<'a> Window<'a> {
                 }
             };
             writes.callbacks.insert((kind, neighbor));
+            writes.pockets.attempts += 1;
         }
         Ok(source_water(state_at(data, above)?.1))
     }
@@ -279,6 +300,7 @@ impl<'a> Window<'a> {
                     .ok_or_else(|| invalid("invalid terrain tick queue"))
             })
             .collect::<io::Result<Vec<_>>>()?;
+        writes.pockets.check_queue(self, plan, &pending)?;
         let mut sources = self.marks.iter();
         let mut output: Vec<ChunkData> = self.inputs.iter().copied().cloned().collect();
         let mut previous = None;
@@ -295,7 +317,10 @@ impl<'a> Window<'a> {
             }
             let key = (tick.kind, tick.position);
             let notified = writes.callbacks.contains(&key);
-            if !notified && (self.passive[slot] || tick.kind == Kind::BubbleColumn) {
+            if !notified
+                && (self.passive[slot]
+                    || matches!(tick.kind, Kind::BubbleColumn | Kind::FlowingWater))
+            {
                 return Err(invalid("unverified terrain callback"));
             }
             if !pending[slot].insert(key) {
@@ -308,7 +333,7 @@ impl<'a> Window<'a> {
                 return Err(invalid("terrain tick does not follow its source marks"));
             }
             let queue = match tick.kind {
-                Kind::Water => "fluid_ticks",
+                Kind::Water | Kind::FlowingWater => "fluid_ticks",
                 Kind::Gravel | Kind::Sand | Kind::BubbleColumn => "block_ticks",
             };
             let Some(Tag::List(rows)) = output[slot].fields.get_mut(queue) else {
@@ -437,7 +462,7 @@ fn ordinary_tick(data: &ChunkData, tick: &Tick) -> io::Result<bool> {
             state.name == "minecraft:glow_lichen"
                 && state.pairs().any(|pair| pair == ("waterlogged", "true"))
         }
-        Kind::BubbleColumn => false,
+        Kind::BubbleColumn | Kind::FlowingWater => false,
     })
 }
 
