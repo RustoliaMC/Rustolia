@@ -1,6 +1,121 @@
 use super::*;
 
 #[test]
+fn mounted_pipeline_finds_ready_tiles_beyond_first_96_columns() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    let center = ChunkPos::new(0, 0);
+    let (view, _) = world.watch(center)?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut stream = Stream::default();
+    let radius = 16;
+    let load = view.load_bounds(radius);
+    stream.relocate(&mut conn, &view, radius)?;
+    let original = stream.waiting.clone();
+    stream.fill_pipeline(&world, load, false)?;
+    assert!(stream.jobs.is_empty());
+    assert_eq!(stream.waiting, original);
+
+    let mut visited: HashSet<_> = original.iter().take(96).map(|&p| load.tile(p)).collect();
+    let tiles: Vec<_> = original
+        .iter()
+        .skip(96)
+        .map(|&p| load.tile(p))
+        .filter(|&tile| visited.insert(tile))
+        .take(2)
+        .collect();
+    let _far = world::streaming::outer_stamp(&world, tiles[1])?;
+    let _near = world::streaming::outer_stamp(&world, tiles[0])?;
+    stream.fill_pipeline(&world, load, false)?;
+    assert_eq!(
+        stream.jobs.iter().map(|job| job.center).collect::<Vec<_>>(),
+        tiles
+    );
+    assert_eq!(stream.waiting, original);
+    drop(stream);
+    world.stop_streaming()?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn stepping_keeps_unchanged_trailing_core_columns_out_of_queue() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let center = ChunkPos::new(0, 0);
+    let (old, _) = world.watch(center)?;
+    let next = ChunkPos::new(1, 0);
+    let (view, _) = world.watch_from(next, Some(&old))?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut stream = Stream::default();
+    let radius = 16;
+    stream.relocate(&mut conn, &old, radius)?;
+    let trailing: Vec<_> = world::grid(center)
+        .filter(|&p| !world::visible(next, p))
+        .collect();
+    for &pos in &trailing {
+        let revision = old.chunk(pos).unwrap().block_revision();
+        assert!(stream.retain_core_column(
+            next,
+            pos,
+            radius,
+            Stamp::retained_core(&old, pos, revision)
+        ));
+    }
+    stream.relocate(&mut conn, &view, radius)?;
+    stream.collect_changes(&world, 1);
+    for &pos in &trailing {
+        assert!(stream.contains(pos));
+        assert!(!stream.waiting.contains(&pos));
+    }
+    let pos = trailing[0];
+    world.edit(
+        &old,
+        [pos.x * 16, 65, pos.z * 16],
+        Some(BlockState::new("minecraft:stone")),
+    )?;
+    stream.collect_changes(&world, 2);
+    assert!(stream.waiting.contains(&pos));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn relocation_cancels_far_jobs_when_near_tiles_are_waiting() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let (view, _) = world.watch(ChunkPos::new(1, 0))?;
+    let radius = 16;
+    let load = view.load_bounds(radius);
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut stream = Stream::default();
+    let (jobs, replies): (Vec<_>, Vec<_>) = (-17..=-5)
+        .flat_map(|x| (-12..=12).map(move |z| ChunkPos::new(x, z)))
+        .filter(|&pos| load.tile(pos) == pos && visible(view.anchor(), pos, radius))
+        .take(MAX_IN_FLIGHT_JOBS)
+        .map(|pos| Job::test_channel(pos, vec![pos]))
+        .unzip();
+    assert_eq!(jobs.len(), MAX_IN_FLIGHT_JOBS);
+    stream.jobs = jobs;
+    stream.relocate(&mut conn, &view, radius)?;
+    assert_eq!(stream.jobs.len(), MAX_IN_FLIGHT_JOBS / 2);
+    assert!(stream.jobs.is_sorted_by_key(|job| {
+        let (ring, squared, _) = distance(view.anchor(), job.wanted[0]);
+        (ring, squared)
+    }));
+    assert_eq!(
+        replies
+            .into_iter()
+            .filter(|reply| reply.send(Ok(Vec::new())).is_err())
+            .count(),
+        MAX_IN_FLIGHT_JOBS / 2
+    );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
 fn ready_tiles_overtake_slow_jobs_and_use_same_tick_ack_credit() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let (world, executor) = World::open(dir.path(), TickRate::default())?;
@@ -96,12 +211,9 @@ fn pipeline_retains_intersecting_jobs_and_delivers_each_outer_column_once() -> i
     stream.relocate(&mut conn, &view, radius)?;
     let load = view.load_bounds(radius);
     let retained: HashSet<_> = stream.jobs.iter().map(|job| job.center).collect();
-    assert!(!retained.is_empty());
-    assert!(retained.len() < initial.len());
-    assert_eq!(
-        retained,
-        initial.into_iter().filter(|p| load.covers(*p)).collect()
-    );
+    assert_eq!(retained.len(), MAX_IN_FLIGHT_JOBS / 2);
+    assert!(retained.is_subset(&initial));
+    assert!(retained.iter().all(|&pos| load.covers(pos)));
 
     let expected: HashSet<_> = stream.waiting.iter().copied().collect();
     let mut delivered = HashSet::new();
@@ -153,10 +265,10 @@ fn sent_outer_block_edits_emit_updates_without_queuing_a_chunk() -> io::Result<(
     // Updates are available even while initial columns are still pending.
     let waiting = ChunkPos::new(pos.x + 5, pos.z);
     stream.waiting.push_back(waiting);
-    let changes = stream.collect_changes(1);
+    let changes = stream.collect_changes(&world, 1);
     assert_eq!(changes.len(), 1);
     assert_eq!(stream.waiting, [waiting]);
-    assert!(stream.collect_changes(2).is_empty());
+    assert!(stream.collect_changes(&world, 2).is_empty());
     assert!(stream.jobs.is_empty());
 
     let registry = crate::registry::terrain_registry(&["minecraft:stone"]);

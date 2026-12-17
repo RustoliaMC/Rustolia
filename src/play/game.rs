@@ -517,7 +517,6 @@ impl<'a> Session<'a> {
         if center != self.view.center
             || (center != self.view.anchor() && self.slot.can_generate(self.world))
         {
-            self.world.save_chunks()?;
             let (next, chunks) = self
                 .world
                 .watch_player(self.slot, center, Some(&self.view))?;
@@ -545,8 +544,13 @@ impl<'a> Session<'a> {
         send_center(self.conn, anchor)?;
         let radius = self.send_distance();
         for old in world::grid(self.view.anchor()).filter(|&p| !world::visible(anchor, p)) {
-            if radius != 0 && !self.stream.retain_core_column(anchor, old, radius) {
-                self.conn.send(38, &old.packed().to_be_bytes())?;
+            if radius != 0
+                && let Some(revision) = self.revisions.get(&old)
+            {
+                let stamp = world::streaming::Stamp::retained_core(&self.view, old, *revision);
+                if !self.stream.retain_core_column(anchor, old, radius, stamp) {
+                    self.conn.send(38, &old.packed().to_be_bytes())?;
+                }
             }
             self.lights.remove(&old);
             self.revisions.remove(&old);

@@ -188,6 +188,9 @@ impl<T: Entry> Palette<T> {
             .collect::<Result<_, _>>()?;
         let bits = T::bits(count);
         let words = match extra.get_mut("data") {
+            // Canvas PalettedContainer.unpack uses ZeroBitStorage whenever a
+            // palette has a single entry, ignoring any legacy data LongArray.
+            Some(Tag::LongArray(_)) if bits == 0 => Vec::new(),
             Some(Tag::LongArray(values)) => std::mem::take(values),
             None => Vec::new(),
             _ => return Err(ChunkError::InvalidField("data")),

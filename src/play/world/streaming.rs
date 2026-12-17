@@ -438,6 +438,7 @@ impl TileChanges {
 pub(in crate::play) struct Stamp {
     // Last sent column, cancelled job or session drop releases this lease.
     tile: Option<Arc<simulation::Tile>>,
+    core: Option<Weak<Snapshot>>,
     revision: TileRevision,
     biome_revision: u64,
     block_revision: u64,
@@ -445,6 +446,39 @@ pub(in crate::play) struct Stamp {
 }
 
 impl Stamp {
+    pub(in crate::play) fn retained_core(view: &View, pos: ChunkPos, block_revision: u64) -> Self {
+        Self {
+            core: Some(Arc::downgrade(&view.window.visible[&pos])),
+            block_revision,
+            biome_revision: view.biome_revision,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::play) fn attach_core_tile(&mut self, world: &World, load: Load, pos: ChunkPos) {
+        let Some(core) = &mut self.core else { return };
+        let center = load.tile(pos);
+        let Some(tile) = world.cached_tile(center) else {
+            return;
+        };
+        let holder = &tile.visible[&pos];
+        let revision = tile.changes().revision(pos);
+        let biome = holder.biome_revision.load(Ordering::Acquire);
+        *core = Arc::downgrade(holder);
+        if biome.wrapping_sub(self.biome_revision) as i64 <= 0
+            && holder.read().unwrap().block_revision() == self.block_revision
+        {
+            self.tile = Some(tile);
+            self.core = None;
+            self.biome_revision = biome;
+            // The foreground and tile keep separate light histories.
+            self.revision = TileRevision {
+                light: 0,
+                ..revision
+            };
+        }
+    }
+
     pub(in crate::play) fn release_outside(&mut self, load: Load) {
         if self
             .tile
@@ -462,6 +496,16 @@ impl Stamp {
     }
 
     pub(in crate::play) fn changed(&self, pos: ChunkPos) -> bool {
+        if let Some(core) = &self.core {
+            return core.upgrade().is_some_and(|holder| {
+                holder
+                    .biome_revision
+                    .load(Ordering::Acquire)
+                    .wrapping_sub(self.biome_revision) as i64
+                    > 0
+                    || holder.read().unwrap().block_revision() != self.block_revision
+            });
+        }
         self.stale_biomes(pos)
             || self.tile.as_ref().is_none_or(|tile| {
                 tile.changes()
@@ -474,6 +518,9 @@ impl Stamp {
 
     /// None requests a fresh snapshot. An empty batch means the reader is current.
     pub(in crate::play) fn deltas(&mut self, pos: ChunkPos) -> Option<Vec<Change>> {
+        if self.core.is_some() {
+            return (!self.changed(pos)).then(Vec::new);
+        }
         let tile = self.tile.as_ref()?;
         if self.stale_biomes(pos) {
             return None;
@@ -656,34 +703,61 @@ fn ready_lights(
     let inputs: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.pos(), chunk)).collect();
     wanted
         .iter()
-        .map(|&pos| {
-            let holder = &tile.visible[&pos];
-            let cached = holder
-                .light_data
-                .lock()
-                .unwrap()
-                .as_ref()
-                .and_then(|light| light.packet(pos, &inputs));
-            cached.or_else(|| {
-                // Stored layers include incoming light. An optical edit in any
-                // adjacent live column can invalidate them even if this column
-                // itself has never been edited.
-                let pristine = (-1..=1).all(|dz| {
-                    (-1..=1).all(|dx| {
-                        let p = ChunkPos::new(pos.x + dx, pos.z + dz);
-                        tile.visible[&p].light.load(Ordering::Acquire) == 0
-                            && inputs[&p].block_revision() == 0
-                    })
-                });
-                pristine
-                    .then(|| stored_light(inputs[&pos], dim.sections(), dim.skylight()))
-                    .flatten()
-            })
-        })
+        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, dim))
         .collect()
 }
 
+fn reusable_light(
+    pos: ChunkPos,
+    inputs: &HashMap<ChunkPos, &Arc<ChunkData>>,
+    holders: &HashMap<ChunkPos, Published>,
+    dim: crate::level::BuiltinDimension,
+) -> Option<LightPacket> {
+    let cached = holders
+        .get(&pos)?
+        .light_data
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|light| light.packet(pos, inputs));
+    cached.or_else(|| {
+        // An optical edit in any adjacent live column invalidates stored
+        // layers, which include incoming light from the whole halo.
+        let pristine = (-1..=1).all(|dz| {
+            (-1..=1).all(|dx| {
+                let p = ChunkPos::new(pos.x + dx, pos.z + dz);
+                holders
+                    .get(&p)
+                    .is_some_and(|c| c.light.load(Ordering::Acquire) == 0)
+                    && inputs.get(&p).is_some_and(|c| c.block_revision() == 0)
+            })
+        });
+        pristine
+            .then(|| stored_light(inputs[&pos], dim.sections(), dim.skylight()))
+            .flatten()
+    })
+}
+
 impl World {
+    pub(in crate::play) fn reusable_view_lights(
+        &self,
+        chunks: &[Arc<ChunkData>],
+        inputs: &[Arc<ChunkData>],
+    ) -> Option<Vec<LightPacket>> {
+        let inputs: HashMap<_, _> = inputs.iter().map(|chunk| (chunk.pos(), chunk)).collect();
+        let holders = {
+            let index = self.index.lock().unwrap();
+            inputs
+                .keys()
+                .filter_map(|&p| Some((p, index.get(&p)?.upgrade()?)))
+                .collect()
+        };
+        chunks
+            .iter()
+            .map(|chunk| reusable_light(chunk.pos(), &inputs, &holders, self.dimension()))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(in crate::play) fn request_terrain(
         self: &Arc<Self>,
@@ -944,6 +1018,7 @@ impl World {
                 pos: *pos,
                 stamp: Stamp {
                     tile: Some(tile.clone()),
+                    core: None,
                     revision,
                     biome_revision,
                     block_revision: chunks[i].block_revision(),
