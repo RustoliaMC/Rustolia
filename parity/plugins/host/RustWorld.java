@@ -284,19 +284,18 @@ final class RustWorld {
                 if (!live || (origin != Location.class && origin != Entity.class)) {
                     throw new UnsupportedOperationException(method.toString());
                 }
+                if (method.isDefault() && args.length == 4) {
+                    PlayerSounds.playWorld((World) proxy, soundWriter,
+                        new Object[] {args[0], args[1], org.bukkit.SoundCategory.MASTER, args[2], args[3]});
+                    yield null;
+                }
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 PlayerSounds.playWorld((World) proxy, soundWriter, args);
                 yield null;
             }
             case "spawnParticle" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
-                if (method.isDefault()) {
-                    if (method.getParameterTypes()[1] == Location.class) {
-                        Objects.requireNonNull(args[1], "location cannot be null");
-                    }
-                    yield CraftHandles.WORLD_DEFAULT;
-                }
-                ViewerEffects.spawnWorldParticle((World) proxy, viewerChanges, args);
+                ViewerEffects.spawnWorldParticle((World) proxy, viewerChanges, method, args);
                 yield null;
             }
             case "spawnEntity" -> {

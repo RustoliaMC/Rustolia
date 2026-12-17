@@ -47,6 +47,72 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
     }
 
     @SuppressWarnings("unchecked")
+    static void spawnWorldParticle(World world, ViewerChanges changes, java.lang.reflect.Method method, Object[] args) {
+        var params = method.getParameterTypes();
+        if (params.length == 16) {
+            spawnWorldParticle(world, changes, args);
+            return;
+        }
+        var type = (Particle) args[0];
+        List<Player> receivers = null;
+        Player sender = null;
+        double x, y, z;
+        int idx;
+        boolean defaultForce = false;
+        if (params[1] == Location.class) {
+            var location = java.util.Objects.requireNonNull((Location) args[1], "location cannot be null");
+            x = location.getX();
+            y = location.getY();
+            z = location.getZ();
+            idx = 2;
+        } else if (params[1] == List.class) {
+            receivers = (List<Player>) args[1];
+            sender = (Player) args[2];
+            x = (double) args[3];
+            y = (double) args[4];
+            z = (double) args[5];
+            idx = 6;
+            defaultForce = true;
+        } else {
+            x = (double) args[1];
+            y = (double) args[2];
+            z = (double) args[3];
+            idx = 4;
+        }
+        int count = (int) args[idx++];
+        double offsetX = 0.0, offsetY = 0.0, offsetZ = 0.0;
+        double extra = 1.0;
+        Object data = null;
+        boolean force = defaultForce;
+        int rem = params.length - idx;
+        if (rem == 1) {
+            data = args[idx];
+        } else if (rem >= 3 && params[idx] == double.class && params[idx + 1] == double.class && params[idx + 2] == double.class) {
+            offsetX = (double) args[idx];
+            offsetY = (double) args[idx + 1];
+            offsetZ = (double) args[idx + 2];
+            idx += 3;
+            rem = params.length - idx;
+            if (rem == 1) {
+                if (params[idx] == double.class) extra = (double) args[idx];
+                else data = args[idx];
+            } else if (rem == 2) {
+                extra = (double) args[idx];
+                data = args[idx + 1];
+            } else if (rem == 3) {
+                extra = (double) args[idx];
+                data = args[idx + 1];
+                force = (boolean) args[idx + 2];
+            }
+        }
+        spawnWorldParticle(world, changes, new Object[] {
+            type, receivers, sender, x, y, z, count,
+            offsetX, offsetY, offsetZ, extra, extra, extra,
+            data, force, Particle.RandomizationType.DEFAULT
+        });
+    }
+
+    @SuppressWarnings("unchecked")
     static void spawnWorldParticle(World world, ViewerChanges changes, Object[] args) {
         var receivers = (List<Player>) args[1];
         var sender = (Player) args[2];
@@ -69,6 +135,8 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
                                  double speedX, double speedY, double speedZ, Object data,
                                  boolean force, Particle.RandomizationType randomization) {
         var options = CraftParticle.createParticleParam(type, data);
+        var ids = viewers.toArray();
+        if (ids.length == 0) return;
         var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, 1024 * 1024), CraftRegistry.getMinecraftRegistry());
         try {
             out.writeDouble(x).writeDouble(y).writeDouble(z);
@@ -76,7 +144,7 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
             out.writeFloat((float) speedX).writeFloat((float) speedY).writeFloat((float) speedZ);
             out.writeInt(count).writeBoolean(force).writeByte(randomization.ordinal());
             ParticleTypes.STREAM_CODEC.encode(out, options);
-            viewers.forEach(id -> changes.submit(id, 10, out));
+            for (int viewerId : ids) changes.submit(viewerId, 10, out);
         } finally {
             out.release();
         }

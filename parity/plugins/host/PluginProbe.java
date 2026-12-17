@@ -77,9 +77,9 @@ import static org.mockito.Mockito.*;
 
 /** Test only the fixture built from source, without booting a Minecraft server. */
 public final class PluginProbe {
-    private final CraftServer server = mock(CraftServer.class);
-    private final CraftWorld canvasWorld = mock(CraftWorld.class);
-    private final ServerLevel level = mock(ServerLevel.class);
+    private final CraftServer server = mock(CraftServer.class, withSettings().stubOnly());
+    private final CraftWorld canvasWorld = mock(CraftWorld.class, withSettings().stubOnly());
+    private final ServerLevel level = mock(ServerLevel.class, withSettings().stubOnly());
     private final ThreadLocal<Long> clock = ThreadLocal.withInitial(() -> 0L);
     private volatile World world;
     private LiveHost live;
@@ -112,7 +112,7 @@ public final class PluginProbe {
 
     @SuppressWarnings("deprecation")
     private PluginProbe() throws Exception {
-        var unsafe = mock(UnsafeValues.class);
+        var unsafe = mock(UnsafeValues.class, withSettings().stubOnly());
         var dedicated = mock(net.minecraft.server.dedicated.DedicatedServer.class, withSettings().stubOnly());
         when(server.getServer()).thenReturn(dedicated);
         when(unsafe.processClass(any(), anyString(), any())).thenAnswer(call -> call.getArgument(2));
@@ -124,9 +124,9 @@ public final class PluginProbe {
         when(server.getScheduler()).thenReturn(new FoliaBukkitScheduler());
         when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
         when(server.getGlobalRegionScheduler()).thenAnswer(call -> global);
-        when(server.getAsyncScheduler()).thenReturn(mock(AsyncScheduler.class));
+        when(server.getAsyncScheduler()).thenReturn(mock(AsyncScheduler.class, withSettings().stubOnly()));
         when(server.getServicesManager()).thenAnswer(call -> services);
-        when(server.getMessenger()).thenReturn(mock(Messenger.class));
+        when(server.getMessenger()).thenReturn(mock(Messenger.class, withSettings().stubOnly()));
         when(server.getWorld(anyString())).thenAnswer(call -> {
             String name = call.getArgument(0);
             if (name.equals("fixture") && live == null) return visibleWorld();
@@ -420,7 +420,7 @@ public final class PluginProbe {
 
     private SimpleCommandMap commands() {
         var map = new SimpleCommandMap(server, new java.util.LinkedHashMap<>());
-        var console = mock(org.bukkit.command.ConsoleCommandSender.class);
+        var console = mock(org.bukkit.command.ConsoleCommandSender.class, withSettings().stubOnly());
         when(console.getName()).thenReturn("CONSOLE");
         when(console.isOp()).thenReturn(true);
         when(server.getConsoleSender()).thenReturn(console);
