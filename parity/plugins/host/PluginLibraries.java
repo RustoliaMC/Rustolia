@@ -3,6 +3,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.jar.Attributes;
@@ -72,6 +73,8 @@ final class PluginLibraries {
 
     private static Set<Path> checkEntries(Path root, Path source, String entries) {
         var paths = new LinkedHashSet<Path>();
+        var pluginsDir = root.resolve("plugins");
+        var librariesDir = root.resolve("libraries");
         for (var entry : entries.strip().split("\\s+")) {
             if (entry.isEmpty()) continue;
             try {
@@ -81,11 +84,27 @@ final class PluginLibraries {
                     throw new IllegalArgumentException("Expected a relative JAR reference");
                 }
                 var path = Path.of(source.toUri().resolve(uri));
-                var real = path.toRealPath();
                 if (!path.equals(path.normalize()) || !path.toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
                     throw new IllegalArgumentException("Expected a relative JAR path");
                 }
-                if ((!real.startsWith(root.resolve("plugins")) && !real.startsWith(root.resolve("libraries")))
+                if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                    var ancestor = path.getParent();
+                    while (ancestor != null && !Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
+                        ancestor = ancestor.getParent();
+                    }
+                    var projected = ancestor == null
+                        ? null
+                        : ancestor.toRealPath().resolve(ancestor.relativize(path)).normalize();
+                    if (projected == null
+                        || (!projected.startsWith(pluginsDir) && !projected.startsWith(librariesDir))) {
+                        throw new IllegalArgumentException("Expected a JAR under plugins/ or libraries/");
+                    }
+                    // Match Java URLClassLoader / Paper behavior: optional or shaded
+                    // manifest Class-Path entries that are absent on disk are skipped.
+                    continue;
+                }
+                var real = path.toRealPath();
+                if ((!real.startsWith(pluginsDir) && !real.startsWith(librariesDir))
                     || !Files.isRegularFile(real) || !real.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".jar")) {
                     throw new IllegalArgumentException("Expected a JAR under plugins/ or libraries/");
                 }
