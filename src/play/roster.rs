@@ -2551,6 +2551,10 @@ impl Slot {
     }
 
     pub(super) fn swing_event(&self, data: &[u8]) {
+        self.paired_event(crate::commands::view::Swing::PACKET_ID, data);
+    }
+
+    pub(super) fn paired_event(&self, packet: u32, data: &[u8]) {
         // Use actual entity pairings, like Canvas sendToTrackingPlayers.
         // A tab entry or a chunk-distance estimate does not establish one.
         let peers = self.roster.peers.lock().unwrap();
@@ -2563,11 +2567,7 @@ impl Slot {
             {
                 let _ = peer.events.try_send(EntityEvent {
                     source: self.id,
-                    update: EntityUpdate::Packet(
-                        crate::commands::view::Swing::PACKET_ID,
-                        data.to_vec(),
-                        None,
-                    ),
+                    update: EntityUpdate::Packet(packet, data.to_vec(), None),
                 });
             }
         }

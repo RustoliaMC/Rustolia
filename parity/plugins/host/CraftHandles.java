@@ -6,11 +6,26 @@ import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.dynamic.scaffold.subclass.ConstructorStrategy;
 import net.bytebuddy.implementation.InvocationHandlerAdapter;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.level.storage.ServerLevelData;
+import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftChunk;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlock;
+import org.bukkit.craftbukkit.util.CraftNamespacedKey;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.objenesis.ObjenesisStd;
 
@@ -42,7 +57,10 @@ final class CraftHandles {
     static CraftWorld world(InvocationHandler dispatch) {
         return mock(CraftWorld.class, withSettings().stubOnly().defaultAnswer(call -> {
             var method = call.getMethod();
-            if (method.getName().equals("toString")) return dispatch.invoke(call.getMock(), method, null);
+            if (method.getParameterCount() == 0
+                && (method.getName().equals("toString") || method.getName().equals("getHandle"))) {
+                return dispatch.invoke(call.getMock(), method, null);
+            }
             // Resolve Bukkit defaults even when CraftWorld overrides them. Reject
             // Craft-only overloads before they reach the name-based dispatcher.
             try {
@@ -61,6 +79,92 @@ final class CraftHandles {
             return MethodHandles.privateLookupIn(owner, MethodHandles.lookup())
                 .unreflectSpecial(method, owner).bindTo(call.getMock()).asFixedArity().invokeWithArguments(args);
         }));
+    }
+
+    static ServerLevel level(CraftWorld world, Function<BlockPos, BlockState> block) {
+        ResourceKey<Level> dimension = switch (world.getEnvironment()) {
+            case NORMAL -> Level.OVERWORLD;
+            case NETHER -> Level.NETHER;
+            case THE_END -> Level.END;
+            default -> ResourceKey.create(Registries.DIMENSION, CraftNamespacedKey.toMinecraft(world.getKey()));
+        };
+        var typeKey = ResourceKey.create(Registries.DIMENSION_TYPE, dimension.identifier());
+        var minY = world.getMinHeight();
+        // Canvas 26.3 uses an inclusive maximum, Bukkit uses an exclusive maximum.
+        var maxY = world.getMaxHeight() - 1;
+        var data = mock(ServerLevelData.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+            case "getLevelName" -> world.getName();
+            case "isHardcore" -> world.isHardcore();
+            case "getDifficulty" -> net.minecraft.world.Difficulty.valueOf(world.getDifficulty().name());
+            case "isRaining" -> world.hasStorm();
+            case "isThundering" -> world.isThundering();
+            case "getGameTime" -> world.getGameTime();
+            case "getRespawnData" -> respawn(world, dimension);
+            case "toString" -> "ServerLevelData{" + world.getKey() + "}";
+            default -> throw new UnsupportedOperationException(call.getMethod().toString());
+        }));
+        var chunks = mock(ServerChunkCache.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+            case "hasChunk", "isChunkLoaded" -> world.isChunkLoaded(call.getArgument(0), call.getArgument(1));
+            case "toString" -> "ServerChunkCache{" + world.getKey() + "}";
+            default -> throw new UnsupportedOperationException(call.getMethod().toString());
+        }));
+        // Inline interception includes final Canvas methods. Only the queries
+        // below can run, and no method executes against a real NMS level.
+        var handle = mock(ServerLevel.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+            case "getWorld" -> world;
+            case "getServer" -> ((CraftServer) Bukkit.getServer()).getServer();
+            case "dimension" -> dimension;
+            case "dimensionType" -> CraftRegistry.getMinecraftRegistry(Registries.DIMENSION_TYPE).getOrThrow(typeKey).value();
+            case "dimensionTypeRegistration" -> CraftRegistry.getMinecraftRegistry(Registries.DIMENSION_TYPE).getOrThrow(typeKey);
+            case "registryAccess" -> CraftRegistry.getMinecraftRegistry();
+            case "getMinY" -> minY;
+            case "getMaxY" -> maxY;
+            case "getHeight" -> {
+                if (call.getMethod().getParameterCount() != 0) throw new UnsupportedOperationException(call.getMethod().toString());
+                yield maxY - minY + 1;
+            }
+            case "getMinSectionY" -> minY >> 4;
+            case "getMaxSectionY" -> maxY >> 4;
+            case "getSectionsCount" -> (maxY >> 4) - (minY >> 4) + 1;
+            case "getSeed" -> world.getSeed();
+            case "getGameTime" -> world.getGameTime();
+            case "getDayTime", "getDefaultClockTime" -> world.getFullTime();
+            case "isRaining" -> world.hasStorm();
+            case "isThundering" -> world.isThundering();
+            case "getSharedSpawnPos" -> respawn(world, dimension).pos();
+            case "getRespawnData" -> respawn(world, dimension);
+            case "getWorldBorder" -> worldBorder(world);
+            case "players" -> world.getPlayers().stream().map(player -> ((CraftPlayer) player).getHandle()).toList();
+            case "getBlockState" -> {
+                var state = block.apply(call.getArgument(0));
+                yield state == null ? Blocks.VOID_AIR.defaultBlockState() : state;
+            }
+            case "getBlockStateIfLoaded", "getBlockStateIfLoadedAndInBounds" -> block.apply(call.getArgument(0));
+            case "getLevelData" -> data;
+            case "hasChunk" -> world.isChunkLoaded(call.getArgument(0), call.getArgument(1));
+            case "getChunkSource" -> chunks;
+            case "toString" -> "ServerLevel{" + world.getKey() + "}";
+            default -> throw new UnsupportedOperationException(call.getMethod().toString());
+        }));
+        doReturn(handle).when(chunks).getLevel();
+        return handle;
+    }
+
+    private static LevelData.RespawnData respawn(CraftWorld world, ResourceKey<Level> dimension) {
+        var spawn = world.getSpawnLocation();
+        return LevelData.RespawnData.of(dimension, new BlockPos(spawn.getBlockX(), spawn.getBlockY(), spawn.getBlockZ()),
+            spawn.getYaw(), spawn.getPitch());
+    }
+
+    // A detached snapshot has no listeners, level, or native write path.
+    private static WorldBorder worldBorder(CraftWorld world) {
+        var live = world.getWorldBorder();
+        var center = live.getCenter();
+        var border = new WorldBorder(new WorldBorder.Settings(center.getX(), center.getZ(),
+            live.getDamageAmount(), live.getDamageBuffer(), live.getWarningDistance(), live.getWarningTimeTicks(),
+            live.getSize(), 0, 0));
+        border.applyInitialSettings(0);
+        return border;
     }
 
     // Mockito reserves equals/hashCode for identity. Generate one subclass per

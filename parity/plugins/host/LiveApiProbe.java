@@ -4188,7 +4188,39 @@ final class LiveApiProbe {
             expectFailure(IllegalStateException.class, () -> world.getBlockData(editLocation));
         }).join();
         expectFailure(UnsupportedOperationException.class, edit::getLevel);
-        expectFailure(UnsupportedOperationException.class, edit.getCraftWorld()::getHandle);
+        var handle = CompletableFuture.supplyAsync(() -> {
+            var craft = edit.getCraftWorld();
+            var level = craft.getHandle();
+            if (level == null || level.getWorld() != craft || level.dimension() == null
+                || level.dimensionTypeRegistration().value() != level.dimensionType() || level.registryAccess() == null
+                || !level.players().contains(((org.bukkit.craftbukkit.entity.CraftPlayer) player).getHandle())
+                || level.getMinY() != world.getMinHeight()
+                || level.getMaxY() != world.getMaxHeight() - 1 || level.getSeed() != world.getSeed()
+                || level.getWorldBorder().getSize() != world.getWorldBorder().getSize()
+                || level.getChunkSource().getLevel() != level
+                || !(level.getLevelData() instanceof net.minecraft.world.level.storage.ServerLevelData data)
+                || !data.getLevelName().equals(world.getName()) || data.getDifficulty() == null) {
+                throw new AssertionError("Unexpected off-region ServerLevel data");
+            }
+            if (level.getBlockStateIfLoaded(new net.minecraft.core.BlockPos(editX, editY, editZ)) != null) {
+                throw new AssertionError("Off-region block read bypassed region ownership");
+            }
+            return level;
+        }).join();
+        var pos = new net.minecraft.core.BlockPos(editX, editY, editZ);
+        var blockState = handle.getBlockState(pos);
+        if (handle != edit.getCraftWorld().getHandle() || handle.getBlockStateIfLoaded(pos) != blockState
+            || blockState != ((org.bukkit.craftbukkit.block.data.CraftBlockData) world.getBlockData(editLocation)).getState()
+            || !handle.hasChunk(editX >> 4, editZ >> 4) || !handle.getChunkSource().hasChunk(editX >> 4, editZ >> 4)) {
+            throw new AssertionError("Unexpected region-owned ServerLevel block data");
+        }
+        var outside = new net.minecraft.core.BlockPos(editX, world.getMaxHeight(), editZ);
+        if (handle.getBlockStateIfLoaded(outside) != null
+            || handle.getBlockState(outside) != net.minecraft.world.level.block.Blocks.VOID_AIR.defaultBlockState()) {
+            throw new AssertionError("Unexpected ServerLevel out-of-bounds block data");
+        }
+        expectFailure(UnsupportedOperationException.class, () -> handle.setBlock(pos, blockState, 3));
+        expectFailure(UnsupportedOperationException.class, () -> handle.addFreshEntity(null));
         expectFailure(UnsupportedOperationException.class, () ->
             ((org.bukkit.craftbukkit.CraftChunk) edit.getChunk()).getHandle(null));
         expectFailure(UnsupportedOperationException.class, () -> edit.setType(Material.OAK_LOG, true));

@@ -102,6 +102,7 @@ fn impulse(initial: [f64; 3], [x, z]: [f64; 2], grounded: bool, power: f64) -> [
 fn hurt_animation(session: &mut Session<'_>, yaw: f32) -> io::Result<()> {
     let mut body = wire::header(session.slot.id);
     body.extend(yaw.to_be_bytes());
+    session.slot.paired_event(43, &body);
     session.conn.send(43, &body)
 }
 
@@ -851,6 +852,89 @@ impl Player {
 mod tests {
     use super::*;
     use crate::random::LegacyRandomSource;
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn player_damage_sends_hurt_animation_to_self_and_paired_viewers() -> io::Result<()> {
+        use crate::play::game::command::mailbox::harm::Hit;
+
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let settings = PlaySettings::default();
+        let (world, executor) = World::open(dir.path(), settings.rate)?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let login = |name: &str, id| {
+            roster
+                .reserve(
+                    &world,
+                    &Profile {
+                        name: name.into(),
+                        id: [id; 16],
+                        properties: Vec::new(),
+                    },
+                )
+                .map(Option::unwrap)
+        };
+        let victim = login("Victim", 1)?;
+        let viewer = login("Viewer", 2)?;
+        let unpaired = login("Unpaired", 3)?;
+        viewer.visibility.track(victim.id, victim.profile_id);
+        let (view, _) = world.watch(world.spawn().chunk())?;
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        let mut session = Session::new(
+            &mut conn, &registry, &world, &victim, &time, &settings, view,
+        );
+        let mut player = Player {
+            pose: world.spawn(),
+            ..Default::default()
+        };
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.client_load.confirm();
+        let [x, y, z] = player.pose.pos;
+        assert!(player.command_damage(
+            &mut session,
+            &Hit {
+                kind: "player_attack",
+                amount: 1.,
+                kill: false,
+                direct: None,
+                cause: None,
+                at: Some([x + 2., y, z]),
+            }
+        )?);
+
+        let event = viewer
+            .notifications
+            .try_iter()
+            .find_map(|event| match event.update {
+                roster::EntityUpdate::Packet(43, body, None) => Some((event.source, body)),
+                _ => None,
+            });
+        let mut expected = wire::header(victim.id);
+        expected.extend((0.0_f32 - player.pose.rotation[0]).to_be_bytes());
+        assert_eq!(event, Some((victim.id, expected.clone())));
+        assert!(
+            !unpaired
+                .notifications
+                .try_iter()
+                .any(|event| { matches!(event.update, roster::EntityUpdate::Packet(43, _, _)) })
+        );
+        let transport::Transport::Memory(bytes) = conn.into_inner() else {
+            unreachable!()
+        };
+        let mut client = Connection::new(io::Cursor::new(bytes.into_inner()));
+        while client.stream().position() < client.stream().get_ref().len() as u64 {
+            let packet = client.receive()?;
+            if packet.id == 43 {
+                assert_eq!(packet.payload, expected);
+                drop((victim, viewer, unpaired));
+                executor.shutdown().unwrap();
+                return Ok(());
+            }
+        }
+        panic!("hurt player did not receive packet 43");
+    }
 
     #[test]
     fn husk_hunger_truncates_before_scaling_and_handles_zero_duration() {
