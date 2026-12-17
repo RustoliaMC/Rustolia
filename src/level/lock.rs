@@ -9,6 +9,48 @@ pub(crate) struct MarkerLock {
 }
 
 impl MarkerLock {
+    /// Keep other writers and replacements out while allowing the host to
+    /// check this marker through independent read handles. Java session.lock
+    /// uses a separate locking protocol.
+    #[cfg(windows)]
+    pub(crate) fn disposable(path: &Path, fresh: bool) -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+
+        // A Windows byte-range lock also blocks readback from this process.
+        // The sharing mode denies write/delete handles for the file lifetime.
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(fresh)
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|e| {
+                if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+                    io::Error::new(ErrorKind::WouldBlock, e)
+                } else {
+                    e
+                }
+            })?;
+        if !file.metadata()?.is_file() {
+            return Err(super::invalid("expected a regular world marker"));
+        }
+        Ok(Self { file })
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn disposable(path: &Path, fresh: bool) -> io::Result<Self> {
+        let file = if fresh {
+            File::create_new(path)?
+        } else {
+            open_regular(path, true)?
+        };
+        Self::acquire(file)
+    }
+
     pub(crate) fn acquire(file: File) -> io::Result<Self> {
         file.try_lock().map_err(io::Error::from)?;
         Ok(Self { file })
@@ -40,11 +82,41 @@ impl MarkerLock {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for MarkerLock {
     fn drop(&mut self) {
         // A concurrent child can inherit the open file description until
         // exec. Release ownership now even if that descriptor is still open.
         let _ = self.file.unlock();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod marker_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn disposable_claim_allows_reads_and_excludes_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rustolia.terrain");
+        let mut guard = MarkerLock::disposable(&path, true).unwrap();
+        guard.file.write_all(b"marker").unwrap();
+        guard.file.sync_all().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"marker");
+        assert_eq!(
+            MarkerLock::disposable(&path, false).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        assert!(fs::write(&path, b"broken").is_err());
+        assert!(fs::remove_file(&path).is_err());
+        assert!(fs::rename(&path, dir.path().join("moved")).is_err());
+        drop(guard);
+        let second = MarkerLock::disposable(&path, false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"marker");
+        assert!(MarkerLock::disposable(&path, true).is_err());
+        drop(second);
+        fs::remove_file(path).unwrap();
     }
 }
 

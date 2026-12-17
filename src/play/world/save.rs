@@ -513,18 +513,12 @@ impl Save {
             return Self::from_copy(directory, Self::lock_copy(&copy)?);
         }
         let marker = directory.join("rustolia.flat");
-        let file = if fresh {
-            File::create_new(&marker)?
-        } else {
-            if !marker.symlink_metadata()?.is_file()
-                || marker.metadata()?.len() != MARKER.len() as u64
-                || fs::read(&marker)? != MARKER
-            {
-                return Err(invalid("expected a Rustolia flat test directory"));
-            }
-            File::options().read(true).write(true).open(&marker)?
-        };
-        let lock = MarkerLock::acquire(file)?;
+        let lock = MarkerLock::disposable(&marker, fresh)?;
+        if !fresh
+            && (lock.file.metadata()?.len() != MARKER.len() as u64 || fs::read(&marker)? != MARKER)
+        {
+            return Err(invalid("expected a Rustolia flat test directory"));
+        }
         let save = Save {
             directory: directory.to_owned(),
             journal: storage::PairJournal::open(directory)?,
@@ -599,17 +593,11 @@ impl Save {
                 (generator, Some(pos))
             }
         };
-        let file = if fresh {
-            // Spawn selection can take several seconds. A flat or staged
-            // world may have appeared since the initial directory check.
-            if !level::fresh_world(directory)? {
-                return Err(invalid("terrain directory changed during spawn selection"));
-            }
-            File::create_new(&marker)?
-        } else {
-            level::open_regular(&marker, true)?
-        };
-        let mut lock = MarkerLock::acquire(file)?;
+        // A flat or staged world may have appeared during spawn selection.
+        if fresh && !level::fresh_world(directory)? {
+            return Err(invalid("terrain directory changed during spawn selection"));
+        }
+        let mut lock = MarkerLock::disposable(&marker, fresh)?;
         let generator = if fresh {
             let mut file = File::create_new(&metadata)?;
             file.write_all(generator.preview_metadata().as_bytes())?;
@@ -664,7 +652,7 @@ impl Save {
     }
 
     fn lock_copy(copy: &Path) -> io::Result<MarkerLock> {
-        let lock = MarkerLock::acquire(level::open_regular(copy, true)?)?;
+        let lock = MarkerLock::disposable(copy, false)?;
         if lock.file.metadata()?.len() != level::COPY_MARKER.len() as u64
             || fs::read(copy)? != level::COPY_MARKER
         {

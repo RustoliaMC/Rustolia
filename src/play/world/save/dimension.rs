@@ -33,7 +33,7 @@ impl Save {
             if !level::fresh_world(path)? {
                 return Err(invalid("dimension changed during spawn selection"));
             }
-            let mut lock = MarkerLock::acquire(File::create_new(&marker)?)?;
+            let mut lock = MarkerLock::disposable(&marker, true)?;
             let mut file = File::create_new(path.join("terrain.seed"))?;
             file.write_all(generator.preview_metadata().as_bytes())?;
             file.sync_all()?;
@@ -52,7 +52,7 @@ impl Save {
             File::open(path)?.sync_all()?;
             (generator, lock)
         } else {
-            let lock = MarkerLock::acquire(level::open_regular(&marker, true)?)?;
+            let lock = MarkerLock::disposable(&marker, false)?;
             lock.check(&marker, generation::MARKER)?;
             let saved = read_profile(path, id, seed)?;
             for dir in [
