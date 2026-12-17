@@ -551,3 +551,45 @@ The two recorded orders each reproduced all 2,457,600 block states,
 38,400 quart biomes and 25 retained block tick queues of the corresponding
 Java save. This evidence concerns a shared decoration grid with supplied
 orders. The live server still has to coordinate neighboring source history.
+
+## Two-source controls around the trial chamber
+
+Use the verified 26.3 cache and registry and the terrain control directory
+from the [contract tests](#adjacent-tree-histories). Recheck the
+[stock positions and source order](https://github.com/RustoliaMC/CrabGen/blob/6ef06cb1c4b2497dff609b6e00a6cb8fd7378382/docs/project/trial-window-26.3.md#chamber-order-controls)
+independently. The host tests use seed 12345 around (1022, 1029).
+
+```powershell
+cargo test --release --locked -p rustolia --lib -- generation::crabgen::shadow::chamber:: --ignored --nocapture --test-threads=1
+```
+
+Run the selected biome slots separately and together in both orders.
+Southwest before northeast produced sand over 13 positions, 16 marked
+cells and eight retained gravel requests in two destinations. The
+second pair ended with diorite at both positions. The third used
+terrain shaped by structure influence and produced regular lapis at
+three positions. Northeast first reproduced the dirt, granite and
+deepslate lapis in the live capture. These controls do not place
+structure templates or change live scheduling.
+
+## Snowy spruce replay
+
+Use two Java 26.3 recordings with structures off, seed 12345 and
+center chunk (1011, 1032). From CrabGen run
+`python test/vanilla/live263_order.py --spruce` to extract and verify
+the recordings. In this checkout point `$base` to CrabGen's `test/runs`
+directory and set the registry, verified data and terrain variables
+used by the other order tests. Use a new output folder under
+`target/probes` each time.
+
+```powershell
+$env:CRABGEN_SPRUCE_263 = "$base/live263/spruce-order/evidence"
+$env:CRABGEN_SPRUCE_CAPTURE_263 = Join-Path (Get-Location) "target/probes/spruce-control"
+cargo test --locked --release -p rustolia --lib observed_feature_orders_snowy_spruce -- --ignored --nocapture --test-threads=1
+```
+
+Run the comparison from CrabGen with
+`python test/vanilla/live263_order_host.py --spruce --host $env:CRABGEN_SPRUCE_CAPTURE_263`.
+The host writes pre-activation blocks, quart samples and raw block
+requests. The stock saves include promotion. Keep the difference in
+stages visible when interpreting the comparison.

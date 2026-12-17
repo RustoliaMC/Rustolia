@@ -20,6 +20,7 @@ pub(crate) struct History {
     slots: Option<&'static [(i32, i32)]>,
     pub(crate) attempts: Vec<Attempt>,
     pub(crate) draws: Vec<(ChunkPos, i32)>,
+    pub(crate) post_processing: Vec<[i32; 3]>,
 }
 
 impl History {
@@ -119,6 +120,7 @@ impl TerrainDecorator {
                 }
             }
         }
+        history.post_processing = grid.post_processing;
         Ok(history)
     }
 }

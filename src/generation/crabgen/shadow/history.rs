@@ -21,12 +21,16 @@ impl Trial {
         Self::with_inputs(ChunkPos::new(0, -16), [6, 8])
     }
 
-    fn with_inputs(nw: ChunkPos, [width, depth]: [i32; 2]) -> io::Result<Self> {
+    fn with_inputs(nw: ChunkPos, size: [i32; 2]) -> io::Result<Self> {
+        Self::seeded(nw, size, 0)
+    }
+
+    fn seeded(nw: ChunkPos, [width, depth]: [i32; 2], seed: i64) -> io::Result<Self> {
         let controls = Controls::load();
         let registry = Arc::new(controls.registry);
-        let host = Generator::load(Arc::clone(&registry), BiomePreset::Overworld, 0)?
+        let host = Generator::load(Arc::clone(&registry), BiomePreset::Overworld, seed)?
             .fresh_preview(false)?;
-        let provider = Provider::open(&controls.data, &registry, 0, 1, false)?;
+        let provider = Provider::open(&controls.data, &registry, seed, 1, false)?;
         let mut worker = provider.worker();
         let mut inputs = HashMap::new();
         for z in nw.z..nw.z + depth {
@@ -555,6 +559,7 @@ fn write_biome_table(root: &Path, registry: &RegistrySnapshot) -> io::Result<()>
 // from -64 blocks or -16 quarts. Controls::load verifies the block ID table.
 fn write_order_capture(
     directory: &Path,
+    seed: i64,
     order: &[ChunkPos],
     columns: &[(ChunkPos, DecoratedVolume)],
 ) -> io::Result<()> {
@@ -568,7 +573,7 @@ fn write_order_capture(
     let mut ticks = BufWriter::new(fs::File::create_new(directory.join("block_ticks.tsv"))?);
     file.write_all(b"CG263ORD")?;
     file.write_all(&DATA_VERSION.to_le_bytes())?;
-    file.write_all(&0_i64.to_le_bytes())?;
+    file.write_all(&seed.to_le_bytes())?;
     file.write_all(&25_u32.to_le_bytes())?;
     for (pos, column) in columns {
         file.write_all(&pos.x.to_le_bytes())?;
@@ -599,12 +604,16 @@ fn write_order_capture(
 }
 
 impl Trial {
-    fn observed_order(&self, order: &[ChunkPos]) -> io::Result<Vec<(ChunkPos, DecoratedVolume)>> {
+    fn observed_order(
+        &self,
+        center: ChunkPos,
+        order: &[ChunkPos],
+    ) -> io::Result<Vec<(ChunkPos, DecoratedVolume)>> {
         let Decoration::Features(features) = &self.host.decoration else {
             return Err(invalid("missing structure-free decoration"));
         };
         let columns = features.replay_observed_order(
-            ChunkPos::new(3, -12),
+            center,
             order,
             |pos| {
                 let input = self
@@ -620,7 +629,10 @@ impl Trial {
         let biome_count = registry.entries(BIOME_TABLE).unwrap().len();
         assert_eq!(columns.len(), 25);
         for (i, (at, column)) in columns.iter().enumerate() {
-            assert_eq!(*at, ChunkPos::new(1 + (i % 5) as i32, -14 + (i / 5) as i32));
+            assert_eq!(
+                *at,
+                ChunkPos::new(center.x - 2 + (i % 5) as i32, center.z - 2 + (i / 5) as i32)
+            );
             let volume = &column.volume;
             assert_eq!(volume.cells.states.len(), VOLUME);
             assert!(
@@ -647,14 +659,24 @@ impl Trial {
 #[test]
 #[ignore = "requires local Java 26.3 terrain captures and observed feature orders"]
 fn observed_feature_orders_seed_zero_forest() -> io::Result<()> {
-    let source = env::var_os("CRABGEN_ORDER_263").map(PathBuf::from);
-    let output = env::var_os("CRABGEN_ORDER_CAPTURE_263").map(PathBuf::from);
+    replay_recording(ChunkPos::new(3, -12), 0, "CRABGEN_ORDER")
+}
+
+#[test]
+#[ignore = "requires Java 26.3 spruce recordings and verified inputs"]
+fn observed_feature_orders_snowy_spruce() -> io::Result<()> {
+    replay_recording(ChunkPos::new(1011, 1032), 12345, "CRABGEN_SPRUCE")
+}
+
+fn replay_recording(center: ChunkPos, seed: i64, prefix: &str) -> io::Result<()> {
+    let source = env::var_os(format!("{prefix}_263")).map(PathBuf::from);
+    let output = env::var_os(format!("{prefix}_CAPTURE_263")).map(PathBuf::from);
     if source.is_none() && output.is_none() {
         return Ok(());
     }
-    let root = source.ok_or_else(|| invalid("capture requires CRABGEN_ORDER_263"))?;
-    let baseline: Vec<_> = (-15..=-9)
-        .flat_map(|z| (0..=6).map(move |x| ChunkPos::new(x, z)))
+    let root = source.ok_or_else(|| invalid(format!("capture requires {prefix}_263")))?;
+    let baseline: Vec<_> = (center.z - 3..=center.z + 3)
+        .flat_map(|z| (center.x - 3..=center.x + 3).map(move |x| ChunkPos::new(x, z)))
         .collect();
     let cases = [
         (
@@ -668,17 +690,17 @@ fn observed_feature_orders_seed_zero_forest() -> io::Result<()> {
         ("x-fast", baseline),
     ];
     let output = output.as_deref().map(order_destination).transpose()?;
-    let trial = Trial::with_inputs(ChunkPos::new(-1, -16), [9, 9])?;
+    let trial = Trial::seeded(ChunkPos::new(center.x - 4, center.z - 4), [9, 9], seed)?;
     assert_eq!(trial.inputs.len(), 81);
     assert_eq!(trial.host.registry.data_version(), DATA_VERSION as u32);
     if let Some(path) = &output {
         write_biome_table(path, &trial.host.registry)?;
     }
     for (name, order) in cases {
-        eprintln!("Seed 0, structure-free forest, {name}");
-        let columns = trial.observed_order(&order)?;
+        eprintln!("Seed {seed}, structure-free {center:?}, {name}");
+        let columns = trial.observed_order(center, &order)?;
         if let Some(path) = &output {
-            write_order_capture(&path.join(name), &order, &columns)?;
+            write_order_capture(&path.join(name), seed, &order, &columns)?;
         }
     }
     Ok(())
