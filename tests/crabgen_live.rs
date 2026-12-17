@@ -1,9 +1,8 @@
 //! Live player and plugin requests into empty mounted Java saves.
 //! Uses protocol 777, the local 26.3 snapshots and the CrabGen data directory
 //! selected by `CRABGEN_DATA_263` (default `target/registry/crabgen-26.3`).
-//! `CRABGEN_CAPTURE_263` optionally names a new directory for the player test.
-//! The server
-//! listens only on loopback. No launcher, Java process or existing save is used.
+//! `CRABGEN_CAPTURE_263` optionally names a new directory for the solo player test.
+//! The server listens only on loopback. No launcher, Java process or existing save is used.
 //! The five-second region metrics are observations, not performance assertions.
 
 use flate2::{Compression, write::GzEncoder};
@@ -38,13 +37,20 @@ const GEM: &str = "minecraft:diamond_block";
 const TIMEOUT: Duration = Duration::from_secs(120);
 type Peer = Connection<TcpStream>;
 
+#[path = "crabgen_live/departure.rs"]
+mod departure;
 #[path = "crabgen_live/overlap.rs"]
 mod overlap;
 #[path = "crabgen_live/parallel.rs"]
 mod parallel;
 
-// Keep the world spawn far from the test. Loading this profile should be the
-// first demand for the target column, without a command or a plugin ticket.
+#[derive(Clone, Copy)]
+enum Arrival {
+    Solo,
+    NeighborLeaves,
+}
+
+// Keep the world spawn far from the test, so it cannot warm up the target.
 fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
     fs::create_dir_all(world.join("players/data"))?;
     fs::create_dir(world.join("region"))?;
@@ -73,12 +79,17 @@ fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
     let path = world.join("level.dat");
     metadata.write_new(&path)?;
 
-    let profile = Profile::offline("Tester")?;
+    write_player(world, "Tester", PLAYER)?;
+    fs::read(path)
+}
+
+fn write_player(world: &Path, name: &str, pos: [f64; 3]) -> io::Result<()> {
+    let profile = Profile::offline(name)?;
     let player = PlayerData::new_creative(
         &profile.name,
         profile.id,
         PlayerPose {
-            pos: PLAYER,
+            pos,
             ..Default::default()
         },
     )?;
@@ -89,10 +100,12 @@ fn write_fixture(world: &Path) -> io::Result<Vec<u8>> {
     );
     encoder.write_all(&bytes)?;
     encoder.finish()?;
-    fs::read(path)
+    Ok(())
 }
 
-fn connect(server: &LocalServer) -> io::Result<Peer> {
+// Stop just before the last acknowledgement. Until it arrives the login
+// cannot open a player view, so several clients can prepare independently.
+fn configure(server: &LocalServer, name: &str) -> io::Result<Peer> {
     let addr = server.address();
     assert!(addr.ip().is_loopback());
     let socket = TcpStream::connect(addr)?;
@@ -103,7 +116,9 @@ fn connect(server: &LocalServer) -> io::Result<Peer> {
     handshake.extend(addr.port().to_be_bytes());
     handshake.push(2);
     peer.send(0, &handshake)?;
-    let mut hello = b"\x06Tester".to_vec();
+    assert!(name.is_ascii() && (1..=16).contains(&name.len()));
+    let mut hello = vec![name.len() as u8];
+    hello.extend_from_slice(name.as_bytes());
     hello.extend([0; 16]);
     peer.send(0, &hello)?;
     assert_eq!(peer.receive()?.id, 2);
@@ -128,6 +143,11 @@ fn connect(server: &LocalServer) -> io::Result<Peer> {
             other => panic!("unexpected configuration packet {other}"),
         }
     }
+    Ok(peer)
+}
+
+fn connect(server: &LocalServer) -> io::Result<Peer> {
+    let mut peer = configure(server, "Tester")?;
     peer.send(3, &[])?;
     Ok(peer)
 }
@@ -238,7 +258,15 @@ fn capture_chunk(
 
 fn join(server: &LocalServer, expected: u32, dir: Option<&Path>) -> io::Result<Peer> {
     let start = Instant::now();
-    let mut peer = connect(server)?;
+    receive_join(connect(server)?, expected, dir, start)
+}
+
+fn receive_join(
+    mut peer: Peer,
+    expected: u32,
+    dir: Option<&Path>,
+    start: Instant,
+) -> io::Result<Peer> {
     let mut accepted = false;
     let mut batch = None;
     let mut seen = false;
@@ -403,6 +431,7 @@ fn play(
     registry: &RegistrySnapshot,
     cold: bool,
     dir: Option<&Path>,
+    arrival: Arrival,
 ) -> io::Result<()> {
     let access = server.world_access();
     let before = access.crabgen_metrics().expect("mounted CrabGen provider");
@@ -410,7 +439,11 @@ fn play(
     assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
     assert_eq!(access.is_chunk_generated(TARGET), !cold);
     let expected = if cold { "minecraft:air" } else { GEM };
-    let mut peer = join(server, registry.default_block_state(expected).unwrap(), dir)?;
+    let expected = registry.default_block_state(expected).unwrap();
+    let mut peer = match (arrival, cold) {
+        (Arrival::NeighborLeaves, true) => departure::join_survivor(server, expected)?,
+        _ => join(server, expected, dir)?,
+    };
     wait_for_pose(server, &mut peer, PLAYER)?;
     let delivered = access.crabgen_metrics().expect("live CrabGen provider");
     eprintln!("Player demand, cold={cold}: {before:?} -> {delivered:?}");
@@ -447,10 +480,18 @@ fn play(
 #[test]
 #[ignore = "requires local 26.3 registry and structure-free terrain inputs"]
 fn player_generates_edits_and_reopens_mounted_overworld() -> io::Result<()> {
+    let output = std::env::var_os("CRABGEN_CAPTURE_263").map(std::path::PathBuf::from);
+    player_round_trip(Arrival::Solo, output.as_deref())
+}
+
+fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let world = root.path().join("world");
     let region = world.join("region");
     let level_bytes = write_fixture(&world)?;
+    if let Arrival::NeighborLeaves = arrival {
+        write_player(&world, "Leaver", [PLAYER[0] - 1.0, PLAYER[1], PLAYER[2]])?;
+    }
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
     assert_eq!(registry.protocol_version(), 777);
     assert_eq!(registry.data_version(), 5023);
@@ -461,14 +502,11 @@ fn player_generates_edits_and_reopens_mounted_overworld() -> io::Result<()> {
         view-distance=2\nsimulation-distance=2\n",
     )?;
 
-    let output = std::env::var_os("CRABGEN_CAPTURE_263").map(std::path::PathBuf::from);
-    if let Some(path) = &output {
+    if let Some(path) = output {
         fs::create_dir(path)?;
     }
     for cold in [true, false] {
-        let phase = output
-            .as_ref()
-            .map(|p| p.join(if cold { "cold" } else { "rejoin" }));
+        let phase = output.map(|p| p.join(if cold { "cold" } else { "rejoin" }));
         if let Some(dir) = &phase {
             fs::create_dir(dir)?;
         }
@@ -483,7 +521,7 @@ fn player_generates_edits_and_reopens_mounted_overworld() -> io::Result<()> {
         if cold {
             assert!(!region.join(RegionPos::from(TARGET).name()).try_exists()?);
         }
-        let result = play(&server, &registry, cold, phase.as_deref());
+        let result = play(&server, &registry, cold, phase.as_deref(), arrival);
         let shutdown = server.shutdown();
         result?;
         shutdown?;

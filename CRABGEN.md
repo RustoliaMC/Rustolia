@@ -99,6 +99,12 @@ evidence. The player test creates `cold/` and `rejoin/` there. Each has
 any test edit) and `persisted.nbt` (read back after shutdown). The directory
 must have an existing parent. No existing file or directory is replaced.
 
+The [departure test](tests/crabgen_live/departure.rs) admits two clients
+at adjacent centers, observes outstanding terrain work, then closes one
+socket before publication. The remaining player receives the target and
+verifies an owner edit after restart. The server can finish work for the
+disconnected player before observing the socket close.
+
 Cancellation of already-running terrain and replacement of a live holder
 need separate tests.
 
