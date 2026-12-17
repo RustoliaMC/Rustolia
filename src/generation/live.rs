@@ -17,6 +17,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 /// Counts include speculative and support work, regardless of publication.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TerrainMetrics {
+    /// Fresh start owner computations, including empty owner chunks.
+    pub structure_owners: u64,
+    /// Accepted structure starts across all completed owner computations.
+    pub structure_starts: u64,
     /// Successful terrain computations, including cache fills for neighbors.
     pub terrain_inputs: u64,
     /// Ordered terrain post-processing entries with duplicates, before decoration.
@@ -82,7 +86,7 @@ impl Generator {
 
 impl LiveTerrain {
     pub fn bind(host: &Generator) -> io::Result<Option<Box<Self>>> {
-        if host.stage != Stage::BiomeFeatures
+        if !matches!(host.stage, Stage::BiomeFeatures | Stage::TrialChambers)
             || host.preset != BiomePreset::Overworld
             || host.flat.is_some()
             || host.custom.is_some()
@@ -101,6 +105,7 @@ impl LiveTerrain {
             &host.registry,
             host.seed,
             u128::from_le_bytes(identity),
+            host.stage == Stage::TrialChambers,
         )?;
         Ok(Some(Box::new(Self {
             provider,
@@ -111,6 +116,8 @@ impl LiveTerrain {
 
     pub fn metrics(&self) -> TerrainMetrics {
         TerrainMetrics {
+            structure_owners: self.provider.completed_owners.load(Relaxed),
+            structure_starts: self.provider.accepted_starts.load(Relaxed),
             terrain_inputs: self.counters.inputs.load(Relaxed),
             ordered_marks: self.counters.marks.load(Relaxed),
             decorated_chunks: self.counters.decorated.load(Relaxed),
@@ -133,9 +140,6 @@ impl LiveTerrain {
         nw: ChunkPos,
         size: [usize; 2],
     ) -> io::Result<Vec<ChunkData>> {
-        let Decoration::Features(features) = &host.decoration else {
-            return Err(io::Error::other("missing Overworld biome decorator"));
-        };
         let mut worker = None;
         let mut marks = HashMap::with_capacity(size[0] * size[1]);
         let load = |x: i32, z: i32| {
@@ -154,15 +158,39 @@ impl LiveTerrain {
             }
             Ok((Arc::clone(&input.volume), Arc::clone(&input.floor)))
         };
-        let targets =
-            features.decorate_crabgen_rect(nw, size, load, &host.registry, host.sampler.inner())?;
+        let targets = match &host.decoration {
+            Decoration::Features(features) => features
+                .decorate_crabgen_rect(nw, size, load, &host.registry, host.sampler.inner())?
+                .into_iter()
+                .map(|(volume, nests)| (volume, nests, None))
+                .collect::<Vec<_>>(),
+            Decoration::Structures(features, _) => {
+                let plan = host
+                    .decoration_plan()
+                    .ok_or_else(|| io::Error::other("missing host structure plan"))?;
+                features
+                    .decorate_crabgen_structure_rect(
+                        nw,
+                        size,
+                        load,
+                        &plan,
+                        host.sampler.inner(),
+                        &host.registry,
+                        host.structure_profile(),
+                    )?
+                    .into_iter()
+                    .map(|(volume, nests, structures)| (volume, nests, Some(structures)))
+                    .collect::<Vec<_>>()
+            }
+            _ => return Err(io::Error::other("missing Overworld biome decorator")),
+        };
         if targets.len() != size[0] * size[1] || marks.len() != targets.len() {
             return Err(io::Error::other("incomplete CrabGen terrain window"));
         }
         let chunks = targets
             .into_iter()
             .enumerate()
-            .map(|(i, (mut volume, nests))| {
+            .map(|(i, (mut volume, nests, structures))| {
                 let pos = ChunkPos::new(nw.x + (i % size[0]) as i32, nw.z + (i / size[0]) as i32);
                 let ordered = marks
                     .remove(&pos)
@@ -172,7 +200,7 @@ impl LiveTerrain {
                     host.sampler.settings().min_y >> 4,
                     &ordered,
                 )?;
-                host.finish_decoration(pos, volume, nests, None)
+                host.finish_decoration(pos, volume, nests, structures.as_ref())
             })
             .collect::<io::Result<Vec<_>>>()?;
         self.counters

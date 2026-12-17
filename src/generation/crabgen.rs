@@ -1,17 +1,21 @@
 //! Fresh normal Overworld terrain from the pinned, in-process Java 26.3 provider.
 //! All IDs crossing the library boundary are local to their source registry.
 
+use super::InputCache;
 use crate::chunk::{ChunkData, DATA_VERSION};
 use crate::chunk_wire::ChunkIds;
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::{CarvedVolume, SurfaceChunk};
 use crabgen_engine::activation_263::Rules;
-use crabgen_engine::{ChunkPos as Position, DataPack, StateId, Worker, World, WorldId};
+use crabgen_engine::{
+    ChunkPos as Position, DataPack, References, StartChunk, StateId, Worker, World, WorldId,
+};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const VERSION: &str = "26.3";
 const HEIGHT: usize = 384;
@@ -27,6 +31,9 @@ pub(super) struct Inputs {
 
 pub(super) struct Provider {
     world: World,
+    owners: Option<InputCache<StartChunk>>,
+    pub(super) completed_owners: AtomicU64,
+    pub(super) accepted_starts: AtomicU64,
     states: Vec<u32>,
     source: Vec<Option<StateId>>,
     activation: Rules,
@@ -44,6 +51,7 @@ impl Provider {
         registry: &RegistrySnapshot,
         seed: i64,
         instance: u128,
+        structures: bool,
     ) -> io::Result<Self> {
         let data = DataPack::open_for(root, VERSION)
             .map_err(|e| invalid(format!("CrabGen cache {}: {e}", root.display())))?;
@@ -55,8 +63,12 @@ impl Provider {
                 "expected stock Java 26.3 registry and climate reports",
             ));
         }
-        let world =
-            World::normal_overworld(WorldId(instance), VERSION, seed, &data).map_err(invalid)?;
+        let world = if structures {
+            World::normal_overworld_with_structures(WorldId(instance), VERSION, seed, &data)
+        } else {
+            World::normal_overworld(WorldId(instance), VERSION, seed, &data)
+        }
+        .map_err(invalid)?;
         let blocks = world.blocks();
         if !blocks.is_for(&data) || blocks.state_count() != registry.block_states().len() {
             return Err(invalid("incompatible Java 26.3 block state registry"));
@@ -94,6 +106,9 @@ impl Provider {
             source,
             activation,
             world,
+            owners: structures.then(|| InputCache::with_capacity(4096)),
+            completed_owners: AtomicU64::new(0),
+            accepted_starts: AtomicU64::new(0),
             states,
             biomes,
         })
@@ -133,6 +148,30 @@ impl Provider {
         Some(updated)
     }
 
+    // Resolve the complete radius-eight dependency in X-fast order. The
+    // outer terrain miss holds no shard lock while requesting owner slots.
+    fn references(&self, at: Position) -> io::Result<Option<References>> {
+        let Some(owners) = &self.owners else {
+            return Ok(None);
+        };
+        let mut window = Vec::with_capacity(289);
+        for owner in at.start_window().map_err(invalid)? {
+            let pos = ChunkPos::new(owner.0, owner.1);
+            window.push(owners.get_or_init(pos, || {
+                let starts = self.world.structure_starts(owner).map_err(invalid)?;
+                self.accepted_starts
+                    .fetch_add(starts.starts().len() as u64, Relaxed);
+                self.completed_owners.fetch_add(1, Relaxed);
+                Ok(starts)
+            })?);
+        }
+        let borrowed = window.iter().map(Arc::as_ref).collect::<Vec<_>>();
+        self.world
+            .structure_references_if_invariant(at, &borrowed)
+            .map(Some)
+            .map_err(invalid)
+    }
+
     pub fn worker(&self) -> Request<'_> {
         Request {
             provider: self,
@@ -156,10 +195,12 @@ pub(super) struct Request<'a> {
 
 impl Request<'_> {
     pub fn carve(&mut self, pos: ChunkPos) -> io::Result<Inputs> {
-        let result = self
-            .worker
-            .fresh_terrain(Position(pos.x, pos.z))
-            .map_err(invalid)?;
+        let at = Position(pos.x, pos.z);
+        let result = match self.provider.references(at)? {
+            Some(references) => self.worker.fresh_terrain_with_references(at, &references),
+            None => self.worker.fresh_terrain(at),
+        }
+        .map_err(invalid)?;
         let chunk = result.chunk;
         if chunk.position != [pos.x, pos.z]
             || chunk.blocks.len() != VOLUME

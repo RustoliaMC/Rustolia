@@ -2,7 +2,7 @@
 
 This branch uses the [CrabGen engine](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/engine.md)
 for **new, unblended terrain** in the normal Overworld with structures
-disabled. Cargo pins the revision and enables only the Java 26.3 provider.
+enabled or disabled. Cargo pins the revision and enables only the Java 26.3 provider.
 The engine runs in Rustolia's generation workers. It does not start a JVM,
 run simulation ticks or own the save.
 
@@ -46,9 +46,10 @@ simulation-distance=2
 ```
 
 An existing world's recorded profile controls subsequent generation.
-Loading a saved full chunk preserves its contents. Structure-enabled
-worlds, blended requests, other presets and dimensions, and custom
-generators retain the host implementations. Full Java parity through
+Loading a saved full chunk preserves its contents. Set
+`generate-structures=true` before creating a fresh world for the
+structure-enabled path. Blended requests, other presets and dimensions,
+and custom generators retain the host implementations. Full Java parity through
 decoration and activation is open.
 
 ## Execution and diagnostics
@@ -60,6 +61,15 @@ The [bridge](src/generation/live.rs) caches immutable terrain per generator
 in 16 shards with up to 1,024 completed inputs. A miss runs outside the
 shard lock. Concurrent misses share a per-coordinate result. Separate
 generator instances and blended inputs cannot reuse this cache.
+
+For the normal `trial_chambers` profile, the same provider plans starts
+for every owner within eight chunks of a terrain input. The dedicated
+4,096-entry start cache shares completed owners, including empty ones.
+An input needs all 289 results. CrabGen checks that unknown traversal
+order cannot change the density contribution. Ambiguity fails the
+request. Rustolia still places the pieces and writes structure metadata
+through its own plan. Other structure profiles and blended inputs keep
+their prior decorator.
 
 The cached input retains the world-generation ocean floor from the terrain
 stage. Ore, disk and other generation-floor checks use that snapshot even
@@ -134,9 +144,10 @@ placement remains unverified. Unmarked decorator writes are preserved.
 
 `WorldAccess::crabgen_metrics()` samples the current generator without
 loading or pinning a chunk. It returns `None` for an expired world or
-unbound profile. The five fields in `TerrainMetrics` distinguish
-completed terrain cache fills, their ordered marks, decorated outputs,
-active computations and peak parallelism. Separate atomic reads can
+unbound profile. The seven fields in `TerrainMetrics` distinguish
+completed start owners, accepted starts, terrain cache fills, ordered
+marks, decorated outputs, active computations and peak parallelism.
+The first two counts remain zero on a structure-free binding. Separate atomic reads can
 observe concurrent activity. The owner can discard decorated outputs.
 
 ## Reproduce the checks
@@ -214,6 +225,29 @@ These checks compare terrain states, quart biomes, both world-generation
 heightmaps, projected flags and ordered updates after conversion to host
 storage. Engine tests cover block-resolution biome lookup and additional
 live heightmaps.
+
+## Trial chamber packet and restart
+
+The [trial test](tests/crabgen_live/trial.rs) enables structures in
+both the temporary save and server properties. Include the structure
+snapshots from [the snapshot manifest](scripts/rustolia-snapshots.sh).
+Set `RUSTOLIA_DATA_DIR` to their parent if they are outside the usual
+location. Set `CRABGEN_STRUCTURES_263` to the directory containing
+`trial.structures.nbt` from the [26.3 stock controls](https://github.com/RustoliaMC/CrabGen/blob/546e01801cfce91a0539d225f060fc93a1e55cb1/docs/project/structures-26.3.md)
+for complete start and reference comparison. Without that optional
+capture, the test checks selected fields, the vault and piece count.
+Set `CRABGEN_TRIAL_CAPTURE_263` to a new directory under `target/` to
+record the two packets, owner windows and saved records.
+
+```sh
+cargo test --locked --release -p rustolia --test crabgen_live -- --ignored --exact trial::frozen_trial_chamber_reaches_player_and_survives_restart --nocapture
+```
+
+At seed 12345 the player joins in (1022, 1029). The first packet must
+contain the north-facing ominous vault at (16361, −23, 16475). The owner
+must have its configured key and loot table, one chamber reference and
+a 256-piece start. Cross the west border, return and verify the same
+checks after persisting a separate edit and reopening the world.
 
 ## Frozen owner square
 

@@ -688,6 +688,29 @@ impl StructurePass<'_> {
 type StructureTarget = (DecoratedVolume, Vec<GeneratedNest>, GeneratedStructures);
 
 impl TerrainDecorator {
+    /// Replay the host's structures and features on pristine CrabGen terrain.
+    /// Keep each generation floor paired with its volume while earlier steps
+    /// change live heights. Neighboring ruin templates may request extra inputs.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Match the structured replay API with a paired volume and floor loader"
+    )]
+    pub(crate) fn decorate_crabgen_structure_rect(
+        &self,
+        nw: ChunkPos,
+        size: [usize; 2],
+        mut load: impl FnMut(i32, i32) -> io::Result<(Arc<CarvedVolume>, GenerationFloor)>,
+        plan: &StructurePlan<'_>,
+        terrain: &TerrainSampler,
+        registry: &RegistrySnapshot,
+        profile: StructureProfile,
+    ) -> io::Result<Vec<StructureTarget>> {
+        let inputs = |x, z| load(x, z).map(|(volume, floor)| (volume, Some(floor)));
+        OreDecorator::replay_rect(nw, size, inputs, |target, load, scratch| {
+            self.replay_structure_target(target, load, plan, terrain, registry, profile, scratch)
+        })
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "Keep rectangular structure replay inputs explicit alongside decorate_structure_target"
@@ -696,13 +719,14 @@ impl TerrainDecorator {
         &self,
         nw: ChunkPos,
         size: [usize; 2],
-        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
         plan: &StructurePlan<'_>,
         terrain: &TerrainSampler,
         registry: &RegistrySnapshot,
         profile: StructureProfile,
     ) -> io::Result<Vec<StructureTarget>> {
-        OreDecorator::replay_rect(nw, size, load, |target, load, scratch| {
+        let inputs = |x, z| load(x, z).map(|volume| (volume, None));
+        OreDecorator::replay_rect(nw, size, inputs, |target, load, scratch| {
             self.replay_structure_target(target, load, plan, terrain, registry, profile, scratch)
         })
     }
@@ -712,7 +736,7 @@ impl TerrainDecorator {
     pub fn decorate_structure_target(
         &self,
         target: ChunkPos,
-        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
         plan: &StructurePlan<'_>,
         terrain: &TerrainSampler,
         registry: &RegistrySnapshot,
@@ -720,7 +744,7 @@ impl TerrainDecorator {
     ) -> io::Result<(DecoratedVolume, Vec<GeneratedNest>, GeneratedStructures)> {
         self.replay_structure_target(
             target,
-            load,
+            |x, z| load(x, z).map(|volume| (volume, None)),
             plan,
             terrain,
             registry,
@@ -736,7 +760,7 @@ impl TerrainDecorator {
     fn replay_structure_target(
         &self,
         target: ChunkPos,
-        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        load: impl FnMut(i32, i32) -> io::Result<TerrainInput>,
         plan: &StructurePlan<'_>,
         terrain: &TerrainSampler,
         registry: &RegistrySnapshot,
@@ -943,7 +967,7 @@ impl TerrainDecorator {
             order.push((entry.step, entry.index, Piece::Stronghold));
         }
         if order.is_empty() {
-            let (volume, nests) = self.0.replay_target(
+            let (volume, nests) = self.0.replay_window(
                 target.x,
                 target.z,
                 load,
@@ -974,7 +998,7 @@ impl TerrainDecorator {
             strongholds,
         };
         pass.order.sort_by_key(|&(step, index, _)| (step, index));
-        let (mut volume, nests) = self.0.replay_target(
+        let (mut volume, nests) = self.0.replay_window(
             target.x,
             target.z,
             load,

@@ -47,12 +47,15 @@ mod parallel;
 mod retained;
 #[path = "crabgen_live/square.rs"]
 mod square;
+#[path = "crabgen_live/trial.rs"]
+mod trial;
 
 #[derive(Clone, Copy)]
 enum Arrival {
     Solo,
     Frozen,
     Bubbles,
+    Trial,
     NeighborLeaves,
 }
 
@@ -60,6 +63,7 @@ impl Arrival {
     fn center(self) -> ChunkPos {
         match self {
             Self::Bubbles => ChunkPos::new(1026, 1023),
+            Self::Trial => ChunkPos::new(1022, 1029),
             _ => TARGET,
         }
     }
@@ -79,13 +83,14 @@ impl Arrival {
     }
 
     fn paused(self) -> bool {
-        matches!(self, Self::Frozen | Self::Bubbles)
+        matches!(self, Self::Frozen | Self::Bubbles | Self::Trial)
     }
 
     fn check(self, chunk: &rustolia::chunk::ChunkData) {
         match self {
             Self::Frozen => check_activation(chunk),
             Self::Bubbles => bubbles::verify(chunk),
+            Self::Trial => trial::verify(chunk),
             _ => {}
         }
     }
@@ -356,6 +361,9 @@ fn receive_join(
                     let received = start.elapsed();
                     assert_eq!(marker_state(data), expected as usize);
                     capture(dir, "client.46.bin", data)?;
+                    if let Arrival::Trial = arrival {
+                        trial::check_packet(data);
+                    }
                     eprintln!(
                         "Login to {target:?} packet {received:?}, {} bytes, marker {expected}",
                         data.len()
@@ -650,6 +658,14 @@ fn play(
         assert!(delivered.terrain_inputs > before.terrain_inputs);
         assert!(delivered.decorated_chunks > before.decorated_chunks);
         assert!(delivered.peak_workers > 0);
+        if matches!(arrival, Arrival::Trial) {
+            // A single terrain window alone requires 17 by 17 start owners.
+            assert!(delivered.structure_owners >= before.structure_owners + 289);
+            assert!(delivered.structure_starts > before.structure_starts);
+        } else {
+            assert_eq!(delivered.structure_owners, 0);
+            assert_eq!(delivered.structure_starts, 0);
+        }
     }
     tick_report(
         server,
@@ -696,19 +712,22 @@ fn player_round_trip(arrival: Arrival, output: Option<&Path>) -> io::Result<()> 
     let root = tempfile::tempdir()?;
     let world = root.path().join("world");
     let region = world.join("region");
-    let level_bytes = write_at(&world, arrival.spawn())?;
+    let structures = matches!(arrival, Arrival::Trial);
+    let level_bytes = write_configured(&world, arrival.spawn(), SEED, structures)?;
     if let Arrival::NeighborLeaves = arrival {
         write_player(&world, "Leaver", [PLAYER[0] - 1.0, PLAYER[1], PLAYER[2]])?;
     }
     let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
     assert_eq!(registry.protocol_version(), 777);
     assert_eq!(registry.data_version(), 5023);
-    let properties = ServerProperties::from_bytes(
-        b"server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nwhite-list=false\n\
+    let config = format!(
+        "server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nwhite-list=false\n\
         enforce-secure-profile=false\nspawn-protection=0\nlevel-name=world\n\
-        level-type=minecraft:normal\nlevel-seed=12345\ngenerate-structures=false\n\
+        level-type=minecraft:normal\nlevel-seed={SEED}\ngenerate-structures={structures}\n\
         view-distance=2\nsimulation-distance=2\n",
-    )?;
+    );
+    let properties = ServerProperties::from_bytes(config.as_bytes())?;
+    assert_eq!(properties.generate_structures, structures);
 
     if let Some(path) = output {
         fs::create_dir(path)?;

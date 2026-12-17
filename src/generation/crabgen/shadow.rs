@@ -154,7 +154,7 @@ fn stock_terrain_enters_host_in_column_order() {
         // Legacy flag projection drops 665 of this target's 2,080 requests.
         ("square", 12345, 1036, 1016, 8 * 32 + 28, 2080),
     ] {
-        let provider = Provider::open(&controls.data, &controls.registry, seed, 1).unwrap();
+        let provider = Provider::open(&controls.data, &controls.registry, seed, 1, false).unwrap();
         let raw = &mut capture(&controls.root, case, index);
         let pos = ChunkPos::new(x, z);
         assert_eq!(
@@ -172,7 +172,7 @@ fn stock_terrain_enters_host_in_column_order() {
 fn stock_terrain_across_region_boundaries() {
     let controls = Controls::load();
     for (case, seed, start, count) in [("square", 12345, 1008, 80_923), ("zero", 0, -16, 20_810)] {
-        let provider = Provider::open(&controls.data, &controls.registry, seed, 1).unwrap();
+        let provider = Provider::open(&controls.data, &controls.registry, seed, 1, false).unwrap();
         let mut worker = provider.worker();
         let raw = &mut capture(&controls.root, case, 0);
         let mut marks = 0;
