@@ -19,14 +19,33 @@ use crate::protocol::{Packet, sound};
 pub(in crate::play) use trials::TrialPlayer;
 
 const CAPACITY: usize = 256;
+const IMPACT_CAPACITY: usize = 512;
+
+fn report_overflow(last: &Mutex<Option<std::time::Instant>>, queue: &str) {
+    let mut last = last.lock().unwrap();
+    let now = std::time::Instant::now();
+    if last.is_none_or(|previous| now.duration_since(previous) >= Duration::from_secs(30)) {
+        *last = Some(now);
+        eprintln!("Player {queue} inbox full; dropping new entries");
+    }
+}
+
+fn impact_room<T>(pending: &[T], queue: &str) -> bool {
+    static LAST_WARNING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if pending.len() < IMPACT_CAPACITY {
+        return true;
+    }
+    report_overflow(&LAST_WARNING, queue);
+    false
+}
 
 struct Delivery {
     packet: Arc<Packet>,
-    impulse: Option<Box<wind::Impact>>,
+    impulse: wind::Impact,
 }
 
 #[derive(Default)]
-pub(in crate::play) struct Inbox(Mutex<Vec<Delivery>>, Impacts);
+pub(in crate::play) struct Inbox(Mutex<Vec<Arc<Packet>>>, Impacts);
 
 /// Independent queues let each owner publish an impact without holding
 /// another kind of damage or the packet delivery lock.
@@ -38,6 +57,8 @@ struct Impacts {
     sulfur: std::sync::atomic::AtomicU8,
     beacons: beacon::Powers,
     darkness: std::sync::atomic::AtomicBool,
+    impulses: Mutex<Vec<Delivery>>,
+    blocks: Mutex<BlockUpdates>,
     blasts: Mutex<Vec<wind::Blast>>,
     wind_contacts: Mutex<Vec<wind::Contact>>,
     bullets: Mutex<Vec<bullets::Contact>>,
@@ -47,6 +68,12 @@ struct Impacts {
     cart: Mutex<Option<carts::Impulse>>,
     shulker: shulker::Queue,
     fireworks: Mutex<Vec<fireworks::FireworkHit>>,
+}
+
+#[derive(Default)]
+struct BlockUpdates {
+    packets: Vec<Arc<Packet>>,
+    refresh: bool,
 }
 
 /// Each world gets a fresh inbox. A late delivery from a terrain or
@@ -71,7 +98,13 @@ impl Receiver {
         &self,
         sounds_only: bool,
     ) -> io::Result<impl Iterator<Item = (Arc<Packet>, Option<[f64; 3]>)> + use<>> {
-        self.0.borrow().deliveries(sounds_only)
+        Ok(self.0.borrow().deliveries(sounds_only))
+    }
+
+    pub(in crate::play) fn block_updates(&self) -> (Vec<Arc<Packet>>, bool) {
+        let inbox = self.0.borrow();
+        let updates = std::mem::take(&mut *inbox.1.blocks.lock().unwrap());
+        (updates.packets, updates.refresh)
     }
 
     pub(in crate::play) fn blasts(&self) -> io::Result<Vec<wind::Blast>> {
@@ -80,7 +113,11 @@ impl Receiver {
 
     #[cfg(test)]
     pub(in crate::play) fn drain(&self, sounds_only: bool) -> io::Result<Vec<Arc<Packet>>> {
-        self.0.borrow().drain(sounds_only)
+        let mut packets = self.0.borrow().drain(sounds_only)?;
+        if !sounds_only {
+            packets.extend(self.block_updates().0);
+        }
+        Ok(packets)
     }
 }
 
@@ -91,42 +128,58 @@ impl Inbox {
 
     fn send_many(&self, batch: &[Arc<Packet>]) {
         let mut packets = self.0.lock().unwrap();
-        // The last entry marks an overflow. Stop growing the queue immediately.
-        let remaining = CAPACITY + 1 - packets.len();
-        packets.extend(batch.iter().take(remaining).map(|packet| Delivery {
-            packet: packet.clone(),
-            impulse: None,
-        }));
+        let remaining = CAPACITY - packets.len();
+        if batch.len() > remaining {
+            static LAST_WARNING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+            report_overflow(&LAST_WARNING, "cosmetic world events");
+        }
+        packets.extend(batch.iter().take(remaining).cloned());
     }
 
-    pub(in crate::play) fn deliveries(
+    fn send_blocks(&self, batch: &[Arc<Packet>]) {
+        let mut blocks = self.1.blocks.lock().unwrap();
+        if blocks.refresh {
+            return;
+        }
+        if batch.len() > CAPACITY - blocks.packets.len() {
+            static LAST_WARNING: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+            report_overflow(&LAST_WARNING, "block data");
+            blocks.packets.clear();
+            blocks.refresh = true;
+            return;
+        }
+        blocks.packets.extend(batch.iter().cloned());
+    }
+
+    fn deliveries(
         &self,
         sounds_only: bool,
-    ) -> io::Result<impl Iterator<Item = (Arc<Packet>, Option<[f64; 3]>)> + use<>> {
-        let mut packets = self.0.lock().unwrap();
-        if packets.len() > CAPACITY {
-            return Err(invalid("client fell behind world events"));
-        }
-        let pending = if sounds_only {
-            packets
-                .extract_if(.., |delivery| delivery.packet.id == sound::SOUND)
-                .collect()
-        } else {
-            std::mem::take(&mut *packets)
+    ) -> impl Iterator<Item = (Arc<Packet>, Option<[f64; 3]>)> + use<> {
+        let packets = {
+            let mut packets = self.0.lock().unwrap();
+            if sounds_only {
+                packets
+                    .extract_if(.., |packet| packet.id == sound::SOUND)
+                    .collect()
+            } else {
+                std::mem::take(&mut *packets)
+            }
         };
-        Ok(pending.into_iter().filter_map(|delivery| {
-            let velocity = match delivery.impulse {
-                Some(hit) => Some(hit.current()?),
-                None => None,
-            };
-            Some((delivery.packet, velocity))
-        }))
+        let impulses = if sounds_only {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *self.1.impulses.lock().unwrap())
+        };
+        impulses
+            .into_iter()
+            .filter_map(|delivery| Some((delivery.packet, Some(delivery.impulse.current()?))))
+            .chain(packets.into_iter().map(|packet| (packet, None)))
     }
 
     #[cfg(test)]
     pub(in crate::play) fn drain(&self, sounds_only: bool) -> io::Result<Vec<Arc<Packet>>> {
         Ok(self
-            .deliveries(sounds_only)?
+            .deliveries(sounds_only)
             .map(|(packet, _)| packet)
             .collect())
     }
@@ -213,7 +266,7 @@ impl PlayerEntities {
                 .pose
                 .is_some_and(|(pose, _)| world::visible(pose.chunk(), cell))
             {
-                peer.effects.send_many(&packets);
+                peer.effects.send_blocks(&packets);
             }
         }
     }
@@ -438,7 +491,8 @@ mod tests {
     }
 
     #[test]
-    fn audio_can_precede_screen_open_while_block_events_wait_and_backlog_is_bounded() {
+    fn audio_can_precede_screen_open_while_block_events_wait_and_backlog_is_bounded()
+    -> io::Result<()> {
         let queue = Inbox::default();
         let event = |id| {
             Arc::new(Packet {
@@ -450,10 +504,40 @@ mod tests {
         queue.send(&event(sound::SOUND));
         assert_eq!(queue.drain(true).unwrap(), [event(sound::SOUND)]);
         assert_eq!(queue.drain(false).unwrap(), [event(7)]);
-        for _ in 0..CAPACITY * 4 {
-            queue.send(&event(7));
+        for id in 0..CAPACITY * 4 {
+            queue.send(&event(id as u32));
         }
-        assert!(queue.drain(false).is_err());
-        assert_eq!(queue.0.lock().unwrap().len(), CAPACITY + 1);
+        assert_eq!(queue.0.lock().unwrap().len(), CAPACITY);
+        assert!(
+            queue
+                .drain(false)?
+                .iter()
+                .map(|packet| packet.id)
+                .eq(0..CAPACITY as u32)
+        );
+        queue.send(&event(7));
+        assert_eq!(queue.drain(false)?, [event(7)]);
+        Ok(())
+    }
+
+    #[test]
+    fn block_entity_backlog_requests_a_snapshot_instead_of_sending_a_partial_pair() {
+        let inbox = Arc::new(Inbox::default());
+        let receiver = Receiver(RefCell::new(inbox.clone()));
+        let block = Arc::new(Packet {
+            id: 8,
+            payload: vec![],
+        });
+        let entity = Arc::new(Packet {
+            id: 6,
+            payload: vec![],
+        });
+        for _ in 0..CAPACITY - 1 {
+            inbox.send_blocks(std::slice::from_ref(&entity));
+        }
+        inbox.send_blocks(&[block.clone(), entity.clone()]);
+        assert_eq!(receiver.block_updates(), (vec![], true));
+        inbox.send_blocks(&[block.clone(), entity.clone()]);
+        assert_eq!(receiver.block_updates(), (vec![block, entity], false));
     }
 }

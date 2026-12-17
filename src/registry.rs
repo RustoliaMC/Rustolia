@@ -167,6 +167,31 @@ impl RegistrySnapshot {
         self.blocks.id(name, properties)
     }
 
+    /// Resolve saved properties over the block's default state.
+    pub(crate) fn resolve_block_state_id(
+        &self,
+        name: &str,
+        properties: &[(&str, &str)],
+    ) -> Option<u32> {
+        if let Some(id) = self.block_state_id(name, properties) {
+            return Some(id);
+        }
+        let mut id = self.default_block_state(name)?;
+        let mut resolved: Vec<_> = self.block_state(id)?.pairs().collect();
+        for &(key, value) in properties {
+            let Ok(slot) = resolved.binary_search_by_key(&key, |pair| pair.0) else {
+                continue;
+            };
+            let previous = std::mem::replace(&mut resolved[slot].1, value);
+            if let Some(next) = self.block_state_id(name, &resolved) {
+                id = next;
+            } else {
+                resolved[slot].1 = previous;
+            }
+        }
+        Some(id)
+    }
+
     pub fn default_block_state(&self, name: &str) -> Option<u32> {
         self.blocks.families.get(name)?.base
     }

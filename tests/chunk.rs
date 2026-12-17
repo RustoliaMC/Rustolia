@@ -116,6 +116,75 @@ fn palette_expansion_preserves_every_index_and_padding() {
 }
 
 #[test]
+fn legacy_header_numbers_missing_status_and_wider_palette_load() {
+    let mut raw = empty().into_nbt();
+    raw.insert("DataVersion", Tag::Short(DATA_VERSION as i16));
+    raw.insert("xPos", Tag::Long(i64::from(POS.x)));
+    raw.insert("zPos", Tag::Byte(POS.z as i8));
+    raw.insert("yPos", Tag::Long(-4));
+    raw.remove("Status");
+    blocks(&mut raw).insert(
+        "palette",
+        Tag::List(
+            (0..10)
+                .map(|i| Tag::String(format!("test:block_{i}").into()))
+                .collect(),
+        ),
+    );
+    let mut words = vec![0; 342];
+    words[0] = 9 << 55;
+    words[1] = 8;
+    words[341] = 7 << 15;
+    blocks(&mut raw).insert("data", Tag::LongArray(words.clone()));
+    let mut chunk = ChunkData::from_nbt(raw.clone()).unwrap();
+    assert_eq!(chunk.data_version(), DATA_VERSION);
+    assert_eq!(chunk.pos(), POS);
+    assert_eq!(chunk.min_section_y(), -4);
+    assert_eq!(*chunk.status(), "minecraft:empty");
+    assert_eq!(chunk.stage(), Some(ChunkStatus::Empty));
+    let section = chunk.section(-4).unwrap();
+    assert_eq!(section.block_storage(), Some((5, words.as_slice())));
+    assert_eq!(section.block_index(11), Some(9));
+    assert_eq!(section.block_index(12), Some(8));
+    assert_eq!(section.block_index(4095), Some(7));
+    assert_eq!(chunk.to_nbt(), raw);
+    let replacement = BlockState::new("test:block_6");
+    chunk.set_block(-20, -64, -16, replacement.clone()).unwrap();
+    let copy = ChunkData::from_nbt(chunk.into_nbt()).unwrap();
+    assert_eq!(copy.block(-20, -64, -16), Some(&replacement));
+    assert_eq!(*copy.block(-21, -64, -16).unwrap().name(), "test:block_9");
+
+    let mut wide = raw.clone();
+    let mut words = vec![0; 820];
+    words[0] = 9 << 12;
+    blocks(&mut wide).insert("data", Tag::LongArray(words.clone()));
+    let decoded = ChunkData::from_nbt(wide.clone()).unwrap();
+    let section = decoded.section(-4).unwrap();
+    assert_eq!(section.block_storage(), Some((12, words.as_slice())));
+    assert_eq!(section.block_index(1), Some(9));
+    assert_eq!(decoded.into_nbt(), wide);
+
+    let mut bad = raw.clone();
+    let mut words = vec![0; 342];
+    words[0] = 10;
+    blocks(&mut bad).insert("data", Tag::LongArray(words));
+    assert!(matches!(
+        ChunkData::from_nbt(bad),
+        Err(ChunkError::PaletteIndex {
+            index: 0,
+            value: 10,
+            ..
+        })
+    ));
+
+    raw.insert("xPos", Tag::Long(i64::from(i32::MAX) + 1));
+    assert_eq!(
+        ChunkData::from_nbt(raw).unwrap_err(),
+        ChunkError::InvalidField("xPos")
+    );
+}
+
+#[test]
 fn lossless_unknown_tags_and_legacy_state_names_survive_edits() {
     let mut raw = empty().into_nbt();
     raw.insert("Status", Tag::String("another:full".into()));

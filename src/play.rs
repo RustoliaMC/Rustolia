@@ -133,6 +133,7 @@ pub use operators::Operators;
 pub(crate) use operators::parse_uuid;
 mod roster;
 pub use roster::{ClientFeedback, ConnectionInfo, ExperienceEdit, ViewerChange};
+mod session_error;
 mod time;
 pub use time::boss;
 pub use time::{
@@ -1629,6 +1630,7 @@ impl LocalServer {
         );
         let command_runtime = commands.clone();
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
+            let mut entered_play = false;
             let result = (|| {
                 let (mut conn, profile, handshake) = session.accept(stream, handshake)?;
                 let address = handshake.remote.ip().to_canonical();
@@ -1734,6 +1736,7 @@ impl LocalServer {
                 if let Some(info) = &client.info {
                     slot.update_client_options(info);
                 }
+                entered_play = true;
                 game::run(
                     client,
                     &profile,
@@ -1744,12 +1747,12 @@ impl LocalServer {
                     saved,
                 )
             })();
+            // The play loop handles a clean idle EOF at the socket peek.
             if let Err(error) = &result
+                && (entered_play || error.kind() != io::ErrorKind::UnexpectedEof)
                 && !matches!(
                     error.kind(),
-                    io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::BrokenPipe
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
                 )
             {
                 eprintln!("Local play session ended: {error}");

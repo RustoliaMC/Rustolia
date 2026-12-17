@@ -50,17 +50,50 @@ fn finish(data: &[u8]) -> io::Result<()> {
     }
 }
 
-pub fn decode_button(mut data: &[u8]) -> io::Result<(u8, u32)> {
-    let id = bounded(&mut data, 255)? as u8;
-    let button = varint(&mut data, 5)?;
-    finish(data)?;
-    Ok((id, button))
+// Keep the byte-sized decoder for existing callers that require a local menu ID.
+pub fn decode_button(data: &[u8]) -> io::Result<(u8, u32)> {
+    let (id, button) = Menu::decode_button_packet(data)?;
+    Ok((
+        u8::try_from(id).map_err(|_| invalid("invalid container id"))?,
+        button,
+    ))
 }
 
-pub fn decode_close(mut data: &[u8]) -> io::Result<u8> {
-    let id = bounded(&mut data, 255)?;
+impl Menu {
+    pub(crate) fn decode_button_packet(mut data: &[u8]) -> io::Result<(i32, u32)> {
+        let id = varint(&mut data, 5)? as i32;
+        let button = varint(&mut data, 5)?;
+        finish(data)?;
+        Ok((id, button))
+    }
+}
+
+pub fn decode_close(mut data: &[u8]) -> io::Result<i32> {
+    let id = varint(&mut data, 5)? as i32;
     finish(data)?;
-    Ok(id as u8)
+    Ok(id)
+}
+
+/// A signed wire ID compared against the server's byte-sized menu IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerId(i32);
+
+impl ContainerId {
+    pub fn wire_id(self) -> i32 {
+        self.0
+    }
+}
+
+impl PartialEq<u8> for ContainerId {
+    fn eq(&self, other: &u8) -> bool {
+        self.wire_id() == i32::from(*other)
+    }
+}
+
+impl PartialEq<ContainerId> for u8 {
+    fn eq(&self, other: &ContainerId) -> bool {
+        other == self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,20 +105,28 @@ struct Hashed {
 }
 
 impl Hashed {
-    fn read(data: &mut &[u8], registry: &RegistrySnapshot) -> io::Result<Option<Self>> {
+    fn read(
+        data: &mut &[u8],
+        registry: &RegistrySnapshot,
+        valid: &mut bool,
+    ) -> io::Result<Option<Self>> {
         if take::<1>(data)? == [0] {
             return Ok(None);
         }
-        let id = entry(data, registry, "minecraft:item")?;
+        let id = varint(data, 5)?;
+        *valid &= registry.name("minecraft:item", id).is_some();
         let count = varint(data, 5)?;
         let mut added = BTreeMap::new();
         for _ in 0..bounded(data, 256)? {
-            let component = entry(data, registry, COMPONENTS)?;
+            let component = varint(data, 5)?;
+            *valid &= registry.name(COMPONENTS, component).is_some();
             added.insert(component, u32::from_be_bytes(take(data)?));
         }
         let mut removed = BTreeSet::new();
         for _ in 0..bounded(data, 256)? {
-            removed.insert(entry(data, registry, COMPONENTS)?);
+            let component = varint(data, 5)?;
+            *valid &= registry.name(COMPONENTS, component).is_some();
+            removed.insert(component);
         }
         Ok(Some(Self {
             id,
@@ -121,13 +162,14 @@ impl Hashed {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Click {
-    pub container_id: u8,
+    pub container_id: ContainerId,
     pub state_id: i32,
     pub slot: i16,
     pub button: i8,
     pub input: ContainerInput,
     changes: BTreeMap<i16, Option<Hashed>>,
     carried: Option<Hashed>,
+    prediction_valid: bool,
 }
 
 impl Click {
@@ -139,20 +181,21 @@ impl Click {
         input: ContainerInput,
     ) -> Self {
         Self {
-            container_id,
+            container_id: ContainerId(i32::from(container_id)),
             state_id,
             slot,
             button,
             input,
             changes: BTreeMap::new(),
             carried: None,
+            prediction_valid: true,
         }
     }
 
     /// ServerboundContainerClickPacket without the packet ID. Hashed stacks
     /// describe client predictions only. Counts never authorize an edit.
     pub fn decode(mut data: &[u8], registry: &RegistrySnapshot) -> io::Result<Self> {
-        let container_id = bounded(&mut data, 255)? as u8;
+        let container_id = ContainerId(varint(&mut data, 5)? as i32);
         let state_id = varint(&mut data, 5)? as i32;
         let slot = i16::from_be_bytes(take(&mut data)?);
         let button = i8::from_be_bytes(take(&mut data)?);
@@ -167,11 +210,14 @@ impl Click {
             _ => ContainerInput::Pickup,
         };
         let mut changes = BTreeMap::new();
-        for _ in 0..bounded(&mut data, 128)? {
+        let count = bounded(&mut data, 256)?;
+        let mut prediction_valid = count <= 128;
+        for _ in 0..count {
             let index = i16::from_be_bytes(take(&mut data)?);
-            changes.insert(index, Hashed::read(&mut data, registry)?);
+            let stack = Hashed::read(&mut data, registry, &mut prediction_valid)?;
+            prediction_valid &= changes.insert(index, stack).is_none();
         }
-        let carried = Hashed::read(&mut data, registry)?;
+        let carried = Hashed::read(&mut data, registry, &mut prediction_valid)?;
         finish(data)?;
         Ok(Self {
             container_id,
@@ -181,16 +227,26 @@ impl Click {
             input,
             changes,
             carried,
+            prediction_valid,
         })
+    }
+
+    pub(crate) fn prediction_valid(&self) -> bool {
+        self.prediction_valid
     }
 
     pub(super) fn compare(
         &self,
-        menu: &Menu,
+        menu: &mut Menu,
         inventory: &Inventory,
         registry: &RegistrySnapshot,
         result: &mut Changes,
     ) {
+        if !self.prediction_valid {
+            menu.reset_drag();
+            result.resync = true;
+            return;
+        }
         result.correct_cursor = !Hashed::matches(self.carried.as_ref(), menu.cursor(), registry);
         for slot in 0..menu.slot_count() {
             let changed = match self.changes.get(&(slot as i16)) {
@@ -999,5 +1055,69 @@ fn transient_sword_block_matches_canvas_slots_without_changing_the_stack() -> io
         full
     );
     assert_eq!(inventory[40].as_ref(), Some(&item));
+    Ok(())
+}
+
+#[test]
+fn container_predictions_recover_from_unknown_ids_and_large_change_lists() -> io::Result<()> {
+    let registry = crate::registry::heightmap_registry();
+    let mut menu = Menu::inventory();
+    let mut inventory = std::array::from_fn(|_| None);
+    let click_header = [0, 0, 0, 9, 0, 0];
+
+    for count in [128, 129, 256] {
+        let mut body = click_header.to_vec();
+        put_varint(&mut body, count);
+        for index in 0..count as i16 {
+            body.extend(index.to_be_bytes());
+            body.push(0);
+        }
+        body.push(0);
+        let click = Click::decode(&body, &registry)?;
+        assert_eq!(
+            menu.click(&mut inventory, &click, false, &registry)?.resync,
+            count > 128
+        );
+    }
+
+    let unknown = [255, 255, 255, 255, 15];
+    let stone = registry.id("minecraft:item", "minecraft:stone").unwrap();
+    let mut unknown_item = vec![0, 1];
+    unknown_item.extend(unknown);
+    unknown_item.extend([1, 0, 0]);
+    let mut unknown_component = vec![0, 1];
+    put_varint(&mut unknown_component, stone as usize);
+    unknown_component.extend([1, 1]);
+    unknown_component.extend(unknown);
+    unknown_component.extend([0; 5]);
+    let mut unknown_removal = vec![0, 1];
+    put_varint(&mut unknown_removal, stone as usize);
+    unknown_removal.extend([1, 0, 1]);
+    unknown_removal.extend(unknown);
+
+    for hint in [unknown_item, unknown_component, unknown_removal] {
+        let mut body = click_header.to_vec();
+        body.extend(hint);
+        let click = Click::decode(&body, &registry)?;
+        assert!(menu.click(&mut inventory, &click, false, &registry)?.resync);
+        body.push(0);
+        assert!(Click::decode(&body, &registry).is_err());
+    }
+
+    let mut button = unknown.to_vec();
+    button.push(0);
+    assert_eq!(Menu::decode_button_packet(&button)?, (-1, 0));
+
+    let mut body = unknown.to_vec();
+    body.extend(&click_header[1..]);
+    body.extend([0, 0]);
+    let click = Click::decode(&body, &registry)?;
+    assert_eq!(click.container_id.wire_id(), -1);
+    assert!(
+        menu.click(&mut inventory, &click, false, &registry)?
+            .ignored
+    );
+    assert!(inventory.iter().all(Option::is_none));
+    assert!(menu.cursor().is_none());
     Ok(())
 }

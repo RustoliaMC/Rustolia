@@ -4,9 +4,10 @@ use super::{
     tasks::{self, PackReply},
 };
 use crate::nbt::{Tag, write_network};
-use crate::protocol::keepalive::{KeepAlive, Reply};
+use crate::protocol::keepalive::KeepAlive;
 use crate::protocol::{Connection, FRAME_LIMIT, Packet, frame, invalid, put_string};
 use crate::protocol_game::{ServerboundPongPacket, WireCodec};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ pub(super) struct Session<'a, S> {
     pub info: Option<ClientInformation>,
     pub payloads: Vec<crate::protocol::custom::Payload>,
     pack_status: Option<u8>,
+    pending_packs: VecDeque<([u8; 16], u8)>,
     pub handler: Option<&'a mut ConfigurationHandler<'a>>,
     tasks: &'a ConfigurationTasks,
     start: Instant,
@@ -44,6 +46,7 @@ impl<'a, S: Read + Write> Session<'a, S> {
             info: None,
             payloads: Vec::new(),
             pack_status: None,
+            pending_packs: VecDeque::new(),
             handler: None,
             start: Instant::now(),
             keepalive: KeepAlive::new(0, alternative),
@@ -58,7 +61,7 @@ impl<'a, S: Read + Write> Session<'a, S> {
             info: self.info,
             payloads: self.payloads,
             pack_status: self.pack_status,
-            pack_required: self.tasks.pack.as_ref().is_some_and(|p| p.required),
+            pending_packs: self.pending_packs,
             start: self.start,
             keepalive: self.keepalive,
         }
@@ -83,6 +86,13 @@ impl<'a, S: Read + Write> Session<'a, S> {
         };
         for packet in packets {
             self.connection.send(packet.id, &packet.payload)?;
+            if matches!(packet.id, 8 | 9) {
+                ConfigurationTasks::track_pack(
+                    &mut self.pending_packs,
+                    packet.id == 9,
+                    &packet.payload,
+                );
+            }
             if packet.id == 2 {
                 return Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
@@ -123,6 +133,7 @@ impl<'a, S: Read + Write> Session<'a, S> {
                 return self.disconnect("multiplayer.disconnect.configuration_error");
             };
             self.connection.send(9, payload)?;
+            ConfigurationTasks::track_pack(&mut self.pending_packs, true, payload);
             self.wait_for(Barrier::ResourcePack)?;
         }
         Ok(())
@@ -151,7 +162,9 @@ impl<'a, S: Read + Write> Session<'a, S> {
             }
             result => result?,
         };
-        if deadline.is_some_and(|end| Instant::now() >= end) {
+        if deadline.is_some_and(|end| Instant::now() >= end)
+            || self.keepalive.remaining(self.now()).is_zero()
+        {
             return self.disconnect("disconnect.timeout");
         }
         self.connection.decode_frame(&encoded)
@@ -177,10 +190,8 @@ impl<'a, S: Read + Write> Session<'a, S> {
                 }
                 1 => {
                     let (key, value) = crate::protocol::custom::cookie(body)?;
-                    if self.handler.is_none() {
-                        return self.disconnect("multiplayer.disconnect.unexpected_query_response");
-                    }
                     self.notify(ConfigurationRequest::Cookie(key, value))?;
+                    budget += 1;
                 }
                 2 => {
                     let payload = crate::protocol::custom::Payload::read(body)?;
@@ -191,34 +202,41 @@ impl<'a, S: Read + Write> Session<'a, S> {
                         self.payloads.push(payload);
                     }
                 }
-                4 if self.socket.is_some() => {
+                4 => {
                     let id = i64::from_be_bytes(
                         body.try_into()
                             .map_err(|_| invalid("invalid keepalive response"))?,
                     );
-                    match self.keepalive.reply(self.now(), id) {
-                        Reply::Accepted => budget += 1,
-                        Reply::Ignored => (),
-                        Reply::Unexpected | Reply::OutOfOrder => {
-                            return self.disconnect("disconnect.timeout");
-                        }
-                    }
+                    self.keepalive.reply(self.now(), id);
+                    // Validly framed replies are governed by the liveness deadline.
+                    budget += 1;
                 }
                 5 => {
                     ServerboundPongPacket::decode(body).map_err(|_| invalid("invalid pong"))?;
                     budget += 1;
                 }
                 6 => {
-                    let (id, action) = crate::protocol::custom::pack_status(body)?;
+                    let Some((id, action)) = ConfigurationTasks::pack_response(body)? else {
+                        budget += 1;
+                        continue;
+                    };
+                    if !ConfigurationTasks::accept_pack_response(
+                        &mut self.pending_packs,
+                        id,
+                        action,
+                    ) {
+                        budget += 1;
+                        continue;
+                    }
                     self.pack_status = Some(action);
-                    match tasks::pack_reply(self.tasks.pack.as_ref(), id, action) {
-                        PackReply::Wait => (),
-                        PackReply::Finish if expected == Barrier::ResourcePack => return Ok(()),
-                        PackReply::Finish => {
-                            return Err(invalid("unexpected resource pack completion"));
-                        }
-                        PackReply::Disconnect => {
-                            return self.disconnect("multiplayer.requiredTexturePrompt.disconnect");
+                    if expected == Barrier::ResourcePack {
+                        match tasks::pack_reply(self.tasks.pack.as_ref(), id, action) {
+                            PackReply::Ignore | PackReply::Wait => (),
+                            PackReply::Finish => return Ok(()),
+                            PackReply::Disconnect => {
+                                return self
+                                    .disconnect("multiplayer.requiredTexturePrompt.disconnect");
+                            }
                         }
                     }
                 }
@@ -244,21 +262,23 @@ struct LiveReader<'a, 'b, S> {
 impl<S: Read + Write> Read for LiveReader<'_, '_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
+            let now = self.session.now();
+            let remaining = self.session.keepalive.remaining(now);
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             let timeout = if let Some(end) = self.deadline {
-                let remaining = end.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
+                let finish_remaining = end.saturating_duration_since(Instant::now());
+                if finish_remaining.is_zero() {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-                remaining
+                remaining.min(finish_remaining)
             } else {
-                let poll = self.session.keepalive.poll(self.session.now());
+                let poll = self.session.keepalive.poll(now);
                 if let Some(id) = poll.challenge {
                     self.session.connection.send(4, &id.to_be_bytes())?;
                 }
-                if poll.disconnect {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                Duration::from_secs(1)
+                remaining.min(Duration::from_secs(1))
             };
             let stream = &mut self.session.connection.stream;
             (self.socket)(stream).set_read_timeout(Some(timeout))?;
@@ -311,13 +331,15 @@ mod tests {
     }
 
     #[test]
-    fn alternative_ignores_a_foreign_reply_during_configuration() {
+    fn both_modes_ignore_a_foreign_reply_during_configuration() {
         let tasks = ConfigurationTasks::default();
-        let (mut client, mut server) = pair();
-        client.send(4, &(-1_i64).to_be_bytes()).unwrap();
-        client.send(7, &[0]).unwrap();
-        let mut session = Session::new(&mut server, &tasks, Some(|stream| stream), true);
-        session.wait_for(Barrier::KnownPacks).unwrap();
+        for alternative in [false, true] {
+            let (mut client, mut server) = pair();
+            client.send(4, &(-1_i64).to_be_bytes()).unwrap();
+            client.send(7, &[0]).unwrap();
+            let mut session = Session::new(&mut server, &tasks, Some(|stream| stream), alternative);
+            session.wait_for(Barrier::KnownPacks).unwrap();
+        }
     }
 
     #[test]

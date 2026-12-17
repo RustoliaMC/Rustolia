@@ -86,6 +86,56 @@ fn compression_checks_lengths_checksums_and_truncation() {
 }
 
 #[test]
+fn zlib_allows_zero_padding_after_a_complete_stream() {
+    let input = payload();
+    let mut encoded = Compression::Deflate.encode(&input).unwrap();
+    let checksum_end = encoded.len();
+    encoded.resize(checksum_end + SECTOR, 0);
+    assert_eq!(
+        Compression::Deflate.decode(&encoded, input.len()).unwrap(),
+        input
+    );
+    encoded[checksum_end - 1] ^= 1;
+    assert!(Compression::Deflate.decode(&encoded, input.len()).is_err());
+    encoded[checksum_end - 1] ^= 1;
+    encoded[checksum_end] = 1;
+    assert!(Compression::Deflate.decode(&encoded, input.len()).is_err());
+}
+
+#[test]
+fn live_region_storage_reads_large_disk_nbt() {
+    use rustolia::nbt::{Compound, Tag};
+    use rustolia::world_level_chunks::ChunkPos;
+    use rustolia::world_level_chunks::chunk::storage::{IOWorker, RegionStorageInfo};
+
+    let dir = Fixture::new();
+    let mut worker = IOWorker::new(
+        RegionStorageInfo {
+            level: "test".into(),
+            dimension: "minecraft:overworld".into(),
+            kind: "chunk".into(),
+        },
+        dir.0.clone(),
+        false,
+    )
+    .unwrap();
+    let pos = ChunkPos {
+        x: FIRST.x,
+        z: FIRST.z,
+    };
+    let saved: Compound = [("payload", Tag::ByteArray(vec![0; 3 * 1024 * 1024]))]
+        .into_iter()
+        .collect();
+    worker
+        .store(pos, Some(saved.clone()))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(worker.load_async(pos).unwrap().join().unwrap(), Some(saved));
+    worker.close().unwrap();
+}
+
+#[test]
 fn region_offsets_and_255_sector_sentinel_round_trip_at_negative_coordinates() {
     let dir = Fixture::new();
     let mut records = Vec::new();

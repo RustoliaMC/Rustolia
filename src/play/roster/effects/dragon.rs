@@ -22,9 +22,6 @@ impl Receiver {
     ) -> io::Result<impl Iterator<Item = Contact> + use<>> {
         let inbox = self.0.borrow();
         let mut pending = inbox.1.dragon.lock().unwrap();
-        if pending.len() > CAPACITY {
-            return Err(invalid("client fell behind dragon contacts"));
-        }
         Ok(std::mem::take(&mut *pending)
             .into_iter()
             .filter(|hit| hit.life.load(Ordering::Acquire) == hit.epoch))
@@ -73,7 +70,7 @@ impl PlayerEntities {
             let dz = pose.pos[2] - center(2);
             let d = (dx * dx + dz * dz).max(0.1);
             let mut queue = peer.effects.1.dragon.lock().unwrap();
-            if queue.len() <= CAPACITY {
+            if impact_room(&queue, "dragon contacts") {
                 queue.push(Contact {
                     source: dragon.id,
                     uuid: dragon.uuid,

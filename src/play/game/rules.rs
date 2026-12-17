@@ -31,10 +31,10 @@ impl ClientFlags {
     }
 }
 
-fn decode_updates(mut input: &[u8]) -> io::Result<Vec<(Rule, Value)>> {
+fn decode_updates(mut input: &[u8]) -> io::Result<Option<Vec<(Rule, Value)>>> {
     let length = varint(&mut input, 5)?;
     if length > 128 {
-        return Err(invalid("Too many game rules"));
+        return Ok(None);
     }
     let mut changed = Vec::with_capacity(length as usize);
     for _ in 0..length {
@@ -49,7 +49,7 @@ fn decode_updates(mut input: &[u8]) -> io::Result<Vec<(Rule, Value)>> {
         }
     }
     end(input)?;
-    Ok(changed)
+    Ok(Some(changed))
 }
 
 impl Session<'_> {
@@ -70,7 +70,11 @@ impl Session<'_> {
     }
 
     pub(super) fn set_rules(&mut self, input: &[u8]) -> io::Result<()> {
-        let changes = decode_updates(input)?;
+        let Some(changes) = decode_updates(input)? else {
+            self.packet_diagnostics
+                .rejected(PacketOutcome::Resync, "too many game rule updates");
+            return self.send_rules();
+        };
         if !changes.is_empty() {
             self.level_time
                 .edit_rules(self.rule_owner(), self.slot.id, changes, false)?;
@@ -161,15 +165,15 @@ mod tests {
             }
             input
         };
-        assert!(decode_updates(&encode(129)).is_err());
+        assert!(decode_updates(&encode(129)).unwrap().is_none());
         let mut valid = encode(128);
         assert_eq!(
-            decode_updates(&valid).unwrap(),
+            decode_updates(&valid).unwrap().unwrap(),
             vec![(Rule::RandomTickSpeed, Value::Int(0)); 64]
         );
         valid.pop();
         assert!(decode_updates(&valid).is_err());
         assert!(decode_updates(&[0, 1]).is_err());
-        assert!(decode_updates(&[0]).unwrap().is_empty());
+        assert!(decode_updates(&[0]).unwrap().unwrap().is_empty());
     }
 }

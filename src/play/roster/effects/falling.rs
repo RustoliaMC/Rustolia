@@ -16,9 +16,6 @@ impl Receiver {
     ) -> io::Result<impl Iterator<Item = FallingHit> + use<>> {
         let inbox = self.0.borrow();
         let mut pending = inbox.1.falling.lock().unwrap();
-        if pending.len() > CAPACITY {
-            return Err(invalid("client fell behind falling block damage"));
-        }
         Ok(std::mem::take(&mut *pending)
             .into_iter()
             .filter(|hit| hit.life.load(Ordering::Acquire) == hit.epoch))
@@ -52,7 +49,7 @@ impl PlayerEntities {
                 continue;
             }
             let mut pending = peer.effects.1.falling.lock().unwrap();
-            if pending.len() <= CAPACITY {
+            if impact_room(&pending, "falling block damage") {
                 pending.push(FallingHit {
                     source: (falling.id, falling.uuid, falling.pose, state, falling.ticks),
                     damage,

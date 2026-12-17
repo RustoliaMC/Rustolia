@@ -19,9 +19,6 @@ impl Receiver {
     ) -> io::Result<impl Iterator<Item = (crate::play::WindContact, Option<String>)> + use<>> {
         let inbox = self.0.borrow();
         let mut queue = inbox.1.wind_contacts.lock().unwrap();
-        if queue.len() > CAPACITY {
-            return Err(invalid("client fell behind wind charge contacts"));
-        }
         Ok(std::mem::take(&mut *queue).into_iter().filter_map(|entry| {
             (entry.epoch == entry.life.load(Ordering::Acquire))
                 .then_some((entry.hit, entry.shooter))
@@ -66,11 +63,18 @@ impl Blast {
 }
 
 impl Inbox {
+    fn send_impulse(&self, packet: impl FnOnce() -> Arc<Packet>, impulse: Impact) {
+        let mut queue = self.1.impulses.lock().unwrap();
+        if impact_room(&queue, "wind impulses") {
+            queue.push(Delivery {
+                packet: packet(),
+                impulse,
+            });
+        }
+    }
+
     pub(in crate::play) fn blasts(&self) -> io::Result<Vec<Blast>> {
         let mut pending = self.1.blasts.lock().unwrap();
-        if pending.len() > CAPACITY {
-            return Err(invalid("client fell behind explosion damage"));
-        }
         Ok(std::mem::take(&mut *pending))
     }
 }
@@ -173,7 +177,7 @@ impl PlayerEntities {
             .filter(|p| hit.shooter_mob.is_none() && p.profile.id == hit.shooter)
             .map(|p| p.profile.name.clone());
         let mut queue = peer.effects.1.wind_contacts.lock().unwrap();
-        if queue.len() <= CAPACITY {
+        if impact_room(&queue, "wind charge contacts") {
             queue.push(Contact {
                 hit,
                 shooter,
@@ -427,7 +431,7 @@ impl PlayerEntities {
                     continue;
                 };
                 let mut pending = inbox.1.blasts.lock().unwrap();
-                if pending.len() <= CAPACITY {
+                if impact_room(&pending, "explosion damage") {
                     pending.push(Blast {
                         center: gust.center,
                         prior,
@@ -467,7 +471,7 @@ impl PlayerEntities {
                 // Apply to the connection's current motion. Only a player
                 // wind charge grants fall grace from the feet at impact.
                 let mut pending = inbox.1.blasts.lock().unwrap();
-                if pending.len() <= CAPACITY {
+                if impact_room(&pending, "explosion motion") {
                     pending.push(Blast {
                         center: gust.center,
                         prior: None,
@@ -490,17 +494,14 @@ impl PlayerEntities {
                 }
                 continue;
             }
-            let mut queue = inbox.0.lock().unwrap();
-            if queue.len() <= CAPACITY {
-                queue.push(Delivery {
-                    packet: burst(Some(velocity)),
-                    impulse: Some(Box::new(Impact {
-                        velocity,
-                        life,
-                        epoch,
-                    })),
-                });
-            }
+            inbox.send_impulse(
+                || burst(Some(velocity)),
+                Impact {
+                    velocity,
+                    life,
+                    epoch,
+                },
+            );
         }
     }
 }
@@ -552,6 +553,42 @@ mod tests {
     }
 
     #[test]
+    fn wind_impulse_burst_keeps_queued_impulses_in_order_at_capacity() -> io::Result<()> {
+        let inbox = Inbox::default();
+        let life = Arc::new(AtomicU64::new(0));
+        let cosmetic = Arc::new(Packet {
+            id: 47,
+            payload: vec![],
+        });
+        let visual = Arc::new(Packet {
+            id: 36,
+            payload: vec![],
+        });
+        for i in 0..IMPACT_CAPACITY * 2 {
+            inbox.send(&cosmetic);
+            inbox.send_impulse(
+                || visual.clone(),
+                Impact {
+                    velocity: [i as f64, 0., 0.],
+                    life: life.clone(),
+                    epoch: 0,
+                },
+            );
+        }
+        assert_eq!(inbox.0.lock().unwrap().len(), CAPACITY);
+        assert_eq!(inbox.1.impulses.lock().unwrap().len(), IMPACT_CAPACITY);
+        let receiver = Receiver(RefCell::new(Arc::new(inbox)));
+        assert!(
+            receiver
+                .deliveries(false)?
+                .filter_map(|(_, velocity)| velocity.map(|v| v[0] as usize))
+                .eq(0..IMPACT_CAPACITY)
+        );
+        assert!(receiver.deliveries(false)?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn wind_resistance_and_life_boundary() {
         assert_eq!(protection([0; 4], false), 1.);
         assert_eq!(protection([4, 4, 0, 0], false), 0.);
@@ -559,13 +596,13 @@ mod tests {
         let life = Arc::new(AtomicU64::new(9));
         let inbox = Inbox::default();
         let velocity = [0.25, 0.125, 0.];
-        inbox.0.lock().unwrap().push(Delivery {
+        inbox.1.impulses.lock().unwrap().push(Delivery {
             packet: packet([0.; 3], 4., 0, 33, 210, Some(velocity), None),
-            impulse: Some(Box::new(Impact {
+            impulse: Impact {
                 velocity,
                 life: life.clone(),
                 epoch: 9,
-            })),
+            },
         });
         assert!(inbox.drain(true).unwrap().is_empty());
         life.fetch_add(1, Ordering::Release);

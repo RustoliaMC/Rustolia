@@ -11,7 +11,7 @@ pub(super) struct Delivery {
     light: LightPacket,
     // Compression is fixed for the lifetime of this server. The frame
     // contains neither a player ID nor any connection-specific ciphertext.
-    chunk: OnceLock<io::Result<PreparedFrame>>,
+    chunk: OnceLock<Arc<PreparedFrame>>,
 }
 
 impl Delivery {
@@ -26,33 +26,30 @@ impl Delivery {
         }
     }
 
-    fn send_chunk(
+    fn prepare_chunk(
         &self,
         source: &ChunkData,
         registry: &RegistrySnapshot,
-        conn: &mut Socket,
+        conn: &Socket,
         anti_xray: Option<ChunkAntiXray<'_>>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Arc<PreparedFrame>> {
         if anti_xray.is_some() {
             // Obfuscated packets use a fresh seed and never enter the shared cache.
-            return conn.send(
-                46,
-                &self
-                    .light
-                    .chunk_with_anti_xray(source, registry, anti_xray)?,
-            );
+            let payload = self
+                .light
+                .chunk_with_anti_xray(source, registry, anti_xray)?;
+            return Ok(Arc::new(conn.prepare(46, &payload)?));
         }
-        let frame = self
-            .chunk
-            .get_or_init(|| conn.prepare(46, &self.light.chunk(source, registry)?))
-            .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
-        conn.send_prepared(frame)
+        if let Some(frame) = self.chunk.get() {
+            return Ok(frame.clone());
+        }
+        let frame = Arc::new(conn.prepare(46, &self.light.chunk(source, registry)?)?);
+        Ok(self.chunk.get_or_init(|| frame).clone())
     }
 }
 
 type Packets = HashMap<ChunkPos, Arc<Delivery>>;
-type Batch = Arc<OnceLock<io::Result<Packets>>>;
+type Batch = Arc<OnceLock<io::Result<Arc<Packets>>>>;
 
 struct Entry {
     inputs: Vec<Weak<ChunkData>>,
@@ -86,6 +83,25 @@ impl ViewLights {
             batch: batch.clone(),
         });
         batch
+    }
+
+    fn packets(
+        &self,
+        inputs: &[Arc<ChunkData>],
+        registry: &RegistrySnapshot,
+        world: &World,
+    ) -> io::Result<Arc<Packets>> {
+        let batch = self.batch(inputs);
+        match batch.get_or_init(|| compute_packets(inputs, registry, world).map(Arc::new)) {
+            Ok(packets) => Ok(packets.clone()),
+            Err(error) => {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .retain(|entry| !Arc::ptr_eq(&entry.batch, &batch));
+                Err(io::Error::new(error.kind(), error.to_string()))
+            }
+        }
     }
 }
 
@@ -158,22 +174,27 @@ fn compute_packets(
     Ok(packets)
 }
 
+struct PreparedLights {
+    columns: Vec<(ChunkPos, u64, Arc<Delivery>, Arc<PreparedFrame>)>,
+    updates: Vec<(ChunkPos, Arc<Delivery>, PreparedFrame)>,
+    lids: Vec<crate::protocol::Packet>,
+}
+
 impl Session<'_> {
     /// A staged column may have been prepared for the startup controller.
     /// Reuse the current tile snapshots and the normal light cache to encode
     /// it with the controller captured for this outgoing batch.
-    pub(super) fn send_reloaded_column(
-        &mut self,
+    pub(super) fn prepare_reloaded_column(
+        &self,
         pos: ChunkPos,
         inputs: &[Arc<ChunkData>],
         controller: Option<&crate::play::ChunkPacketBlockControllerAntiXray>,
         bypass: bool,
-    ) -> io::Result<()> {
-        let batch = self.world.lights.batch(inputs);
-        let packets = batch
-            .get_or_init(|| compute_packets(inputs, self.registry, self.world))
-            .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+    ) -> io::Result<(Arc<PreparedFrame>, u64)> {
+        let packets = self
+            .world
+            .lights
+            .packets(inputs, self.registry, self.world)?;
         let source = inputs
             .iter()
             .find(|chunk| chunk.pos() == pos)
@@ -190,13 +211,33 @@ impl Session<'_> {
             })
             .transpose()?
             .flatten();
-        packets[&pos].send_chunk(source, self.registry, self.conn, context)
+        let packet = packets
+            .get(&pos)
+            .ok_or_else(|| invalid("terrain light not prepared"))?;
+        Ok((
+            packet.prepare_chunk(source, self.registry, self.conn, context)?,
+            source.block_revision(),
+        ))
     }
 
     /// Send newly visible terrain and correct the light in overlapping
     /// chunks. The initial chunk packet already contains both light layers.
     /// Keep complete masks so removing the last source also clears clients.
     pub(super) fn relight(&mut self, chunks: &[Arc<ChunkData>]) -> io::Result<()> {
+        self.relight_view(chunks, false)
+    }
+
+    pub(super) fn refresh_core(&mut self, chunks: &[Arc<ChunkData>]) -> io::Result<()> {
+        if self.core_retry_at.is_some_and(|next| Instant::now() < next) {
+            return Ok(());
+        }
+        self.relight_view(chunks, true)?;
+        self.core_retry_at =
+            (!self.core_refresh.is_empty()).then(|| Instant::now() + Duration::from_secs(1));
+        Ok(())
+    }
+
+    fn relight_view(&mut self, chunks: &[Arc<ChunkData>], refresh: bool) -> io::Result<()> {
         // Only connection workers can wait on the same build. Compute outside
         // the cache lock so an unrelated region can still make progress.
         if self.send_distance() == 0 {
@@ -210,7 +251,7 @@ impl Session<'_> {
             .cloned()
             .chain(self.stream.fringe.inputs())
             .collect();
-        self.send_lights(chunks, &inputs)
+        self.send_lights(chunks, &inputs, refresh)
     }
 
     /// A newly loaded neighbor or an edited light source can affect the
@@ -237,18 +278,55 @@ impl Session<'_> {
             .chain(self.stream.fringe.inputs())
             .filter(|c| edge.iter().any(|p| adjacent(c.pos(), p.pos())))
             .collect();
-        self.send_lights(&edge, &inputs)
+        self.send_lights(&edge, &inputs, false)
     }
 
     fn send_lights(
         &mut self,
         chunks: &[Arc<ChunkData>],
         inputs: &[Arc<ChunkData>],
+        refresh: bool,
     ) -> io::Result<()> {
-        let reusable = self.world.reusable_view_lights(chunks, inputs);
-        let batch;
-        let packets = if let Some(lights) = reusable {
-            std::borrow::Cow::Owned(
+        let prepared = match self.prepare_lights(chunks, inputs, refresh) {
+            Ok(prepared) => prepared,
+            Err(error) if refresh => {
+                streaming::report_terrain_error("Preparing core view refresh", &error);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if streaming::send_chunk_batch(
+            self.conn,
+            prepared
+                .columns
+                .iter()
+                .map(|(_, _, _, frame)| frame.as_ref()),
+        )? {
+            self.stream.sent_batch();
+            for (pos, revision, packet, _) in prepared.columns {
+                self.revisions.insert(pos, revision);
+                self.lights.insert(pos, packet);
+                self.core_refresh.remove(&pos);
+            }
+            for packet in prepared.lids {
+                self.conn.send(packet.id, &packet.payload)?;
+            }
+        }
+        for (pos, packet, frame) in prepared.updates {
+            self.conn.send_prepared(&frame)?;
+            self.lights.insert(pos, packet);
+        }
+        Ok(())
+    }
+
+    fn prepare_lights(
+        &self,
+        chunks: &[Arc<ChunkData>],
+        inputs: &[Arc<ChunkData>],
+        refresh: bool,
+    ) -> io::Result<PreparedLights> {
+        let packets = if let Some(lights) = self.world.reusable_view_lights(chunks, inputs) {
+            Arc::new(
                 chunks
                     .iter()
                     .zip(lights)
@@ -256,39 +334,37 @@ impl Session<'_> {
                     .collect::<Packets>(),
             )
         } else {
-            batch = self.world.lights.batch(inputs);
-            std::borrow::Cow::Borrowed(
-                batch
-                    .get_or_init(|| compute_packets(inputs, self.registry, self.world))
-                    .as_ref()
-                    .map_err(|error| io::Error::new(error.kind(), error.to_string()))?,
-            )
+            self.world
+                .lights
+                .packets(inputs, self.registry, self.world)?
         };
-        let mut count = 0;
-        let mut lids = Vec::new();
-        let mut changed = Vec::new();
+        let mut prepared = PreparedLights {
+            columns: Vec::new(),
+            updates: Vec::new(),
+            lids: Vec::new(),
+        };
+        let full =
+            |pos| !self.lights.contains_key(&pos) || (refresh && self.core_refresh.contains(&pos));
         let anti_xray = self.world.current_anti_xray();
-        let bypass = if anti_xray.is_some()
-            && chunks
-                .iter()
-                .any(|chunk| !self.lights.contains_key(&chunk.pos()))
-        {
+        let bypass = if anti_xray.is_some() && chunks.iter().any(|chunk| full(chunk.pos())) {
             self.anti_xray_bypass(anti_xray.as_deref())?
         } else {
             false
         };
         for source in chunks {
             let pos = source.pos();
-            let packet = &packets[&pos];
-            if let Some(prev) = self.lights.get(&pos) {
-                if Arc::ptr_eq(prev, packet) || prev.light.update == packet.light.update {
-                    continue;
+            let packet = packets
+                .get(&pos)
+                .ok_or_else(|| invalid("core view light not prepared"))?;
+            if !full(pos) {
+                let prev = &self.lights[&pos];
+                if !Arc::ptr_eq(prev, packet) && prev.light.update != packet.light.update {
+                    let frame = self.conn.prepare(49, &packet.light.update)?;
+                    prepared.updates.push((pos, packet.clone(), frame));
                 }
-                changed.push(pos);
-            } else {
-                if count == 0 {
-                    self.conn.send(12, &[])?;
-                }
+                continue;
+            }
+            let frame = (|| {
                 let context = anti_xray
                     .as_deref()
                     .map(|controller| {
@@ -302,24 +378,23 @@ impl Session<'_> {
                     })
                     .transpose()?
                     .flatten();
-                packet.send_chunk(source, self.registry, self.conn, context)?;
-                self.view.opening_lids(source, self.registry, &mut lids);
-                self.revisions.insert(pos, source.block_revision());
-                count += 1;
+                packet.prepare_chunk(source, self.registry, self.conn, context)
+            })();
+            match frame {
+                Ok(frame) => {
+                    self.view
+                        .opening_lids(source, self.registry, &mut prepared.lids);
+                    prepared
+                        .columns
+                        .push((pos, source.block_revision(), packet.clone(), frame));
+                }
+                Err(error) if refresh => {
+                    streaming::report_terrain_error("Preparing core column", &error)
+                }
+                Err(error) => return Err(error),
             }
-            self.lights.insert(pos, packet.clone());
         }
-        if count > 0 {
-            self.conn.send(11, &[count])?;
-            self.stream.sent_batch();
-            for packet in lids {
-                self.conn.send(packet.id, &packet.payload)?;
-            }
-        }
-        for pos in changed {
-            self.conn.send(49, &self.lights[&pos].light.update)?;
-        }
-        Ok(())
+        Ok(prepared)
     }
 
     pub(super) fn anti_xray_bypass(
@@ -487,10 +562,10 @@ mod tests {
                     bypass|
          -> io::Result<Vec<u8>> {
             let mut socket = Connection::new(transport::Transport::Memory(Cursor::default()));
-            delivery.send_chunk(
+            let frame = delivery.prepare_chunk(
                 &chunk,
                 &registry,
-                &mut socket,
+                &socket,
                 controller
                     .map(|controller| {
                         ChunkAntiXray::from_snapshots(controller, Overworld, pos, &[], bypass)
@@ -498,6 +573,7 @@ mod tests {
                     .transpose()?
                     .flatten(),
             )?;
+            socket.send_prepared(&frame)?;
             let transport::Transport::Memory(stream) = socket.stream() else {
                 unreachable!()
             };

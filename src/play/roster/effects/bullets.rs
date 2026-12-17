@@ -23,9 +23,6 @@ impl Receiver {
     pub(in crate::play) fn large_fireball_hits(&self) -> io::Result<Vec<world::FireballHit>> {
         let inbox = self.0.borrow();
         let mut queue = inbox.1.bullets.lock().unwrap();
-        if queue.len() > CAPACITY {
-            return Err(invalid("client fell behind mob projectile hits"));
-        }
         Ok(queue
             .extract_if(
                 ..,
@@ -43,9 +40,6 @@ impl Receiver {
     ) -> io::Result<impl Iterator<Item = RangedHit> + use<>> {
         let inbox = self.0.borrow();
         let mut queue = inbox.1.bullets.lock().unwrap();
-        if queue.len() > CAPACITY {
-            return Err(invalid("client fell behind mob projectile hits"));
-        }
         Ok(std::mem::take(&mut *queue).into_iter().filter_map(|entry| {
             (entry.epoch == entry.life.load(Ordering::Acquire)).then_some(entry.hit)
         }))
@@ -112,7 +106,7 @@ impl PlayerEntities {
             return;
         }
         let mut queue = player.effects.1.bullets.lock().unwrap();
-        if queue.len() <= CAPACITY {
+        if impact_room(&queue, "projectile hits") {
             queue.push(Contact {
                 hit,
                 life: player.hit_epoch.clone(),

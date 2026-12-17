@@ -208,6 +208,7 @@ pub(in crate::play) struct Column {
 enum ColumnPayload {
     Encoded(Arc<EncodedPacket>),
     Light(LightPacket),
+    Failed(io::Error),
     // The connection checks the current permission when it drains this batch.
     Pending {
         light: LightPacket,
@@ -223,7 +224,7 @@ const ENCODED_BYTES: usize = 64 * 1024 * 1024;
 struct EncodedPacket {
     payload: Vec<u8>,
     // Prepared frames contain no connection-specific encryption state.
-    frame: Option<PreparedFrame>,
+    frame: Option<Arc<PreparedFrame>>,
 }
 
 impl EncodedPacket {
@@ -317,9 +318,16 @@ impl EncodedCache {
 }
 
 impl Column {
-    pub(in crate::play) fn prepared_frame(&self) -> Option<&PreparedFrame> {
+    pub(in crate::play) fn prepared_frame(&self) -> Option<Arc<PreparedFrame>> {
         match &self.payload {
-            ColumnPayload::Encoded(packet) => packet.frame.as_ref(),
+            ColumnPayload::Encoded(packet) => packet.frame.clone(),
+            _ => None,
+        }
+    }
+
+    pub(in crate::play) fn encoding_error(&self) -> Option<&io::Error> {
+        match &self.payload {
+            ColumnPayload::Failed(error) => Some(error),
             _ => None,
         }
     }
@@ -332,6 +340,7 @@ impl Column {
         match &self.payload {
             ColumnPayload::Encoded(packet) => Ok(Cow::Borrowed(&packet.payload)),
             ColumnPayload::Light(light) => Ok(Cow::Borrowed(&light.update)),
+            ColumnPayload::Failed(error) => Err(io::Error::new(error.kind(), error.to_string())),
             ColumnPayload::Pending {
                 light,
                 chunks,
@@ -495,6 +504,11 @@ impl Stamp {
         })
     }
 
+    pub(in crate::play) fn invalidate(&mut self) {
+        self.tile = None;
+        self.core = None;
+    }
+
     pub(in crate::play) fn changed(&self, pos: ChunkPos) -> bool {
         if let Some(core) = &self.core {
             return core.upgrade().is_some_and(|holder| {
@@ -566,8 +580,8 @@ impl Stamp {
         true
     }
 
-    pub(in crate::play) fn set_block_revision(&mut self, chunk: &ChunkData) {
-        self.block_revision = chunk.block_revision();
+    pub(in crate::play) fn set_block_revision(&mut self, revision: u64) {
+        self.block_revision = revision;
     }
 }
 
@@ -1042,25 +1056,31 @@ impl World {
                             .lock()
                             .unwrap()
                             .get(source, revisions, &light, request.compression);
-                    let packet = if let Some(packet) = hit {
-                        packet
+                    if let Some(packet) = hit {
+                        ColumnPayload::Encoded(packet)
                     } else {
-                        let payload = light.chunk(source, registry)?;
-                        let frame = framer
-                            .as_ref()
-                            .map(|conn| conn.prepare(46, &payload))
-                            .transpose()?;
-                        let packet = Arc::new(EncodedPacket { payload, frame });
-                        encoded.lock().unwrap().insert(
-                            source,
-                            revisions,
-                            &light,
-                            request.compression,
-                            packet.clone(),
-                        );
-                        packet
-                    };
-                    ColumnPayload::Encoded(packet)
+                        let packet = (|| -> io::Result<_> {
+                            let payload = light.chunk(source, registry)?;
+                            let frame = framer
+                                .as_ref()
+                                .map(|conn| conn.prepare(46, &payload).map(Arc::new))
+                                .transpose()?;
+                            Ok(Arc::new(EncodedPacket { payload, frame }))
+                        })();
+                        match packet {
+                            Ok(packet) => {
+                                encoded.lock().unwrap().insert(
+                                    source,
+                                    revisions,
+                                    &light,
+                                    request.compression,
+                                    packet.clone(),
+                                );
+                                ColumnPayload::Encoded(packet)
+                            }
+                            Err(error) => ColumnPayload::Failed(error),
+                        }
+                    }
                 },
             });
         }

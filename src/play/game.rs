@@ -1,3 +1,4 @@
+use super::session_error::{PacketDiagnostics, PacketOutcome, SessionError};
 use super::time;
 use super::*;
 use crate::chunk::BlockState;
@@ -5,7 +6,7 @@ use crate::chunk_wire::{ChunkIds, LightPacket};
 use crate::commands::view::Swing;
 use crate::level::BuiltinDimension;
 use crate::protocol::{ClientInformation, ConfiguredClient, Packet, keepalive::Reply};
-use crate::protocol_game::{ServerboundPingRequestPacket, WireCodec};
+use crate::protocol_game::{SERVERBOUND_TEMPLATE, ServerboundPingRequestPacket, WireCodec};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -76,68 +77,57 @@ use super::roster::{Pose, Slot};
 use super::world::View;
 type Socket = Connection<transport::Transport>;
 
-fn send_block_change(
-    conn: &mut Socket,
+fn prepare_block_change(
+    conn: &Socket,
     registry: &RegistrySnapshot,
     update: world::Change,
-    chunk_at: impl FnOnce(ChunkPos) -> Option<Arc<crate::chunk::ChunkData>>,
-) -> io::Result<()> {
-    let chunk = ChunkPos::new(update.pos[0] >> 4, update.pos[2] >> 4);
+) -> io::Result<Vec<crate::protocol::PreparedFrame>> {
+    use crate::protocol::{pack_position, put_varint};
+
+    let position = pack_position(update.pos).to_be_bytes();
     let block = registry
         .block_id(&update.state)
         .ok_or_else(|| invalid("unknown updated block"))?;
-    let mut payload = crate::protocol::pack_position(update.pos)
-        .to_be_bytes()
-        .to_vec();
-    crate::protocol::put_varint(&mut payload, block as usize);
-    conn.send(8, &payload)?;
+    let mut payload = position.to_vec();
+    put_varint(&mut payload, block as usize);
+    let mut frames = vec![conn.prepare(8, &payload)?];
+    let name = update.state.name().to_string_lossy();
     if let Some(sign) = update.sign {
-        // Use the sign paired with this revision, even if a later
-        // change has already replaced the block in the live view.
-        let kind = crate::chunk::Sign::entity_id(&update.state.name().to_string_lossy())
+        let kind = crate::chunk::Sign::entity_id(&name)
             .ok_or_else(|| invalid("sign block entity lacks a matching block"))?;
         let body = crate::protocol::sign::block_entity_for(registry, update.pos, &sign, kind)?;
-        conn.send(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?;
-    } else if let Some(banner) = update.banner {
-        let kind = registry
-            .block_entity_id(crate::chunk::BANNER)
-            .ok_or_else(|| invalid("missing banner block entity"))?;
-        let mut body = crate::protocol::pack_position(update.pos)
-            .to_be_bytes()
-            .to_vec();
-        crate::protocol::put_varint(&mut body, kind as usize);
-        body.extend(crate::nbt::write_network(&banner.update_tag()).map_err(io::Error::other)?);
-        conn.send(6, &body)?;
-    } else if let Some(tag) = update.entity_tag {
-        let kind = registry
-            .block_entity_id(tag.0)
-            .ok_or_else(|| invalid("missing container block entity"))?;
-        let mut body = crate::protocol::pack_position(update.pos)
-            .to_be_bytes()
-            .to_vec();
-        crate::protocol::put_varint(&mut body, kind as usize);
-        body.extend(crate::nbt::write_network(&tag.1).map_err(io::Error::other)?);
-        conn.send(6, &body)?;
-    } else if *update.state.name() == "minecraft:end_gateway"
-        && let Some(tag) = chunk_at(chunk).and_then(|data| data.gateway_update(update.pos).ok())
-    {
-        let kind = registry
-            .block_entity_id("minecraft:end_gateway")
-            .ok_or_else(|| invalid("missing End gateway block entity"))?;
-        let mut body = crate::protocol::pack_position(update.pos)
-            .to_be_bytes()
-            .to_vec();
-        crate::protocol::put_varint(&mut body, kind as usize);
-        body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
-        conn.send(6, &body)?;
+        frames.push(conn.prepare(crate::protocol::sign::BLOCK_ENTITY_DATA, &body)?);
+    } else {
+        let entity = if let Some(banner) = update.banner {
+            if crate::chunk::Banner::dye(&update.state).is_none() {
+                return Err(invalid("banner block entity lacks a matching block"));
+            }
+            Some((crate::chunk::BANNER, banner.update_tag()))
+        } else if let Some(tag) = update.entity_tag {
+            Some((tag.0, tag.1.clone()))
+        } else if name == "minecraft:end_gateway" || crate::chunk::Sign::entity_id(&name).is_some()
+        {
+            return Err(invalid("missing block entity for update"));
+        } else {
+            None
+        };
+        if let Some((kind, tag)) = entity {
+            let kind = registry
+                .block_entity_id(kind)
+                .ok_or_else(|| invalid("missing block entity type"))?;
+            let mut body = position.to_vec();
+            put_varint(&mut body, kind as usize);
+            body.extend(crate::nbt::write_network(&tag).map_err(io::Error::other)?);
+            frames.push(conn.prepare(6, &body)?);
+        }
     }
     if update.fizz {
         let mut effect = 1501i32.to_be_bytes().to_vec(); // LevelEvent.LAVA_FIZZ
-        effect.extend(crate::protocol::pack_position(update.pos).to_be_bytes());
+        effect.extend(position);
         effect.extend([0; 5]);
-        conn.send(47, &effect)?;
+        frames.push(conn.prepare(47, &effect)?);
     }
-    Ok(())
+    Ok(frames)
 }
 
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
@@ -322,7 +312,7 @@ struct Session<'a> {
     chat: chat::Chat<'a>,
     payloads: Vec<crate::protocol::custom::Payload>,
     channels_ready: bool,
-    pack_required: bool,
+    pending_packs: std::collections::VecDeque<([u8; 16], u8)>,
     controls: Option<&'a PlayerControls>,
     permissions: Option<&'a PlayerPermissions>,
     containers: &'a crate::config::PurpurContainers,
@@ -347,6 +337,7 @@ struct Session<'a> {
     last_tick_check: Instant,
     tick_updates: u64,
     last_book_edit: Option<Instant>,
+    packet_diagnostics: PacketDiagnostics,
     interaction_swings: Option<[Swing; 2]>,
     recipe_watch: recipe_book::Watch,
     client_rules: rules::ClientFlags,
@@ -358,6 +349,8 @@ struct Session<'a> {
     sent_distance: Option<u8>,
     lights: std::collections::HashMap<ChunkPos, Arc<light::Delivery>>,
     revisions: std::collections::HashMap<ChunkPos, u64>,
+    core_refresh: std::collections::HashSet<ChunkPos>,
+    core_retry_at: Option<Instant>,
 }
 
 impl<'a> Session<'a> {
@@ -389,6 +382,8 @@ impl<'a> Session<'a> {
             sent_distance: None,
             lights: Default::default(),
             revisions: Default::default(),
+            core_refresh: Default::default(),
+            core_retry_at: None,
             time,
             level_time,
             cursor,
@@ -408,6 +403,7 @@ impl<'a> Session<'a> {
             last_tick_check: Instant::now(),
             tick_updates: world.live.tick_updates(),
             last_book_edit: None,
+            packet_diagnostics: PacketDiagnostics::default(),
             interaction_swings: None,
             recipe_watch: Default::default(),
             client_rules: rules::ClientFlags::from(level_time.rules()),
@@ -421,7 +417,7 @@ impl<'a> Session<'a> {
             chat: chat::Chat::new(settings),
             payloads: Vec::new(),
             channels_ready: false,
-            pack_required: false,
+            pending_packs: Default::default(),
             controls: settings.controls.as_ref(),
             permissions: settings.player_permissions.as_ref(),
             containers: &settings.purpur_containers,
@@ -554,6 +550,7 @@ impl<'a> Session<'a> {
             }
             self.lights.remove(&old);
             self.revisions.remove(&old);
+            self.core_refresh.remove(&old);
         }
         self.stream.relocate(self.conn, &next, radius)?;
         self.view = next;
@@ -771,7 +768,7 @@ impl Player {
         }
     }
 
-    fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
+    fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> Result<(), SessionError> {
         // Capture the animation before an interaction can consume or replace the stack.
         if matches!(packet.id, 26 | 66 | 67)
             || (packet.id == 41 && packet.payload.first() == Some(&6))
@@ -784,7 +781,11 @@ impl Player {
         result
     }
 
-    fn handle_packet(&mut self, packet: Packet, session: &mut Session<'_>) -> io::Result<()> {
+    fn handle_packet(
+        &mut self,
+        packet: Packet,
+        session: &mut Session<'_>,
+    ) -> Result<(), SessionError> {
         let conn = &mut *session.conn;
         let registry = session.registry;
         let mut data = packet.payload.as_slice();
@@ -800,7 +801,7 @@ impl Player {
                 let id = varint(&mut data, 5)?;
                 if id == self.teleport {
                     if !self.waiting {
-                        return Err(invalid("duplicate teleport response"));
+                        return Err(invalid("duplicate teleport response").into());
                     }
                     // Check the client's final displacement against the
                     // destination view, including a remote teleport.
@@ -824,7 +825,7 @@ impl Player {
                 let entity = varint(&mut data, 5)? as i32;
                 end(data)?;
                 if entity == session.slot.id {
-                    return Err(invalid("cannot attack self"));
+                    return Err(invalid("cannot attack self").into());
                 }
                 self.attack_entity(session, entity)?;
             }
@@ -848,7 +849,7 @@ impl Player {
                 let index = varint(&mut data, 5)? as i32;
                 end(data)?;
                 if index < -1 {
-                    return Err(invalid("invalid bundle selection"));
+                    return Err(invalid("invalid bundle selection").into());
                 }
                 self.select_bundle(session, slot, index)?;
             }
@@ -923,9 +924,14 @@ impl Player {
                 session.slot.update_client_options(&info);
             }
             15 => {
-                let id = varint(&mut data, 5)? as i32;
-                let text = crate::protocol::read_string(&mut data, 256)?;
-                end(data)?;
+                let (id, text) = command::suggestion_request(
+                    data,
+                    session.slot.operator_level().is_none_or(|level| level >= 2),
+                )?;
+                let Some(text) = text else {
+                    session.empty_suggestions(id)?;
+                    return Ok(());
+                };
                 if !self.waiting
                     && text
                         .strip_prefix('/')
@@ -1017,7 +1023,7 @@ impl Player {
             54 => {
                 let selected = usize::from(u16::from_be_bytes(read(&mut data)?));
                 if selected >= 9 {
-                    return Err(invalid("unknown hotbar slot"));
+                    return Err(invalid("unknown hotbar slot").into());
                 }
                 end(data)?;
                 if self.selected == selected || self.waiting {
@@ -1030,7 +1036,8 @@ impl Player {
                     })?
                     .cancelled
                 {
-                    return session.conn.send(107, &[self.selected as u8]);
+                    session.conn.send(107, &[self.selected as u8])?;
+                    return Ok(());
                 }
                 if self
                     .life
@@ -1067,7 +1074,10 @@ impl Player {
             // Guarded actions above are ignored when the player's state disallows them.
             1 | 3 | 5 | 7 | 8 | 9 | 17 | 18 | 20 | 24 | 26 | 36 | 37 | 39 | 42 | 43 | 49 | 52
             | 53 | 57 | 58 | 62 | 63 | 64 | 67 | 68 => (),
-            _ => return Err(invalid("unknown game packet")),
+            _ => session.packet_diagnostics.rejected(
+                PacketOutcome::Ignored,
+                format_args!("unknown game packet {}", packet.id),
+            ),
         }
         Ok(())
     }
@@ -1082,7 +1092,7 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         settings: &PlaySettings,
-    ) -> io::Result<()> {
+    ) -> Result<(), SessionError> {
         session.slot.finish_joining();
         if let Some(events) = &settings.player_events {
             session.slot.join(session.world, events)?;
@@ -1146,7 +1156,7 @@ pub(super) fn run(
     session.vanilla = Some(vanilla);
     vanilla.remember(profile);
     session.payloads = client.payloads;
-    session.pack_required = client.pack_required;
+    session.pending_packs = client.pending_packs;
     slot.set_pack_status(client.pack_status);
     for payload in &session.payloads {
         if let Some(brand) = payload.brand()? {
@@ -1204,7 +1214,7 @@ pub(super) fn run(
             (world, world::PearlTickets::default(), log)
         })
         .collect::<Vec<_>>();
-    let result = (|| {
+    let mut result = (|| -> Result<(), SessionError> {
         if player.dead() {
             // The saved death location is already authoritative. An
             // immediate respawn may supersede the first teleport before
@@ -1335,10 +1345,16 @@ pub(super) fn run(
             });
             if settings.autosave_players && last_save.elapsed() >= Duration::from_secs(30) {
                 slot.receive_spawnpoint(&mut player.life.respawn, false);
-                player.save_vehicle(world, &mut data)?;
-                player.save_plugin_profile(&world.players, &mut data, registry)?;
-                slot.notify_saved(false);
-                world.save_chunks()?;
+                let profile = player
+                    .save_vehicle(world, &mut data)
+                    .and_then(|()| player.save_plugin_profile(&world.players, &mut data, registry));
+                match profile {
+                    Ok(()) => slot.notify_saved(false),
+                    Err(error) => eprintln!("Periodic player autosave failed: {error}"),
+                }
+                if let Err(error) = world.save_chunks() {
+                    eprintln!("Periodic chunk autosave failed: {error}");
+                }
                 last_save = Instant::now();
             }
             // End credits keep a live connection and a pinned view while
@@ -1486,13 +1502,20 @@ pub(super) fn run(
             let send_distance = session.send_distance();
             if let Some(request) = slot.kick_message() {
                 if session.disconnect_player(&request.cause, &request.reason)? {
-                    return Ok(());
+                    return Err(SessionError::Disconnect(request.cause.clone()));
                 }
                 slot.cancel_kick();
             }
             player.reply_tag_queries(&session);
             for packet in slot.take_channel_packets() {
                 session.conn.send(packet.id, &packet.payload)?;
+                if matches!(packet.id, 81 | 82) {
+                    ConfigurationTasks::track_pack(
+                        &mut session.pending_packs,
+                        packet.id == 82,
+                        &packet.payload,
+                    );
+                }
             }
             let conn = &mut *session.conn;
             // A peer may publish while this connection is still joining.
@@ -1569,9 +1592,9 @@ pub(super) fn run(
                 if session
                     .disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)?
                 {
-                    return Ok(());
+                    return Err(SessionError::Disconnect("disconnect.timeout".into()));
                 }
-                keepalive.handoff();
+                keepalive.restart_timeout(start.elapsed().as_nanos() as i64);
             }
             let idle_minutes = slot.roster.limits.idle_minutes();
             if idle_minutes > 0
@@ -1583,7 +1606,7 @@ pub(super) fn run(
                     "IDLING",
                     &chat::translated("multiplayer.disconnect.idling", false)?,
                 )? {
-                    return Ok(());
+                    return Err(SessionError::Disconnect("disconnect.idling".into()));
                 }
             }
             let poll_interval = if !player.watching_credits()
@@ -1615,12 +1638,38 @@ pub(super) fn run(
                 {
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
+            }
+            let remaining = keepalive.remaining(start.elapsed().as_nanos() as i64);
+            if remaining.is_zero() {
+                continue;
             }
             conn.stream()
                 .socket()
-                .set_read_timeout(Some(Duration::from_secs(15)))?;
-            let packet = conn.receive()?;
+                .set_read_timeout(Some(remaining.min(Duration::from_secs(15))))?;
+            let packet = conn.receive().map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unexpected EOF while reading or decoding a play frame",
+                    )
+                } else {
+                    error
+                }
+            })?;
+            if keepalive
+                .remaining(start.elapsed().as_nanos() as i64)
+                .is_zero()
+            {
+                continue;
+            }
+            if SERVERBOUND_TEMPLATE.by_id(packet.id as i32).is_none() {
+                session.packet_diagnostics.rejected(
+                    PacketOutcome::Ignored,
+                    format_args!("unknown game packet {}", packet.id),
+                );
+                continue;
+            }
             if packet.id == 28 {
                 let id = i64::from_be_bytes(
                     packet
@@ -1628,18 +1677,12 @@ pub(super) fn run(
                         .try_into()
                         .map_err(|_| invalid("invalid keepalive response"))?,
                 );
-                match keepalive.reply(start.elapsed().as_nanos() as i64, id) {
-                    Reply::Accepted => slot.set_latency(keepalive.latency_ms()),
-                    Reply::Ignored => {}
-                    Reply::Unexpected | Reply::OutOfOrder => {
-                        if session.disconnect_player(
-                            "TIMEOUT",
-                            &chat::translated("disconnect.timeout", false)?,
-                        )? {
-                            return Ok(());
-                        }
-                        keepalive.handoff();
-                    }
+                if keepalive.reply(start.elapsed().as_nanos() as i64, id) == Reply::Accepted {
+                    slot.set_latency(keepalive.latency_ms());
+                } else {
+                    session
+                        .packet_diagnostics
+                        .rejected(PacketOutcome::Ignored, "unmatched keep-alive response");
                 }
             } else if packet.id == 38 {
                 // Ping requests use the same listener while the player watches credits.
@@ -1681,16 +1724,28 @@ pub(super) fn run(
     let world = session.world;
     player.quit_ride(world);
     session.level_time.sleep_leave(session.slot.id);
-    let menu_closed = player.disconnect_plugin_menu(&mut session);
-    let closed = player
-        .leave_bed(&mut session, beds::Wake::Disconnect)
-        .and(player.release_openers(&session));
+    SessionError::cleanup(
+        &mut result,
+        "close plugin menu",
+        player.disconnect_plugin_menu(&mut session),
+    );
+    SessionError::cleanup(
+        &mut result,
+        "leave bed",
+        player.leave_bed(&mut session, beds::Wake::Disconnect),
+    );
+    SessionError::cleanup(
+        &mut result,
+        "release openers",
+        player.release_openers(&session),
+    );
     player.ender.close();
     player.stats.drain(&session);
-    // A late event must not prevent the player checkpoint on disconnect.
-    let closed = menu_closed
-        .and(closed)
-        .and(player.advance_owner_events(&mut session));
+    SessionError::cleanup(
+        &mut result,
+        "advance owner events",
+        player.advance_owner_events(&mut session),
+    );
     player.stats.custom(&session, "minecraft:leave_game", 1);
     slot.notify_quit();
     slot.receive_experience(&mut player.experience, &mut player.xp_delay);
@@ -1701,14 +1756,29 @@ pub(super) fn run(
     player.ender.seal();
     player.stats.seal();
     slot.receive_spawnpoint(&mut player.life.respawn, true);
-    player.save_vehicle(world, &mut data)?;
-    player.save_plugin_profile(&world.players, &mut data, registry)?;
-    slot.notify_saved(false);
-    player.park_ride(world, &data)?;
-    slot.notify_saved(true);
-    checkpoints.saved_on_exit();
-    session.world.save_chunks()?;
-    result.and(closed)
+    let vehicle_saved = SessionError::cleanup(
+        &mut result,
+        "save vehicle",
+        player.save_vehicle(world, &mut data),
+    );
+    let profile_saved = SessionError::cleanup(
+        &mut result,
+        "save player profile",
+        player.save_plugin_profile(&world.players, &mut data, registry),
+    );
+    if profile_saved {
+        slot.notify_saved(false);
+    }
+    if vehicle_saved && profile_saved {
+        if SessionError::cleanup(&mut result, "park ride", player.park_ride(world, &data)) {
+            slot.notify_saved(true);
+            checkpoints.saved_on_exit();
+        }
+    } else {
+        player.release_ride(world);
+    }
+    SessionError::cleanup(&mut result, "save chunks", session.world.save_chunks());
+    SessionError::finish(result)
 }
 
 impl<'a> Session<'a> {
@@ -1827,6 +1897,8 @@ impl<'a> Session<'a> {
         self.view = view;
         self.lights.clear();
         self.revisions.clear();
+        self.core_refresh.clear();
+        self.core_retry_at = None;
         Ok(true)
     }
 }

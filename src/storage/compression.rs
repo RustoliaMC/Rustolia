@@ -94,7 +94,10 @@ fn inflate(bytes: &[u8], limit: usize) -> io::Result<Vec<u8>> {
         let n = end - result.len();
         result.extend_from_slice(&buffer[..n]);
         if status == Status::StreamEnd {
-            if decoder.total_in() as usize != bytes.len() {
+            if bytes[decoder.total_in() as usize..]
+                .iter()
+                .any(|&byte| byte != 0)
+            {
                 return Err(invalid("trailing bytes after zlib stream"));
             }
             return Ok(result);

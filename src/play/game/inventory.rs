@@ -1,6 +1,6 @@
 use super::*;
+use crate::menu::Menu;
 use crate::menu::inventory_index as menu_index;
-use crate::menu::read_patch;
 use crate::menu::write_hand_stack;
 use crate::play::roster::Equipment;
 
@@ -26,21 +26,9 @@ impl Player {
             return Ok(());
         }
         let id = varint(&mut data, 5)?;
-        let meta = session
-            .registry
-            .item_metadata(id)
-            .ok_or_else(|| invalid("unknown creative item"))?;
-        let name = session.registry.name("minecraft:item", id).unwrap();
-        // The delimited patch can replace the prototype stack size.
-        // read_patch validates the effective limit after decoding.
-        if !meta.enabled || count > 99 || name == "minecraft:air" {
-            // Leave the authoritative stack intact and undo the client's prediction.
+        let Some(stack) = Menu::creative_stack(session.registry, id, count, data) else {
             return self.send_slot(session.conn, session.registry, slot);
-        }
-        let mut stack = Item::new(name, count as u8)?;
-        if !read_patch(data, session.registry, &mut stack)? {
-            return self.send_slot(session.conn, session.registry, slot);
-        }
+        };
         if (36..=39).contains(&slot)
             && let Some(tables) = session.armor
         {

@@ -288,6 +288,14 @@ impl Publication {
                 .beacon_update(pos)
                 .ok()
                 .map(|tag| (crate::chunk::BEACON, tag))
+        } else if *state.name() == "minecraft:end_gateway" {
+            loaded
+                .chunk
+                .read()
+                .unwrap()
+                .gateway_update(pos)
+                .ok()
+                .map(|tag| ("minecraft:end_gateway", tag))
         } else if *state.name() == "minecraft:spawner" {
             loaded
                 .chunk
@@ -398,6 +406,33 @@ fn large_publication_keeps_owner_order_and_only_visible_changes() -> io::Result<
         assert_eq!(got, visible);
         assert_eq!(view.changes()?.count(), 0);
     }
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn overflow_resubscribes_before_snapshot_and_delivers_later_revisions() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let (mut view, _) = world.watch(CENTER)?;
+    let pos = [CENTER.x * 16, 70, CENTER.z * 16];
+    let stone = BlockState::new("minecraft:stone");
+    let air = BlockState::new("minecraft:air");
+    for i in 0..=MESSAGES {
+        let state = if i % 2 == 0 { &stone } else { &air };
+        world.edit(&view, pos, Some(state.clone()))?;
+    }
+
+    assert!(view.resubscribe_blocks());
+    let snapshot = view.chunk(CENTER).unwrap();
+    assert_eq!(snapshot.block(pos[0], pos[1], pos[2]), Some(&stone));
+    assert_eq!(view.block_changes().count(), 0);
+    world.edit(&view, pos, Some(air.clone()))?;
+    assert!(!view.resubscribe_blocks());
+    let changes = view.block_changes().collect::<Vec<_>>();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].state, air);
+    assert_eq!(changes[0].revision, snapshot.block_revision() + 1);
     executor.shutdown().unwrap();
     Ok(())
 }

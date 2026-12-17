@@ -1392,7 +1392,7 @@ impl Drop for Window {
 }
 
 impl Window {
-    fn subscribe(self: Arc<Self>, biome_revision: u64) -> (View, Vec<Arc<ChunkData>>) {
+    fn block_inbox(&self) -> (Arc<Watch>, watchers::Inbox) {
         let (tx, updates) = watchers::channel();
         let watch = Arc::new(Watch {
             updates: tx,
@@ -1403,6 +1403,11 @@ impl Window {
             peers.retain(|peer| peer.strong_count() > 0);
             peers.push(Arc::downgrade(&watch));
         }
+        (watch, updates)
+    }
+
+    fn subscribe(self: Arc<Self>, biome_revision: u64) -> (View, Vec<Arc<ChunkData>>) {
+        let (watch, updates) = self.block_inbox();
         // Subscribe before reading. Any update already reflected in these
         // immutable snapshots is filtered by the per-chunk revision at send.
         let center = self.center;
@@ -1467,11 +1472,24 @@ impl View {
             .cloned()
     }
 
-    pub fn changes(&self) -> io::Result<impl Iterator<Item = Change> + '_> {
-        if self.watch.overflow.load(Ordering::Acquire) {
-            return Err(invalid("client fell behind block updates"));
+    /// Replace only the block subscription, retaining the view and its tickets.
+    /// The new receiver is registered before the caller captures snapshots.
+    pub(super) fn resubscribe_blocks(&mut self) -> bool {
+        if !self.watch.overflow.load(Ordering::Acquire) {
+            return false;
         }
-        Ok(self.updates.changes())
+        (self.watch, self.updates) = self.window.block_inbox();
+        true
+    }
+
+    pub(super) fn block_changes(&self) -> impl Iterator<Item = Change> + '_ {
+        self.updates.changes()
+    }
+
+    #[cfg(test)]
+    pub fn changes(&self) -> io::Result<impl Iterator<Item = Change> + '_> {
+        assert!(!self.watch.overflow.load(Ordering::Acquire));
+        Ok(self.block_changes())
     }
 }
 

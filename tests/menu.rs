@@ -101,7 +101,9 @@ fn expansion_and_ender_chest_permissions_keep_hidden_storage_distinct() {
     );
     assert_eq!(menu::decode_close(&[0x80, 1]).unwrap(), 128);
     assert_eq!(menu::decode_close(&[0]).unwrap(), 0);
-    for invalid in [&[][..], &[1, 0], &[0x80, 2]] {
+    assert_eq!(menu::decode_close(&[0x80, 2]).unwrap(), 256);
+    assert_eq!(menu::decode_close(&[255, 255, 255, 255, 15]).unwrap(), -1);
+    for invalid in [&[][..], &[1, 0], &[0x80]] {
         assert!(menu::decode_close(invalid).is_err());
     }
 }
@@ -179,7 +181,7 @@ fn predicted_items_never_create_stacks_and_packet_collection_limits_are_checked(
     trailing.push(0);
     assert!(Click::decode(&trailing, registry).is_err());
     for bad in [
-        &[0, 0, 0, 9, 0, 0, 129, 1][..],
+        &[0, 0, 0, 9, 0, 0, 129, 2][..],
         &[0, 0, 0, 9, 0, 0, 0, 1, 1, 1, 129, 2],
         &[0, 0, 0, 9, 0, 0, 0, 1, 1, 1, 0, 129, 2],
     ] {

@@ -54,6 +54,22 @@ pub(in crate::play) enum Source {
     Plugin([f64; 3], bool),
 }
 
+/// An unpublished batch for a menu edit with its own commit checks.
+#[must_use]
+pub(in crate::play) struct PreparedMenuDrops<'a> {
+    ground: &'a Ground,
+    batch: Vec<GroundItem>,
+}
+
+impl PreparedMenuDrops<'_> {
+    pub(in crate::play) fn publish(mut self, count: usize) {
+        // A merchant listener can stop a repeated throw after a prefix.
+        debug_assert!(count <= self.batch.len());
+        self.batch.truncate(count);
+        self.ground.publish(self.batch);
+    }
+}
+
 #[derive(Default)]
 struct State {
     slices: slices::Slices,
@@ -859,6 +875,32 @@ impl World {
         since: u64,
     ) -> Snapshot {
         self.ground.get().unwrap().snapshot(area, since)
+    }
+
+    /// Prepare while the view pins the destination. Publish on the same
+    /// connection after the menu's owner accepts its staged edit.
+    pub(in crate::play) fn prepare_menu_drops(
+        &self,
+        view: &View,
+        slot: &roster::Slot,
+        source: Thrower,
+        items: Vec<Item>,
+    ) -> io::Result<PreparedMenuDrops<'_>> {
+        if source.uuid != slot.profile_id {
+            return Err(invalid("drop source does not match player"));
+        }
+        let center = view.center;
+        let batch = self.ground_call(view, Some(slot), move |ground, chunks, claim| {
+            let batch = ground.prepare(chunks, Source::Player(source), items)?;
+            if batch.iter().any(|drop| !visible(center, drop.chunk())) {
+                return Err(invalid("drop outside player view"));
+            }
+            claim.respond(batch)
+        })?;
+        Ok(PreparedMenuDrops {
+            ground: self.ground.get().expect("ground installed"),
+            batch,
+        })
     }
 
     pub(in crate::play) fn drop_stacks(

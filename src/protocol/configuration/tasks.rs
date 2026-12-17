@@ -2,7 +2,7 @@
 use super::prompt;
 use crate::properties::ServerProperties;
 use crate::protocol::{custom, invalid, name_uuid};
-use std::{fs, io, path::Path};
+use std::{collections::VecDeque, fs, io, path::Path};
 
 #[derive(Clone, Default)]
 pub struct ConfigurationTasks {
@@ -23,6 +23,63 @@ impl ConfigurationTasks {
             pack: ResourcePack::from_properties(properties),
             bug_link: custom::bug_link(&properties.bug_report_link),
         })
+    }
+
+    pub(crate) fn pack_response(data: &[u8]) -> io::Result<Option<([u8; 16], u8)>> {
+        match custom::pack_status(data) {
+            Ok(response) => Ok(Some(response)),
+            Err(error) => {
+                // An unknown action is an extension if the UUID and action
+                // still form a complete response.
+                if let Some((_, mut action)) = data.split_first_chunk::<16>()
+                    && crate::protocol::varint(&mut action, 5).is_ok_and(|id| id > 7)
+                    && action.is_empty()
+                {
+                    return Ok(None);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn track_pack(pending: &mut VecDeque<([u8; 16], u8)>, push: bool, payload: &[u8]) {
+        if push {
+            let Some((id, _)) = payload.split_first_chunk::<16>() else {
+                return;
+            };
+            pending.retain(|(uuid, _)| uuid != id);
+            if pending.len() == 4096 {
+                pending.pop_front();
+            }
+            pending.push_back((*id, 0));
+        } else if let [0] = payload {
+            pending.clear();
+        } else if let Some((&1, rest)) = payload.split_first()
+            && let Ok(id) = <&[u8; 16]>::try_from(rest)
+        {
+            pending.retain(|(uuid, _)| uuid != id);
+        }
+    }
+
+    pub(crate) fn accept_pack_response(
+        pending: &mut VecDeque<([u8; 16], u8)>,
+        id: [u8; 16],
+        action: u8,
+    ) -> bool {
+        let Some(index) = pending.iter().position(|(uuid, _)| *uuid == id) else {
+            return false;
+        };
+        if matches!(action, 3 | 4) {
+            let (_, seen) = &mut pending[index];
+            let flag = 1 << action;
+            if *seen & flag != 0 {
+                return false;
+            }
+            *seen |= flag;
+        } else {
+            pending.remove(index);
+        }
+        true
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -127,6 +184,7 @@ impl ResourcePack {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PackReply {
+    Ignore,
     Wait,
     Finish,
     Disconnect,
@@ -134,27 +192,31 @@ pub(super) enum PackReply {
 
 #[cfg(test)]
 fn response(pack: Option<&ResourcePack>, data: &[u8]) -> io::Result<PackReply> {
-    let (id, action) = custom::pack_status(data)?;
-    Ok(pack_reply(pack, id, action))
+    Ok(
+        ConfigurationTasks::pack_response(data)?.map_or(PackReply::Ignore, |(id, action)| {
+            pack_reply(pack, id, action)
+        }),
+    )
 }
 
 pub(super) fn pack_reply(pack: Option<&ResourcePack>, id: [u8; 16], action: u8) -> PackReply {
-    // The common listener disconnects on a required decline before the
-    // configuration listener checks the UUID against its own current task.
-    match pack {
-        Some(pack) if action == 1 && pack.required => PackReply::Disconnect,
-        Some(pack) if id == pack.id && !matches!(action, 3 | 4) => PackReply::Finish,
-        _ => PackReply::Wait,
+    let Some(pack) = pack.filter(|pack| pack.id == id) else {
+        return PackReply::Ignore;
+    };
+    match action {
+        1 if pack.required => PackReply::Disconnect,
+        3 | 4 => PackReply::Wait,
+        _ => PackReply::Finish,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use PackReply::{Disconnect, Finish, Wait};
+    use PackReply::{Disconnect, Finish, Ignore, Wait};
 
     #[test]
-    fn terminal_status_requires_the_offered_id_but_required_declines_always_kick() {
+    fn required_decline_and_terminal_status_require_the_offered_id() {
         for required in [false, true] {
             let pack = ResourcePack {
                 id: [4; 16],
@@ -171,24 +233,59 @@ mod tests {
                 };
                 assert_eq!(response(Some(&pack), &status).unwrap(), expected);
                 status[8] ^= 1;
-                let foreign = if action == 1 && required {
-                    Disconnect
-                } else {
-                    Wait
-                };
-                assert_eq!(response(Some(&pack), &status).unwrap(), foreign);
-                assert_eq!(response(None, &status).unwrap(), Wait);
+                assert_eq!(response(Some(&pack), &status).unwrap(), Ignore);
+                assert_eq!(response(None, &status).unwrap(), Ignore);
             }
         }
-        for status in [
-            vec![0; 15],
-            vec![0; 16],
-            vec![8; 17],
-            vec![0; 18],
-            vec![128; 17],
-        ] {
+        for status in [vec![0; 15], vec![0; 16], vec![0; 18], vec![128; 17]] {
             assert!(response(None, &status).is_err());
         }
+    }
+
+    #[test]
+    fn pack_responses_ignore_unknown_actions_and_are_idempotent_per_offer() {
+        assert_eq!(response(None, &[8; 17]).unwrap(), Ignore);
+        let mut pending = VecDeque::new();
+        let first = [1; 16];
+        let second = [2; 16];
+        ConfigurationTasks::track_pack(&mut pending, true, &first);
+        ConfigurationTasks::track_pack(&mut pending, true, &second);
+        assert!(!ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            [3; 16],
+            1
+        ));
+        assert!(ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            first,
+            3
+        ));
+        assert!(ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            first,
+            4
+        ));
+        assert!(!ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            first,
+            3
+        ));
+        assert!(ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            first,
+            0
+        ));
+        assert!(!ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            first,
+            1
+        ));
+        ConfigurationTasks::track_pack(&mut pending, false, &[0]);
+        assert!(!ConfigurationTasks::accept_pack_response(
+            &mut pending,
+            second,
+            0
+        ));
     }
 
     #[test]

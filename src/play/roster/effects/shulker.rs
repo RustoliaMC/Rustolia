@@ -51,7 +51,7 @@ impl PlayerEntities {
                 continue;
             }
             let mut pending = peer.effects.1.shulker.pending.lock().unwrap();
-            if pending.len() <= CAPACITY {
+            if impact_room(&pending, "shulker pushes") {
                 pending.push(Push {
                     strip,
                     delta,
@@ -71,9 +71,6 @@ impl Receiver {
         let inbox = self.0.borrow();
         let pending = if inbox.1.shulker.active.load(Ordering::Acquire) {
             let mut queue = inbox.1.shulker.pending.lock().unwrap();
-            if queue.len() > CAPACITY {
-                return Err(invalid("client fell behind moving shulker lids"));
-            }
             inbox.1.shulker.active.store(false, Ordering::Release);
             std::mem::take(&mut *queue)
         } else {
@@ -124,7 +121,7 @@ impl PlayerEntities {
             }
             let inbox = &peer.effects.1.shulker;
             let mut pending = inbox.pistons.lock().unwrap();
-            if pending.len() <= CAPACITY {
+            if impact_room(&pending, "piston pushes") {
                 pending.push(PistonPush {
                     sweep: shared
                         .get_or_insert_with(|| Arc::new(sweep.clone()))
@@ -157,9 +154,6 @@ impl Receiver {
         let pushes = &inbox.1.shulker;
         let pending = {
             let mut queue = pushes.pistons.lock().unwrap();
-            if queue.len() > CAPACITY {
-                return Err(invalid("client fell behind piston motion"));
-            }
             pushes.piston_active.store(false, Ordering::Release);
             std::mem::take(&mut *queue)
         };

@@ -19,21 +19,23 @@ impl ChunkIds for RegistrySnapshot {
     }
     fn block_id(&self, state: &BlockState) -> Option<u32> {
         let name = state.name().to_string_lossy();
-        let Some(properties) = state.properties() else {
-            return self.default_block_state(&name);
+        let id = if let Some(properties) = state.properties() {
+            let strings: Vec<_> = properties
+                .iter()
+                .filter_map(|(key, value)| match value {
+                    Tag::String(value) => Some((key.to_string_lossy(), value.to_string_lossy())),
+                    _ => None,
+                })
+                .collect();
+            let pairs: Vec<_> = strings
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            self.resolve_block_state_id(&name, &pairs)
+        } else {
+            self.default_block_state(&name)
         };
-        let mut strings = Vec::with_capacity(properties.len());
-        for (key, value) in properties.iter() {
-            let Tag::String(value) = value else {
-                return None;
-            };
-            strings.push((key.to_string_lossy(), value.to_string_lossy()));
-        }
-        let pairs = strings
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect::<Vec<_>>();
-        self.block_state_id(&name, &pairs)
+        id.or_else(|| self.default_block_state("minecraft:air"))
     }
 
     fn block_entity_id(&self, name: &str) -> Option<u32> {
@@ -55,6 +57,7 @@ impl ChunkIds for RegistrySnapshot {
     }
     fn biome_id(&self, name: &str) -> Option<u32> {
         self.id("minecraft:worldgen/biome", name)
+            .or_else(|| self.id("minecraft:worldgen/biome", "minecraft:plains"))
     }
     fn block_bits(&self) -> u8 {
         bits(self.block_states().len())
@@ -64,5 +67,33 @@ impl ChunkIds for RegistrySnapshot {
             self.entries("minecraft:worldgen/biome")
                 .map_or(0, <[_]>::len),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::terrain_registry;
+
+    #[test]
+    fn chunk_ids_use_registry_defaults_for_unrecognized_names_and_properties() {
+        let registry = terrain_registry(&["minecraft:stone"]);
+        let stone = BlockState::new("minecraft:stone").with_property("legacy", "true");
+        assert_eq!(
+            registry.block_id(&stone),
+            registry.default_block_state("minecraft:stone")
+        );
+        assert_eq!(
+            registry.block_id(&BlockState::new("mod:unknown")),
+            registry.default_block_state("minecraft:air")
+        );
+        assert_eq!(
+            registry.biome_id("mod:unknown"),
+            registry.biome_id("minecraft:plains")
+        );
+        assert_eq!(
+            registry.block_state_id("minecraft:stone", &[("legacy", "true")]),
+            None
+        );
     }
 }

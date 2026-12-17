@@ -38,7 +38,7 @@ impl Login<'_> {
             }
             ConfigurationRequest::Cookie(key, value) => {
                 if !self.slot.take_cookie(&key) {
-                    return Err(invalid("unexpected configuration cookie"));
+                    return Ok(Vec::new());
                 }
                 ConfigureEvent::Cookie(key, value)
             }
