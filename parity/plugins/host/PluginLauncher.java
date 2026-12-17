@@ -61,7 +61,7 @@ public final class PluginLauncher extends LiveHost {
     private final CountDownLatch stop = new CountDownLatch(1);
     private final CountDownLatch finished = new CountDownLatch(1);
     // The native global scheduler requires an owner even for host work.
-    private final Plugin consoleOwner = mock(Plugin.class);
+    private final Plugin consoleOwner = mock(Plugin.class, withSettings().stubOnly());
     private final PluginSet plugins;
     private final boolean probeApi = "1".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
     private final boolean probeAdmission = "admission".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));

@@ -3,9 +3,9 @@ import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
@@ -19,17 +19,20 @@ import org.bukkit.plugin.Plugin;
  * executors before releasing the native server handles.
  */
 final class PluginAsyncScheduler implements AsyncScheduler, AutoCloseable {
+    private static final int MAX_WORKERS = Math.clamp(
+        Runtime.getRuntime().availableProcessors() * 4L, 16, 64);
     private final Set<Task> tasks = ConcurrentHashMap.newKeySet();
     private final ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1,
         Thread.ofPlatform().name("Folia Async Scheduler Thread Timer").daemon().priority(Thread.NORM_PRIORITY + 1).factory());
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
-        Math.max(4, Runtime.getRuntime().availableProcessors() / 2), Integer.MAX_VALUE, 30, TimeUnit.SECONDS,
-        new SynchronousQueue<>(), Thread.ofPlatform().name("Folia Async Scheduler Thread #", 1)
+        MAX_WORKERS, MAX_WORKERS, 30, TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>(), Thread.ofPlatform().name("Folia Async Scheduler Thread #", 1)
             .daemon().priority(Thread.NORM_PRIORITY - 1).factory());
     private boolean closed;
 
     PluginAsyncScheduler() {
         timer.setRemoveOnCancelPolicy(true);
+        workers.allowCoreThreadTimeOut(true);
     }
 
     @Override public ScheduledTask runNow(Plugin plugin, Consumer<ScheduledTask> task) {
