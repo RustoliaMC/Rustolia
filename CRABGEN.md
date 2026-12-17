@@ -307,8 +307,12 @@ The second test retires and recreates an empty holder during a forced
 request, adds a second pin one chunk east and withdraws the first.
 An urgent overlapping request edits the target. Both windows together
 must produce 30 decorated columns from 90 inputs and retain the edit
-after the last holder retires. A pin withdrawal can allow in-flight work
-to finish. Replacing an already published edited holder remains open.
+after the last pin retires. The test reacquires the edited column with
+generation disabled in the same mount. It verifies region ownership,
+unchanged input and decoration counts, a second retirement and the edit
+on disk. A pin withdrawal can allow in-flight work to finish. The
+[separate publication test](#replacement-after-activation-planning)
+replaces a populated neighbor between planning and commit.
 
 For the pre-decoration comparison, capture `pilot negative square zero`
 with the [stock probe](https://github.com/RustoliaMC/CrabGen/blob/561091f0d814ea7b7954603e3b71d732123d4096/docs/project/reference-26.3.md).

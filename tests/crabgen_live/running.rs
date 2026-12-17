@@ -178,7 +178,21 @@ fn overlapping_demand_survives_withdrawal_and_empty_holder_replacement() -> io::
         eprintln!("Replaced holder: {before:?} -> {replaced:?} -> {done:?}");
         assert_eq!(access.plugin_chunk_ticket(EAST, 2, false), Some(true));
         live.unload(TARGET).map_err(io::Error::other)?;
-        wait_for("the final holder to retire", || {
+        wait_for("the populated holder to retire", || {
+            live.chunk_state(TARGET).is_none()
+        });
+        assert!(!access.is_chunk_loaded(TARGET.x, TARGET.z));
+        assert!(access.is_chunk_generated(TARGET));
+
+        // Reacquire the edited chunk in the same mount with generation
+        // disabled. The callback must still run on the owning region.
+        let start = Instant::now();
+        on_owner(access, None)?;
+        let reload = metrics(access);
+        assert_eq!(reload.terrain_inputs, done.terrain_inputs);
+        assert_eq!(reload.decorated_chunks, done.decorated_chunks);
+        eprintln!("Populated holder reacquired in {:?}", start.elapsed());
+        wait_for("the reacquired holder to retire", || {
             live.chunk_state(TARGET).is_none()
         });
         Ok(())
