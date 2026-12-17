@@ -29,9 +29,28 @@ pub(in crate::play) fn resolve(
     sender: Option<(&str, PlayerLocation)>,
     command: Execute,
 ) -> Result<Resolved, Reply> {
+    let rotation = sender.map_or([0.; 2], |(_, pose)| pose.rotation);
+    resolve_source(world, roster, sender, rotation, command)
+}
+
+pub(in crate::play) fn resolve_rotated(
+    world: &World,
+    roster: &Roster,
+    rotation: [f32; 2],
+    command: Execute,
+) -> Result<Resolved, Reply> {
+    resolve_source(world, roster, None, rotation, command)
+}
+
+fn resolve_source(
+    world: &World,
+    roster: &Roster,
+    sender: Option<(&str, PlayerLocation)>,
+    mut rotation: [f32; 2],
+    command: Execute,
+) -> Result<Resolved, Reply> {
     let mut level = world.dimension();
     let mut origin = command.origin;
-    let mut rotation = sender.map_or([0.; 2], |(_, pose)| pose.rotation);
     let mut actor = sender.map(|(name, pose)| Entity {
         name: name.to_owned(),
         level,

@@ -1251,6 +1251,7 @@ pub(super) fn run(
         let mut cushions = tracking::cushions::Tracker::default();
         let mut paintings = tracking::paintings::Tracker::default();
         let mut stands = tracking::stands::Tracker::default();
+        let mut displays = tracking::displays::Tracker::default();
         let mut bullets = tracking::bullets::Tracker::default();
         let mut last_teleport = player.teleport;
         loop {
@@ -1279,6 +1280,7 @@ pub(super) fn run(
                 cushions = Default::default();
                 paintings = Default::default();
                 stands = Default::default();
+                displays = Default::default();
                 bullets = Default::default();
                 dragon.reset(session.conn)?;
                 raid.reset(&mut session)?;
@@ -1447,6 +1449,7 @@ pub(super) fn run(
                 crystals.sync(&mut session, &player)?;
                 frames.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
                 stands.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
+                displays.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
                 viewer.sync(&mut session, &player, map_tick, frames.maps())?;
                 let shots = session.world.shot_snapshot(session.tracking_view());
                 thrown.sync(&mut session, &player, &shots)?;

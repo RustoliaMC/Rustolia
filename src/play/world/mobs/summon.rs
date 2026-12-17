@@ -3,7 +3,7 @@
 //! skips finalizeSpawn, including jockey, variant and equipment rolls.
 mod data;
 mod identity;
-mod objects;
+pub(super) mod objects;
 
 use super::store::JavaTree;
 use super::*;
@@ -32,7 +32,7 @@ impl SummonOutcome {
     }
 }
 
-fn number(value: &Tag) -> io::Result<f64> {
+pub(super) fn number(value: &Tag) -> io::Result<f64> {
     let value = match *value {
         Tag::Byte(n) => f64::from(n),
         Tag::Short(n) => f64::from(n),
@@ -536,6 +536,20 @@ impl Simulation {
     ) -> io::Result<SummonOutcome> {
         let uuid = identity::take(&mut fields)?;
         let key = pose.chunk();
+        if displays::DisplayKind::from_id(name).is_some() {
+            let actor = objects::display(
+                self,
+                name,
+                pose,
+                uuid.map_or_else(identity::fresh, Ok)?,
+                fields,
+            )?;
+            return self.publish_summon(ground, uuid, None, || {
+                let id = actor.id;
+                self.insert_display(actor);
+                Ok(SummonOutcome::Spawned(id))
+            });
+        }
         if matches!(name, "minecraft:item" | "minecraft:experience_orb") {
             let drops = ground.ok_or_else(|| invalid("item simulation unavailable"))?;
             return self.publish_summon(ground, uuid, None, || {
@@ -727,5 +741,21 @@ fn wave_4b_species_are_available_to_summon_commands() {
         "minecraft:mannequin",
     ] {
         assert!(can_summon(species), "{species}");
+    }
+}
+
+impl Simulation {
+    pub(super) fn import_spawner_cart_mob(
+        &self,
+        kind: Kind,
+        pose: EntityPose,
+        mut fields: Compound,
+    ) -> io::Result<Mob> {
+        let uuid = identity::take(&mut fields)?;
+        for key in ["id", "Pos", "Rotation", "Passengers"] {
+            fields.remove(key);
+        }
+        gear(&mut fields, &self.registry)?;
+        self.summon_mob(kind, pose, &fields, uuid)
     }
 }

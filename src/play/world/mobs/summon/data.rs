@@ -314,7 +314,15 @@ impl Simulation {
             return Ok(());
         }
         if objects::vehicle(t.kind).is_some() {
-            editable(old, &data, VEHICLE_FIELDS)?;
+            let mut vehicle_fields = VEHICLE_FIELDS.to_vec();
+            match t.kind {
+                Boat::COMMAND_CART => {
+                    vehicle_fields.extend_from_slice(boats::command_cart::COMMAND_FIELDS)
+                }
+                Boat::SPAWNER_CART => vehicle_fields.extend(boats::spawner_cart::spawner_fields()),
+                _ => (),
+            }
+            editable(old, &data, &vehicle_fields)?;
             let mut list = self.boats.lock().unwrap();
             let boat = list
                 .get_mut(&key)
@@ -328,7 +336,7 @@ impl Simulation {
                 return Err(invalid(UNSUPPORTED));
             }
             let mut next = boat.clone();
-            objects::load_vehicle(self, &mut next, subset(&data, VEHICLE_FIELDS))?;
+            objects::load_vehicle(self, &mut next, subset(&data, &vehicle_fields))?;
             *boat = next;
             return Ok(());
         }

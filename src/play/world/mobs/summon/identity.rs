@@ -87,7 +87,7 @@ impl Simulation {
                 if self.$name.lock().unwrap().values().any(|g|g.iter().any(|m|m.uuid==uuid)) {return true;}
             )*}
         }
-        grouped!(boats, stands, falls, bullets, eyes, tnt);
+        grouped!(boats, stands, displays, falls, bullets, eyes, tnt);
         if self
             .cushions
             .lock()

@@ -1,32 +1,26 @@
 //! Vanilla boat and raft entity types encode the material in their ID.
 //! AbstractBoat saves a leash holder UUID or knot position. Its player
 //! seats belong to the live connections.
+use super::super::displays;
 use super::*;
 use crate::auxiliary::EntityRecord;
 use crate::loot::treasure::{ChestRoll, ChestTable};
 use crate::player_data::Item;
+use crate::registry::RegistrySnapshot;
 
 const MINESHAFT: &str = "minecraft:chests/abandoned_mineshaft";
 
 impl Boat {
-    pub(in crate::play::world::mobs) fn read_display(
-        tag: Option<&Tag>,
-    ) -> io::Result<Option<Arc<crate::chunk::BlockState>>> {
-        use crate::chunk::BlockState;
-        let state = match tag {
-            None => return Ok(None),
-            Some(Tag::String(id)) => BlockState::new(id.clone()),
-            Some(Tag::Compound(fields))
-                if fields.len() == 2
-                    && fields.get("id").is_some()
-                    && fields.get("properties").is_some() =>
-            {
-                BlockState::from_nbt(fields.clone())
-                    .map_err(|_| invalid("invalid minecart display block"))?
-            }
-            _ => return Err(invalid("invalid minecart display state")),
-        };
-        Ok(Some(Arc::new(state)))
+    pub(in crate::play::world::mobs) fn resolve_display(
+        &mut self,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        self.display = self
+            .display_tag
+            .as_deref()
+            .map(|tag| displays::block_state(tag, registry).map(|(state, _)| Arc::new(state)))
+            .transpose()?;
+        Ok(())
     }
 
     pub(in crate::play::world::mobs) fn cart_loot(fields: &Compound) -> io::Result<ChestRoll> {
@@ -57,7 +51,14 @@ impl Boat {
         let kind = Boat::saved_kind(&record.id).ok_or_else(|| invalid("unsupported boat type"))?;
         // Recreate transient paddle, bubble and damage state at defaults.
         let mut boat = Boat::new(id, record.uuid, kind, record.pose);
-        boat.name = Boat::read_name(fields.get("CustomName"))?;
+        if kind != Boat::COMMAND_CART {
+            boat.name = Boat::read_name(fields.get("CustomName"))?;
+        }
+        if matches!(kind, Boat::COMMAND_CART | Boat::SPAWNER_CART) {
+            let mut special = fields.clone();
+            boat.load_command_cart(&mut special)?;
+            boat.load_spawner_cart(&mut special)?;
+        }
         boat.name_visible = record.state.custom_name_visible;
         boat.fire_ticks = i16::try_from(record.state.fire_ticks)
             .map_err(|_| invalid("invalid vehicle fire ticks"))?;
@@ -86,7 +87,7 @@ impl Boat {
             boat.load_charge(fields)?;
         }
         if boat.is_cart() {
-            boat.display = Boat::read_display(fields.get("DisplayState"))?;
+            boat.display_tag = fields.get("DisplayState").cloned().map(Arc::new);
             if let Some(&Tag::Int(offset)) = fields.get("DisplayOffset") {
                 boat.display_offset = offset;
             }
@@ -170,8 +171,8 @@ fn save(boat: &Boat) -> io::Result<Compound> {
         link.save(&mut fields);
     }
     if boat.is_cart() {
-        if let Some(display) = boat.display.as_deref() {
-            fields.insert("DisplayState", display.clone().into_tag());
+        if let Some(display) = boat.display_tag.as_deref() {
+            fields.insert("DisplayState", display.clone());
         }
         if boat.display_offset != Boat::default_offset(boat.kind) {
             fields.insert("DisplayOffset", Tag::Int(boat.display_offset));
@@ -187,6 +188,8 @@ fn save(boat: &Boat) -> io::Result<Compound> {
     }
     boat.save_engine(&mut fields)?;
     boat.save_charge(&mut fields)?;
+    boat.save_command_cart(&mut fields);
+    boat.save_spawner_cart(&mut fields);
     if let Some(loot) = boat.loot {
         if boat.kind != Boat::CHEST_CART
             || loot.table.key() != MINESHAFT

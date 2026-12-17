@@ -4,7 +4,7 @@ use super::*;
 use crate::chunk_wire::ChunkIds;
 use crate::drops::wire;
 use crate::nbt::{Tag, write_network};
-use crate::play::world::Boat;
+use crate::play::world::{Boat, CommandMetadata};
 use std::collections::btree_map::Entry;
 
 pub(in crate::play::game) struct Tracker {
@@ -21,6 +21,7 @@ struct Seen {
     seats: Vec<i32>,
     bubble_event: u32,
     activations: u32,
+    spawner_resets: u32,
     sent_leash: Option<i32>,
 }
 
@@ -37,6 +38,7 @@ struct Vehicle {
     display: u32,
     display_offset: i32,
     fueled: bool,
+    command: CommandMetadata,
 }
 
 impl Vehicle {
@@ -52,6 +54,11 @@ impl Vehicle {
         display: 0,
         display_offset: 6,
         fueled: false,
+        command: CommandMetadata {
+            command: None,
+            output: None,
+            name: None,
+        },
     };
 
     fn of(boat: &Boat, registry: &crate::registry::RegistrySnapshot) -> Self {
@@ -71,6 +78,7 @@ impl Vehicle {
                 .unwrap_or(0),
             display_offset: boat.display_offset,
             fueled: boat.fueled(),
+            command: boat.command_metadata(),
         }
     }
 
@@ -78,11 +86,20 @@ impl Vehicle {
         if last == self {
             return Ok(());
         }
+        conn.send(wire::SET_ENTITY_DATA, &self.metadata(id, last)?)
+    }
+
+    fn metadata(&self, id: i32, last: &Self) -> io::Result<Vec<u8>> {
         let mut data = wire::header(id);
         if self.burning != last.burning {
             data.extend([0, 0, u8::from(self.burning)]);
         }
-        if self.name != last.name {
+        if self.command.name != last.command.name {
+            data.extend([2, 6, u8::from(self.command.name.is_some())]);
+            if let Some(name) = &self.command.name {
+                data.extend_from_slice(name);
+            }
+        } else if self.name != last.name {
             data.extend([2, 6, u8::from(self.name.is_some())]);
             if let Some(name) = self.name.as_deref() {
                 data.extend(
@@ -129,8 +146,17 @@ impl Vehicle {
             // block and display offset. Only boats have bubble metadata.
             data.extend([13, 8, u8::from(self.fueled)]);
         }
+        if self.command.command != last.command.command {
+            data.extend([13, 4]);
+            crate::protocol::put_string(&mut data, self.command.command.as_deref().unwrap_or(""));
+        }
+        if self.command.output != last.command.output {
+            data.extend([14, 5]);
+            // The non-optional component codec uses a zero-length string for EMPTY.
+            data.extend_from_slice(self.command.output.as_deref().unwrap_or(&[8, 0, 0]));
+        }
         data.push(0xff);
-        conn.send(wire::SET_ENTITY_DATA, &data)
+        Ok(data)
     }
 }
 
@@ -235,6 +261,7 @@ impl Tracker {
                         seats,
                         bubble_event: boat.bubble_event.0,
                         activations: boat.activations,
+                        spawner_resets: boat.spawner_resets,
                         sent_leash: None,
                     });
                 }
@@ -245,6 +272,12 @@ impl Tracker {
                         event.push(70); // EntityEvent.TNT_PRIME
                         conn.send(crate::armor::ENTITY_EVENT, &event)?;
                         seen.activations = boat.activations;
+                    }
+                    if boat.spawner_resets != seen.spawner_resets {
+                        let mut event = id.to_be_bytes().to_vec();
+                        event.push(1); // BaseSpawner.EVENT_SPAWN
+                        conn.send(crate::armor::ENTITY_EVENT, &event)?;
+                        seen.spawner_resets = boat.spawner_resets;
                     }
                     if seats != seen.seats {
                         passengers(conn, id, &seats)?;
@@ -298,4 +331,28 @@ impl Tracker {
         }
         Ok(())
     }
+}
+
+#[test]
+fn command_minecart_metadata_includes_display_command_and_output() -> io::Result<()> {
+    let vehicle = Vehicle {
+        display: 9,
+        display_offset: 4,
+        command: CommandMetadata {
+            command: Some("say hello".into()),
+            output: Some(Arc::from(&[8, 0, 2, b'o', b'k'][..])),
+            name: None,
+        },
+        ..Vehicle::INITIAL
+    };
+    let mut expected = vec![42, 11, 15, 9, 12, 1, 4, 13, 4, 9];
+    expected.extend(b"say hello");
+    expected.extend([14, 5, 8, 0, 2, b'o', b'k', 255]);
+    assert_eq!(vehicle.metadata(42, &Vehicle::INITIAL)?, expected);
+    let cleared = Vehicle::INITIAL.metadata(42, &vehicle)?;
+    assert_eq!(
+        cleared,
+        [42, 11, 15, 0, 12, 1, 6, 13, 4, 0, 14, 5, 8, 0, 0, 255]
+    );
+    Ok(())
 }

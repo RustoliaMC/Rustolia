@@ -672,10 +672,13 @@ impl CommandSet {
         registry: &RegistrySnapshot,
     ) -> Result<Command, DispatchError<'a>> {
         let body = input.strip_prefix('/').unwrap_or(input);
-        if body.encode_utf16().count() > 256 || body.contains(['\n', '\r', '\0']) {
+        let (root, args) = body.split_once(' ').unwrap_or((body, ""));
+        // Player packets already enforce 256 UTF-16 units. Keep the longer
+        // SNBT command available to console and command-block sources.
+        let limit = if root == "summon" { 32_767 } else { 256 };
+        if body.encode_utf16().count() > limit || body.contains(['\n', '\r', '\0']) {
             return Err(CommandError("Invalid command text").into());
         }
-        let (root, args) = body.split_once(' ').unwrap_or((body, ""));
         let (root, args) = if root == "canvas" {
             match self.canvas_child(args) {
                 Some(CommandKind::CanvasHelp) => return Ok(Command::CanvasHelp),

@@ -9,6 +9,7 @@ enum Entity {
     Mob(Box<Mob>),
     Boat(Boat),
     Stand(ArmorStand),
+    Display(Display),
     Frame(Frame),
     Painting(Painting),
 }
@@ -24,6 +25,7 @@ impl Entity {
             Self::Mob(mob) => mob.pose,
             Self::Boat(boat) => boat.pose,
             Self::Stand(stand) => stand.pose,
+            Self::Display(display) => display.pose,
             Self::Frame(frame) => frame.pose(),
             Self::Painting(painting) => painting.pose,
         }
@@ -34,6 +36,7 @@ impl Entity {
             Self::Mob(mob) => save_mob(mob),
             Self::Boat(boat) => boat.saved_vehicle(),
             Self::Stand(stand) => stand.save(),
+            Self::Display(display) => Ok(display.save()),
             Self::Frame(frame) => frame.saved_frame(),
             Self::Painting(painting) => painting.record(),
         }
@@ -71,6 +74,7 @@ impl JavaTree {
     pub(in crate::play::world) fn supports(name: &str) -> bool {
         Kind::from_id(name).is_some()
             || Boat::saved_kind(name).is_some()
+            || displays::DisplayKind::from_id(name).is_some()
             || matches!(
                 name,
                 armor_stands::ID
@@ -96,6 +100,9 @@ impl JavaTree {
         let id = 1; // Startup assigns runtime IDs before linking the seats.
         let entity = match record.id.as_str() {
             armor_stands::ID => Entity::Stand(ArmorStand::load_java(id, &base, registry)?),
+            name if displays::DisplayKind::from_id(name).is_some() => {
+                Entity::Display(Display::load(id, base.clone(), registry)?)
+            }
             "minecraft:item_frame" | "minecraft:glow_item_frame" => {
                 Entity::Frame(Frame::load_java(id, &base, registry, dimension)?)
             }
@@ -111,13 +118,7 @@ impl JavaTree {
                 for item in boat.chest.iter().flat_map(|slots| slots.iter().flatten()) {
                     crate::menu::metadata(registry, item)?;
                 }
-                if boat
-                    .display
-                    .as_ref()
-                    .is_some_and(|b| registry.block_id(b).is_none())
-                {
-                    return Err(invalid("unknown minecart display block"));
-                }
+                boat.resolve_display(registry)?;
                 boat.java_nbt = store::JavaNbt::retain(&base, boat.saved_vehicle()?, false);
                 Entity::Boat(boat)
             }
@@ -134,6 +135,7 @@ impl JavaTree {
             Entity::Mob(mob) if mob.kind.camel() => 2,
             Entity::Mob(_) => 1,
             Entity::Boat(boat) => boat.mob_capacity(),
+            Entity::Display(_) => 0,
             // Java can restore forced riders on an equipment stand or
             // hanging decoration even though there is no boarding action.
             _ => 1,
@@ -197,6 +199,7 @@ impl JavaTree {
             Entity::Mob(mob) => mob.id,
             Entity::Boat(boat) => boat.id,
             Entity::Stand(stand) => stand.id,
+            Entity::Display(display) => display.id,
             Entity::Frame(frame) => frame.id,
             Entity::Painting(painting) => painting.id,
         };
@@ -221,6 +224,7 @@ impl JavaTree {
             }
             Entity::Boat(boat) => boat.id = id,
             Entity::Stand(stand) => stand.id = id,
+            Entity::Display(display) => display.id = id,
             Entity::Frame(frame) => frame.id = id,
             Entity::Painting(painting) => painting.id = id,
         }
@@ -234,6 +238,7 @@ impl JavaTree {
             match &mut self.entity {
                 Entity::Mob(mount) => mount.link_java_rider(rider, seat),
                 Entity::Boat(boat) => boat.link_java_rider(rider, seat),
+                Entity::Display(_) => unreachable!("validated display passenger count"),
                 Entity::Stand(stand) => link_decoration(stand.id, &mut stand.java_nbt, rider),
                 Entity::Frame(frame) => link_decoration(frame.id, &mut frame.java_nbt, rider),
                 Entity::Painting(art) => link_decoration(art.id, &mut art.java_nbt, rider),
@@ -247,6 +252,7 @@ impl JavaTree {
         match self.entity {
             Entity::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
             Entity::Boat(boat) => sim.boats.lock().unwrap().entry(key).or_default().push(boat),
+            Entity::Display(display) => sim.insert_display(display),
             Entity::Stand(stand) => sim
                 .stands
                 .lock()
@@ -325,6 +331,7 @@ impl Simulation {
                 stands,
                 frames,
                 paintings,
+                displays: self.display_records(),
                 ..Default::default()
             };
             objects = self.portals.checkpoint_objects(objects);
@@ -362,6 +369,7 @@ impl JavaObjects {
         if mobs.len()
             + objects.boats.len()
             + objects.stands.len()
+            + objects.displays.len()
             + objects.frames.len()
             + objects.paintings.len()
             > limit
@@ -425,6 +433,10 @@ impl JavaObjects {
                 .map(|(id, _)| id)
                 .collect()
         };
+        for (id, fields) in objects.displays {
+            let record = EntityRecord::read(&fields)?;
+            add(id, record.pose, record.uuid, fields, Vec::new())?;
+        }
         for stand in objects.stands {
             add(
                 stand.id,

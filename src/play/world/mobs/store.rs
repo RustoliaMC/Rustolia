@@ -62,6 +62,7 @@ pub(super) struct ResidentGroups {
     pub(super) cushions: super::cushions::Cushions,
     pub(super) paintings: super::paintings::Paintings,
     pub(super) stands: Vec<super::ArmorStand>,
+    pub(super) displays: Vec<(i32, Compound)>,
     pub(super) bullets: Vec<super::Bullet>,
     pub(super) eyes: Vec<Arc<Vec<super::eyes::Eye>>>,
     pub(super) fangs: Vec<super::fangs::Fang>,
@@ -108,6 +109,7 @@ fn decode(
     let cushions = root.get("Cushions");
     let paintings = root.get("Paintings");
     let stands = root.get("ArmorStands");
+    let displays = root.get("Displays");
     let bullets = root.get("ShulkerBullets");
     let eyes = root.get("EyesOfEnder");
     let fangs = root.get("EvokerFangs");
@@ -124,6 +126,7 @@ fn decode(
             + usize::from(cushions.is_some())
             + usize::from(paintings.is_some())
             + usize::from(stands.is_some())
+            + usize::from(displays.is_some())
             + usize::from(bullets.is_some())
             + usize::from(eyes.is_some())
             + usize::from(fangs.is_some())
@@ -203,6 +206,22 @@ fn decode(
     let cushions = super::Cushion::read_all(cushions, &mut uuids, &mut allocate)?;
     let paintings = super::Painting::read_all(paintings, &mut uuids, &mut allocate)?;
     let stands = super::ArmorStand::read_all(stands, &mut uuids, &mut allocate)?;
+    let mut display_records = Vec::new();
+    if let Some(tag) = displays {
+        let Tag::List(entries) = tag else {
+            return Err(invalid("invalid display list"));
+        };
+        for entry in entries {
+            let Tag::Compound(fields) = entry else {
+                return Err(invalid("invalid display record"));
+            };
+            let record = crate::auxiliary::EntityRecord::read(fields)?;
+            if !uuids.insert(record.uuid) {
+                return Err(invalid("duplicate display UUID"));
+            }
+            display_records.push((allocate()?, fields.clone()));
+        }
+    }
     let bullets = super::Bullet::read_all(bullets, &mut uuids, &mut allocate)?;
     let eyes = super::eyes::Eye::read_all(eyes, &mut uuids, &mut allocate)?;
     let fangs = super::fangs::Fang::read_all(fangs, &mut uuids, &mut allocate)?;
@@ -279,6 +298,7 @@ fn decode(
             cushions,
             paintings,
             stands,
+            displays: display_records,
             bullets,
             eyes,
             fangs,
@@ -444,6 +464,7 @@ impl Store {
             cushions,
             paintings,
             stands,
+            displays: display_records,
             bullets,
             eyes,
             fangs,
@@ -456,6 +477,7 @@ impl Store {
             && cushions.is_empty()
             && paintings.is_empty()
             && stands.is_empty()
+            && display_records.is_empty()
             && bullets.is_empty()
             && eyes.is_empty()
             && fangs.is_empty()
@@ -479,6 +501,17 @@ impl Store {
         super::Cushion::write_all(&mut root, cushions)?;
         super::Painting::write_all(&mut root, paintings)?;
         super::ArmorStand::write_all(&mut root, stands)?;
+        if !display_records.is_empty() {
+            root.insert(
+                "Displays",
+                Tag::List(
+                    display_records
+                        .into_iter()
+                        .map(|(_, fields)| Tag::Compound(fields))
+                        .collect(),
+                ),
+            );
+        }
         super::Bullet::write_all(&mut root, bullets)?;
         super::eyes::Eye::write_all(&mut root, eyes)?;
         super::fangs::Fang::write_all(&mut root, fangs)?;
