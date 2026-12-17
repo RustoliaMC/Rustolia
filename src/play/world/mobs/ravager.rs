@@ -274,55 +274,57 @@ pub(super) fn position_riders(next: &mut HashMap<ChunkPos, Vec<Mob>>) {
     let mut riders = std::collections::BTreeMap::new();
     for group in next.values_mut() {
         for mut rider in group.extract_if(.., |m| m.brain.mob_mount.is_some()) {
-            let expected = rider.brain.mob_mount.take();
             let previous = rider.brain.previous_rider_id.take().unwrap_or(rider.id);
-            riders.insert(previous, (expected, rider));
+            riders.insert(previous, rider);
         }
     }
-    for group in next.values_mut() {
-        for mount in group {
-            if mount.kind == Kind::CamelHusk {
-                // Promote a surviving rear archer if the driver has died,
-                // converted, dismounted, or left this owner.
-                let seats = [mount.mob_passenger(), mount.camel.rear_mob.take()];
-                mount.set_mob_passenger(None);
-                for old in seats.into_iter().flatten() {
-                    let Some((_, rider)) = riders.get_mut(&old).filter(|(expected, p)| {
-                        mount.health > 0. && p.health > 0. && *expected == Some(mount.id)
-                    }) else {
-                        continue;
-                    };
-                    if mount.mob_passenger().is_none() {
-                        mount.set_mob_passenger(Some(rider.id));
-                    } else {
-                        mount.camel.rear_mob = Some(rider.id);
-                    }
-                    rider.brain.mob_mount = Some(mount.id);
-                    rider.ride_jockey(mount);
-                }
-                continue;
-            }
-            let Some(id) = mount.mob_passenger() else {
-                if mount.health <= 0. {
-                    mount.set_mob_passenger(None);
-                }
-                continue;
-            };
-            let Some((_, rider)) = riders.get_mut(&id).filter(|(expected, p)| {
-                mount.health > 0. && p.health > 0. && *expected == Some(mount.id)
-            }) else {
-                mount.set_mob_passenger(None);
-                continue;
-            };
-            rider.brain.mob_mount = Some(mount.id);
-            mount.set_mob_passenger(Some(rider.id));
-            rider.ride_jockey(mount);
-        }
+    let mut positioned = Vec::new();
+    for mount in next.values_mut().flatten() {
+        place_riders(mount, &mut riders, &mut positioned);
     }
-    for (_, mut rider) in riders.into_values() {
-        if rider.brain.mob_mount.is_none() {
-            rider.brain.boarding_cooldown = 60;
-        }
+    // A rider whose mount died can still carry its own passengers.
+    while let Some((&id, _)) = riders
+        .iter()
+        .find(|(_, rider)| {
+            rider
+                .brain
+                .mob_mount
+                .is_none_or(|mount| !riders.contains_key(&mount))
+        })
+        .or_else(|| riders.first_key_value())
+    {
+        let mut rider = riders.remove(&id).unwrap();
+        rider.brain.mob_mount = None;
+        rider.brain.boarding_cooldown = 60;
+        place_riders(&mut rider, &mut riders, &mut positioned);
+        positioned.push(rider);
+    }
+    for rider in positioned {
         next.entry(rider.pose.chunk()).or_default().push(rider);
+    }
+}
+
+fn place_riders(
+    mount: &mut Mob,
+    remaining: &mut std::collections::BTreeMap<i32, Mob>,
+    positioned: &mut Vec<Mob>,
+) {
+    let seats = [mount.mob_passenger(), mount.camel.rear_mob.take()];
+    mount.set_mob_passenger(None);
+    for id in seats.into_iter().flatten() {
+        if !remaining.get(&id).is_some_and(|rider| {
+            mount.health > 0. && rider.health > 0. && rider.brain.mob_mount == Some(mount.id)
+        }) {
+            continue;
+        }
+        let mut rider = remaining.remove(&id).unwrap();
+        if mount.mob_passenger().is_none() {
+            mount.set_mob_passenger(Some(rider.id));
+        } else {
+            mount.camel.rear_mob = Some(rider.id);
+        }
+        rider.ride_jockey(mount);
+        place_riders(&mut rider, remaining, positioned);
+        positioned.push(rider);
     }
 }

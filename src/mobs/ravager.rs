@@ -211,3 +211,14 @@ impl Mob {
             .or(self.brain.jockey_rider)
     }
 }
+
+impl Mob {
+    pub(crate) fn link_java_rider(&mut self, rider: &mut Mob, seat: usize) {
+        if seat == 0 {
+            self.set_mob_passenger(Some(rider.id));
+        } else {
+            self.camel.rear_mob = Some(rider.id);
+        }
+        rider.brain.mob_mount = Some(self.id);
+    }
+}

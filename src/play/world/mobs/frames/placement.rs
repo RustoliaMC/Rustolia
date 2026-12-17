@@ -114,6 +114,7 @@ impl World {
             name: item.custom_name(),
             rotation: 0,
             checks: None,
+            java_nbt: Default::default(),
             ship: false,
             glow,
         };

@@ -42,7 +42,7 @@ impl Simulation {
                 .by_chunk
                 .values()
                 .any(|g| g.iter().any(|m| m.uuid == uuid))
-                || state.parked.values().any(|m| m.uuid() == uuid)
+                || state.parked.values().any(|m| m.contains(uuid))
             {
                 return true;
             }
@@ -104,6 +104,15 @@ impl Simulation {
             .values()
             .flatten()
             .any(|e| e.uuid == uuid)
+        {
+            return true;
+        }
+        if self
+            .paintings
+            .lock()
+            .unwrap()
+            .values()
+            .any(|p| p.uuid == uuid)
         {
             return true;
         }

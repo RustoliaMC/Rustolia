@@ -37,6 +37,7 @@ pub(in crate::play) struct ArmorStand {
     pub(super) ticks: i32,
     pub(super) portal_cooldown: i32,
     last_hit: i64,
+    pub(super) java_nbt: store::JavaNbt,
 }
 
 impl ArmorStand {
@@ -66,6 +67,7 @@ impl ArmorStand {
             ticks: 0,
             portal_cooldown: 0,
             last_hit: 0,
+            java_nbt: Default::default(),
             wobble: 0,
             command_swing: Default::default(),
             persistent_data: Default::default(),

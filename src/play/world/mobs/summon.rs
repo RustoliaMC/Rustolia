@@ -5,7 +5,9 @@ mod data;
 mod identity;
 mod objects;
 
+use super::store::JavaTree;
 use super::*;
+use crate::auxiliary::EntityRecord;
 use crate::nbt::{Compound, Tag};
 use crate::player_data::{Item, StandAppearance};
 use crate::thrown::{Kind as Projectile, Thrown};
@@ -423,6 +425,103 @@ impl Simulation {
         Ok(Some((mob, uuid)))
     }
 
+    fn java_summon_record(
+        &self,
+        name: &str,
+        at: EntityPose,
+        mut data: Compound,
+        depth: usize,
+        seen: &mut HashSet<[u8; 16]>,
+    ) -> io::Result<Compound> {
+        if depth >= 30 || seen.len() >= 16_384 || !JavaTree::supports(name) {
+            return Err(invalid("unsupported mounted Java summon tree"));
+        }
+        let uuid = identity::take(&mut data)?.map_or_else(identity::fresh, Ok)?;
+        if !seen.insert(uuid) {
+            return Err(invalid("duplicate UUID in summon tree"));
+        }
+        let seats = data.remove("Passengers");
+        gear(&mut data, &self.registry)?;
+        let mut record = if let Some(kind) = Kind::from_id(name) {
+            self.summon_mob(kind, at, &data, Some(uuid))?.save()
+        } else {
+            if let Some(item) = data.get_mut("Item")
+                && let Tag::Compound(raw) = item
+            {
+                *item = objects::item(raw.clone(), &self.registry)?.compound(None);
+            }
+            let mut record = EntityRecord::create(name, uuid, at)?;
+            for (key, value) in data.iter() {
+                record.insert(key.clone(), value.clone());
+            }
+            record
+        };
+        if let Some(Tag::List(seats)) = seats {
+            let mut riders = Vec::new();
+            for tag in seats {
+                let Tag::Compound(mut rider) = tag else {
+                    return Err(invalid("invalid summon passenger"));
+                };
+                let Some(Tag::String(name)) = rider.remove("id") else {
+                    return Err(invalid("missing passenger type"));
+                };
+                let rider_pose = pose(at.pos, &mut rider)?;
+                let fields = self.java_summon_record(
+                    &name.to_string_lossy(),
+                    rider_pose,
+                    rider,
+                    depth + 1,
+                    seen,
+                )?;
+                riders.push(Tag::Compound(fields));
+            }
+            record.insert("Passengers", Tag::List(riders));
+        } else if seats.is_some() {
+            return Err(invalid("invalid summon passengers"));
+        }
+        Ok(record)
+    }
+
+    fn summon_java_tree(
+        &self,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+        name: &str,
+        pose: EntityPose,
+        fields: Compound,
+    ) -> io::Result<i32> {
+        ground.activate_java_entities(self)?;
+        let mut uuids = HashSet::new();
+        let fields = self.java_summon_record(name, pose, fields, 0, &mut uuids)?;
+        let mut tree = JavaTree::load(
+            &fields,
+            &self.registry,
+            self.painting_variants.dimensions(),
+            self.dimension,
+        )?;
+        let chunk = || chunks[&pose.chunk()].chunk.read().unwrap().clone();
+        let (id, approved) = tree.prepare_summon(self, chunk)?;
+        if !approved {
+            return Ok(id);
+        }
+        let _publication = self.rewards.write().unwrap();
+        if uuids
+            .into_iter()
+            .any(|id| self.reserved(id) || ground.has_identity(id))
+            || tree.frame_slot().is_some_and(|slot| {
+                self.frames
+                    .lock()
+                    .unwrap()
+                    .get(&slot)
+                    .is_some_and(Option::is_some)
+            })
+        {
+            return Err(invalid("duplicate mounted Java entity"));
+        }
+        tree.publish_assigned(self);
+        Ok(id)
+    }
+
     pub(in crate::play) fn summon_record(
         &self,
         chunks: &Chunks,
@@ -552,12 +651,8 @@ impl Simulation {
 pub(crate) fn can_summon(name: &str) -> bool {
     matches!(
         name,
-        armor_stands::ID
-            | "minecraft:lightning_bolt"
-            | "minecraft:item"
-            | "minecraft:experience_orb"
-    ) || Kind::from_id(name).is_some()
-        || objects::vehicle(name).is_some()
+        "minecraft:lightning_bolt" | "minecraft:item" | "minecraft:experience_orb"
+    ) || JavaTree::supports(name)
         || Projectile::command(name).is_some()
 }
 
@@ -571,7 +666,7 @@ impl World {
         let name = entity.id.as_str();
         let living_mob = Kind::from_id(name).is_some();
         let mounted = self.in_place_java();
-        if self.copied() && !(mounted && living_mob)
+        if self.copied() && !(mounted && JavaTree::supports(name))
             || !game::allowed(pos)
             || !self
                 .dimension()
@@ -586,13 +681,6 @@ impl World {
         let mut data = entity.data.as_deref().cloned().unwrap_or_default();
         if name == "minecraft:lightning_bolt" && data.is_empty() {
             return self.summon_lightning(view, pos);
-        }
-        if mounted
-            && data.get("Passengers").is_some_and(
-                |passengers| !matches!(passengers, Tag::List(entries) if entries.is_empty()),
-            )
-        {
-            return Err(invalid("mounted Java summon requires a standalone mob"));
         }
         let pose = pose(pos, &mut data)?;
         let key = pose.chunk();
@@ -615,6 +703,12 @@ impl World {
             let sim = simulation
                 .get()
                 .ok_or_else(|| invalid("mob simulation unavailable"))?;
+            if mounted && (!living_mob || data.get("Passengers").is_some()) {
+                let ground = ground
+                    .get()
+                    .ok_or_else(|| invalid("missing Java entity store"))?;
+                return sim.summon_java_tree(chunks, ground, &name, pose, data);
+            }
             sim.summon_record(chunks, ground.get(), &name, pose, data)
                 .map(SummonOutcome::command_id)
         })?

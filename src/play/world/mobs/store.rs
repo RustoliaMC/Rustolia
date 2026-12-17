@@ -14,7 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod boats;
-mod frames;
+pub(super) mod frames;
+mod java_entities;
+pub(in crate::play::world) use java_entities::JavaTree;
+mod java_nbt;
+pub(super) use java_nbt::JavaNbt;
 mod ravagers;
 mod shot_store;
 use super::Falling;

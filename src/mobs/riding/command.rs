@@ -112,7 +112,7 @@ impl Mob {
         self.pose.pos[1] += height + self.riding_offset();
         self.pose.pos[0] -= offset * f64::from(sin);
         self.pose.pos[2] += offset * f64::from(cos);
-        if mount.kind == Kind::CamelHusk {
+        if mount.kind.camel() {
             let front = mount.camel.rear_mob != Some(self.id);
             let shift = mount.camel_attachment(front, mount.camel.animation_time);
             let scale = f64::from(mount.body_scale());

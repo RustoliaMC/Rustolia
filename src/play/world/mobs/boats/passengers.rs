@@ -22,6 +22,15 @@ impl Boat {
         self.set_occupant(mob);
     }
 
+    pub(in crate::play::world::mobs) fn link_java_rider(&mut self, mob: &mut Mob, seat: usize) {
+        mob.brain.cart = Some(self.id);
+        if seat == 0 {
+            self.set_occupant(mob);
+        } else {
+            self.rear_occupant = Some(Box::new((mob.id, actor(mob))));
+        }
+    }
+
     pub(in crate::play::world::mobs) fn set_occupant(&mut self, mob: &Mob) {
         self.occupant = Some(Box::new((mob.id, actor(mob))));
     }
@@ -34,17 +43,19 @@ impl Simulation {
         id: i32,
         mob: &Mob,
     ) -> bool {
-        let boats = self.boats.lock().unwrap();
-        neighbors(pos)
-            .filter_map(|key| boats.get(&key))
-            .any(|group| {
-                group.iter().any(|b| {
-                    b.id == id
-                        && b.occupant
-                            .as_deref()
-                            .is_some_and(|(who, m)| *who == mob.id && m.uuid == mob.uuid)
+        let in_vehicle = {
+            let boats = self.boats.lock().unwrap();
+            neighbors(pos)
+                .filter_map(|key| boats.get(&key))
+                .any(|group| {
+                    group.iter().any(|b| {
+                        b.id == id
+                            && b.mob_seats()
+                                .any(|(who, m)| *who == mob.id && m.uuid == mob.uuid)
+                    })
                 })
-            })
+        };
+        in_vehicle || self.java_decoration_seat(pos, id, mob)
     }
 }
 
@@ -106,7 +117,9 @@ impl Riders {
             };
             let mut ids = Vec::new();
             for mob in group.iter() {
-                if mob.health <= 0. || matches!(mob.kind, Kind::Shulker | Kind::Bat) {
+                if mob.health <= 0.
+                    || mob.brain.cart.is_none() && matches!(mob.kind, Kind::Shulker | Kind::Bat)
+                {
                     continue;
                 }
                 if mob.brain.cart.is_none() {
@@ -246,30 +259,50 @@ impl Riders {
     }
 
     pub(super) fn position(&mut self, cart: &mut Boat) {
-        let Some((id, actor)) = cart.occupant.as_deref() else {
-            return;
+        // Promote the rear rider if the front rider died or dismounted.
+        let valid = |seat: &(i32, HitMob)| {
+            self.actors
+                .get(&seat.0)
+                .is_some_and(|rider| rider.cart == Some(cart.id) && rider.mob.uuid == seat.1.uuid)
         };
-        let Some(rider) = self
-            .actors
-            .get_mut(id)
-            .filter(|m| m.cart == Some(cart.id) && m.mob.uuid == actor.uuid)
-        else {
+        if cart.occupant.as_deref().is_some_and(|seat| !valid(seat)) {
             cart.occupant = None;
-            return;
-        };
-        rider.move_to(cart.mob_seat_pos(rider.kind));
-        if !cart.is_cart() && rider.kind != Kind::Breeze {
-            let sideways = rider.kind.farm_animal()
-                && (cart.chest.is_some() || cart.driver_seats().next().is_some());
-            let yaw = cart.pose.rotation[0]
-                + match (sideways, rider.id & 1) {
-                    (false, _) => 0.,
-                    (true, 0) => 90.,
-                    (true, _) => 270.,
-                };
-            rider.mob.pose.rotation[0] = yaw;
         }
-        cart.occupant.as_deref_mut().unwrap().1 = rider.mob.clone();
+        if cart
+            .rear_occupant
+            .as_deref()
+            .is_some_and(|seat| !valid(seat))
+        {
+            cart.rear_occupant = None;
+        }
+        if cart.occupant.is_none() {
+            cart.occupant = cart.rear_occupant.take();
+        }
+        let paired = cart.rear_occupant.is_some();
+        let mut snapshots = [None, None];
+        for (index, (id, _)) in cart.mob_seats().enumerate() {
+            let rider = self.actors.get_mut(id).unwrap();
+            let pos = if paired {
+                let offset = if index == 0 { 0.2 } else { -0.6 };
+                cart.seat_pos(offset + if rider.kind.farm_animal() { 0.2 } else { 0. })
+            } else {
+                cart.mob_seat_pos(rider.kind)
+            };
+            rider.move_to(pos);
+            if !cart.is_cart() && rider.kind != Kind::Breeze {
+                let sideways = rider.kind.farm_animal()
+                    && (paired || cart.chest.is_some() || cart.driver_seats().next().is_some());
+                let yaw = cart.pose.rotation[0]
+                    + match (sideways, rider.id & 1) {
+                        (false, _) => 0.,
+                        (true, 0) => 90.,
+                        (true, _) => 270.,
+                    };
+                rider.mob.pose.rotation[0] = yaw;
+            }
+            snapshots[index] = Some(Box::new((*id, rider.mob.clone())));
+        }
+        [cart.occupant, cart.rear_occupant] = snapshots;
     }
 
     pub(super) fn release(
@@ -279,33 +312,43 @@ impl Riders {
         cart: &mut Boat,
         forced: bool,
     ) -> io::Result<()> {
-        let Some((id, actor)) = cart.occupant.as_deref_mut() else {
-            return Ok(());
-        };
-        let Some(m) = self
-            .actors
-            .get_mut(id)
-            .filter(|m| m.cart == Some(cart.id) && m.mob.uuid == actor.uuid)
-        else {
-            cart.occupant = None;
-            return Ok(());
-        };
-        *actor = m.mob.clone();
-        for action in [RideAction::Exit, RideAction::Dismount] {
-            if !sim.cart_event(terrain, cart, || m.action(Some(action), forced)) && !forced {
-                return Ok(());
+        let mut seats = [cart.occupant.clone(), cart.rear_occupant.clone()];
+        let result = (|| {
+            for seat in &mut seats {
+                let Some((id, actor)) = seat.as_deref_mut() else {
+                    continue;
+                };
+                let Some(m) = self
+                    .actors
+                    .get_mut(id)
+                    .filter(|m| m.cart == Some(cart.id) && m.mob.uuid == actor.uuid)
+                else {
+                    *seat = None;
+                    continue;
+                };
+                *actor = m.mob.clone();
+                if [RideAction::Exit, RideAction::Dismount]
+                    .into_iter()
+                    .any(|action| {
+                        !sim.cart_event(terrain, cart, || m.action(Some(action), forced)) && !forced
+                    })
+                {
+                    continue;
+                }
+                let pos = if forced {
+                    m.mob.pose.pos
+                } else {
+                    landing(&sim.registry, terrain, cart, m.bounds)?
+                };
+                m.move_to(pos);
+                m.cart = None;
+                m.can_board = false;
+                *seat = None;
             }
-        }
-        let pos = if forced {
-            m.mob.pose.pos
-        } else {
-            landing(&sim.registry, terrain, cart, m.bounds)?
-        };
-        m.move_to(pos);
-        m.cart = None;
-        m.can_board = false;
-        cart.occupant = None;
-        Ok(())
+            Ok(())
+        })();
+        [cart.occupant, cart.rear_occupant] = seats;
+        result
     }
 
     pub(super) fn publish(self, sim: &Simulation) {

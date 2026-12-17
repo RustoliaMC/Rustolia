@@ -17,6 +17,10 @@ pub(super) struct Variants {
 }
 
 impl Variants {
+    pub(super) fn dimensions(&self) -> &[[u8; 2]] {
+        &self.sizes
+    }
+
     pub(super) fn load(registry: &RegistrySnapshot) -> io::Result<Self> {
         let sizes = registry.painting_dimensions()?;
         let placeable = registry
@@ -40,6 +44,7 @@ pub(in crate::play) struct Painting {
     pub name: Option<String>,
     size: [u8; 2],
     checks: Option<u32>,
+    pub(super) java_nbt: store::JavaNbt,
 }
 
 impl Painting {
@@ -242,6 +247,7 @@ impl World {
                 size: [1, 1],
                 variant: String::new(),
                 checks: None,
+                java_nbt: Default::default(),
             };
             let mut allowed = HashMap::new();
             let mut best = 0;

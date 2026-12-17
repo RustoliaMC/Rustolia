@@ -22,8 +22,23 @@ impl Copied {
         let mut seen = HashSet::new();
         let mut size = 0;
         let mut emit = |pos, id, fields, mob| {
-            if self.protected.contains(&id) || !seen.insert(id) || !self.writable(pos) {
-                return Err(invalid("duplicate or protected copied entity"));
+            let mut pending = vec![&fields];
+            while let Some(fields) = pending.pop() {
+                let entity = EntityRecord::read(fields)?;
+                if self.protected.contains(&entity.uuid) || !seen.insert(entity.uuid) {
+                    return Err(invalid("duplicate or protected copied entity"));
+                }
+                if let Some(Tag::List(seats)) = fields.get("Passengers") {
+                    for seat in seats {
+                        let Tag::Compound(seat) = seat else {
+                            return Err(invalid("invalid Java passenger"));
+                        };
+                        pending.push(seat);
+                    }
+                }
+            }
+            if !self.writable(pos) {
+                return Err(invalid("copied entity occupies a protected chunk"));
             }
             let bytes = encode(&fields)?;
             size += bytes.len();
@@ -44,28 +59,18 @@ impl Copied {
         if ground.in_place_java
             && let Some(sim) = simulation.as_ref().and_then(|sim| sim.get())
         {
-            let (captured, groups) = sim.capture_java_mobs(|| ground.capture());
+            self.activate_java_entities(sim)?;
+            let (captured, groups, objects) = sim.capture_java_entities(|| ground.capture());
             captured.encode(Some(MAX_ACTIVE), |pos, id, fields| {
                 emit(pos, id, fields, false)
             })?;
-            let mut mobs = groups
-                .iter()
-                .flat_map(|group| group.iter())
-                .filter(|mob| mob.health > 0.)
-                .collect::<Vec<_>>();
-            if mobs.len() > MAX_ACTIVE {
-                return Err(invalid("active copied mob limit exceeded"));
-            }
-            mobs.sort_unstable_by_key(|mob| mob.uuid);
-            for mob in mobs {
-                mob.pose.validate()?;
-                if !(0..=i32::from(i16::MAX)).contains(&mob.hurt_ticks) {
-                    return Err(invalid("mob hurt time cannot be stored as an NBT short"));
-                }
-                emit(mob.pose.chunk(), mob.uuid, mob.save(), true)?;
-            }
+            objects.encode(&groups, MAX_ACTIVE, |pos, id, fields| {
+                emit(pos, id, fields, true)
+            })?;
         } else {
-            if self.java_mobs.lock().unwrap().is_some() {
+            if self.java_mobs.lock().unwrap().is_some()
+                || !self.java_trees.lock().unwrap().is_empty()
+            {
                 return Err(invalid("Java mob simulation has not been installed"));
             }
             ground.saved_entities(Some(MAX_ACTIVE), |pos, id, fields| {

@@ -328,7 +328,7 @@ impl Simulation {
         let hook = Hook::for_mob(self, &rider);
         if boarding {
             if !boat_space(&vehicle)
-                || vehicle.occupant.is_some()
+                || vehicle.mob_seats().next().is_some()
                 || matches!(rider.kind, Kind::Shulker | Kind::Bat)
             {
                 return Err(Status::Failed);
@@ -341,10 +341,9 @@ impl Simulation {
                 return Err(Status::CrossRegion);
             }
         } else {
-            if vehicle
-                .occupant
-                .as_deref()
-                .is_none_or(|(id, m)| *id != rider.id || m.uuid != rider.uuid)
+            if !vehicle
+                .mob_seats()
+                .any(|(id, m)| *id == rider.id && m.uuid == rider.uuid)
             {
                 return Err(Status::Missing);
             }
@@ -352,7 +351,7 @@ impl Simulation {
                 return Err(Status::Dismounted(vehicle.kind));
             }
             release(&mut rider, vehicle.body().max[1]);
-            vehicle.occupant = None;
+            vehicle.remove_mob_seat(rider.id);
         }
         let _checkpoint = self.rewards.read().unwrap();
         let mut state = self.state.lock().unwrap();
@@ -367,7 +366,8 @@ impl Simulation {
         if !replace(&mut state, from, rider) {
             return Err(Status::Missing);
         }
-        current.occupant = vehicle.occupant;
-        Ok((vehicle.kind, vehicle.pose.pos))
+        let result = (vehicle.kind, vehicle.pose.pos);
+        current.copy_mob_seats(vehicle);
+        Ok(result)
     }
 }

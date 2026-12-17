@@ -470,6 +470,9 @@ impl Boat {
             return Ok(());
         }
         self.ticks = self.ticks.saturating_add(1);
+        if let Some(ticked) = &mut self.java_has_ticked {
+            *ticked = true;
+        }
         self.hurt_time = (self.hurt_time - 1).max(0);
         if self.damage > 0. {
             self.damage -= 1.;

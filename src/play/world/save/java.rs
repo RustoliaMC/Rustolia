@@ -450,6 +450,221 @@ mod tests {
 
     #[test]
     #[ignore = "requires the Canvas registry snapshot"]
+    fn mounted_java_adopts_non_mobs_and_passengers_losslessly() -> io::Result<()> {
+        use crate::auxiliary::{EntityChunk, EntityLimits, EntityPose, EntityRecord};
+        use crate::mobs::{Kind, Mob};
+        use crate::player_data::Item;
+        use std::collections::HashSet;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let region = root.join("region");
+        fs::rename(crate::play::world::tests::java_world(root), &region)?;
+        fs::write(root.join("session.lock"), "mounted world")?;
+        let level_bytes = fs::read(root.join("level.dat"))?;
+        let lock_bytes = fs::read(root.join("session.lock"))?;
+        let pos = ChunkPos::new(0, 0);
+        let mut terrain = storage::flat_chunk(pos).into_nbt();
+        terrain.insert("foreign_chunk", Tag::Long(9876));
+        write_record(&region, pos, &terrain)?;
+        let terrain_bytes = fs::read(region.join("r.0.0.mca"))?;
+
+        let uuid = |n| [n, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 0];
+        let pose = |x, y| EntityPose {
+            pos: [x, y, 8.5],
+            ..Default::default()
+        };
+        let create = |name, n, x| EntityRecord::create(name, uuid(n), pose(x, 64.));
+        let living = |kind, n, x, y| -> io::Result<Compound> {
+            let mut mob = Mob::new(1, kind, pose(x, y), false)?;
+            mob.uuid = uuid(n);
+            let mut fields = mob.save();
+            fields.insert("CustomRider", Tag::Long(i64::from(n)));
+            Ok(fields)
+        };
+        let tree = |mut mount: Compound, passengers: Vec<Compound>| {
+            mount.insert(
+                "Passengers",
+                Tag::List(passengers.into_iter().map(Tag::Compound).collect()),
+            );
+            mount
+        };
+
+        let mut stand = create("minecraft:armor_stand", 1, 2.5)?;
+        stand.insert("ShowArms", Tag::Byte(1));
+        stand.insert("Health", Tag::Float(13_f32.to_bits()));
+        stand.insert("CustomStandTag", Tag::String("stand-ok".into()));
+        stand.insert(
+            "Pose",
+            Tag::Compound([("CustomJoint", Tag::Int(26))].into_iter().collect()),
+        );
+        let mut frame = create("minecraft:item_frame", 2, 4.5)?;
+        frame.insert("block_pos", Tag::IntArray(vec![4, 64, 8]));
+        frame.insert("Facing", Tag::Byte(2));
+        frame.insert("ItemRotation", Tag::Byte(3));
+        frame.insert("Item", Item::new("minecraft:diamond", 1)?.compound(None));
+        frame.insert("CustomFrameTag", Tag::Int(7));
+        let mut painting = create("minecraft:painting", 3, 6.5)?;
+        painting.insert("block_pos", Tag::IntArray(vec![6, 64, 8]));
+        painting.insert("facing", Tag::Byte(2));
+        painting.insert("variant", Tag::String("minecraft:kebab".into()));
+        painting.insert("CustomArt", Tag::String("art-ok".into()));
+        let mut boat = create("minecraft:oak_boat", 4, 8.5)?;
+        boat.insert("CustomVehicle", Tag::String("boat-ok".into()));
+        let villager = living(Kind::Villager, 5, 8.5, 64.1875)?;
+        let rabbit = living(Kind::Rabbit, 6, 8.5, 64.1875)?;
+        let boat = tree(boat, vec![villager.clone(), rabbit.clone()]);
+        let spider = living(Kind::Spider, 7, 10.5, 64.)?;
+        let skeleton = living(Kind::Skeleton, 8, 10.5, 64.065)?;
+        let chicken = living(Kind::Chicken, 9, 10.5, 64.8)?;
+        let spider = tree(spider, vec![tree(skeleton.clone(), vec![chicken.clone()])]);
+        let unknown = tree(
+            create("somemod:unknown_vehicle", 10, 12.5)?,
+            vec![living(Kind::Pig, 11, 12.5, 64.5)?],
+        );
+        let unsupported_rider = tree(
+            create("minecraft:minecart", 12, 14.5)?,
+            vec![create("somemod:custom_rider", 13, 14.5)?],
+        );
+        let mut cart = create("minecraft:minecart", 14, 11.5)?;
+        cart.insert("CustomVehicle", Tag::String("cart-ok".into()));
+        cart.insert("HasTicked", Tag::Byte(0));
+        let pig = living(Kind::Pig, 15, 11.5, 64.1875)?;
+        let cart = tree(cart, vec![pig.clone()]);
+        let mut glowing_frame = frame.clone();
+        let glow = create("minecraft:glow_item_frame", 16, 5.5)?;
+        for (key, value) in glow.iter() {
+            glowing_frame.insert(key.clone(), value.clone());
+        }
+        glowing_frame.insert("block_pos", Tag::IntArray(vec![5, 64, 8]));
+        let records = [
+            stand,
+            frame,
+            painting,
+            boat,
+            spider,
+            unknown,
+            unsupported_rider,
+            cart,
+            glowing_frame,
+        ];
+        let mut disk = EntityChunk::new(pos);
+        for fields in &records {
+            disk.insert(fields.clone())?;
+        }
+        let directory = root.join("entities");
+        fs::create_dir(&directory)?;
+        write_record(&directory, pos, disk.as_nbt())?;
+
+        let settings = PlaySettings::default();
+        let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+            VANILLA_SNAPSHOT,
+        ))?);
+        let roster = crate::play::Roster::default();
+        let mut previous = None;
+        for _ in 0..2 {
+            let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
+            world.registry = Some(registry.clone());
+            world.time = Some(crate::play::time::Time::start(
+                root, &registry, &world, None,
+            )?);
+            world.install_ground(
+                root,
+                registry.clone(),
+                settings.drop_settings,
+                settings.orb_settings,
+            )?;
+            world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+            let world = Arc::new(world);
+            world.bind_projectile_gateways();
+
+            let stands = world.armor_stands(pos.into());
+            assert_eq!(stands.len(), 1);
+            assert_eq!(stands[0].uuid, uuid(1));
+            assert_eq!(stands[0].health, 13.);
+            assert_ne!(
+                stands[0].appearance.flags & crate::player_data::StandAppearance::ARMS,
+                0
+            );
+            let frames = world.item_frames(pos);
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[0].uuid, uuid(2));
+            assert_eq!(frames[0].item.as_ref().unwrap().id, "minecraft:diamond");
+            assert_eq!(frames[0].rotation, 3);
+            assert!(frames[1].glow);
+            let paintings = world.paintings(pos.into());
+            assert_eq!(paintings.len(), 1);
+            assert_eq!(paintings[0].variant, "minecraft:kebab");
+            assert_eq!(paintings[0].face, 2);
+            let groups = world.mob_snapshot(pos);
+            let mobs = groups.iter().flat_map(|g| g.iter()).collect::<Vec<_>>();
+            assert_eq!(mobs.len(), 6);
+            let mob = |n| mobs.iter().copied().find(|m| m.uuid == uuid(n)).unwrap();
+            let vehicles = world.boat_snapshot(pos);
+            assert_eq!(vehicles.len(), 2);
+            let boat = vehicles.iter().find(|boat| boat.uuid == uuid(4)).unwrap();
+            assert_eq!(boat.passengers(), vec![mob(5).id, mob(6).id]);
+            assert_eq!(mob(5).brain.cart, Some(boat.id));
+            assert_eq!(mob(6).brain.cart, Some(boat.id));
+            let cart = vehicles.iter().find(|boat| boat.uuid == uuid(14)).unwrap();
+            assert_eq!(cart.passengers(), vec![mob(15).id]);
+            assert_eq!(mob(7).mob_passenger(), Some(mob(8).id));
+            assert_eq!(mob(8).brain.mob_mount, Some(mob(7).id));
+            assert_eq!(mob(8).mob_passenger(), Some(mob(9).id));
+            assert_eq!(mob(9).brain.mob_mount, Some(mob(8).id));
+            assert_eq!(
+                boat.saved_vehicle()?.get("CustomVehicle"),
+                records[3].get("CustomVehicle")
+            );
+            let ground = world.ground.get().unwrap();
+            for n in [5, 6, 8, 9, 10, 11, 12, 13, 15] {
+                assert!(ground.has_identity(uuid(n)));
+            }
+
+            world.save_ground_and_chunks(crate::play::PearlSave::All)?;
+            let bytes = fs::read(directory.join("r.0.0.mca"))?;
+            if let Some(previous) = previous.replace(bytes.clone()) {
+                assert_eq!(bytes, previous);
+            }
+            let raw = RegionFile::open(&directory, pos.into())?
+                .read(pos)?
+                .unwrap();
+            let data =
+                nbt::read_file(&raw, nbt::Limits::uncompressed()).map_err(io::Error::other)?;
+            let disk = EntityChunk::from_nbt(pos, data)?;
+            assert_eq!(disk.entities().len(), records.len());
+            let expected_roots = [1, 2, 3, 4, 7, 10, 12, 14, 16].map(uuid);
+            assert_eq!(
+                disk.entities()
+                    .iter()
+                    .map(|e| e.uuid)
+                    .collect::<HashSet<_>>(),
+                expected_roots.into_iter().collect::<HashSet<_>>()
+            );
+            let ids = disk.load_order(&EntityLimits::default());
+            assert_eq!(ids.len(), 16);
+            assert_eq!(
+                ids.into_iter().map(|e| e.uuid).collect::<HashSet<_>>(),
+                (1..=16).map(uuid).collect()
+            );
+            for (id, expected) in expected_roots.into_iter().zip(&records) {
+                let actual = disk.record_nbt(id).unwrap();
+                assert_eq!(
+                    nbt::write_file(actual).map_err(io::Error::other)?,
+                    nbt::write_file(expected).map_err(io::Error::other)?
+                );
+            }
+            assert!(!root.join("rustolia.mobs.dat").exists());
+            assert_eq!(fs::read(root.join("level.dat"))?, level_bytes);
+            assert_eq!(fs::read(root.join("session.lock"))?, lock_bytes);
+            assert_eq!(fs::read(region.join("r.0.0.mca"))?, terrain_bytes);
+            executor.shutdown().unwrap();
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
     fn in_place_java_summon_custom_nbt_persists_live_mob() -> io::Result<()> {
         use crate::auxiliary::EntityChunk;
         use crate::commands::{Command, CommandSet};
@@ -512,6 +727,22 @@ mod tests {
                 .unwrap();
             assert_eq!(mob.health, 12.);
             assert_eq!(mob.save().get("CustomTag"), Some(&custom));
+            let Command::Summon { entity, pos: at } = CommandSet::all()
+                .parse(
+                    r#"/summon minecraft:oak_boat ~1 ~ ~ {CustomBoat:"command",Passengers:[{id:"minecraft:pig",UUID:[I;3,16384,-2147483648,3],CustomRider:17},{id:"minecraft:spider",Passengers:[{id:"minecraft:skeleton",CustomRider:18}]}]}"#,
+                    origin,
+                    &registry,
+                )
+                .unwrap()
+            else {
+                panic!("expected a mounted summon command");
+            };
+            let boat_id = world.summon_command(&view, &entity, at)?;
+            let boats = world.boat_snapshot(pos);
+            assert_eq!(boats.len(), 1);
+            assert_eq!(boats[0].id, boat_id);
+            assert_eq!(boats[0].passengers().len(), 2);
+            assert!(world.summon_command(&view, &entity, at).is_err());
             world.save_ground_and_chunks(crate::play::PearlSave::All)?;
             executor.shutdown().unwrap();
             mob.uuid
@@ -524,7 +755,33 @@ mod tests {
             pos,
             nbt::read_file(&raw, nbt::Limits::uncompressed()).map_err(io::Error::other)?,
         )?;
-        assert_eq!(disk.entity_count(), 1);
+        assert_eq!(disk.entity_count(), 5);
+        assert_eq!(disk.entities().len(), 2);
+        let boat = disk
+            .entities()
+            .iter()
+            .find(|e| e.id == "minecraft:oak_boat")
+            .unwrap();
+        assert_eq!(boat.passengers.len(), 2);
+        let [pig, spider] = boat.passengers.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(pig.id, "minecraft:pig");
+        assert_eq!(spider.passengers[0].id, "minecraft:skeleton");
+        assert_eq!(
+            disk.record_nbt(boat.uuid).unwrap().get("CustomBoat"),
+            Some(&Tag::String("command".into()))
+        );
+        assert_eq!(
+            disk.record_nbt(pig.uuid).unwrap().get("CustomRider"),
+            Some(&Tag::Int(17))
+        );
+        assert_eq!(
+            disk.record_nbt(spider.passengers[0].uuid)
+                .unwrap()
+                .get("CustomRider"),
+            Some(&Tag::Int(18))
+        );
         let saved = disk.record_nbt(uuid).unwrap();
         assert_eq!(saved.get("Health"), Some(&Tag::Float(12_f32.to_bits())));
         assert_eq!(saved.get("CustomTag"), Some(&custom));
@@ -538,6 +795,13 @@ mod tests {
             .unwrap();
         assert_eq!(mob.health, 12.);
         assert_eq!(mob.save().get("CustomTag"), Some(&custom));
+        let world = Arc::new(world);
+        world.bind_projectile_gateways();
+        let vehicles = world.boat_snapshot(pos);
+        assert_eq!(vehicles.len(), 1);
+        assert_eq!(vehicles[0].uuid, boat.uuid);
+        assert_eq!(vehicles[0].passengers().len(), 2);
+        world.save_ground_and_chunks(crate::play::PearlSave::All)?;
         assert!(!root.join("rustolia.mobs.dat").exists());
         executor.shutdown().unwrap();
         Ok(())

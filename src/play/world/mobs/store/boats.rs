@@ -44,8 +44,92 @@ impl Boat {
         Ok(ChestRoll { table, seed })
     }
 
-    fn saved_kind(name: &str) -> Option<&'static str> {
+    pub(in crate::play::world::mobs) fn saved_kind(name: &str) -> Option<&'static str> {
         Self::cart_item(name).or_else(|| Self::for_item(name))
+    }
+
+    pub(in crate::play::world::mobs) fn from_record(
+        id: i32,
+        fields: &Compound,
+        java: bool,
+    ) -> io::Result<Self> {
+        let record = EntityRecord::read(fields)?;
+        let kind = Boat::saved_kind(&record.id).ok_or_else(|| invalid("unsupported boat type"))?;
+        // Recreate transient paddle, bubble and damage state at defaults.
+        let mut boat = Boat::new(id, record.uuid, kind, record.pose);
+        boat.name = Boat::read_name(fields.get("CustomName"))?;
+        boat.name_visible = record.state.custom_name_visible;
+        boat.fire_ticks = i16::try_from(record.state.fire_ticks)
+            .map_err(|_| invalid("invalid vehicle fire ticks"))?;
+        if fields.get("LootTable").is_some() {
+            boat.loot = Some(Boat::cart_loot(fields)?);
+        }
+        boat.scoreboard_tags = crate::auxiliary::EntityTags::read(fields);
+        boat.persistent_data = crate::auxiliary::PersistentData::read(fields, "BukkitValues");
+        boat.ticks = record.ticks_lived;
+        boat.portal_cooldown = record.state.portal_cooldown;
+        if let Some(link) = fields.get("leash") {
+            boat.leash = Some(crate::mobs::Leash::read(link, boat.uuid)?);
+        }
+        if !java
+            || ["Fuel", "PushX", "PushZ"]
+                .iter()
+                .any(|key| fields.get(key).is_some())
+        {
+            boat.load_engine(fields)?;
+        }
+        if !java
+            || ["fuse", "explosion_power", "explosion_speed_factor"]
+                .iter()
+                .any(|key| fields.get(key).is_some())
+        {
+            boat.load_charge(fields)?;
+        }
+        if boat.is_cart() {
+            boat.display = Boat::read_display(fields.get("DisplayState"))?;
+            if let Some(&Tag::Int(offset)) = fields.get("DisplayOffset") {
+                boat.display_offset = offset;
+            }
+            boat.flipped = fields.get("FlippedRotation") == Some(&Tag::Byte(1));
+            if java {
+                boat.java_has_ticked = Some(match fields.get("HasTicked") {
+                    Some(Tag::Byte(n @ (0 | 1))) => *n == 1,
+                    None => false,
+                    _ => return Err(invalid("invalid minecart tick state")),
+                });
+            }
+        }
+        if boat.kind == Boat::HOPPER_CART {
+            boat.enabled = fields
+                .get("Enabled")
+                .map_or(java, |flag| flag == &Tag::Byte(1));
+        }
+        if let Some(chest) = &mut boat.chest {
+            let malformed = || invalid("invalid chest boat inventory");
+            let items = match fields.get("Items") {
+                Some(Tag::List(items)) => items.as_slice(),
+                None if java => &[],
+                _ => return Err(malformed()),
+            };
+            if items.len() > chest.len() {
+                return Err(malformed());
+            }
+            let slots = Arc::make_mut(chest);
+            for entry in items {
+                let Tag::Compound(item) = entry else {
+                    return Err(malformed());
+                };
+                let Some(&Tag::Byte(index)) = item.get("Slot") else {
+                    return Err(malformed());
+                };
+                let slot = slots.get_mut(index as usize).ok_or_else(malformed)?;
+                if slot.replace(Item::parse(item)?).is_some() {
+                    return Err(malformed());
+                }
+            }
+        }
+
+        Ok(boat)
     }
 
     pub(in crate::play) fn saved_vehicle(&self) -> io::Result<Compound> {
@@ -93,7 +177,10 @@ fn save(boat: &Boat) -> io::Result<Compound> {
             fields.insert("DisplayOffset", Tag::Int(boat.display_offset));
         }
         fields.insert("FlippedRotation", Tag::Byte(i8::from(boat.flipped)));
-        fields.insert("HasTicked", Tag::Byte(i8::from(boat.ticks == 0)));
+        fields.insert(
+            "HasTicked",
+            Tag::Byte(i8::from(boat.java_has_ticked.unwrap_or(boat.ticks == 0))),
+        );
     }
     if boat.kind == Boat::HOPPER_CART {
         fields.insert("Enabled", Tag::Byte(i8::from(boat.enabled)));
@@ -125,6 +212,7 @@ fn save(boat: &Boat) -> io::Result<Compound> {
             .collect();
         fields.insert("Items", Tag::List(items));
     }
+    boat.java_nbt.apply(&mut fields);
     Ok(fields)
 }
 
@@ -203,59 +291,10 @@ pub(super) fn read(
         let Tag::Compound(fields) = entry else {
             return Err(invalid("invalid boat record"));
         };
-        let record = EntityRecord::read(fields)?;
-        let kind = Boat::saved_kind(&record.id).ok_or_else(|| invalid("unsupported boat type"))?;
-        if !uuids.insert(record.uuid) {
+        let mut boat = Boat::from_record(allocate()?, fields, false)?;
+        let kind = boat.kind;
+        if !uuids.insert(boat.uuid) {
             return Err(invalid("duplicate boat or entity UUID"));
-        }
-        // Recreate transient paddle, bubble and damage state at defaults.
-        let mut boat = Boat::new(allocate()?, record.uuid, kind, record.pose);
-        boat.name = Boat::read_name(fields.get("CustomName"))?;
-        boat.name_visible = record.state.custom_name_visible;
-        boat.fire_ticks = record.state.fire_ticks as i16;
-        if fields.get("LootTable").is_some() {
-            boat.loot = Some(Boat::cart_loot(fields)?);
-        }
-        boat.scoreboard_tags = crate::auxiliary::EntityTags::read(fields);
-        boat.persistent_data = crate::auxiliary::PersistentData::read(fields, "BukkitValues");
-        boat.ticks = record.ticks_lived;
-        boat.portal_cooldown = record.state.portal_cooldown;
-        if let Some(link) = fields.get("leash") {
-            boat.leash = Some(crate::mobs::Leash::read(link, boat.uuid)?);
-        }
-        boat.load_engine(fields)?;
-        boat.load_charge(fields)?;
-        if boat.is_cart() {
-            boat.display = Boat::read_display(fields.get("DisplayState"))?;
-            if let Some(&Tag::Int(offset)) = fields.get("DisplayOffset") {
-                boat.display_offset = offset;
-            }
-            boat.flipped = fields.get("FlippedRotation") == Some(&Tag::Byte(1));
-        }
-        if boat.kind == Boat::HOPPER_CART {
-            boat.enabled = fields.get("Enabled") == Some(&Tag::Byte(1));
-        }
-        if let Some(chest) = &mut boat.chest {
-            let malformed = || invalid("invalid chest boat inventory");
-            let Some(Tag::List(items)) = fields.get("Items") else {
-                return Err(malformed());
-            };
-            if items.len() > chest.len() {
-                return Err(malformed());
-            }
-            let slots = Arc::make_mut(chest);
-            for entry in items {
-                let Tag::Compound(item) = entry else {
-                    return Err(malformed());
-                };
-                let Some(&Tag::Byte(index)) = item.get("Slot") else {
-                    return Err(malformed());
-                };
-                let slot = slots.get_mut(index as usize).ok_or_else(malformed)?;
-                if slot.replace(Item::parse(item)?).is_some() {
-                    return Err(malformed());
-                }
-            }
         }
         let mut canonical = save(&boat)?;
         if let Some(Tag::List(passengers)) = fields.get("Passengers") {

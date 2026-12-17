@@ -178,17 +178,17 @@ impl VehicleHit {
             drop(groups);
             // The later resident publication also holds a pre-hit clone.
             // Preserve its damage and impulse while clearing the lost seat.
-            if let Some((id, rider)) = vehicle.occupant.as_deref()
-                && let Some(impact) = impacts.iter_mut().find(|i| {
+            for (id, rider) in vehicle.mob_seats() {
+                if let Some(impact) = impacts.iter_mut().find(|i| {
                     i.mob.id == *id
                         && i.mob.uuid == rider.uuid
                         && i.mob.brain.cart == Some(vehicle.id)
-                })
-            {
-                impact.mob.brain.cart = None;
-                impact.mob.brain.boarding_cooldown = 60;
-                impact.mob.brain.path.clear();
-                impact.mob.fall_distance = 0.;
+                }) {
+                    impact.mob.brain.cart = None;
+                    impact.mob.brain.boarding_cooldown = 60;
+                    impact.mob.brain.path.clear();
+                    impact.mob.fall_distance = 0.;
+                }
             }
             removal.publish(sim, ground);
             return feedback;

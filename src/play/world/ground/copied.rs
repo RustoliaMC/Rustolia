@@ -1,7 +1,7 @@
 //! Imported roots share the ordinary owner index for the lifetime of a
 //! copied world. A chunk ticket can cycle without loading an entity twice.
-//! Only startup and explicit checkpoints do I/O. Unsupported roots, riders
-//! and inactive chunks remain in their original entity records.
+//! Only startup and explicit checkpoints do I/O. Unsupported trees and
+//! inactive chunks remain in their original entity records.
 use super::*;
 use crate::auxiliary::{EntityChunk, EntityLimits, EntityRecord};
 use crate::crypto::sha256;
@@ -9,6 +9,7 @@ use crate::level;
 use crate::mobs::{Kind, Mob};
 use crate::nbt::Compound;
 use crate::storage::{Compression, PairJournal, RegionChunk, RegionFile, RegionPos};
+use mobs::portal::JavaTree;
 use std::collections::BTreeSet;
 use std::fs;
 
@@ -45,6 +46,10 @@ pub(super) struct Copied {
     blocked_bytes: usize,
     protected: HashSet<Uuid>,
     java_mobs: Mutex<Option<Vec<Mob>>>,
+    java_trees: Mutex<Vec<JavaTree>>,
+    // Keep imported trees reserved through startup and dismounts. Checkpoint
+    // duplicate detection separately visits every UUID in the live snapshot.
+    java_tree_ids: HashSet<Uuid>,
     slots: Mutex<BTreeMap<ChunkPos, Slot>>,
 }
 
@@ -219,8 +224,12 @@ impl Copied {
             .unwrap_or_default()
     }
 
+    fn activate_java_entities(&self, sim: &mobs::Simulation) -> io::Result<()> {
+        sim.publish_java_trees(&self.java_trees)
+    }
+
     pub(super) fn protects(&self, uuid: Uuid) -> bool {
-        self.protected.contains(&uuid)
+        self.protected.contains(&uuid) || self.java_tree_ids.contains(&uuid)
     }
 
     pub(super) fn writable(&self, pos: ChunkPos) -> bool {
@@ -235,6 +244,14 @@ impl Copied {
         let mut seen = HashSet::new();
         let mut slots = BTreeMap::new();
         let mut java_mobs = Vec::new();
+        let mut java_trees = Vec::new();
+        let mut java_tree_ids = HashSet::new();
+        let mut frame_slots = HashSet::new();
+        let painting_dimensions = if store.in_place_java {
+            store.registry.painting_dimensions()?
+        } else {
+            Vec::new()
+        };
         let mut total = 0;
         let mut active = 0;
         let terrain = dir.with_file_name("region");
@@ -297,11 +314,8 @@ impl Copied {
                         entity.id.as_str(),
                         "minecraft:item" | "minecraft:experience_orb"
                     );
-                    let adopt_mob = store.in_place_java
-                        && entity.passengers.is_empty()
-                        && fields.get("Passengers").is_none()
-                        && Kind::from_id(&entity.id).is_some();
-                    if !(adopt_mob || ground && standalone(entity, fields)) {
+                    let adopt_java = store.in_place_java && JavaTree::supports(&entity.id);
+                    if !(adopt_java || ground && standalone(entity, fields)) {
                         continue;
                     }
                     if writable.is_none() {
@@ -310,14 +324,46 @@ impl Copied {
                     if writable == Some(false) {
                         break;
                     }
-                    let canonical = if adopt_mob {
-                        let Some((mob, canonical)) = java_mob(fields, store, save) else {
-                            continue;
+                    let canonical = if adopt_java {
+                        let standalone_mob = fields.get("Passengers").is_none()
+                            && Kind::from_id(&entity.id).is_some();
+                        let raw = if standalone_mob {
+                            let Some((mob, canonical)) = java_mob(fields, store, save) else {
+                                continue;
+                            };
+                            let Ok(raw) = encode(&canonical) else {
+                                continue;
+                            };
+                            java_mobs.push(mob);
+                            raw
+                        } else {
+                            let Ok(tree) = JavaTree::load(
+                                fields,
+                                &store.registry,
+                                &painting_dimensions,
+                                save.dimension(),
+                            ) else {
+                                continue;
+                            };
+                            let Ok(raw) = tree.canonical().and_then(|fields| encode(&fields))
+                            else {
+                                continue;
+                            };
+                            if tree
+                                .frame_slot()
+                                .is_some_and(|slot| !frame_slots.insert(slot))
+                            {
+                                continue;
+                            }
+                            let mut pending = vec![entity];
+                            while let Some(record) = pending.pop() {
+                                active += usize::from(record.uuid != entity.uuid);
+                                java_tree_ids.insert(record.uuid);
+                                pending.extend(&record.passengers);
+                            }
+                            java_trees.push(tree);
+                            raw
                         };
-                        let Ok(raw) = encode(&canonical) else {
-                            continue;
-                        };
-                        java_mobs.push(mob);
                         mob_order.push(entity.uuid);
                         raw
                     } else if entity.id == "minecraft:item" {
@@ -367,13 +413,28 @@ impl Copied {
                 seen.remove(id);
             }
         }
+        seen.retain(|id| !java_tree_ids.contains(id));
         Ok(Self {
             journal,
             blocked,
             blocked_bytes,
             protected: seen,
             java_mobs: Mutex::new((!java_mobs.is_empty()).then_some(java_mobs)),
+            java_trees: Mutex::new(java_trees),
+            java_tree_ids,
             slots: Mutex::new(slots),
         })
+    }
+}
+
+impl Ground {
+    pub(in crate::play::world) fn activate_java_entities(
+        &self,
+        sim: &mobs::Simulation,
+    ) -> io::Result<()> {
+        if let Some(copied) = &self.copied {
+            copied.activate_java_entities(sim)?;
+        }
+        Ok(())
     }
 }

@@ -110,7 +110,9 @@ impl Subject<'_> {
             Self::Vehicle(boat) => {
                 // A saved UUID/position may still be waiting for its holder.
                 // Give normal restoration its grace period before teleport.
-                if boat.leash.is_some_and(|link| link.holder.is_none()) {
+                if boat.mob_seats().count() > 1
+                    || boat.leash.is_some_and(|link| link.holder.is_none())
+                {
                     return false;
                 }
                 boat.occupant.is_none()

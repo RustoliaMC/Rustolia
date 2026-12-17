@@ -71,12 +71,14 @@ pub(in crate::play) struct Boat {
     pub bubble_time: i32,
     pub bubble_event: (u32, u8),
     pub flipped: bool,
+    pub(super) java_has_ticked: Option<bool>,
     pub display: Option<Arc<crate::chunk::BlockState>>,
     pub display_offset: i32,
     pub leash: Option<crate::mobs::Leash>,
     pub activations: u32,
     pub enabled: bool,
     pub(super) occupant: Option<Box<(i32, crate::play::HitMob)>>,
+    rear_occupant: Option<Box<(i32, crate::play::HitMob)>>,
     engine: Option<Box<engine::Engine>>,
     charge: Option<Box<charge::Charge>>,
     seats: Vec<std::sync::Weak<Seat>>,
@@ -85,6 +87,7 @@ pub(in crate::play) struct Boat {
     last_y: f64,
     status: Option<motion::Status>,
     stroke: [f32; 2],
+    pub(super) java_nbt: store::JavaNbt,
 }
 
 impl Boat {
@@ -144,6 +147,7 @@ impl Boat {
             bubble_time: 0,
             bubble_event: (0, 0),
             flipped: false,
+            java_has_ticked: None,
             display: None,
             display_offset: Self::default_offset(kind),
             leash: None,
@@ -152,12 +156,14 @@ impl Boat {
             engine: (kind == Self::FURNACE_CART).then(Default::default),
             charge: (kind == Self::TNT_CART).then(Default::default),
             occupant: None,
+            rear_occupant: None,
             seats: Vec::new(),
             submerged: 0,
             turn: 0.,
             last_y: 0.,
             status: None,
             stroke: [0.; 2],
+            java_nbt: Default::default(),
         }
     }
 
@@ -165,6 +171,7 @@ impl Boat {
         // Restore only persisted vehicle state. Cached water height,
         // paddles, passenger leases and the previous rail belong to origin.
         let mut boat = Self::new(id, self.uuid, self.kind, pose);
+        boat.java_nbt = self.java_nbt.clone();
         boat.name = self.name.clone();
         boat.name_visible = self.name_visible;
         boat.fire_ticks = self.fire_ticks;
@@ -175,6 +182,7 @@ impl Boat {
         boat.engine = self.engine.clone();
         boat.charge = self.charge.clone();
         boat.flipped = self.flipped;
+        boat.java_has_ticked = self.java_has_ticked;
         boat.display = self.display.clone();
         boat.display_offset = self.display_offset;
         // Parking can outlive the player's connection or the transient
@@ -190,7 +198,41 @@ impl Boat {
     }
 
     fn occupied(&self) -> bool {
-        self.occupant.is_some() || !self.seats.is_empty()
+        self.mob_seats().next().is_some() || !self.seats.is_empty()
+    }
+
+    pub(super) fn mob_capacity(&self) -> usize {
+        if self.kind == Self::CART || self.chest.is_some() && !self.is_cart() {
+            1
+        } else if self.is_cart() {
+            0
+        } else {
+            2
+        }
+    }
+
+    pub(super) fn remove_mob_seat(&mut self, rider: i32) {
+        if self.occupant.as_deref().is_some_and(|(id, _)| *id == rider) {
+            self.occupant = self.rear_occupant.take();
+        } else if self
+            .rear_occupant
+            .as_deref()
+            .is_some_and(|(id, _)| *id == rider)
+        {
+            self.rear_occupant = None;
+        }
+    }
+
+    pub(super) fn copy_mob_seats(&mut self, other: Self) {
+        self.occupant = other.occupant;
+        self.rear_occupant = other.rear_occupant;
+    }
+
+    pub(super) fn mob_seats(&self) -> impl Iterator<Item = &(i32, crate::play::HitMob)> {
+        self.occupant
+            .as_deref()
+            .into_iter()
+            .chain(self.rear_occupant.as_deref())
     }
 
     fn occupant_snapshot(&self) -> Option<crate::play::HitMob> {
@@ -200,7 +242,7 @@ impl Boat {
     pub fn passengers(&self) -> Vec<i32> {
         self.driver_seats()
             .map(|rider| rider.player)
-            .chain(self.occupant.as_deref().map(|(id, _)| *id))
+            .chain(self.mob_seats().map(|(id, _)| *id))
             .collect()
     }
 
@@ -319,6 +361,9 @@ impl Simulation {
         flow: Option<&liquid::Simulation>,
         knots: &mut leads::Knots,
     ) -> io::Result<()> {
+        if ground.in_place_java {
+            self.position_java_decoration_riders(chunks, live);
+        }
         let groups = {
             let boats = self.boats.lock().unwrap();
             if boats.is_empty() {

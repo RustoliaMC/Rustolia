@@ -24,7 +24,7 @@ impl Painting {
         Ok(())
     }
 
-    fn record(&self) -> io::Result<Compound> {
+    pub(in crate::play::world::mobs) fn record(&self) -> io::Result<Compound> {
         let mut tag = EntityRecord::create(Item::PAINTING, self.uuid, self.pose)?;
         tag.insert("block_pos", Tag::IntArray(self.pos.to_vec()));
         tag.insert(
@@ -35,6 +35,7 @@ impl Painting {
         if let Some(name) = &self.name {
             tag.insert("CustomName", Tag::String(name.as_str().into()));
         }
+        self.java_nbt.apply(&mut tag);
         Ok(tag)
     }
 
@@ -67,35 +68,7 @@ impl Painting {
             let Tag::Compound(data) = row else {
                 return Err(malformed());
             };
-            let entity = EntityRecord::read(data)?;
-            let (
-                Some(Tag::IntArray(anchor)),
-                Some(&Tag::Byte(face @ 0..=3)),
-                Some(Tag::String(key)),
-            ) = (
-                data.get("block_pos"),
-                data.get("facing"),
-                data.get("variant"),
-            )
-            else {
-                return Err(malformed());
-            };
-            let id = allocate()?;
-            let p = Self {
-                id,
-                uuid: entity.uuid,
-                pose: entity.pose,
-                pos: anchor.as_slice().try_into().map_err(|_| malformed())?,
-                face: [3, 4, 2, 5][face as usize],
-                variant: key.to_string_lossy(),
-                size: [0, 0],
-                checks: None,
-                name: match data.get("CustomName") {
-                    Some(Tag::String(s)) => Some(s.to_string_lossy()),
-                    None => None,
-                    _ => return Err(malformed()),
-                },
-            };
+            let p = Self::from_record(allocate()?, data)?;
             if !uuids.insert(p.uuid)
                 || p.pos[0].unsigned_abs() > 30_000_000
                 || p.pos[2].unsigned_abs() > 30_000_000
@@ -103,8 +76,67 @@ impl Painting {
             {
                 return Err(malformed());
             }
-            output.insert(id, p);
+            output.insert(p.id, p);
         }
         Ok(output)
+    }
+
+    fn from_record(id: i32, data: &Compound) -> io::Result<Self> {
+        let malformed = || invalid("invalid painting record");
+        let entity = EntityRecord::read(data)?;
+        let (Some(Tag::IntArray(anchor)), Some(&Tag::Byte(face @ 0..=3)), Some(Tag::String(key))) = (
+            data.get("block_pos"),
+            data.get("facing"),
+            data.get("variant"),
+        ) else {
+            return Err(malformed());
+        };
+        let p = Self {
+            id,
+            uuid: entity.uuid,
+            pose: entity.pose,
+            pos: anchor.as_slice().try_into().map_err(|_| malformed())?,
+            face: [3, 4, 2, 5][face as usize],
+            variant: key.to_string_lossy(),
+            size: [0, 0],
+            checks: None,
+            java_nbt: Default::default(),
+            name: match data.get("CustomName") {
+                Some(Tag::String(s)) => Some(s.to_string_lossy()),
+                None => None,
+                _ => return Err(malformed()),
+            },
+        };
+        if entity.id != Item::PAINTING
+            || p.pos[0].unsigned_abs() > 30_000_000
+            || p.pos[2].unsigned_abs() > 30_000_000
+        {
+            return Err(malformed());
+        }
+        Ok(p)
+    }
+
+    pub(in crate::play::world::mobs) fn load_java(
+        id: i32,
+        fields: &Compound,
+        registry: &RegistrySnapshot,
+        dimensions: &[[u8; 2]],
+        dimension: crate::level::BuiltinDimension,
+    ) -> io::Result<Self> {
+        let mut painting = Self::from_record(id, fields)?;
+        painting.size = registry
+            .id(Item::PAINTING_TABLE, &painting.variant)
+            .and_then(|id| dimensions.get(id as usize))
+            .copied()
+            .ok_or_else(|| invalid("unknown painting variant"))?;
+        let (pose, body) = painting.geometry();
+        let range = dimension.build_range();
+        if body.min[1] < f64::from(range.start) || body.max[1] > f64::from(range.end) {
+            return Err(invalid("painting outside build range"));
+        }
+        painting.pose = pose;
+        crate::menu::metadata(registry, &painting.stack()?)?;
+        painting.java_nbt = store::JavaNbt::retain(fields, painting.record()?, true);
+        Ok(painting)
     }
 }

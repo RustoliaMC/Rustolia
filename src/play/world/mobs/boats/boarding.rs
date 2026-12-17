@@ -72,7 +72,7 @@ impl Boat {
         self.seat_pos(offset)
     }
 
-    fn seat_pos(&self, offset: f32) -> [f64; 3] {
+    pub(super) fn seat_pos(&self, offset: f32) -> [f64; 3] {
         let mut pos = self.pose.pos;
         let height = if self.is_cart() {
             0.1875
@@ -152,7 +152,7 @@ impl World {
             } else {
                 2
             };
-            if boat.seats.len() + usize::from(boat.occupant.is_some()) >= capacity
+            if boat.seats.len() + boat.mob_seats().count() >= capacity
                 || distance >= reach * reach
                 || !distance.is_finite()
             {

@@ -3,7 +3,9 @@
 use super::super::frames::{Frame, Frames};
 use super::*;
 use crate::auxiliary::EntityRecord;
+use crate::level::BuiltinDimension;
 use crate::player_data::Item;
+use crate::registry::RegistrySnapshot;
 
 const KIND: &str = "minecraft:item_frame";
 const GLOW: &str = "minecraft:glow_item_frame";
@@ -24,6 +26,7 @@ fn record(frame: &Frame, legacy: bool) -> io::Result<Compound> {
     if let Some(item) = &frame.item {
         tag.insert("Item", item.compound(None));
     }
+    frame.java_nbt.apply(&mut tag);
     Ok(tag)
 }
 
@@ -92,6 +95,30 @@ pub(super) fn read(
         let Tag::Compound(entity) = entity else {
             return Err(malformed());
         };
+        let frame = Frame::from_record(allocate()?, entity, pos, face, ship)?;
+        if !uuids.insert(frame.uuid) {
+            return Err(malformed());
+        }
+        // Pre-attachment checkpoints store the anchor only on the wrapper.
+        // Require all new fields together and reject unsupported frame flags.
+        let legacy = entity.get("block_pos").is_none();
+        if frame.stack().is_err() || &record(&frame, legacy)? != entity {
+            return Err(malformed());
+        }
+        out.insert((pos, face), Some(frame));
+    }
+    Ok(out)
+}
+
+impl Frame {
+    fn from_record(
+        id: i32,
+        entity: &Compound,
+        pos: [i32; 3],
+        face: u8,
+        ship: bool,
+    ) -> io::Result<Self> {
+        let malformed = || invalid("invalid item frame record");
         let info = EntityRecord::read(entity)?;
         let Some(&Tag::Byte(rotation @ 0..=7)) = entity.get("ItemRotation") else {
             return Err(malformed());
@@ -101,14 +128,11 @@ pub(super) fn read(
             Some(Tag::Compound(data)) => Some(Item::parse(data)?),
             _ => return Err(malformed()),
         };
-        if !uuids.insert(info.uuid)
-            || (info.id != KIND && info.id != GLOW)
-            || item.as_ref().is_some_and(|i| i.count != 1)
-        {
+        if (info.id != KIND && info.id != GLOW) || item.as_ref().is_some_and(|i| i.count != 1) {
             return Err(malformed());
         }
         let frame = Frame {
-            id: allocate()?,
+            id,
             uuid: info.uuid,
             pos,
             face,
@@ -121,15 +145,45 @@ pub(super) fn read(
             },
             rotation: rotation as u8,
             checks: None,
+            java_nbt: Default::default(),
             item,
         };
-        // Pre-attachment checkpoints store the anchor only on the wrapper.
-        // Require all new fields together and reject unsupported frame flags.
-        let legacy = entity.get("block_pos").is_none();
-        if frame.stack().is_err() || &record(&frame, legacy)? != entity {
+        Ok(frame)
+    }
+
+    pub(in crate::play::world::mobs) fn load_java(
+        id: i32,
+        fields: &Compound,
+        registry: &RegistrySnapshot,
+        dimension: BuiltinDimension,
+    ) -> io::Result<Self> {
+        let malformed = || invalid("invalid Java item frame attachment");
+        let (Some(Tag::IntArray(anchor)), Some(&Tag::Byte(face @ 0..=5))) =
+            (fields.get("block_pos"), fields.get("Facing"))
+        else {
+            return Err(malformed());
+        };
+        let pos: [i32; 3] = anchor.as_slice().try_into().map_err(|_| malformed())?;
+        if pos[0].unsigned_abs() > 30_000_000
+            || pos[2].unsigned_abs() > 30_000_000
+            || !dimension.build_range().contains(&pos[1])
+        {
             return Err(malformed());
         }
-        out.insert((pos, face), Some(frame));
+        let mut input = fields.clone();
+        if input.get("ItemRotation").is_none() {
+            input.insert("ItemRotation", Tag::Byte(0));
+        }
+        let mut frame = Self::from_record(id, &input, pos, face as u8, false)?;
+        crate::menu::metadata(registry, &frame.stack()?)?;
+        if let Some(item) = &frame.item {
+            crate::menu::metadata(registry, item)?;
+        }
+        frame.java_nbt = JavaNbt::retain(fields, frame.saved_frame()?, true);
+        Ok(frame)
     }
-    Ok(out)
+
+    pub(in crate::play::world::mobs) fn saved_frame(&self) -> io::Result<Compound> {
+        record(self, false)
+    }
 }

@@ -1795,3 +1795,16 @@ fn opaque_mob_nbt_survives_live_field_updates() -> io::Result<()> {
     }
     Ok(())
 }
+
+impl Mob {
+    /// Preserve opaque fields from a Java record alongside another live entity codec.
+    pub(crate) fn apply_saved_extras(
+        original: &Compound,
+        projection: &Compound,
+        fields: &mut Compound,
+    ) {
+        if let Some(extra) = ExtraNbt::read(original, projection, |_| false) {
+            extra.apply(fields);
+        }
+    }
+}

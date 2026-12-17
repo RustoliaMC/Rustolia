@@ -13,6 +13,8 @@ use crate::portal::{self as geometry, Frame};
 use crate::ticket::MAX_TICKET_LEVEL;
 use std::sync::OnceLock;
 
+pub(in crate::play::world) use super::store::JavaTree;
+
 const DELAY: u16 = 300;
 const CART_DELAY: i32 = 10;
 type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
@@ -444,10 +446,16 @@ impl Party {
 
 impl World {
     pub(in crate::play) fn bind_projectile_gateways(self: &Arc<Self>) {
-        if let Some(sim) = self.mobs.get()
-            && !self.copied()
-        {
-            let _ = sim.gateway_world.set(Arc::downgrade(self));
+        if let Some(sim) = self.mobs.get() {
+            if self.in_place_java() {
+                if let Some(ground) = self.ground.get()
+                    && let Err(error) = ground.activate_java_entities(sim)
+                {
+                    eprintln!("could not activate mounted Java entities: {error}");
+                }
+            } else if !self.copied() {
+                let _ = sim.gateway_world.set(Arc::downgrade(self));
+            }
         }
     }
 

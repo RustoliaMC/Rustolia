@@ -1,0 +1,635 @@
+use super::super::*;
+use crate::auxiliary::{EntityPose, EntityRecord};
+use crate::nbt::{Compound, Tag};
+use std::collections::{BTreeMap, HashSet};
+
+type Uuid = [u8; 16];
+
+enum Entity {
+    Mob(Box<Mob>),
+    Boat(Boat),
+    Stand(ArmorStand),
+    Frame(Frame),
+    Painting(Painting),
+}
+
+pub(in crate::play::world) struct JavaTree {
+    entity: Entity,
+    passengers: Vec<Self>,
+}
+
+impl Entity {
+    fn pose(&self) -> EntityPose {
+        match self {
+            Self::Mob(mob) => mob.pose,
+            Self::Boat(boat) => boat.pose,
+            Self::Stand(stand) => stand.pose,
+            Self::Frame(frame) => frame.pose(),
+            Self::Painting(painting) => painting.pose,
+        }
+    }
+
+    fn save(&self) -> io::Result<Compound> {
+        match self {
+            Self::Mob(mob) => save_mob(mob),
+            Self::Boat(boat) => boat.saved_vehicle(),
+            Self::Stand(stand) => stand.save(),
+            Self::Frame(frame) => frame.saved_frame(),
+            Self::Painting(painting) => painting.record(),
+        }
+    }
+}
+
+fn save_mob(mob: &Mob) -> io::Result<Compound> {
+    mob.pose.validate()?;
+    if !(0..=i32::from(i16::MAX)).contains(&mob.hurt_ticks) {
+        return Err(invalid("mob hurt time cannot be stored as an NBT short"));
+    }
+    Ok(mob.save())
+}
+
+fn preserves(original: &Compound, saved: &Compound) -> bool {
+    fn preserved_tag(original: &Tag, saved: &Tag) -> bool {
+        match (original, saved) {
+            (Tag::Compound(original), Tag::Compound(saved)) => preserves(original, saved),
+            (Tag::List(original), Tag::List(saved)) => {
+                original.len() == saved.len()
+                    && original.iter().zip(saved).all(|(a, b)| preserved_tag(a, b))
+            }
+            _ => original == saved,
+        }
+    }
+
+    original.iter().all(|(key, value)| {
+        saved
+            .get_utf16(key.as_utf16())
+            .is_some_and(|saved| preserved_tag(value, saved))
+    })
+}
+
+impl JavaTree {
+    pub(in crate::play::world) fn supports(name: &str) -> bool {
+        Kind::from_id(name).is_some()
+            || Boat::saved_kind(name).is_some()
+            || matches!(
+                name,
+                armor_stands::ID
+                    | "minecraft:item_frame"
+                    | "minecraft:glow_item_frame"
+                    | "minecraft:painting"
+            )
+    }
+
+    pub(in crate::play::world) fn load(
+        fields: &Compound,
+        registry: &RegistrySnapshot,
+        painting_dimensions: &[[u8; 2]],
+        dimension: crate::level::BuiltinDimension,
+    ) -> io::Result<Self> {
+        let record = EntityRecord::read(fields)?;
+        if !Self::supports(&record.id) || registry.id("minecraft:entity_type", &record.id).is_none()
+        {
+            return Err(invalid("unsupported Java entity"));
+        }
+        let mut base = fields.clone();
+        let seats = base.remove("Passengers");
+        let id = 1; // Startup assigns runtime IDs before linking the seats.
+        let entity = match record.id.as_str() {
+            armor_stands::ID => Entity::Stand(ArmorStand::load_java(id, &base, registry)?),
+            "minecraft:item_frame" | "minecraft:glow_item_frame" => {
+                Entity::Frame(Frame::load_java(id, &base, registry, dimension)?)
+            }
+            "minecraft:painting" => Entity::Painting(Painting::load_java(
+                id,
+                &base,
+                registry,
+                painting_dimensions,
+                dimension,
+            )?),
+            name if Boat::saved_kind(name).is_some() => {
+                let mut boat = Boat::from_record(id, &base, true)?;
+                for item in boat.chest.iter().flat_map(|slots| slots.iter().flatten()) {
+                    crate::menu::metadata(registry, item)?;
+                }
+                if boat
+                    .display
+                    .as_ref()
+                    .is_some_and(|b| registry.block_id(b).is_none())
+                {
+                    return Err(invalid("unknown minecart display block"));
+                }
+                boat.java_nbt = store::JavaNbt::retain(&base, boat.saved_vehicle()?, false);
+                Entity::Boat(boat)
+            }
+            _ => {
+                let mut mob = Mob::load(id, &base)?;
+                prepare_saved_mob(&mut mob, registry, dimension)?;
+                Entity::Mob(Box::new(mob))
+            }
+        };
+        if entity.pose().chunk() != record.pose.chunk() || !preserves(&base, &entity.save()?) {
+            return Err(invalid("Java entity fields cannot round-trip"));
+        }
+        let capacity = match &entity {
+            Entity::Mob(mob) if mob.kind.camel() => 2,
+            Entity::Mob(_) => 1,
+            Entity::Boat(boat) => boat.mob_capacity(),
+            // Java can restore forced riders on an equipment stand or
+            // hanging decoration even though there is no boarding action.
+            _ => 1,
+        };
+        let mut passengers = Vec::new();
+        if let Some(seats) = seats {
+            let Tag::List(seats) = seats else {
+                return Err(invalid("invalid Java passengers"));
+            };
+            if seats.len() > capacity {
+                return Err(invalid("unsupported Java passenger count"));
+            }
+            for tag in seats {
+                let Tag::Compound(rider) = tag else {
+                    return Err(invalid("invalid Java passenger"));
+                };
+                let tree = Self::load(&rider, registry, painting_dimensions, dimension)?;
+                if !matches!(&tree.entity, Entity::Mob(mob) if mob.kind != Kind::Shulker && mob.kind != Kind::Wither)
+                    || tree.entity.pose().chunk() != record.pose.chunk()
+                {
+                    return Err(invalid("unsupported Java passenger"));
+                }
+                passengers.push(tree);
+            }
+        }
+        Ok(Self { entity, passengers })
+    }
+
+    pub(in crate::play::world) fn canonical(&self) -> io::Result<Compound> {
+        self.saved_at(None)
+    }
+
+    fn saved_at(&self, parent: Option<[f64; 3]>) -> io::Result<Compound> {
+        let mut fields = self.entity.save()?;
+        let pos = align(&mut fields, self.entity.pose(), parent);
+        if !self.passengers.is_empty() {
+            let tags = self
+                .passengers
+                .iter()
+                .map(|p| p.saved_at(Some(pos)).map(Tag::Compound))
+                .collect::<io::Result<Vec<_>>>()?;
+            fields.insert("Passengers", Tag::List(tags));
+        }
+        Ok(fields)
+    }
+
+    pub(in crate::play::world) fn frame_slot(&self) -> Option<([i32; 3], u8)> {
+        match &self.entity {
+            Entity::Frame(frame) => Some((frame.pos, frame.face)),
+            _ => None,
+        }
+    }
+
+    pub(in crate::play::world::mobs) fn prepare_summon(
+        &mut self,
+        sim: &Simulation,
+        chunk: impl Fn() -> Arc<ChunkData>,
+    ) -> io::Result<(i32, bool)> {
+        self.assign_ids(sim)?;
+        let id = match &self.entity {
+            Entity::Mob(mob) => mob.id,
+            Entity::Boat(boat) => boat.id,
+            Entity::Stand(stand) => stand.id,
+            Entity::Frame(frame) => frame.id,
+            Entity::Painting(painting) => painting.id,
+        };
+        Ok((id, self.approve(sim, &chunk)))
+    }
+
+    fn approve(&self, sim: &Simulation, chunk: &impl Fn() -> Arc<ChunkData>) -> bool {
+        if let Entity::Mob(mob) = &self.entity
+            && !sim.approve_slime(mob, SlimeSpawnReason::Command, chunk)
+        {
+            return false;
+        }
+        self.passengers.iter().all(|p| p.approve(sim, chunk))
+    }
+
+    fn assign_ids(&mut self, sim: &Simulation) -> io::Result<()> {
+        let id = sim.allocate()?;
+        match &mut self.entity {
+            Entity::Mob(mob) => {
+                mob.id = id;
+                mob.baby_speed = sim.baby_zombie_movement_modifier;
+            }
+            Entity::Boat(boat) => boat.id = id,
+            Entity::Stand(stand) => stand.id = id,
+            Entity::Frame(frame) => frame.id = id,
+            Entity::Painting(painting) => painting.id = id,
+        }
+        for passenger in &mut self.passengers {
+            passenger.assign_ids(sim)?;
+        }
+        for (seat, passenger) in self.passengers.iter_mut().enumerate() {
+            let Entity::Mob(rider) = &mut passenger.entity else {
+                unreachable!("validated passenger type")
+            };
+            match &mut self.entity {
+                Entity::Mob(mount) => mount.link_java_rider(rider, seat),
+                Entity::Boat(boat) => boat.link_java_rider(rider, seat),
+                Entity::Stand(stand) => link_decoration(stand.id, &mut stand.java_nbt, rider),
+                Entity::Frame(frame) => link_decoration(frame.id, &mut frame.java_nbt, rider),
+                Entity::Painting(art) => link_decoration(art.id, &mut art.java_nbt, rider),
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::world::mobs) fn publish_assigned(self, sim: &Simulation) {
+        let key = self.entity.pose().chunk();
+        match self.entity {
+            Entity::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
+            Entity::Boat(boat) => sim.boats.lock().unwrap().entry(key).or_default().push(boat),
+            Entity::Stand(stand) => sim
+                .stands
+                .lock()
+                .unwrap()
+                .entry(key)
+                .or_default()
+                .push(stand),
+            Entity::Frame(frame) => {
+                sim.frames
+                    .lock()
+                    .unwrap()
+                    .insert((frame.pos, frame.face), Some(frame));
+            }
+            Entity::Painting(painting) => {
+                sim.paintings.lock().unwrap().insert(painting.id, painting);
+            }
+        }
+        for rider in self.passengers {
+            rider.publish_assigned(sim);
+        }
+    }
+}
+
+struct Saved {
+    uuid: Uuid,
+    pose: EntityPose,
+    fields: Compound,
+    seats: Vec<i32>,
+}
+
+impl Simulation {
+    pub(in crate::play::world) fn publish_java_trees(
+        &self,
+        pending: &Mutex<Vec<JavaTree>>,
+    ) -> io::Result<()> {
+        if pending.lock().unwrap().is_empty() {
+            return Ok(());
+        }
+        let _publication = self.rewards.write().unwrap();
+        let mut trees = pending.lock().unwrap();
+        for tree in trees.iter_mut() {
+            tree.assign_ids(self)?;
+        }
+        for tree in trees.drain(..) {
+            tree.publish_assigned(self);
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::world) fn capture_java_entities<T>(
+        &self,
+        ground: impl FnOnce() -> T,
+    ) -> (T, Vec<Arc<Vec<Mob>>>, JavaObjects) {
+        let ((ground, objects), mobs) = self.capture_java_mobs(|| {
+            let ground = ground();
+            let boats = self
+                .boats
+                .lock()
+                .unwrap()
+                .values()
+                .flatten()
+                .cloned()
+                .collect();
+            let stands = self
+                .stands
+                .lock()
+                .unwrap()
+                .values()
+                .flatten()
+                .cloned()
+                .collect();
+            let frames = self.frames.lock().unwrap().clone();
+            let paintings = self.paintings.lock().unwrap().clone();
+            let mut objects = store::ResidentGroups {
+                boats,
+                stands,
+                frames,
+                paintings,
+                ..Default::default()
+            };
+            objects = self.portals.checkpoint_objects(objects);
+            for mount in self.state.lock().unwrap().parked.values() {
+                if let Parked::Boat(boat, _) = mount {
+                    objects.boats.push((**boat).clone());
+                }
+            }
+            (ground, JavaObjects(objects))
+        });
+        (ground, mobs, objects)
+    }
+}
+
+pub(in crate::play::world) struct JavaObjects(store::ResidentGroups);
+
+impl JavaObjects {
+    pub(in crate::play::world) fn encode(
+        self,
+        groups: &[Arc<Vec<Mob>>],
+        limit: usize,
+        mut emit: impl FnMut(ChunkPos, Uuid, Compound) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut mobs = std::collections::HashMap::new();
+        for mob in groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|m| m.health > 0.)
+        {
+            if mobs.insert(mob.id, mob).is_some() {
+                return Err(invalid("duplicate Java mob runtime ID"));
+            }
+        }
+        let objects = self.0;
+        if mobs.len()
+            + objects.boats.len()
+            + objects.stands.len()
+            + objects.frames.len()
+            + objects.paintings.len()
+            > limit
+        {
+            return Err(invalid("active Java entity limit exceeded"));
+        }
+        let mut saved = BTreeMap::new();
+        let mut nested = HashSet::new();
+        let mut add = |id, pose, uuid, fields, seats: Vec<i32>| -> io::Result<()> {
+            for &rider in &seats {
+                if !nested.insert(rider) {
+                    return Err(invalid("Java passenger has multiple vehicles"));
+                }
+            }
+            if saved
+                .insert(
+                    id,
+                    Saved {
+                        uuid,
+                        pose,
+                        fields,
+                        seats,
+                    },
+                )
+                .is_some()
+            {
+                return Err(invalid("duplicate Java runtime entity ID"));
+            }
+            Ok(())
+        };
+        for mob in mobs.values() {
+            let seats = [mob.mob_passenger(), mob.camel.rear_mob]
+                .into_iter()
+                .flatten()
+                .filter(|id| {
+                    mobs.get(id).is_some_and(|r| {
+                        r.brain.mob_mount == Some(mob.id) && r.brain.cart.is_none()
+                    })
+                })
+                .collect();
+            add(mob.id, mob.pose, mob.uuid, save_mob(mob)?, seats)?;
+        }
+        for boat in objects.boats {
+            let seats = boat
+                .mob_seats()
+                .filter_map(|(id, actor)| {
+                    mobs.get(id)
+                        .filter(|m| m.brain.cart == Some(boat.id) && m.uuid == actor.uuid)
+                        .map(|m| m.id)
+                })
+                .collect();
+            add(boat.id, boat.pose, boat.uuid, boat.saved_vehicle()?, seats)?;
+        }
+        let decorative_seat = |vehicle, rider: Option<(i32, Uuid)>| -> Vec<i32> {
+            rider
+                .into_iter()
+                .filter(|(id, uuid)| {
+                    mobs.get(id)
+                        .is_some_and(|mob| mob.uuid == *uuid && mob.brain.cart == Some(vehicle))
+                })
+                .map(|(id, _)| id)
+                .collect()
+        };
+        for stand in objects.stands {
+            add(
+                stand.id,
+                stand.pose,
+                stand.uuid,
+                stand.save()?,
+                decorative_seat(stand.id, stand.java_nbt.rider),
+            )?;
+        }
+        for frame in objects.frames.into_values().flatten() {
+            add(
+                frame.id,
+                frame.pose(),
+                frame.uuid,
+                frame.saved_frame()?,
+                decorative_seat(frame.id, frame.java_nbt.rider),
+            )?;
+        }
+        for painting in objects.paintings.into_values() {
+            add(
+                painting.id,
+                painting.pose,
+                painting.uuid,
+                painting.record()?,
+                decorative_seat(painting.id, painting.java_nbt.rider),
+            )?;
+        }
+
+        let mut roots = saved
+            .iter()
+            .filter(|(id, _)| !nested.contains(id))
+            .map(|(&id, record)| (record.uuid, id))
+            .collect::<Vec<_>>();
+        roots.sort_unstable();
+        for (uuid, id) in roots {
+            let pos = saved[&id].pose.chunk();
+            let fields = pack(id, &mut saved, 0, None)?;
+            emit(pos, uuid, fields)?;
+        }
+        if !saved.is_empty() {
+            return Err(invalid("cyclic Java passenger tree"));
+        }
+        Ok(())
+    }
+}
+
+fn pack(
+    id: i32,
+    saved: &mut BTreeMap<i32, Saved>,
+    depth: usize,
+    parent: Option<[f64; 3]>,
+) -> io::Result<Compound> {
+    if depth >= 30 {
+        return Err(invalid("Java passenger tree exceeds checkpoint depth"));
+    }
+    let Saved {
+        pose,
+        mut fields,
+        seats,
+        ..
+    } = saved
+        .remove(&id)
+        .ok_or_else(|| invalid("missing Java passenger"))?;
+    let pos = align(&mut fields, pose, parent);
+    if !seats.is_empty() {
+        let passengers = seats
+            .into_iter()
+            .map(|rider| pack(rider, saved, depth + 1, Some(pos)).map(Tag::Compound))
+            .collect::<io::Result<_>>()?;
+        fields.insert("Passengers", Tag::List(passengers));
+    }
+    Ok(fields)
+}
+
+fn align(fields: &mut Compound, pose: EntityPose, parent: Option<[f64; 3]>) -> [f64; 3] {
+    let mut pos = pose.pos;
+    if let Some(parent) = parent {
+        for i in [0, 2] {
+            pos[i] = parent[i];
+        }
+        fields.insert(
+            "Pos",
+            Tag::List(pos.map(|p| Tag::Double(p.to_bits())).into()),
+        );
+    }
+    pos
+}
+
+fn link_decoration(id: i32, data: &mut store::JavaNbt, rider: &mut Mob) {
+    data.rider = Some((rider.id, rider.uuid));
+    rider.brain.cart = Some(id);
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn java_decoration_seat(
+        &self,
+        key: ChunkPos,
+        id: i32,
+        rider: &Mob,
+    ) -> bool {
+        let seat = Some((rider.id, rider.uuid));
+        let stand_seat = {
+            let stands = self.stands.lock().unwrap();
+            neighboring_cells(key)
+                .filter_map(|cell| stands.get(&cell))
+                .flatten()
+                .any(|s| s.id == id && s.java_nbt.rider == seat && s.health > 0.)
+        };
+        stand_seat
+            || self
+                .paintings
+                .lock()
+                .unwrap()
+                .get(&id)
+                .is_some_and(|p| p.java_nbt.rider == seat)
+            || self
+                .frames
+                .lock()
+                .unwrap()
+                .range(
+                    ([(key.x << 4), i32::MIN, i32::MIN], 0)
+                        ..([(key.x + 1) << 4, i32::MIN, i32::MIN], 0),
+                )
+                .filter_map(|(_, frame)| frame.as_ref())
+                .any(|f| f.id == id && f.java_nbt.rider == seat)
+    }
+
+    pub(in crate::play::world::mobs) fn position_java_decoration_riders(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+    ) {
+        let mut seats = Vec::new();
+        let mut collect = |id, pose: EntityPose, data: &store::JavaNbt, height| {
+            let key = pose.chunk();
+            if let Some((rider, uuid)) = data.rider
+                && chunks.contains_key(&key)
+                && live.owns(key)
+                && live
+                    .tick_readiness(key)
+                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+            {
+                let mut pos = pose.pos;
+                pos[1] += height;
+                seats.push((key, id, rider, uuid, pos));
+            }
+        };
+        for stand in self
+            .stands
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .filter(|s| s.health > 0.)
+        {
+            collect(
+                stand.id,
+                stand.pose,
+                &stand.java_nbt,
+                stand.body().max[1] - stand.pose.pos[1],
+            );
+        }
+        for frame in self.frames.lock().unwrap().values().flatten() {
+            collect(frame.id, frame.pose(), &frame.java_nbt, 0.);
+        }
+        for painting in self.paintings.lock().unwrap().values() {
+            collect(painting.id, painting.pose, &painting.java_nbt, 0.);
+        }
+        if seats.is_empty() {
+            return;
+        }
+        let _publication = self.rewards.read().unwrap();
+        let mut state = self.state.lock().unwrap();
+        for (key, mount, id, uuid, pos) in seats {
+            let Some((from, index)) = neighboring_cells(key)
+                .filter(|&cell| live.owns(cell))
+                .find_map(|cell| {
+                    state
+                        .by_chunk
+                        .get(&cell)?
+                        .iter()
+                        .position(|m| m.id == id && m.uuid == uuid && m.brain.cart == Some(mount))
+                        .map(|index| (cell, index))
+                })
+            else {
+                continue;
+            };
+            let group = state.by_chunk.get_mut(&from).unwrap();
+            let riders = Arc::make_mut(group);
+            let rider = &mut riders[index];
+            rider.pose.pos = pos;
+            rider.pose.motion = [0.; 3];
+            rider.pose.grounded = false;
+            rider.fall_distance = 0.;
+            if from != key {
+                let rider = riders.remove(index);
+                if riders.is_empty() {
+                    state.by_chunk.remove(&from);
+                }
+                state.insert(rider);
+            }
+        }
+    }
+}
+
+fn neighboring_cells(key: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+    (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| ChunkPos::new(key.x + dx, key.z + dz)))
+}

@@ -96,7 +96,7 @@ impl Boat {
         let mut drops = opened.destruction_drops(ground, chunks, drop_hull)?;
         sim.boat_lead_drop(chunks, ground, self, &mut drops)?;
         let mut riders = passengers::Riders::default();
-        if self.occupant.is_some() {
+        if self.mob_seats().next().is_some() {
             let terrain = terrain(chunks, live);
             riders = passengers::Riders::nearby(sim, &terrain, std::slice::from_ref(self));
             riders.release(sim, &terrain, &mut self.clone(), true)?;
@@ -117,6 +117,7 @@ impl Boat {
             && current.leash.map(|l| (l.uuid, l.post, l.holder))
                 == self.leash.map(|l| (l.uuid, l.post, l.holder))
             && current.occupant == self.occupant
+            && current.rear_occupant == self.rear_occupant
     }
 }
 

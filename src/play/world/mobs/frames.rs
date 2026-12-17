@@ -23,6 +23,7 @@ pub(in crate::play) struct Frame {
     pub item: Option<Item>,
     pub rotation: u8,
     pub(super) checks: Option<u32>,
+    pub(super) java_nbt: store::JavaNbt,
 }
 
 impl Frame {
@@ -181,6 +182,7 @@ impl Simulation {
                     item: Some(item),
                     rotation: 0,
                     checks: None,
+                    java_nbt: Default::default(),
                 });
             }
         }
