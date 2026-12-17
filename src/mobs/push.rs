@@ -21,10 +21,22 @@ fn push(source: &mut Mob, other: &mut Mob) {
     }
     let root = distance.sqrt();
     let power = (1. / root).min(1.);
+    let source_moves = !source
+        .mannequin
+        .as_deref()
+        .is_some_and(super::Mannequin::immovable);
+    let other_moves = !other
+        .mannequin
+        .as_deref()
+        .is_some_and(super::Mannequin::immovable);
     for (axis, delta) in [(0, dx), (2, dz)] {
         let impulse = delta / root * power * f64::from(0.05f32);
-        source.pose.motion[axis] += impulse;
-        other.pose.motion[axis] -= impulse;
+        if source_moves {
+            source.pose.motion[axis] += impulse;
+        }
+        if other_moves {
+            other.pose.motion[axis] -= impulse;
+        }
     }
 }
 
@@ -55,7 +67,9 @@ pub(crate) fn push_groups(
         return;
     }
     mobs.sort_unstable_by_key(|m| m.id);
-    let max_radius = if mobs.iter().any(|m| m.kind == Kind::Ravager) {
+    let max_radius = if mobs.iter().any(|m| m.kind == Kind::Giant) {
+        Kind::Giant.dimensions()[0] * 0.5
+    } else if mobs.iter().any(|m| m.kind == Kind::Ravager) {
         Kind::Ravager.dimensions()[0] * 0.5
     } else if mobs.iter().any(|m| m.kind == Kind::Spider) {
         Kind::Spider.dimensions()[0] * 0.5

@@ -24,6 +24,7 @@ use crate::crafting::fireworks::{EXPLOSION, Explosion, FIREWORKS, Fireworks, ROC
 use crate::crafting::stew::{self, StewEffect};
 use crate::crafting::{dye, pot};
 use crate::enchantments::{ACTIVE, REGISTRY, STORED, valid_levels};
+use crate::item_components_crafting::Identifier;
 use crate::nbt::{self, Compound, Tag};
 use crate::player_data::StandAppearance;
 use crate::player_data::{BANNER_PATTERNS, BASE_COLOR, Item, MapPostProcessing};
@@ -31,6 +32,129 @@ use crate::protocol::{invalid, put_varint, varint};
 use crate::registry::RegistrySnapshot;
 use crate::smithing::{ArmorTrim, MATERIAL, PATTERN, TRIM};
 use std::io;
+
+const DEBUG_STICK_STATE: &str = "minecraft:debug_stick_state";
+
+impl Item {
+    /// ResolvableProfile.STREAM_CODEC is shared by item patches and entity metadata.
+    pub(crate) fn write_profile_component(bytes: &mut Vec<u8>, value: &Tag) -> io::Result<()> {
+        profile::write(bytes, value)
+    }
+}
+
+fn debug_stick_state(item: &Item) -> Option<Tag> {
+    // Item keeps the selection map alongside its general component patch.
+    if !item.has_components() {
+        return None;
+    }
+    let Tag::Compound(mut stack) = item.compound(None) else {
+        unreachable!();
+    };
+    let Some(Tag::Compound(mut patch)) = stack.remove("components") else {
+        return None;
+    };
+    match patch.remove(DEBUG_STICK_STATE) {
+        Some(state @ Tag::Compound(_)) => Some(state),
+        _ => None,
+    }
+}
+
+fn read_debug_stick_state(
+    body: &mut &[u8],
+    registry: &RegistrySnapshot,
+    item: &mut Item,
+) -> io::Result<bool> {
+    let limits = nbt::Limits {
+        max_depth: 2,
+        ..nbt::Limits::default()
+    };
+    let Ok((Tag::Compound(fields), len)) = nbt::read_network_prefix(body, limits) else {
+        return Ok(false);
+    };
+    let mut state = Compound::new();
+    for (block, value) in fields.iter() {
+        let Ok(block) = Identifier::parse(&block.to_string_lossy()) else {
+            return Ok(false);
+        };
+        let Tag::String(property) = value else {
+            return Ok(false);
+        };
+        let property = property.to_string_lossy();
+        let has_property = registry
+            .default_block_state(block.as_str())
+            .and_then(|id| registry.block_state(id))
+            .is_some_and(|state| state.pairs().any(|(name, _)| name == property));
+        if !has_property || state.insert(block.as_str(), value.clone()).is_some() {
+            return Ok(false);
+        }
+    }
+    let Tag::Compound(mut stack) = item.compound(None) else {
+        unreachable!();
+    };
+    let mut patch = match stack.remove("components") {
+        Some(Tag::Compound(patch)) => patch,
+        _ => Compound::new(),
+    };
+    if patch.get(DEBUG_STICK_STATE).is_some() {
+        return Err(invalid("duplicate item component"));
+    }
+    patch.insert(DEBUG_STICK_STATE, Tag::Compound(state));
+    stack.insert("components", Tag::Compound(patch));
+    let mut decoded = Item::parse_template(&stack)?;
+    if let Some(preview) = item.map_post_processing() {
+        decoded.set_map_post_processing(Some(preview))?;
+    }
+    decoded.toggle_bundle_selection(item.bundle_selection());
+    *item = decoded;
+    *body = &body[len..];
+    Ok(true)
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn debug_stick_state_round_trips_protocol_777_slots() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut item = Item::new("debug_stick", 1)?;
+    item.set_debug_stick_property("minecraft:oak_log", "axis");
+    item.set_debug_stick_property("minecraft:oak_stairs", "facing");
+    let mut inventory = std::array::from_fn(|_| None);
+    inventory[0] = Some(item.clone());
+    let packet = crate::menu::Menu::inventory().slot_sync(36, &inventory, &registry)?;
+    let mut body = packet.as_slice();
+    assert_eq!(varint(&mut body, 5)?, 0); // Player inventory menu
+    assert_eq!(varint(&mut body, 5)?, 1); // State ID
+    assert_eq!(super::take::<2>(&mut body)?, 36i16.to_be_bytes());
+    assert_eq!(varint(&mut body, 5)?, 1); // Stack count
+    let key = registry.name("minecraft:item", varint(&mut body, 5)?);
+    assert_eq!(key, Some("minecraft:debug_stick"));
+
+    let mut bare = body;
+    let mut decoded = Item::new(key.unwrap(), 1)?;
+    assert!(read_values(
+        &mut bare,
+        &registry,
+        &mut decoded,
+        PatchKind::Template,
+        0,
+        &mut 99,
+    )?);
+    finish(bare)?;
+    assert_eq!(decoded, item);
+
+    assert_eq!(varint(&mut body, 5)?, 1); // Added components
+    assert_eq!(varint(&mut body, 5)?, 0); // Removed components
+    let id = varint(&mut body, 5)?;
+    assert_eq!(registry.name(COMPONENTS, id), Some(DEBUG_STICK_STATE));
+    assert_eq!(body.first(), Some(&10)); // Unnamed NBT compound
+    let mut creative = vec![1, 0];
+    put_varint(&mut creative, id as usize);
+    put_varint(&mut creative, body.len());
+    creative.extend(body);
+    let mut decoded = Item::new("debug_stick", 1)?;
+    assert!(read_patch(&creative, &registry, &mut decoded)?);
+    assert_eq!(decoded, item);
+    Ok(())
+}
 
 fn valid(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
     valid_nested(item, registry, 0)
@@ -264,6 +388,7 @@ fn read_values(
             | Item::TROPICAL_COLOR
             | Item::OMINOUS_AMPLIFIER
             | Item::RECIPES
+            | DEBUG_STICK_STATE
             | Item::PROFILE
             | Item::NOTE_SOUND
             | Item::INSTRUMENT
@@ -318,6 +443,11 @@ fn read_values(
             *data
         };
         match name {
+            DEBUG_STICK_STATE => {
+                if !read_debug_stick_state(&mut body, registry, proposal)? {
+                    return Ok(false);
+                }
+            }
             Item::UNBREAKABLE => proposal.set_unbreakable(),
             Item::PROFILE | Item::NOTE_SOUND => {
                 let value = if name == Item::PROFILE {
@@ -725,9 +855,11 @@ pub(super) fn write_patch_view(
         .iter()
         .filter(|(name, _)| name.as_utf16().first() == Some(&u16::from(b'!')))
         .count();
+    let debug_stick = debug_stick_state(item);
     put_varint(
         bytes,
         item.components().len() - removed - usize::from(omit)
+            + usize::from(debug_stick.is_some())
             + usize::from(view == StackView::SwordBlock),
     );
     put_varint(bytes, removed);
@@ -763,6 +895,13 @@ pub(super) fn write_patch_view(
         } else {
             write_value(bytes, registry, &key, tag)?;
         }
+    }
+    if let Some(state) = debug_stick {
+        let id = registry
+            .id(COMPONENTS, DEBUG_STICK_STATE)
+            .ok_or_else(|| invalid("missing debug stick state component"))?;
+        put_varint(bytes, id as usize);
+        bytes.extend(nbt::write_network(&state).map_err(|_| invalid("invalid debug stick state"))?);
     }
     if view == StackView::SwordBlock {
         let id = registry
@@ -831,7 +970,7 @@ fn write_value(
 ) -> io::Result<()> {
     match value {
         Tag::Compound(fields) if component == Item::UNBREAKABLE && fields.is_empty() => {}
-        _ if component == Item::PROFILE => profile::write(bytes, value)?,
+        _ if component == Item::PROFILE => Item::write_profile_component(bytes, value)?,
         Tag::String(name) if component == Item::NOTE_SOUND => {
             crate::protocol::put_string(bytes, &name.to_string_lossy());
         }

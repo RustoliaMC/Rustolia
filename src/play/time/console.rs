@@ -41,6 +41,7 @@ impl LocalServer {
             worlds,
             roster,
             time,
+            cart: None,
         };
         let id = tag.parse().expect("built-in function tag");
         if library.tag(&id).is_empty() {
@@ -62,6 +63,7 @@ impl LocalServer {
             worlds: &self.worlds,
             roster: &self.roster,
             time: &self.time,
+            cart: None,
         }
         .command(input, &mut functions::Run::default())
     }
@@ -72,6 +74,48 @@ struct ConsoleSource<'a> {
     worlds: &'a crate::play::dimensions::Worlds,
     roster: &'a crate::play::Roster,
     time: &'a super::Time,
+    cart: Option<CartSource<'a>>,
+}
+
+struct CartSource<'a> {
+    position: [f64; 3],
+    rotation: [f32; 2],
+    name: &'a str,
+}
+
+pub(in crate::play) fn run_cart_commands(
+    worlds: &crate::play::dimensions::Worlds,
+    roster: &crate::play::Roster,
+    time: &super::Time,
+) {
+    for mounted in worlds.active_levels() {
+        let world = &mounted.world;
+        for command in world.take_cart_commands() {
+            if !command.live() {
+                continue;
+            }
+            let local = world.time.as_ref().unwrap_or(time);
+            let result = ConsoleSource {
+                world,
+                worlds,
+                roster,
+                time: local,
+                cart: Some(CartSource {
+                    position: command.position,
+                    rotation: command.rotation,
+                    name: &command.name,
+                }),
+            }
+            .command(
+                command
+                    .input
+                    .trim_start_matches('/')
+                    .trim_start_matches("minecraft:"),
+                &mut functions::Run::default(),
+            );
+            command.finish(result, local.rules().send_command_feedback);
+        }
+    }
 }
 
 impl ConsoleSource<'_> {
@@ -172,7 +216,7 @@ impl ConsoleSource<'_> {
             CommandKind::TimeSet,
             CommandKind::GameRule,
         ]);
-        let commands = if run.is_nested() {
+        let commands = if run.is_nested() || self.cart.is_some() {
             commands
                 .intersection(crate::play::game::command::available(
                     self.world,
@@ -186,13 +230,26 @@ impl ConsoleSource<'_> {
         };
         // MinecraftServer.createCommandSourceStack resolves the selected
         // level and the lower corner of its default spawn, with zero angles.
-        let (dimension, source) = self.world.spawn_source();
-        let world = self
-            .worlds
-            .get(dimension)
-            .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?
-            .world
-            .as_ref();
+        let (dimension, world, origin, rotation) = if let Some(cart) = &self.cart {
+            (
+                self.world.dimension(),
+                self.world.as_ref(),
+                cart.position,
+                cart.rotation,
+            )
+        } else {
+            let (dimension, source) = self.world.spawn_source();
+            let world = self
+                .worlds
+                .get(dimension)
+                .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
+            (
+                dimension,
+                world.world.as_ref(),
+                source.pos.map(f64::floor),
+                [0.; 2],
+            )
+        };
         let commands = if world.dev_commands {
             commands
         } else {
@@ -203,7 +260,6 @@ impl ConsoleSource<'_> {
             .registry
             .as_deref()
             .ok_or_else(|| io::Error::other("world has no registry"))?;
-        let origin = source.pos.map(f64::floor);
         let body = input.strip_prefix('/').unwrap_or(input);
         let command = match commands.parse_for_dispatch(input, origin, registry) {
             Ok(command) => command,
@@ -262,7 +318,7 @@ impl ConsoleSource<'_> {
                 self.roster,
                 None,
                 origin,
-                [0.; 2],
+                rotation,
                 *request,
             )
             .console(),
@@ -365,7 +421,8 @@ impl ConsoleSource<'_> {
                 .run_function(&self.world.function_library(), call, run)
                 .map(|count| format!("Executed {count} function commands")),
             Command::Say(text) => {
-                let message = crate::nbt::Tag::String(format!("[Server] {text}").into());
+                let name = self.cart.as_ref().map_or("Server", |cart| cart.name);
+                let message = crate::nbt::Tag::String(format!("[{name}] {text}").into());
                 self.roster.announce_component(
                     crate::nbt::write_network(&message).map_err(io::Error::other)?,
                 );
@@ -439,7 +496,7 @@ impl ConsoleSource<'_> {
                 forceload::run(self.worlds, dimension, origin, request).console()
             }
             Command::Execute(command) => {
-                match execute::resolve(world, self.roster, None, command) {
+                match execute::resolve_rotated(world, self.roster, rotation, command) {
                     Ok(execute::Resolved::Teleport(target, action)) => {
                         mailbox::console(self.world, self.roster, &target, action)
                     }
@@ -601,8 +658,8 @@ impl ConsoleSource<'_> {
             )?
             .console(),
             Command::Summon { entity, pos } => {
-                let pos = entity.position(pos, [0.; 2]);
-                if world.copied()
+                let pos = entity.position(pos, rotation);
+                if world.copied() && !world.in_place_java()
                     || !crate::play::game::allowed(pos)
                     || !dimension.build_range().contains(&(pos[1].floor() as i32))
                 {

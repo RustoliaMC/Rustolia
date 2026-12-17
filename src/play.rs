@@ -1180,6 +1180,7 @@ impl FunctionWorker {
                         );
                     }
                     if tick {
+                        time::run_cart_commands(&worlds, &roster, &time);
                         game_tick += 1;
                         LocalServer::run_world_function_tag(
                             &worlds,

@@ -69,7 +69,7 @@ pub(in crate::play::world::mobs) fn shape(
 
 /// None rejects before the nearby count. Some(false) still consumes the yaw
 /// draw if the cap allows it, then fails Mob.checkSpawnObstruction on liquid.
-pub(super) fn check(
+pub(in crate::play::world::mobs) fn check(
     sim: &Simulation,
     terrain: &Terrain,
     kind: Kind,

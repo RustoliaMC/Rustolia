@@ -5,6 +5,7 @@ pub(super) mod bullets;
 pub(super) mod cloud;
 pub(super) mod crystals;
 pub(super) mod cushions;
+pub(super) mod displays;
 pub(super) mod dragon;
 pub(super) mod falling;
 pub(super) mod fishing;

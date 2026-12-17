@@ -13,6 +13,8 @@ use std::sync::atomic::AtomicI32;
 mod alerts;
 mod allays;
 mod armor_stands;
+mod displays;
+pub(in crate::play) use displays::Display;
 mod attributes;
 mod bat;
 mod command_ride;
@@ -44,7 +46,8 @@ pub(super) mod portal;
 mod portal_piglin;
 pub use blaze::FireballHit;
 mod boats;
-pub(in crate::play) use boats::Boat;
+use boats::CartCommand;
+pub(in crate::play) use boats::{Boat, CommandMetadata};
 mod breeding;
 mod bullets;
 mod merchant;
@@ -303,6 +306,7 @@ pub(super) struct Simulation {
     shots: Mutex<thrown::Shots>,
     clouds: Mutex<cloud::Groups>,
     pub(super) boats: Mutex<HashMap<ChunkPos, Vec<Boat>>>,
+    cart_commands: Mutex<Vec<CartCommand>>,
     bullets: Mutex<HashMap<ChunkPos, Vec<Bullet>>>,
     eyes: Mutex<HashMap<ChunkPos, Arc<Vec<eyes::Eye>>>>,
     fangs: Mutex<Vec<fangs::Fang>>,
@@ -321,6 +325,7 @@ pub(super) struct Simulation {
     name_entity_events: Option<crate::play::NameEntityEvents>,
     decoration_events: Option<crate::play::DecorationEvents>,
     stands: Mutex<HashMap<ChunkPos, Vec<ArmorStand>>>,
+    displays: Mutex<HashMap<ChunkPos, Vec<Display>>>,
     maps: Option<Arc<crate::maps::MapStore>>,
     placed_crystals: Mutex<placed_crystals::Placed>,
     chain_end_crystal_explosions: bool,
@@ -1104,6 +1109,7 @@ impl Simulation {
                         .copied()
                         .collect(),
                     frames: self.frames.lock().unwrap().clone(),
+                    displays: self.display_records(),
                     cushions: self.cushions.lock().unwrap().clone(),
                     paintings: self.paintings.lock().unwrap().clone(),
                     stands: self
@@ -1721,6 +1727,7 @@ impl Simulation {
                             || trading;
                         let (input, jump, strike) = if resting_or_ordered_to_sit
                             || mob.wolf.teleport.is_some()
+                            || matches!(mob.kind, Kind::Giant | Kind::Mannequin)
                         {
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::Wither {
@@ -1753,6 +1760,7 @@ impl Simulation {
                         } else if matches!(
                             mob.kind,
                             Kind::Evoker
+                                | Kind::Illusioner
                                 | Kind::Pillager
                                 | Kind::Vindicator
                                 | Kind::Vex
@@ -2065,7 +2073,12 @@ impl Simulation {
                             sentries.animate(&mut mob, &mut lid_boxes);
                         } else if mob.kind == Kind::Vex {
                             illagers.fly(&mut mob);
-                        } else if sleeping {
+                        } else if sleeping
+                            || mob
+                                .mannequin
+                                .as_deref()
+                                .is_some_and(crate::mobs::Mannequin::immovable)
+                        {
                             mob.pose.motion = [0.; 3];
                         } else {
                             for &(strip, delta) in &lid_pushes {
@@ -2120,7 +2133,9 @@ impl Simulation {
                         if mob.kind == Kind::Ravager {
                             ravagers.tick(self, &mut mob);
                         }
-                        if mob.kind != Kind::Shulker && mob.phantom.is_none() {
+                        if !matches!(mob.kind, Kind::Shulker | Kind::Mannequin)
+                            && mob.phantom.is_none()
+                        {
                             mob.turn_body(source.pose.pos);
                         }
                         if mob.kind == Kind::Breeze
@@ -2735,6 +2750,7 @@ impl Simulation {
                     | Kind::Pillager
                     | Kind::Vindicator
                     | Kind::Evoker
+                    | Kind::Illusioner
                     | Kind::WitherSkeleton
                     | Kind::Zombie
                     | Kind::ZombieVillager
@@ -3085,6 +3101,7 @@ impl World {
             shots: Mutex::default(),
             clouds: Mutex::default(),
             boats: Mutex::default(),
+            cart_commands: Mutex::default(),
             bullets: Mutex::default(),
             eyes: Mutex::default(),
             fangs: Mutex::default(),
@@ -3101,6 +3118,7 @@ impl World {
             name_entity_events: settings.name_entity_events.clone(),
             decoration_events: settings.decoration_events.clone(),
             stands: Mutex::default(),
+            displays: Mutex::default(),
             maps: self.maps.clone(),
             placed_crystals: Mutex::default(),
             chain_end_crystal_explosions: settings.chain_end_crystal_explosions,
@@ -3303,6 +3321,7 @@ impl World {
             frames,
             cushions,
             mut paintings,
+            displays,
             stands,
             bullets,
             eyes,
@@ -3346,6 +3365,10 @@ impl World {
             painting.resolve(&sim)?;
         }
         *sim.paintings.get_mut().unwrap() = paintings;
+        for (id, fields) in displays {
+            let display = Display::load(id, fields, &sim.registry)?;
+            sim.insert_display(display);
+        }
         for stand in stands {
             stand.validate(&sim.registry)?;
             sim.stands
@@ -3365,16 +3388,14 @@ impl World {
             .then_some(player)
         };
         let mut boat_riders = HashMap::new();
-        for boat in boats {
+        for mut boat in boats {
+            boat.resolve_display(&sim.registry)?;
             if sim
                 .registry
                 .id("minecraft:entity_type", boat.kind)
                 .is_none()
-                || sim.registry.id("minecraft:item", boat.kind).is_none()
-                || boat
-                    .display
-                    .as_deref()
-                    .is_some_and(|s| sim.registry.block_id(s).is_none())
+                || boat.kind != Boat::SPAWNER_CART
+                    && sim.registry.id("minecraft:item", boat.kind).is_none()
             {
                 return Err(invalid("saved boat absent from active registry"));
             }

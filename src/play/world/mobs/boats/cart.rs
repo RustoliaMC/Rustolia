@@ -24,7 +24,8 @@ impl World {
             return Ok(false);
         };
         let key = ChunkPos::new(x >> 4, z >> 4);
-        if self.copied()
+        let mounted = self.in_place_java() && Boat::special_cart(kind);
+        if self.copied() && !mounted
             || !visible(view.center, key)
             || !self.dimension().build_range().contains(&y)
             || !item
@@ -63,14 +64,15 @@ impl World {
         let rider = actor.id;
         let hook = self.boat_place_events.clone();
         let protection = self.spawn_protection.clone();
-        self.ground_call(view, Some(actor), move |_, chunks, claim| {
+        self.ground_call(view, Some(actor), move |ground, chunks, claim| {
             let Some(loaded) = chunks.get(&key) else {
                 return claim.respond(false);
             };
             let sim = simulation.get().unwrap();
             if !owner.owns(key)
                 || !loaded.editable
-                || loaded.copied
+                || loaded.copied && !mounted
+                || mounted && !ground.writable_entities(key)
                 || sim.players.shot_player(rider, &owner) != Some(player)
                 || protection.as_ref().is_some_and(|p| p.applies(pos, player))
                 || sim.registry.id("minecraft:entity_type", kind).is_none()
@@ -80,6 +82,9 @@ impl World {
             let chunk = loaded.chunk.read().unwrap().clone();
             if chunk.block(x, y, z) != Some(&expected) {
                 return claim.respond(false);
+            }
+            if mounted {
+                ground.activate_java_entities(sim)?;
             }
             // MinecartItem tests other carts only under the experimental flag.
             let id = sim.allocate()?;
@@ -110,7 +115,7 @@ impl World {
             }
             claim.commit(|| {
                 let mut cart = Boat::new(id, uuid, kind, pose);
-                cart.name = name;
+                cart.set_placement_name(name);
                 sim.boats.lock().unwrap().entry(key).or_default().push(cart);
                 Ok(true)
             })?;
@@ -127,11 +132,14 @@ impl World {
 
 impl Simulation {
     pub(in crate::play::world) fn rail_cart(&self, pos: Pos) -> bool {
-        self.detector_cart(pos, false).is_some()
+        self.detector_cart(pos, |_| true).is_some()
     }
 
     pub(in crate::play::world) fn rail_signal(&self, pos: Pos) -> u8 {
-        self.detector_cart(pos, true)
+        if let Some(cart) = self.detector_cart(pos, |cart| cart.kind == Boat::COMMAND_CART) {
+            return cart.command_success();
+        }
+        self.detector_cart(pos, |cart| cart.chest.is_some())
             .and_then(|mut cart| {
                 if self.unpack_cart(&mut cart).ok()? {
                     cart.chest
@@ -143,7 +151,7 @@ impl Simulation {
             .unwrap_or_default()
     }
 
-    fn detector_cart(&self, [x, y, z]: Pos, container: bool) -> Option<Boat> {
+    fn detector_cart(&self, [x, y, z]: Pos, eligible: impl Fn(&Boat) -> bool) -> Option<Boat> {
         let search = rail::detector_bounds([x, y, z]);
         let groups = self.boats.lock().unwrap();
         let center = ChunkPos::new(x >> 4, z >> 4);
@@ -151,11 +159,7 @@ impl Simulation {
             .filter(|key| (key.x - center.x).abs() <= 1 && (key.z - center.z).abs() <= 1)
             .filter_map(|key| groups.get(&key))
             .flatten()
-            .find(|cart| {
-                cart.is_cart()
-                    && (!container || cart.chest.is_some())
-                    && cart.body().intersects_entity(&search)
-            })
+            .find(|cart| cart.is_cart() && eligible(cart) && cart.body().intersects_entity(&search))
             .cloned()
     }
 }
@@ -294,8 +298,18 @@ impl Boat {
             Self::TNT_CART => Some(Self::TNT_CART),
             Self::CHEST_CART => Some(Self::CHEST_CART),
             Self::HOPPER_CART => Some(Self::HOPPER_CART),
+            Self::COMMAND_CART => Some(Self::COMMAND_CART),
+            Self::SPAWNER_CART => Some(Self::SPAWNER_CART),
             _ => None,
         }
+    }
+
+    fn special_cart(kind: &str) -> bool {
+        matches!(kind, Self::COMMAND_CART | Self::SPAWNER_CART)
+    }
+
+    pub(super) fn is_special_cart(&self) -> bool {
+        Self::special_cart(self.kind)
     }
 
     pub(in crate::play) fn is_cart(&self) -> bool {
@@ -536,6 +550,9 @@ impl Boat {
                 terrain,
                 &sim.registry,
             )?;
+            if track.activator == Some(true) {
+                self.activate_command(sim);
+            }
         } else if !self.pose.grounded {
             self.pose.motion = self.pose.motion.map(|v| v * f64::from(0.95f32));
         }

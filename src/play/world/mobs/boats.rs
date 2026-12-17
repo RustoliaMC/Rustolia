@@ -10,9 +10,14 @@ use crate::registry::CollisionBox;
 mod boarding;
 mod bubbles;
 mod cart;
+#[cfg(test)]
+mod cart_tests;
 mod charge;
 mod chest;
 mod collisions;
+pub(super) mod command_cart;
+pub(super) mod spawner_cart;
+pub(in crate::play) use command_cart::{CartCommand, CommandMetadata};
 mod damage;
 mod dispense;
 mod engine;
@@ -74,6 +79,7 @@ pub(in crate::play) struct Boat {
     pub(super) java_has_ticked: Option<bool>,
     pub display: Option<Arc<crate::chunk::BlockState>>,
     pub display_offset: i32,
+    pub(super) display_tag: Option<Arc<crate::nbt::Tag>>,
     pub leash: Option<crate::mobs::Leash>,
     pub activations: u32,
     pub enabled: bool,
@@ -81,6 +87,9 @@ pub(in crate::play) struct Boat {
     rear_occupant: Option<Box<(i32, crate::play::HitMob)>>,
     engine: Option<Box<engine::Engine>>,
     charge: Option<Box<charge::Charge>>,
+    command_cart: Option<Arc<Mutex<command_cart::CommandCart>>>,
+    spawner_cart: Option<Box<spawner_cart::SpawnerCart>>,
+    pub spawner_resets: u32,
     seats: Vec<std::sync::Weak<Seat>>,
     submerged: u8,
     turn: f32,
@@ -149,12 +158,16 @@ impl Boat {
             flipped: false,
             java_has_ticked: None,
             display: None,
+            display_tag: None,
             display_offset: Self::default_offset(kind),
             leash: None,
             activations: 0,
             enabled: true,
             engine: (kind == Self::FURNACE_CART).then(Default::default),
             charge: (kind == Self::TNT_CART).then(Default::default),
+            command_cart: (kind == Self::COMMAND_CART).then(Default::default),
+            spawner_cart: (kind == Self::SPAWNER_CART).then(Default::default),
+            spawner_resets: 0,
             occupant: None,
             rear_occupant: None,
             seats: Vec::new(),
@@ -181,9 +194,12 @@ impl Boat {
         boat.ticks = self.ticks;
         boat.engine = self.engine.clone();
         boat.charge = self.charge.clone();
+        boat.command_cart = self.command_cart.clone();
+        boat.spawner_cart = self.spawner_cart.clone();
         boat.flipped = self.flipped;
         boat.java_has_ticked = self.java_has_ticked;
         boat.display = self.display.clone();
+        boat.display_tag = self.display_tag.clone();
         boat.display_offset = self.display_offset;
         // Parking can outlive the player's connection or the transient
         // fence knot. Re-resolve by stable identity on the next live tick.
@@ -378,7 +394,17 @@ impl Simulation {
         if groups.is_empty() {
             return Ok(());
         }
-        let terrain = terrain(chunks, live);
+        let terrain = if ground.in_place_java {
+            chunks
+                .iter()
+                .filter(|(key, loaded)| {
+                    live.owns(**key) && loaded.editable && ground.writable_entities(**key)
+                })
+                .map(|(&key, loaded)| (key, loaded.chunk.read().unwrap().clone()))
+                .collect()
+        } else {
+            terrain(chunks, live)
+        };
         let mut next: HashMap<ChunkPos, Vec<Boat>> = HashMap::new();
         let mut active = Vec::new();
         let mut departures = Vec::new();
@@ -391,7 +417,13 @@ impl Simulation {
                 next.entry(key).or_default().extend_from_slice(group);
                 continue;
             }
-            active.extend_from_slice(group);
+            for boat in group {
+                if ground.in_place_java && !boat.is_special_cart() {
+                    next.entry(key).or_default().push(boat.clone());
+                } else {
+                    active.push(boat.clone());
+                }
+            }
         }
         active.sort_unstable_by_key(|boat| boat.id);
         let mut riders = passengers::Riders::nearby(self, &terrain, &active);
@@ -430,6 +462,7 @@ impl Simulation {
             &mut exposure,
         )?;
         let mut explosions = Vec::new();
+        let mut spawners = spawner_cart::Tick::new(self, live, &terrain);
         for (mut vehicle, start) in active.into_iter().zip(starts) {
             let Some(start) = start else {
                 self.boat_lead_drop(chunks, ground, &vehicle, &mut leads)?;
@@ -439,6 +472,11 @@ impl Simulation {
                 && !vehicle.tick_charge(self, chunks, live, &mut explosions)?
             {
                 continue;
+            }
+            if let Some(state) = &mut vehicle.spawner_cart
+                && spawners.step(state, vehicle.pose.pos)?
+            {
+                vehicle.spawner_resets = vehicle.spawner_resets.wrapping_add(1);
             }
             if let Some(request) = self.object_portal(&mut vehicle, start, chunks) {
                 departures.push(request);

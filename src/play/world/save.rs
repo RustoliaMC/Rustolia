@@ -391,6 +391,7 @@ impl<K: Copy + Eq + std::hash::Hash, V> Lru<K, V> {
 
 type RegionReader = Arc<Mutex<RegionFile>>;
 type RegionReaders = Mutex<Lru<(i32, i32), (fs::Metadata, RegionReader)>>;
+type LoadRegions = HashMap<(i32, i32), Option<RegionReader>>;
 
 pub(super) struct Save {
     directory: PathBuf,
@@ -976,11 +977,57 @@ impl Save {
         Ok(Some(reader))
     }
 
+    fn load_region<'a>(
+        &self,
+        regions: &'a mut LoadRegions,
+        pos: ChunkPos,
+    ) -> io::Result<Option<&'a RegionReader>> {
+        let region = RegionPos::from(pos);
+        let key = (region.x, region.z);
+        if let std::collections::hash_map::Entry::Vacant(slot) = regions.entry(key) {
+            slot.insert(self.region_reader(region)?);
+        }
+        Ok(regions[&key].as_ref())
+    }
+
+    // Native Anvil entries are FULL or fail validation. Pin those readers
+    // while reserving load credit so their records can be decoded afterward.
+    fn split_saved_columns(
+        &self,
+        columns: &[ChunkPos],
+        regions: &mut LoadRegions,
+    ) -> io::Result<(Vec<ChunkPos>, Vec<ChunkPos>)> {
+        self.journal.check()?;
+        self.check_dimension()?;
+        let mut saved = Vec::with_capacity(columns.len());
+        let mut absent = Vec::new();
+        for &pos in columns {
+            if let Some(reader) = self.load_region(regions, pos)?
+                && reader.lock().unwrap().entry(pos)?.is_some()
+            {
+                saved.push(pos);
+            } else {
+                absent.push(pos);
+            }
+        }
+        Ok((saved, absent))
+    }
+
     fn read_for_load(
         &self,
         columns: impl Iterator<Item = ChunkPos>,
         portal: Option<&PortalSnapshot>,
         generate: bool,
+    ) -> io::Result<(Vec<Prepared>, Vec<ChunkPos>)> {
+        self.read_load_regions(columns, portal, generate, &mut LoadRegions::new())
+    }
+
+    fn read_load_regions(
+        &self,
+        columns: impl Iterator<Item = ChunkPos>,
+        portal: Option<&PortalSnapshot>,
+        generate: bool,
+        regions: &mut LoadRegions,
     ) -> io::Result<(Vec<Prepared>, Vec<ChunkPos>)> {
         self.journal.check()?;
         self.check_dimension()?;
@@ -990,21 +1037,14 @@ impl Save {
                 .unwrap()
                 .retain(|_, entry| entry.publication.strong_count() > 0);
         }
-        let mut regions = HashMap::new();
         let mut chunks = Vec::with_capacity(25);
         let mut missing = Vec::new();
         for pos in columns {
-            let region = RegionPos::from(pos);
-            let key = (region.x, region.z);
-            if let std::collections::hash_map::Entry::Vacant(slot) = regions.entry(key) {
-                slot.insert(self.region_reader(region)?);
-            }
             let copied = self.is_copy();
-            let mut external = false;
             let mut copy = None;
-            let value = if let Some(file) = &regions[&key] {
+            let (external, bytes) = if let Some(file) = self.load_region(regions, pos)? {
                 let mut file = file.lock().unwrap();
-                external = file.entry(pos)?.is_some_and(|e| e.external);
+                let external = file.entry(pos)?.is_some_and(|e| e.external);
                 if external {
                     if !copied {
                         return Err(invalid("external stream in play world"));
@@ -1014,32 +1054,34 @@ impl Save {
                         return Err(invalid("invalid external play stream"));
                     }
                 }
-                if copied && let Some(bytes) = file.read(pos)? {
-                    // Hash precisely the bytes decoded here, including unknown
-                    // tags. A second file read could observe a different record.
-                    let fields = nbt::read_file(&bytes, nbt::Limits::uncompressed())
+                (external, file.read(pos)?)
+            } else {
+                (false, None)
+            };
+            // Only the seek-based file read needs the reader mutex. Parse
+            // and validate the terrain while other reservations read Anvil.
+            let value = bytes
+                .map(|bytes| {
+                    let mut fields = nbt::read_file(&bytes, nbt::Limits::uncompressed())
                         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                    let fields = crate::level::upgrade::upgrade_nbt_in_memory(
-                        fields,
-                        crate::filefix::access::DataType::Chunk,
-                    )?;
+                    if copied {
+                        fields = crate::level::upgrade::upgrade_nbt_in_memory(
+                            fields,
+                            crate::filefix::access::DataType::Chunk,
+                        )?;
+                    }
                     let chunk = ChunkData::from_nbt(fields)
                         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
                     if chunk.pos() != pos {
                         return Err(invalid("chunk coordinates disagree with the region index"));
                     }
-                    if !external {
+                    if copied && !external {
+                        // Hash the exact bytes decoded above, including unknown tags.
                         copy = Some((self.copies.clone(), Some(sha256(&bytes))));
                     }
-                    Some(chunk)
-                } else if !copied {
-                    file.read_chunk(pos)?
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+                    Ok::<_, io::Error>(chunk)
+                })
+                .transpose()?;
             match value {
                 Some(mut data) if !copied || *data.status() == "minecraft:full" => {
                     if let Some(generator) = self.preview_generator() {

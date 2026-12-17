@@ -10,52 +10,94 @@ fn away(at: Point, from: Point, range: f64) -> (Point, Point) {
     ([x + dx * scale, y, z + dz * scale], from)
 }
 
-impl Goals<'_> {
-    fn repellent(&self, kind: Kind, pos: Point) -> Option<Point> {
-        let [x, y, z] = pos.map(|a| a.floor() as i32);
-        let mut nearest = None;
-        let mut radius = usize::MAX;
-        for dx in -8i32..=8 {
-            for dz in -8i32..=8 {
-                for dy in -4i32..=4 {
-                    let d = dx.unsigned_abs() as usize
-                        + dy.unsigned_abs() as usize
-                        + dz.unsigned_abs() as usize;
-                    if d >= radius {
-                        continue;
-                    }
-                    let Some(state) = (self.block)(x + dx, y + dy, z + dz)
-                        .and_then(|id| self.sim.registry.block_state(id))
-                    else {
-                        continue;
-                    };
-                    let avoid = match (kind, state.name.as_str()) {
-                        (Kind::Piglin, "minecraft:soul_campfire") => {
-                            state.pairs().any(|p| p == ("lit", "true"))
-                        }
-                        (
-                            Kind::Piglin,
-                            "minecraft:soul_torch"
-                            | "minecraft:soul_fire"
-                            | "minecraft:soul_wall_torch"
-                            | "minecraft:soul_lantern",
-                        ) => true,
-                        (
-                            Kind::Hoglin,
-                            "minecraft:warped_fungus"
-                            | "minecraft:nether_portal"
-                            | "minecraft:respawn_anchor",
-                        ) => true,
-                        _ => false,
-                    };
-                    if avoid {
-                        nearest = Some([x + dx, y + dy, z + dz].map(|v| f64::from(v) + 0.5));
-                        radius = d;
+fn nearest_repellent(pos: Point, mut matches: impl FnMut([i32; 3]) -> bool) -> Option<Point> {
+    let [x, y, z] = pos.map(|a| a.floor() as i32);
+    // BlockPos.withinManhattan visits distance shells, with positive Z
+    // followed by negative Z for each X/Y pair.
+    for distance in 0i32..=20 {
+        let horizontal = distance.min(8);
+        for dx in -horizontal..=horizontal {
+            let vertical = (distance - dx.abs()).min(4);
+            for dy in -vertical..=vertical {
+                let dz = distance - dx.abs() - dy.abs();
+                if dz > 8 {
+                    continue;
+                }
+                let point = [x + dx, y + dy, z + dz];
+                if matches(point) {
+                    return Some(point.map(|n| f64::from(n) + 0.5));
+                }
+                if dz != 0 {
+                    let point = [x + dx, y + dy, z - dz];
+                    if matches(point) {
+                        return Some(point.map(|n| f64::from(n) + 0.5));
                     }
                 }
             }
         }
-        nearest
+    }
+    None
+}
+
+fn hoglin_retreat(pos: Point, from: Point, range: f64) -> Option<(Point, Point)> {
+    if distance(pos, from) >= range * range {
+        return None;
+    }
+    if pos[0] == from[0] && pos[2] == from[2] {
+        return Some(([pos[0] + range, pos[1], pos[2]], from));
+    }
+    Some(away(pos, from, range))
+}
+
+impl Goals<'_> {
+    fn repellent(&self, kind: Kind, pos: Point) -> Option<Point> {
+        nearest_repellent(pos, |[x, y, z]| {
+            let Some(state) =
+                (self.block)(x, y, z).and_then(|id| self.sim.registry.block_state(id))
+            else {
+                return false;
+            };
+            if kind == Kind::Hoglin {
+                return crate::mobs::Nether::hoglin_repellent(&state.name);
+            }
+            match state.name.as_str() {
+                "minecraft:soul_campfire" => state.pairs().any(|p| p == ("lit", "true")),
+                "minecraft:soul_torch"
+                | "minecraft:soul_fire"
+                | "minecraft:soul_wall_torch"
+                | "minecraft:soul_lantern" => true,
+                _ => false,
+            }
+        })
+    }
+
+    fn hoglin_neighbors(&self, mob: &Mob) -> (Option<Point>, bool) {
+        let pos = mob.pose.pos;
+        let mut hoglins = 1;
+        let mut piglins = 0;
+        let mut nearest = None;
+        let mut nearest_distance = f64::INFINITY;
+        for other in self.nearby(mob.pose.chunk()) {
+            let range = distance(pos, other.pose.pos);
+            if other.id == mob.id
+                || !matches!(other.kind, Kind::Hoglin | Kind::Piglin)
+                || other.baby()
+                || range > 256.
+                || !self.visible(mob, other.eyes())
+            {
+                continue;
+            }
+            if other.kind == Kind::Hoglin {
+                hoglins += 1;
+            } else {
+                piglins += 1;
+                if range < nearest_distance {
+                    nearest_distance = range;
+                    nearest = Some(other.pose.pos);
+                }
+            }
+        }
+        (nearest, piglins > hoglins)
     }
 
     /// Prioritize anger and visible nemeses. A player wearing even one
@@ -66,7 +108,10 @@ impl Goals<'_> {
         let n = mob.nether.as_ref()?;
         if kind == Kind::Piglin && baby
             || kind == Kind::Hoglin
-                && (n.pacified > 0 || mob.in_love > 0 || mob.brain.mate.is_some())
+                && (n.repellent.is_some()
+                    || n.pacified > 0
+                    || mob.in_love > 0
+                    || mob.brain.mate.is_some())
         {
             return None;
         }
@@ -202,7 +247,18 @@ impl Goals<'_> {
         let baby = mob.baby();
         let pos = mob.pose.pos;
         let previous = mob.brain.prey;
+        let sense = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) % 20 == 0;
+        let neighbors =
+            (kind == Kind::Hoglin && !baby && sense).then(|| self.hoglin_neighbors(mob));
         let n = mob.nether.as_mut().unwrap();
+        if let Some((piglin, outnumbered)) = neighbors {
+            n.nearest_adult_piglin = piglin;
+            n.piglins_outnumber_hoglins = outnumbered;
+            if !outnumbered {
+                n.flee = None;
+            }
+        }
+        n.hoglin_returning_home = false;
         n.anger = (n.anger - 1).max(0);
         if n.anger == 0 {
             n.angry_at = None
@@ -214,13 +270,11 @@ impl Goals<'_> {
         n.flee = n
             .flee
             .and_then(|(from, t)| (t > 1).then_some((from, t - 1)));
-        if matches!(kind, Kind::Piglin | Kind::Hoglin)
-            && (mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) % 20 == 0)
-        {
+        if matches!(kind, Kind::Piglin | Kind::Hoglin) && sense {
             n.repellent = self.repellent(kind, pos);
-            if n.repellent.is_some() && kind == Kind::Hoglin {
-                n.pacified = 200
-            }
+        }
+        if kind == Kind::Hoglin && n.repellent.is_some() {
+            n.pacified = 200;
         }
         if mob.hurt_ticks == 9
             && let Some(id) = mob.attacker
@@ -237,8 +291,19 @@ impl Goals<'_> {
                 n.dancing = 0;
             }
             if baby && matches!(kind, Kind::Piglin | Kind::Hoglin) {
-                n.flee = Some((attacker.pos, 100));
-            } else {
+                let mut random = mob.brain.rng();
+                let ticks = if kind == Kind::Hoglin {
+                    random.next_int_inclusive(100, 400)
+                } else {
+                    100
+                };
+                mob.brain.random = random.state().seed;
+                n.flee = Some((attacker.pos, ticks));
+            } else if kind != Kind::Hoglin
+                || attacker_mob.is_none_or(|m| {
+                    m.kind != Kind::Hoglin && (m.kind != Kind::Piglin || n.flee.is_none())
+                })
+            {
                 n.pacified = 0;
                 n.angry_at = player.map(|p| p.0).or_else(|| attacker_mob.map(|m| m.uuid));
                 if n.angry_at.is_some() {
@@ -425,18 +490,48 @@ impl Goals<'_> {
         } else {
             n.charging = false;
             n.charge = 0;
+            let mut home = n.home.map(|home| (home, 5));
+            if kind == Kind::Hoglin {
+                home = mob.home_restriction.or(home);
+            }
             if let Some((from, _)) = flee {
-                goal = Some(away(pos, from, 10.));
-            } else if let Some(repel) = n.repellent.filter(|p| distance(pos, *p) < 64.) {
-                goal = Some(away(pos, repel, 8.));
+                goal = if kind == Kind::Hoglin {
+                    hoglin_retreat(pos, from, 15.).or(goal)
+                } else {
+                    Some(away(pos, from, 10.))
+                };
+            } else if let Some(repel) = n.nearby_repellent(pos) {
+                goal = if kind == Kind::Hoglin {
+                    hoglin_retreat(pos, repel, 8.).or(goal)
+                } else {
+                    Some(away(pos, repel, 8.))
+                };
+            } else if kind == Kind::Hoglin
+                && !baby
+                && goal.is_none()
+                && let Some(retreat) = n
+                    .nearest_adult_piglin
+                    .and_then(|point| hoglin_retreat(pos, point, 8.))
+            {
+                goal = Some(retreat);
             } else if kind == Kind::Piglin {
                 if let Some(at) = gold.wanted(mob, |p| self.visible(mob, p)) {
                     goal = Some((at, at))
                 }
-            } else if let Some(home) = n.home {
-                let home = home.map(|v| f64::from(v) + 0.5);
-                if distance(pos, home) > 25. {
-                    goal = Some((home, home));
+            } else if let Some((home, radius)) = home {
+                let center = [
+                    f64::from(home[0]) + 0.5,
+                    f64::from(home[1]),
+                    f64::from(home[2]) + 0.5,
+                ];
+                let outside = if kind == Kind::Hoglin && mob.home_restriction.is_some() {
+                    distance(pos.map(f64::floor), home.map(f64::from)) >= f64::from(radius).powi(2)
+                } else {
+                    distance(pos, home.map(|v| f64::from(v) + 0.5)) > f64::from(radius).powi(2)
+                };
+                if outside {
+                    n.hoglin_returning_home = kind == Kind::Hoglin;
+                    goal = Some((center, center));
                 }
             }
         }
@@ -446,4 +541,38 @@ impl Goals<'_> {
         }
         Ok((input, jump, strike))
     }
+}
+
+#[test]
+fn hoglin_finds_each_repellent_and_steers_away_from_the_nearest() {
+    use crate::mobs::Nether;
+
+    let pos = [0.5, 64.5, 0.5];
+    for block in [
+        "minecraft:warped_fungus",
+        "minecraft:potted_warped_fungus",
+        "minecraft:nether_portal",
+        "minecraft:respawn_anchor",
+    ] {
+        let mut memory = Nether {
+            repellent: nearest_repellent(pos, |point| {
+                let name = match point {
+                    [2, 64, 0] => block,
+                    [-5, 64, 0] => "minecraft:warped_fungus",
+                    _ => "minecraft:crimson_fungus",
+                };
+                Nether::hoglin_repellent(name)
+            }),
+            ..Default::default()
+        };
+        assert_eq!(memory.repellent, Some([2.5, 64.5, 0.5]));
+        let from = memory.nearby_repellent(pos).unwrap();
+        let (destination, _) = hoglin_retreat(pos, from, 8.).unwrap();
+        assert!(distance(destination, from) > distance(pos, from));
+        assert!(destination[0] < pos[0]);
+        assert!(hoglin_retreat(destination, from, 8.).is_none());
+        memory.repellent = nearest_repellent(pos, |_| false);
+        assert_eq!(memory.repellent, None);
+    }
+    assert!(hoglin_retreat(pos, pos, 8.).is_some());
 }

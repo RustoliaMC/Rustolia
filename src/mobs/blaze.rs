@@ -1,7 +1,9 @@
 //! Blaze.BlazeAttackGoal and customServerAiStep. The attack timer survives
 //! losing a target, while the volley number and charged flag do not.
 use super::{Mob, Strike, aim_degrees};
-use crate::random::RandomSource;
+use crate::entity_ai_core::goal::{Goal, MoveTowardsRestrictionGoal};
+use crate::entity_ai_core::world::{Agent, AiRandom, Context, Destination, World};
+use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::RegistrySnapshot;
 
 type Point = [f64; 3];
@@ -12,11 +14,96 @@ pub(crate) struct Volley {
     pub rotation: [f32; 2],
 }
 
+struct HomeTerrain<'a> {
+    stable: &'a dyn Fn([i32; 3]) -> bool,
+    destination: Option<Point>,
+}
+
+impl World for HomeTerrain<'_> {
+    fn stable_destination(&self, _agent: &Agent, pos: [i32; 3]) -> bool {
+        (self.stable)(pos)
+    }
+
+    fn navigate(&mut self, _agent: &mut Agent, target: Destination, _speed: f64) -> bool {
+        let Destination::Position(target) = target else {
+            return false;
+        };
+        self.destination = Some(target);
+        true
+    }
+}
+
+struct HomeRandom<'a>(&'a mut LegacyRandomSource);
+
+impl AiRandom for HomeRandom<'_> {
+    fn bounded(&mut self, bound: u32) -> u32 {
+        self.0.next_bounded(bound as i32) as u32
+    }
+    fn float(&mut self) -> f32 {
+        self.0.next_float()
+    }
+    fn double(&mut self) -> f64 {
+        self.0.next_double()
+    }
+}
+
+fn restriction_destination(
+    pos: Point,
+    home: ([i32; 3], i32),
+    stable: &dyn Fn([i32; 3]) -> bool,
+    random: &mut LegacyRandomSource,
+) -> Option<Point> {
+    let mut world = HomeTerrain {
+        stable,
+        destination: None,
+    };
+    let mut agent = Agent {
+        home: Some((home.0, f64::from(home.1))),
+        ..Default::default()
+    };
+    agent.body.pos = pos;
+    let mut random = HomeRandom(random);
+    let mut context = Context {
+        agent: &mut agent,
+        world: &mut world,
+        random: &mut random,
+    };
+    let mut goal = MoveTowardsRestrictionGoal::new(1.);
+    if goal.can_use(&mut context) {
+        goal.start(&mut context);
+    }
+    world.destination
+}
+
 fn turn(from: f32, to: f32, speed: f32) -> f32 {
     from + ((to - from + 180.).rem_euclid(360.) - 180.).clamp(-speed, speed)
 }
 
 impl Mob {
+    fn blaze_home(
+        &mut self,
+        registry: &RegistrySnapshot,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+    ) -> Option<(Point, Point)> {
+        let home = self.home_restriction?;
+        if let Some(destination) = self.brain.blaze_home_goal
+            && !self.brain.path.is_empty()
+        {
+            return Some((destination, destination));
+        }
+        let terrain = super::behavior::Terrain::for_mob(self, registry, block);
+        let mut random = self.brain.rng();
+        let destination = restriction_destination(
+            self.pose.pos,
+            home,
+            &|pos| terrain.support(pos) && terrain.clear(pos),
+            &mut random,
+        );
+        self.brain.random = random.state().seed;
+        self.brain.blaze_home_goal = destination;
+        destination.map(|pos| (pos, pos))
+    }
+
     pub(crate) fn blaze_attack(
         &mut self,
         registry: &RegistrySnapshot,
@@ -28,6 +115,10 @@ impl Mob {
         let mut volley = None;
         let mut steering: Steering = ([0.; 2], false, None);
         if let Some((player, seen)) = target {
+            if self.brain.blaze_home_goal.take().is_some() {
+                self.brain.path.clear();
+                self.brain.target = None;
+            }
             self.brain.attack_delay = self.brain.attack_delay.saturating_sub(1);
             self.brain.blaze_last_seen = if seen {
                 0
@@ -118,7 +209,8 @@ impl Mob {
             self.brain.blaze_step = 0;
             self.brain.blaze_last_seen = 0;
             self.brain.blaze_charged = false;
-            steering = self.steer(registry, block, players, None);
+            let home = self.blaze_home(registry, block);
+            steering = self.steer(registry, block, players, home);
         }
 
         self.brain.blaze_height_timer -= 1;
@@ -137,4 +229,33 @@ impl Mob {
         }
         (steering, volley)
     }
+}
+
+#[test]
+fn blaze_restriction_goal_selects_a_walkable_destination_towards_home() {
+    let mut random = LegacyRandomSource::new(42);
+    let home = ([0, 64, 0], 6);
+    let stable = |[_, y, _]: [i32; 3]| y == 64;
+    // This position is close enough that the goal also filters the destination
+    // through the home radius.
+    let start = [12.5, 64., 0.5];
+    let mut destination = None;
+    for _ in 0..20 {
+        destination = restriction_destination(start, home, &stable, &mut random);
+        if destination.is_some() {
+            break;
+        }
+    }
+    let [x, y, z] = destination.expect("home destination");
+    assert_eq!(y, 64.);
+    assert!(x.hypot(z) < start[0]);
+    assert!(x.floor().hypot(z.floor()) < f64::from(home.1));
+    assert_eq!(
+        restriction_destination([1.5, 64., 0.5], home, &stable, &mut random),
+        None
+    );
+    assert_eq!(
+        restriction_destination(start, home, &|_| false, &mut random),
+        None
+    );
 }

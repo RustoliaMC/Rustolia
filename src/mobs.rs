@@ -45,6 +45,8 @@ mod horse;
 pub(crate) use horse::Horse;
 mod camel;
 mod loot;
+mod mannequin;
+pub(crate) use mannequin::Mannequin;
 mod nether;
 pub(crate) use nether::Nether;
 mod pillager;
@@ -79,10 +81,12 @@ mod villager;
 pub(crate) use villager::Villager;
 
 use crate::auxiliary::EntityPose;
+use crate::entity_combat_vehicles::monster::{Giant, illager::Illusioner};
 use crate::entity_core::EntityTypeIds;
 use crate::protocol::invalid;
 use crate::random::{LegacyRandomSource, RandomSource, RandomState};
 use std::io;
+use std::sync::Arc;
 
 /// ConversionTracker constructor parameters and metadata keys.
 pub(crate) struct Conversion {
@@ -189,6 +193,9 @@ pub(crate) enum Kind {
     Vindicator,
     Vex,
     Evoker,
+    Illusioner,
+    Giant,
+    Mannequin,
     Allay,
     Blaze,
     Ghast,
@@ -289,6 +296,9 @@ impl Kind {
             EntityTypeIds::VINDICATOR => Self::Vindicator,
             EntityTypeIds::VEX => Self::Vex,
             EntityTypeIds::EVOKER => Self::Evoker,
+            EntityTypeIds::ILLUSIONER => Self::Illusioner,
+            EntityTypeIds::GIANT => Self::Giant,
+            EntityTypeIds::MANNEQUIN => Self::Mannequin,
             EntityTypeIds::ALLAY => Self::Allay,
             EntityTypeIds::GUARDIAN => Self::Guardian,
             EntityTypeIds::ELDER_GUARDIAN => Self::ElderGuardian,
@@ -378,6 +388,9 @@ impl Kind {
             Self::Vindicator => "minecraft:vindicator",
             Self::Vex => "minecraft:vex",
             Self::Evoker => "minecraft:evoker",
+            Self::Illusioner => "minecraft:illusioner",
+            Self::Giant => "minecraft:giant",
+            Self::Mannequin => "minecraft:mannequin",
             Self::Allay => "minecraft:allay",
             Self::Guardian => "minecraft:guardian",
             Self::ElderGuardian => "minecraft:elder_guardian",
@@ -495,6 +508,8 @@ impl Kind {
                 | Self::Pillager
                 | Self::Vindicator
                 | Self::Evoker
+                | Self::Illusioner
+                | Self::Giant
                 | Self::Blaze
                 | Self::Ghast
                 | Self::Breeze
@@ -587,7 +602,8 @@ impl Kind {
             Self::CopperGolem => [0.49, 0.98],
             Self::Guardian => [0.85; 2],
             Self::ElderGuardian => [1.9975; 2],
-            Self::Blaze => [0.6, 1.8],
+            Self::Blaze | Self::Mannequin => [0.6, 1.8],
+            Self::Giant => [3.6, 12.],
             Self::Ghast | Self::HappyGhast => [4., 4.],
             Self::Breeze => [0.6, 1.77],
             Self::Creeper => [0.6, 1.7],
@@ -605,6 +621,7 @@ impl Kind {
             | Self::Pillager
             | Self::Vindicator
             | Self::Evoker
+            | Self::Illusioner
             | Self::Villager
             | Self::WanderingTrader
             | Self::Zombie
@@ -656,7 +673,9 @@ impl Kind {
             Self::Witch => 26.,
             Self::Vex => 14.,
             Self::Pillager | Self::Vindicator | Self::Evoker => 24.,
-            Self::Allay => 20.,
+            Self::Illusioner => Illusioner::MAX_HEALTH as f32,
+            Self::Giant => Giant::MAX_HEALTH as f32,
+            Self::Allay | Self::Mannequin | Self::HappyGhast => 20.,
             Self::Villager | Self::WanderingTrader => 20.,
             Self::Ravager | Self::IronGolem => 100.,
             Self::SnowGolem => 4.,
@@ -669,7 +688,6 @@ impl Kind {
             Self::Creaking => 1.,
             Self::Wither => 300.,
             Self::Ghast => 10.,
-            Self::HappyGhast => 20.,
             Self::Blaze
             | Self::Creeper
             | Self::Zombie
@@ -701,7 +719,7 @@ impl Kind {
             Self::Horse | Self::ZombieHorse => 0.225f32.into(),
             Self::SkeletonHorse => 0.2f32.into(),
             Self::Camel | Self::CamelHusk => 0.09f32.into(),
-            Self::Shulker | Self::Vex | Self::Bat | Self::Phantom(_) => 0.7,
+            Self::Shulker | Self::Vex | Self::Bat | Self::Phantom(_) | Self::Mannequin => 0.7,
             Self::Piglin | Self::PiglinBrute => f64::from(0.35f32),
             Self::Hoglin | Self::Zoglin => f64::from(0.3f32),
             Self::Parrot => f64::from(0.2f32),
@@ -728,6 +746,8 @@ impl Kind {
             Self::Vindicator | Self::Pillager => f64::from(0.35f32),
             Self::Allay => f64::from(0.1f32),
             Self::Guardian | Self::Evoker => 0.5,
+            Self::Illusioner => Illusioner::MOVEMENT_SPEED,
+            Self::Giant => Giant::MOVEMENT_SPEED,
             Self::Ghast => 0.7,
             Self::HappyGhast => 0.05,
             Self::Breeze => f64::from(0.63f32),
@@ -816,7 +836,12 @@ impl Kind {
     pub(crate) fn raider(self) -> bool {
         matches!(
             self,
-            Self::Vindicator | Self::Evoker | Self::Pillager | Self::Witch | Self::Ravager
+            Self::Vindicator
+                | Self::Evoker
+                | Self::Illusioner
+                | Self::Pillager
+                | Self::Witch
+                | Self::Ravager
         )
     }
 }
@@ -988,6 +1013,8 @@ pub(crate) struct Brain {
     pub bat_target: Option<[i32; 3]>,
     pub bat_disturbed: bool,
     pub casting: Casting,
+    pub illusioner: Option<Box<Illusioner>>,
+    pub blaze_home_goal: Option<[f64; 3]>,
     pub vex: Vex,
     pub melee_check_delay: i32,
     pub retaliating: bool,
@@ -1186,6 +1213,8 @@ pub(crate) struct Mob {
     pub uuid: [u8; 16],
     pub kind: Kind,
     pub pose: EntityPose,
+    pub mannequin: Option<Arc<Mannequin>>,
+    pub home_restriction: Option<([i32; 3], i32)>,
     pub health: f32,
     pub leash: Option<Leash>,
     pub portal_cooldown: i32,
@@ -1362,8 +1391,13 @@ impl Mob {
             return Some(item);
         }
         match self.kind {
-            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched if self.armed_archer() => {
-                Some(crate::player_data::Item::new("minecraft:bow", 1).expect("valid bow"))
+            Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner
+                if self.armed_archer() =>
+            {
+                Some(
+                    crate::player_data::Item::new(Illusioner::DEFAULT_WEAPON, 1)
+                        .expect("valid bow"),
+                )
             }
             Kind::Zombie | Kind::Drowned | Kind::Husk | Kind::ZombieVillager => self.gear.weapon(),
             Kind::Pillager | Kind::Vindicator => {
@@ -1422,6 +1456,9 @@ impl Mob {
 
     fn with_uuid(id: i32, uuid: [u8; 16], kind: Kind, pose: EntityPose, persistent: bool) -> Self {
         let mut brain = Brain::seeded(uuid, pose.rotation[0]);
+        if kind == Kind::Illusioner {
+            brain.illusioner = Some(Box::default());
+        }
         if kind == Kind::Witch {
             brain.witch = Some(Box::default());
         }
@@ -1444,6 +1481,8 @@ impl Mob {
             uuid,
             kind,
             pose,
+            mannequin: (kind == Kind::Mannequin).then(Arc::default),
+            home_restriction: None,
             chicken_jockey: false,
             egg_time,
             leash: None,

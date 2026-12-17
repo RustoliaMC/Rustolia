@@ -1,8 +1,14 @@
 //! Per-observer baselines for mobs in the current chunk view.
 use super::*;
 use crate::auxiliary::EntityPose;
+use crate::chat::{Component, ComponentSerialization};
 use crate::drops::wire;
+use crate::entity_core::HumanoidArm;
+use crate::entity_core::decoration::DEFAULT_MANNEQUIN_DESCRIPTION;
+use crate::entity_core::player::PlayerModelPart;
 use crate::mobs::{ChickenVariant, Kind, Mob};
+use crate::nbt::{self, Compound, Tag};
+use crate::player_data::Item;
 use effects::{Appearance, Modifiers};
 use std::collections::{BTreeMap, btree_map::Entry};
 use tracking::movement::{delta, position_changed, relative};
@@ -617,6 +623,7 @@ struct Metadata {
     crouching: bool,
     aggressive: bool,
     left_handed: bool,
+    mannequin: bool,
     wolf: WolfData,
     villager: Option<VillagerData>,
     special_pose: u8,
@@ -699,6 +706,7 @@ impl Metadata {
         crouching: false,
         aggressive: false,
         left_handed: false,
+        mannequin: false,
         wolf: WolfData::INITIAL,
         villager: None,
         special_pose: 0,
@@ -816,6 +824,7 @@ impl Metadata {
                 _ => 0,
             },
             left_handed: mob.gear.left,
+            mannequin: mob.mannequin.is_some(),
             wolf: WolfData::of(mob),
             villager: matches!(mob.kind, Kind::Villager | Kind::ZombieVillager).then_some(
                 VillagerData {
@@ -825,7 +834,9 @@ impl Metadata {
                     unhappy: mob.villager.unhappy_ticks,
                 },
             ),
-            special_pose: if mob.goat.as_ref().is_some_and(|g| g.airborne) {
+            special_pose: if let Some(mannequin) = &mob.mannequin {
+                mannequin.pose()
+            } else if mob.goat.as_ref().is_some_and(|g| g.airborne) {
                 6
             } else {
                 mob.warden.as_ref().map_or_else(
@@ -863,6 +874,9 @@ impl Metadata {
             chest: mob.horse.chested,
             aggressive: mob.brain.drowned.aiming && mob.health > 0.
                 || mob.kind.nether() && mob.brain.prey.is_some()
+                // Illusioner uses the aggressive bit for BowAndArrow.
+                // The spell byte takes priority in its client arm pose.
+                || mob.kind == Kind::Illusioner && mob.health > 0. && mob.brain.pursuing
                 || matches!(
                     mob.kind,
                     Kind::Wolf
@@ -1006,7 +1020,11 @@ impl Metadata {
                 data.extend(crate::protocol::pack_position(pos).to_be_bytes());
             }
         }
-        if self.aggressive != previous.aggressive
+        if self.mannequin {
+            if !previous.mannequin {
+                mannequin_appearance(&mut data, mob)?;
+            }
+        } else if self.aggressive != previous.aggressive
             || self.left_handed != previous.left_handed
             || self.no_ai != previous.no_ai
         {
@@ -1298,6 +1316,54 @@ impl Metadata {
         data.push(0xff);
         conn.send(wire::SET_ENTITY_DATA, &data)
     }
+}
+
+fn mannequin_appearance(data: &mut Vec<u8>, mob: &Mob) -> io::Result<()> {
+    let fields = mob.save();
+    let hand = match fields.get("main_hand") {
+        Some(Tag::String(hand)) if *hand == "left" => HumanoidArm::Left,
+        _ => HumanoidArm::Right,
+    };
+    let mut layers = 0x7f;
+    if let Some(Tag::List(hidden)) = fields.get("hidden_layers") {
+        for part in PlayerModelPart::ALL {
+            if hidden
+                .iter()
+                .any(|name| matches!(name, Tag::String(name) if *name == part.name()))
+            {
+                layers &= !part.mask();
+            }
+        }
+    }
+    // Avatar owns indices 15 and 16. Mannequin appends 17 through 19.
+    data.extend([15, 42, hand.id(), 16, 0, layers, 17, 41]);
+    let empty_profile = Tag::Compound(Compound::new());
+    Item::write_profile_component(data, fields.get("profile").unwrap_or(&empty_profile))?;
+    let immovable = mob
+        .mannequin
+        .as_ref()
+        .is_some_and(|state| state.immovable());
+    data.extend([18, 8, u8::from(immovable), 19, 6]);
+    if matches!(fields.get("hide_description"), Some(Tag::Byte(1))) {
+        data.push(0);
+        return Ok(());
+    }
+    let default_description;
+    let description = if let Some(description) = fields.get("description") {
+        description
+    } else {
+        default_description = ComponentSerialization::to_nbt(&Component::translatable(
+            DEFAULT_MANNEQUIN_DESCRIPTION,
+            Vec::new(),
+        ))
+        .map_err(|_| invalid("invalid default mannequin description"))?;
+        &default_description
+    };
+    data.push(1);
+    data.extend(
+        nbt::write_network(description).map_err(|_| invalid("invalid mannequin description"))?,
+    );
+    Ok(())
 }
 
 fn event(conn: &mut Socket, id: i32, event: u8) -> io::Result<()> {
@@ -1845,6 +1911,80 @@ impl Observed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn metadata_packet(
+        mob: &Mob,
+        previous: Metadata,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Packet> {
+        let visuals = crate::config::Visuals::default();
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        Metadata::of(mob, &visuals, previous, registry).send(&mut conn, mob, previous, registry)?;
+        let transport::Transport::Memory(bytes) = conn.stream() else {
+            unreachable!();
+        };
+        Connection::new(io::Cursor::new(bytes.get_ref().clone())).receive()
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn mannequin_protocol_777_metadata_encodes_avatar_and_description() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let base = Mob::new(5, Kind::Mannequin, EntityPose::default(), false)?;
+        let mut previous = Metadata::of(
+            &base,
+            &crate::config::Visuals::default(),
+            Metadata::INITIAL,
+            &registry,
+        );
+        previous.mannequin = false;
+        let mut fields = base.save();
+        fields.insert("pose", Tag::String("crouching".into()));
+        fields.insert("main_hand", Tag::String("left".into()));
+        fields.insert("hidden_layers", Tag::List(vec![Tag::String("hat".into())]));
+        fields.insert("profile", Tag::String("Alex".into()));
+        fields.insert("immovable", Tag::Byte(1));
+        fields.insert("description", Tag::String("Guide".into()));
+        let prefix = [
+            5, 6, 20, 5, // Entity ID and crouching pose
+            15, 42, 0, 16, 0, 0x3f, // Left hand and visible layers
+            17, 41, 0, 1, 4, b'A', b'l', b'e', b'x', 0, 0, 0, 0, 0, 0, // Profile
+            18, 8, 1, 19, 6, // Immovable and optional description header
+        ];
+        let mut expected = prefix.to_vec();
+        expected.extend([1, 8, 0, 5, b'G', b'u', b'i', b'd', b'e', 0xff]);
+        let packet = metadata_packet(&Mob::load(5, &fields)?, previous, &registry)?;
+        assert_eq!(packet.id, 101);
+        assert_eq!(packet.payload, expected);
+
+        fields.insert("hide_description", Tag::Byte(1));
+        let packet = metadata_packet(&Mob::load(5, &fields)?, previous, &registry)?;
+        let mut expected = prefix.to_vec();
+        expected.extend([0, 0xff]);
+        assert_eq!(packet.payload, expected);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn illusioner_protocol_777_metadata_tracks_bow_and_spell_poses() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let visuals = crate::config::Visuals::default();
+        let mut mob = Mob::new(5, Kind::Illusioner, EntityPose::default(), false)?;
+        let idle = Metadata::of(&mob, &visuals, Metadata::INITIAL, &registry);
+        mob.brain.pursuing = true;
+        mob.brain.bow.drawing = 1;
+        let drawing = Metadata::of(&mob, &visuals, idle, &registry);
+        let packet = metadata_packet(&mob, idle, &registry)?;
+        assert_eq!(packet.id, 101);
+        assert_eq!(packet.payload, [5, 8, 0, 1, 15, 0, 4, 0xff]);
+
+        mob.reset_bow();
+        mob.brain.casting.spell = 4;
+        let packet = metadata_packet(&mob, drawing, &registry)?;
+        assert_eq!(packet.payload, [5, 8, 0, 0, 15, 0, 0, 17, 0, 4, 0xff]);
+        Ok(())
+    }
 
     #[test]
     fn paired_mob_resends_its_player_passenger_after_retracking() -> io::Result<()> {

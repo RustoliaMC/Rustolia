@@ -16,7 +16,10 @@ fn int(fields: &mut Compound, key: &str, default: i32) -> io::Result<i32> {
     Ok(n as i32)
 }
 
-pub(super) fn item(mut raw: Compound, registry: &RegistrySnapshot) -> io::Result<Item> {
+pub(in crate::play::world::mobs) fn item(
+    mut raw: Compound,
+    registry: &RegistrySnapshot,
+) -> io::Result<Item> {
     if raw
         .iter()
         .any(|(k, _)| !matches!(k.to_string_lossy().as_str(), "id" | "count" | "components"))
@@ -115,6 +118,8 @@ pub(super) fn load_vehicle(
     mut fields: Compound,
 ) -> io::Result<()> {
     let name = boat.kind;
+    boat.load_command_cart(&mut fields)?;
+    boat.load_spawner_cart(&mut fields)?;
     boat.name = Boat::read_name(fields.remove("CustomName").as_ref())?;
     boat.name_visible = flag(&mut fields, "CustomNameVisible")?;
     boat.fire_ticks = i16::try_from(int(&mut fields, "Fire", 0)?)
@@ -124,40 +129,8 @@ pub(super) fn load_vehicle(
     if boat.is_cart() {
         boat.flipped = flag(&mut fields, "FlippedRotation")?;
         boat.display_offset = int(&mut fields, "DisplayOffset", Boat::default_offset(name))?;
-        boat.display = Boat::read_display(fields.remove("DisplayState").as_ref())?;
-        if let Some(display) = &mut boat.display {
-            let mut id = display.name().to_string_lossy();
-            if !id.contains(':') {
-                id = format!("minecraft:{id}");
-            }
-            let default = sim
-                .registry
-                .default_block_state(&id)
-                .ok_or_else(|| invalid("unknown minecart display block"))?;
-            let mut state = crate::chunk::BlockState::new(id);
-            if let Some(props) = display.properties() {
-                if let Some(entry) = sim.registry.block_state(default) {
-                    for (key, value) in &entry.properties {
-                        state = state.with_property(key.as_str(), value.as_str());
-                    }
-                }
-                for (key, value) in props.iter() {
-                    let Tag::String(value) = value else {
-                        return Err(invalid("invalid minecart display property"));
-                    };
-                    state = state.with_property(key.clone(), value.clone());
-                }
-                if sim
-                    .registry
-                    .block_id(&state)
-                    .ok_or_else(|| invalid("unknown minecart display state"))?
-                    == default
-                {
-                    state = crate::chunk::BlockState::new(state.name().clone());
-                }
-            }
-            *display = Arc::new(state);
-        }
+        boat.display_tag = fields.remove("DisplayState").map(Arc::new);
+        boat.resolve_display(&sim.registry)?;
     } else if let Some(tag) = fields.remove("leash") {
         let link = crate::mobs::Leash::read(&tag, boat.uuid)?;
         if !boat.leash.is_some_and(|old| {
@@ -228,4 +201,18 @@ pub(super) fn load_vehicle(
     }
     boat.saved_vehicle()?;
     Ok(())
+}
+
+pub(super) fn display(
+    sim: &Simulation,
+    name: &str,
+    pose: EntityPose,
+    uuid: [u8; 16],
+    fields: Compound,
+) -> io::Result<Display> {
+    let mut record = EntityRecord::create(name, uuid, pose)?;
+    for (key, value) in fields.iter() {
+        record.insert(key.clone(), value.clone());
+    }
+    Display::load(sim.allocate()?, record, &sim.registry)
 }

@@ -380,6 +380,12 @@ impl Pack<'_> {
                 .as_ref()
                 .map(|g| g.impulse)
                 .or_else(|| attacker.attack_knockback());
+            let outnumbered = hit.kind == Kind::Hoglin
+                && !hit.baby_zombie
+                && attacker
+                    .nether
+                    .as_ref()
+                    .is_some_and(|nether| nether.piglins_outnumber_hoglins);
             let owner = attacker.wolf.owner.filter(|uuid| {
                 self.online
                     .get_or_init(|| self.sim.players.shot_owners())
@@ -458,6 +464,7 @@ impl Pack<'_> {
             }
             self.sim
                 .hurt_effects(self.chunks, victim, prior, silverfish)?;
+            let retreat = (outnumbered && victim.kind == Kind::Piglin).then_some(victim.pose.pos);
             if victim.health <= 0. {
                 let mut victim = victim.clone();
                 let source = &mut next.get_mut(&origin).unwrap()[i];
@@ -484,6 +491,30 @@ impl Pack<'_> {
                     self.sim.tell_witnesses(next, &victim, hit.uuid, self.block);
                 }
                 deaths.push(victim);
+            }
+            if let Some(threat) = retreat {
+                let source = &mut next.get_mut(&origin).unwrap()[i];
+                let position = source.pose.pos;
+                let eyes = source.eyes();
+                source.start_hoglin_retreat(threat);
+                for ally in next.values_mut().flatten().filter(|mob| {
+                    mob.kind == Kind::Hoglin
+                        && mob.id != hit.source
+                        && mob.health > 0.
+                        && !mob.no_ai
+                        && !mob.baby()
+                        && distance(position, mob.pose.pos) <= 256.
+                }) {
+                    if crate::targeting::clear_path(
+                        &self.sim.registry,
+                        eyes,
+                        ally.eyes(),
+                        |[x, y, z]| (self.block)(x, y, z),
+                    ) == Some(true)
+                    {
+                        ally.start_hoglin_retreat(threat);
+                    }
+                }
             }
         }
         // Preserve precomputed indices until all strikes have resolved.

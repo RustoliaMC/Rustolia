@@ -9,7 +9,7 @@ mod creeper;
 mod drowned;
 pub(crate) use drowned::Drowned;
 
-use super::{Kind, Mob, Strike, Target, TargetFilter, TargetReason};
+use super::{Giant, Illusioner, Kind, Mannequin, Mob, Strike, Target, TargetFilter, TargetReason};
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::{BlockMetadata, CollisionBox, RegistrySnapshot};
 use std::cmp::Reverse;
@@ -60,6 +60,7 @@ impl Kind {
             Self::Dolphin | Self::Nautilus | Self::ZombieNautilus => 3.,
             Self::Ravager => 12.,
             Self::Warden => 30.,
+            Self::Giant => Giant::ATTACK_DAMAGE,
             Self::IronGolem => 15.,
             Self::Blaze | Self::Guardian => 6.,
             // The zero-size default does not dirty the synced value, leaving
@@ -99,6 +100,7 @@ impl Kind {
             Self::Ravager => 32.,
             Self::Warden => 24.,
             Self::Blaze => 48.,
+            Self::Illusioner => Illusioner::FOLLOW_RANGE,
             Self::Ghast => 100.,
             Self::Wither => 40.,
             Self::Breeze => 24.,
@@ -235,7 +237,7 @@ fn constrain(angle: f32, target: f32, limit: f32) -> f32 {
     target - turn_delta(angle, target, limit)
 }
 
-struct Terrain<'a> {
+pub(super) struct Terrain<'a> {
     target_filter: Option<&'a TargetFilter<'a>>,
     home_limit: Option<([i32; 3], f64)>,
     kind: Kind,
@@ -247,7 +249,7 @@ struct Terrain<'a> {
 }
 
 impl<'a> Terrain<'a> {
-    fn for_mob(
+    pub(super) fn for_mob(
         mob: &Mob,
         registry: &'a RegistrySnapshot,
         block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
@@ -309,7 +311,7 @@ impl<'a> Terrain<'a> {
         None
     }
 
-    fn support(&self, pos @ [x, y, z]: Cell) -> bool {
+    pub(super) fn support(&self, pos @ [x, y, z]: Cell) -> bool {
         self.lava_surface(pos)
             || self.kind == Kind::Drowned && self.water(pos)
             || self.cell([x, y - 1, z]).is_some_and(|(name, meta)| {
@@ -331,7 +333,7 @@ impl<'a> Terrain<'a> {
         [f64::from(x) + offset, height, f64::from(z) + offset]
     }
 
-    fn clear(&self, pos @ [x, y, z]: Cell) -> bool {
+    pub(super) fn clear(&self, pos @ [x, y, z]: Cell) -> bool {
         if let Some((home, start)) = self.home_limit {
             let next = distance_sq(pos.map(f64::from), home.map(f64::from));
             if next > 1024. && next >= start {
@@ -667,6 +669,26 @@ impl Mob {
                     1.
                 }
             }
+            (Kind::Hoglin, _) => {
+                if self.brain.pursuing {
+                    1.
+                } else if let Some(nether) = &self.nether {
+                    if nether.flee.is_some() {
+                        f64::from(1.3f32)
+                    } else if nether.nearby_repellent(self.pose.pos).is_some() {
+                        1.
+                    } else if nether.hoglin_returning_home
+                        || self.brain.mate.is_some()
+                        || self.brain.parent.is_some()
+                    {
+                        f64::from(0.6f32)
+                    } else {
+                        f64::from(0.4f32)
+                    }
+                } else {
+                    f64::from(0.4f32)
+                }
+            }
             (kind, _) if kind.nether() => {
                 if self.brain.pursuing
                     || self
@@ -675,11 +697,6 @@ impl Mob {
                         .is_some_and(|n| n.flee.is_some() || n.repellent.is_some())
                 {
                     1.
-                } else if kind == Kind::Hoglin
-                    && self.brain.mate.is_none()
-                    && self.brain.parent.is_none()
-                {
-                    f64::from(0.4f32)
                 } else {
                     f64::from(0.6f32)
                 }
@@ -792,6 +809,10 @@ impl Mob {
             (Kind::SnowGolem, _) if self.brain.prey.is_some() => 1.25,
             (Kind::Pillager, _) => self.pillager.as_deref().map_or(0.6, super::Pillager::speed),
             (Kind::Vindicator, _) if !self.brain.pursuing => 0.6,
+            (Kind::Illusioner, _) if self.brain.bow.strafing > 0 => 0.25,
+            (Kind::Illusioner, _) if self.brain.pursuing => Illusioner::BOW_GOAL.0,
+            (Kind::Illusioner, _) if self.brain.avoiding => 1.2,
+            (Kind::Illusioner, _) => 0.6,
             (Kind::Evoker, _) if self.brain.pursuing => 1.,
             (Kind::Evoker, _) => 0.6,
             (Kind::Creeper, _) if self.brain.avoiding_cat => 1.2,
@@ -894,7 +915,14 @@ impl Mob {
             Kind::Villager if self.baby() => f64::from(0.63f32),
             Kind::Villager | Kind::WanderingTrader => f64::from(1.62f32),
             Kind::Witch => 1.62,
-            Kind::Pillager | Kind::Vindicator | Kind::Evoker => f64::from(1.95f32 * 0.85),
+            Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner => {
+                f64::from(1.95f32 * 0.85)
+            }
+            Kind::Giant => f64::from(10.44f32),
+            Kind::Mannequin => self
+                .mannequin
+                .as_deref()
+                .map_or(f64::from(1.62f32), Mannequin::eye_height),
             Kind::Allay => f64::from(0.36f32),
             Kind::Bat => f64::from(0.45f32),
             Kind::Parrot => f64::from(0.54f32),

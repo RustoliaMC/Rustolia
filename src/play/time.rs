@@ -2,6 +2,7 @@
 //! short snapshots, then release the clock lock before any network I/O.
 pub mod boss;
 mod console;
+pub(super) use console::run_cart_commands;
 mod difficulty;
 mod scoreboard;
 mod sleep;
