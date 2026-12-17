@@ -180,6 +180,10 @@ impl Player {
             "minecraft:air"
         };
         let mined = dig.state.name().to_string_lossy();
+        let disarm = mined == crate::redstone::tripwire::WIRE
+            && self.inventory[self.selected]
+                .as_ref()
+                .is_some_and(|i| i.id == "minecraft:shears");
         let broken = registry.block_id(&dig.state);
         // TurtleEggBlock.playerDestroy restores the remaining clutch,
         // preserving the shared hatch stage. Creative skips playerDestroy.
@@ -201,11 +205,7 @@ impl Player {
             session.slot,
             if self.abilities.mode == GameMode::Survival {
                 events::Action::Harvest(self.inventory[self.selected].clone())
-            } else if mined == crate::redstone::tripwire::WIRE
-                && self.inventory[self.selected]
-                    .as_ref()
-                    .is_some_and(|i| i.id == "minecraft:shears")
-            {
+            } else if disarm {
                 events::Action::Disarm
             } else {
                 events::Action::Break
@@ -223,15 +223,18 @@ impl Player {
             self.stats.increment(session, statistics::MINED, &mined, 1);
             self.exhaust(session, "BLOCK_MINED", 0.005)?;
         }
-        if self.abilities.mode == GameMode::Survival
-            && state.destroy_speed != 0.0
-            && let Some(tool) = self.tool(registry)
-            && tool.damage_per_block > 0
-        {
-            let stack = self.inventory[self.selected].as_mut().unwrap();
+        let wear = if disarm {
+            1
+        } else if state.destroy_speed != 0.0 {
+            self.tool(registry).map_or(0, |tool| tool.damage_per_block)
+        } else {
+            0
+        };
+        if self.abilities.mode == GameMode::Survival && wear > 0 {
+            let stack = self.inventory[self.selected].as_ref().unwrap();
             let id = registry.id("minecraft:item", &stack.id).unwrap();
             let max = registry.item_metadata(id).unwrap().max_damage;
-            if self.wear_and_break(session, self.selected, tool.damage_per_block, max)? {
+            if self.wear_and_break(session, self.selected, wear, max)? {
                 session.flush()?;
                 self.send_slot(session.conn, registry, self.selected)?;
             }
@@ -243,6 +246,218 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn with_mining_session(
+        run: impl FnOnce(
+            &mut Player,
+            &mut Session<'_>,
+            std::sync::mpsc::Receiver<Vec<Item>>,
+        ) -> io::Result<()>,
+    ) -> io::Result<()> {
+        use crate::loot::{LootTables, VANILLA_LOOT};
+        use std::io::Cursor;
+
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+        world.registry = Some(registry.clone());
+        world.loot = Some(Arc::new(LootTables::load(VANILLA_LOOT)?));
+        world.install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        let (send, drops) = std::sync::mpsc::channel();
+        world.block_drop_events = Some(Arc::new(move |_, items| {
+            send.send(
+                items
+                    .iter()
+                    .filter_map(|item| item.item().cloned())
+                    .collect(),
+            )
+            .unwrap();
+            crate::play::BlockDropReply::Keep
+        }));
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "Miner".into(),
+            id: [3; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let settings = PlaySettings::default();
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.revisions.insert(CENTER, 0);
+        let mut player = Player {
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        run(&mut player, &mut session, drops)?;
+        drop(session);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    fn break_block(
+        player: &mut Player,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+    ) -> io::Result<()> {
+        let state = session.view.block(pos).unwrap();
+        assert!(player.harvest(
+            session,
+            Dig {
+                pos,
+                state,
+                started: 0,
+                delayed: false
+            }
+        )?);
+        assert_eq!(
+            session.view.block(pos),
+            Some(BlockState::new("minecraft:air"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry and loot snapshots"]
+    fn tripwire_disarm_wears_and_breaks_survival_shears_only() -> io::Result<()> {
+        with_mining_session(|player, session, drops| {
+            session.world.install_circuit(false, 1_000_000, None);
+            let wire = BlockState::new(crate::redstone::tripwire::WIRE)
+                .with_property("attached", "false")
+                .with_property("disarmed", "false")
+                .with_property("powered", "false")
+                .with_property("north", "false")
+                .with_property("south", "false")
+                .with_property("east", "true")
+                .with_property("west", "true");
+            let max = session
+                .registry
+                .item_metadata(
+                    session
+                        .registry
+                        .id("minecraft:item", "minecraft:shears")
+                        .unwrap(),
+                )
+                .unwrap()
+                .max_damage;
+            let pos = [42, 64, 40];
+            let hooks = [[41, 64, 40], [43, 64, 40]];
+            for (hook, support, facing) in [
+                (hooks[0], [40, 64, 40], "east"),
+                (hooks[1], [44, 64, 40], "west"),
+            ] {
+                assert!(session.world.set_block(
+                    &session.view,
+                    support,
+                    BlockState::new("minecraft:stone")
+                )?);
+                let hook_state = BlockState::new(crate::redstone::tripwire::HOOK)
+                    .with_property("attached", "false")
+                    .with_property("powered", "false")
+                    .with_property("facing", facing);
+                assert!(session.world.set_block(&session.view, hook, hook_state)?);
+            }
+            let mut shears = Item::new("shears", 1)?;
+            shears.set_damage(max - 2)?;
+            player.inventory[player.selected] = Some(shears);
+            for (mode, remaining) in [
+                (GameMode::Survival, Some(1)),
+                (GameMode::Creative, Some(1)),
+                (GameMode::Survival, None),
+            ] {
+                player.abilities = PlayerAbilities::new(mode);
+                assert!(session.world.set_block(&session.view, pos, wire.clone())?);
+                for hook in hooks {
+                    assert!(
+                        session
+                            .view
+                            .block(hook)
+                            .unwrap()
+                            .property("attached")
+                            .is_some_and(|v| *v == "true")
+                    );
+                }
+                break_block(player, session, pos)?;
+                for hook in hooks {
+                    let state = session.view.block(hook).unwrap();
+                    assert!(state.property("powered").is_some_and(|v| *v == "false"));
+                    assert!(state.property("attached").is_some_and(|v| *v == "false"));
+                }
+                assert_eq!(
+                    player.inventory[player.selected]
+                        .as_ref()
+                        .map(|stack| max - stack.damage()),
+                    remaining,
+                );
+                let items = drops.try_recv().unwrap();
+                if mode == GameMode::Survival {
+                    assert_eq!(items, [Item::new("string", 1)?]);
+                } else {
+                    assert!(items.is_empty());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry and loot snapshots"]
+    fn piston_head_removes_its_base_and_drops_once_only_in_survival() -> io::Result<()> {
+        use crate::redstone::piston;
+        with_mining_session(|player, session, drops| {
+            let base = [47, 64, 40];
+            let arm = [48, 64, 40];
+            let air = BlockState::new("minecraft:air");
+            for (sticky, name) in [(false, piston::NORMAL), (true, piston::STICKY)] {
+                for mode in [GameMode::Survival, GameMode::Creative] {
+                    player.abilities = PlayerAbilities::new(mode);
+                    assert!(
+                        session.world.set_block(
+                            &session.view,
+                            base,
+                            BlockState::new(name)
+                                .with_property("extended", "true")
+                                .with_property("facing", "east"),
+                        )?
+                    );
+                    assert!(session.world.set_block(
+                        &session.view,
+                        arm,
+                        piston::head(sticky, 5, false)
+                    )?);
+                    break_block(player, session, arm)?;
+                    assert_eq!(session.view.block(base), Some(air.clone()));
+                    let items = drops.try_recv().unwrap();
+                    if mode == GameMode::Survival {
+                        assert_eq!(items, [Item::new(name, 1)?]);
+                    } else {
+                        assert!(items.is_empty());
+                    }
+                    assert!(drops.try_recv().is_err());
+                }
+            }
+
+            // An upward-facing head at the build floor has no possible base.
+            player.abilities = PlayerAbilities::new(GameMode::Survival);
+            let orphan = [47, -64, 40];
+            assert!(session.world.set_block(
+                &session.view,
+                orphan,
+                piston::head(false, 1, false)
+            )?);
+            break_block(player, session, orphan)?;
+            assert!(drops.try_recv().unwrap().is_empty());
+            Ok(())
+        })
+    }
 
     #[test]
     fn break_speed_modifiers_use_java_float_order() {

@@ -3,10 +3,14 @@ use super::{PlayerEntities, Slot};
 use crate::physics::collide;
 use crate::registry::CollisionBox;
 
-pub(in crate::play) enum SnowLift {
+#[derive(Clone, Copy)]
+pub(in crate::play) enum BlockLift {
     Published {
         pos: [i32; 3],
         layers: u8,
+    },
+    Dirt {
+        pos: [i32; 3],
     },
     BeforeForm {
         body: CollisionBox,
@@ -54,7 +58,14 @@ impl PlayerEntities {
     fn queue_snow(&self, pos: [i32; 3], layers: u8, before_form: bool) {
         self.queue_lift(
             |body| snow_top(pos, layers, body),
-            (!before_form).then_some((pos, layers)),
+            (!before_form).then_some(BlockLift::Published { pos, layers }),
+        );
+    }
+
+    pub(in crate::play) fn raise_dirt(&self, pos: [i32; 3]) {
+        self.queue_lift(
+            |body| crate::play::world::farming::dirt_lift(pos, body),
+            Some(BlockLift::Dirt { pos }),
         );
     }
 
@@ -70,7 +81,7 @@ impl PlayerEntities {
     fn queue_lift(
         &self,
         height: impl Fn(CollisionBox) -> Option<f64>,
-        published: Option<([i32; 3], u8)>,
+        published: Option<BlockLift>,
     ) {
         let Some(players) = self.peers.upgrade() else {
             return;
@@ -81,23 +92,19 @@ impl PlayerEntities {
             if let Some(target) = peer.mob_target(id)
                 && let Some(top) = height(target.body)
             {
-                let lift = if let Some((pos, layers)) = published {
-                    SnowLift::Published { pos, layers }
-                } else {
-                    SnowLift::BeforeForm {
-                        body: target.body,
-                        top,
-                        revision: peer.body_revision,
-                    }
-                };
-                let _ = peer.snow.try_send(lift);
+                let lift = published.unwrap_or(BlockLift::BeforeForm {
+                    body: target.body,
+                    top,
+                    revision: peer.body_revision,
+                });
+                let _ = peer.block_lift.try_send(lift);
             }
         }
     }
 }
 
 impl Slot {
-    pub(in crate::play) fn current_snow_contact(&self, revision: u64) -> bool {
+    pub(in crate::play) fn current_lift_contact(&self, revision: u64) -> bool {
         self.mob_active.get()
             && self.kick.get().is_none()
             && self

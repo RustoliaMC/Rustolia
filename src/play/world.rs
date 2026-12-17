@@ -3177,7 +3177,8 @@ impl World {
         expected: Option<BlockState>,
     ) -> io::Result<(Option<BlockState>, Option<BucketReply>)> {
         let pos = ChunkPos::new(x >> 4, z >> 4);
-        if !visible(view.center, pos) || !self.dimension().build_range().contains(&y) {
+        let build_range = self.dimension().build_range();
+        if !visible(view.center, pos) || !build_range.contains(&y) {
             return Ok((None, None));
         }
         // Neighbour notifications may harden lava across a file boundary.
@@ -4271,7 +4272,14 @@ impl World {
                 if bed || door.is_some() || next.is_some() {
                     return Ok((Some(old.clone()), None));
                 }
-                match bed_pair::PartnerEdit::piston(chunks, &mut edited, here, old, registry)? {
+                match bed_pair::PartnerEdit::piston(
+                    chunks,
+                    &mut edited,
+                    here,
+                    old,
+                    registry,
+                    &build_range,
+                )? {
                     bed_pair::PistonPair::Unavailable => return Ok((Some(old.clone()), None)),
                     bed_pair::PistonPair::Separate => None,
                     bed_pair::PistonPair::Paired(change) => {

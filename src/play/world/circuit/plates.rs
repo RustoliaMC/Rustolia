@@ -88,6 +88,18 @@ fn touch(pos: Pos) -> CollisionBox {
 }
 
 impl PlateScan<'_> {
+    pub(in crate::play::world) fn visit_living(
+        &mut self,
+        kind: &str,
+        marker_armor_stand: bool,
+        body: CollisionBox,
+        actor: impl Fn() -> Option<PlateEntity>,
+    ) {
+        if !tripwire::ignores_block_triggers(kind, marker_armor_stand) {
+            self.visit(body, true, actor);
+        }
+    }
+
     // No plugin callbacks or world lookups here. Snapshot the subject only
     // for callbacks or a possible rising edge with a vibration source.
     pub(in crate::play::world) fn visit(
@@ -226,7 +238,9 @@ fn collect(
         .collect();
     for player in players {
         if keys.contains(&chunk(player.pos.map(|n| n.floor() as i32))) {
-            scan.visit(player.body, true, || Some(PlateEntity::Player(player.id)));
+            scan.visit_living("minecraft:player", false, player.body, || {
+                Some(PlateEntity::Player(player.id))
+            });
         }
     }
     sim.plate_contacts(&keys, &mut scan);
@@ -502,5 +516,44 @@ impl Simulation {
             }
         }
         Ok(())
+    }
+}
+
+#[test]
+fn tripwire_ignores_trap_avoiding_contacts_on_entry_and_poll() {
+    let pos @ [x, y, z] = [40, 64, 40];
+    let mut data = crate::storage::flat_chunk(chunk(pos));
+    let wire = BlockState::new(tripwire::WIRE).with_property("attached", "true");
+    let shape = string_shape(pos, &wire);
+    data.set_block(x, y, z, wire).unwrap();
+    let body = CollisionBox::standing([40.5, 64., 40.5]);
+    for only in [None, Some((pos, shape))] {
+        for (kind, marker, activates) in [
+            ("minecraft:bat", false, false),
+            ("minecraft:armor_stand", true, false),
+            ("minecraft:marker", false, false),
+            ("minecraft:item_display", false, false),
+            ("minecraft:armor_stand", false, true),
+            ("minecraft:zombie", false, true),
+            ("minecraft:player", false, true),
+        ] {
+            let mut scan = PlateScan {
+                data: &data,
+                only,
+                listeners: false,
+                contacts: Contacts::new(),
+            };
+            scan.visit_living(kind, marker, body, || None);
+            let activates_wire = scan.contacts.get(&pos).is_some_and(|contacts| {
+                contacts.iter().any(|contact| {
+                    if only.is_some() {
+                        contact.touches
+                    } else {
+                        contact.inside
+                    }
+                })
+            });
+            assert_eq!(activates_wire, activates, "{kind} (marker={marker})");
+        }
     }
 }

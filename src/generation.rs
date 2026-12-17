@@ -1,6 +1,6 @@
 //! Join seeded density, aquifers, biome resolution and material rules with
 //! section palettes, decoration, buried treasure and optional surface
-//! structures. Other structures, additional features and blending are pending.
+//! structures. Old chunk borders can supply density and biome blending.
 pub mod brute;
 pub mod datapack;
 pub use datapack::{CustomGenerator, DataPackWorldgen};
@@ -15,6 +15,7 @@ pub use worldgen_bridge::VanillaGameplayData;
 
 use crate::chunk::{ChunkData, DATA_VERSION};
 use crate::climate::{BiomePreset, Climate, OwnedClimateSampler, VANILLA_CLIMATE};
+use crate::nbt::{NbtString, Tag};
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::structure::{
@@ -33,6 +34,7 @@ use crate::terrain::{
     VANILLA_MONSTER_ROOMS, VANILLA_NETHER_FEATURES, VANILLA_NETHER_PATCHES, VANILLA_ORES,
     VANILLA_STALKS, VANILLA_VEGETATION, VANILLA_WOODLANDS,
 };
+use crate::worldgen_density::blending::{Blender, BlendingChunk, BlendingData, PackedBlendingData};
 use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -161,6 +163,135 @@ impl<T> CacheState<T> {
 }
 
 pub(crate) const MARKER: &[u8] = b"Rustolia disposable terrain world v1\n";
+
+/// Read the old-generation section range and optional border heights from Anvil.
+pub fn extract_blending_data(chunk: &ChunkData) -> Option<PackedBlendingData> {
+    let nbt = chunk.to_nbt();
+    let Tag::Compound(data) = nbt.get("blending_data")? else {
+        return None;
+    };
+    let (&Tag::Int(min_section), &Tag::Int(max_section)) =
+        (data.get("min_section")?, data.get("max_section")?)
+    else {
+        return None;
+    };
+    if !(-128..max_section).contains(&min_section) || max_section > 128 {
+        return None;
+    }
+    let heights = match data.get("heights") {
+        Some(Tag::List(values)) if values.len() == 16 => {
+            let mut heights = [0.; 16];
+            for (height, tag) in heights.iter_mut().zip(values) {
+                *height = match *tag {
+                    Tag::Float(bits) => f32::from_bits(bits),
+                    Tag::Double(bits) if bits == f64::MAX.to_bits() => f32::MAX,
+                    Tag::Double(bits) => f64::from_bits(bits) as f32,
+                    _ => return None,
+                };
+                if !height.is_finite() {
+                    return None;
+                }
+            }
+            Some(heights)
+        }
+        None => None,
+        Some(_) => return None,
+    };
+    Some(PackedBlendingData {
+        min_section,
+        max_section,
+        heights,
+    })
+}
+
+/// Build a blender for a new chunk using a stable lookup of saved old chunks
+/// and their extracted metadata. Border density and biomes come from the
+/// saved sections, including when the optional heights have already been packed.
+pub fn build_chunk_blender<'a>(
+    center: ChunkPos,
+    registry: &RegistrySnapshot,
+    mut old_chunk: impl FnMut(ChunkPos) -> Option<(&'a ChunkData, PackedBlendingData)>,
+) -> Option<Blender> {
+    Generator::validate(center).ok()?;
+    let mut neighbor = |[x, z]: [i32; 2]| {
+        let pos = ChunkPos::new(x, z);
+        if pos == center {
+            return None;
+        }
+        let (chunk, packed) = old_chunk(pos)?;
+        (chunk.pos() == pos
+            && (-128..packed.max_section).contains(&packed.min_section)
+            && packed.max_section <= 128)
+            .then_some((chunk, packed))
+    };
+    let blender = Blender::around([center.x, center.z], |pos| {
+        let (chunk, packed) = neighbor(pos)?;
+        let mut data = BlendingData::unpack(packed);
+        let sides =
+            BlendingData::side_by_generation_age(pos, false, |side| neighbor(side).is_some());
+        data.calculate_data(&OldChunk::new(chunk, registry), &sides);
+        Some(Arc::new(data))
+    });
+    (!blender.is_empty()).then_some(blender)
+}
+
+struct OldChunk<'a> {
+    chunk: &'a ChunkData,
+    blocks: HashMap<i32, Vec<(String, bool)>>,
+}
+
+impl<'a> OldChunk<'a> {
+    fn new(chunk: &'a ChunkData, registry: &RegistrySnapshot) -> Self {
+        let blocks = chunk
+            .sections()
+            .iter()
+            .filter_map(|section| {
+                let palette = section
+                    .block_palette()?
+                    .iter()
+                    .map(|state| {
+                        let ground = registry
+                            .chunk_metadata(state)
+                            .is_some_and(|meta| meta.blocks_motion_no_leaves);
+                        (state.name().to_string_lossy(), ground)
+                    })
+                    .collect();
+                Some((i32::from(section.y()), palette))
+            })
+            .collect();
+        Self { chunk, blocks }
+    }
+
+    fn block(&self, [x, y, z]: [i32; 3]) -> Option<&(String, bool)> {
+        let section = y >> 4;
+        let index = (((y & 15) * 16 + z) * 16 + x) as usize;
+        let id = self.chunk.section(section)?.block_index(index)?;
+        self.blocks.get(&section)?.get(id)
+    }
+}
+
+impl BlendingChunk for OldChunk<'_> {
+    fn world_surface(&self, _: i32, _: i32) -> Option<i32> {
+        // Scan the saved blocks from the packed upper bound.
+        None
+    }
+
+    fn block_id(&self, pos: [i32; 3]) -> &str {
+        self.block(pos)
+            .map_or("minecraft:air", |(name, _)| name.as_str())
+    }
+
+    fn is_ground(&self, pos: [i32; 3]) -> bool {
+        self.block(pos).is_some_and(|(_, ground)| *ground)
+    }
+
+    fn noise_biome(&self, [x, y, z]: [i32; 3]) -> String {
+        let pos = self.chunk.pos();
+        self.chunk
+            .biome(pos.x * 16 + x * 4, y * 4, pos.z * 16 + z * 4)
+            .map_or_else(String::new, NbtString::to_string_lossy)
+    }
+}
 
 /// Resolve a dedicated server's noise-based Overworld preset. Superflat
 /// uses a fixed biome and explicit layers instead.
@@ -1095,7 +1226,50 @@ impl Generator {
             return custom.generate_preview(pos, self.stage());
         }
         Self::validate(pos)?;
-        let load = |x, z| self.load_carved(x, z);
+        self.generate_decorated(pos, |x, z| self.load_carved(x, z), || self.carve(pos, None))
+    }
+
+    /// Generate a new chunk using the saved borders collected for this position.
+    pub fn generate_with_blending(
+        &self,
+        pos: ChunkPos,
+        blender: Option<&Blender>,
+    ) -> io::Result<ChunkData> {
+        let Some(blender) = blender.filter(|b| !b.is_empty()) else {
+            return self.generate(pos);
+        };
+        if let Some(custom) = &self.custom {
+            return custom.generate_preview_with_blending(pos, self.stage(), blender);
+        }
+        if self.flat.is_some() {
+            return self.generate(pos);
+        }
+        Self::validate(pos)?;
+        let mut target = None;
+        self.generate_decorated(
+            pos,
+            |x, z| {
+                if ChunkPos::new(x, z) != pos {
+                    return self.load_carved(x, z);
+                }
+                if let Some(volume) = &target {
+                    return Ok(Arc::clone(volume));
+                }
+                // Blended replay inputs are private to this generation call.
+                let volume = Arc::new(self.carve(pos, Some(blender))?);
+                target = Some(Arc::clone(&volume));
+                Ok(volume)
+            },
+            || self.carve(pos, Some(blender)),
+        )
+    }
+
+    fn generate_decorated(
+        &self,
+        pos: ChunkPos,
+        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        carve: impl FnOnce() -> io::Result<CarvedVolume>,
+    ) -> io::Result<ChunkData> {
         let decorate = |volume| {
             (
                 DecoratedVolume {
@@ -1135,7 +1309,7 @@ impl Generator {
                 features.decorate_woodland_target(pos.x, pos.z, load)?
             }
             Decoration::Ores(ores) => decorate(ores.decorate_target(pos.x, pos.z, load)?),
-            Decoration::None => decorate(self.carve(pos)?),
+            Decoration::None => decorate(carve()?),
         };
         self.finish_decoration(pos, decorated, nests, generated.as_ref())
     }
@@ -1378,31 +1552,44 @@ impl Generator {
 
     fn load_carved(&self, x: i32, z: i32) -> io::Result<Arc<CarvedVolume>> {
         let pos = ChunkPos::new(x, z);
-        self.cache.get_or_init(pos, || self.carve(pos))
+        self.cache.get_or_init(pos, || self.carve(pos, None))
     }
 
-    fn carve(&self, pos: ChunkPos) -> io::Result<CarvedVolume> {
+    fn carve(&self, pos: ChunkPos, blender: Option<&Blender>) -> io::Result<CarvedVolume> {
         if let Some(flat) = &self.flat {
             return Ok(flat.carve());
         }
-        let (_, climate, biomes) = self.biomes(pos);
-        let cells = if matches!(self.stage, Stage::Villages | Stage::TrialChambers)
+        let (min_section, climate, mut biomes) = self.biomes(pos);
+        let beard = if matches!(self.stage, Stage::Villages | Stage::TrialChambers)
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
-            let beard = self.beards.get_or_init(pos, || {
+            Some(self.beards.get_or_init(pos, || {
                 self.structure_plan(catalog)
                     .pool_beardifier(self.sampler.inner(), pos)
-            })?;
-            self.sampler
-                .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
+            })?)
         } else if self.stage.includes_fossils()
             && self.preset == BiomePreset::Nether
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
-            let beard = self.beards.get_or_init(pos, || {
+            Some(self.beards.get_or_init(pos, || {
                 self.structure_plan(catalog)
                     .fossil_beardifier(self.sampler.inner(), pos)
-            })?;
+            })?)
+        } else {
+            None
+        };
+        let cells = if let Some(blender) = blender {
+            blender.blend_quart_biomes([pos.x, pos.z], min_section, &mut biomes, &self.registry);
+            let mut cells = self.sampler.shaped_chunk_with_blending(
+                [pos.x, pos.z],
+                &climate,
+                &biomes,
+                beard.as_deref().unwrap_or(&Beardifier::default()),
+                Some((blender, &self.registry)),
+            )?;
+            self.sampler.carve(pos.x, pos.z, &climate, &mut cells)?;
+            cells
+        } else if let Some(beard) = beard {
             self.sampler
                 .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
         } else {
@@ -1543,6 +1730,117 @@ mod tests {
 
     fn chunk_bytes(chunk: ChunkData) -> Vec<u8> {
         crate::nbt::write_file(&chunk.into_nbt()).unwrap()
+    }
+
+    fn old_chunk(pos: ChunkPos, biome: &str, heights: Option<Vec<Tag>>) -> ChunkData {
+        let chunk = ChunkData::new_flat(
+            pos,
+            0,
+            4,
+            &[(48, crate::chunk::BlockState::new("minecraft:stone"))],
+            biome,
+        )
+        .unwrap();
+        let mut data: crate::nbt::Compound =
+            [("min_section", Tag::Int(0)), ("max_section", Tag::Int(4))]
+                .into_iter()
+                .collect();
+        if let Some(heights) = heights {
+            data.insert("heights", Tag::List(heights));
+        }
+        let mut nbt = chunk.into_nbt();
+        nbt.insert("blending_data", Tag::Compound(data));
+        ChunkData::from_nbt(nbt).unwrap()
+    }
+
+    #[test]
+    fn extracts_anvil_blending_data_after_nbt_round_trip() {
+        let mut expected = std::array::from_fn(|i| 47. + i as f32 * 0.25);
+        expected[5] = f32::MAX;
+        for heights in [
+            expected.map(|h| Tag::Float(h.to_bits())),
+            expected.map(|h| {
+                let height = if h == f32::MAX {
+                    f64::MAX
+                } else {
+                    f64::from(h)
+                };
+                Tag::Double(height.to_bits())
+            }),
+        ] {
+            let chunk = old_chunk(
+                ChunkPos::new(-1, 0),
+                "minecraft:plains",
+                Some(heights.to_vec()),
+            );
+            let bytes = chunk_bytes(chunk);
+            let nbt = crate::nbt::read_file(&bytes, Default::default()).unwrap();
+            let chunk = ChunkData::from_nbt(nbt).unwrap();
+            assert_eq!(
+                extract_blending_data(&chunk),
+                Some(PackedBlendingData {
+                    min_section: 0,
+                    max_section: 4,
+                    heights: Some(expected),
+                })
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn fresh_chunk_generation_is_byte_identical_without_blending() {
+        let generator = snapshot_generator(BiomePreset::Overworld, Stage::Carved);
+        let pos = ChunkPos::new(0, 0);
+        let chunk = generator.generate(pos).unwrap();
+        assert!(extract_blending_data(&chunk).is_none());
+        let blender = build_chunk_blender(pos, &generator.registry, |_| None);
+        assert!(blender.is_none());
+        assert_eq!(
+            chunk_bytes(chunk),
+            chunk_bytes(
+                generator
+                    .generate_with_blending(pos, blender.as_ref())
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn old_neighbor_blends_density_and_biomes_at_the_seam() {
+        let generator = snapshot_generator(BiomePreset::Overworld, Stage::Carved);
+        let pos = ChunkPos::new(0, 0);
+        let fresh = generator.generate(pos).unwrap();
+        let fresh_biome = fresh.biome(0, 8, 4).unwrap();
+        let biome = if *fresh_biome == "minecraft:mushroom_fields" {
+            "minecraft:desert"
+        } else {
+            "minecraft:mushroom_fields"
+        };
+        let old = old_chunk(ChunkPos::new(-1, 0), biome, None);
+        let packed = extract_blending_data(&old).unwrap();
+        assert!(packed.heights.is_none());
+        let blender = build_chunk_blender(pos, &generator.registry, |p| {
+            (p == old.pos()).then(|| (&old, packed.clone()))
+        })
+        .unwrap();
+        assert!(!blender.is_empty());
+        let [edge, near, farther, distant] =
+            [0, 4, 8, 12].map(|x| blender.blend_density([x, 8, 4], 1.));
+        assert!(edge < near && near < farther && farther < distant);
+        assert_eq!(distant, 1.);
+        assert_eq!(blender.blend_biome([0, 2, 1]), Some(biome));
+        assert_eq!(blender.blend_biome([32, 2, 1]), None);
+
+        let blended = generator
+            .generate_with_blending(pos, Some(&blender))
+            .unwrap();
+        assert!(*blended.biome(0, 8, 4).unwrap() == biome);
+        assert_eq!(
+            chunk_bytes(generator.generate(pos).unwrap()),
+            chunk_bytes(fresh)
+        );
     }
 
     fn assert_rect_parity(generator: &Generator, nw: ChunkPos, width: usize, depth: usize) {

@@ -229,7 +229,7 @@ impl Player {
         session: &mut Session<'_>,
         settings: &PlaySettings,
     ) -> io::Result<()> {
-        self.snow_lifts(session)?;
+        self.block_lifts(session)?;
         let tick = session.slot.tick();
         let first_tick = self.life.tick.is_none();
         let elapsed = self

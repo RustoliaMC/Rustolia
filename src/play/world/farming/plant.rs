@@ -9,6 +9,7 @@ pub(super) fn needs_support(state: &BlockState) -> bool {
         "minecraft:fire"
             | "minecraft:soul_fire"
             | "minecraft:farmland"
+            | soil::DIRT_PATH
             | "minecraft:snow"
             | "minecraft:wheat"
             | "minecraft:carrots"

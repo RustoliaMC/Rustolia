@@ -7,6 +7,22 @@ pub(crate) const WIRE: &str = "minecraft:tripwire";
 pub(crate) const HOOK: &str = "minecraft:tripwire_hook";
 pub(super) const LIMIT: usize = 42;
 
+/// Entity.isIgnoringBlockTriggers overrides. Spectators are excluded
+/// when the player contact list is built.
+pub(crate) fn ignores_block_triggers(kind: &str, marker_armor_stand: bool) -> bool {
+    marker_armor_stand
+        || matches!(
+            kind,
+            "minecraft:bat"
+                | "minecraft:marker"
+                | "minecraft:block_display"
+                | "minecraft:item_display"
+                | "minecraft:text_display"
+                | "minecraft:interaction"
+                | "minecraft:ominous_item_spawner"
+        )
+}
+
 pub(crate) fn attached(state: &BlockState) -> bool {
     prop(state, "attached") == "true"
 }
@@ -130,4 +146,20 @@ pub(super) fn scan(
     line.attached &= line.receiver.is_some();
     line.powered &= line.attached;
     Some(line)
+}
+
+#[test]
+fn nonphysical_entities_ignore_block_triggers() {
+    for kind in [
+        "minecraft:marker",
+        "minecraft:block_display",
+        "minecraft:item_display",
+        "minecraft:text_display",
+        "minecraft:interaction",
+        "minecraft:ominous_item_spawner",
+    ] {
+        assert!(ignores_block_triggers(kind, false), "{kind}");
+    }
+    assert!(!ignores_block_triggers("minecraft:item", false));
+    assert!(!ignores_block_triggers("minecraft:minecart", false));
 }

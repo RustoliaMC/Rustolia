@@ -3,6 +3,19 @@ use super::*;
 use crate::canvas_runtime::world::block::BlockTags as CanvasBlockTags;
 
 const FARMLAND: &str = "minecraft:farmland";
+pub(super) const DIRT_PATH: &str = "minecraft:dirt_path";
+
+pub(in crate::play) fn dirt_lift(
+    pos: [i32; 3],
+    body: crate::registry::CollisionBox,
+) -> Option<f64> {
+    let [x, y, z] = pos.map(f64::from);
+    let slab = crate::registry::CollisionBox {
+        min: [x, y + 15. / 16., z],
+        max: [x + 1., y + 1., z + 1.],
+    };
+    slab.intersects_entity(&body).then_some(slab.max[1])
+}
 
 // In the pinned registry the heightmap motion tag agrees with legacy
 // BlockState.isSolid except for cobwebs, bamboo saplings and signs. This
@@ -67,13 +80,30 @@ pub(super) fn placement(patch: &Patch<'_>, pos: [i32; 3]) -> Option<BlockState> 
 }
 
 pub(super) fn to_dirt(patch: &mut Patch<'_>, pos: [i32; 3]) -> io::Result<bool> {
-    patch.set(pos, BlockState::new("minecraft:dirt"))
+    let raises_surface = patch
+        .block(pos)
+        .is_some_and(|old| *old.name() == FARMLAND || *old.name() == DIRT_PATH);
+    if !patch.set(pos, BlockState::new("minecraft:dirt"))? {
+        return Ok(false);
+    }
+    if raises_surface {
+        patch.batch.dirt_lifts.push(pos);
+    }
+    Ok(true)
 }
 
 /// A shape change above schedules this check one tick later. Re-read the
 /// cover so a block removed in the meantime leaves the farmland intact.
 pub(super) fn survival(patch: &mut Patch<'_>, pos: [i32; 3], state: &BlockState) -> io::Result<()> {
-    if *state.name() == FARMLAND && survives(patch, pos) == Some(false) {
+    let survives = if *state.name() == DIRT_PATH {
+        cover(patch, pos).and_then(|above| {
+            let gate = above.name().to_string_lossy().ends_with("_fence_gate");
+            Some(gate || !patch.solid(&above)?)
+        })
+    } else {
+        survives(patch, pos)
+    };
+    if survives == Some(false) {
         to_dirt(patch, pos)?;
     }
     Ok(())

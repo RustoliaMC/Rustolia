@@ -5,6 +5,30 @@ use crate::random::RandomSource;
 
 const COOLDOWN: u8 = 20;
 
+#[test]
+fn stronger_hits_charge_only_the_mob_damage_delta() -> std::io::Result<()> {
+    let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    assert!(mob.hurt(2., [0., 0.], None));
+    assert_eq!(mob.damage_cooldown, 20);
+    for _ in 0..9 {
+        mob.advance_damage();
+    }
+    let initial_health = mob.health;
+    let initial_motion = mob.pose.motion;
+    assert!(!mob.hurt(2., [1., 0.], None));
+    assert!(mob.hurt(5., [1., 0.], None));
+    assert_eq!(mob.health, initial_health - 3.);
+    assert_eq!(mob.last_damage, 5.);
+    assert_eq!(mob.damage_cooldown, 11);
+    assert_eq!(mob.pose.motion, initial_motion);
+    assert!(!mob.hurt(4., [0., 0.], None));
+    mob.advance_damage();
+    assert!(mob.hurt(2., [0., 0.], None));
+    assert_eq!(mob.health, initial_health - 5.);
+    assert_eq!(mob.damage_cooldown, 20);
+    Ok(())
+}
+
 impl Mob {
     /// Horizontal components are already scaled and point away from the hit.
     pub fn hurt(&mut self, damage: f32, knockback: [f64; 2], attacker: Option<i32>) -> bool {

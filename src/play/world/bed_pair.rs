@@ -103,6 +103,7 @@ impl PartnerEdit {
         source: [i32; 3],
         old: &BlockState,
         registry: &RegistrySnapshot,
+        build_range: &std::ops::Range<i32>,
     ) -> io::Result<PistonPair> {
         use crate::redstone::{direction, offset, piston};
         let Some(first) = registry
@@ -114,6 +115,9 @@ impl PartnerEdit {
         let head = first.name == piston::HEAD;
         let dir = direction(first);
         let pos @ [x, y, z] = offset(source, dir ^ usize::from(head));
+        if !build_range.contains(&y) {
+            return Ok(PistonPair::Separate);
+        }
         let Some(original) = snapshot(chunks, source) else {
             return Ok(PistonPair::Unavailable);
         };

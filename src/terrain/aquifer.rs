@@ -348,14 +348,14 @@ impl TerrainSampler {
     /// Vanilla base generation before surface replacement and carvers.
     /// Same layout as density_chunk, Y contiguous, then X, then Z.
     pub fn base_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<BaseCell> {
-        self.base_volume(chunk_x << 4, chunk_z << 4, 16, None)
+        self.base_volume(chunk_x << 4, chunk_z << 4, 16, None, None)
     }
 
     pub fn base_column(&self, x: i32, z: i32) -> Vec<BaseCell> {
         if let Some(column) = &self.flat_column {
             return column.clone();
         }
-        self.base_volume(x, z, 1, None)
+        self.base_volume(x, z, 1, None, None)
     }
 
     pub(super) fn base_height(&self, x: i32, z: i32, opaque: impl Fn(BaseBlock) -> bool) -> i32 {
@@ -382,7 +382,17 @@ impl TerrainSampler {
         chunk_z: i32,
         beard: &super::structure::Beardifier,
     ) -> Vec<BaseCell> {
-        self.base_volume(chunk_x << 4, chunk_z << 4, 16, Some(beard))
+        self.base_chunk_with_blending(chunk_x, chunk_z, beard, None)
+    }
+
+    pub(super) fn base_chunk_with_blending(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        beard: &super::structure::Beardifier,
+        blender: Option<&crate::worldgen_density::blending::Blender>,
+    ) -> Vec<BaseCell> {
+        self.base_volume(chunk_x << 4, chunk_z << 4, 16, Some(beard), blender)
     }
 
     fn base_volume(
@@ -391,16 +401,26 @@ impl TerrainSampler {
         z: i32,
         width: usize,
         beard: Option<&super::structure::Beardifier>,
+        blender: Option<&crate::worldgen_density::blending::Blender>,
     ) -> Vec<BaseCell> {
         let mut density = self.volume(x, z, width);
-        if let Some(adjustment) = beard {
-            adjustment.apply(x, z, self.settings(), &mut density);
-        }
-        let TerrainSettings {
+        let settings @ TerrainSettings {
             min_y,
             height,
             sea_level,
         } = self.settings();
+        if let Some(blender) = blender {
+            for (col, values) in density.chunks_exact_mut(height).enumerate() {
+                let bx = x + (col % width) as i32;
+                let bz = z + (col / width) as i32;
+                for (dy, value) in values.iter_mut().enumerate() {
+                    *value = blender.blend_density([bx, min_y + dy as i32, bz], *value);
+                }
+            }
+        }
+        if let Some(adjustment) = beard {
+            adjustment.apply(x, z, settings, &mut density);
+        }
         let mut aquifer = self
             .program
             .aquifer

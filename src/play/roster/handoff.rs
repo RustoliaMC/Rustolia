@@ -229,7 +229,7 @@ impl Slot {
         // Ender pearls follow this login across levels. Their mailbox
         // records the impact dimension and discards on death separately.
         while self.splashes.try_recv().is_ok() {}
-        while self.snow_lifts.try_recv().is_ok() {}
+        while self.block_lifts.try_recv().is_ok() {}
         Ok(())
     }
 }

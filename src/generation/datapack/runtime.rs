@@ -12,6 +12,7 @@ use crate::{
     worldgen_core::settings::SpawnTargetPoint,
     worldgen_density::{
         DensityVolume, SamplerContext,
+        blending::Blender,
         material::{MaterialEnvironment, MaterialRuleContext},
         sampler::Sampler,
         synth::NoiseHolder,
@@ -335,7 +336,18 @@ impl CustomGenerator {
     }
 
     pub fn generate(&self, pos: ChunkPos) -> io::Result<ChunkData> {
-        self.build(pos, None)
+        self.build(pos, None, None)
+    }
+
+    pub fn generate_with_blending(
+        &self,
+        pos: ChunkPos,
+        blender: Option<&Blender>,
+    ) -> io::Result<ChunkData> {
+        let Some(blender) = blender.filter(|b| !b.is_empty()) else {
+            return self.generate(pos);
+        };
+        self.build(pos, None, Some(blender))
     }
 
     pub(in crate::generation) fn generate_preview(
@@ -343,10 +355,24 @@ impl CustomGenerator {
         pos: ChunkPos,
         stage: &str,
     ) -> io::Result<ChunkData> {
-        self.build(pos, Some(stage))
+        self.build(pos, Some(stage), None)
     }
 
-    fn build(&self, pos: ChunkPos, stage: Option<&str>) -> io::Result<ChunkData> {
+    pub(in crate::generation) fn generate_preview_with_blending(
+        &self,
+        pos: ChunkPos,
+        stage: &str,
+        blender: &Blender,
+    ) -> io::Result<ChunkData> {
+        self.build(pos, Some(stage), Some(blender))
+    }
+
+    fn build(
+        &self,
+        pos: ChunkPos,
+        stage: Option<&str>,
+        blender: Option<&Blender>,
+    ) -> io::Result<ChunkData> {
         Generator::validate(pos)?;
         let (x, z) = (pos.x * 16, pos.z * 16);
         let min = self.bounds.min_y;
@@ -354,6 +380,11 @@ impl CustomGenerator {
         let mut states = vec![self.air; 256 * h];
         let mut biomes = vec![[0; 64]; h / 16];
         let mut missing = Vec::new();
+        let blended_biome = |quart| {
+            blender
+                .and_then(|b| b.blend_biome(quart))
+                .and_then(|name| self.registry.id(BIOME, name))
+        };
         let preset = if let (Engine::Vanilla(_), Source::Preset(p)) = (&self.engine, &self.source) {
             Some(self.climate.as_ref().unwrap().sampler(*p, self.seed))
         } else {
@@ -363,6 +394,9 @@ impl CustomGenerator {
             climate
                 .resolver()
                 .fill_chunk(pos.x, pos.z, min / 16, &mut biomes);
+            if let Some(blender) = blender {
+                blender.blend_quart_biomes([pos.x, pos.z], min / 16, &mut biomes, &self.registry);
+            }
         } else {
             for (i, section) in biomes.iter_mut().enumerate() {
                 for (j, cell) in section.iter_mut().enumerate() {
@@ -372,11 +406,15 @@ impl CustomGenerator {
                         min + i as i32 * 16 + (j >> 4) * 4,
                         z + (j & 12),
                     ];
-                    let name = self.biome(p);
-                    if let Some(n) = self.registry.id(BIOME, name) {
-                        *cell = n
+                    if let Some(old) = blended_biome(p.map(|v| v >> 2)) {
+                        *cell = old;
                     } else {
-                        missing.push((p, name));
+                        let name = self.biome(p);
+                        if let Some(n) = self.registry.id(BIOME, name) {
+                            *cell = n
+                        } else {
+                            missing.push((p, name));
+                        }
                     }
                 }
             }
@@ -411,14 +449,21 @@ impl CustomGenerator {
             }
             Engine::Vanilla(s) => {
                 let mut resolver = preset.as_ref().map(|c| c.resolver());
-                let base = s.chunk_with_quarts(pos.x, pos.z, |q| {
-                    if let Some(climate) = &mut resolver {
-                        return climate.biome_quart(q);
-                    }
-                    self.registry
-                        .id(BIOME, self.biome(q.map(|v| v * 4)))
-                        .unwrap_or(0)
-                })?;
+                let base = s.chunk_with_quarts_and_blending(
+                    pos.x,
+                    pos.z,
+                    |q| {
+                        let id = if let Some(climate) = &mut resolver {
+                            climate.biome_quart(q)
+                        } else {
+                            self.registry
+                                .id(BIOME, self.biome(q.map(|v| v * 4)))
+                                .unwrap_or(0)
+                        };
+                        blended_biome(q).unwrap_or(id)
+                    },
+                    blender,
+                )?;
                 let b = s.settings();
                 for (out, input) in states.chunks_mut(h).zip(base.states.chunks(b.height)) {
                     for (i, slot) in out.iter_mut().enumerate() {
@@ -436,6 +481,9 @@ impl CustomGenerator {
             } => {
                 let volume = DensityVolume::new([16, h, 16], [x, min, z], [1; 3]).unwrap();
                 let mut cx = SamplerContext::default();
+                if let Some(blender) = blender {
+                    cx.install_blending(Arc::new(blender.clone()), volume);
+                }
                 let mut density = cx.acquire_buffer(volume);
                 router.density.sample_volume(&mut cx, &mut density, volume);
                 let mut water_cx = SamplerContext::default();
