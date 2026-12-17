@@ -41,7 +41,6 @@ import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.inventory.EquipmentSlot;
-import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.plugin.Plugin;
@@ -51,7 +50,7 @@ import static org.mockito.Mockito.*;
 
 /** Opt-in local host. JARs run as trusted code with the user's full permissions. */
 public final class PluginLauncher extends LiveHost {
-    private record Actor(CraftPlayer player, PermissibleBase permissions, AtomicBoolean online) {}
+    private record Actor(CraftPlayer player, AtomicBoolean online) {}
 
     private final ConcurrentHashMap<Integer, Actor> actors = new ConcurrentHashMap<>();
     // Bukkit exposes one unmodifiable, live collection. An iterator remains
@@ -84,12 +83,13 @@ public final class PluginLauncher extends LiveHost {
         statistics = new PlayerStatistics(this, symbols);
         visibility = new PlayerVisibility(this, symbols);
         connections = commands.channels.connections;
-        virtualChannels = new VirtualChannelManager((CraftServer) Bukkit.getServer(), symbols);
+        virtualChannels = new VirtualChannelManager((CraftServer) Bukkit.getServer(), symbols, arena);
         feedback = new PlayerFeedback(this, symbols);
         limits = new ServerLimits(scheduler, symbols);
         worlds.bindLimits(limits);
         warnings = new PlayerWarnings(this, symbols);
         teleports = new PlayerTeleports(this, symbols, arena);
+        api.bindEntityTransfers(arena);
         regions = new CanvasRegions(symbols, worlds);
         plugins = new PluginSet(api);
         worlds.bindRegions(regions);
@@ -191,7 +191,7 @@ public final class PluginLauncher extends LiveHost {
             if (id == null) throw new IllegalArgumentException("uuid cannot be null");
             var player = server.getPlayer(id);
             if (player != null) return player;
-            // Only the entities exposed on this event's owner are available.
+            // Prefer the event actor while its state is still being published.
             Entity[] local = { MobSnapshot.current.get(), MobSnapshot.target.get(), StandEvents.current.get(),
                 PlateEvents.current.get(), LaunchEvents.current.get(), ArrowEvents.current.get(),
                 RocketEvents.current.get(), FireballEvents.current.get(), BoatEvents.current.get(),
@@ -199,6 +199,12 @@ public final class PluginLauncher extends LiveHost {
                 CrystalEvents.current.get(), FrameEvents.current.get(), DecorationEvents.current.get() };
             for (Entity entity : local) {
                 if (entity != null && id.equals(entity.getUniqueId()) && ownsEntity(entity)) return entity;
+            }
+            for (int dimension = 0; dimension < 3; dimension++) {
+                var level = worlds.level(dimension);
+                if (level == null) continue;
+                var entity = level.liveEntity(id);
+                if (entity != null) return entity;
             }
             return null;
         });
@@ -233,23 +239,24 @@ public final class PluginLauncher extends LiveHost {
         when(player.isInWorld()).thenAnswer(ignored -> online.get());
         // CraftHumanEntity passes itself as the parent. Attachments and
         // subscriptions must point back to the same login seen by plugins.
-        var permissions = commands.operators.attach(player, id, uuid);
-        var delegate = org.mockito.AdditionalAnswers.delegatesTo(permissions);
+        commands.operators.attach(player, id, uuid);
         org.mockito.stubbing.Answer<Object> query = call -> {
             commands.operators.refresh(player);
-            return delegate.answer(call);
+            return call.callRealMethod();
         };
         doAnswer(query).when(player).hasPermission(nullable(String.class));
         doAnswer(query).when(player).hasPermission(nullable(Permission.class));
         doAnswer(query).when(player).isPermissionSet(nullable(String.class));
         doAnswer(query).when(player).isPermissionSet(nullable(Permission.class));
         doAnswer(query).when(player).getEffectivePermissions();
-        doAnswer(delegate).when(player).recalculatePermissions();
-        doAnswer(delegate).when(player).addAttachment(nullable(Plugin.class));
-        doAnswer(delegate).when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean());
-        doAnswer(delegate).when(player).removeAttachment(nullable(PermissionAttachment.class));
+        doCallRealMethod().when(player).recalculatePermissions();
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class));
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), anyInt());
+        doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean(), anyInt());
+        doCallRealMethod().when(player).removeAttachment(nullable(PermissionAttachment.class));
         commands.attach(player);
-        return new Actor(player, permissions, online);
+        return new Actor(player, online);
     }
 
     @Override boolean ownsEntity(Entity entity) {
@@ -509,6 +516,9 @@ public final class PluginLauncher extends LiveHost {
             Bootstrap.realStdoutPrintln("RUSTOLIA LIVE RECIPE BOOK AND RESPAWN VERIFIED (phase=" + phase + ")");
             return;
         }
+        if (probeApi && Integer.getInteger("rustolia.probe.configFlags", 0) == 1) {
+            PluginAsyncSchedulerTest.verify();
+        }
         Bootstrap.realStdoutPrintln("RUSTOLIA READY 127.0.0.1:" + port);
         Thread.ofPlatform().name("Rustolia console").daemon(true).start(this::console);
         while (!stop.await(250, TimeUnit.MILLISECONDS)) {
@@ -518,7 +528,6 @@ public final class PluginLauncher extends LiveHost {
             actors.forEach((id, actor) -> {
                 if (scheduler.collectRetired(id) && actors.remove(id, actor)) {
                     commands.operators.detach(id);
-                    actor.permissions.clearPermissions();
                 }
             });
         }
@@ -528,6 +537,7 @@ public final class PluginLauncher extends LiveHost {
         stop.countDown();
         ready = false;
         teleports.close();
+        api.closeEntityTransfers();
         scheduler.quiesce();
         try {
             regions.disablePlugins(manager::disablePlugins);
@@ -543,7 +553,6 @@ public final class PluginLauncher extends LiveHost {
             commands.channels.detach(id);
             commands.packs.detach(id);
             commands.operators.detach(id);
-            actor.permissions.clearPermissions();
         });
         roster.clear();
         actors.clear();

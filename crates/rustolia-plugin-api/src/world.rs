@@ -49,4 +49,9 @@ impl World<'_> {
     pub fn get_block(&self, pos: BlockPos) -> crate::Result<BlockState> {
         self.host.get_block(self.id, pos)
     }
+
+    /// Change a resident block from its owning region.
+    pub fn set_block(&self, state: BlockState, physics: bool) -> crate::Result {
+        self.host.set_block(self.id, state, physics)
+    }
 }

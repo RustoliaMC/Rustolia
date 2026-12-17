@@ -1,17 +1,33 @@
 use super::*;
 use crate::protocol::{Packet, custom};
 use std::collections::HashMap;
+impl PlayerEntities {
+    pub fn set_packet_interceptor(
+        &self,
+        id: i32,
+        enabled: bool,
+        handler: impl Fn(bool, Packet) -> Option<Packet> + Send + Sync + 'static,
+    ) -> bool {
+        let Some(channels) = self.channels(id) else {
+            return false;
+        };
+        channels.lock().unwrap().interceptor.set(enabled, handler);
+        true
+    }
+}
 
 type ResourcePackPush = ([u8; 16], String, String, bool, Option<Vec<u8>>);
 
 enum Delivery {
     Packet(Packet),
+    Virtual(Packet),
     Blocks(BuiltinDimension, Vec<Packet>),
 }
 
 #[derive(Default)]
 pub(in crate::play) struct Channels {
     brand: Option<String>,
+    interceptor: Arc<game::PacketInterceptor>,
     pub(super) compass: Option<[i32; 3]>,
     pub(super) compass_pending: bool,
     pack_status: Option<u8>,
@@ -79,10 +95,13 @@ impl PlayerEntities {
             return false;
         }
         self.channels(id).is_some_and(|channels| {
-            channels.lock().unwrap().enqueue(Packet {
-                id: packet_id,
-                payload: bytes.to_vec(),
-            })
+            channels.lock().unwrap().push(
+                Delivery::Virtual(Packet {
+                    id: packet_id,
+                    payload: bytes.to_vec(),
+                }),
+                bytes.len(),
+            )
         })
     }
     pub fn request_cookie(&self, id: i32, key: &str) -> bool {
@@ -118,6 +137,10 @@ impl PlayerEntities {
 }
 
 impl Slot {
+    pub(in crate::play) fn packet_interceptor(&self) -> Arc<game::PacketInterceptor> {
+        self.channels.lock().unwrap().interceptor.clone()
+    }
+
     pub(in crate::play) fn set_brand(&self, brand: String) {
         self.channels.lock().unwrap().brand = Some(brand)
     }
@@ -133,7 +156,7 @@ impl Slot {
         channels.pending -= 1;
         true
     }
-    pub(in crate::play) fn take_channel_packets(&self) -> Vec<Packet> {
+    pub(in crate::play) fn take_channel_packets(&self) -> Vec<(Packet, bool)> {
         let dimension = self.dimension();
         let outbox = {
             let mut channels = self.channels.lock().unwrap();
@@ -144,8 +167,11 @@ impl Slot {
         let mut packets = Vec::new();
         for delivery in outbox {
             match delivery {
-                Delivery::Packet(packet) if packet.id != u32::MAX => packets.push(packet),
-                Delivery::Blocks(world, batch) if world == dimension => packets.extend(batch),
+                Delivery::Packet(packet) if packet.id != u32::MAX => packets.push((packet, false)),
+                Delivery::Virtual(packet) => packets.push((packet, true)),
+                Delivery::Blocks(world, batch) if world == dimension => {
+                    packets.extend(batch.into_iter().map(|packet| (packet, false)))
+                }
                 _ => {}
             }
         }

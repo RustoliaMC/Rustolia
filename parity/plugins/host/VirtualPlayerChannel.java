@@ -2,6 +2,16 @@
 // Virtual channel design adapted from PatchBukkit (https://github.com/Pumpkin-MC/PatchBukkit).
 
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelHandler;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.DefaultChannelPromise;
+import io.netty.util.ReferenceCountUtil;
+import java.util.Map;
+import java.util.function.Consumer;
+import net.minecraft.network.HandlerNames;
+import net.minecraft.network.VarInt;
 import io.netty.channel.AbstractChannel;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelConfig;
@@ -26,6 +36,92 @@ final class VirtualPlayerChannel extends AbstractChannel {
         super(parent);
         this.remote = remote;
         this.send = send;
+    }
+
+    private static final String INBOUND_CAPTURE = "rustolia_wire_inbound";
+    private static final String OUTBOUND_CAPTURE = "rustolia_wire_outbound";
+    private Map<String, ChannelHandler> baseline;
+    private volatile boolean intercepting;
+    private boolean capturingInbound;
+    private byte[] inbound;
+
+    void monitor(Consumer<Boolean> enabled) {
+        pipeline().addFirst(OUTBOUND_CAPTURE, new ChannelOutboundHandlerAdapter() {
+            @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                if (promise instanceof Capture capture) {
+                    try {
+                        if (message instanceof ByteBuf data) capture.bytes = copy(data);
+                        promise.trySuccess();
+                    } finally {
+                        ReferenceCountUtil.release(message);
+                    }
+                } else {
+                    ctx.write(message, promise);
+                }
+            }
+        });
+        baseline = pipeline().toMap();
+        closeFuture().addListener(ignored -> {
+            if (intercepting) enabled.accept(false);
+        });
+    }
+
+    void refresh(Consumer<Boolean> enabled) {
+        boolean custom = pipeline().toMap().entrySet().stream().anyMatch(entry ->
+            !entry.getKey().equals(INBOUND_CAPTURE) && baseline.get(entry.getKey()) != entry.getValue());
+        if (custom != intercepting) {
+            intercepting = custom;
+            enabled.accept(custom);
+        }
+    }
+
+    boolean isIntercepting() { return intercepting; }
+
+    private final class Capture extends DefaultChannelPromise {
+        byte[] bytes;
+
+        Capture() {
+            super(VirtualPlayerChannel.this);
+        }
+    }
+
+    private static byte[] copy(ByteBuf data) {
+        if (data.readableBytes() > 8 * 1024 * 1024) return null;
+        var bytes = new byte[data.readableBytes()];
+        data.getBytes(data.readerIndex(), bytes);
+        return bytes;
+    }
+
+    byte[] intercept(boolean outbound, int id, byte[] payload) {
+        if (outbound) {
+            var capture = new Capture();
+            // PacketEncoder passes already encoded ByteBufs through unchanged.
+            writeAndFlush(packet(id, payload), capture);
+            if (capture.cause() != null) throw new IllegalStateException("Virtual outbound write failed", capture.cause());
+            return capture.bytes;
+        }
+        var pipeline = pipeline();
+        if (pipeline.context(HandlerNames.DECODER) == null) return null;
+        // Insert at the point where the native decoder would see the final bytes.
+        pipeline.addBefore(HandlerNames.DECODER, INBOUND_CAPTURE, new ChannelInboundHandlerAdapter() {
+            @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
+                if (message instanceof ByteBuf data && capturingInbound) inbound = copy(data);
+                ReferenceCountUtil.release(message);
+            }
+        });
+        capturingInbound = true;
+        try {
+            pipeline.fireChannelRead(packet(id, payload)).fireChannelReadComplete();
+            return inbound;
+        } finally {
+            capturingInbound = false;
+            inbound = null;
+            if (pipeline.context(INBOUND_CAPTURE) != null) pipeline.remove(INBOUND_CAPTURE);
+        }
+    }
+
+    private ByteBuf packet(int id, byte[] payload) {
+        return VarInt.write(alloc().buffer(VarInt.getByteSize(id) + payload.length), id).writeBytes(payload);
     }
 
     @Override public ChannelMetadata metadata() { return METADATA; }
