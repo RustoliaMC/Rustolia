@@ -1,6 +1,7 @@
 use super::*;
 use crate::climate::Spline;
 use crate::noise::{Noise, NormalNoise};
+use std::{cell::RefCell, mem};
 
 pub(super) type Id = usize;
 
@@ -113,9 +114,16 @@ impl Node {
     }
 }
 
+type Samples = Vec<Option<([i32; 3], f32)>>;
+
+thread_local! {
+    // Carvers can hold a density evaluator and an aquifer evaluator at once.
+    static SAMPLE_BUFFERS: RefCell<[Samples; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
+}
+
 pub(super) struct Evaluator<'a> {
     owner: &'a TerrainSampler,
-    cache: Vec<Option<([i32; 3], f32)>>,
+    cache: Samples,
     /// In volume mode, a precomputed column per interpolator replaces the
     /// scalar eight-neighbor trilinear interpolation.
     pub columns: Vec<Option<Vec<f32>>>,
@@ -123,11 +131,23 @@ pub(super) struct Evaluator<'a> {
 
 impl<'a> Evaluator<'a> {
     pub fn new(owner: &'a TerrainSampler) -> Self {
+        let mut cache = SAMPLE_BUFFERS.with_borrow_mut(|buffers| {
+            buffers
+                .iter_mut()
+                .find(|buffer| buffer.capacity() != 0)
+                .map(mem::take)
+                .unwrap_or_default()
+        });
+        cache.resize(owner.program.nodes.len(), None);
         Self {
             owner,
-            cache: vec![None; owner.program.nodes.len()],
+            cache,
             columns: Vec::new(),
         }
+    }
+
+    pub fn reset(&mut self) {
+        self.cache.fill(None);
     }
 
     pub fn sample(&mut self, index: Id, [x, y, z]: [i32; 3]) -> f32 {
@@ -223,5 +243,20 @@ impl<'a> Evaluator<'a> {
             lerp(ty, line(y), line(y.wrapping_add(height)))
         };
         lerp(tz, plane(z), plane(z.wrapping_add(width)))
+    }
+}
+
+impl Drop for Evaluator<'_> {
+    fn drop(&mut self) {
+        self.cache.clear();
+        let _ = SAMPLE_BUFFERS.try_with(|buffers| {
+            if let Some(slot) = buffers
+                .borrow_mut()
+                .iter_mut()
+                .find(|buffer| buffer.capacity() == 0)
+            {
+                *slot = mem::take(&mut self.cache);
+            }
+        });
     }
 }

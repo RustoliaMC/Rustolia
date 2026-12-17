@@ -268,10 +268,8 @@ impl SurfaceSampler {
             .iter()
             .map(|cell| cell.schedule_fluid_update)
             .collect::<Vec<_>>();
-        let mut heights = states
-            .chunks_exact(height)
-            .map(|column| self.height(column))
-            .collect::<Vec<_>>();
+        let mut heights: [i32; 256] =
+            std::array::from_fn(|i| self.height(&states[i * height..(i + 1) * height]));
         let preliminary = self.sampler.surface_plane(cx << 4, cz << 4);
         let mut ore = self.sampler.grids(cx << 4, cz << 4, 16, true);
         let mut flat = vec![0.; self.noises.len()];
