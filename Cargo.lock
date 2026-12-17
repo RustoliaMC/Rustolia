@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "rustolia"
-version = "0.1.0"
+version = "0.1.1-dev"
 dependencies = [
  "aes",
  "base64",
@@ -1163,7 +1163,7 @@ dependencies = [
 
 [[package]]
 name = "rustolia-jvm"
-version = "0.1.0"
+version = "0.1.1-dev"
 dependencies = [
  "rustolia",
 ]
