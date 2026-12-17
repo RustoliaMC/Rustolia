@@ -807,6 +807,7 @@ fn dispatch(
             | "clone"
             | "datapack"
             | "reload"
+            | "function"
             | "advancement"
             | "raid"
             | "recipe"

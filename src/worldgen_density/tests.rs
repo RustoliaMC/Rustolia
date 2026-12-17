@@ -90,9 +90,17 @@ fn density_generators_and_codecs() {
         assert!(value.is_finite());
         assert_ne!(value, 0.);
     }
+    assert_eq!(
+        sample(
+            &mut compiler,
+            json!({"type":"minecraft:add","argument1":1,"argument2":2}),
+            [0, 0, 0],
+        ),
+        3.0
+    );
     assert!(
         serde_json::from_value::<DensityFunction>(
-            json!({"type":"minecraft:add","argument1":1,"argument2":2})
+            json!({"type":"minecraft:add","argument1":1,"argument3":2})
         )
         .is_err()
     );

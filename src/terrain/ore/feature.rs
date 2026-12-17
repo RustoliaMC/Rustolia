@@ -13,8 +13,21 @@ const NEIGHBORS: [[i32; 3]; 6] = [
     [1, 0, 0],
 ];
 
-impl Ore {
-    pub(super) fn place(&self, grid: &mut Grid, random: &mut Random, origin: [i32; 3]) -> bool {
+/// The vein geometry and random draw order are common to preview grids and
+/// data-driven chunks. The caller owns the block predicates and writes.
+pub(crate) struct OreShape {
+    pub size: i32,
+    pub scattered: bool,
+}
+impl OreShape {
+    pub(crate) fn visit<W>(
+        &self,
+        grid: &mut W,
+        random: &mut Random,
+        origin: [i32; 3],
+        mut ocean_floor: impl FnMut(&mut W, i32, i32) -> i32,
+        mut replace: impl FnMut(&mut W, &mut Random, [i32; 3]) -> bool,
+    ) -> bool {
         if self.scattered {
             for i in 0..random.next_bounded(self.size + 1) {
                 let radius = i.min(7) as f32;
@@ -23,7 +36,7 @@ impl Ore {
                     // Math.round(float) rounds ties toward positive infinity.
                     axis + (f64::from(delta) + 0.5).floor() as i32
                 });
-                self.replace(grid, random, pos);
+                replace(grid, random, pos);
             }
             return true;
         }
@@ -39,7 +52,7 @@ impl Ore {
         let extent = spread.ceil() as i32 + radius;
         let start = [x - extent, y - 2 - radius, z - extent];
         if !(x - extent..=x + extent)
-            .any(|px| (z - extent..=z + extent).any(|pz| start[1] <= grid.ocean_floor(px, pz)))
+            .any(|px| (z - extent..=z + extent).any(|pz| start[1] <= ocean_floor(grid, px, pz)))
         {
             return false;
         }
@@ -59,7 +72,7 @@ impl Ore {
         let width = 2 * extent;
         let height = 2 * (2 + radius);
         let mut tested = vec![false; (width * height * width) as usize];
-        let before = grid.stats.blocks;
+        let mut changed = false;
         for sphere in spheres.iter().filter(|s| s.radius >= 0.) {
             let [xx, yy, zz] = sphere.center;
             let r = sphere.radius;
@@ -86,13 +99,33 @@ impl Ore {
                         let bit =
                             x - start[0] + (y - start[1]) * width + (z - start[2]) * width * height;
                         if !std::mem::replace(&mut tested[bit as usize], true) {
-                            self.replace(grid, random, [x, y, z]);
+                            changed |= replace(grid, random, [x, y, z]);
                         }
                     }
                 }
             }
         }
-        grid.stats.blocks > before
+        changed
+    }
+}
+
+impl Ore {
+    pub(super) fn place(&self, grid: &mut Grid, random: &mut Random, origin: [i32; 3]) -> bool {
+        OreShape {
+            size: self.size,
+            scattered: self.scattered,
+        }
+        .visit(
+            grid,
+            random,
+            origin,
+            |grid, x, z| grid.ocean_floor(x, z),
+            |grid, random, p| {
+                let before = grid.stats.blocks;
+                self.replace(grid, random, p);
+                grid.stats.blocks > before
+            },
+        )
     }
 
     fn replace(&self, grid: &mut Grid, random: &mut Random, pos: [i32; 3]) {

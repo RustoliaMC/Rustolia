@@ -2,6 +2,8 @@
 //! section palettes, decoration, buried treasure and optional surface
 //! structures. Other structures, additional features and blending are pending.
 pub mod brute;
+pub mod datapack;
+pub use datapack::{CustomGenerator, DataPackWorldgen};
 pub(crate) mod dimension;
 mod flat;
 use crate::assets_path::resolve;
@@ -344,6 +346,7 @@ pub struct Generator {
     decoration: Decoration,
     cache: Cache,
     strongholds: OnceLock<Vec<ChunkPos>>,
+    custom: Option<Box<CustomGenerator>>,
     flat: Option<flat::Flat>,
     requested_flat: Option<Box<serde_json::Map<String, serde_json::Value>>>,
 }
@@ -376,12 +379,17 @@ impl Generator {
             decoration: Decoration::None,
             cache: Cache::default(),
             strongholds: OnceLock::new(),
+            custom: None,
             flat: None,
             requested_flat: None,
         })
     }
 
     fn with_stage(mut self, stage: Stage) -> io::Result<Self> {
+        if self.custom.is_some() {
+            self.stage = stage;
+            return Ok(self);
+        }
         let (registry, preset, seed) = (&self.registry, self.preset, self.seed);
         let features = || {
             if Stage::ROOM_STAGES.contains(&stage) {
@@ -753,7 +761,8 @@ impl Generator {
             ));
         }
         let stage = Stage::resume(bytes, self.seed)?;
-        if preset == self.preset {
+        if preset == self.preset || self.custom.is_some() {
+            self.preset = preset;
             self.with_stage(stage)
         } else {
             // The terrain launcher supplies no alternate preset. Rebuild all
@@ -805,7 +814,7 @@ impl Generator {
     /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch
     /// that enables structures. Both use the same exported spawn targets.
     pub(crate) fn spawn_origin(&self) -> io::Result<ChunkPos> {
-        if self.flat.is_some() {
+        if self.flat.is_some() || self.custom.is_some() {
             return Ok(ChunkPos::new(0, 0));
         }
         let fallback;
@@ -947,6 +956,9 @@ impl Generator {
 
     /// The intermediate volume before ore and surface rules are applied.
     pub fn generate_density(&self, pos: ChunkPos) -> io::Result<ChunkData> {
+        if let Some(custom) = &self.custom {
+            return custom.generate_preview(pos, self.stage());
+        }
         Self::validate(pos)?;
         if let Some(flat) = &self.flat {
             let volume = flat.carve();
@@ -975,6 +987,9 @@ impl Generator {
     }
 
     pub fn generate(&self, pos: ChunkPos) -> io::Result<ChunkData> {
+        if let Some(custom) = &self.custom {
+            return custom.generate_preview(pos, self.stage());
+        }
         Self::validate(pos)?;
         let load = |x, z| {
             let key = ChunkPos::new(x, z);
@@ -1116,6 +1131,9 @@ impl Generator {
     /// On a cache miss keep fill_chunk's sampling order, since the previous
     /// climate search result breaks ties between equally close biomes.
     pub(crate) fn generated_biome(&self, [x, y, z]: [i32; 3]) -> io::Result<&str> {
+        if let Some(custom) = &self.custom {
+            return Ok(custom.biome([x, y, z]));
+        }
         let pos = worldgen_bridge::chunk_at([x, y, z]);
         let section = ((y >> 4) - (self.sampler.settings().min_y >> 4)) as usize;
         let cell = (((y & 12) << 2) | (z & 12) | ((x & 12) >> 2)) as usize;

@@ -142,7 +142,7 @@ impl DensityFunctionCompiler {
         function: &DensityFunction,
     ) -> Result<DensityFunction, CompileError> {
         Ok(slice_uniform(
-            &self.inline_and_prepare(function, &mut HashSet::new())?,
+            &self.inline_and_prepare(function, &mut HashSet::new(), &mut 65536, 0)?,
             7,
         ))
     }
@@ -151,14 +151,23 @@ impl DensityFunctionCompiler {
         &mut self,
         function: &DensityFunction,
         active: &mut HashSet<String>,
+        remaining: &mut usize,
+        depth: usize,
     ) -> Result<DensityFunction, CompileError> {
+        // A small acyclic holder graph can expand exponentially when inlined.
+        if depth > 128 || *remaining == 0 {
+            return Err(CompileError::InvalidDensity(
+                "density graph exceeds expansion limit",
+            ));
+        }
+        *remaining -= 1;
         match function {
             DensityFunction::Reference(id) => {
                 if !active.insert(id.clone()) {
                     return Err(CompileError::ReferenceCycle(id.clone()));
                 }
                 let resolved = DfRewriteRule::INLINE_REFERENCE.rewrite(function, &self.context)?;
-                let result = self.inline_and_prepare(&resolved, active);
+                let result = self.inline_and_prepare(&resolved, active, remaining, depth + 1);
                 active.remove(id);
                 result
             }
@@ -170,7 +179,7 @@ impl DensityFunctionCompiler {
                 }
                 let index = self.next_cache;
                 self.next_cache += 1;
-                let rewritten = self.inline_and_prepare(input, active)?;
+                let rewritten = self.inline_and_prepare(input, active, remaining, depth + 1)?;
                 let prepared = DensityFunction::PreparedCache {
                     index,
                     input: Box::new(slice_uniform(&rewritten, 7)),
@@ -181,7 +190,7 @@ impl DensityFunctionCompiler {
             DensityFunction::Direct(op) => {
                 op.validate().map_err(CompileError::InvalidDensity)?;
                 Ok(DensityFunction::Direct(op.rewrite_children(&mut |f| {
-                    self.inline_and_prepare(f, active)
+                    self.inline_and_prepare(f, active, remaining, depth + 1)
                 })?))
             }
             DensityFunction::PreparedCache { .. } => Ok(function.clone()),
@@ -198,7 +207,7 @@ impl DensityFunctionCompiler {
         Ok(sampler)
     }
 
-    fn noise(&mut self, holder: &NoiseHolder) -> Result<Arc<NoiseStack>, CompileError> {
+    pub(crate) fn noise(&mut self, holder: &NoiseHolder) -> Result<Arc<NoiseStack>, CompileError> {
         let (id, parameters) = match holder {
             NoiseHolder::Reference(id) => {
                 if let Some(cached) = self.noise_samplers.get(id) {

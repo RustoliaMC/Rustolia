@@ -19,12 +19,16 @@ pub enum Registry {
     MaterialRule,
     MaterialCondition,
     BlockStateProvider,
+    ConfiguredFeature,
+    Dimension,
+    NoiseSettings,
+    DensityFunction,
     LootTable,
     Advancement,
 }
 
 impl Registry {
-    pub const WORLDGEN: [Self; 13] = [
+    pub const WORLDGEN: [Self; 17] = [
         Self::DimensionType,
         Self::Carver,
         Self::Feature,
@@ -38,6 +42,10 @@ impl Registry {
         Self::MaterialRule,
         Self::MaterialCondition,
         Self::BlockStateProvider,
+        Self::DensityFunction,
+        Self::NoiseSettings,
+        Self::Dimension,
+        Self::ConfiguredFeature,
     ];
 
     pub const fn path(self) -> &'static str {
@@ -55,6 +63,10 @@ impl Registry {
             Self::MaterialRule => "worldgen/material_rule",
             Self::MaterialCondition => "worldgen/material_condition",
             Self::BlockStateProvider => "worldgen/block_state_provider",
+            Self::ConfiguredFeature => "worldgen/configured_feature",
+            Self::Dimension => "dimension",
+            Self::NoiseSettings => "worldgen/noise_settings",
+            Self::DensityFunction => "worldgen/density_function",
             Self::LootTable => "loot_table",
             Self::Advancement => "advancement",
         }
@@ -93,6 +105,10 @@ pub fn definitions(pack: Pack, registry: Registry) -> impl Iterator<Item = Resul
         }
     } else {
         match registry {
+            Registry::ConfiguredFeature => "",
+            Registry::Dimension => "",
+            Registry::NoiseSettings => "",
+            Registry::DensityFunction => "",
             Registry::DimensionType => include_str!("data/dimension_type.jsonl"),
             Registry::Carver => include_str!("data/carver.jsonl"),
             Registry::Feature => include_str!("data/feature.jsonl"),

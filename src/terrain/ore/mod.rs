@@ -18,6 +18,7 @@ pub use end::{GeneratedCrystal, GeneratedGateway, VANILLA_END_FEATURES};
 pub(crate) use end::{SPIKE_CENTERS, island_cells, spike_blocks};
 mod command;
 mod feature;
+pub(crate) use feature::OreShape;
 mod flat;
 mod frost;
 pub(in crate::terrain) mod liquids;

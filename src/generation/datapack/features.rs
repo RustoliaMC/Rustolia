@@ -1,0 +1,373 @@
+//! Chunk-local placement adapter. Feature ordering follows the biome step lists.
+use super::*;
+use crate::{
+    phys::{BlockPos, Direction},
+    random::{RandomSource, WorldgenRandom, XoroshiroRandomSource},
+    worldgen_core::state_providers::{BlockStateProvider, ProviderWorld},
+    worldgen_placement::{
+        BlockSample, FeatureExecutor, FeaturePlacer, Heightmap, PlacedFeature, PlacementGenerator,
+        PlacementWorld, PredicateWorld,
+    },
+    worldgen_templates::rule_tests::{RuleTest, RuleWorld},
+};
+
+enum Action {
+    Simple(BlockStateProvider),
+    Replace(Vec<(RuleTest, u32)>),
+    Ore(crate::terrain::OreShape, f32, Vec<(RuleTest, u32)>),
+    NoOp,
+}
+
+fn action(holder: &FeatureHolder, reg: &RegistrySnapshot) -> io::Result<Action> {
+    let FeatureHolder::Inline { type_id, fields } = holder else {
+        return Err(invalid("expected configured feature object"));
+    };
+    let config = fields
+        .get("config")
+        .cloned()
+        .unwrap_or_else(|| Value::Object(fields.clone()));
+    match type_id.as_str() {
+        "minecraft:simple_block" => {
+            let mut v = &config["to_place"];
+            if v["type"] == "minecraft:simple_state_provider" {
+                v = &v["state"]
+            }
+            let provider = if v.is_string() {
+                BlockStateProvider::Simple(decode::<Block>(v)?.0)
+            } else {
+                decode(v)?
+            };
+            if let BlockStateProvider::Simple(b) = &provider {
+                state(reg, b)?;
+            }
+            Ok(Action::Simple(provider))
+        }
+        "minecraft:replace_single_block"
+        | "minecraft:replace_block"
+        | "minecraft:ore"
+        | "minecraft:scattered_ore" => {
+            let mut targets = Vec::new();
+            for t in config["targets"]
+                .as_array()
+                .ok_or_else(|| invalid("missing targets"))?
+            {
+                targets.push((
+                    RuleTest::from_json(&t["target"])?,
+                    state(reg, &decode::<Block>(&t["state"])?.0)?,
+                ));
+            }
+            if targets.is_empty() {
+                return Err(invalid("empty replacement targets"));
+            }
+            if matches!(
+                type_id.as_str(),
+                "minecraft:ore" | "minecraft:scattered_ore"
+            ) {
+                let size: i32 = decode(&config["size"])?;
+                let discard: f32 = config
+                    .get("discard_chance_on_air_exposure")
+                    .map(decode)
+                    .transpose()?
+                    .unwrap_or(0.);
+                if !(1..=64).contains(&size) || !(0.0..=1.).contains(&discard) {
+                    return Err(invalid("invalid ore size or discard chance"));
+                }
+                return Ok(Action::Ore(
+                    crate::terrain::OreShape {
+                        size,
+                        scattered: type_id == "minecraft:scattered_ore",
+                    },
+                    discard,
+                    targets,
+                ));
+            }
+            Ok(Action::Replace(targets))
+        }
+        "minecraft:no_op" => Ok(Action::NoOp),
+        _ => Err(invalid(format!("unsupported configured feature {type_id}"))),
+    }
+}
+
+pub(super) fn validate(holder: &FeatureHolder, reg: &RegistrySnapshot) -> io::Result<()> {
+    action(holder, reg).map(drop)
+}
+
+fn resolve(
+    pack: &DataPackWorldgen,
+    holder: &FeatureHolder,
+    reg: &RegistrySnapshot,
+) -> io::Result<Action> {
+    match holder {
+        FeatureHolder::Inline { .. } => action(holder, reg),
+        FeatureHolder::Reference(name) => {
+            if let Some(f) = pack.configured_features.get(name) {
+                return action(f, reg);
+            }
+            let v = BASE
+                .get(&R::Feature.key(name).map_err(invalid)?)
+                .ok_or_else(|| invalid(format!("missing configured feature {name}")))?;
+            action(
+                &FeatureHolder::from_json_with(v, &crate::components::NbtValues)?,
+                reg,
+            )
+        }
+    }
+}
+
+fn placed<'a>(pack: &'a DataPackWorldgen, name: &str) -> io::Result<&'a PlacedFeature> {
+    let mut name = name;
+    for _ in 0..=pack.placed_features.len() {
+        match pack.placed_features.get(name) {
+            Some(PlacedFeatureHolder::Reference(next)) => name = next,
+            Some(PlacedFeatureHolder::Inline(f)) => return Ok(f),
+            None => return Err(invalid(format!("missing placed feature {name}"))),
+        }
+    }
+    Err(invalid(format!("cyclic placed feature {name}")))
+}
+
+pub(super) fn check(pack: &mut DataPackWorldgen, reg: &RegistrySnapshot) -> io::Result<()> {
+    for (name, b) in &pack.biomes {
+        for k in b.features.iter().flatten() {
+            if !pack.placed_features.contains_key(k) {
+                let v = BASE
+                    .get(&R::PlacedFeature.key(k).map_err(invalid)?)
+                    .ok_or_else(|| invalid(format!("biome/{name}: missing placed feature {k}")))?;
+                pack.placed_features
+                    .insert(k.clone(), PlacedFeatureHolder::from_json(v)?);
+            }
+        }
+    }
+    for name in pack.placed_features.keys() {
+        resolve(pack, &placed(pack, name)?.feature, reg)
+            .map_err(|e| invalid(format!("placed_feature/{name}: {e}")))?;
+    }
+    Ok(())
+}
+
+struct Volume<'a> {
+    generator: &'a CustomGenerator,
+    origin: BlockPos,
+    states: &'a mut [u32],
+}
+impl Volume<'_> {
+    fn index(&self, [x, y, z]: BlockPos) -> Option<usize> {
+        let [a, b, c] = self.origin;
+        let (dx, dy, dz) = (
+            x.wrapping_sub(a) as usize,
+            y.wrapping_sub(b) as usize,
+            z.wrapping_sub(c) as usize,
+        );
+        let h = self.bounds().height as usize;
+        (dx < 16 && dz < 16 && dy < h).then(|| (dz * 16 + dx) * h + dy)
+    }
+}
+impl RuleWorld for Volume<'_> {
+    fn registry(&self) -> &RegistrySnapshot {
+        &self.generator.registry
+    }
+    fn block_state(&self, p: BlockPos) -> u32 {
+        self.index(p).map_or(self.generator.air, |i| self.states[i])
+    }
+    fn block_in_tag(&self, block: &str, tag: &crate::packs::ResourceId) -> bool {
+        self.in_tag("minecraft:block", &tag.to_string(), block)
+    }
+}
+impl PredicateWorld for Volume<'_> {
+    fn bounds(&self) -> GenerationHeight {
+        self.generator.bounds
+    }
+    fn block_at(&self, p: BlockPos) -> BlockSample<'_> {
+        let n = self.block_state(p);
+        let reg = self.registry();
+        let meta = reg.block_metadata(n).unwrap();
+        BlockSample {
+            block: &reg.block_state(n).unwrap().name,
+            fluid: &reg.fluid_state(meta.fluid_state).unwrap().name,
+            air: meta.is_air,
+            solid: meta.blocks_motion,
+            replaceable: meta.replaceable,
+        }
+    }
+    fn biome_at(&self, p: BlockPos) -> &str {
+        self.generator.biome(p)
+    }
+    fn in_tag(&self, r: &str, t: &str, id: &str) -> bool {
+        self.registry().id(r, id).is_some_and(|n| {
+            self.registry()
+                .tag_ids(r, t)
+                .ok()
+                .flatten()
+                .is_some_and(|ids| ids.contains(&n))
+        })
+    }
+    fn has_sturdy_face(&self, p: BlockPos, face: Direction) -> bool {
+        self.registry()
+            .block_metadata(self.block_state(p))
+            .unwrap()
+            .sturdy_faces
+            & (1 << face as u8)
+            != 0
+    }
+    fn would_survive(&self, _: &BlockState, p: BlockPos) -> bool {
+        self.index(p).is_some()
+    }
+    fn is_unobstructed(&self, p: BlockPos) -> bool {
+        self.index(p).is_some()
+    }
+}
+impl PlacementWorld for Volume<'_> {
+    fn heightmap(&self, map: Heightmap, x: i32, z: i32) -> i32 {
+        let b = self.bounds();
+        for y in (b.min_y..b.min_y + b.height).rev() {
+            let m = self
+                .registry()
+                .block_metadata(self.block_state([x, y, z]))
+                .unwrap();
+            if match map {
+                Heightmap::OceanFloor | Heightmap::OceanFloorWg => m.blocks_motion,
+                Heightmap::MotionBlocking => m.motion_blocking,
+                Heightmap::MotionBlockingNoLeaves => m.motion_blocking_no_leaves,
+                _ => !m.is_air,
+            } {
+                return y + 1;
+            }
+        }
+        b.min_y
+    }
+}
+impl ProviderWorld for Volume<'_> {
+    fn current_state(&self, p: BlockPos) -> BlockState {
+        self.registry()
+            .block_state(self.block_state(p))
+            .unwrap()
+            .clone()
+    }
+    fn block_registry(&self) -> Option<&RegistrySnapshot> {
+        Some(self.registry())
+    }
+}
+impl PlacementGenerator for CustomGenerator {
+    fn generation_bounds(&self) -> GenerationHeight {
+        self.bounds
+    }
+    fn biome_has_feature(&self, biome: &str, f: &PlacedFeature) -> bool {
+        self.pack.biomes.get(biome).is_some_and(|b| {
+            b.features
+                .iter()
+                .flatten()
+                .any(|k| placed(&self.pack, k).is_ok_and(|p| std::ptr::eq(p, f)))
+        })
+    }
+}
+
+struct Executor<'a>(&'a CustomGenerator);
+type Random = WorldgenRandom<XoroshiroRandomSource>;
+impl FeatureExecutor<Volume<'_>, CustomGenerator, Random> for Executor<'_> {
+    type Feature = Action;
+    fn resolve(&self, holder: &FeatureHolder) -> io::Result<Action> {
+        resolve(&self.0.pack, holder, &self.0.registry)
+    }
+    fn place(
+        &mut self,
+        f: &Action,
+        w: &mut Volume<'_>,
+        g: &CustomGenerator,
+        r: &mut Random,
+        p: BlockPos,
+    ) -> io::Result<bool> {
+        let Some(i) = w.index(p) else {
+            return Ok(false);
+        };
+        let n = match f {
+            Action::NoOp => return Ok(false),
+            Action::Simple(provider) => {
+                let b = provider
+                    .state(w, &HashMap::new(), r, p)
+                    .map_err(|e| invalid(format!("{e:?}")))?;
+                state(&g.registry, &b)?
+            }
+            Action::Ore(shape, discard, targets) => {
+                return Ok(shape.visit(
+                    w,
+                    r,
+                    p,
+                    |w, x, z| w.heightmap(Heightmap::OceanFloorWg, x, z),
+                    |w, r, p| {
+                        let Some(i) = w.index(p) else { return false };
+                        for (test, n) in targets {
+                            if !test.test_against_world_state(w, p, r) {
+                                continue;
+                            }
+                            if *discard > 0.
+                                && (*discard >= 1. || r.next_float() < *discard)
+                                && Direction::ALL.iter().any(|face| {
+                                    let [dx, dy, dz] = face.step();
+                                    w.block_at([p[0] + dx, p[1] + dy, p[2] + dz]).air
+                                })
+                            {
+                                continue;
+                            }
+                            w.states[i] = *n;
+                            return true;
+                        }
+                        false
+                    },
+                ));
+            }
+            Action::Replace(targets) => {
+                let Some((_, n)) = targets
+                    .iter()
+                    .find(|(test, _)| test.test_against_world_state(w, p, r))
+                else {
+                    return Ok(false);
+                };
+                *n
+            }
+        };
+        w.states[i] = n;
+        Ok(true)
+    }
+}
+
+pub(super) fn place(g: &CustomGenerator, origin: BlockPos, states: &mut [u32]) -> io::Result<()> {
+    if g.pack.biomes.is_empty() {
+        return Ok(());
+    }
+    let [x, y, z] = origin;
+    let mut selected = std::collections::BTreeSet::new();
+    for dy in (0..g.bounds.height).step_by(4) {
+        for dx in (0..16).step_by(4) {
+            for dz in (0..16).step_by(4) {
+                selected.insert(g.biome([x + dx, y + dy, z + dz]));
+            }
+        }
+    }
+    let mut world = Volume {
+        generator: g,
+        origin,
+        states,
+    };
+    let mut random = Random::new(XoroshiroRandomSource::new(g.seed));
+    let seed = random.set_decoration_seed(g.seed, x, z);
+    for step in 0..11 {
+        let mut seen = std::collections::HashSet::new();
+        for name in &selected {
+            let Some(b) = g.pack.biomes.get(*name) else {
+                continue;
+            };
+            for k in &b.features[step] {
+                if !seen.insert(k) {
+                    continue;
+                }
+                random.set_feature_seed(seed, seen.len() as i32 - 1, step as i32);
+                FeaturePlacer::new(&mut world, g, &mut Executor(g)).place_with_biome_check(
+                    placed(&g.pack, k)?,
+                    &mut random,
+                    origin,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}

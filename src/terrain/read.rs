@@ -453,6 +453,14 @@ pub(super) fn bounded_payload<'a>(
 }
 
 impl Terrain {
+    pub(crate) fn density_holders(path: &Path) -> io::Result<Value> {
+        let mut root = decode_snapshot(&read_snapshot(path)?, b"RTRN")?;
+        Ok(root
+            .get_mut("functions")
+            .ok_or_else(|| invalid("missing terrain functions"))?
+            .take())
+    }
+
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         Self::from_bytes(&read_snapshot(path)?)
     }

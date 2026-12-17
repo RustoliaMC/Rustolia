@@ -143,7 +143,12 @@ pub struct NoiseGeneratorSettings {
     #[serde(with = "block_codec")]
     pub default_fluid: BlockState,
     pub noise_router: NoiseRouter,
+    #[serde(alias = "surface_rule")]
     pub material_rule: MaterialRule,
+    #[serde(default)]
+    pub aquifers_enabled: bool,
+    #[serde(default = "enabled")]
+    pub ore_veins_enabled: bool,
     pub spawn_target: Vec<SpawnTargetPoint>,
     pub sea_level: i32,
     pub disable_mob_generation: bool,
@@ -172,6 +177,10 @@ impl<'de> Deserialize<'de> for NoiseSettingsHolder {
                 .map_err(serde::de::Error::custom),
         }
     }
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl NoiseGeneratorSettings {
@@ -456,6 +465,8 @@ fn overworld(climate: &str, terrain: &str) -> NoiseGeneratorSettings {
         spawn_target: spawn_target.into(),
         sea_level: 63,
         disable_mob_generation: false,
+        aquifers_enabled: true,
+        ore_veins_enabled: true,
         aquifers: Some(aquifers),
         legacy_random_source: false,
         debug_functions,
@@ -577,6 +588,8 @@ fn other_preset(preset: OtherPreset) -> NoiseGeneratorSettings {
         spawn_target: Vec::new(),
         sea_level,
         disable_mob_generation: matches!(preset, End),
+        aquifers_enabled: false,
+        ore_veins_enabled: false,
         aquifers: None,
         legacy_random_source: true,
         debug_functions,

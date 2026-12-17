@@ -2,7 +2,7 @@
 //! Terrain, entities and rules are local. Paper can share the clock manager.
 use super::*;
 use crate::climate::BiomePreset;
-use crate::generation::Generator;
+use crate::generation::{CustomGenerator, DataPackWorldgen, Generator};
 use crate::level::BuiltinDimension;
 use crate::player_data::PlayerData;
 use std::collections::HashSet;
@@ -19,7 +19,57 @@ pub(super) struct Mounted {
     pub directory: PathBuf,
 }
 
+pub fn dimension_storage_dir(root: &Path, id: &str) -> io::Result<PathBuf> {
+    crate::level::dimension_path(root, id)
+}
+
+/// Pack dimensions have arbitrary build ranges and cannot use a built-in slot.
+#[derive(Default)]
+pub struct Dimensions(std::collections::BTreeMap<String, (PathBuf, CustomGenerator)>);
+
+impl Dimensions {
+    pub fn open(
+        root: &Path,
+        pack: &Arc<DataPackWorldgen>,
+        seed: i64,
+        registry: &Arc<RegistrySnapshot>,
+    ) -> io::Result<Self> {
+        let mut dimensions = Self::default();
+        for id in pack.dimensions.keys() {
+            if matches!(
+                id.as_str(),
+                "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
+            ) {
+                continue;
+            }
+            let path = dimension_storage_dir(root, id)?;
+            let generator = Generator::from_datapack_dimension(pack, id, seed, registry.clone())?;
+            dimensions.0.insert(id.clone(), (path, generator));
+        }
+        for (path, _) in dimensions.0.values() {
+            let mut dir = root.to_owned();
+            for component in path.strip_prefix(root).unwrap() {
+                dir.push(component);
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        crate::level::check_directory(&dir)?
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(dimensions)
+    }
+    pub fn custom_dimensions(&self) -> impl Iterator<Item = (&str, &Path, &CustomGenerator)> {
+        self.0
+            .iter()
+            .map(|(id, (dir, g))| (id.as_str(), dir.as_path(), g))
+    }
+}
+
 pub(super) struct Worlds {
+    custom: Dimensions,
     config_root: PathBuf,
     transfers: Option<transfer::Worker>,
     pearls: Mutex<Option<pearls::Pearls>>,
@@ -159,6 +209,15 @@ impl Worlds {
         roster: &Roster,
         properties: Option<&ServerProperties>,
     ) -> io::Result<Arc<Self>> {
+        let packs = Arc::new(DataPackWorldgen::from_overlay(
+            &primary.access().datapacks(),
+            registry,
+        )?);
+        let custom = if let Some(seed) = settings.terrain_seed {
+            Dimensions::open(root, &packs, seed, registry)?
+        } else {
+            Dimensions::default()
+        };
         let mut executors = vec![executor];
         let mut pending = Vec::with_capacity(3);
         // Flat test directories and copied saves cannot implicitly generate
@@ -176,7 +235,8 @@ impl Worlds {
                     let (world, executor) = World::open_dimension(
                         root,
                         &child,
-                        Generator::load(registry.clone(), preset, seed)?,
+                        Generator::load(registry.clone(), preset, seed)?
+                            .with_datapack_overrides(&packs)?,
                         props.generate_structures,
                     )?;
                     (
@@ -317,6 +377,7 @@ impl Worlds {
         }
         let transfers = transfer::Worker::start(&levels, &roster.checkpoints)?;
         Ok(Arc::new(Self {
+            custom,
             config_root: config_root.to_owned(),
             transfers,
             pearls: Mutex::new(pearls),
@@ -465,6 +526,10 @@ impl World {
 }
 
 impl LocalServer {
+    pub fn custom_dimensions(&self) -> impl Iterator<Item = (&str, &Path, &CustomGenerator)> {
+        self.worlds.custom.custom_dimensions()
+    }
+
     /// The same ordered keys sent in the login packet.
     pub fn dimensions(&self) -> &[BuiltinDimension] {
         self.world.login_dimensions()
@@ -472,5 +537,22 @@ impl LocalServer {
 
     pub fn dimension_access(&self, id: BuiltinDimension) -> Option<WorldAccess> {
         Some(self.worlds.get(id)?.world.access())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_dimension_paths_preserve_nested_names_and_reject_traversal() {
+    let root = Path::new("world");
+    assert_eq!(
+        dimension_storage_dir(root, "demo:sky_islands").unwrap(),
+        root.join("dimensions/demo/sky_islands")
+    );
+    assert_eq!(
+        dimension_storage_dir(root, "demo:outer/sky").unwrap(),
+        root.join("dimensions/demo/outer/sky")
+    );
+    for name in ["../demo:outer", "demo:../sky", "demo:/sky", "demo:a//b"] {
+        assert!(dimension_storage_dir(root, name).is_err())
     }
 }

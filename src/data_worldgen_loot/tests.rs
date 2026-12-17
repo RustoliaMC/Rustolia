@@ -85,7 +85,9 @@ fn canvas_inventory_identifies_all_68_unmapped_sources() {
 #[test]
 fn vanilla_providers_register_every_canvas_entry() {
     let vanilla = vanilla().unwrap();
-    let worldgen_counts = [4, 4, 240, 273, 52, 21, 40, 245, 67, 64, 42, 8, 8];
+    let worldgen_counts = [
+        4, 4, 240, 273, 52, 21, 40, 245, 67, 64, 42, 8, 8, 0, 0, 0, 0,
+    ];
     let expected = Registry::WORLDGEN
         .into_iter()
         .zip(worldgen_counts)

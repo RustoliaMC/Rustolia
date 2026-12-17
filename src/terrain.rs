@@ -9,7 +9,7 @@ mod graph;
 pub(crate) mod mushroom;
 mod ore;
 pub(crate) mod place;
-pub(crate) use ore::Flowers;
+pub(crate) use ore::{Flowers, OreShape};
 pub(crate) use ore::{SPIKE_CENTERS, island_cells, spike_blocks};
 mod read;
 pub mod structure;

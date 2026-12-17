@@ -1400,7 +1400,8 @@ impl LocalServer {
                         crate::climate::BiomePreset::Overworld
                     },
                     seed,
-                )?;
+                )?
+                .with_world_datapacks(directory.as_ref())?;
                 if dedicated {
                     let generator = if superflat {
                         generator.request_superflat(&properties.generator_settings)

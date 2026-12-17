@@ -45,7 +45,10 @@ impl PartialEq for DensityFunction {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DensityOp {
     #[serde(rename = "minecraft:constant", alias = "constant")]
-    Constant { value: f32 },
+    Constant {
+        #[serde(alias = "argument")]
+        value: f32,
+    },
     #[serde(rename = "minecraft:gradient", alias = "gradient")]
     Gradient {
         axis: DensityAxis,
@@ -89,32 +92,44 @@ pub enum DensityOp {
     ShiftB { noise: NoiseHolder },
     #[serde(rename = "minecraft:add", alias = "add")]
     Add {
+        #[serde(alias = "argument1")]
         left: Box<DensityFunction>,
+        #[serde(alias = "argument2")]
         right: Box<DensityFunction>,
     },
     #[serde(rename = "minecraft:sub", alias = "sub")]
     Sub {
+        #[serde(alias = "argument1")]
         left: Box<DensityFunction>,
+        #[serde(alias = "argument2")]
         right: Box<DensityFunction>,
     },
     #[serde(rename = "minecraft:mul", alias = "mul")]
     Mul {
+        #[serde(alias = "argument1")]
         left: Box<DensityFunction>,
+        #[serde(alias = "argument2")]
         right: Box<DensityFunction>,
     },
     #[serde(rename = "minecraft:div", alias = "div")]
     Div {
+        #[serde(alias = "argument1")]
         left: Box<DensityFunction>,
+        #[serde(alias = "argument2")]
         right: Box<DensityFunction>,
     },
     #[serde(rename = "minecraft:min", alias = "min")]
     Min {
+        #[serde(alias = "argument1")]
         left: Box<DensityFunction>,
+        #[serde(alias = "argument2")]
         right: Box<DensityFunction>,
     },
     #[serde(rename = "minecraft:max", alias = "max")]
     Max {
+        #[serde(alias = "argument1")]
         left: Box<DensityFunction>,
+        #[serde(alias = "argument2")]
         right: Box<DensityFunction>,
     },
     #[serde(rename = "minecraft:abs", alias = "abs")]
@@ -269,6 +284,22 @@ impl<'de> Deserialize<'de> for DensityFunction {
             }
             Value::String(id) if super::valid_identifier(id) => {
                 Ok(Self::Reference(super::identifier(id)))
+            }
+            Value::Object(fields)
+                if matches!(
+                    fields.get("type").and_then(Value::as_str),
+                    Some("minecraft:y_clamped_gradient" | "y_clamped_gradient")
+                ) =>
+            {
+                let mut fields = fields.clone();
+                fields.insert("type".into(), Value::from("gradient"));
+                fields.insert("axis".into(), Value::from("y"));
+                for (from, to) in [("from_y", "from_coordinate"), ("to_y", "to_coordinate")] {
+                    if let Some(v) = fields.remove(from) {
+                        fields.insert(to.into(), v);
+                    }
+                }
+                serde_json::from_value(Value::Object(fields)).map_err(serde::de::Error::custom)
             }
             Value::Object(_) => {
                 let op: DensityOp =

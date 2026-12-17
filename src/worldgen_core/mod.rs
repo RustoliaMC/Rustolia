@@ -33,7 +33,7 @@ pub(super) fn canonical_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D:
         .ok_or_else(|| serde::de::Error::custom("invalid identifier"))
 }
 
-mod block_codec {
+pub(crate) mod block_codec {
     use super::*;
 
     #[derive(Serialize)]

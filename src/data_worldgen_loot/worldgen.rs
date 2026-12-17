@@ -34,7 +34,9 @@ pub fn bootstrap_registry(context: &mut BootstrapContext<'_>, registry: Registry
             let key = dependency.key;
             if !dependency.tag
                 && Registry::WORLDGEN.iter().any(|registry| {
-                    key.registry.namespace() == "minecraft"
+                    // Density graphs are supplied by the terrain program, outside the provider dump.
+                    *registry != Registry::DensityFunction
+                        && key.registry.namespace() == "minecraft"
                         && key.registry.path() == registry.path()
                 })
             {

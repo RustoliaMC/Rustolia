@@ -114,6 +114,39 @@ pub type RegistryEntries = BTreeMap<Identifier, Value>;
 pub struct Registries(BTreeMap<Identifier, RegistryEntries>);
 
 impl Registries {
+    /// Collect the winning pack entries, respecting packs below vanilla.
+    pub fn worldgen_overlay(&self, overlay: &crate::datapack::DataPackOverlay) -> Result<Self> {
+        let mut patch = Self::default();
+        for kind in super::Registry::WORLDGEN {
+            let registry = Identifier::parse(kind.path())?;
+            let entries = overlay.registry_entries(&registry.to_string(), |id| {
+                let name = id.to_string();
+                Identifier::parse(&name).ok().is_some_and(|k| {
+                    self.registry(&registry)
+                        .is_some_and(|base| base.contains_key(&k))
+                }) || match kind {
+                    super::Registry::NoiseSettings => {
+                        crate::worldgen_core::settings::NoiseGeneratorSettings::KEYS
+                            .contains(&name.as_str())
+                    }
+                    super::Registry::Dimension => matches!(
+                        name.as_str(),
+                        "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
+                    ),
+                    _ => false,
+                }
+            });
+            for (id, value) in entries {
+                patch
+                    .0
+                    .entry(registry.clone())
+                    .or_default()
+                    .insert(Identifier::parse(&id.to_string())?, value.clone());
+            }
+        }
+        Ok(patch)
+    }
+
     pub fn get(&self, key: &ResourceKey) -> Option<&Value> {
         self.0.get(&key.registry)?.get(&key.id)
     }

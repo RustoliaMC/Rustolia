@@ -9,6 +9,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub trait MaterialEnvironment {
+    fn ore_veins_enabled(&self) -> bool {
+        true
+    }
     fn flat_bedrock(&self) -> bool {
         false
     }
@@ -682,6 +685,9 @@ impl MaterialRule {
                 richness,
                 filler_gap,
             }) => {
+                if !context.environment.ore_veins_enabled() {
+                    return Ok(Box::new(|_: &mut MaterialRuleContext<'_>, _| None));
+                }
                 if !(0.0..=1.).contains(raw_ore_chance) {
                     return Err(MaterialError::InvalidOreChance);
                 }
