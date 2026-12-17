@@ -20,6 +20,14 @@ impl Nibbles {
         }
     }
 
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Uniform(0) => &[0; 2048],
+            Self::Uniform(_) => &[255; 2048],
+            Self::Packed(bytes) => bytes,
+        }
+    }
+
     fn get(&self, offset: usize) -> u8 {
         match self {
             Self::Uniform(level) => *level,
@@ -31,7 +39,29 @@ impl Nibbles {
 pub(in crate::play::world) struct PublishedLight {
     inputs: Box<[Weak<ChunkData>]>,
     bottom: i32,
-    sections: Box<[(Nibbles, Nibbles)]>,
+    sections: Box<[(Option<Nibbles>, Nibbles)]>,
+}
+
+impl PublishedLight {
+    pub(in crate::play::world) fn packet(
+        &self,
+        center: ChunkPos,
+        inputs: &std::collections::HashMap<ChunkPos, &Arc<ChunkData>>,
+    ) -> Option<crate::chunk_wire::LightPacket> {
+        if !neighbors(center).zip(&self.inputs).all(|(pos, source)| {
+            inputs
+                .get(&pos)
+                .is_some_and(|&data| source.as_ptr() == Arc::as_ptr(data))
+        }) {
+            return None;
+        }
+        Some(crate::chunk_wire::LightPacket::from_layers(
+            center,
+            self.sections
+                .iter()
+                .map(|(sky, block)| (sky.as_ref().map(Nibbles::bytes), Some(block.bytes()))),
+        ))
+    }
 }
 
 fn neighbors(center: ChunkPos) -> impl Iterator<Item = ChunkPos> {
@@ -73,7 +103,12 @@ impl World {
                 bottom: snapshot.min_section_y() - 1,
                 sections: light
                     .layers()
-                    .map(|(sky, block)| (Nibbles::pack(sky), Nibbles::pack(block)))
+                    .map(|(sky, block)| {
+                        (
+                            sky.map(|sky| Nibbles::pack(Some(sky))),
+                            Nibbles::pack(block),
+                        )
+                    })
                     .collect(),
             };
             *holder.light_data.lock().unwrap() = Some(result);
@@ -102,6 +137,9 @@ impl Light {
         }
         let (sky, block) = light.sections.get(((y >> 4) - light.bottom) as usize)?;
         let offset = ((x & 15) | ((z & 15) << 4) | ((y & 15) << 8)) as usize;
-        Some((sky.get(offset), block.get(offset)))
+        Some((
+            sky.as_ref().map_or(0, |sky| sky.get(offset)),
+            block.get(offset),
+        ))
     }
 }

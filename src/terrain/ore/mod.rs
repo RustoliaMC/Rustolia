@@ -41,6 +41,7 @@ use crate::climate::BiomeZoom;
 use crate::random::WorldgenRandom;
 use crate::region::ChunkPos;
 use crate::terrain::structure::TemplateBlockEntity;
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 
@@ -67,6 +68,12 @@ pub struct CarvedVolume {
 }
 
 impl CarvedVolume {
+    fn copy_into(&self, output: &mut Self) {
+        output.cells.states.clone_from(&self.cells.states);
+        output.cells.updates.clone_from(&self.cells.updates);
+        output.biomes.clone_from(&self.biomes);
+    }
+
     pub fn as_decoration_chunk(&mut self) -> DecorationChunk<'_> {
         DecorationChunk {
             cells: &mut self.cells,
@@ -366,6 +373,36 @@ impl Rule {
     }
 }
 
+type FeatureTarget = (DecoratedVolume, Vec<GeneratedNest>);
+type CarvedLoader<'a> = dyn FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>> + 'a;
+
+impl TerrainDecorator {
+    pub(crate) fn decorate_feature_rect(
+        &self,
+        nw: ChunkPos,
+        size: [usize; 2],
+        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        context: Option<(
+            &crate::registry::RegistrySnapshot,
+            &crate::terrain::TerrainSampler,
+        )>,
+    ) -> io::Result<Vec<FeatureTarget>> {
+        OreDecorator::replay_rect(nw, size, load, |target, load, scratch| {
+            self.0.replay_target(
+                target.x,
+                target.z,
+                load,
+                context.map(|(registry, terrain)| DecorationContext {
+                    registry,
+                    terrain,
+                    structures: None,
+                }),
+                scratch,
+            )
+        })
+    }
+}
+
 impl OreDecorator {
     /// Replay the nine overlapping sources that can write this target. The
     /// caller can share immutable, pre-decoration volumes across workers.
@@ -393,9 +430,48 @@ impl OreDecorator {
         &self,
         cx: i32,
         cz: i32,
+        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        context: Option<DecorationContext<'_, '_>>,
+    ) -> io::Result<FeatureTarget> {
+        self.replay_target(cx, cz, load, context, &mut Vec::new())
+    }
+
+    // Earlier sources can change the blocks probed by later sources. Each
+    // target therefore starts with its own pristine 5x5 window and replays
+    // its own nine sources. Share the immutable input tile and recycle the
+    // other 24 mutable chunk buffers as each target is extracted.
+    fn replay_rect<T>(
+        nw: ChunkPos,
+        [width, depth]: [usize; 2],
+        mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        mut replay: impl FnMut(ChunkPos, &mut CarvedLoader<'_>, &mut Vec<CarvedVolume>) -> io::Result<T>,
+    ) -> io::Result<Vec<T>> {
+        let mut inputs = HashMap::new();
+        let mut load = |x, z| {
+            let slot = match inputs.entry(ChunkPos::new(x, z)) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(load(x, z)?),
+            };
+            Ok(Arc::clone(slot))
+        };
+        let mut scratch = Vec::with_capacity(25);
+        let mut results = Vec::with_capacity(width * depth);
+        for z in nw.z..nw.z + depth as i32 {
+            for x in nw.x..nw.x + width as i32 {
+                results.push(replay(ChunkPos::new(x, z), &mut load, &mut scratch)?);
+            }
+        }
+        Ok(results)
+    }
+
+    fn replay_target(
+        &self,
+        cx: i32,
+        cz: i32,
         mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
         mut context: Option<DecorationContext<'_, '_>>,
-    ) -> io::Result<(DecoratedVolume, Vec<GeneratedNest>)> {
+        volumes: &mut Vec<CarvedVolume>,
+    ) -> io::Result<FeatureTarget> {
         if cx.unsigned_abs() > crate::terrain::MAX_DECORATED_CHUNK
             || cz.unsigned_abs() > crate::terrain::MAX_DECORATED_CHUNK
         {
@@ -409,14 +485,19 @@ impl OreDecorator {
                 vec![],
             ));
         }
-        let mut volumes = Vec::with_capacity(25);
-        for z in cz - 2..=cz + 2 {
-            for x in cx - 2..=cx + 2 {
-                volumes.push(Arc::unwrap_or_clone(load(x, z)?));
+        volumes.reserve(25 - volumes.len());
+        for (row, z) in (cz - 2..=cz + 2).enumerate() {
+            for (column, x) in (cx - 2..=cx + 2).enumerate() {
+                let input = load(x, z)?;
+                if let Some(volume) = volumes.get_mut(row * 5 + column) {
+                    input.copy_into(volume);
+                } else {
+                    volumes.push(Arc::unwrap_or_clone(input));
+                }
             }
         }
         if let Some(pass) = context.as_mut().and_then(|c| c.structures.as_deref_mut()) {
-            pass.prepare_templates(&volumes, &mut load)?;
+            pass.prepare_templates(volumes, &mut load)?;
         }
         let mut chunks = volumes
             .iter_mut()

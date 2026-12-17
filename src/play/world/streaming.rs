@@ -4,7 +4,7 @@
 use super::*;
 use crate::chunk_wire::{ChunkAntiXray, LightPacket};
 use std::borrow::Cow;
-use std::sync::atomic::AtomicU64;
+use std::collections::VecDeque;
 use std::thread::{self, JoinHandle};
 
 mod limits;
@@ -94,7 +94,7 @@ enum Work {
 pub(super) fn terrain_workers() -> usize {
     static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *WORKERS
-        .get_or_init(|| thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8)))
+        .get_or_init(|| thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 12)))
 }
 
 pub(super) fn terrain_batch_size() -> usize {
@@ -185,6 +185,7 @@ struct Request {
     wanted: Arc<[ChunkPos]>,
     tile: Arc<Mutex<()>>,
     generate: bool,
+    light_only: bool,
     reply: mpsc::Sender<io::Result<Vec<Column>>>,
     cancelled: Arc<AtomicBool>,
 }
@@ -193,11 +194,11 @@ pub(in crate::play) struct Column {
     pub pos: ChunkPos,
     payload: ColumnPayload,
     pub stamp: Stamp,
-    biome_revision: u64,
 }
 
 enum ColumnPayload {
     Encoded(Vec<u8>),
+    Light(LightPacket),
     // The connection checks the current permission when it drains this batch.
     Pending {
         light: LightPacket,
@@ -214,6 +215,7 @@ impl Column {
     ) -> io::Result<Cow<'_, [u8]>> {
         match &self.payload {
             ColumnPayload::Encoded(payload) => Ok(Cow::Borrowed(payload)),
+            ColumnPayload::Light(light) => Ok(Cow::Borrowed(&light.update)),
             ColumnPayload::Pending {
                 light,
                 chunks,
@@ -244,21 +246,36 @@ impl Column {
     }
 
     pub(in crate::play) fn stale_biomes(&self) -> bool {
-        self.stamp.tile.as_ref().is_none_or(|tile| {
-            tile.visible[&self.pos]
-                .biome_revision
-                .load(Ordering::Acquire)
-                != self.biome_revision
-        })
+        self.stamp.stale_biomes(self.pos)
     }
 }
 
-// A block's light can reach the next column but cannot cross all sixteen
-// blocks of the halo. Track the nine packet interiors once for all viewers
-// without creating more per-player message queues or scanning idle chunks.
+const DELTA_HISTORY: usize = 64;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TileRevision {
+    seq: u64,
+    full: u64,
+    light: u64,
+}
+
+#[derive(Default)]
+struct ChunkChanges {
+    revision: TileRevision,
+    deltas: VecDeque<Change>,
+}
+
+impl ChunkChanges {
+    fn needs_snapshot(&self, sent: TileRevision) -> bool {
+        // A reader can stay caught up even as other readers fall behind.
+        self.revision.full != sent.full && self.revision.seq - sent.seq > self.deltas.len() as u64
+    }
+}
+
+// One bounded history per packet interior, shared by every tile viewer.
 pub(super) struct TileChanges {
     center: ChunkPos,
-    changes: [[AtomicU64; 3]; 3],
+    changes: [[Mutex<ChunkChanges>; 3]; 3],
 }
 
 impl TileChanges {
@@ -269,20 +286,35 @@ impl TileChanges {
         }
     }
 
-    pub(super) fn changed(&self, [x, _, z]: [i32; 3], relight: bool) {
-        let x = (x >> 4) - self.center.x;
-        let z = (z >> 4) - self.center.z;
-        let r = i32::from(relight);
-        for dz in (z - r).max(-1)..=(z + r).min(1) {
-            for dx in (x - r).max(-1)..=(x + r).min(1) {
-                self.changes[(dz + 1) as usize][(dx + 1) as usize].fetch_add(1, Ordering::Release);
+    fn chunk(&self, pos: ChunkPos) -> &Mutex<ChunkChanges> {
+        &self.changes[(pos.z - self.center.z + 1) as usize][(pos.x - self.center.x + 1) as usize]
+    }
+
+    pub(super) fn changed(&self, change: &Change) {
+        let [x, _, z] = change.pos;
+        let pos = ChunkPos::new(x >> 4, z >> 4);
+        let r = i32::from(change.relight);
+        for dz in (pos.z - r).max(self.center.z - 1)..=(pos.z + r).min(self.center.z + 1) {
+            for dx in (pos.x - r).max(self.center.x - 1)..=(pos.x + r).min(self.center.x + 1) {
+                let target = ChunkPos::new(dx, dz);
+                let mut chunk = self.chunk(target).lock().unwrap();
+                if change.relight {
+                    chunk.revision.light += 1;
+                }
+                if target == pos {
+                    chunk.revision.seq += 1;
+                    if chunk.deltas.len() == DELTA_HISTORY {
+                        chunk.deltas.pop_front();
+                        chunk.revision.full += 1;
+                    }
+                    chunk.deltas.push_back(change.clone());
+                }
             }
         }
     }
 
-    pub(super) fn revision(&self, pos: ChunkPos) -> u64 {
-        self.changes[(pos.z - self.center.z + 1) as usize][(pos.x - self.center.x + 1) as usize]
-            .load(Ordering::Acquire)
+    pub(super) fn revision(&self, pos: ChunkPos) -> TileRevision {
+        self.chunk(pos).lock().unwrap().revision
     }
 }
 
@@ -290,7 +322,10 @@ impl TileChanges {
 pub(in crate::play) struct Stamp {
     // Last sent column, cancelled job or session drop releases this lease.
     tile: Option<Arc<simulation::Tile>>,
-    revision: u64,
+    revision: TileRevision,
+    biome_revision: u64,
+    block_revision: u64,
+    last_light_tick: Option<i64>,
 }
 
 impl Stamp {
@@ -304,11 +339,72 @@ impl Stamp {
         }
     }
 
+    fn stale_biomes(&self, pos: ChunkPos) -> bool {
+        self.tile.as_ref().is_none_or(|tile| {
+            tile.visible[&pos].biome_revision.load(Ordering::Acquire) != self.biome_revision
+        })
+    }
+
     pub(in crate::play) fn changed(&self, pos: ChunkPos) -> bool {
-        // A column leaving the interactive window initially has no lease.
-        self.tile
+        self.stale_biomes(pos)
+            || self.tile.as_ref().is_none_or(|tile| {
+                tile.changes()
+                    .chunk(pos)
+                    .lock()
+                    .unwrap()
+                    .needs_snapshot(self.revision)
+            })
+    }
+
+    /// None requests a fresh snapshot. An empty batch means the reader is current.
+    pub(in crate::play) fn deltas(&mut self, pos: ChunkPos) -> Option<Vec<Change>> {
+        let tile = self.tile.as_ref()?;
+        if self.stale_biomes(pos) {
+            return None;
+        }
+        let chunk = tile.changes().chunk(pos).lock().unwrap();
+        if chunk.needs_snapshot(self.revision) {
+            return None;
+        }
+        let unread = (chunk.revision.seq - self.revision.seq) as usize;
+        let changes = chunk
+            .deltas
+            .iter()
+            .skip(chunk.deltas.len() - unread)
+            .filter(|change| change.revision.wrapping_sub(self.block_revision) as i64 > 0)
+            .cloned()
+            .collect();
+        self.revision.seq = chunk.revision.seq;
+        self.revision.full = chunk.revision.full;
+        Some(changes)
+    }
+
+    pub(in crate::play) fn light_due(&self, pos: ChunkPos, tick: i64) -> Option<ChunkPos> {
+        let tile = self.tile.as_ref()?;
+        (self
+            .last_light_tick
+            .is_none_or(|last| tick.saturating_sub(last) >= 20)
+            && tile.changes().revision(pos).light != self.revision.light)
+            .then_some(tile.center)
+    }
+
+    pub(in crate::play) fn sent_light(&mut self, other: &Self, tick: i64) -> bool {
+        if !self
+            .tile
             .as_ref()
-            .is_none_or(|tile| tile.revision(pos) != self.revision)
+            .zip(other.tile.as_ref())
+            .is_some_and(|(sent, result)| Arc::ptr_eq(sent, result))
+            || other.revision.light <= self.revision.light
+        {
+            return false;
+        }
+        self.revision.light = other.revision.light;
+        self.last_light_tick = Some(tick);
+        true
+    }
+
+    pub(in crate::play) fn set_block_revision(&mut self, chunk: &ChunkData) {
+        self.block_revision = chunk.block_revision();
     }
 }
 
@@ -396,12 +492,87 @@ impl Job {
     }
 }
 
+fn stored_light(chunk: &ChunkData, sections: u16, skylight: bool) -> Option<LightPacket> {
+    if chunk.block_revision() != 0 {
+        return None;
+    }
+    let layers = (0..sections + 2).map(|offset| {
+        let section = chunk.section(chunk.min_section_y() - 1 + i32::from(offset));
+        let block = section.and_then(|section| section.block_light_bytes());
+        let sky = section
+            .and_then(|section| section.sky_light_bytes())
+            .filter(|_| skylight);
+        (sky, block)
+    });
+    let complete = layers
+        .clone()
+        .all(|(sky, block)| block.is_some() && (!skylight || sky.is_some()));
+    if !complete && !chunk.is_lit() {
+        return None;
+    }
+    Some(LightPacket::from_layers(chunk.pos(), layers))
+}
+
+fn ready_lights(
+    tile: &simulation::Tile,
+    wanted: &[ChunkPos],
+    chunks: &[Arc<ChunkData>],
+    dim: crate::level::BuiltinDimension,
+) -> Vec<Option<LightPacket>> {
+    let inputs: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.pos(), chunk)).collect();
+    wanted
+        .iter()
+        .map(|&pos| {
+            let holder = &tile.visible[&pos];
+            let cached = holder
+                .light_data
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|light| light.packet(pos, &inputs));
+            cached.or_else(|| {
+                // Stored layers include incoming light. An optical edit in any
+                // adjacent live column can invalidate them even if this column
+                // itself has never been edited.
+                let pristine = (-1..=1).all(|dz| {
+                    (-1..=1).all(|dx| {
+                        let p = ChunkPos::new(pos.x + dx, pos.z + dz);
+                        tile.visible[&p].light.load(Ordering::Acquire) == 0
+                            && inputs[&p].block_revision() == 0
+                    })
+                });
+                pristine
+                    .then(|| stored_light(inputs[&pos], dim.sections(), dim.skylight()))
+                    .flatten()
+            })
+        })
+        .collect()
+}
+
 impl World {
     pub(in crate::play) fn request_terrain(
         self: &Arc<Self>,
         center: ChunkPos,
         wanted: Vec<ChunkPos>,
         generate: bool,
+    ) -> io::Result<Option<Job>> {
+        self.queue_terrain(center, wanted, generate, false)
+    }
+
+    pub(in crate::play) fn request_outer_light(
+        self: &Arc<Self>,
+        center: ChunkPos,
+        wanted: Vec<ChunkPos>,
+    ) -> io::Result<Option<Job>> {
+        self.queue_terrain(center, wanted, false, true)
+    }
+
+    fn queue_terrain(
+        self: &Arc<Self>,
+        center: ChunkPos,
+        wanted: Vec<ChunkPos>,
+        generate: bool,
+        light_only: bool,
     ) -> io::Result<Option<Job>> {
         if wanted.len() > 9
             || wanted
@@ -433,6 +604,7 @@ impl World {
             wanted: wanted.clone(),
             tile,
             generate,
+            light_only,
             reply,
             cancelled: cancelled.clone(),
         };
@@ -565,7 +737,7 @@ impl World {
             .iter()
             .map(|&pos| {
                 (
-                    tile.revision(pos),
+                    tile.changes().revision(pos),
                     tile.visible[&pos].biome_revision.load(Ordering::Acquire),
                 )
             })
@@ -574,35 +746,58 @@ impl World {
             .map(|pos| tile.visible[&pos].read().unwrap().clone())
             .collect();
         let dim = self.dimension();
-        let lights = crate::lighting::compute(
-            chunks.iter().map(AsRef::as_ref),
-            registry,
-            dim.sections(),
-            dim.skylight(),
-        )?;
+        let mut packets_light = ready_lights(&tile, &request.wanted, &chunks, dim);
+        if packets_light.iter().any(Option::is_none) {
+            #[cfg(test)]
+            LIGHT_COMPUTATIONS.set(LIGHT_COMPUTATIONS.get() + 1);
+            let lights = crate::lighting::compute(
+                chunks.iter().map(AsRef::as_ref),
+                registry,
+                dim.sections(),
+                dim.skylight(),
+            )?;
+            if cancelled() {
+                return Ok(Vec::new());
+            }
+            self.publish_light(chunks.iter(), &lights);
+            for (&pos, packet) in request.wanted.iter().zip(&mut packets_light) {
+                if packet.is_none() {
+                    let light = lights
+                        .iter()
+                        .find(|light| light.pos() == pos)
+                        .ok_or_else(|| invalid("terrain light not prepared"))?;
+                    *packet = Some(LightPacket::new(light));
+                }
+            }
+        }
         if cancelled() {
             return Ok(Vec::new());
         }
-        self.publish_light(chunks.iter(), &lights);
         let snapshots = self
             .anti_xray
             .as_ref()
             .map(|_| Arc::<[_]>::from(chunks.as_slice()));
         let mut packets = Vec::with_capacity(request.wanted.len());
-        for (pos, (revision, biome_revision)) in request.wanted.iter().zip(revisions) {
+        for ((pos, (revision, biome_revision)), light) in
+            request.wanted.iter().zip(revisions).zip(packets_light)
+        {
             let i = chunks
                 .iter()
                 .position(|c| c.pos() == *pos)
                 .ok_or_else(|| invalid("terrain column not prepared"))?;
-            let light = LightPacket::new(&lights[i]);
+            let light = light.unwrap();
             packets.push(Column {
                 pos: *pos,
-                biome_revision,
                 stamp: Stamp {
                     tile: Some(tile.clone()),
                     revision,
+                    biome_revision,
+                    block_revision: chunks[i].block_revision(),
+                    last_light_tick: None,
                 },
-                payload: if let Some(chunks) = &snapshots {
+                payload: if request.light_only {
+                    ColumnPayload::Light(light)
+                } else if let Some(chunks) = &snapshots {
                     ColumnPayload::Pending {
                         light,
                         chunks: chunks.clone(),
@@ -618,4 +813,10 @@ impl World {
 }
 
 #[cfg(test)]
+thread_local! {
+    static LIGHT_COMPUTATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::play) use tests::outer_stamp;

@@ -1,5 +1,5 @@
 //! Additional player ticking beyond the synchronous movement window.
-//! A single worker per mounted world builds the union of requested areas.
+//! A coordinator builds the union of requested areas and admits FULL tiles.
 //! Only the owning region installs columns. FULL borders do not tick entities.
 use super::*;
 use crate::ticket::FULL_CHUNK_LEVEL;
@@ -15,7 +15,7 @@ pub(super) struct Loader {
 
 struct Worker {
     shared: Arc<Shared>,
-    wake: mpsc::SyncSender<()>,
+    wake: mpsc::Sender<LoadEvent>,
     join: JoinHandle<()>,
 }
 
@@ -23,6 +23,7 @@ struct Shared {
     ticket: u32,
     live: Arc<TickWorld>,
     desired: Mutex<Desired>,
+    wake_pending: AtomicBool,
     stopped: AtomicBool,
 }
 
@@ -50,7 +51,7 @@ impl Drop for Coverage {
 
 pub(super) struct Lease {
     shared: Arc<Shared>,
-    wake: mpsc::SyncSender<()>,
+    wake: mpsc::Sender<LoadEvent>,
     key: u32,
     pub(super) center: ChunkPos,
     pub(super) radius: u8,
@@ -149,7 +150,7 @@ impl Drop for Lease {
             }
         }
         drop(desired);
-        let _ = self.wake.try_send(());
+        let _ = self.shared.wake(&self.wake);
     }
 }
 
@@ -182,13 +183,15 @@ impl World {
                 ticket: self.next.fetch_add(1, Ordering::Relaxed),
                 live: self.live.clone(),
                 desired: Default::default(),
+                wake_pending: AtomicBool::new(false),
                 stopped: AtomicBool::new(false),
             });
-            let (wake, rx) = mpsc::sync_channel(1);
+            let (wake, rx) = mpsc::channel();
+            let completions = wake.clone();
             let state = shared.clone();
             let join = thread::Builder::new()
                 .name("simulation-loader".into())
-                .spawn(move || maintain(level, state, rx))?;
+                .spawn(move || maintain(level, state, rx, completions))?;
             *slot = Some(Worker { shared, wake, join });
         }
         let worker = slot.as_ref().unwrap();
@@ -214,18 +217,16 @@ impl World {
                 budget.clone(),
             ),
         );
-        match worker.wake.try_send(()) {
-            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(lease),
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                Err(io::Error::other("simulation loader stopped"))
-            }
+        match worker.shared.wake(&worker.wake) {
+            Ok(()) => Ok(lease),
+            Err(_) => Err(io::Error::other("simulation loader stopped")),
         }
     }
 
     pub(in crate::play) fn stop_simulation(&self) -> io::Result<()> {
         if let Some(worker) = self.simulation_loader.worker.lock().unwrap().take() {
             worker.shared.stopped.store(true, Ordering::Release);
-            let _ = worker.wake.try_send(());
+            let _ = worker.wake.send(LoadEvent::Changed);
             worker
                 .join
                 .join()
@@ -247,8 +248,8 @@ pub(super) struct Tile {
 }
 
 impl Tile {
-    pub(super) fn revision(&self, pos: ChunkPos) -> u64 {
-        self.active.1.as_ref().unwrap().revision(pos)
+    pub(super) fn changes(&self) -> &streaming::TileChanges {
+        self.active.1.as_ref().unwrap()
     }
 }
 
@@ -260,6 +261,7 @@ impl Drop for Tile {
 
 type Tiles = HashMap<ChunkPos, Arc<Tile>>;
 
+#[derive(Clone)]
 struct LoadRequest {
     retry_at: Option<Instant>,
     distance: u32,
@@ -268,6 +270,16 @@ struct LoadRequest {
 }
 
 impl Shared {
+    fn wake(&self, sender: &mpsc::Sender<LoadEvent>) -> Result<(), mpsc::SendError<LoadEvent>> {
+        if !self.wake_pending.swap(true, Ordering::AcqRel)
+            && let Err(error) = sender.send(LoadEvent::Changed)
+        {
+            self.wake_pending.store(false, Ordering::Release);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn wanted(&self) -> HashMap<ChunkPos, LoadRequest> {
         let areas: Vec<_> = self
             .desired
@@ -404,7 +416,6 @@ impl World {
         permit: Option<&streaming::Permit<'_>>,
         cancelled: impl Fn() -> bool,
     ) -> io::Result<Option<Arc<Tile>>> {
-        let tiles = &self.simulation_loader.tiles;
         if cancelled() || self.live.is_stopped() {
             return Ok(None);
         }
@@ -425,13 +436,24 @@ impl World {
         else {
             return Ok(None);
         };
-        // Another loader may have activated the tile while we generated.
-        if let Some(ready) = self.cached_tile(center) {
-            return Ok(Some(ready));
-        }
         if cancelled() {
             return Ok(None);
         }
+        self.activate_tile(center, generate, reserved.prepared)
+            .map(Some)
+    }
+
+    fn activate_tile(
+        &self,
+        center: ChunkPos,
+        generate: bool,
+        prepared: Vec<save::Prepared>,
+    ) -> io::Result<Arc<Tile>> {
+        // File stripes are still held by the caller's reservation.
+        if let Some(ready) = self.cached_tile(center) {
+            return Ok(ready);
+        }
+        let tiles = &self.simulation_loader.tiles;
         let ticket = self.next.fetch_add(1, Ordering::Relaxed);
         let columns: Vec<_> = grid(center).map(|p| (p, FULL_CHUNK_LEVEL)).collect();
         self.live
@@ -451,7 +473,7 @@ impl World {
 
         tile.visible = self.activate_columns(
             center,
-            reserved.prepared,
+            prepared,
             tile.active.clone(),
             Activation::Tile { generate },
         )?;
@@ -461,132 +483,280 @@ impl World {
             cache.retain(|_, old| old.strong_count() > 0);
         }
         cache.insert(center, Arc::downgrade(&tile));
-        Ok(Some(tile))
+        Ok(tile)
     }
 }
 
 impl Shared {
-    fn activate(
-        &self,
-        world: &World,
-        center: ChunkPos,
-        request: &LoadRequest,
-        permit: &streaming::Permit<'_>,
-        tiles: &mut Tiles,
-    ) -> io::Result<bool> {
-        if let std::collections::hash_map::Entry::Vacant(entry) = tiles.entry(center) {
-            let generate = request.area.generate;
-            let Some(tile) = world.full_tile(center, generate, Some(permit), || {
-                self.stopped.load(Ordering::Acquire)
-                    || !self
-                        .desired
-                        .lock()
-                        .unwrap()
-                        .views
-                        .values()
-                        .any(|(area, budget)| {
-                            Arc::ptr_eq(&request.budget, budget)
-                                && (!generate || area.generate)
-                                && area.bounds().contains(center)
-                        })
-            })?
-            else {
-                return Ok(false);
-            };
-            entry.insert(tile);
-        }
-        self.promote(center, tiles)?;
-        Ok(true)
+    fn cancelled(&self, center: ChunkPos, request: &LoadRequest) -> bool {
+        self.stopped.load(Ordering::Acquire)
+            || !self
+                .desired
+                .lock()
+                .unwrap()
+                .views
+                .values()
+                .any(|(area, budget)| {
+                    Arc::ptr_eq(&request.budget, budget)
+                        && (!request.area.generate || area.generate)
+                        && area.bounds().contains(center)
+                })
     }
 }
 
-fn maintain(level: Weak<World>, state: Arc<Shared>, wake: mpsc::Receiver<()>) {
-    let mut tiles = Tiles::new();
-    let mut jobs: Vec<(ChunkPos, LoadRequest)> = Vec::new();
-    let mut changed = false;
-    let mut interval = Duration::ZERO;
+// MutexGuard is thread-affine. The reservation worker retains file stripes
+// and overlapping leases until the coordinator drops the acknowledgement.
+enum LoadEvent {
+    Changed,
+    Retry,
+    Activated {
+        center: ChunkPos,
+        tile: io::Result<Option<Arc<Tile>>>,
+        limited: bool,
+    },
+}
+
+type RequestQueue = Mutex<mpsc::Receiver<(ChunkPos, LoadRequest)>>;
+
+fn reservation_worker(
+    level: &Weak<World>,
+    state: &Shared,
+    queue: &RequestQueue,
+    completions: &mpsc::Sender<LoadEvent>,
+) {
     loop {
-        if !changed {
-            changed = if jobs.is_empty() {
-                if wake.recv().is_err() {
-                    return;
-                }
-                true
-            } else {
-                match wake.recv_timeout(interval) {
-                    Ok(()) => true,
-                    Err(mpsc::RecvTimeoutError::Timeout) => false,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            };
+        let request = queue.lock().unwrap().recv();
+        let Ok((center, request)) = request else {
+            return;
+        };
+        let Some(world) = level.upgrade() else { return };
+        let permit = request.budget.permit(center, request.area.load);
+        let tile = world.full_tile(center, request.area.generate, Some(&permit), || {
+            state.cancelled(center, &request)
+        });
+        if completions
+            .send(LoadEvent::Activated {
+                center,
+                tile,
+                limited: permit.limited.get(),
+            })
+            .is_err()
+        {
+            return;
         }
+    }
+}
+
+fn maintain(
+    level: Weak<World>,
+    state: Arc<Shared>,
+    events: mpsc::Receiver<LoadEvent>,
+    completions: mpsc::Sender<LoadEvent>,
+) {
+    let workers = streaming::terrain_workers();
+    let (input, queue) = mpsc::sync_channel(workers);
+    let queue = Mutex::new(queue);
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| reservation_worker(&level, &state, &queue, &completions));
+        }
+        coordinate(&level, &state, &events, &input, workers);
+        // Release acknowledgements before joining workers that own stripes.
+        drop(events);
+        drop(input);
+    });
+}
+
+fn coordinate(
+    level: &Weak<World>,
+    state: &Shared,
+    events: &mpsc::Receiver<LoadEvent>,
+    input: &mpsc::SyncSender<(ChunkPos, LoadRequest)>,
+    workers: usize,
+) {
+    let mut tiles = Tiles::new();
+    let mut wanted = HashMap::<ChunkPos, LoadRequest>::new();
+    let mut in_flight = HashMap::<ChunkPos, LoadRequest>::new();
+    let mut blocked = HashMap::new();
+    let Ok(mut event) = events.recv() else { return };
+    loop {
         if state.stopped.load(Ordering::Acquire) || state.live.is_stopped() {
             return;
         }
-        if changed {
-            let wanted = state.wanted();
-            tiles.retain(|pos, _| wanted.contains_key(pos));
-            jobs.clear();
-            jobs.extend(wanted);
-            jobs.sort_unstable_by_key(|(pos, request)| (request.distance, *pos));
-            changed = false;
-        }
-        // Advance each connection independently. When one has no remaining
-        // allocations, leave its nearest request first for the next poll.
-        let mut blocked = HashSet::new();
-        let mut pending = Vec::new();
-        let mut logged = false;
-        interval = Duration::from_secs(5);
-        for (center, mut request) in jobs.drain(..) {
-            match wake.try_recv() {
-                Ok(()) => {
-                    changed = true;
-                    break;
+        let Some(world) = level.upgrade() else { return };
+        match event {
+            LoadEvent::Changed => {
+                state.wake_pending.store(false, Ordering::Release);
+                // Drop surplus leases and retry against the current view union.
+                wanted = state.wanted();
+                tiles.retain(|pos, _| wanted.contains_key(pos));
+                blocked.clear();
+                for &center in tiles.keys() {
+                    if let Err(error) = state.promote(center, &tiles) {
+                        eprintln!("Simulation promotion at {center:?} failed. {error}");
+                    }
                 }
-                Err(mpsc::TryRecvError::Disconnected) => return,
-                Err(mpsc::TryRecvError::Empty) => {}
             }
-            if state.stopped.load(Ordering::Acquire) || state.live.is_stopped() {
+            LoadEvent::Retry => {}
+            LoadEvent::Activated {
+                center,
+                tile,
+                limited,
+            } => {
+                let request = in_flight.remove(&center).unwrap();
+                if let Some(next) = wanted.get_mut(&center)
+                    && !state.cancelled(center, &request)
+                {
+                    let result = tile.and_then(|tile| {
+                        let Some(tile) = tile else {
+                            return Ok(false);
+                        };
+                        tiles.insert(center, tile);
+                        state.promote(center, &tiles)?;
+                        Ok(true)
+                    });
+                    if matches!(result, Ok(true)) {
+                        next.retry_at = None;
+                    } else if limited {
+                        blocked.insert(
+                            Arc::as_ptr(&request.budget),
+                            Instant::now() + Duration::from_millis(50),
+                        );
+                    } else {
+                        if let Err(error) = result {
+                            eprintln!(
+                                "Simulation tile {center:?} in {} failed, retrying. {error}",
+                                world.dimension().id()
+                            );
+                        }
+                        next.retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    }
+                }
+            }
+        }
+
+        let now = Instant::now();
+        blocked.retain(|_, until| *until > now);
+        let mut candidates: Vec<_> = wanted
+            .iter_mut()
+            .filter(|(center, _)| !in_flight.contains_key(center))
+            .collect();
+        candidates.sort_unstable_by_key(|(center, request)| (request.distance, **center));
+        let mut retry = None;
+        for (&center, request) in candidates {
+            if tiles.contains_key(&center) && request.retry_at.is_none() {
+                continue;
+            }
+            if let Some(ready) = request
+                .retry_at
+                .filter(|at| *at > now)
+                .or_else(|| blocked.get(&Arc::as_ptr(&request.budget)).copied())
+            {
+                retry = Some(retry.map_or(ready, |next: Instant| next.min(ready)));
+                continue;
+            }
+            if let Some(tile) = world.cached_tile(center) {
+                tiles.insert(center, tile);
+                request.retry_at = state.promote(center, &tiles).err().map(|_| {
+                    let ready = now + Duration::from_secs(5);
+                    retry = Some(retry.map_or(ready, |next| next.min(ready)));
+                    ready
+                });
+                continue;
+            }
+            if in_flight.len() == workers {
+                retry = None;
+                break;
+            }
+            // Adjacent reservations would load and charge for the same halo.
+            // Leave them pending while independent work uses the other lanes.
+            if in_flight
+                .keys()
+                .any(|p| p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) <= 4)
+            {
+                continue;
+            }
+            if input.send((center, request.clone())).is_err() {
                 return;
             }
-            if let Some(delay) = request
-                .retry_at
-                .and_then(|at| at.checked_duration_since(Instant::now()))
-            {
-                interval = interval.min(delay);
-                pending.push((center, request));
-                continue;
-            }
-            let key = Arc::as_ptr(&request.budget);
-            if !tiles.contains_key(&center) && blocked.contains(&key) {
-                pending.push((center, request));
-                continue;
-            }
-            let Some(world) = level.upgrade() else { return };
-            let permit = request.budget.permit(center, request.area.load);
-            let result = state.activate(&world, center, &request, &permit, &mut tiles);
-            if matches!(result, Ok(true)) {
-                continue;
-            }
-            if permit.limited.get() {
-                blocked.insert(key);
-                interval = interval.min(Duration::from_millis(50));
-            } else {
-                if let Err(error) = result
-                    && !logged
-                {
-                    eprintln!(
-                        "Simulation tile {center:?} in {} failed, retrying. {error}",
-                        world.dimension().id()
-                    );
-                    logged = true;
-                }
-                // A spectator may later find missing terrain in a new
-                // window. A new subscriber will wake us sooner.
-                request.retry_at = Some(Instant::now() + Duration::from_secs(5));
-            }
-            pending.push((center, request));
+            in_flight.insert(center, request.clone());
         }
-        jobs = pending;
+        drop(world);
+        event = if let Some(retry) = retry {
+            match events.recv_timeout(retry.saturating_duration_since(Instant::now())) {
+                Ok(event) => event,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Re-run scheduling without resetting current retry state.
+                    // A completed request is not the only source of progress.
+                    LoadEvent::Retry
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            let Ok(event) = events.recv() else { return };
+            event
+        };
     }
+}
+
+#[test]
+fn parallel_reservations_share_centers_and_promote_only_complete_halos() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    world.bind_simulation();
+    let slow = ChunkPos::new(10, 10);
+    let fast = ChunkPos::new(70, 10);
+    let blocked = world.files[stripe(slow)].lock().unwrap();
+    let budget = || {
+        Arc::new(streaming::Budget::new(
+            crate::config::ChunkDelivery::default(),
+        ))
+    };
+    let first = world.expand_simulation(slow, 3, 1, true, &budget())?;
+    let duplicate = world.expand_simulation(slow, 3, 1, true, &budget())?;
+    let independent = world.expand_simulation(fast, 3, 1, true, &budget())?;
+    let slow_area = Area {
+        center: slow,
+        load: 3,
+        radius: 1,
+        generate: true,
+    };
+    let fast_area = Area {
+        center: fast,
+        ..slow_area
+    };
+    let unique: HashSet<_> = slow_area.tiles().chain(fast_area.tiles()).collect();
+    assert_eq!(first.shared.wanted().len(), unique.len());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let wait_for_ticking = |pos| -> io::Result<()> {
+        while world.live.ticket_level(pos) != ENTITY_TICKING_LEVEL {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(format!(
+                    "simulation did not promote {pos:?}"
+                )));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(grid(pos).all(|p| world.live.ticket_level(p) <= FULL_CHUNK_LEVEL));
+        Ok(())
+    };
+    let fast_ready = wait_for_ticking(fast);
+    assert!(world.cached_tile(slow_area.bounds().tile(slow)).is_none());
+    drop(blocked);
+    fast_ready?;
+    wait_for_ticking(slow)?;
+    let tile = world.cached_tile(slow_area.bounds().tile(slow)).unwrap();
+    drop(first);
+    assert_eq!(world.live.ticket_level(slow), ENTITY_TICKING_LEVEL);
+    assert!(Arc::ptr_eq(&tile, &world.cached_tile(tile.center).unwrap()));
+    assert_eq!(
+        world.live.ticket_level(ChunkPos::new(fast.x + 3, fast.z)),
+        FULL_CHUNK_LEVEL
+    );
+    drop((duplicate, independent));
+    world.stop_simulation()?;
+    executor.shutdown().unwrap();
+    Ok(())
 }

@@ -14,55 +14,149 @@ mod worldgen_bridge;
 pub use worldgen_bridge::VanillaGameplayData;
 
 use crate::chunk::{ChunkData, DATA_VERSION};
-use crate::climate::{BiomePreset, Climate, VANILLA_CLIMATE};
+use crate::climate::{BiomePreset, Climate, OwnedClimateSampler, VANILLA_CLIMATE};
 use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::structure::{
-    AncientCityCatalog, BastionCatalog, CampCatalog, CityCatalog, FortressCatalog, FossilCatalog,
-    MansionCatalog, OutpostCatalog, RuinCatalog, StructureCatalog, StructureProfile,
-    TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog, VANILLA_ANCIENT_CITIES,
+    AncientCityCatalog, BastionCatalog, Beardifier, CampCatalog, CityCatalog, FortressCatalog,
+    FossilCatalog, GeneratedStructures, MansionCatalog, OutpostCatalog, RuinCatalog,
+    StructureCatalog, StructurePlan, StructureProfile, StructureSeeds, TemplateCatalog,
+    TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog, VANILLA_ANCIENT_CITIES,
     VANILLA_BASTIONS, VANILLA_CAMPS, VANILLA_CITIES, VANILLA_FORTRESSES, VANILLA_FOSSILS,
     VANILLA_MANSIONS, VANILLA_OUTPOSTS, VANILLA_RUINS, VANILLA_STRUCTURES, VANILLA_TEMPLATES,
     VANILLA_TEMPLES, VANILLA_TRAIL_RUINS, VANILLA_TRIAL_CHAMBERS, VANILLA_VILLAGES, VillageCatalog,
 };
 use crate::terrain::{BaseBlock, SurfaceSampler, Terrain, VANILLA_TERRAIN};
 use crate::terrain::{
-    CarvedVolume, DecoratedVolume, OreDecorator, TerrainDecorator, VANILLA_AQUATIC,
+    CarvedVolume, DecoratedVolume, GeneratedNest, OreDecorator, TerrainDecorator, VANILLA_AQUATIC,
     VANILLA_CAVERNS, VANILLA_DECORATIONS, VANILLA_END_FEATURES, VANILLA_FROST,
     VANILLA_MONSTER_ROOMS, VANILLA_NETHER_FEATURES, VANILLA_NETHER_PATCHES, VANILLA_ORES,
     VANILLA_STALKS, VANILLA_VEGETATION, VANILLA_WOODLANDS,
 };
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex, OnceLock};
 
-// A 5x5 view needs a 9x9 window of carved chunks for ore placement.
-// Share immutable inputs between overlapping requests and evict the least
-// recently accessed volumes. Never hold this lock during terrain generation.
-type Carve = Arc<OnceLock<io::Result<Arc<CarvedVolume>>>>;
-#[derive(Default)]
-struct Cache(Mutex<VecDeque<(ChunkPos, Carve)>>);
+// Adjacent decoration windows share immutable inputs. The linked order uses
+// chunk keys so promotion and eviction need only a fixed number of lookups.
+type Cache = InputCache<CarvedVolume>;
+type Input<T> = Arc<OnceLock<io::Result<Arc<T>>>>;
 
-impl Cache {
-    // A biome probe must neither reserve a slot nor wait for a terrain job.
-    fn ready(&self, pos: ChunkPos) -> Option<Arc<CarvedVolume>> {
-        let cache = self.0.lock().expect("terrain cache");
-        let (_, slot) = cache.iter().find(|(key, _)| *key == pos)?;
-        slot.get()?.as_ref().ok().cloned()
+struct InputCache<T> {
+    capacity: usize,
+    state: Mutex<CacheState<T>>,
+}
+
+struct CacheState<T> {
+    entries: HashMap<ChunkPos, CacheEntry<T>>,
+    oldest: Option<ChunkPos>,
+    newest: Option<ChunkPos>,
+}
+
+struct CacheEntry<T> {
+    slot: Input<T>,
+    older: Option<ChunkPos>,
+    newer: Option<ChunkPos>,
+}
+
+impl<T> Default for InputCache<T> {
+    fn default() -> Self {
+        Self::with_capacity(1024)
+    }
+}
+
+impl<T> InputCache<T> {
+    fn with_capacity(capacity: usize) -> Self {
+        assert!(capacity > 0);
+        Self {
+            capacity,
+            state: Mutex::new(CacheState {
+                entries: HashMap::new(),
+                oldest: None,
+                newest: None,
+            }),
+        }
     }
 
-    fn slot(&self, pos: ChunkPos) -> Carve {
-        let mut cache = self.0.lock().expect("terrain cache");
-        let entry = if let Some(index) = cache.iter().position(|(key, _)| *key == pos) {
-            cache.remove(index).unwrap().1
+    // A biome probe must neither reserve a slot nor wait for a terrain job.
+    fn ready(&self, pos: ChunkPos) -> Option<Arc<T>> {
+        let mut cache = self.state.lock().expect("generation cache");
+        let value = Arc::clone(cache.entries.get(&pos)?.slot.get()?.as_ref().ok()?);
+        cache.touch(pos);
+        Some(value)
+    }
+
+    fn slot(&self, pos: ChunkPos) -> Input<T> {
+        let mut cache = self.state.lock().expect("generation cache");
+        if let Some(entry) = cache.entries.get(&pos) {
+            let slot = Arc::clone(&entry.slot);
+            cache.touch(pos);
+            return slot;
+        }
+        if cache.entries.len() == self.capacity {
+            let oldest = cache.oldest.expect("full cache");
+            cache.unlink(oldest);
+            cache.entries.remove(&oldest);
+        }
+        let slot = Arc::new(OnceLock::new());
+        cache.entries.insert(
+            pos,
+            CacheEntry {
+                slot: Arc::clone(&slot),
+                older: None,
+                newer: None,
+            },
+        );
+        cache.append(pos);
+        slot
+    }
+
+    fn get_or_init(
+        &self,
+        pos: ChunkPos,
+        init: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Arc<T>> {
+        self.slot(pos)
+            .get_or_init(|| init().map(Arc::new))
+            .as_ref()
+            .map(Arc::clone)
+            .map_err(|e| io::Error::new(e.kind(), e.to_string()))
+    }
+}
+
+impl<T> CacheState<T> {
+    fn touch(&mut self, pos: ChunkPos) {
+        if self.newest != Some(pos) {
+            self.unlink(pos);
+            self.append(pos);
+        }
+    }
+
+    fn unlink(&mut self, pos: ChunkPos) {
+        let entry = &self.entries[&pos];
+        let (older, newer) = (entry.older, entry.newer);
+        if let Some(older) = older {
+            self.entries.get_mut(&older).unwrap().newer = newer;
         } else {
-            if cache.len() >= 128 {
-                cache.pop_front();
-            }
-            Arc::new(OnceLock::new())
-        };
-        cache.push_back((pos, entry.clone()));
-        entry
+            self.oldest = newer;
+        }
+        if let Some(newer) = newer {
+            self.entries.get_mut(&newer).unwrap().older = older;
+        } else {
+            self.newest = older;
+        }
+    }
+
+    fn append(&mut self, pos: ChunkPos) {
+        let entry = self.entries.get_mut(&pos).unwrap();
+        entry.older = self.newest;
+        entry.newer = None;
+        if let Some(newest) = self.newest {
+            self.entries.get_mut(&newest).unwrap().newer = Some(pos);
+        } else {
+            self.oldest = Some(pos);
+        }
+        self.newest = Some(pos);
     }
 }
 
@@ -339,12 +433,14 @@ pub struct Generator {
     registry: Arc<RegistrySnapshot>,
     sampler: SurfaceSampler,
     climate: Arc<Climate>,
+    climate_noise: OwnedClimateSampler,
     seed: i64,
     preset: BiomePreset,
     materials: [u32; 6],
     stage: Stage,
     decoration: Decoration,
     cache: Cache,
+    beards: InputCache<Beardifier>,
     strongholds: OnceLock<Vec<ChunkPos>>,
     custom: Option<Box<CustomGenerator>>,
     flat: Option<flat::Flat>,
@@ -371,6 +467,7 @@ impl Generator {
         Ok(Self {
             registry,
             climate: Arc::new(climate),
+            climate_noise: OwnedClimateSampler::new(preset, seed),
             seed,
             preset,
             materials,
@@ -378,6 +475,7 @@ impl Generator {
             stage: Stage::Carved,
             decoration: Decoration::None,
             cache: Cache::default(),
+            beards: InputCache::default(),
             strongholds: OnceLock::new(),
             custom: None,
             flat: None,
@@ -590,13 +688,10 @@ impl Generator {
                 seed,
             )?),
         };
-        // Nether fossil density changes the material, surface and carve
-        // inputs. A generator can change stages after populating the cache.
-        if preset == BiomePreset::Nether
-            && self.stage.includes_fossils() != stage.includes_fossils()
-        {
-            self.cache = Cache::default();
-        }
+        // Stages can change the structure catalog and the terrain it shapes.
+        self.cache = Cache::default();
+        self.beards = InputCache::default();
+        self.strongholds = OnceLock::new();
         self.stage = stage;
         Ok(self)
     }
@@ -762,7 +857,10 @@ impl Generator {
         }
         let stage = Stage::resume(bytes, self.seed)?;
         if preset == self.preset || self.custom.is_some() {
-            self.preset = preset;
+            if self.preset != preset {
+                self.climate_noise = OwnedClimateSampler::new(preset, self.seed);
+                self.preset = preset;
+            }
             self.with_stage(stage)
         } else {
             // The terrain launcher supplies no alternate preset. Rebuild all
@@ -811,6 +909,15 @@ impl Generator {
         self.seed
     }
 
+    fn structure_plan<'a>(&'a self, catalog: &'a StructureCatalog) -> StructurePlan<'a> {
+        catalog.plan_with_sampler(
+            self.climate_noise.bind(&self.climate),
+            self.preset,
+            self.seed,
+            StructureSeeds::default(),
+        )
+    }
+
     /// NoiseBasedChunkGenerator.getOrigin runs independently of the switch
     /// that enables structures. Both use the same exported spawn targets.
     pub(crate) fn spawn_origin(&self) -> io::Result<ChunkPos> {
@@ -825,7 +932,7 @@ impl Generator {
                 &fallback
             }
         };
-        Ok(catalog.plan(&self.climate, self.preset, self.seed).origin())
+        Ok(self.structure_plan(catalog).origin())
     }
 
     /// Stronghold starts in relocated ring order. The starting biome check
@@ -839,7 +946,7 @@ impl Generator {
         };
         self.strongholds.get_or_init(|| {
             const SET: &str = "minecraft:strongholds";
-            let plan = catalog.plan(&self.climate, self.preset, self.seed);
+            let plan = self.structure_plan(catalog);
             let Some(stronghold) = plan.set(SET).and_then(|set| {
                 set.entries
                     .iter()
@@ -886,8 +993,7 @@ impl Generator {
             return None;
         };
         Some(
-            catalog
-                .plan(&self.climate, self.preset, self.seed)
+            self.structure_plan(catalog)
                 .set("minecraft:strongholds")?
                 .locate_pos(chosen),
         )
@@ -930,16 +1036,14 @@ impl Generator {
         let Decoration::Structures(_, catalog) = &self.decoration else {
             return Ok(None);
         };
-        let spread = catalog
-            .plan(&self.climate, self.preset, self.seed)
-            .locate_spread(
-                self.sampler.inner(),
-                targets,
-                origin,
-                Stage::HUT_STAGES.contains(&self.stage),
-                (if optimize { radius } else { 0 })..=radius,
-                include,
-            )?;
+        let spread = self.structure_plan(catalog).locate_spread(
+            self.sampler.inner(),
+            targets,
+            origin,
+            Stage::HUT_STAGES.contains(&self.stage),
+            (if optimize { radius } else { 0 })..=radius,
+            include,
+        )?;
         // A listener can mix concentric rings with random-spread sets.
         // Java keeps the ring when both locate offsets are equally far.
         let distance = |pos: [i32; 3]| {
@@ -991,15 +1095,7 @@ impl Generator {
             return custom.generate_preview(pos, self.stage());
         }
         Self::validate(pos)?;
-        let load = |x, z| {
-            let key = ChunkPos::new(x, z);
-            self.cache
-                .slot(key)
-                .get_or_init(|| self.carve(key).map(Arc::new))
-                .as_ref()
-                .map(Arc::clone)
-                .map_err(|e| io::Error::new(e.kind(), e.to_string()))
-        };
+        let load = |x, z| self.load_carved(x, z);
         let decorate = |volume| {
             (
                 DecoratedVolume {
@@ -1017,42 +1113,17 @@ impl Generator {
         let mut generated = None;
         let (decorated, nests) = match &self.decoration {
             Decoration::Structures(features, structures) => {
-                let mut plan = structures.plan(&self.climate, self.preset, self.seed);
+                let mut plan = self.structure_plan(structures);
                 // Reuse the same relocated, biome-checked candidates as eyes
                 // and locate commands across the parallel generation workers.
                 plan.strongholds = self.ring_positions();
-                let profile = if matches!(self.stage, Stage::Bastions | Stage::MonsterRooms)
-                    && self.preset == BiomePreset::Nether
-                {
-                    StructureProfile::Bastions
-                } else if self.stage == Stage::Fortresses && self.preset == BiomePreset::Nether {
-                    StructureProfile::Fortresses
-                } else if matches!(
-                    self.stage,
-                    Stage::EndCities | Stage::Fortresses | Stage::Bastions | Stage::MonsterRooms
-                ) && self.preset == BiomePreset::End
-                {
-                    StructureProfile::EndCities
-                } else if self.stage.includes_fossils() {
-                    StructureProfile::Fossils
-                } else if self.stage == Stage::Ruins {
-                    StructureProfile::Ruins
-                } else if self.stage == Stage::Templates {
-                    StructureProfile::Templates
-                } else if self.stage == Stage::Temples {
-                    StructureProfile::Temples
-                } else if matches!(self.stage, Stage::SwampHuts | Stage::SwampHutsAndRooms) {
-                    StructureProfile::SwampHuts
-                } else {
-                    StructureProfile::Treasure
-                };
                 let (volume, nests, pieces) = features.decorate_structure_target(
                     pos,
                     load,
                     &plan,
                     self.sampler.inner(),
                     &self.registry,
-                    profile,
+                    self.structure_profile(),
                 )?;
                 generated = Some(pieces);
                 (volume, nests)
@@ -1066,16 +1137,220 @@ impl Generator {
             Decoration::Ores(ores) => decorate(ores.decorate_target(pos.x, pos.z, load)?),
             Decoration::None => decorate(self.carve(pos)?),
         };
+        self.finish_decoration(pos, decorated, nests, generated.as_ref())
+    }
+
+    /// Generate consecutive chunks in northwest-to-southeast row order.
+    /// Up to three rows of targets share each tile's carved input windows.
+    pub fn generate_rect(
+        &self,
+        nw: ChunkPos,
+        width: usize,
+        depth: usize,
+    ) -> io::Result<Vec<ChunkData>> {
+        if width == 0 || depth == 0 {
+            return Ok(Vec::new());
+        }
+        let overflow = || io::Error::new(io::ErrorKind::InvalidInput, "chunk rectangle overflow");
+        let last = |start: i32, length: usize| {
+            i32::try_from(length - 1)
+                .ok()
+                .and_then(|delta| start.checked_add(delta))
+                .ok_or_else(overflow)
+        };
+        let se = ChunkPos::new(last(nw.x, width)?, last(nw.z, depth)?);
+        if self.custom.is_none() {
+            Self::validate(nw)?;
+            Self::validate(se)?;
+        }
+        let count = width.checked_mul(depth).ok_or_else(overflow)?;
+        let mut chunks = Vec::new();
+        chunks.try_reserve_exact(count).map_err(io::Error::other)?;
+
+        if !self.replays_decoration() || count == 1 {
+            for z in nw.z..=se.z {
+                for x in nw.x..=se.x {
+                    chunks.push(self.generate(ChunkPos::new(x, z))?);
+                }
+            }
+            return Ok(chunks);
+        }
+
+        for z in (nw.z..=se.z).step_by(3) {
+            let depth = (se.z - z + 1).min(3) as usize;
+            let mut rows: [Vec<ChunkData>; 3] = std::array::from_fn(|_| Vec::new());
+            for x in (nw.x..=se.x).step_by(3) {
+                let width = (se.x - x + 1).min(3) as usize;
+                let tile = self.generate_decoration_rect(ChunkPos::new(x, z), [width, depth])?;
+                for (index, chunk) in tile.into_iter().enumerate() {
+                    rows[index / width].push(chunk);
+                }
+            }
+            chunks.extend(rows.into_iter().flatten());
+        }
+        Ok(chunks)
+    }
+
+    /// Generate a sparse set of chunks in caller order, including duplicates.
+    /// Dense rectangles of up to 3×3 share terrain inputs and replay buffers.
+    pub fn generate_batch(&self, positions: &[ChunkPos]) -> io::Result<Vec<(ChunkPos, ChunkData)>> {
+        if !self.replays_decoration() {
+            return positions
+                .iter()
+                .map(|&pos| Ok((pos, self.generate(pos)?)))
+                .collect();
+        }
+
+        let mut remaining = HashMap::<ChunkPos, Vec<usize>>::new();
+        for (index, &pos) in positions.iter().enumerate() {
+            Self::validate(pos)?;
+            remaining.entry(pos).or_default().push(index);
+        }
+        let mut order: Vec<_> = remaining.keys().copied().collect();
+        order.sort_unstable_by_key(|pos| (pos.z, pos.x));
+        let mut result: Vec<_> = positions.iter().map(|_| None).collect();
+        for nw in order {
+            if !remaining.contains_key(&nw) {
+                continue;
+            }
+            let mut size = [1, 1];
+            for depth in 1..=3 {
+                for width in 1..=3 {
+                    if width * depth > size[0] * size[1]
+                        && (0..depth).all(|z| {
+                            (0..width).all(|x| {
+                                remaining
+                                    .contains_key(&ChunkPos::new(nw.x + x as i32, nw.z + z as i32))
+                            })
+                        })
+                    {
+                        size = [width, depth];
+                    }
+                }
+            }
+
+            for chunk in self.generate_rect(nw, size[0], size[1])? {
+                let pos = chunk.pos();
+                let indices = remaining.remove(&pos).expect("requested tile position");
+                let (&last, duplicates) = indices.split_last().expect("requested tile indices");
+                for &index in duplicates {
+                    result[index] = Some((pos, chunk.clone()));
+                }
+                result[last] = Some((pos, chunk));
+            }
+        }
+        Ok(result
+            .into_iter()
+            .map(|entry| entry.expect("generated batch position"))
+            .collect())
+    }
+
+    fn replays_decoration(&self) -> bool {
+        self.custom.is_none()
+            && matches!(
+                self.decoration,
+                Decoration::Features(_) | Decoration::Structures(..)
+            )
+    }
+
+    fn generate_decoration_rect(
+        &self,
+        nw: ChunkPos,
+        size: [usize; 2],
+    ) -> io::Result<Vec<ChunkData>> {
+        if size == [1, 1] {
+            return Ok(vec![self.generate(nw)?]);
+        }
+        let load = |x, z| self.load_carved(x, z);
+        let targets = match &self.decoration {
+            Decoration::Structures(features, catalog) => {
+                let mut plan = self.structure_plan(catalog);
+                plan.strongholds = self.ring_positions();
+                features
+                    .decorate_structure_rect(
+                        nw,
+                        size,
+                        load,
+                        &plan,
+                        self.sampler.inner(),
+                        &self.registry,
+                        self.structure_profile(),
+                    )?
+                    .into_iter()
+                    .map(|(volume, nests, structures)| (volume, nests, Some(structures)))
+                    .collect::<Vec<_>>()
+            }
+            Decoration::Features(features) => features
+                .decorate_feature_rect(
+                    nw,
+                    size,
+                    load,
+                    (self.stage == Stage::BiomeFeatures)
+                        .then_some((self.registry.as_ref(), self.sampler.inner())),
+                )?
+                .into_iter()
+                .map(|(volume, nests)| (volume, nests, None))
+                .collect(),
+            _ => unreachable!("checked decoration stage"),
+        };
+        targets
+            .into_iter()
+            .enumerate()
+            .map(|(index, (volume, nests, structures))| {
+                let pos = ChunkPos::new(
+                    nw.x + (index % size[0]) as i32,
+                    nw.z + (index / size[0]) as i32,
+                );
+                self.finish_decoration(pos, volume, nests, structures.as_ref())
+            })
+            .collect()
+    }
+
+    fn finish_decoration(
+        &self,
+        pos: ChunkPos,
+        decorated: DecoratedVolume,
+        nests: Vec<GeneratedNest>,
+        generated: Option<&GeneratedStructures>,
+    ) -> io::Result<ChunkData> {
         ChunkData::from_decorated(
             pos,
             self.sampler.settings().min_y >> 4,
             &decorated,
             &nests,
-            generated.as_ref(),
+            generated,
             &self.registry,
             self.stage(),
         )
         .map_err(io::Error::other)
+    }
+
+    fn structure_profile(&self) -> StructureProfile {
+        if matches!(self.stage, Stage::Bastions | Stage::MonsterRooms)
+            && self.preset == BiomePreset::Nether
+        {
+            StructureProfile::Bastions
+        } else if self.stage == Stage::Fortresses && self.preset == BiomePreset::Nether {
+            StructureProfile::Fortresses
+        } else if matches!(
+            self.stage,
+            Stage::EndCities | Stage::Fortresses | Stage::Bastions | Stage::MonsterRooms
+        ) && self.preset == BiomePreset::End
+        {
+            StructureProfile::EndCities
+        } else if self.stage.includes_fossils() {
+            StructureProfile::Fossils
+        } else if self.stage == Stage::Ruins {
+            StructureProfile::Ruins
+        } else if self.stage == Stage::Templates {
+            StructureProfile::Templates
+        } else if self.stage == Stage::Temples {
+            StructureProfile::Temples
+        } else if matches!(self.stage, Stage::SwampHuts | Stage::SwampHutsAndRooms) {
+            StructureProfile::SwampHuts
+        } else {
+            StructureProfile::Treasure
+        }
     }
 
     /// Generate a chunk and overlay one block-only structure template.
@@ -1101,6 +1376,11 @@ impl Generator {
         Ok(())
     }
 
+    fn load_carved(&self, x: i32, z: i32) -> io::Result<Arc<CarvedVolume>> {
+        let pos = ChunkPos::new(x, z);
+        self.cache.get_or_init(pos, || self.carve(pos))
+    }
+
     fn carve(&self, pos: ChunkPos) -> io::Result<CarvedVolume> {
         if let Some(flat) = &self.flat {
             return Ok(flat.carve());
@@ -1109,16 +1389,20 @@ impl Generator {
         let cells = if matches!(self.stage, Stage::Villages | Stage::TrialChambers)
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
-            let plan = catalog.plan(&self.climate, self.preset, self.seed);
-            let beard = plan.pool_beardifier(self.sampler.inner(), pos)?;
+            let beard = self.beards.get_or_init(pos, || {
+                self.structure_plan(catalog)
+                    .pool_beardifier(self.sampler.inner(), pos)
+            })?;
             self.sampler
                 .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
         } else if self.stage.includes_fossils()
             && self.preset == BiomePreset::Nether
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
-            let plan = catalog.plan(&self.climate, self.preset, self.seed);
-            let beard = plan.fossil_beardifier(self.sampler.inner(), pos)?;
+            let beard = self.beards.get_or_init(pos, || {
+                self.structure_plan(catalog)
+                    .fossil_beardifier(self.sampler.inner(), pos)
+            })?;
             self.sampler
                 .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
         } else {
@@ -1208,7 +1492,7 @@ mod tests {
 
     #[test]
     fn overlapping_terrain_requests_share_a_bounded_set_of_inputs() {
-        let cache = Cache::default();
+        let cache = Cache::with_capacity(128);
         let slot = |x| cache.slot(ChunkPos::new(x, 0));
         let first = slot(0);
         let second = slot(1);
@@ -1219,6 +1503,111 @@ mod tests {
         slot(128);
         assert!(!Arc::ptr_eq(&second, &slot(1)));
         assert!(Arc::ptr_eq(&first, &slot(0)));
-        assert_eq!(cache.0.lock().unwrap().len(), 128);
+        assert_eq!(cache.state.lock().unwrap().entries.len(), 128);
+    }
+
+    #[test]
+    fn generation_inputs_are_shareable_across_workers() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<OwnedClimateSampler>();
+        assert_send_sync::<crate::climate::ClimateSampler<'static>>();
+        assert_send_sync::<Cache>();
+        assert_send_sync::<InputCache<Beardifier>>();
+    }
+
+    #[test]
+    fn terrain_cache_keeps_a_1024_chunk_working_set() {
+        let cache = Cache::default();
+        let positions = (0..1024).map(|x| ChunkPos::new(x % 32, x / 32));
+        let slots: Vec<_> = positions.clone().map(|pos| cache.slot(pos)).collect();
+        for (pos, slot) in positions.rev().zip(slots.iter().rev()) {
+            assert!(Arc::ptr_eq(slot, &cache.slot(pos)));
+        }
+        cache.slot(ChunkPos::new(-1, -1));
+        // Reverse-order hits promote the earliest insertion to newest.
+        assert!(Arc::ptr_eq(&slots[0], &cache.slot(ChunkPos::new(0, 0))));
+        assert!(!Arc::ptr_eq(
+            &slots[1023],
+            &cache.slot(ChunkPos::new(31, 31))
+        ));
+        assert_eq!(cache.state.lock().unwrap().entries.len(), 1024);
+    }
+
+    fn snapshot_generator(preset: BiomePreset, stage: Stage) -> Generator {
+        let registry = RegistrySnapshot::load(resolve(crate::registry::VANILLA_SNAPSHOT)).unwrap();
+        Generator::load(Arc::new(registry), preset, 0)
+            .unwrap()
+            .with_stage(stage)
+            .unwrap()
+    }
+
+    fn chunk_bytes(chunk: ChunkData) -> Vec<u8> {
+        crate::nbt::write_file(&chunk.into_nbt()).unwrap()
+    }
+
+    fn assert_rect_parity(generator: &Generator, nw: ChunkPos, width: usize, depth: usize) {
+        let tile = generator.generate_rect(nw, width, depth).unwrap();
+        assert_eq!(tile.len(), width * depth);
+        for (index, chunk) in tile.into_iter().enumerate() {
+            let pos = ChunkPos::new(nw.x + (index % width) as i32, nw.z + (index / width) as i32);
+            assert_eq!(chunk.pos(), pos);
+            assert!(
+                chunk_bytes(chunk) == chunk_bytes(generator.generate(pos).unwrap()),
+                "serialized chunk differs at {pos:?}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn overworld_decoration_tile_matches_single_chunks() {
+        let generator = snapshot_generator(BiomePreset::Overworld, Stage::TrialChambers);
+        let Decoration::Structures(_, catalog) = &generator.decoration else {
+            panic!("expected full structure decoration");
+        };
+        let plan = generator.structure_plan(catalog);
+        let mut nearby =
+            (-4..=4).flat_map(|z| (-4..=4).map(move |x| ChunkPos::new(x * 32, z * 32)));
+        let start = nearby
+            .find_map(|probe| {
+                let source = plan.potential_chunk("minecraft:trial_chambers", probe)?;
+                plan.trial_chamber_start(generator.sampler.inner(), source)
+                    .unwrap()
+                    .map(|_| source)
+            })
+            .expect("trial chamber in the test area");
+        assert_rect_parity(&generator, ChunkPos::new(start.x - 1, start.z - 1), 3, 3);
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn nether_and_end_decoration_tiles_match_single_chunks() {
+        for (preset, stage, nw) in [
+            (
+                BiomePreset::Nether,
+                Stage::Bastions,
+                ChunkPos::new(-433, -258),
+            ),
+            (BiomePreset::End, Stage::EndCities, ChunkPos::new(286, -258)),
+        ] {
+            assert_rect_parity(&snapshot_generator(preset, stage), nw, 3, 3);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn sparse_feature_batch_preserves_order_and_duplicates() {
+        let generator = snapshot_generator(BiomePreset::Overworld, Stage::BiomeFeatures);
+        let a = ChunkPos::new(-1, -1);
+        let b = ChunkPos::new(0, -1);
+        let c = ChunkPos::new(19, -9);
+        let requested = [b, c, a, b];
+        let batch = generator.generate_batch(&requested).unwrap();
+        assert_eq!(batch.len(), requested.len());
+        for ((pos, chunk), requested) in batch.into_iter().zip(requested) {
+            assert_eq!(pos, requested);
+            assert_eq!(chunk.pos(), pos);
+            assert!(chunk_bytes(chunk) == chunk_bytes(generator.generate(pos).unwrap()));
+        }
     }
 }

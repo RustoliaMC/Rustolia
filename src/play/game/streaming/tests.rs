@@ -73,3 +73,45 @@ fn pipeline_retains_intersecting_jobs_and_delivers_each_outer_column_once() -> i
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+fn sent_outer_block_edits_emit_updates_without_queuing_a_chunk() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), crate::tick::TickRate::default())?;
+    let pos = ChunkPos::new(10, 10);
+    let stamp = world::streaming::outer_stamp(&world, pos)?;
+    let (actor, _) = world.watch(pos)?;
+    let block = [pos.x * 16, 65, pos.z * 16];
+    let state = BlockState::new("minecraft:stone");
+    world.edit(&actor, block, Some(state.clone()))?;
+
+    let mut stream = Stream::joining();
+    stream.sent.insert(pos, stamp);
+    // Updates are available even while initial columns are still pending.
+    let waiting = ChunkPos::new(pos.x + 5, pos.z);
+    stream.waiting.push_back(waiting);
+    let changes = stream.collect_changes(1);
+    assert_eq!(changes.len(), 1);
+    assert_eq!(stream.waiting, [waiting]);
+    assert!(stream.collect_changes(2).is_empty());
+    assert!(stream.jobs.is_empty());
+
+    let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    for change in changes {
+        send_block_change(&mut conn, &registry, change, |_| None)?;
+    }
+    let transport::Transport::Memory(bytes) = conn.stream() else {
+        unreachable!()
+    };
+    let mut client = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+    let mut payload = crate::protocol::pack_position(block).to_be_bytes().to_vec();
+    put_varint(&mut payload, registry.block_id(&state).unwrap() as usize);
+    assert_eq!(client.receive()?, Packet { id: 8, payload });
+    assert_eq!(
+        client.receive().unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+    executor.shutdown().unwrap();
+    Ok(())
+}

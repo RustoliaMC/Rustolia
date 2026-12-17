@@ -28,6 +28,13 @@ impl Default for Limiter {
 }
 
 impl Limiter {
+    pub(in crate::play) fn with_initial(initial: usize) -> Self {
+        Self {
+            initial,
+            ..Self::default()
+        }
+    }
+
     pub(in crate::play) fn take(&mut self, maximum: usize, rate: f64) -> usize {
         self.take_at(maximum, rate, Instant::now())
     }
@@ -75,10 +82,7 @@ struct Allocation {
 impl Allocation {
     fn initial() -> Self {
         Self {
-            limiter: Limiter {
-                initial: INITIAL_CHUNKS,
-                ..Limiter::default()
-            },
+            limiter: Limiter::with_initial(INITIAL_CHUNKS),
             reserved: 0,
         }
     }
@@ -102,12 +106,14 @@ struct Balance {
 pub(in crate::play) struct Budget {
     settings: ChunkDelivery,
     balance: Mutex<Balance>,
+    admission: Mutex<()>,
 }
 
 impl Budget {
     pub(in crate::play) fn new(settings: ChunkDelivery) -> Self {
         Self {
             settings,
+            admission: Mutex::new(()),
             balance: Mutex::new(Balance {
                 loads: Allocation::initial(),
                 generates: Allocation::initial(),
@@ -141,6 +147,12 @@ pub(in crate::play::world) struct Permit<'a> {
 }
 
 impl Permit<'_> {
+    // Keep the load probe, disk lookup and generation charge together.
+    // Callers release admission before starting terrain generation.
+    pub(in crate::play::world) fn admission(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.budget.admission.lock().unwrap()
+    }
+
     pub(in crate::play::world) fn batch(&self) -> usize {
         self.generates.min(super::terrain_batch_size())
     }
@@ -188,7 +200,7 @@ mod tests {
 
     #[test]
     fn initial_credit_is_bounded_and_never_refills() {
-        let mut limiter = Allocation::initial().limiter;
+        let mut limiter = Limiter::with_initial(128);
         let joined = limiter.updated;
         assert_eq!(limiter.take_at(0, 10., joined), 0);
         for _ in 0..16 {

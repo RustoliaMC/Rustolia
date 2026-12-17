@@ -7,7 +7,7 @@ use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
 
-const MAX_IN_FLIGHT_JOBS: usize = 12;
+const MAX_IN_FLIGHT_JOBS: usize = 24;
 const COLUMNS_PER_TILE: usize = 9;
 
 fn distance(center: ChunkPos, pos: ChunkPos) -> (u32, u64, ChunkPos) {
@@ -33,7 +33,8 @@ pub(super) struct Stream {
     location: Option<(ChunkPos, u8, Load)>,
     sent: HashMap<ChunkPos, Stamp>,
     waiting: VecDeque<ChunkPos>,
-    refresh: VecDeque<ChunkPos>,
+    light_job: Option<Job>,
+    last_delta_tick: Option<i64>,
     ready: VecDeque<(ChunkPos, Column)>,
     jobs: Vec<Job>,
     last_tick: Option<i64>,
@@ -51,7 +52,8 @@ impl Default for Stream {
             location: None,
             sent: Default::default(),
             waiting: Default::default(),
-            refresh: Default::default(),
+            light_job: None,
+            last_delta_tick: None,
             ready: Default::default(),
             jobs: Vec::new(),
             last_tick: None,
@@ -169,7 +171,7 @@ impl Stream {
         }
         pending.sort_unstable_by_key(|&p| distance(center, p));
         self.waiting = pending.into();
-        self.refresh = self.sent.keys().copied().collect();
+        self.light_job = None;
         self.location = Some((center, radius, load));
         Ok(())
     }
@@ -224,22 +226,6 @@ impl Stream {
             if !blocked {
                 self.quota = (self.quota + self.rate).min(self.rate.max(1.));
             }
-            // Tile revisions include edits in adjacent light columns.
-            if (self.waiting.is_empty() || !generate)
-                && self.ready.is_empty()
-                && self.jobs.is_empty()
-            {
-                for _ in 0..self.refresh.len().min(96) {
-                    let p = self.refresh.pop_front().unwrap();
-                    self.refresh.push_back(p);
-                    if load.covers(p)
-                        && self.sent[&p].changed(p)
-                        && (generate || !self.waiting.contains(&p))
-                    {
-                        self.waiting.push_back(p);
-                    }
-                }
-            }
         }
         // Drain in priority order even when a farther worker finishes first.
         while let Some(job) = self.jobs.first()
@@ -281,6 +267,69 @@ impl Stream {
         Ok(self
             .send_limit
             .take(self.ready.len().min(self.quota as usize), send_rate))
+    }
+
+    fn collect_changes(&mut self, tick: i64) -> Vec<world::Change> {
+        if self.last_delta_tick == Some(tick) {
+            return Vec::new();
+        }
+        self.last_delta_tick = Some(tick);
+        let mut edits = Vec::new();
+        let mut stale = Vec::new();
+        for (&pos, stamp) in &mut self.sent {
+            match stamp.deltas(pos) {
+                Some(changes) => edits.extend(changes),
+                None if !self.waiting.contains(&pos)
+                    && !self.ready.iter().any(|(_, column)| column.pos == pos) =>
+                {
+                    stale.push(pos);
+                }
+                None => {}
+            }
+        }
+        if let Some((center, _, _)) = self.location {
+            stale.sort_unstable_by_key(|&pos| distance(center, pos));
+        }
+        self.waiting.extend(stale);
+        edits
+    }
+
+    fn poll_light(&mut self, world: &Arc<World>, tick: i64) -> io::Result<Vec<Column>> {
+        if !self.waiting.is_empty() || !self.jobs.is_empty() || !self.ready.is_empty() {
+            self.light_job = None;
+            return Ok(Vec::new());
+        }
+        if let Some(job) = &self.light_job {
+            let Some(columns) = job.poll()? else {
+                return Ok(Vec::new());
+            };
+            self.light_job = None;
+            return Ok(columns
+                .into_iter()
+                .filter(|column| {
+                    !column.stale_biomes()
+                        && self
+                            .sent
+                            .get_mut(&column.pos)
+                            .is_some_and(|stamp| stamp.sent_light(&column.stamp, tick))
+                })
+                .collect());
+        }
+        if let Some(tile) = self
+            .sent
+            .iter()
+            .find_map(|(&pos, stamp)| stamp.light_due(pos, tick))
+        {
+            let wanted = self
+                .sent
+                .iter()
+                .filter_map(|(&pos, stamp)| {
+                    (stamp.light_due(pos, tick) == Some(tile)).then_some(pos)
+                })
+                .collect();
+            self.light_job = world.request_outer_light(tile, wanted)?;
+        }
+        Ok(Vec::new())
     }
 
     fn fill_pipeline(&mut self, level: &Arc<World>, load: Load, generate: bool) -> io::Result<()> {
@@ -403,9 +452,15 @@ impl Session<'_> {
             return Ok(());
         }
         self.stream.relocate(self.conn, &self.view, radius)?;
+        let tick = self.slot.tick();
+        for change in self.stream.collect_changes(tick) {
+            send_block_change(self.conn, self.registry, change, |pos| {
+                self.world.resident_column(pos)
+            })?;
+        }
         let count = self.stream.poll(
             &mounted.world,
-            self.slot.tick(),
+            tick,
             self.delivery.send_rate,
             !self.world.staged_loading(),
         )?;
@@ -432,15 +487,19 @@ impl Session<'_> {
                         }
                     };
                     self.send_reloaded_column(column.pos, inputs, controller.as_deref(), bypass)?;
+                    if let Some(chunk) = inputs.iter().find(|chunk| chunk.pos() == column.pos) {
+                        column.stamp.set_block_revision(chunk);
+                    }
                 }
                 column.stamp.release_outside(load);
-                if self.stream.sent.insert(column.pos, column.stamp).is_none() {
-                    self.stream.refresh.push_back(column.pos);
-                }
+                self.stream.sent.insert(column.pos, column.stamp);
             }
             self.conn.send(11, &[count as u8])?;
             self.stream.sent_batch();
             self.stream.quota -= count as f32;
+        }
+        for column in self.stream.poll_light(&mounted.world, tick)? {
+            self.conn.send(49, &column.payload(self.world, false)?)?;
         }
         self.refresh_fringe()
     }

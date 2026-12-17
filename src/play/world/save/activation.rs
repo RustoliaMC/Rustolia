@@ -15,7 +15,7 @@ pub(in crate::play::world) struct Reserved<'a> {
     _windows: Vec<Arc<Window>>,
 }
 
-fn region_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+pub(super) fn region_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match path.symlink_metadata() {
         Ok(metadata) => Ok(Some(metadata)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -23,7 +23,7 @@ fn region_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-fn same_region(before: Option<&fs::Metadata>, after: Option<&fs::Metadata>) -> bool {
+pub(super) fn same_region(before: Option<&fs::Metadata>, after: Option<&fs::Metadata>) -> bool {
     match (before, after) {
         (None, None) => true,
         #[cfg(unix)]
@@ -91,11 +91,12 @@ impl World {
             | Activation::Plugin { generate, .. } => generate,
             Activation::Forced => true,
         };
-        if permit.is_some_and(|p| !p.load(wanted.len(), generate)) {
+        let mut guards = lock();
+        let admission = permit.map(streaming::Permit::admission);
+        if cancelled() || self.live.is_stopped() {
             return Ok(None);
         }
-        let mut guards = lock();
-        if cancelled() || self.live.is_stopped() {
+        if permit.is_some_and(|p| !p.load(wanted.len(), generate)) {
             return Ok(None);
         }
         let (mut prepared, mut missing) = self.save.read_for_load(
@@ -131,6 +132,7 @@ impl World {
                 );
             }
         }
+        drop(admission);
         if !generate && !missing.is_empty() {
             return Ok(None);
         }

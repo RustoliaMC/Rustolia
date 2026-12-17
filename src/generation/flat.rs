@@ -266,7 +266,7 @@ impl Generator {
     }
 
     pub(super) fn biome_sampler(&self) -> crate::climate::ClimateSampler<'_> {
-        let mut sampler = self.climate.sampler(self.preset, self.seed);
+        let mut sampler = self.climate_noise.bind(&self.climate);
         sampler.fixed = self.flat.as_ref().map(|flat| flat.biome);
         sampler
     }

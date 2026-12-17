@@ -685,7 +685,28 @@ impl StructurePass<'_> {
     }
 }
 
+type StructureTarget = (DecoratedVolume, Vec<GeneratedNest>, GeneratedStructures);
+
 impl TerrainDecorator {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep rectangular structure replay inputs explicit alongside decorate_structure_target"
+    )]
+    pub(crate) fn decorate_structure_rect(
+        &self,
+        nw: ChunkPos,
+        size: [usize; 2],
+        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        plan: &StructurePlan<'_>,
+        terrain: &TerrainSampler,
+        registry: &RegistrySnapshot,
+        profile: StructureProfile,
+    ) -> io::Result<Vec<StructureTarget>> {
+        OreDecorator::replay_rect(nw, size, load, |target, load, scratch| {
+            self.replay_structure_target(target, load, plan, terrain, registry, profile, scratch)
+        })
+    }
+
     /// Replay each source's structural changes in step order. The result
     /// retains just this target's starts, block entities and spawn requests.
     pub fn decorate_structure_target(
@@ -697,6 +718,31 @@ impl TerrainDecorator {
         registry: &RegistrySnapshot,
         profile: StructureProfile,
     ) -> io::Result<(DecoratedVolume, Vec<GeneratedNest>, GeneratedStructures)> {
+        self.replay_structure_target(
+            target,
+            load,
+            plan,
+            terrain,
+            registry,
+            profile,
+            &mut Vec::new(),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep reusable scratch buffer explicit alongside decorate_structure_target inputs"
+    )]
+    fn replay_structure_target(
+        &self,
+        target: ChunkPos,
+        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
+        plan: &StructurePlan<'_>,
+        terrain: &TerrainSampler,
+        registry: &RegistrySnapshot,
+        profile: StructureProfile,
+        scratch: &mut Vec<CarvedVolume>,
+    ) -> io::Result<StructureTarget> {
         if !plan.uses(terrain)
             || self.0.seed != terrain.seed()
             || self.0.min_y != terrain.settings().min_y
@@ -897,7 +943,17 @@ impl TerrainDecorator {
             order.push((entry.step, entry.index, Piece::Stronghold));
         }
         if order.is_empty() {
-            let (volume, nests) = self.decorate_biome_target(target, load, registry, terrain)?;
+            let (volume, nests) = self.0.replay_target(
+                target.x,
+                target.z,
+                load,
+                Some(DecorationContext {
+                    registry,
+                    terrain,
+                    structures: None,
+                }),
+                scratch,
+            )?;
             return Ok((volume, nests, GeneratedStructures::default()));
         }
         let mut pass = StructurePass {
@@ -918,7 +974,7 @@ impl TerrainDecorator {
             strongholds,
         };
         pass.order.sort_by_key(|&(step, index, _)| (step, index));
-        let (mut volume, nests) = self.0.run_woodland_target(
+        let (mut volume, nests) = self.0.replay_target(
             target.x,
             target.z,
             load,
@@ -927,6 +983,7 @@ impl TerrainDecorator {
                 terrain,
                 structures: Some(&mut pass),
             }),
+            scratch,
         )?;
         let mut generated = pass.generated;
         if let Some(start) = &pass.portal

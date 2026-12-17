@@ -7,37 +7,21 @@ use std::sync::OnceLock;
 type Build = Arc<OnceLock<io::Result<Arc<ChunkData>>>>;
 
 #[derive(Default)]
-pub(super) struct Pristine(Mutex<VecDeque<(ChunkPos, Build)>>);
+struct Cache {
+    ready: Lru<ChunkPos, Arc<ChunkData>>,
+    building: HashMap<ChunkPos, Build>,
+}
 
-impl Pristine {
+#[derive(Default)]
+pub(super) struct LoadCache {
+    pristine: Mutex<Cache>,
+    pub(super) readers: RegionReaders,
+}
+
+impl LoadCache {
     // read_columns may hold region-file locks. Never wait for work here.
     pub(super) fn ready(&self, pos: ChunkPos) -> Option<Arc<ChunkData>> {
-        let mut entries = self.0.lock().unwrap();
-        let index = entries.iter().position(|(key, _)| *key == pos)?;
-        let data = entries[index].1.get()?.as_ref().ok()?.clone();
-        let entry = entries.remove(index).unwrap();
-        entries.push_back(entry);
-        Some(data)
-    }
-
-    fn claim(&self, pos: ChunkPos) -> Build {
-        let mut entries = self.0.lock().unwrap();
-        if let Some((_, build)) = entries.iter().find(|(key, _)| *key == pos) {
-            return build.clone();
-        }
-        let build = Build::default();
-        let mut retired = None;
-        if entries.len() >= 192 {
-            // Do not evict a build that just started on another loader.
-            let Some(i) = entries.iter().position(|(_, b)| Arc::strong_count(b) == 1) else {
-                return build;
-            };
-            retired = entries.remove(i);
-        }
-        entries.push_back((pos, build.clone()));
-        drop(entries);
-        drop(retired);
-        build
+        self.pristine.lock().unwrap().ready.get(pos).cloned()
     }
 
     pub(super) fn generate(
@@ -45,25 +29,36 @@ impl Pristine {
         generator: &Generator,
         pos: ChunkPos,
     ) -> io::Result<Arc<ChunkData>> {
-        let build = self.claim(pos);
-        match build.get_or_init(|| {
+        let build = {
+            let mut cache = self.pristine.lock().unwrap();
+            if let Some(chunk) = cache.ready.get(pos) {
+                return Ok(chunk.clone());
+            }
+            cache.building.entry(pos).or_default().clone()
+        };
+        let result = build.get_or_init(|| {
             let mut chunk = generator.generate(pos)?;
             chunk
                 .prepare_preview(generator.stage())
                 .map_err(io::Error::other)?;
             Save::validate_dimension(&chunk, false, generator.dimension())?;
             Ok(Arc::new(chunk))
-        }) {
-            Ok(chunk) => Ok(chunk.clone()),
-            Err(error) => {
-                // A new request can retry a failed build. A late waiter
-                // must not discard a replacement for the same coordinates.
-                self.0
-                    .lock()
-                    .unwrap()
-                    .retain(|(_, b)| !Arc::ptr_eq(b, &build));
-                Err(io::Error::new(error.kind(), error.to_string()))
+        });
+        let mut cache = self.pristine.lock().unwrap();
+        // A late waiter must not remove or reinsert a replacement build.
+        if cache
+            .building
+            .get(&pos)
+            .is_some_and(|current| Arc::ptr_eq(current, &build))
+        {
+            cache.building.remove(&pos);
+            if let Ok(chunk) = result {
+                cache.ready.insert(pos, chunk.clone(), 1024);
             }
         }
+        result
+            .as_ref()
+            .cloned()
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
     }
 }
