@@ -688,36 +688,28 @@ impl OreDecorator {
         let registry = context.as_ref().map(|c| c.registry);
         let terrain = context.as_ref().map(|c| c.terrain);
         let mut structures = context.and_then(|c| c.structures);
-        let mut grid = Grid {
-            decorator: self,
-            generation_min: terrain.map_or(self.min_y, |t| t.generator_min_y().max(self.min_y)),
-            sea_level: terrain.map_or(63, |t| t.settings().sea_level),
-            registry,
+        let mut grid = Grid::new(
+            self,
+            ChunkPos::new(nw_x, nw_z),
             width,
-            nw_x,
-            nw_z,
             chunks,
-            stats: DecorationStats::default(),
-            fluid_ticks: vec![],
-            block_ticks: vec![],
-            nests: vec![],
-            gateways: vec![],
-            room_entities: vec![],
-            crystals: vec![],
-            post_processing: vec![],
-            center: 0,
-            region_random: None,
-            village_writes: None,
-            generation_floors: floors,
-            floor: [[i16::MIN; 256]; 9],
-        };
+            registry,
+            terrain,
+            floors,
+        );
         if let Some(pass) = structures.as_deref_mut() {
             pass.prepare(&mut grid)?;
         }
         for z in 1..depth - 1 {
             for x in 1..width - 1 {
                 grid.center = z * width + x;
-                grid.source(nw_x + x as i32, nw_z + z as i32, structures.as_deref_mut())?;
+                grid.source(
+                    nw_x + x as i32,
+                    nw_z + z as i32,
+                    structures.as_deref_mut(),
+                    #[cfg(test)]
+                    None,
+                )?;
             }
         }
         Ok(DecorationReport {
@@ -762,12 +754,51 @@ pub(in crate::terrain) struct Grid<'a, 'b> {
     floor: [[i16; 256]; 9],
 }
 
+impl<'a, 'b> Grid<'a, 'b> {
+    fn new(
+        decorator: &'a OreDecorator,
+        nw: ChunkPos,
+        width: usize,
+        chunks: &'a mut [DecorationChunk<'b>],
+        registry: Option<&'a crate::registry::RegistrySnapshot>,
+        terrain: Option<&crate::terrain::TerrainSampler>,
+        floors: &'a [GenerationFloor],
+    ) -> Self {
+        Self {
+            decorator,
+            generation_min: terrain.map_or(decorator.min_y, |t| {
+                t.generator_min_y().max(decorator.min_y)
+            }),
+            sea_level: terrain.map_or(63, |t| t.settings().sea_level),
+            registry,
+            width,
+            nw_x: nw.x,
+            nw_z: nw.z,
+            chunks,
+            stats: DecorationStats::default(),
+            fluid_ticks: vec![],
+            block_ticks: vec![],
+            nests: vec![],
+            gateways: vec![],
+            room_entities: vec![],
+            crystals: vec![],
+            post_processing: vec![],
+            center: 0,
+            region_random: None,
+            village_writes: None,
+            generation_floors: floors,
+            floor: [[i16::MIN; 256]; 9],
+        }
+    }
+}
+
 impl Grid<'_, '_> {
     fn source(
         &mut self,
         cx: i32,
         cz: i32,
         mut structures: Option<&mut StructurePass<'_>>,
+        #[cfg(test)] mut history: Option<&mut tests::History>,
     ) -> io::Result<()> {
         let d = self.decorator;
         let mut eligible = vec![false; d.biome_count];
@@ -791,6 +822,15 @@ impl Grid<'_, '_> {
             if !feature.biomes.iter().zip(&eligible).any(|(&a, &b)| a && b) {
                 continue;
             }
+            #[cfg(test)]
+            if history
+                .as_ref()
+                .is_some_and(|h| h.only_slot && !h.observes(feature))
+            {
+                continue;
+            }
+            #[cfg(test)]
+            let start = random.count();
             self.stats.active += 1;
             random.set_feature_seed(seed, feature.index, feature.step);
             if let Placement::EveryLayer(layers) = &feature.placement {
@@ -822,13 +862,22 @@ impl Grid<'_, '_> {
                         (cz << 4) + random.next_bounded(16),
                     )
                 };
-                if let Some(pos) = feature.placement.sample(x, z, self, &mut random)
+                let position = feature.placement.sample(x, z, self, &mut random);
+                #[cfg(test)]
+                if let Some(log) = history.as_deref_mut().filter(|h| h.observes(feature)) {
+                    log.attempt(self, source, [x, z], position, random.count() - start);
+                }
+                if let Some(pos) = position
                     // Some modifiers run between the heightmap and biome filter.
                     && (matches!(feature.kind, Feature::Aquatic(_) | Feature::Flowers(_) | Feature::Lush(_) | Feature::Threshold(_) | Feature::Speleothem(_) | Feature::SulfurPool(_))
                         || feature.biomes[self.biome(pos)])
                 {
                     success |= self.invoke(feature, &mut random, pos, &feature.biomes)?;
                 }
+            }
+            #[cfg(test)]
+            if let Some(log) = history.as_deref_mut().filter(|h| h.observes(feature)) {
+                log.draws.push((source, random.count() - start));
             }
             self.stats.successful += usize::from(success);
         }

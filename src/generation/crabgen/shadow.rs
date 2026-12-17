@@ -185,3 +185,5 @@ fn stock_terrain_across_region_boundaries() {
         assert_eq!(marks, count);
     }
 }
+
+mod history;

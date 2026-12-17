@@ -218,3 +218,6 @@ fn nether_noise_expansion_preserves_each_column_and_pending_fluid_bit() {
         }
     }
 }
+
+mod history;
+pub(super) use history::History;

@@ -360,3 +360,22 @@ Compare the flat directory of `X.Z.nbt` files with the matching frozen
 [reference squares](https://github.com/RustoliaMC/CrabGen/blob/3a4529c7028d0a54626ec0b543e95c0806e4cfd7/docs/project/square-26.3.md).
 The test checks capture integrity. Use the independent comparator to
 measure agreement with stock.
+
+## Adjacent tree histories
+
+The [stock forest comparison](https://github.com/RustoliaMC/CrabGen/blob/f7e1cccfd4e606cb85e1cd7b25718ac3b9ab725c/docs/project/forest-26.3.md)
+covers two sources of leaf litter in seed-zero terrain. Run the host
+control with the same version data and terrain inputs as the other
+shadow tests.
+
+```sh
+cargo test --locked --release -p rustolia --lib -- generation::crabgen::shadow::history:: --ignored --nocapture --test-threads=1
+```
+
+The [test](src/generation/crabgen/shadow/history.rs) checks the three
+stock placement orders, sampled sites and random counts. An independent
+full-feature case at (34, 89, −176) starts from the same ground state.
+Both windows first draw X 34 and Z −176. The northern replay sees a
+floor at 89 and the southern sees one at 94. Only the first grows a
+five-log birch. The combined 5 × 6 history grew the whole tree twice.
+These tests use private copies and never publish a result to a holder.
