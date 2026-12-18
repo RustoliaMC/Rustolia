@@ -45,7 +45,8 @@ static VANILLA: LazyLock<Layer> = LazyLock::new(|| {
         layer.loot.insert(id, entry.value);
     }
     let tags: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_reader(GzDecoder::new(
-        include_bytes!("../data_core/data/tags.json.gz").as_slice(),
+        include_bytes!("../../crates/rustolia-world-models/src/data_core/data/tags.json.gz")
+            .as_slice(),
     ))
     .expect("valid bundled tags");
     for (provider, files) in tags {

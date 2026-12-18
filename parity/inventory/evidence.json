@@ -8571,7 +8571,7 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/ActiveProfiler.java",
     "kind": "unit",
     "behavior": "Collect nested profile timings and counters under their section paths.",
-    "test": "src/profiling/tests.rs#active_profiler_report_and_counter_hierarchy"
+    "test": "crates/rustolia-runtime-models/src/profiling/tests.rs#active_profiler_report_and_counter_hierarchy"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/attribute/EnvironmentAttribute.java",
@@ -10365,7 +10365,7 @@
     "source": "paper-server/src/main/java/io/papermc/paper/configuration/transformation/global/versioned/V31_AllowNetherPropertiesToConfig.java",
     "kind": "unit",
     "behavior": "Move allow-nether=FALSE into misc.enable-nether and consume the legacy property during the version 31 migration.",
-    "test": "src/paper_config_runtime/tests.rs#global_migrations_properties_and_historical_packet_ids"
+    "test": "crates/rustolia-runtime-models/src/paper_config_runtime/tests.rs#global_migrations_properties_and_historical_packet_ids"
   },
   {
     "source": "paper-server/src/main/java/io/papermc/paper/plugin/entrypoint/strategy/LegacyPluginLoadingStrategy.java",
@@ -13551,79 +13551,79 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkGenStat.java",
     "kind": "unit",
     "behavior": "ChunkGenStat reads duration, chunk position, world position, status, and level.",
-    "test": "src/profiling/jfr/stats.rs#chunk_gen_and_structure_gen_read_the_canvas_fields"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#chunk_gen_and_structure_gen_read_the_canvas_fields"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ChunkIdentification.java",
     "kind": "unit",
     "behavior": "ChunkIdentification preserves level, dimension, and distinct chunk coordinates.",
-    "test": "src/profiling/jfr/stats.rs#chunk_identification_uses_level_dimension_and_distinct_coordinates"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#chunk_identification_uses_level_dimension_and_distinct_coordinates"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/CpuLoadStat.java",
     "kind": "unit",
     "behavior": "CpuLoadStat widens JFR float fields into f64 jvm, userJvm, and system values.",
-    "test": "src/profiling/jfr/stats.rs#cpu_load_widens_jfr_float_fields"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#cpu_load_widens_jfr_float_fields"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FileIOStat.java",
     "kind": "unit",
     "behavior": "FileIOStat summarizes total bytes, rates, and top-ten path contributors with Java zero-second handling.",
-    "test": "src/profiling/jfr/stats.rs#file_io_summary_aggregates_paths_and_ranks_the_top_ten"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#file_io_summary_aggregates_paths_and_ranks_the_top_ten"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/FpsStat.java",
     "kind": "unit",
     "behavior": "FpsStat reads Canvas FPS fields.",
-    "test": "src/profiling/jfr/stats.rs#fps_and_tick_time_read_the_canvas_fields"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#fps_and_tick_time_read_the_canvas_fields"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/GcHeapStat.java",
     "kind": "unit",
     "behavior": "GcHeapStat pairs BEFORE[i] with AFTER[i-1] and computes allocation rate over whole seconds.",
-    "test": "src/profiling/jfr/stats.rs#gc_heap_summary_pairs_before_with_previous_after_and_uses_whole_seconds"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#gc_heap_summary_pairs_before_with_previous_after_and_uses_whole_seconds"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/IoSummary.java",
     "kind": "unit",
     "behavior": "IoSummary totals every contributor before truncating to top-ten by size then count.",
-    "test": "src/profiling/jfr/stats.rs#io_summary_totals_every_contributor_and_ranks_size_then_count"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#io_summary_totals_every_contributor_and_ranks_size_then_count"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/PacketIdentification.java",
     "kind": "unit",
     "behavior": "PacketIdentification preserves direction, protocol, and packet ID.",
-    "test": "src/profiling/jfr/stats.rs#packet_identification_uses_direction_protocol_and_packet_id"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#packet_identification_uses_direction_protocol_and_packet_id"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/StructureGenStat.java",
     "kind": "unit",
     "behavior": "StructureGenStat reads Canvas structure generation fields.",
-    "test": "src/profiling/jfr/stats.rs#chunk_gen_and_structure_gen_read_the_canvas_fields"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#chunk_gen_and_structure_gen_read_the_canvas_fields"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/ThreadAllocationStat.java",
     "kind": "unit",
     "behavior": "ThreadAllocationStat computes per-thread rates from first and last encounter samples and handles missing names.",
-    "test": "src/profiling/jfr/stats.rs#thread_allocation_uses_first_and_last_samples_per_thread"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#thread_allocation_uses_first_and_last_samples_per_thread"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TickTimeStat.java",
     "kind": "unit",
     "behavior": "TickTimeStat reads Canvas tick time fields.",
-    "test": "src/profiling/jfr/stats.rs#fps_and_tick_time_read_the_canvas_fields"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#fps_and_tick_time_read_the_canvas_fields"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStat.java",
     "kind": "unit",
     "behavior": "TimedStat provides duration access for summary aggregation.",
-    "test": "src/profiling/jfr/stats.rs#timed_stat_summary_handles_empty_and_singleton_input"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#timed_stat_summary_handles_empty_and_singleton_input"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/profiling/jfr/stats/TimedStatSummary.java",
     "kind": "unit",
     "behavior": "TimedStatSummary preserves stable ties, computes second_slowest, and interpolates Guava percentiles.",
-    "test": "src/profiling/jfr/stats.rs#timed_stat_summary_preserves_ties_and_interpolates_guava_percentiles"
+    "test": "crates/rustolia-runtime-models/src/profiling/jfr/stats.rs#timed_stat_summary_preserves_ties_and_interpolates_guava_percentiles"
   },
   {
     "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/command/AbstractCommandExecution.java",

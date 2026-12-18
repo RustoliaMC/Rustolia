@@ -1,3 +1,4 @@
+pub mod crypto;
 pub mod holder;
 pub mod noise;
 pub mod random;

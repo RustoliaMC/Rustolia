@@ -1,11 +1,13 @@
 //! Goal scheduling and concrete mob goals.
 use super::world::Context;
 
+mod attack;
 mod interaction;
 mod movement;
 mod spear;
 pub mod target;
 
+pub use attack::*;
 pub use interaction::*;
 pub use movement::*;
 pub use spear::*;

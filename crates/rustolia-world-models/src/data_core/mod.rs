@@ -21,7 +21,7 @@ pub use output::{
     CachedOutput, DataProvider, Identifier, PackOutput, PathProvider, Target, save_all, save_json,
     stable_json,
 };
-pub(crate) use output::{atomic_write, checked_path};
+pub use output::{atomic_write, checked_path};
 
 fn invalid(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())

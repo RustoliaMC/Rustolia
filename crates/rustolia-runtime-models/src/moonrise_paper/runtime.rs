@@ -79,7 +79,7 @@ impl FoliaWatchdogThread {
         )
     }
 
-    pub(crate) fn add_live_tick(&self, id: u64, region: Option<WatchdogRegion>) -> bool {
+    pub fn add_live_tick(&self, id: u64, region: Option<WatchdogRegion>) -> bool {
         let started = Instant::now();
         self.insert(
             id,

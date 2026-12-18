@@ -239,6 +239,26 @@ pub enum Effect {
     LookPosition(Vec3, f32, f32),
     DirectLook(EntityId, f32, f32),
     Jump,
+    SetVelocity(Vec3),
+    /// Start or cancel drawing the equipped crossbow.
+    ChargeCrossbow {
+        off_hand: bool,
+        active: bool,
+    },
+    LoadCrossbow {
+        off_hand: bool,
+    },
+    FireCrossbow {
+        target: EntityId,
+        off_hand: bool,
+        speed: f32,
+    },
+    /// None clears the break overlay.
+    DoorCracks(BlockPos, Option<u8>),
+    /// Swing and play the wooden door hit sound.
+    HitDoor(BlockPos),
+    /// Remove the door and play the crash sound and block particles.
+    BreakDoor(BlockPos),
     MoveControl(Vec3, f64),
     MoveRelative(f32),
     MoveByVelocity,
@@ -466,6 +486,23 @@ pub trait World {
     }
     fn is_bright_outside(&self) -> bool {
         false
+    }
+    fn hard_difficulty(&self) -> bool {
+        false
+    }
+    fn mob_griefing(&self) -> bool {
+        true
+    }
+    fn velocity(&self, _entity: &Entity) -> Vec3 {
+        [0.; 3]
+    }
+    /// Yaw and pitch in degrees.
+    fn rotation(&self, _entity: &Entity) -> [f32; 2] {
+        [0.; 2]
+    }
+    /// Includes Quick Charge modifiers.
+    fn crossbow_charge_ticks(&self, _item: &Item) -> u32 {
+        25
     }
     fn peaceful(&self) -> bool {
         false
@@ -711,6 +748,8 @@ impl Context<'_> {
             Effect::Aggressive(value) => self.agent.aggressive = *value,
             Effect::Sit(value) => self.agent.sitting = *value,
             Effect::Lie(value) => self.agent.lying = *value,
+            Effect::ChargeCrossbow { active, .. } => self.agent.using_item = *active,
+            Effect::LoadCrossbow { .. } => self.agent.using_item = false,
             Effect::UseMainHand(value) => self.agent.using_item = *value,
             Effect::EquipMainHand(item) => self.agent.body.main_hand = item.clone(),
             _ => {}
