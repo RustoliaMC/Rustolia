@@ -3,7 +3,7 @@
     "source": "canvas-api/src/main/java/io/canvasmc/canvas/region/RegionTickData.java",
     "kind": "unit",
     "behavior": "Section keys use arithmetic shifts and preserve both signed coordinates.",
-    "test": "src/region/tests.rs#packed_coordinates_and_section_shift_are_signed"
+    "test": "crates/rustolia-core/src/region/tests.rs#packed_coordinates_and_section_shift_are_signed"
   },
   {
     "source": "canvas-server/minecraft-patches/base/0004-Region-Threading.patch::io/papermc/paper/threadedregions/ThreadedRegionizer.java",
@@ -5175,7 +5175,7 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/server/level/ServerLevel.java",
     "kind": "unit",
     "behavior": "Nine holders receive ordered activation stamps. Demotion and reentry preserve the stamp. Retirement clears it even when a ticket comes back before the unload finishes.",
-    "test": "src/holder/readiness.rs#block_tick_activation_tracks_promotions_across_reentry"
+    "test": "crates/rustolia-core/src/holder/readiness.rs#block_tick_activation_tracks_promotions_across_reentry"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/server/commands/StopwatchCommand.java",
@@ -6801,13 +6801,13 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/nbt/SnbtGrammar.java",
     "kind": "differential",
     "behavior": "Compare 12 supported parses and 24 error cases for storage command input.",
-    "test": "src/nbt/snbt/comparison.rs#command_snbt_values_rejections_and_display_match_canvas"
+    "test": "crates/rustolia-nbt/src/snbt/comparison.rs#command_snbt_values_rejections_and_display_match_canvas"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/nbt/TagParser.java",
     "kind": "differential",
     "behavior": "Compare command values and text for a bounded SNBT subset including typed arrays, numbers and escaping.",
-    "test": "src/nbt/snbt/comparison.rs#command_snbt_values_rejections_and_display_match_canvas"
+    "test": "crates/rustolia-nbt/src/snbt/comparison.rs#command_snbt_values_rejections_and_display_match_canvas"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/level/storage/CommandStorage.java",
@@ -6921,7 +6921,7 @@
     "source": "canvas-server/src/minecraft/java/io/canvasmc/canvas/threadedregions/ScheduledHandleTickState.java",
     "kind": "unit",
     "behavior": "Include an exact overload boundary and use the ordinary period for sprint lag.",
-    "test": "src/tick.rs#overload_includes_equality_and_uses_normal_period_during_sprint"
+    "test": "crates/rustolia-core/src/tick.rs#overload_includes_equality_and_uses_normal_period_during_sprint"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/waypoints/WaypointTransmitter.java",
@@ -8301,7 +8301,7 @@
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/versions/V1451.java",
     "kind": "unit",
     "behavior": "Preserve legacy filled-map damage until the fourth flattening substep.",
-    "test": "src/dataconverter_v99/tests.rs#flattening_substeps_preserve_map_damage_until_step_four"
+    "test": "crates/rustolia-datafix/src/dataconverter_v99/tests.rs#flattening_substeps_preserve_map_damage_until_step_four"
   },
   {
     "source": "canvas-server/src/minecraft/java/io/papermc/paper/threadedregions/RegionizedTaskQueue.java",
@@ -8445,13 +8445,13 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/datafix/DataFixTypes.java",
     "kind": "unit",
     "behavior": "Write the current data version and use the supplied fallback version when the stored value is invalid.",
-    "test": "src/datafix_schemas_modern/tests.rs#data_fix_types_wrap_and_update_versioned_compounds"
+    "test": "crates/rustolia-datafix/src/datafix_schemas_modern/tests.rs#data_fix_types_wrap_and_update_versioned_compounds"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/BlockEntitySignDoubleSidedEditableTextFix.java",
     "kind": "unit",
     "behavior": "Move the four legacy sign lines into the front face and initialize the reverse face.",
-    "test": "src/dataconverter_v2000/tests.rs#sign_migration_copies_four_lines_to_each_face"
+    "test": "crates/rustolia-datafix/src/dataconverter_v2000/tests.rs#sign_migration_copies_four_lines_to_each_face"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/EntityIdFix.java",
@@ -8463,7 +8463,7 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackComponentizationFix.java",
     "kind": "unit",
     "behavior": "Keep the legacy Count before version 3818.5 and convert it to integer count when the target includes that step.",
-    "test": "src/dataconverter_v3500/tests.rs#version_limits_are_exclusive_at_source_and_inclusive_at_target"
+    "test": "crates/rustolia-datafix/src/dataconverter_v3500/tests.rs#version_limits_are_exclusive_at_source_and_inclusive_at_target"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/datafix/fixes/ItemStackTheFlatteningFix.java",
@@ -8499,7 +8499,7 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/datafix/schemas/V99.java",
     "kind": "unit",
     "behavior": "Check the root schema and its legacy entity, block-entity and item-stack templates.",
-    "test": "src/datafix_schemas_legacy/tests.rs#root_and_flattening_layouts"
+    "test": "crates/rustolia-datafix/src/datafix_schemas_legacy/tests.rs#root_and_flattening_layouts"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/util/filefix/FileFixerUpper.java",
@@ -8583,13 +8583,13 @@
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/behavior/DoNothing.java",
     "kind": "unit",
     "behavior": "Use the configured duration for the idle behavior independently of the behavior tick rate.",
-    "test": "src/entity_ai_behaviors/tests.rs#do_nothing_uses_duration_and_ignores_behavior_tick_rate"
+    "test": "crates/rustolia-entity-models/src/entity_ai_behaviors/tests.rs#do_nothing_uses_duration_and_ignores_behavior_tick_rate"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/ai/goal/GoalSelector.java",
     "kind": "unit",
     "behavior": "Keep the running goal at equal priority and check all control locks before stopping any conflicting goal.",
-    "test": "src/entity_ai_core/tests.rs#selector_respects_equal_priority_and_checks_all_control_locks_before_stopping"
+    "test": "crates/rustolia-entity-models/src/entity_ai_core/tests.rs#selector_respects_equal_priority_and_checks_all_control_locks_before_stopping"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/world/entity/animal/chicken/Chicken.java",
@@ -8715,355 +8715,355 @@
     "source": "paper-api/src/generated/java/com/destroystokyo/paper/entity/ai/VanillaGoal.java",
     "kind": "unit",
     "behavior": "Check the wolf-beg goal entity class and identifier and the size of the generated goal catalog.",
-    "test": "src/paper_api_legacy/tests.rs#goal_keys_validate_resource_names_and_include_the_bukkit_class"
+    "test": "crates/rustolia-compat-models/src/paper_api_legacy/tests.rs#goal_keys_validate_resource_names_and_include_the_bukkit_class"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/AttributeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 40 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/BannerPatternKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 43 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/BiomeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 67 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/BlockTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 1,286 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/CatSoundVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 2 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/CatVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 11 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/ChickenSoundVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 2 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/ChickenVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/CowSoundVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 2 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/CowVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/DamageTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 51 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/DataComponentTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 122 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/DecoratedPotPatternKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 23 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/DialogKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/EnchantmentKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 43 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/FluidKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 5 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/FrogVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/GameEventKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 61 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/GameRuleKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 59 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/InstrumentKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 8 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/ItemTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 1,658 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/JukeboxSongKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 22 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/MapDecorationTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 40 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/MenuTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 25 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/MobEffectKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 40 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/PaintingVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 51 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/PigSoundVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/PigVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/PoiTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 21 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/SoundEventKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 1,991 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/StructureKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 52 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/StructureTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 16 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/SulfurCubeArchetypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 12 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/TimelineKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 4 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/TrimMaterialKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 11 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/TrimPatternKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 18 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/VillagerProfessionKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 15 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/VillagerTypeKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 7 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/WolfSoundVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 7 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/WolfVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 9 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/WorldClockKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 2 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/ZombieNautilusVariantKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 2 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BannerPatternTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 11 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BiomeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 86 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/BlockTypeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 300 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/DamageTypeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 36 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/DialogTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 2 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/EnchantmentTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 29 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/EntityTypeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 49 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/FluidTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 10 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/GameEventTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 5 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/InstrumentTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/ItemTypeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 236 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PaintingVariantTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 1 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PoiTypeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 3 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/PotionTypeTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 5 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/StructureTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 33 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/generated/java/io/papermc/paper/registry/keys/tags/TimelineTagKeys.java",
     "kind": "differential",
     "behavior": "Check registry ownership and the identifier round-trip for all 4 keys and compare ordered names and IDs with the pinned Paper fingerprint.",
-    "test": "src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
+    "test": "crates/rustolia-compat-models/src/paper_api_registry/tests.rs#catalogs_match_pinned_paper_constants"
   },
   {
     "source": "paper-api/src/main/java/com/destroystokyo/paper/event/server/AsyncTabCompleteEvent.java",
@@ -9075,13 +9075,13 @@
     "source": "paper-api/src/main/java/io/papermc/paper/ServerBuildInfo.java",
     "kind": "unit",
     "behavior": "Check compatible Canvas brand IDs and the version formats exposed by build information.",
-    "test": "src/paper_api_surfaces/tests.rs#build_info_applies_canvas_brand_compatibility_and_version_formatting"
+    "test": "crates/rustolia-compat-models/src/paper_api_surfaces/tests.rs#build_info_applies_canvas_brand_compatibility_and_version_formatting"
   },
   {
     "source": "paper-api/src/main/java/io/papermc/paper/plugin/lifecycle/event/LifecycleEventManager.java",
     "kind": "unit",
     "behavior": "Dispatch handlers in priority order across the full signed range and preserve registration order for equal priorities.",
-    "test": "src/paper_api_plugin_cmd/tests.rs#priorities_span_i32_and_preserve_equal_order"
+    "test": "crates/rustolia-compat-models/src/paper_api_plugin_cmd/tests.rs#priorities_span_i32_and_preserve_equal_order"
   },
   {
     "source": "paper-api/src/main/java/io/papermc/paper/registry/TypedKey.java",
@@ -9093,13 +9093,13 @@
     "source": "paper-api/src/main/java/org/bukkit/block/BlockFace.java",
     "kind": "differential",
     "behavior": "Compare all face vectors, opposite faces and Cartesian flags with the pinned Paper expectations.",
-    "test": "src/bukkit_api_blocks/tests.rs#all_block_faces_match_pinned_paper"
+    "test": "crates/rustolia-compat-models/src/bukkit_api_blocks/tests.rs#all_block_faces_match_pinned_paper"
   },
   {
     "source": "paper-api/src/main/java/org/bukkit/block/data/BlockData.java",
     "kind": "unit",
     "behavior": "Preserve parsed properties during serialization and distinguish directional matching from merging.",
-    "test": "src/bukkit_api_block_data/tests.rs#serialization_clone_merge_and_directional_matching"
+    "test": "crates/rustolia-compat-models/src/bukkit_api_block_data/tests.rs#serialization_clone_merge_and_directional_matching"
   },
   {
     "source": "paper-api/src/main/java/org/bukkit/command/SimpleCommandMap.java",
@@ -9117,7 +9117,7 @@
     "source": "paper-api/src/main/java/org/bukkit/entity/Player.java",
     "kind": "unit",
     "behavior": "Resolve the player capability through human, living, damageable, animal-tamer and command-sender interfaces.",
-    "test": "src/bukkit_api_entity/tests.rs#multiple_inheritance_is_available_at_runtime_and_in_rust_bounds"
+    "test": "crates/rustolia-compat-models/src/bukkit_api_entity/tests.rs#multiple_inheritance_is_available_at_runtime_and_in_rust_bounds"
   },
   {
     "source": "paper-api/src/main/java/org/bukkit/event/server/BroadcastMessageEvent.java",
@@ -9129,7 +9129,7 @@
     "source": "paper-api/src/main/java/org/bukkit/inventory/EquipmentSlotGroup.java",
     "kind": "unit",
     "behavior": "Check the equipment-slot membership of each group and the group returned by each slot.",
-    "test": "src/bukkit_api_inventory/tests.rs#equipment_matches_every_paper_group_and_slot"
+    "test": "crates/rustolia-compat-models/src/bukkit_api_inventory/tests.rs#equipment_matches_every_paper_group_and_slot"
   },
   {
     "source": "paper-api/src/main/java/org/bukkit/inventory/PlayerInventory.java",
@@ -9159,1159 +9159,1159 @@
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAmethystCluster.java",
     "kind": "differential",
     "behavior": "Match the CraftAmethystCluster material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAnvil.java",
     "kind": "differential",
     "behavior": "Match the CraftAnvil material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftAttachedStem.java",
     "kind": "differential",
     "behavior": "Match the CraftAttachedStem material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBambooStalk.java",
     "kind": "differential",
     "behavior": "Match the CraftBambooStalk material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBanner.java",
     "kind": "differential",
     "behavior": "Match the CraftBanner material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBarrel.java",
     "kind": "differential",
     "behavior": "Match the CraftBarrel material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBarrier.java",
     "kind": "differential",
     "behavior": "Match the CraftBarrier material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralFan.java",
     "kind": "differential",
     "behavior": "Match the CraftBaseCoralFan material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralPlant.java",
     "kind": "differential",
     "behavior": "Match the CraftBaseCoralPlant material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBaseCoralWallFan.java",
     "kind": "differential",
     "behavior": "Match the CraftBaseCoralWallFan material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBed.java",
     "kind": "differential",
     "behavior": "Match the CraftBed material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBeehive.java",
     "kind": "differential",
     "behavior": "Match the CraftBeehive material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBeetroot.java",
     "kind": "differential",
     "behavior": "Match the CraftBeetroot material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBell.java",
     "kind": "differential",
     "behavior": "Match the CraftBell material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBigDripleaf.java",
     "kind": "differential",
     "behavior": "Match the CraftBigDripleaf material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBigDripleafStem.java",
     "kind": "differential",
     "behavior": "Match the CraftBigDripleafStem material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBlastFurnace.java",
     "kind": "differential",
     "behavior": "Match the CraftBlastFurnace material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBrewingStand.java",
     "kind": "differential",
     "behavior": "Match the CraftBrewingStand material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBrushable.java",
     "kind": "differential",
     "behavior": "Match the CraftBrushable material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftBubbleColumn.java",
     "kind": "differential",
     "behavior": "Match the CraftBubbleColumn material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftButton.java",
     "kind": "differential",
     "behavior": "Match the CraftButton material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCactus.java",
     "kind": "differential",
     "behavior": "Match the CraftCactus material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCake.java",
     "kind": "differential",
     "behavior": "Match the CraftCake material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCalibratedSculkSensor.java",
     "kind": "differential",
     "behavior": "Match the CraftCalibratedSculkSensor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCampfire.java",
     "kind": "differential",
     "behavior": "Match the CraftCampfire material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCandle.java",
     "kind": "differential",
     "behavior": "Match the CraftCandle material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCandleCake.java",
     "kind": "differential",
     "behavior": "Match the CraftCandleCake material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCarrot.java",
     "kind": "differential",
     "behavior": "Match the CraftCarrot material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCarvedPumpkin.java",
     "kind": "differential",
     "behavior": "Match the CraftCarvedPumpkin material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCaveVines.java",
     "kind": "differential",
     "behavior": "Match the CraftCaveVines material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCaveVinesPlant.java",
     "kind": "differential",
     "behavior": "Match the CraftCaveVinesPlant material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCeilingHangingSign.java",
     "kind": "differential",
     "behavior": "Match the CraftCeilingHangingSign material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChain.java",
     "kind": "differential",
     "behavior": "Match the CraftChain material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChest.java",
     "kind": "differential",
     "behavior": "Match the CraftChest material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChiseledBookShelf.java",
     "kind": "differential",
     "behavior": "Match the CraftChiseledBookShelf material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChorusFlower.java",
     "kind": "differential",
     "behavior": "Match the CraftChorusFlower material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftChorusPlant.java",
     "kind": "differential",
     "behavior": "Match the CraftChorusPlant material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCocoa.java",
     "kind": "differential",
     "behavior": "Match the CraftCocoa material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCommandBlock.java",
     "kind": "differential",
     "behavior": "Match the CraftCommandBlock material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftComparator.java",
     "kind": "differential",
     "behavior": "Match the CraftComparator material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftComposter.java",
     "kind": "differential",
     "behavior": "Match the CraftComposter material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftConduit.java",
     "kind": "differential",
     "behavior": "Match the CraftConduit material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperBulb.java",
     "kind": "differential",
     "behavior": "Match the CraftCopperBulb material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperChest.java",
     "kind": "differential",
     "behavior": "Match the CraftCopperChest material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCopperGolemStatue.java",
     "kind": "differential",
     "behavior": "Match the CraftCopperGolemStatue material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralFan.java",
     "kind": "differential",
     "behavior": "Match the CraftCoralFan material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralPlant.java",
     "kind": "differential",
     "behavior": "Match the CraftCoralPlant material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCoralWallFan.java",
     "kind": "differential",
     "behavior": "Match the CraftCoralWallFan material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCrafter.java",
     "kind": "differential",
     "behavior": "Match the CraftCrafter material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCreakingHeart.java",
     "kind": "differential",
     "behavior": "Match the CraftCreakingHeart material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftCrop.java",
     "kind": "differential",
     "behavior": "Match the CraftCrop material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDaylightDetector.java",
     "kind": "differential",
     "behavior": "Match the CraftDaylightDetector material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDecoratedPot.java",
     "kind": "differential",
     "behavior": "Match the CraftDecoratedPot material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDetectorRail.java",
     "kind": "differential",
     "behavior": "Match the CraftDetectorRail material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDispenser.java",
     "kind": "differential",
     "behavior": "Match the CraftDispenser material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDoor.java",
     "kind": "differential",
     "behavior": "Match the CraftDoor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDoublePlant.java",
     "kind": "differential",
     "behavior": "Match the CraftDoublePlant material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDriedGhast.java",
     "kind": "differential",
     "behavior": "Match the CraftDriedGhast material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftDropper.java",
     "kind": "differential",
     "behavior": "Match the CraftDropper material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEndPortalFrame.java",
     "kind": "differential",
     "behavior": "Match the CraftEndPortalFrame material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEndRod.java",
     "kind": "differential",
     "behavior": "Match the CraftEndRod material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftEnderChest.java",
     "kind": "differential",
     "behavior": "Match the CraftEnderChest material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFarmland.java",
     "kind": "differential",
     "behavior": "Match the CraftFarmland material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFence.java",
     "kind": "differential",
     "behavior": "Match the CraftFence material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFenceGate.java",
     "kind": "differential",
     "behavior": "Match the CraftFenceGate material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFire.java",
     "kind": "differential",
     "behavior": "Match the CraftFire material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFlowerBed.java",
     "kind": "differential",
     "behavior": "Match the CraftFlowerBed material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFrostedIce.java",
     "kind": "differential",
     "behavior": "Match the CraftFrostedIce material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftFurnace.java",
     "kind": "differential",
     "behavior": "Match the CraftFurnace material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGlazedTerracotta.java",
     "kind": "differential",
     "behavior": "Match the CraftGlazedTerracotta material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGlowLichen.java",
     "kind": "differential",
     "behavior": "Match the CraftGlowLichen material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGrass.java",
     "kind": "differential",
     "behavior": "Match the CraftGrass material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftGrindstone.java",
     "kind": "differential",
     "behavior": "Match the CraftGrindstone material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHangingMoss.java",
     "kind": "differential",
     "behavior": "Match the CraftHangingMoss material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHangingRoots.java",
     "kind": "differential",
     "behavior": "Match the CraftHangingRoots material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHay.java",
     "kind": "differential",
     "behavior": "Match the CraftHay material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHeavyCore.java",
     "kind": "differential",
     "behavior": "Match the CraftHeavyCore material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHopper.java",
     "kind": "differential",
     "behavior": "Match the CraftHopper material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftHugeMushroom.java",
     "kind": "differential",
     "behavior": "Match the CraftHugeMushroom material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftInfestedRotatedPillar.java",
     "kind": "differential",
     "behavior": "Match the CraftInfestedRotatedPillar material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftIronBars.java",
     "kind": "differential",
     "behavior": "Match the CraftIronBars material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftJigsaw.java",
     "kind": "differential",
     "behavior": "Match the CraftJigsaw material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftJukebox.java",
     "kind": "differential",
     "behavior": "Match the CraftJukebox material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftKelp.java",
     "kind": "differential",
     "behavior": "Match the CraftKelp material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLadder.java",
     "kind": "differential",
     "behavior": "Match the CraftLadder material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLantern.java",
     "kind": "differential",
     "behavior": "Match the CraftLantern material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLayeredCauldron.java",
     "kind": "differential",
     "behavior": "Match the CraftLayeredCauldron material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLeafLitter.java",
     "kind": "differential",
     "behavior": "Match the CraftLeafLitter material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLeaves.java",
     "kind": "differential",
     "behavior": "Match the CraftLeaves material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLectern.java",
     "kind": "differential",
     "behavior": "Match the CraftLectern material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLever.java",
     "kind": "differential",
     "behavior": "Match the CraftLever material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLight.java",
     "kind": "differential",
     "behavior": "Match the CraftLight material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLightningRod.java",
     "kind": "differential",
     "behavior": "Match the CraftLightningRod material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLiquid.java",
     "kind": "differential",
     "behavior": "Match the CraftLiquid material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftLoom.java",
     "kind": "differential",
     "behavior": "Match the CraftLoom material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangroveLeaves.java",
     "kind": "differential",
     "behavior": "Match the CraftMangroveLeaves material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangrovePropagule.java",
     "kind": "differential",
     "behavior": "Match the CraftMangrovePropagule material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMangroveRoots.java",
     "kind": "differential",
     "behavior": "Match the CraftMangroveRoots material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMossyCarpet.java",
     "kind": "differential",
     "behavior": "Match the CraftMossyCarpet material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMovingPiston.java",
     "kind": "differential",
     "behavior": "Match the CraftMovingPiston material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMultiface.java",
     "kind": "differential",
     "behavior": "Match the CraftMultiface material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftMycelium.java",
     "kind": "differential",
     "behavior": "Match the CraftMycelium material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNetherPortal.java",
     "kind": "differential",
     "behavior": "Match the CraftNetherPortal material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNetherWart.java",
     "kind": "differential",
     "behavior": "Match the CraftNetherWart material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftNoteBlock.java",
     "kind": "differential",
     "behavior": "Match the CraftNoteBlock material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftObserver.java",
     "kind": "differential",
     "behavior": "Match the CraftObserver material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPiglinWallSkull.java",
     "kind": "differential",
     "behavior": "Match the CraftPiglinWallSkull material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPistonBase.java",
     "kind": "differential",
     "behavior": "Match the CraftPistonBase material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPistonHead.java",
     "kind": "differential",
     "behavior": "Match the CraftPistonHead material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPitcherCrop.java",
     "kind": "differential",
     "behavior": "Match the CraftPitcherCrop material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPlayerHead.java",
     "kind": "differential",
     "behavior": "Match the CraftPlayerHead material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPlayerWallHead.java",
     "kind": "differential",
     "behavior": "Match the CraftPlayerWallHead material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPointedDripstone.java",
     "kind": "differential",
     "behavior": "Match the CraftPointedDripstone material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPotato.java",
     "kind": "differential",
     "behavior": "Match the CraftPotato material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPotentSulfur.java",
     "kind": "differential",
     "behavior": "Match the CraftPotentSulfur material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPoweredRail.java",
     "kind": "differential",
     "behavior": "Match the CraftPoweredRail material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftPressurePlate.java",
     "kind": "differential",
     "behavior": "Match the CraftPressurePlate material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRail.java",
     "kind": "differential",
     "behavior": "Match the CraftRail material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedStoneOre.java",
     "kind": "differential",
     "behavior": "Match the CraftRedStoneOre material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneLamp.java",
     "kind": "differential",
     "behavior": "Match the CraftRedstoneLamp material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneTorch.java",
     "kind": "differential",
     "behavior": "Match the CraftRedstoneTorch material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneWallTorch.java",
     "kind": "differential",
     "behavior": "Match the CraftRedstoneWallTorch material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRedstoneWire.java",
     "kind": "differential",
     "behavior": "Match the CraftRedstoneWire material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRepeater.java",
     "kind": "differential",
     "behavior": "Match the CraftRepeater material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRespawnAnchor.java",
     "kind": "differential",
     "behavior": "Match the CraftRespawnAnchor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftRotatedPillar.java",
     "kind": "differential",
     "behavior": "Match the CraftRotatedPillar material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSapling.java",
     "kind": "differential",
     "behavior": "Match the CraftSapling material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftScaffolding.java",
     "kind": "differential",
     "behavior": "Match the CraftScaffolding material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkCatalyst.java",
     "kind": "differential",
     "behavior": "Match the CraftSculkCatalyst material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkSensor.java",
     "kind": "differential",
     "behavior": "Match the CraftSculkSensor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkShrieker.java",
     "kind": "differential",
     "behavior": "Match the CraftSculkShrieker material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSculkVein.java",
     "kind": "differential",
     "behavior": "Match the CraftSculkVein material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSeaPickle.java",
     "kind": "differential",
     "behavior": "Match the CraftSeaPickle material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShelf.java",
     "kind": "differential",
     "behavior": "Match the CraftShelf material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShelfMushroom.java",
     "kind": "differential",
     "behavior": "Match the CraftShelfMushroom material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftShulkerBox.java",
     "kind": "differential",
     "behavior": "Match the CraftShulkerBox material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSkull.java",
     "kind": "differential",
     "behavior": "Match the CraftSkull material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSlab.java",
     "kind": "differential",
     "behavior": "Match the CraftSlab material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSmallDripleaf.java",
     "kind": "differential",
     "behavior": "Match the CraftSmallDripleaf material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSmoker.java",
     "kind": "differential",
     "behavior": "Match the CraftSmoker material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnifferEgg.java",
     "kind": "differential",
     "behavior": "Match the CraftSnifferEgg material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnowLayer.java",
     "kind": "differential",
     "behavior": "Match the CraftSnowLayer material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSnowy.java",
     "kind": "differential",
     "behavior": "Match the CraftSnowy material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStainedGlassPane.java",
     "kind": "differential",
     "behavior": "Match the CraftStainedGlassPane material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStair.java",
     "kind": "differential",
     "behavior": "Match the CraftStair material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStandingSign.java",
     "kind": "differential",
     "behavior": "Match the CraftStandingSign material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStem.java",
     "kind": "differential",
     "behavior": "Match the CraftStem material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStonecutter.java",
     "kind": "differential",
     "behavior": "Match the CraftStonecutter material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStrawBed.java",
     "kind": "differential",
     "behavior": "Match the CraftStrawBed material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftStructureBlock.java",
     "kind": "differential",
     "behavior": "Match the CraftStructureBlock material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSugarCane.java",
     "kind": "differential",
     "behavior": "Match the CraftSugarCane material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSulfurSpike.java",
     "kind": "differential",
     "behavior": "Match the CraftSulfurSpike material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftSweetBerryBush.java",
     "kind": "differential",
     "behavior": "Match the CraftSweetBerryBush material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTallFlower.java",
     "kind": "differential",
     "behavior": "Match the CraftTallFlower material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTallSeagrass.java",
     "kind": "differential",
     "behavior": "Match the CraftTallSeagrass material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTarget.java",
     "kind": "differential",
     "behavior": "Match the CraftTarget material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTestBlock.java",
     "kind": "differential",
     "behavior": "Match the CraftTestBlock material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTintedParticleLeaves.java",
     "kind": "differential",
     "behavior": "Match the CraftTintedParticleLeaves material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTnt.java",
     "kind": "differential",
     "behavior": "Match the CraftTnt material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTorchflowerCrop.java",
     "kind": "differential",
     "behavior": "Match the CraftTorchflowerCrop material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrapDoor.java",
     "kind": "differential",
     "behavior": "Match the CraftTrapDoor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrappedChest.java",
     "kind": "differential",
     "behavior": "Match the CraftTrappedChest material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTrialSpawner.java",
     "kind": "differential",
     "behavior": "Match the CraftTrialSpawner material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTripWire.java",
     "kind": "differential",
     "behavior": "Match the CraftTripWire material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTripWireHook.java",
     "kind": "differential",
     "behavior": "Match the CraftTripWireHook material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTurtleEgg.java",
     "kind": "differential",
     "behavior": "Match the CraftTurtleEgg material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftTwistingVines.java",
     "kind": "differential",
     "behavior": "Match the CraftTwistingVines material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftUntintedParticleLeaves.java",
     "kind": "differential",
     "behavior": "Match the CraftUntintedParticleLeaves material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftVault.java",
     "kind": "differential",
     "behavior": "Match the CraftVault material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftVine.java",
     "kind": "differential",
     "behavior": "Match the CraftVine material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWall.java",
     "kind": "differential",
     "behavior": "Match the CraftWall material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallBanner.java",
     "kind": "differential",
     "behavior": "Match the CraftWallBanner material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallHangingSign.java",
     "kind": "differential",
     "behavior": "Match the CraftWallHangingSign material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallSign.java",
     "kind": "differential",
     "behavior": "Match the CraftWallSign material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallSkull.java",
     "kind": "differential",
     "behavior": "Match the CraftWallSkull material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWallTorch.java",
     "kind": "differential",
     "behavior": "Match the CraftWallTorch material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWaterloggedTransparent.java",
     "kind": "differential",
     "behavior": "Match the CraftWaterloggedTransparent material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperBars.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperBars material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperBulb.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperBulb material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperChain.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperChain material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperChest.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperChest material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperDoor.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperDoor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperGolemStatue.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperGolemStatue material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperGrate.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperGrate material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperSlab.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperSlab material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperStair.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperStair material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringCopperTrapDoor.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringCopperTrapDoor material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringLantern.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringLantern material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeatheringLightningRod.java",
     "kind": "differential",
     "behavior": "Match the CraftWeatheringLightningRod material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeepingVines.java",
     "kind": "differential",
     "behavior": "Match the CraftWeepingVines material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWeightedPressurePlate.java",
     "kind": "differential",
     "behavior": "Match the CraftWeightedPressurePlate material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWitherSkull.java",
     "kind": "differential",
     "behavior": "Match the CraftWitherSkull material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/generated/java/org/bukkit/craftbukkit/block/impl/CraftWitherWallSkull.java",
     "kind": "differential",
     "behavior": "Match the CraftWitherWallSkull material bindings, direct interfaces, default states and property domains against a pinned Java catalog fingerprint.",
-    "test": "src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_block_data/tests.rs#pinned_class_material_property_and_interface_catalog"
   },
   {
     "source": "paper-server/src/log4jPlugins/java/io/papermc/paper/console/StripANSIConverter.java",
@@ -10323,7 +10323,7 @@
     "source": "paper-server/src/log4jPlugins/java/io/papermc/paper/console/StripANSIConverter.java",
     "kind": "unit",
     "behavior": "Strip the Java escape pattern from the new suffix and retain an incomplete escape and nonmatching control sequences.",
-    "test": "src/craftbukkit_misc/strip_ansi.rs#removes_exact_java_pattern_and_keeps_unterminated_suffix"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_misc/strip_ansi.rs#removes_exact_java_pattern_and_keeps_unterminated_suffix"
   },
   {
     "source": "paper-server/src/main/java/ca/spottedleaf/moonrise/common/util/MoonriseCommon.java",
@@ -10383,7 +10383,7 @@
     "source": "paper-server/src/main/java/io/papermc/paper/registry/PaperRegistryAccess.java",
     "kind": "unit",
     "behavior": "Distinguish unknown, delayed and published registry lookups.",
-    "test": "src/paper_registry_commands/tests.rs#access_distinguishes_unknown_delayed_and_loaded"
+    "test": "crates/rustolia-compat-models/src/paper_registry_commands/tests.rs#access_distinguishes_unknown_delayed_and_loaded"
   },
   {
     "source": "paper-server/src/main/java/io/papermc/paper/threadedregions/scheduler/FoliaGlobalRegionScheduler.java",
@@ -10413,13 +10413,13 @@
     "source": "paper-server/src/main/java/org/bukkit/craftbukkit/entity/CraftPlayer.java",
     "kind": "integration",
     "behavior": "Validate player teleport input and schedule the destination on its owner.",
-    "test": "src/craftbukkit_entity_nz/tests.rs#player_teleport_validates_and_schedules_an_owned_destination"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_entity_nz/tests.rs#player_teleport_validates_and_schedules_an_owned_destination"
   },
   {
     "source": "paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryDoubleChest.java",
     "kind": "unit",
     "behavior": "Expose both halves of a double chest through the same backing slots used by its iterator.",
-    "test": "src/craftbukkit_inventory/tests.rs#double_chest_and_iterator_share_backing_slots"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_inventory/tests.rs#double_chest_and_iterator_share_backing_slots"
   },
   {
     "source": "paper-server/src/main/java/org/bukkit/craftbukkit/inventory/CraftItemStack.java",
@@ -10449,7 +10449,7 @@
     "source": "paper-server/src/main/java/org/bukkit/craftbukkit/util/CraftChatMessage.java",
     "kind": "unit",
     "behavior": "Parse legacy color codes, RGB colors, resets and URL links into chat components.",
-    "test": "src/craftbukkit_core/util/chat.rs#parses_colors_hex_reset_and_links"
+    "test": "crates/rustolia-compat-models/src/craftbukkit_core/util/chat.rs#parses_colors_hex_reset_and_links"
   },
   {
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/MCDataConverter.java",
@@ -13287,31 +13287,31 @@
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCDataType.java",
     "kind": "unit",
     "behavior": "MCDataType runs structure converters in stable encoded-version order with replacements and selects the target walker floor bucket.",
-    "test": "src/dataconverter_core/registry.rs#mc_data_type_uses_stable_converter_order_and_target_walker_floor"
+    "test": "crates/rustolia-datafix/src/dataconverter_core/registry.rs#mc_data_type_uses_stable_converter_order_and_target_walker_floor"
   },
   {
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/IDDataType.java",
     "kind": "unit",
     "behavior": "IDDataType matches exact IDs after pre-hooks and locks per-ID walker dispatch after structure walkers run.",
-    "test": "src/dataconverter_core/registry.rs#id_data_type_matches_exact_ids_and_locks_walker_dispatch_after_structure_walk"
+    "test": "crates/rustolia-datafix/src/dataconverter_core/registry.rs#id_data_type_matches_exact_ids_and_locks_walker_dispatch_after_structure_walk"
   },
   {
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/DynamicDataType.java",
     "kind": "unit",
     "behavior": "DynamicDataType converts scalar values into maps and walks dynamic keys inside target structure hooks.",
-    "test": "src/dataconverter_core/registry.rs#dynamic_data_type_replaces_scalars_and_walks_keys_inside_target_hooks"
+    "test": "crates/rustolia-datafix/src/dataconverter_core/registry.rs#dynamic_data_type_replaces_scalars_and_walks_keys_inside_target_hooks"
   },
   {
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCValueType.java",
     "kind": "unit",
     "behavior": "MCValueType preserves unchanged values on None returns, runs post-hooks in registration order, and rejects walkers.",
-    "test": "src/dataconverter_core/registry.rs#mc_value_type_preserves_none_and_runs_post_hooks_in_registration_order"
+    "test": "crates/rustolia-datafix/src/dataconverter_core/registry.rs#mc_value_type_preserves_none_and_runs_post_hooks_in_registration_order"
   },
   {
     "source": "canvas-server/src/minecraft/java/ca/spottedleaf/dataconverter/minecraft/datatypes/MCTypeRegistry.java",
     "kind": "unit",
     "behavior": "MCTypeRegistry matches all 43 Canvas 26.3 fields, string IDs, datatype classes, declaration order, and exact lookups.",
-    "test": "src/dataconverter_core/registry.rs#mc_type_registry_matches_all_canvas_fields_names_and_classes"
+    "test": "crates/rustolia-datafix/src/dataconverter_core/registry.rs#mc_type_registry_matches_all_canvas_fields_names_and_classes"
   },
   {
     "source": "canvas-server/src/minecraft/java/net/minecraft/stats/ServerRecipeBook.java",

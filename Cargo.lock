@@ -1816,6 +1816,11 @@ dependencies = [
  "rsa",
  "rustls",
  "rustls-pki-types",
+ "rustolia-compat-models",
+ "rustolia-core",
+ "rustolia-datafix",
+ "rustolia-entity-models",
+ "rustolia-nbt",
  "rustolia-plugin-api",
  "rustolia-wasm-host",
  "serde",
@@ -1831,10 +1836,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustolia-compat-models"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hmac",
+ "md5",
+ "rsa",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "tempfile",
+]
+
+[[package]]
+name = "rustolia-core"
+version = "0.1.0"
+dependencies = [
+ "md5",
+]
+
+[[package]]
+name = "rustolia-datafix"
+version = "0.1.0"
+dependencies = [
+ "rustolia-nbt",
+ "serde_json",
+]
+
+[[package]]
+name = "rustolia-entity-models"
+version = "0.1.0"
+
+[[package]]
 name = "rustolia-jvm"
 version = "0.1.0"
 dependencies = [
  "rustolia",
+]
+
+[[package]]
+name = "rustolia-nbt"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -12,6 +12,11 @@ unsafe_code = "forbid"
 [workspace]
 members = [
     "parity/jvm",
+    "crates/rustolia-compat-models",
+    "crates/rustolia-core",
+    "crates/rustolia-datafix",
+    "crates/rustolia-entity-models",
+    "crates/rustolia-nbt",
     "crates/rustolia-plugin-api",
     "crates/rustolia-wasm-host",
     "examples/rust-plugins/hello-folia",
@@ -19,10 +24,20 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+rustolia-compat-models = { path = "crates/rustolia-compat-models" }
+rustolia-core = { path = "crates/rustolia-core" }
+rustolia-datafix = { path = "crates/rustolia-datafix" }
+rustolia-entity-models = { path = "crates/rustolia-entity-models" }
+rustolia-nbt = { path = "crates/rustolia-nbt" }
 rustolia-plugin-api = { path = "crates/rustolia-plugin-api" }
 rustolia-wasm-host = { path = "crates/rustolia-wasm-host" }
 
 [dependencies]
+rustolia-compat-models.workspace = true
+rustolia-core.workspace = true
+rustolia-datafix.workspace = true
+rustolia-entity-models.workspace = true
+rustolia-nbt.workspace = true
 rustolia-plugin-api.workspace = true
 rustolia-wasm-host.workspace = true
 ctrlc = { version = "3.5.4", features = ["termination"] }

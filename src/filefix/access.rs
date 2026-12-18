@@ -2,6 +2,7 @@
 
 mod chunk;
 pub use chunk::ChunkNbt;
+pub use rustolia_datafix::dataconverter_core::adapter::{DataFixer, DataType};
 
 use super::vfs::CopyOnWriteFileSystem;
 use crate::nbt::{self, Compound, Limits, Tag};
@@ -10,23 +11,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DataType {
-    Level,
-    Player,
-    SavedData(&'static str),
-    WorldGenSettings,
-    Chunk,
-    EntityChunk,
-    PoiChunk,
-}
-
-/// The versioned tag converters called by file fixes. Chunk kinds use the
-/// Canvas/Paper converter, with its context supplied in the `__context` tag.
-pub trait DataFixer {
-    fn update(&self, kind: DataType, tag: Tag, from: i32, to: i32) -> io::Result<Tag>;
-}
 
 pub(crate) fn update(
     fixer: &dyn DataFixer,

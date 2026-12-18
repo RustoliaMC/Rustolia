@@ -63,12 +63,6 @@ impl World {
         let mut stripes: Vec<_> = grid(center).map(stripe).collect();
         stripes.sort_unstable();
         stripes.dedup();
-        let lock = || {
-            stripes
-                .iter()
-                .map(|&i| self.files[i].read().unwrap())
-                .collect::<Vec<_>>()
-        };
         // Another view can move or disconnect during generation. Retain
         // these subscriptions until the incoming owner adds its own.
         let tiles = self.retained_tiles(center);
@@ -91,22 +85,28 @@ impl World {
             | Activation::Plugin { generate, .. } => generate,
             Activation::Forced => true,
         };
-        // A checkpoint can cover every lane's next tile. Defer staged
-        // requests before charging them so the pool can serve other stripes.
-        let mut guards = if permit.is_some() {
+        // Tile workers yield to checkpoints both on entry and after generation.
+        // Collect drops any partial set on contention. Synchronous view, plugin
+        // and forced activations retain their blocking contract.
+        let background = permit.is_some() || matches!(activation, Activation::Tile { .. });
+        let lock = || {
             stripes
                 .iter()
-                .map(|&i| match self.files[i].try_read() {
-                    Ok(guard) => Ok(guard),
-                    Err(TryLockError::WouldBlock) => {
-                        Err(io::Error::from(io::ErrorKind::WouldBlock))
+                .map(|&i| {
+                    if !background {
+                        return Ok(self.files[i].read().unwrap());
                     }
-                    Err(TryLockError::Poisoned(error)) => panic!("{error}"),
+                    match self.files[i].try_read() {
+                        Ok(guard) => Ok(guard),
+                        Err(TryLockError::WouldBlock) => {
+                            Err(io::Error::from(io::ErrorKind::WouldBlock))
+                        }
+                        Err(TryLockError::Poisoned(error)) => panic!("{error}"),
+                    }
                 })
-                .collect::<io::Result<Vec<_>>>()?
-        } else {
-            lock()
+                .collect::<io::Result<Vec<_>>>()
         };
+        let mut guards = lock()?;
         if cancelled() || self.live.is_stopped() {
             return Ok(None);
         }
@@ -127,6 +127,8 @@ impl World {
             }
         }
         let mut regions = LoadRegions::new();
+        // Only native entries imply FULL. Decode Java records during the
+        // probe to preserve unfinished columns and external stream protections.
         let split_saved = permit.is_some() && !self.save.is_copy();
         let (saved, probe) = if split_saved {
             self.save.split_saved_columns(&disk, &mut regions)?
@@ -209,7 +211,7 @@ impl World {
             // A writer or overlapping window could have published while
             // these columns generated. Disk takes precedence over pristine
             // output. Live and dirty publications take precedence on attach.
-            guards = lock();
+            guards = lock()?;
             if cancelled() || self.live.is_stopped() {
                 return Ok(None);
             }
@@ -304,6 +306,29 @@ mod tests {
             "minecraft:air"
         );
         assert!(world.dirty.pending(leading).is_some());
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn tile_reservations_yield_to_checkpoints_with_or_without_admission() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let (world, executor) = World::open(directory.path(), TickRate::default())?;
+        let center = ChunkPos::new(0, 0);
+        let budget = streaming::Budget::new(crate::config::ChunkDelivery::default());
+        let permit = budget.permit(center, 32);
+        let last = grid(center).map(stripe).max().unwrap();
+        let writer = world.files[last].lock().unwrap();
+        for admission in [None, Some(&permit)] {
+            let result = world.full_tile(center, true, admission, || false);
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+            assert!(world.cached_tile(center).is_none());
+            for i in grid(center).map(stripe).filter(|&i| i != last) {
+                assert!(world.files[i].0.try_write().is_ok());
+            }
+        }
+        drop(writer);
+        assert!(world.full_tile(center, true, None, || false)?.is_some());
         executor.shutdown().unwrap();
         Ok(())
     }

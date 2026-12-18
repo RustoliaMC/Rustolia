@@ -12,14 +12,14 @@ pub mod books;
 pub use play::boss;
 pub mod brewing;
 pub mod bstats;
-pub mod bukkit_api_block_data;
-pub mod bukkit_api_blocks;
-pub mod bukkit_api_core;
-pub mod bukkit_api_entity;
-pub mod bukkit_api_events;
-pub mod bukkit_api_inventory;
-pub mod bukkit_api_misc;
-pub mod bukkit_api_systems;
+pub use rustolia_compat_models::{
+    bukkit_api_block_data, bukkit_api_blocks, bukkit_api_core, bukkit_api_entity,
+    bukkit_api_events, bukkit_api_inventory, bukkit_api_misc, bukkit_api_systems,
+    craftbukkit_block_data, craftbukkit_core, craftbukkit_entity_am, craftbukkit_entity_nz,
+    craftbukkit_inventory, craftbukkit_misc, paper_api_events, paper_api_legacy,
+    paper_api_plugin_cmd, paper_api_registry, paper_api_surfaces, paper_destroystokyo_blocks,
+    paper_registry_commands,
+};
 pub mod canvas_runtime;
 pub mod canvas_vendor_api;
 pub mod chat;
@@ -35,26 +35,16 @@ pub mod components;
 pub mod config;
 pub mod consumption;
 pub mod core_math;
-pub mod craftbukkit_block_data;
-pub mod craftbukkit_core;
-pub mod craftbukkit_entity_am;
-pub mod craftbukkit_entity_nz;
-pub mod craftbukkit_inventory;
-pub mod craftbukkit_misc;
 pub mod crafting;
 mod crypto;
 pub mod data;
 pub mod data_core;
 pub mod data_worldgen_loot;
-pub mod dataconverter_core;
-pub mod dataconverter_v2000;
-pub mod dataconverter_v3500;
-pub mod dataconverter_v99;
-pub mod datafix_fixes_ae;
-pub mod datafix_fixes_eo;
-pub mod datafix_fixes_oz;
-pub mod datafix_schemas_legacy;
-pub mod datafix_schemas_modern;
+pub use rustolia_datafix::{
+    dataconverter_core, dataconverter_v99, dataconverter_v2000, dataconverter_v3500,
+    datafix_fixes_ae, datafix_fixes_eo, datafix_fixes_oz, datafix_schemas_legacy,
+    datafix_schemas_modern,
+};
 pub mod datapack;
 pub mod dialog;
 mod difficulty;
@@ -64,11 +54,10 @@ pub mod enchanting;
 pub mod enchantment_system;
 pub mod enchantments;
 pub mod entity;
-pub mod entity_ai_behaviors;
-pub mod entity_ai_core;
-pub mod entity_animals_variants;
-pub mod entity_combat_vehicles;
-pub mod entity_core;
+pub use rustolia_entity_models::{
+    entity_ai_behaviors, entity_ai_core, entity_animals_variants, entity_combat_vehicles,
+    entity_core,
+};
 pub mod environment_attributes;
 pub mod experience;
 pub mod filefix;
@@ -79,7 +68,7 @@ pub mod gametest;
 pub mod generation;
 pub mod global;
 pub mod grindstone;
-pub mod holder;
+pub use rustolia_core::{holder, noise, random, region, tick, ticket};
 pub mod hopper;
 pub mod item_behaviors_inventory;
 pub mod item_components_crafting;
@@ -94,21 +83,13 @@ pub mod maps;
 pub mod menu;
 mod mobs;
 pub mod moonrise_paper;
-pub mod nbt;
+pub use rustolia_nbt as nbt;
 pub mod nbt_tags_server;
 pub mod network_core;
-pub mod noise;
 pub mod packs;
-pub mod paper_api_events;
-pub mod paper_api_legacy;
-pub mod paper_api_plugin_cmd;
-pub mod paper_api_registry;
-pub mod paper_api_surfaces;
 pub mod paper_components_moonrise;
 pub mod paper_config_runtime;
-pub mod paper_destroystokyo_blocks;
 pub mod paper_plugin_lifecycle;
-pub mod paper_registry_commands;
 pub mod paper_server_runtime;
 pub mod phys;
 pub mod physics;
@@ -122,9 +103,7 @@ pub mod properties;
 pub mod protocol;
 pub mod protocol_game;
 pub mod queue;
-pub mod random;
 mod redstone;
-pub mod region;
 pub mod registry;
 pub mod rust_plugins;
 pub mod scheduler;
@@ -140,8 +119,6 @@ pub mod targeting;
 pub mod task;
 pub mod terrain;
 mod thrown;
-pub mod tick;
-pub mod ticket;
 pub mod trading;
 pub mod triggers;
 pub mod util_core;
