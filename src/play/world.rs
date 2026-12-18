@@ -398,6 +398,7 @@ pub struct WorldAccess {
     mobs: Weak<std::sync::OnceLock<mobs::Simulation>>,
     ground: Weak<std::sync::OnceLock<ground::Ground>>,
     liquid: Weak<std::sync::OnceLock<liquid::Simulation>>,
+    circuit: Weak<OnceLock<circuit::Simulation>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -620,7 +621,17 @@ impl WorldAccess {
 
     /// Edit a resident column synchronously on its tick owner.
     pub fn plugin_set_block(&self, pos: [i32; 3], state_id: u32) -> Result<bool, PluginBlockError> {
-        self.plugin_edit_block(pos, state_id, None)
+        self.plugin_set_block_with_physics(pos, state_id, false)
+    }
+
+    /// Notify resident neighbors synchronously on the editing region when requested.
+    pub fn plugin_set_block_with_physics(
+        &self,
+        pos: [i32; 3],
+        state_id: u32,
+        physics: bool,
+    ) -> Result<bool, PluginBlockError> {
+        self.plugin_edit(pos, state_id, None, physics)
     }
 
     /// A slot edit preserves other slots. A bulk edit publishes all slots together.
@@ -647,9 +658,19 @@ impl WorldAccess {
 
     fn plugin_edit_block(
         &self,
+        pos: [i32; 3],
+        state_id: u32,
+        inventory: Option<PluginContainerEdit>,
+    ) -> Result<bool, PluginBlockError> {
+        self.plugin_edit(pos, state_id, inventory, false)
+    }
+
+    fn plugin_edit(
+        &self,
         pos @ [x, y, z]: [i32; 3],
         state_id: u32,
         inventory: Option<PluginContainerEdit>,
+        physics: bool,
     ) -> Result<bool, PluginBlockError> {
         use crate::chunk_wire::ChunkIds;
         use crate::nbt::Tag;
@@ -672,13 +693,16 @@ impl WorldAccess {
         }
 
         let owner = self.live.local_data_owner().ok_or(Unavailable)?;
-        let store = self
-            .chunk_stores
-            .lock()
-            .unwrap()
+        let stores = if physics {
+            self.chunk_stores.try_lock().map_err(|_| Unavailable)?
+        } else {
+            self.chunk_stores.lock().unwrap()
+        };
+        let store = stores
             .get(&owner)
             .and_then(Weak::upgrade)
             .ok_or(Unavailable)?;
+        drop(stores);
         // Callbacks inside a terrain transaction cannot re-enter its store.
         let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
         let allow_mounted_write = self.in_place_java && inventory.is_none();
@@ -805,8 +829,59 @@ impl WorldAccess {
             if slots_changed {
                 loaded.container_changed(pos);
             }
+            if physics && block_changed {
+                // Mounted columns skip ordinary farm notifications in broadcast.
+                if loaded.copied {
+                    loaded.farm.notify(pos, old, &new);
+                }
+                self.plugin_physics(&mut chunks, pos, old_id, &new)
+                    .map_err(|_| Unavailable)?;
+            }
         }
         Ok(wrote_inventory || block_changed)
+    }
+
+    // Chunks is the current worker's region store. Never acquire a neighbor's
+    // store or request missing columns while publishing an edit.
+    fn plugin_physics(
+        &self,
+        chunks: &mut Chunks,
+        pos: [i32; 3],
+        old: u32,
+        state: &BlockState,
+    ) -> io::Result<()> {
+        let ground = self.ground.upgrade();
+        let Some(ground) = ground.as_ref().and_then(|slot| slot.get()) else {
+            return Ok(());
+        };
+        let liquid = self.liquid.upgrade();
+        let flow = liquid.as_ref().and_then(|slot| slot.get());
+        if let Some(flow) = flow {
+            flow.notify(chunks, ground, pos)?;
+        }
+        if let Some(circuit) = self.circuit.upgrade()
+            && let Some(power) = circuit.get()
+        {
+            power.notify(chunks, ground, pos, Some(old))?;
+            power.support_loss(chunks, ground, pos, old)?;
+            power.placed(chunks, ground, pos, state)?;
+            if let Some(mobs) = self.mobs.upgrade()
+                && let Some(sim) = mobs.get()
+            {
+                // Publication queued shapes, including gravity at and above pos.
+                farming::flush_scheduled(chunks, power, sim, ground, flow)?;
+            } else {
+                let [x, y, z] = pos;
+                let loaded = chunks.get_mut(&ChunkPos::new(x >> 4, z >> 4)).unwrap();
+                for y in [y, y + 1] {
+                    let block = loaded.chunk.read().unwrap().block(x, y, z).cloned();
+                    if let Some(block) = block.filter(farming::gravity::grain) {
+                        loaded.schedule([x, y, z], &block.name().to_string_lossy(), 2, 0, power)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Publish an entity synchronously in a resident column on its tick owner.
@@ -1183,7 +1258,39 @@ impl WorldAccess {
     }
 }
 
+// Shared by the resident columns so callbacks follow region splits and merges.
+struct RegionEvents {
+    world: crate::level::BuiltinDimension,
+    damage: Option<MobDamageEvents>,
+    lifecycle: Option<ChunkLifecycleEvents>,
+}
+
+impl RegionEvents {
+    fn new(world: crate::level::BuiltinDimension, settings: &PlaySettings) -> Option<Arc<Self>> {
+        (settings.mob_damage_events.is_some() || settings.chunk_lifecycle_events.is_some()).then(
+            || {
+                Arc::new(Self {
+                    world,
+                    damage: settings.mob_damage_events.clone(),
+                    lifecycle: settings.chunk_lifecycle_events.clone(),
+                })
+            },
+        )
+    }
+
+    fn chunk(&self, chunk: ChunkPos, loaded: bool) {
+        if let Some(handler) = &self.lifecycle {
+            handler(ChunkLifecycleEvent {
+                world: self.world,
+                chunk,
+                loaded,
+            });
+        }
+    }
+}
+
 struct Loaded {
+    events: Option<Arc<RegionEvents>>,
     registry: Option<Arc<RegistrySnapshot>>,
     editable: bool,
     copied: bool,
@@ -1625,6 +1732,8 @@ pub(super) struct World {
     pub difficulty: Option<Arc<crate::difficulty::SavedDifficulty>>,
     pub difficulty_events: Option<super::DifficultyEvents>,
     pub events: Option<BlockEvents>,
+    region_events: Option<Arc<RegionEvents>>,
+    block_from_to_events: Option<BlockFromToEvents>,
     pub break_events: Option<BreakEvents>,
     pub block_drop_events: Option<BlockDropEvents>,
     pub block_multi_place_events: Option<BlockMultiPlaceEvents>,
@@ -1939,6 +2048,7 @@ impl World {
                 } else {
                     None
                 };
+                let mut unloaded = Vec::new();
                 chunks.retain_views(live, &published, |&key, value| {
                     if tick.runs_game_elements {
                         value.recheck_lids(key, live);
@@ -1955,9 +2065,17 @@ impl World {
                         // Dormant holders retain tick queues only. A lid's
                         // transient shape cannot outlive the loaded instance.
                         value.lids.clear();
+                        if let Some(events) = &value.events
+                            && events.lifecycle.is_some()
+                        {
+                            unloaded.push((key, events.clone()));
+                        }
                     }
                     retained
                 });
+                for (key, events) in unloaded {
+                    events.chunk(key, false);
+                }
                 if tick.runs_game_elements
                     && let Some(ground) = items.get()
                 {
@@ -2276,6 +2394,8 @@ impl World {
                 difficulty: None,
                 difficulty_events: None,
                 events: None,
+                region_events: RegionEvents::new(save.dimension(), settings),
+                block_from_to_events: settings.block_from_to_events.clone(),
                 break_events: None,
                 block_drop_events: None,
                 block_multi_place_events: None,
@@ -2350,6 +2470,11 @@ impl World {
         ))
     }
 
+    pub(super) fn install_engine_events(&mut self, settings: &PlaySettings) {
+        self.region_events = RegionEvents::new(self.dimension(), settings);
+        self.block_from_to_events = settings.block_from_to_events.clone();
+    }
+
     pub fn access(&self) -> WorldAccess {
         WorldAccess {
             world: self.weak.get().cloned().unwrap_or_default(),
@@ -2379,6 +2504,7 @@ impl World {
             mobs: Arc::downgrade(&self.mobs),
             ground: Arc::downgrade(&self.ground),
             liquid: Arc::downgrade(&self.liquid),
+            circuit: Arc::downgrade(&self.circuit),
         }
     }
 
@@ -3096,6 +3222,7 @@ impl World {
             Activation::Plugin { priority, .. } => RequestMode::FullColumn(priority),
         };
         let active_tiles = self.active_tiles.clone();
+        let events = self.region_events.clone();
         self.dispatch(center, mode, move |chunks| {
             if let Some(sim) = residents.get() {
                 sim.activate(chunks, population, &prepared);
@@ -3103,11 +3230,17 @@ impl World {
             }
             let mut index = index.lock().unwrap();
             index.retain(|_, handle| handle.strong_count() > 0);
+            let mut activated = Vec::new();
             for prepared in prepared {
                 let pos = prepared.data.pos();
                 let (circuit, liquid, gateways, lightning_tick) = chunks.resume(pos);
-                let fresh_poi = first_poi.contains(&pos) && !chunks.contains_key(&pos);
-                let loaded = chunks.entry(pos).or_insert_with(|| Loaded {
+                let entry = chunks.entry(pos);
+                let fresh = matches!(&entry, std::collections::hash_map::Entry::Vacant(_));
+                if fresh && events.as_ref().is_some_and(|e| e.lifecycle.is_some()) {
+                    activated.push(pos);
+                }
+                let loaded = entry.or_insert_with(|| Loaded {
+                    events: events.clone(),
                     registry: registry.clone(),
                     editable: prepared.editable,
                     copied,
@@ -3138,7 +3271,9 @@ impl World {
                     liquid,
                     watchers: Vec::new(),
                 });
-                if fresh_poi || matches!(activation, Activation::Plugin { fresh: true, .. }) {
+                if (fresh && first_poi.contains(&pos))
+                    || matches!(activation, Activation::Plugin { fresh: true, .. })
+                {
                     dirty.mark(pos, loaded);
                 }
             }
@@ -3159,6 +3294,11 @@ impl World {
                 }
             }
             drop(index);
+            if let Some(events) = &events {
+                for pos in activated {
+                    events.chunk(pos, true);
+                }
+            }
             if !matches!(activation, Activation::Plugin { .. })
                 && let Some((liquid, ground, live)) = promotion
                 && let (Some(flow), Some(ground)) = (liquid.get(), ground.get())
@@ -5280,4 +5420,90 @@ impl World {
         }
         Ok(reply)
     }
+}
+
+#[test]
+fn chunk_lifecycle_tracks_residency_across_overlapping_views() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (send, recv) = mpsc::channel();
+    let settings = PlaySettings {
+        chunk_lifecycle_events: Some(Arc::new(move |event| {
+            if event.chunk == CENTER {
+                let _ = send.send((event.world, event.loaded, TickWorld::is_worker()));
+            }
+        })),
+        ..PlaySettings::default()
+    };
+    let (world, executor) = World::configured(root.path(), &settings)?;
+    let (first, _) = world.watch(CENTER)?;
+    let (second, _) = world.watch(ChunkPos::new(CENTER.x + 1, CENTER.z))?;
+    let next = || {
+        recv.recv_timeout(Duration::from_secs(10))
+            .map_err(io::Error::other)
+    };
+    assert_eq!(next()?, (world.dimension(), true, true));
+    drop(first);
+    world.call(second.center, |_| ())?;
+    assert!(recv.try_recv().is_err());
+    // Keep a worker ticking without retaining the observed column.
+    let (outer, _) = world.watch(ChunkPos::new(
+        CENTER.x + i32::from(VIEW_RADIUS) + 1,
+        CENTER.z,
+    ))?;
+    drop(second);
+    assert_eq!(next()?, (world.dimension(), false, true));
+    drop(outer);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires vanilla registry snapshot"]
+fn plugin_physics_schedules_gravity_on_the_owner() -> io::Result<()> {
+    use crate::queue::{Priority, QueueKind};
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let sand = registry.default_block_state("minecraft:sand").unwrap();
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry,
+        Default::default(),
+        Default::default(),
+    )?;
+    world.install_circuit(false, 1_000_000, None);
+    let (view, _) = world.watch(CENTER)?;
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    world.call(CENTER, |_| ())?;
+    world.call(CENTER, |_| ())?;
+    let access = world.access();
+    let (send, recv) = mpsc::channel();
+    let _task = world
+        .live
+        .queue_task(CENTER, QueueKind::Chunk, Priority::Normal, move || {
+            let plain = access.plugin_set_block([38, 90, 40], sand);
+            let physics = access.plugin_set_block_with_physics([40, 90, 40], sand, true);
+            let _ = send.send((plain, physics));
+        })
+        .unwrap();
+    assert_eq!(
+        recv.recv_timeout(Duration::from_secs(10))
+            .map_err(io::Error::other)?,
+        (Ok(true), Ok(true))
+    );
+    let chunk = view.chunk(CENTER).unwrap();
+    let [crate::nbt::Tag::Compound(tick)] = chunk.block_ticks().unwrap() else {
+        panic!("expected one scheduled sand tick");
+    };
+    assert_eq!(tick.get("x"), Some(&crate::nbt::Tag::Int(40)));
+    assert_eq!(tick.get("t"), Some(&crate::nbt::Tag::Int(2)));
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }

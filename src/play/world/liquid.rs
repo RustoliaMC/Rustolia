@@ -65,8 +65,89 @@ pub(super) fn waterlogging_feedback(
     }
 }
 
+// Both scheduled ticks and generation post-processing use tick_with_form.
+// Keep the source tick until its staged placements have been approved.
+pub(super) struct FlowTables {
+    tables: Arc<Fluids>,
+    world: crate::level::BuiltinDimension,
+    events: Option<BlockFromToEvents>,
+}
+
+impl std::ops::Deref for FlowTables {
+    type Target = Arc<Fluids>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tables
+    }
+}
+
+impl FlowTables {
+    fn tick_with_form(
+        &self,
+        registry: &RegistrySnapshot,
+        settings: &FluidSettings,
+        tick: FluidTick,
+        random: &mut impl crate::random::RandomSource,
+        block: impl FnMut(i32, i32, i32) -> Option<u32>,
+        form: &impl Fn(crate::fluids::FluidChange, &[crate::fluids::FluidChange]) -> Option<u32>,
+    ) -> io::Result<FluidUpdate> {
+        let mut update = self
+            .tables
+            .tick_with_form(registry, settings, tick, random, block, form)?;
+        if let Some(handler) = &self.events {
+            filter_spread(&mut update, self.world, tick.pos, handler, |id| {
+                let Some(fluid) = self.tables.state(id) else {
+                    return Ok(None);
+                };
+                state(registry, self.tables.block(fluid)?).map(Some)
+            })?;
+        }
+        Ok(update)
+    }
+}
+
+fn filter_spread(
+    update: &mut FluidUpdate,
+    world: crate::level::BuiltinDimension,
+    from: [i32; 3],
+    handler: &BlockFromToEvents,
+    fluid: impl Fn(u32) -> io::Result<Option<BlockState>>,
+) -> io::Result<()> {
+    let mut blocked = Vec::new();
+    // The evaluator appends immediate hardening reactions after each placement,
+    // before evaluating the next direction. A veto also suppresses those edits.
+    let mut cancelled = false;
+    for change in &update.changes {
+        let to = change.pos;
+        if let Some(block) = fluid(change.new)? {
+            cancelled = to != from
+                && !handler(BlockFromToEvent {
+                    world,
+                    from,
+                    to,
+                    block,
+                });
+        }
+        if cancelled {
+            blocked.push(to);
+        }
+    }
+    // Remove dependent hardening, drops and ticks before any are published.
+    if !blocked.is_empty() {
+        update.changes.retain(|c| !blocked.contains(&c.pos));
+        update.washed.retain(|c| !blocked.contains(&c.pos));
+        if update.changes.is_empty() {
+            update.ticks.clear();
+        } else {
+            update.ticks.retain(|t| !blocked.contains(&t.pos));
+        }
+        update.fizz.retain(|p| !blocked.contains(p));
+    }
+    Ok(())
+}
+
 pub(super) struct Simulation {
-    pub(super) tables: Arc<Fluids>,
+    pub(super) tables: FlowTables,
     post_mode: Option<crate::config::FluidPostProcessingMode>,
     reload: Arc<reload::LiveConfig>,
     forms: Option<(Weak<TickWorld>, FormEvents)>,
@@ -335,7 +416,11 @@ impl World {
     ) {
         if !self.save.is_copy() || self.in_place_java() {
             let _ = self.liquid.set(Simulation {
-                tables: tables.for_dimension(self.dimension()),
+                tables: FlowTables {
+                    tables: tables.for_dimension(self.dimension()),
+                    world: self.dimension(),
+                    events: self.block_from_to_events.clone(),
+                },
                 post_mode: self.fluid_post_processing,
                 reload: self.reload.clone(),
                 forms: forms.map(|handler| (Arc::downgrade(&self.live), handler)),
@@ -611,6 +696,100 @@ mod tests {
     use crate::player_data::Item;
     use crate::registry::VANILLA_SNAPSHOT;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn cancelled_spread_preserves_the_target_and_allows_other_neighbors() -> io::Result<()> {
+        use crate::fluids::{FluidChange, FluidKind};
+        let from = [47, 64, 40];
+        let blocked = [48, 64, 40];
+        let allowed = [46, 64, 40];
+        let change = |pos| FluidChange {
+            pos,
+            old: 1,
+            new: 2,
+        };
+        let mut update = FluidUpdate {
+            changes: vec![
+                change(from),
+                change(blocked),
+                FluidChange {
+                    pos: [49, 64, 40],
+                    old: 3,
+                    new: 4,
+                },
+                change(allowed),
+            ],
+            washed: vec![change(blocked)],
+            ticks: vec![FluidTick::new(blocked, FluidKind::FlowingWater, 5)],
+            fizz: vec![blocked],
+        };
+        let handler: BlockFromToEvents = Arc::new(move |event| {
+            assert_eq!(event.from, from);
+            assert_ne!(event.to, from);
+            assert_eq!(*event.block.name(), "minecraft:water");
+            event.to != blocked
+        });
+        filter_spread(
+            &mut update,
+            crate::level::BuiltinDimension::Overworld,
+            from,
+            &handler,
+            |id| Ok((id == 2).then(|| BlockState::new("minecraft:water"))),
+        )?;
+        assert_eq!(update.changes, [change(from), change(allowed)]);
+        assert!(update.washed.is_empty() && update.ticks.is_empty() && update.fizz.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires vanilla registry and fluids snapshots"]
+    fn owner_veto_stops_downward_water_before_publication() -> io::Result<()> {
+        use crate::fluids::{FluidKind, VANILLA_FLUIDS};
+        const SOURCE: [i32; 3] = [40, 90, 40];
+        const BELOW: [i32; 3] = [40, 89, 40];
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+        let fluids = Arc::new(Fluids::load(VANILLA_FLUIDS, &registry)?);
+        let (send, recv) = mpsc::channel();
+        let settings = PlaySettings {
+            block_from_to_events: Some(Arc::new(move |event| {
+                let _ = send.send((event.from, event.to, TickWorld::is_worker()));
+                event.to != BELOW
+            })),
+            ..PlaySettings::default()
+        };
+        let (mut world, executor) = World::configured(root.path(), &settings)?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            root.path(),
+            registry,
+            Default::default(),
+            Default::default(),
+        )?;
+        world.install_fluids(fluids);
+        let (view, _) = world.watch(CENTER)?;
+        let liquid = world.liquid.clone();
+        let ground = world.ground.clone();
+        let before = view.block(BELOW);
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let flow = liquid.get().unwrap();
+            let ground = ground.get().unwrap();
+            let water = state(&ground.registry, flow.tables.source_block(FluidKind::Water))?;
+            let [x, y, z] = SOURCE;
+            {
+                let mut data = chunks[&CENTER].chunk.write().unwrap();
+                Arc::make_mut(&mut data).set_block(x, y, z, water).unwrap();
+            }
+            flow.schedule(chunks, FluidTick::new(SOURCE, FluidKind::Water, 1))?;
+            let ready = flow.prepare(chunks, |_| (true, 1))?;
+            flow.tick(chunks, ground, ready, &mut TickIndex::default())
+        })??;
+        assert_eq!(recv.try_recv().unwrap(), (SOURCE, BELOW, true));
+        assert_eq!(view.block(BELOW), before);
+        drop(view);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires vanilla registry and fluids snapshots"]

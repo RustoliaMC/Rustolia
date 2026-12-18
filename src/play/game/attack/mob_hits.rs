@@ -25,6 +25,11 @@ impl World {
             if mob.likes(hit.uuid) {
                 return Ok(None);
             }
+            let Some(damage) =
+                chunks[&pos].mob_damage(mob.uuid, hit.damage, cause, Some(hit.uuid), None)
+            else {
+                return Ok(None);
+            };
             let bounds = mob.body(mob.pose.pos);
             let [x, _, z] = mob.pose.pos;
             let (dx, dz) = (x - hit.eye[0], z - hit.eye[2]);
@@ -36,7 +41,7 @@ impl World {
             }
             let before = mob.health;
             let sequence = mob.damage_sequence;
-            if hit.damage > 0. && mob.kind.guardian() && !mob.brain.guardian.moving {
+            if damage > 0. && mob.kind.guardian() && !mob.brain.guardian.moving {
                 // Reflected damage precedes the guardian's own immunity check.
                 sim.players.mob_contact(
                     crate::play::roster::MobContact::Thorns,
@@ -44,16 +49,8 @@ impl World {
                 );
             }
             let creative = mob.invulnerable && sim.creative_damage(hit.player);
-            let hurt = hit.damage > 0.
-                && mob.hurt_by_weapon(
-                    hit.damage,
-                    kb,
-                    hit.player,
-                    cause,
-                    breach,
-                    fire_aspect,
-                    creative,
-                );
+            let hurt = damage > 0.
+                && mob.hurt_by_weapon(damage, kb, hit.player, cause, breach, fire_aspect, creative);
             let result = HitOutcome {
                 keep_charge: false,
                 hurt,
@@ -165,4 +162,87 @@ impl World {
         };
         Some([x * horizontal, 0.7 * power, z * horizontal])
     }
+}
+
+#[test]
+#[ignore = "requires vanilla registry snapshot"]
+fn weapon_veto_precedes_impulse_and_fire_and_edits_precede_health_loss() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings {
+        mob_damage_events: Some(Arc::new(|event| {
+            assert_eq!(event.attacker, Some([7; 16]));
+            assert_eq!(event.cause, "minecraft:player_attack");
+            assert!(event.projectile.is_none());
+            match event.amount as u32 {
+                1 => None,
+                2 => Some(f32::NAN),
+                3 => Some(-1.),
+                _ => Some(2.5),
+            }
+        })),
+        ..PlaySettings::default()
+    };
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.effects.attach(roster.entities())?;
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let (view, _) = world.watch(CENTER)?;
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    world.call(CENTER, |_| ())?;
+    world.call(CENTER, |_| ())?;
+    let entity = world.summon(&view, "minecraft:pig", [40.5, 64., 42.5])?;
+    let attack = |damage| {
+        world.hit_mob_with_weapon(
+            &view,
+            Hit {
+                critical: false,
+                cooled: 1.,
+                disable_shield: false,
+                entity,
+                player: 1,
+                uuid: [7; 16],
+                eye: [40.5, 65.62, 40.5],
+                reach: 3.,
+                damage,
+                knockback: [0., 1.],
+                sweep: None,
+            },
+            "minecraft:player_attack",
+            0,
+            1,
+        )
+    };
+    let snapshot = || {
+        world
+            .mob_snapshot(CENTER)
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == entity)
+            .map(|mob| (mob.health, mob.pose.motion, mob.fire_ticks))
+            .unwrap()
+    };
+    let before = snapshot();
+    for damage in [1., 2., 3.] {
+        assert!(attack(damage)?.is_none());
+        assert_eq!(snapshot(), before);
+    }
+    let (result, _) = attack(8.)?.unwrap();
+    assert_eq!(result.lost, 2.5);
+    assert_eq!(snapshot().0, before.0 - 2.5);
+    executor.shutdown().unwrap();
+    Ok(())
 }

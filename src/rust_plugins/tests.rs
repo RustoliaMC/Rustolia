@@ -169,6 +169,140 @@ fn live_block_and_entity_imports_respect_the_region_owner() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn physics_edit_requires_the_owner_of_a_resident_chunk() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(registry()?);
+    let state = registry
+        .default_block_state("minecraft:gold_block")
+        .unwrap();
+    let pos @ [x, y, z] = [40, 250, 40];
+    let chunk = ChunkPos::new(x >> 4, z >> 4);
+    let (notify, events) = mpsc::channel();
+    let settings = PlaySettings {
+        chunk_lifecycle_events: Some(Arc::new(move |event| {
+            if event.chunk == chunk && event.loaded {
+                let _ = notify.send(event.world);
+            }
+        })),
+        ..PlaySettings::default()
+    };
+    let server = LocalServer::with_settings(root.path(), 0, registry, settings)?;
+    let access = server.world_access();
+    assert_eq!(
+        access.plugin_set_block_with_physics(pos, state, true),
+        Err(PluginBlockError::WrongOwner)
+    );
+
+    let owner = access.clone();
+    let (send, recv) = mpsc::channel();
+    access.load_chunk_async(chunk, true, true, move |loaded| {
+        let result = loaded.then(|| owner.plugin_set_block_with_physics(pos, state, true));
+        let block = owner
+            .owned_chunk(chunk)
+            .and_then(|data| data.block(x, y, z).cloned());
+        let _ = send.send((result, block));
+    })?;
+    let (result, block) = recv
+        .recv_timeout(Duration::from_secs(12))
+        .map_err(io::Error::other)?;
+    assert_eq!(events.try_recv().unwrap(), access.dimension());
+    assert_eq!(result, Some(Ok(true)));
+    assert_eq!(
+        block,
+        Some(crate::chunk::BlockState::new("minecraft:gold_block"))
+    );
+    server.shutdown()
+}
+
+#[test]
+fn play_settings_callbacks_preserve_event_decisions_and_chunk_transitions() {
+    use crate::play::{BlockFromToEvent, ChunkLifecycleEvent, MobDamageEvent, ServerListPingEvent};
+
+    let world = BuiltinDimension::Overworld;
+    let (send, recv) = mpsc::channel();
+    let settings = PlaySettings {
+        block_from_to_events: Some(Arc::new(|event| {
+            assert_eq!(
+                event.block,
+                crate::chunk::BlockState::new("minecraft:water")
+            );
+            event.to[1] < event.from[1]
+        })),
+        mob_damage_events: Some(Arc::new(|event| {
+            assert_eq!(event.entity, [1; 16]);
+            (event.attacker != Some(event.entity)).then_some(event.amount / 2.0)
+        })),
+        server_list_ping_events: Some(Arc::new(|event| {
+            (event.online_players < event.max_players)
+                .then(|| (format!("{} - Open", event.motd), event.max_players + 5))
+        })),
+        chunk_lifecycle_events: Some(Arc::new(move |event| {
+            send.send((event.world, event.chunk, event.loaded)).unwrap();
+        })),
+        ..PlaySettings::default()
+    };
+
+    let flow = settings.block_from_to_events.unwrap();
+    let water = BlockFromToEvent {
+        world,
+        from: [1, 64, 1],
+        to: [2, 64, 1],
+        block: crate::chunk::BlockState::new("minecraft:water"),
+    };
+    assert!(!flow(water.clone()));
+    assert!(flow(BlockFromToEvent {
+        to: [1, 63, 1],
+        ..water
+    }));
+
+    let damage = settings.mob_damage_events.unwrap();
+    let hit = MobDamageEvent {
+        world,
+        entity: [1; 16],
+        amount: 7.0,
+        cause: "projectile".into(),
+        attacker: Some([2; 16]),
+        projectile: Some([3; 16]),
+        projectile_kind: Some("minecraft:arrow".into()),
+    };
+    assert_eq!(damage(hit.clone()), Some(3.5));
+    assert_eq!(
+        damage(MobDamageEvent {
+            attacker: Some(hit.entity),
+            ..hit
+        }),
+        None
+    );
+
+    let ping = settings.server_list_ping_events.unwrap();
+    let status = ServerListPingEvent {
+        motd: "Test world".into(),
+        max_players: 20,
+        online_players: 4,
+    };
+    assert_eq!(ping(status.clone()), Some(("Test world - Open".into(), 25)));
+    assert_eq!(
+        ping(ServerListPingEvent {
+            online_players: 20,
+            ..status
+        }),
+        None
+    );
+
+    let lifecycle = settings.chunk_lifecycle_events.unwrap();
+    let chunk = ChunkPos::new(-2, 3);
+    for loaded in [true, false] {
+        lifecycle(ChunkLifecycleEvent {
+            world,
+            chunk,
+            loaded,
+        });
+        assert_eq!(recv.try_recv().unwrap(), (world, chunk, loaded));
+    }
+}
+
+#[test]
 fn cancellation_and_shutdown_retire_reserved_and_queued_work() {
     let pool = AsyncPool::default();
     let (send, recv) = mpsc::channel();
@@ -418,11 +552,15 @@ fn component_nbt_preserves_minecraft_network_fields() {
 #[ignore = "requires the vanilla registry snapshot"]
 fn item_stack_conversion_preserves_rich_name_and_lore() -> io::Result<()> {
     let registry = registry()?;
-    let display_name = text::from_mini_message("<gold><bold>Golden stone").unwrap();
+    let display_name =
+        text::from_mini_message("<gold><bold>Golden<reset><aqua><italic> stone").unwrap();
     let lore = vec![
         plain("Ordinary line".into()),
-        text::from_mini_message("<color:#123456>Colored line").unwrap(),
+        text::from_mini_message("<color:#123456><italic>Colored line").unwrap(),
+        text::from_mini_message("<green><bold>Rare<reset><blue> stone").unwrap(),
     ];
+    let expected_name = text::to_json(&display_name);
+    let expected_lore: Vec<_> = lore.iter().map(|line| text::to_json(line)).collect();
     let item = live_imports::item_from_abi(
         &registry,
         abi::item::ItemStack {
@@ -443,19 +581,32 @@ fn item_stack_conversion_preserves_rich_name_and_lore() -> io::Result<()> {
     let Some(Tag::Compound(name)) = item.components().get(crate::anvil::CUSTOM_NAME) else {
         panic!("expected a rich item name");
     };
-    assert_eq!(name.get("color"), Some(&Tag::String("gold".into())));
-    assert_eq!(name.get("bold"), Some(&Tag::Byte(1)));
+    let Some(Tag::List(spans)) = name.get("extra") else {
+        panic!("expected multiple name spans");
+    };
+    let [Tag::Compound(first), Tag::Compound(second)] = spans.as_slice() else {
+        panic!("expected two styled name spans");
+    };
+    assert_eq!(first.get("color"), Some(&Tag::String("gold".into())));
+    assert_eq!(first.get("bold"), Some(&Tag::Byte(1)));
+    assert_eq!(second.get("color"), Some(&Tag::String("aqua".into())));
+    assert_eq!(second.get("italic"), Some(&Tag::Byte(1)));
     let Some(Tag::List(lines)) = item.components().get(crate::player_data::Item::LORE) else {
         panic!("expected item lore");
     };
-    assert!(matches!(&lines[..], [Tag::String(_), Tag::Compound(line)]
-        if line.get("color") == Some(&Tag::String("#123456".into()))));
+    assert!(
+        matches!(lines.as_slice(), [Tag::String(_), Tag::Compound(line), Tag::Compound(_)]
+        if line.get("color") == Some(&Tag::String("#123456".into())))
+    );
     let snapshot = live_imports::item_snapshot(&item);
     assert_eq!(
-        snapshot.display_name.unwrap()[0].color.as_deref(),
-        Some("gold")
+        text::to_json(&snapshot.display_name.unwrap()),
+        expected_name
     );
-    assert_eq!(snapshot.lore[1][0].color.as_deref(), Some("#123456"));
+    assert_eq!(snapshot.lore.len(), expected_lore.len());
+    for (line, expected) in snapshot.lore.iter().zip(expected_lore) {
+        assert_eq!(text::to_json(line), expected);
+    }
     Ok(())
 }
 
@@ -585,6 +736,35 @@ fn chest_handles_slots_and_close_are_login_specific() {
     assert!(registry.callback(first, menus::CLOSE).is_none());
     assert!(!registry.contains(first));
     assert!(registry.contains(second));
+}
+
+#[test]
+fn chest_close_dispatches_once_after_retiring_the_handle_even_when_vetoed() {
+    let registry = Arc::new(menus::MenuRegistry::default());
+    let viewer = (7, 11);
+    let title = text::from_mini_message("<gold>Rewards").unwrap();
+    let menu = menus::Menu::new(1, viewer, title.clone(), 1).unwrap();
+    let id = registry.insert(menu).unwrap();
+    let weak = Arc::downgrade(&registry);
+    let (send, recv) = mpsc::channel();
+    registry.set_dispatcher(Arc::new(move |kind, payload| {
+        assert_eq!(kind, EventKind::InventoryClose);
+        let Payload::InventoryClose(event) = payload else {
+            panic!("expected a chest close notification");
+        };
+        assert!(!weak.upgrade().unwrap().contains(event.inventory));
+        send.send(event).unwrap();
+        true
+    }));
+
+    assert!(registry.callback(id, menus::CLOSE).is_none());
+    let event = recv.try_recv().unwrap();
+    assert_eq!(event.inventory, id);
+    assert_eq!(event.player, viewer);
+    assert_eq!(text::to_json(&event.title), text::to_json(&title));
+    assert!(!registry.contains(id));
+    assert!(registry.callback(id, menus::CLOSE).is_none());
+    assert!(recv.try_recv().is_err());
 }
 
 #[test]

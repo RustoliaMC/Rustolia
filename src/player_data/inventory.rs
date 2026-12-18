@@ -186,7 +186,19 @@ impl Item {
             .any(|key| self.components.get(key).is_some())
     }
 
-    /// The wire decoder has validated the literal lines. A nested
+    /// Keep the original component tree, including styles and sibling order.
+    /// The caller validates text when decoding or before sending the stack.
+    pub(crate) fn add_text_name(&mut self, key: &str, tag: Tag) -> io::Result<()> {
+        if !matches!(key, crate::anvil::CUSTOM_NAME | Self::PATROL_NAME)
+            || self.components.get(key).is_some()
+        {
+            return Err(invalid("invalid or duplicate item name"));
+        }
+        self.components.insert(key, tag);
+        Ok(())
+    }
+
+    /// The wire decoder has validated the component lines. A nested
     /// ItemStackTemplate retains an explicit default in its patch.
     pub(crate) fn add_lore(&mut self, lines: Vec<Tag>, template: bool) -> io::Result<()> {
         if self.conflicting_lore_key() || self.components.get(Self::LORE).is_some() {

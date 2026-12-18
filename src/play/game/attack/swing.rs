@@ -67,8 +67,29 @@ impl Player {
     }
 
     pub(in crate::play::game) fn punch(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        let tick = session.slot.tick();
+        let followed_attack = self.attack.since == Some(tick)
+            && self
+                .attack
+                .last_swing
+                .is_none_or(|(start, _)| start != tick);
+        if session.controls.is_some()
+            && self.client_load.ready()
+            && self.mining.is_none()
+            && !followed_attack
+            && self.left_click_block_target(session).is_none()
+            && session
+                .control(PlayerControl::LeftClickAir {
+                    offhand: false,
+                    sneaking: self.motion.shift,
+                    item: self.inventory[self.selected].clone(),
+                })?
+                .cancelled
+        {
+            return Ok(());
+        }
         // handlePunch resets attack strength even if SwingState rejects the restart.
-        self.attack.on_attack(session.slot.tick());
+        self.attack.on_attack(tick);
         self.swing_animation(session, self.held_swing(false), true, false)
     }
 

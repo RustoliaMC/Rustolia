@@ -17,6 +17,10 @@ pub use dedicated::DedicatedWorld;
 mod diagnostics;
 mod dimensions;
 pub use dimensions::{WorldUnloadAccess, WorldUnloadResult};
+pub use events::{
+    BlockFromToEvent, BlockFromToEvents, ChunkLifecycleEvent, ChunkLifecycleEvents, MobDamageEvent,
+    MobDamageEvents, ServerListPingEvent, ServerListPingEvents,
+};
 pub use events::{CopperSortEvent, CopperSortEvents};
 pub use events::{CureEffectEvent, CureEffectEvents};
 pub use events::{GolemEvent, GolemEvents, MobRegainEvent, MobRegainEvents};
@@ -352,6 +356,10 @@ pub struct PlaySettings {
     pub horse_events: Option<HorseEvents>,
     pub leash_events: Option<LeashEvents>,
     pub knot_events: Option<KnotEvents>,
+    pub block_from_to_events: Option<BlockFromToEvents>,
+    pub mob_damage_events: Option<MobDamageEvents>,
+    pub server_list_ping_events: Option<ServerListPingEvents>,
+    pub chunk_lifecycle_events: Option<ChunkLifecycleEvents>,
     pub mob_death_events: Option<MobDeathEvents>,
     pub armor_stand_events: Option<ArmorStandEvents>,
     pub wolf_events: Option<WolfEvents>,
@@ -610,6 +618,10 @@ impl Default for PlaySettings {
             horse_events: None,
             leash_events: None,
             knot_events: None,
+            block_from_to_events: None,
+            mob_damage_events: None,
+            server_list_ping_events: None,
+            chunk_lifecycle_events: None,
             mob_death_events: None,
             armor_stand_events: None,
             wolf_events: None,
@@ -833,6 +845,10 @@ impl PlaySettings {
             horse_events: None,
             leash_events: None,
             knot_events: None,
+            block_from_to_events: None,
+            mob_damage_events: None,
+            server_list_ping_events: None,
+            chunk_lifecycle_events: None,
             mob_death_events: None,
             armor_stand_events: None,
             wolf_events: None,
@@ -1673,6 +1689,8 @@ impl LocalServer {
             .as_deref()
             .or(root)
             .unwrap_or(&directory);
+        // The primary world starts before adapters install their callbacks.
+        world.install_engine_events(&settings);
         let worlds = dimensions::Worlds::open(
             (world, executor),
             &directory,
@@ -1755,6 +1773,7 @@ impl LocalServer {
         let destinations = worlds.clone();
         let limits = roster.limits.clone();
         let counts = roster.clone();
+        let ping_events = settings.server_list_ping_events.clone();
         let status = StatusResponse::for_population(
             properties,
             capacity,
@@ -1920,6 +1939,7 @@ impl LocalServer {
                 Arc::new(move || limits.capacity()),
                 Arc::new(login),
                 properties.accepts_transfers,
+                ping_events,
             )?
         } else {
             StatusService::with_incoming(
@@ -1927,6 +1947,7 @@ impl LocalServer {
                 status,
                 NonZeroUsize::new(MAX_PLAYERS + 3).unwrap(),
                 Arc::new(login),
+                ping_events,
             )?
         };
         Ok(Self {
