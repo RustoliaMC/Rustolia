@@ -32,6 +32,12 @@ fn ray_entry(origin: [f64; 3], direction: [f64; 3], min: [f64; 3], max: [f64; 3]
     Some(near)
 }
 
+pub(in crate::play::game) struct SpearTarget {
+    pub id: i32,
+    pub motion: [f64; 3],
+    pub rider: Option<crate::commands::data::Candidate>,
+}
+
 impl Player {
     pub(in crate::play::game) fn held_swing(&self, offhand: bool) -> Swing {
         self.item_swing(offhand, true)
@@ -109,14 +115,20 @@ impl Player {
             .combat_settings()
             .restore_old_attack_delay_mechanics;
         if attack_scale(speed, self.attack.elapsed(tick), legacy, 5.) >= minimum {
+            let lunge = self
+                .selected_spear()
+                .map_or(0, |item| item.enchantment("lunge"));
             let targets = self.stab_targets(session);
             self.swing_animation(session, self.held_swing(false), true, true)?;
             // PiercingWeapon.attack hits every entity along the look ray.
-            for entity in targets {
+            for mob in targets {
                 if self.dead() || self.waiting || self.selected_spear().is_none() {
                     break;
                 }
-                self.strike(session, entity, true)?;
+                self.strike(session, mob.id, true)?;
+            }
+            if !self.dead() && !self.waiting && self.selected_spear().is_some() {
+                self.spear_lunge(session, lunge)?;
             }
         }
         Ok(())
@@ -130,26 +142,68 @@ impl Player {
 
     /// Living mobs whose margin-inflated bodies the look ray enters inside
     /// the spear's reach window, nearest first.
-    fn stab_targets(&self, session: &Session<'_>) -> Vec<i32> {
+    pub(in crate::play::game) fn stab_targets(&self, session: &Session<'_>) -> Vec<SpearTarget> {
         let mut eye = self.pose.pos;
         eye[1] += self.geometry().eye();
         let direction = crate::targeting::view_vector(self.pose.rotation);
-        let mut found: Vec<(f64, i32)> = session
-            .world
-            .mob_snapshot(session.view.center)
+        let reach = if self.abilities.mode == GameMode::Creative {
+            6.5
+        } else {
+            STAB_MAX_REACH
+        };
+        let groups = session.world.mob_snapshot(session.view.center);
+        let mut found: Vec<_> = groups
             .iter()
             .flat_map(|group| group.iter())
             .filter(|mob| mob.health > 0.)
             .filter_map(|mob| {
                 let body = mob.body(mob.pose.pos);
                 let distance = ray_entry(eye, direction, body.min, body.max)?;
-                (STAB_MIN_REACH..=STAB_MAX_REACH)
-                    .contains(&distance)
-                    .then_some((distance, mob.id))
+                if !(STAB_MIN_REACH..=reach).contains(&distance)
+                    || self
+                        .ride
+                        .as_ref()
+                        .is_some_and(|ride| ride.vehicle_id() == mob.id)
+                {
+                    return None;
+                }
+                let end = std::array::from_fn(|i| eye[i] + direction[i] * distance);
+                if crate::targeting::clear_path(session.registry, eye, end, |p| {
+                    session.registry.block_id(&session.view.block(p)?)
+                }) != Some(true)
+                {
+                    return None;
+                }
+                let mut rider = None;
+                if mob.brain.mob_mount.is_some() || mob.brain.cart.is_some() {
+                    crate::commands::data::Selector::Uuid(mob.uuid).consider(
+                        &mut rider,
+                        eye,
+                        mob.pose.pos,
+                        mob.id,
+                        mob.uuid,
+                        mob.kind.id(),
+                        None,
+                    );
+                }
+                // Jockeys have zero independent velocity during rideTick.
+                let motion = mob
+                    .brain
+                    .mob_mount
+                    .and_then(|id| groups.iter().flat_map(|g| g.iter()).find(|m| m.id == id))
+                    .map_or(mob.pose.motion, |mount| mount.pose.motion);
+                Some((
+                    distance,
+                    SpearTarget {
+                        id: mob.id,
+                        motion,
+                        rider,
+                    },
+                ))
             })
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        found.into_iter().map(|(_, id)| id).collect()
+        found.into_iter().map(|(_, target)| target).collect()
     }
 
     pub(in crate::play::game) fn swing_animation(

@@ -1,11 +1,76 @@
 use super::*;
+use crate::commands::{Command, CommandSet};
 use crate::mobs::Kind as MobKind;
+use crate::nbt::{Compound, Tag};
 use crate::play::world::spawner_egg::Reply;
+use crate::protocol::invalid;
 use crate::registry::CollisionBox;
 
 enum Target {
     Spawn([f64; 3], [i32; 3]),
     Spawner(Arc<crate::chunk::ChunkData>),
+    TrialSpawner(Arc<crate::chunk::ChunkData>),
+}
+
+/// The entity fields carried by a spawn egg. A plain egg (or one with only
+/// a name) keeps the ordinary egg path and yields `None`. Any other stack
+/// with `minecraft:entity_data` yields the fields minus identity, position
+/// and motion; the summon path then validates every remaining field.
+fn egg_data(stack: &Item, kind: MobKind) -> io::Result<Option<Compound>> {
+    let Some(data) = stack.components().get(Item::ENTITY_DATA) else {
+        stack.spawn_egg_name()?;
+        return Ok(None);
+    };
+    let Tag::Compound(data) = data else {
+        return Err(invalid("invalid spawn egg entity data"));
+    };
+    let name = stack.custom_name();
+    if stack.count == 0
+        || stack.components().iter().any(|(key, _)| {
+            *key != Item::ENTITY_DATA
+                && !(*key == crate::anvil::CUSTOM_NAME && name.is_some())
+                && !crate::consumption::custom::use_only(&key.to_string_lossy())
+        })
+        || name
+            .as_deref()
+            .is_some_and(|name| crate::anvil::filter_name(name).as_deref() != Some(name))
+    {
+        return Err(invalid("unsupported spawn egg components"));
+    }
+    let mut data = data.clone();
+    if let Some(id) = data.get("id")
+        && !matches!(id, Tag::String(id) if *id == kind.id())
+    {
+        return Err(invalid("spawn egg entity data names another mob"));
+    }
+    for key in ["id", "Pos", "Motion", "Rotation", "UUID"] {
+        data.remove(key);
+    }
+    if let Some(name) = name
+        && data.get("CustomName").is_none()
+    {
+        data.insert("CustomName", Tag::String(name.as_str().into()));
+    }
+    Ok(Some(data))
+}
+
+fn summon_with_data(
+    session: &Session<'_>,
+    kind: MobKind,
+    pos: [f64; 3],
+    data: Compound,
+) -> io::Result<()> {
+    let input = format!("/summon {} ~ ~ ~", kind.id());
+    let Ok(Command::Summon { mut entity, .. }) =
+        CommandSet::all().parse(&input, pos, session.registry)
+    else {
+        return Err(invalid("unsupported spawn egg mob"));
+    };
+    entity.data = Some(Box::new(data));
+    session
+        .world
+        .summon_command(&session.view, &entity, pos)
+        .map(|_| ())
 }
 
 fn egg_target(
@@ -14,10 +79,10 @@ fn egg_target(
     against: [i32; 3],
     face: usize,
 ) -> Option<(MobKind, Target)> {
-    if stack.spawn_egg_name().is_err() || crate::menu::metadata(session.registry, stack).is_err() {
+    let kind = MobKind::from_id(stack.id.strip_suffix("_spawn_egg")?)?;
+    if egg_data(stack, kind).is_err() || crate::menu::metadata(session.registry, stack).is_err() {
         return None;
     }
-    let kind = MobKind::from_id(stack.id.strip_suffix("_spawn_egg")?)?;
     let [x, y, z] = against;
     let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
     let clicked = chunk.block(x, y, z)?;
@@ -25,7 +90,7 @@ fn egg_target(
         return Some((kind, Target::Spawner(chunk)));
     }
     if *clicked.name() == "minecraft:trial_spawner" {
-        return None;
+        return Some((kind, Target::TrialSpawner(chunk)));
     }
     let meta = session.registry.chunk_metadata(clicked)?;
     if meta.is_air || meta.dynamic_shape {
@@ -84,7 +149,7 @@ impl Player {
             return Ok(false);
         };
         let (origin, event) = match &target {
-            Target::Spawner(_) => (against, "minecraft:block_change"),
+            Target::Spawner(_) | Target::TrialSpawner(_) => (against, "minecraft:block_change"),
             Target::Spawn(_, origin) => (*origin, "minecraft:entity_place"),
         };
         let reply = match target {
@@ -95,12 +160,24 @@ impl Player {
                 session.slot.profile_id,
                 kind,
             )?,
+            Target::TrialSpawner(chunk) => session.world.configure_trial_spawner(
+                &session.view,
+                against,
+                chunk,
+                session.slot.profile_id,
+                kind,
+            )?,
             Target::Spawn(pos, _) => {
-                match session
-                    .world
-                    .summon_egg_stack(&session.view, kind.id(), pos, stack, None)
-                {
-                    Ok(_) => Reply::Changed,
+                let spawned = match egg_data(stack, kind) {
+                    Ok(None) => session
+                        .world
+                        .summon_egg_stack(&session.view, kind.id(), pos, stack, None)
+                        .map(|_| ()),
+                    Ok(Some(data)) => summon_with_data(session, kind, pos, data),
+                    Err(error) => Err(error),
+                };
+                match spawned {
+                    Ok(()) => Reply::Changed,
                     Err(error) if error.kind() == io::ErrorKind::InvalidData => Reply::Denied,
                     Err(error) => return Err(error),
                 }
@@ -108,7 +185,6 @@ impl Player {
         };
         if !matches!(reply, Reply::Changed) {
             if matches!(reply, Reply::Disabled) {
-                use crate::nbt::{Compound, Tag};
                 let mut message = Compound::new();
                 message.insert(
                     "translate",
@@ -203,5 +279,59 @@ impl Player {
             Err(error) => return Err(error),
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn egg(components: &str) -> Item {
+        let snbt =
+            format!(r#"{{id:"minecraft:cow_spawn_egg",count:1,components:{{{components}}}}}"#);
+        Item::parse(&crate::nbt::snbt::compound(&snbt).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn plain_and_named_eggs_keep_the_ordinary_path() {
+        let cow = MobKind::from_id("minecraft:cow").unwrap();
+        assert_eq!(egg_data(&egg(""), cow).unwrap(), None);
+        assert_eq!(
+            egg_data(&egg(r#""minecraft:custom_name":"Maple""#), cow).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn entity_data_is_carried_without_identity_or_position() {
+        let cow = MobKind::from_id("minecraft:cow").unwrap();
+        let stack = egg(
+            r#""minecraft:custom_name":"Maple","minecraft:entity_data":{id:"minecraft:cow",
+            Age:-24000,NoAI:1b,Silent:1b,Invulnerable:1b,CustomNameVisible:1b,Health:4f,
+            Variant:"minecraft:warm",Pos:[1d,2d,3d],Motion:[0d,0d,0d],UUID:[I;1,2,3,4],
+            ExtraNbt:{note:"kept"}}"#,
+        );
+        let data = egg_data(&stack, cow).unwrap().unwrap();
+        for key in ["id", "Pos", "Motion", "UUID"] {
+            assert!(data.get(key).is_none(), "{key}");
+        }
+        assert_eq!(data.get("Age"), Some(&Tag::Int(-24000)));
+        assert_eq!(data.get("NoAI"), Some(&Tag::Byte(1)));
+        assert_eq!(
+            data.get("Variant"),
+            Some(&Tag::String("minecraft:warm".into()))
+        );
+        assert_eq!(data.get("CustomName"), Some(&Tag::String("Maple".into())));
+        assert!(matches!(data.get("ExtraNbt"), Some(Tag::Compound(_))));
+    }
+
+    #[test]
+    fn entity_data_for_another_mob_is_rejected() {
+        let cow = MobKind::from_id("minecraft:cow").unwrap();
+        let stack = egg(r#""minecraft:entity_data":{id:"minecraft:pig"}"#);
+        assert!(egg_data(&stack, cow).is_err());
+        let stack =
+            egg(r#""minecraft:entity_data":{Age:1},"minecraft:enchantment_glint_override":1b"#);
+        assert!(egg_data(&stack, cow).is_err());
     }
 }

@@ -13,6 +13,7 @@ mod crossbow;
 mod instruments;
 mod interact;
 mod sounds;
+mod spear;
 mod surface;
 mod trident;
 
@@ -30,6 +31,7 @@ pub(super) enum Active {
         hand: Hand,
         elapsed: u16,
     },
+    Spear(Box<spear::Charge>),
     Trident {
         hand: Hand,
         elapsed: u32,
@@ -72,6 +74,7 @@ impl Active {
     pub(super) fn hand(&self) -> Hand {
         match self {
             Self::Consume(active) => active.hand(),
+            Self::Spear(charge) => charge.hand,
             Self::Block { hand, .. }
             | Self::Spyglass { hand, .. }
             | Self::Horn { hand, .. }
@@ -88,6 +91,7 @@ impl Active {
     fn elapsed_for(&self, item: &Item) -> Option<i32> {
         match self {
             Self::Consume(active) => active.elapsed_for(item),
+            Self::Spear(charge) if charge.matches(item) => Some(charge.charge_ticks),
             Self::Block { guard, elapsed, .. } if guard.equipped(Some(item)) => {
                 Some(*elapsed as i32)
             }
@@ -217,6 +221,8 @@ impl Player {
                     Some(Active::Spyglass { hand, elapsed: 0 })
                 } else if stack.horn_variant().is_some() {
                     Some(Active::Horn { hand, elapsed: 0 })
+                } else if stack.id.ends_with("_spear") && !self.waiting {
+                    spear::Charge::start(hand, stack).map(Active::Spear)
                 } else if stack.id == "minecraft:trident" {
                     self.can_draw_trident(session, stack)?
                         .then_some(Active::Trident { hand, elapsed: 0 })
@@ -406,7 +412,30 @@ impl Player {
         self.sync_health(session)
     }
 
+    pub(super) fn tick_nearby_contacts(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        if !self.vulnerable() || self.waiting {
+            return Ok(());
+        }
+        let mut eye = self.pose.pos;
+        eye[1] += self.geometry().eye();
+        let body = self.geometry().body(self.pose.pos);
+        for hit in session
+            .world
+            .nearby_contacts(&session.view, session.slot.id, eye, body)?
+        {
+            self.command_damage(session, &hit)?;
+            if self.dead() || self.waiting {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn tick_use(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        self.tick_nearby_contacts(session)?;
+        if self.dead() || self.waiting {
+            return self.cancel_use(session);
+        }
         let Some((mut active, start)) = self.life.active.take() else {
             return Ok(());
         };
@@ -441,6 +470,13 @@ impl Player {
             _ => 0,
         };
         let state = match &mut active {
+            Active::Spear(charge) => {
+                if current.is_none_or(|item| !charge.matches(item)) || self.waiting || self.dead() {
+                    UseTick::Cancelled
+                } else {
+                    self.tick_spear(session, charge)?
+                }
+            }
             Active::Consume(active) => active.tick_with_elapsed(current, start.elapsed()),
             Active::Bow { elapsed, .. } | Active::Trident { elapsed, .. } => {
                 let expected = if drawing_trident {

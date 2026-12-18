@@ -8,11 +8,15 @@ use crate::fluids::{FluidKind, Fluids};
 use crate::physics::{EPSILON, move_with_step, sin_cos_degrees};
 use crate::protocol::invalid;
 use crate::registry::{CollisionBox, RegistrySnapshot};
+use rustolia_entity_models::living_locomotion::{
+    AIR_DRAG, EffectiveGravity, FluidBuoyancy, LAVA_DRAG, Motion, Travel, VERTICAL_DRAG,
+    WATER_DRAG, Water, handle_on_climbable, travel_in_lava, travel_in_water,
+};
 use std::io;
 
 const GRAVITY: f64 = 0.08;
 const STEP: f32 = 0.6;
-const DRAG: f32 = 0.98;
+const DRAG: f32 = VERTICAL_DRAG as f32;
 type View<'a> = Blocks<'a, &'a dyn Fn(i32, i32, i32) -> Option<u32>>;
 
 pub(super) fn body([width, height]: [f64; 2], [x, y, z]: [f64; 3]) -> CollisionBox {
@@ -60,7 +64,30 @@ impl Mob {
     }
 
     fn walks_on_powder_snow(&self) -> bool {
-        matches!(self.kind, Kind::Endermite | Kind::Silverfish) || self.gear.leather_boots()
+        matches!(
+            self.kind,
+            Kind::Rabbit | Kind::Endermite | Kind::Silverfish | Kind::Fox
+        ) || self.plugin_equipment_slot(2).map_or_else(
+            || self.gear.leather_boots(),
+            |boots| {
+                boots
+                    .as_ref()
+                    .is_some_and(|item| item.id == "minecraft:leather_boots")
+            },
+        )
+    }
+
+    fn powder_snow_jump(&self, view: &mut View<'_>, [x, y, z]: [i32; 3]) -> io::Result<bool> {
+        Ok(!self.no_ai
+            && !self.brain.controlled
+            && self.walks_on_powder_snow()
+            && (self.brain.in_powder_snow
+                || view
+                    .at([x, y, z])?
+                    .is_some_and(|(state, _)| state.name == "minecraft:powder_snow"))
+            && view.at([x, y + 1, z])?.is_some_and(|(state, meta)| {
+                state.name == "minecraft:powder_snow" || meta.collision.is_empty()
+            }))
     }
 
     fn speed_attribute(&self) -> f64 {
@@ -690,6 +717,8 @@ impl Mob {
         } else {
             input
         };
+        let powder_jump = !in_liquid && self.powder_snow_jump(&mut view, [x, y, z])?;
+        let jump = jump || powder_jump;
         let mut delay = self.brain.jump_delay.saturating_sub(1);
         if self.kind.nautilus() && self.brain.controlled && self.horse.jump_pending > 0. {
             let amount = std::mem::take(&mut self.horse.jump_pending);
@@ -761,7 +790,12 @@ impl Mob {
                 // MagmaCube.jumpInLiquid replaces the vertical component in lava.
                 pose.motion[1] = f64::from(0.22f32 + 0.05 * f32::from(size));
             } else {
-                pose.motion[1] += f64::from(0.04f32);
+                let fluid = if water > 0. {
+                    FluidBuoyancy::Water
+                } else {
+                    FluidBuoyancy::Lava
+                };
+                pose.motion = fluid.swim_up(pose.motion);
             }
         } else if pose.grounded && delay == 0 {
             let mut factor = view.at([x, y, z])?.map_or(1., |(_, meta)| meta.jump_factor);
@@ -788,6 +822,10 @@ impl Mob {
                 self.rabbit.jumps = self.rabbit.jumps.wrapping_add(1);
             }
             delay = 10;
+        }
+
+        if powder_jump && !pose.grounded {
+            pose.motion[1] = pose.motion[1].max(0.2);
         }
 
         let flying = matches!(self.kind, Kind::Bee | Kind::Allay | Kind::Parrot);
@@ -875,29 +913,20 @@ impl Mob {
                 && climbable(&mut view, pose.pos)?
         };
         if !wet && on_climbable {
-            let limit = f64::from(0.15f32);
-            for i in [0, 2] {
-                pose.motion[i] = pose.motion[i].clamp(-limit, limit);
-            }
-            pose.motion[1] = pose.motion[1].max(-limit);
+            pose.motion = handle_on_climbable(pose.motion, false);
         }
         // Fluid travel snapshots gravity before moving. Air travel reads
         // it again after collision response, which may reverse the velocity.
         let slow = self.effects.get(Effect::SlowFalling).is_some();
         let lift = self.effects.level(Effect::Levitation);
         let base_gravity = self.custom_value(Key::Gravity).unwrap_or(GRAVITY);
-        let no_gravity = self.no_gravity || self.phantom.is_some() || flying && self.brain.hovering;
-        let gravity = |y: f64| {
-            if no_gravity {
-                0.
-            } else if slow && y <= 0. {
-                base_gravity.min(0.01)
-            } else {
-                base_gravity
-            }
+        let gravity = EffectiveGravity {
+            base: base_gravity,
+            slow_falling: slow,
+            no_gravity: self.no_gravity || self.phantom.is_some() || flying && self.brain.hovering,
         };
-        let falling = pose.motion[1] <= 0.;
-        let before = gravity(pose.motion[1]);
+        let before_motion = pose.motion;
+        let before = gravity.at(before_motion[1]);
         let horizontal = if lids.is_empty() {
             move_body(&mut view, bounds, &mut pose, before, self)?
         } else {
@@ -909,11 +938,11 @@ impl Mob {
             // relative input. Only the move controller supplies velocity.
             phantom.collision = horizontal;
             let drag = if water > 0. {
-                0.8f32
+                WATER_DRAG as f32
             } else if lava > 0. {
-                0.5
+                LAVA_DRAG as f32
             } else {
-                0.91
+                AIR_DRAG as f32
             };
             pose.motion = pose.motion.map(|v| v * f64::from(drag));
             pose.validate()?;
@@ -955,18 +984,25 @@ impl Mob {
                 && climbable(&mut view, pose.pos)?
         };
         let climb_snow = !wet && self.brain.in_powder_snow && self.walks_on_powder_snow();
-        if can_climb && (climbing || climb_snow) {
+        if powder_jump {
+            if view
+                .at(cell(pose.pos))?
+                .is_some_and(|(state, _)| state.name == "minecraft:powder_snow")
+            {
+                pose.motion[1] = pose.motion[1].max(0.2);
+            }
+        } else if can_climb && (climbing || climb_snow) {
             pose.motion[1] = 0.2;
         }
         if matches!(self.kind, Kind::Allay | Kind::Ghast | Kind::HappyGhast) {
             // LivingEntity.travelFlying has no gravity,
             // and the same drag on all axes even at the surface of a liquid.
             let drag = if water > 0. {
-                0.8f32
+                WATER_DRAG as f32
             } else if lava > 0. {
-                0.5
+                LAVA_DRAG as f32
             } else {
-                0.91
+                AIR_DRAG as f32
             };
             pose.motion = pose.motion.map(|v| v * f64::from(drag));
         } else if water > 0. && self.kind == Kind::Turtle {
@@ -999,42 +1035,42 @@ impl Mob {
                 pose.motion[1] -= 0.005;
             }
         } else if wet {
-            // LivingEntity.travelInWater overrides only horizontal drag.
-            // Players predict this from their effect packet, while mobs
-            // integrate their own velocities here.
-            let drag = if water <= 0. {
-                0.5
-            } else if self.kind == Kind::SkeletonHorse
-                || self.effects.get(Effect::DolphinsGrace).is_some()
-            {
-                f64::from(0.96f32)
-            } else {
-                f64::from(0.8f32 + (0.54600006 - 0.8) * water_efficiency)
+            let travel = Travel {
+                velocity: before_motion,
+                gravity,
+                ..Travel::default()
             };
-            for i in [0, 2] {
-                pose.motion[i] *= drag;
-            }
-            if water > 0. || lava <= threshold {
-                // LivingEntity.getFluidFallingAdjustedMovement clamps
-                // near-neutral descent when gravity differs from 0.08.
-                let y = pose.motion[1] * f64::from(0.8f32);
-                let adjusted = y - before / 16.;
-                pose.motion[1] = if !self.no_gravity
-                    && falling
-                    && (y - 0.005).abs() >= 0.003
-                    && adjusted.abs() < 0.003
-                {
-                    -0.003
+            let surface_exit = horizontal && free_exit(&mut view, pose, self, lids)?;
+            let resolve = |_| {
+                let mut velocity = pose.motion;
+                if !surface_exit && (water > 0. || lava <= threshold) {
+                    // The live mob integrator historically widens vanilla's float drag.
+                    velocity[1] *= f64::from(WATER_DRAG as f32) / WATER_DRAG;
+                }
+                Motion {
+                    velocity,
+                    horizontal_collision: horizontal,
+                    surface_exit,
+                }
+            };
+            if water > 0. {
+                let grace = self.kind == Kind::SkeletonHorse
+                    || self.effects.get(Effect::DolphinsGrace).is_some();
+                let drag = if grace {
+                    0.96f32
                 } else {
-                    adjusted
+                    WATER_DRAG as f32 + (0.54600006 - WATER_DRAG as f32) * water_efficiency
                 };
+                let vertical = travel_in_water(travel, Water::default(), resolve)[1];
+                pose.motion = [
+                    pose.motion[0] * f64::from(drag),
+                    vertical,
+                    pose.motion[2] * f64::from(drag),
+                ];
             } else {
-                pose.motion[1] *= 0.5;
+                pose.motion = travel_in_lava(travel, lava <= threshold, resolve);
             }
-            if water == 0. {
-                pose.motion[1] -= before / 4.;
-            }
-            if horizontal && free_exit(&mut view, pose, self, lids)? {
+            if surface_exit {
                 pose.motion[1] = f64::from(0.3f32);
             }
         } else {
@@ -1045,7 +1081,7 @@ impl Mob {
             if !discard_friction {
                 for i in [0, 2] {
                     pose.motion[i] *=
-                        f64::from(friction * self.attributes.friction(Key::Drag, 0.91));
+                        f64::from(friction * self.attributes.friction(Key::Drag, AIR_DRAG as f32));
                 }
             }
             // LivingEntity.travelInAir adjusts the post-collision motion.
@@ -1054,7 +1090,7 @@ impl Mob {
             let vertical = if lift > 0 {
                 y + (0.05 * f64::from(lift) - y) * 0.2
             } else {
-                y - gravity(y)
+                y - gravity.at(y)
             };
             // Bee.omnidirectionalAirMover applies horizontal air drag to Y.
             pose.motion[1] = if discard_friction {
@@ -1063,7 +1099,7 @@ impl Mob {
                 vertical
                     * f64::from(
                         self.attributes
-                            .friction(Key::Drag, if flying { 0.91 } else { DRAG }),
+                            .friction(Key::Drag, if flying { AIR_DRAG as f32 } else { DRAG }),
                     )
             };
         }
@@ -1267,6 +1303,57 @@ fn powder_snow_uses_mob_collision_context_and_consumes_stuck_motion() -> io::Res
             assert!(!mob.brain.powder_drag);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn powder_snow_walking_uses_the_species_tag_and_leather_boots() -> io::Result<()> {
+    use crate::player_data::Item;
+
+    for kind in [Kind::Fox, Kind::Rabbit, Kind::Endermite, Kind::Silverfish] {
+        let mob = Mob::with_uuid(1, [1; 16], kind, EntityPose::default(), false);
+        assert!(mob.walks_on_powder_snow());
+    }
+    let mut cow = Mob::with_uuid(2, [2; 16], Kind::Cow, EntityPose::default(), false);
+    assert!(!cow.walks_on_powder_snow());
+    let mut slots = super::PluginEquipment::default();
+    slots[2] = Some(Some(Item::new("minecraft:leather_boots", 1)?));
+    cow.plugin_equipment = Some(Box::new(slots));
+    assert!(cow.walks_on_powder_snow());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn powder_snow_jump_climbs_from_inside_the_block() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let snow = registry
+        .default_block_state("minecraft:powder_snow")
+        .unwrap();
+    let stone = registry.default_block_state("minecraft:stone").unwrap();
+    let pose = EntityPose {
+        pos: [0.5, 64.4, 0.5],
+        ..Default::default()
+    };
+    let mut fox = Mob::with_uuid(1, [1; 16], Kind::Fox, pose, false);
+    let mut cow = Mob::with_uuid(2, [2; 16], Kind::Cow, pose, false);
+    for mob in [&mut fox, &mut cow] {
+        for _ in 0..5 {
+            let floor = |_, y, _| {
+                Some(match y {
+                    ..=63 => stone,
+                    64 => snow,
+                    _ => air,
+                })
+            };
+            mob.travel(&registry, None, &floor, [0.; 2], false)?;
+            let previous = mob.clone();
+            mob.environment(&registry, None, &floor, &previous, |_, _, _| unreachable!())?;
+        }
+    }
+    assert!(fox.pose.pos[1] >= 65.);
+    assert!(cow.pose.pos[1] < 64.4);
     Ok(())
 }
 

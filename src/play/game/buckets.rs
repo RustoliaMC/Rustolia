@@ -8,6 +8,7 @@ mod breath;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Content {
+    SulfurCube,
     GlassBottle,
     Empty,
     Water,
@@ -17,6 +18,7 @@ enum Content {
 impl Content {
     fn of(item: &Item) -> Option<Self> {
         match item.id.as_str() {
+            Item::SULFUR_BUCKET => Some(Self::SulfurCube),
             "minecraft:glass_bottle" => Some(Self::GlassBottle),
             "minecraft:bucket" => Some(Self::Empty),
             "minecraft:water_bucket" => Some(Self::Water),
@@ -199,15 +201,44 @@ impl Player {
         let creative = self.abilities.mode == GameMode::Creative;
         let [x, y, z] = self.pose.pos;
         let registry = session.registry;
-        let Some(hit) = table.cast(
+        let hit = table.cast(
             [x, y + self.geometry().eye(), z],
             self.pose.rotation,
             self.block_range(),
             matches!(content, Content::Empty | Content::GlassBottle),
             |p| registry.block_id(&session.view.block(p)?),
-        ) else {
-            return Ok(true);
-        };
+        );
+        if content == Content::Empty
+            && !self.waiting
+            && !self.dead()
+            && !self.has_transient_items()
+            && self.life.active.is_none()
+        {
+            let eye = [x, y + self.geometry().eye(), z];
+            let direction = crate::targeting::view_vector(self.pose.rotation);
+            let reach = self.block_range().min(if creative { 5. } else { 3. });
+            let end = std::array::from_fn(|i| eye[i] + direction[i] * reach);
+            let distance =
+                |point: [f64; 3]| (0..3).map(|i| (point[i] - eye[i]).powi(2)).sum::<f64>();
+            let target = session
+                .world
+                .mob_snapshot(session.view.center)
+                .iter()
+                .flat_map(|g| g.iter())
+                .filter(|mob| mob.health > 0.)
+                .filter_map(|mob| {
+                    let point = crate::targeting::clip_entity(eye, end, mob.body(mob.pose.pos))?;
+                    Some((distance(point), mob.id, mob.kind, mob.pose.pos))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((range, entity, crate::mobs::Kind::SulfurCube, pos)) = target
+                && !session.spawn_protected(pos.map(|v| v.floor() as i32))
+                && hit.as_ref().is_none_or(|h| range < distance(h.location))
+            {
+                return self.bucket_cube(session, slot, entity, eye, reach);
+            }
+        }
+        let Some(hit) = hit else { return Ok(true) };
         let Some(clicked) = session
             .view
             .block(hit.pos)
@@ -223,6 +254,40 @@ impl Player {
             || session.spawn_protected(hit.pos)
         {
             session.correct(hit.pos)?;
+            self.send_slot(session.conn, registry, slot)?;
+            return Ok(true);
+        }
+        if content == Content::SulfurCube {
+            let face = interaction::FACES[hit.face as usize];
+            let at = std::array::from_fn(|i| hit.pos[i] + face[i]);
+            if self.abilities.mode.may_build()
+                && !session.spawn_protected(at)
+                && session.world.release_sulfur_cube(
+                    &session.view,
+                    session.slot,
+                    at,
+                    self.inventory[slot].as_ref().unwrap().clone(),
+                )?
+            {
+                if let Some(id) = registry.id(
+                    "minecraft:sound_event",
+                    "minecraft:item.bucket.empty_sulfur_cube",
+                ) {
+                    session
+                        .world
+                        .effects
+                        .block_sound(at, id, 1., 1., Some(session.slot.id));
+                }
+                return self.exchange_used_item(
+                    session,
+                    slot,
+                    if creative {
+                        None
+                    } else {
+                        Some(Item::new("minecraft:bucket", 1)?)
+                    },
+                );
+            }
             self.send_slot(session.conn, registry, slot)?;
             return Ok(true);
         }
@@ -336,6 +401,39 @@ impl Player {
             }
         }
         self.exchange_used_item(session, slot, result)
+    }
+
+    pub(super) fn bucket_cube(
+        &mut self,
+        session: &mut Session<'_>,
+        slot: usize,
+        entity: i32,
+        eye: [f64; 3],
+        reach: f64,
+    ) -> io::Result<bool> {
+        let Some(filled) =
+            session
+                .world
+                .catch_sulfur_cube(&session.view, session.slot, entity, eye, reach)?
+        else {
+            self.force_held_slot(session, slot)?;
+            return Ok(true);
+        };
+        if let Some(id) = session.registry.id(
+            "minecraft:sound_event",
+            "minecraft:item.bucket.fill_sulfur_cube",
+        ) {
+            session.world.effects.sound_at(
+                self.pose.pos,
+                id,
+                crate::protocol::sound::PLAYERS,
+                1.,
+                1.,
+                Some(session.slot.id),
+            );
+        }
+        self.swing_interaction(session, slot == 40, true)?;
+        self.exchange_container(session, slot, Some(filled))
     }
 
     /// Cauldrons dispatch use-on-block for either hand before BucketItem.use.

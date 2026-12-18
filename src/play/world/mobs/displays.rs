@@ -217,9 +217,8 @@ impl Display {
         let record = EntityRecord::read(&fields)?;
         let kind =
             DisplayKind::from_id(&record.id).ok_or_else(|| invalid("unknown display type"))?;
-        if !record.passengers.is_empty() {
-            return Err(invalid("unsupported display passengers"));
-        }
+        // Passengers stay inside the retained record, so a display's stack
+        // is written back verbatim at the next checkpoint.
         let num = |key, default| integer(&fields, key, default);
         let flag = |key| num(key, 0).map(|n| n != 0);
         let mut metadata = Vec::new();
@@ -380,6 +379,37 @@ impl Display {
     pub(super) fn save(&self) -> Compound {
         (*self.fields).clone()
     }
+
+    /// Interaction.interact and Interaction.skipAttackInteraction store the
+    /// last clicking player and game time. The result is the `response` flag
+    /// that decides whether the click is consumed and the hand swings.
+    pub(super) fn record_click(
+        &mut self,
+        attack: bool,
+        player: [u8; 16],
+        time: i64,
+    ) -> Option<bool> {
+        if self.kind != DisplayKind::Interaction {
+            return None;
+        }
+        let words: [i32; 4] = std::array::from_fn(|i| {
+            i32::from_be_bytes([
+                player[4 * i],
+                player[4 * i + 1],
+                player[4 * i + 2],
+                player[4 * i + 3],
+            ])
+        });
+        let mut click = Compound::new();
+        click.insert("player", Tag::IntArray(words.to_vec()));
+        click.insert("timestamp", Tag::Long(time));
+        let fields = Arc::make_mut(&mut self.fields);
+        fields.insert(
+            if attack { "attack" } else { "interaction" },
+            Tag::Compound(click),
+        );
+        Some(integer(fields, "response", 0).is_ok_and(|n| n != 0))
+    }
 }
 
 impl World {
@@ -397,6 +427,26 @@ impl World {
             .filter(|display| display.kind.tracked())
             .cloned()
             .collect()
+    }
+}
+
+impl World {
+    /// Records a player's click on an interaction entity. `None` means no
+    /// such entity exists; `Some(response)` is whether the click is consumed.
+    pub(in crate::play) fn click_interaction(
+        &self,
+        entity: i32,
+        player: [u8; 16],
+        attack: bool,
+        time: i64,
+    ) -> Option<bool> {
+        let sim = self.mobs.get()?;
+        let mut displays = sim.displays.lock().unwrap();
+        displays
+            .values_mut()
+            .flatten()
+            .find(|display| display.id == entity)?
+            .record_click(attack, player, time)
     }
 }
 
@@ -514,6 +564,55 @@ mod tests {
             } else {
                 assert_eq!(packet, None);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interaction_clicks_record_player_and_time() -> io::Result<()> {
+        let registry = crate::registry::terrain_registry(&[]);
+        let uuid = [0, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 1];
+        let player = [0, 0, 0, 7, 0, 0, 0, 8, 0, 0, 0, 9, 255, 255, 255, 255];
+        let mut record =
+            EntityRecord::create(DisplayKind::Interaction.id(), uuid, EntityPose::default())?;
+        record.insert("response", Tag::Byte(1));
+        let mut actor = Display::load(1, record, &registry)?;
+        assert_eq!(actor.record_click(false, player, 100), Some(true));
+        assert_eq!(actor.record_click(true, player, 205), Some(true));
+        let saved = actor.save();
+        for (key, time) in [("interaction", 100), ("attack", 205)] {
+            let Some(Tag::Compound(click)) = saved.get(key) else {
+                panic!("missing {key}")
+            };
+            assert_eq!(click.get("player"), Some(&Tag::IntArray(vec![7, 8, 9, -1])));
+            assert_eq!(click.get("timestamp"), Some(&Tag::Long(time)));
+        }
+        let reloaded = Display::load(2, saved.clone(), &registry)?;
+        assert_eq!(reloaded.save(), saved);
+
+        let quiet =
+            EntityRecord::create(DisplayKind::Interaction.id(), uuid, EntityPose::default())?;
+        let mut quiet = Display::load(3, quiet, &registry)?;
+        assert_eq!(quiet.record_click(false, player, 1), Some(false));
+        let text = EntityRecord::create(DisplayKind::Text.id(), uuid, EntityPose::default())?;
+        let mut text = Display::load(4, text, &registry)?;
+        assert_eq!(text.record_click(false, player, 1), None);
+        Ok(())
+    }
+
+    #[test]
+    fn display_passengers_round_trip() -> io::Result<()> {
+        let registry = crate::registry::terrain_registry(&[]);
+        let uuid = [0, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 1];
+        for kind in [DisplayKind::Block, DisplayKind::Item, DisplayKind::Text] {
+            let mut record = EntityRecord::create(kind.id(), uuid, EntityPose::default())?;
+            let rider = crate::nbt::snbt::compound(
+                r#"{id:"minecraft:text_display",UUID:[I;0,0,0,2],text:"rider"}"#,
+            )
+            .map_err(io::Error::other)?;
+            record.insert("Passengers", Tag::List(vec![Tag::Compound(rider)]));
+            let display = Display::load(5, record.clone(), &registry)?;
+            assert_eq!(display.save(), record);
         }
         Ok(())
     }

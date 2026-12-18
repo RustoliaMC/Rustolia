@@ -9,8 +9,30 @@ mod spawn;
 #[derive(Default)]
 pub(super) struct Defense {
     threats: Vec<(Point, Point, f64)>,
+    pub(super) children: Vec<Child>,
     golems: Vec<CollisionBox>,
     requests: Vec<(ChunkPos, i32, usize)>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Child {
+    pub id: i32,
+    pub pos: Point,
+    pub eyes: Point,
+}
+
+const FLOWER_TICKS: u8 = 80;
+
+fn flower_ticks(current: u8, can_offer: bool, start: bool) -> u8 {
+    if !can_offer {
+        0
+    } else if current != 0 {
+        current - 1
+    } else if start {
+        FLOWER_TICKS
+    } else {
+        0
+    }
 }
 
 fn around(mob: &Mob, r: f64) -> CollisionBox {
@@ -30,6 +52,14 @@ impl Defense {
             .filter(|m| m.health > 0.)
         {
             let range = match mob.kind {
+                Kind::Villager if mob.baby() && mob.villager.ai.sleeping.is_none() => {
+                    seen.children.push(Child {
+                        id: mob.id,
+                        pos: mob.pose.pos,
+                        eyes: mob.eyes(),
+                    });
+                    continue;
+                }
                 Kind::IronGolem => {
                     seen.golems.push(mob.body(mob.pose.pos));
                     continue;
@@ -89,6 +119,68 @@ fn agrees(mob: &Mob, now: i64) -> bool {
 }
 
 impl Village {
+    pub(in crate::play::world::mobs) fn offer_flower(
+        &self,
+        sim: &Simulation,
+        mob: &mut Mob,
+        fighting: bool,
+    ) -> bool {
+        if mob.kind != Kind::IronGolem {
+            return false;
+        }
+        let before = mob.brain.graze_ticks;
+        let daytime = (10..12000).contains(&self.day.rem_euclid(24000));
+        let free = daytime
+            && !fighting
+            && mob.brain.prey.is_none()
+            && mob.brain.panic == 0
+            && mob.leash.is_none();
+        let start = if free && before == 0 && !self.defense.children.is_empty() {
+            let mut rng = mob.brain.rng();
+            let start = rng.next_bounded(8000) == 0;
+            mob.brain.random = rng.state().seed;
+            start
+        } else {
+            false
+        };
+        let child = (free && (before != 0 || start))
+            .then(|| nearest_child(&self.defense.children, mob.id, mob.pose.pos, 6.))
+            .flatten();
+        let remaining = flower_ticks(before, child.is_some(), start);
+        mob.brain.graze_ticks = remaining;
+        if (before == 0) != (remaining == 0) {
+            let mut payload = mob.id.to_be_bytes().to_vec();
+            payload.push(if remaining == 0 { 34 } else { 11 });
+            sim.players.broadcast(
+                mob.pose.pos,
+                64.,
+                crate::protocol::Packet {
+                    id: crate::armor::ENTITY_EVENT,
+                    payload,
+                },
+            );
+        }
+        if remaining == 0 {
+            return false;
+        }
+        let child = child.unwrap();
+        mob.brain.path.clear();
+        mob.brain.target = None;
+        mob.face_player(
+            crate::mobs::Target {
+                id: child.id,
+                pos: child.pos,
+                eye: child.eyes[1],
+                vulnerable: false,
+                lures: 0,
+                tempt_range: 0.,
+                body: Kind::Villager.body(child.pos),
+            },
+            false,
+        );
+        true
+    }
+
     pub(in crate::play::world::mobs) fn queue_defense(
         &mut self,
         moved: &mut HashMap<ChunkPos, Vec<Mob>>,
@@ -173,5 +265,44 @@ impl Village {
             }
         }
         Ok(())
+    }
+}
+
+pub(super) fn nearest_child(
+    children: &[Child],
+    own: i32,
+    pos: Point,
+    radius: f64,
+) -> Option<Child> {
+    children
+        .iter()
+        .copied()
+        .filter(|child| child.id != own)
+        .filter_map(|child| {
+            let distance = pos
+                .into_iter()
+                .zip(child.pos)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>();
+            (distance <= radius * radius).then_some((distance, child))
+        })
+        .min_by(|(a, first), (b, second)| a.total_cmp(b).then(first.id.cmp(&second.id)))
+        .map(|(_, child)| child)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flower_offer_lasts_eighty_ticks_and_stops_for_combat() {
+        let mut remaining = flower_ticks(0, true, true);
+        assert_eq!(remaining, 80);
+        assert_eq!(flower_ticks(remaining, false, false), 0);
+        for expected in (0..80).rev() {
+            remaining = flower_ticks(remaining, true, false);
+            assert_eq!(remaining, expected);
+        }
+        assert_eq!(flower_ticks(0, true, false), 0);
     }
 }

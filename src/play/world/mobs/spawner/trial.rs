@@ -107,6 +107,50 @@ impl Simulation {
     }
 }
 
+impl Simulation {
+    /// Encode both client packets before a spawn egg edit is committed,
+    /// like `spawner_changed`. Only the block entity changed.
+    pub(in crate::play::world) fn trial_retargeted(
+        &self,
+        state: &crate::chunk::BlockState,
+        trial: &Trial,
+    ) -> io::Result<impl FnOnce() + Send + 'static + use<>> {
+        let id = self
+            .registry
+            .block_id(state)
+            .ok_or_else(|| invalid("missing trial spawner block state"))?;
+        let kind = self
+            .registry
+            .block_entity_id("minecraft:trial_spawner")
+            .ok_or_else(|| invalid("missing trial spawner block entity"))?;
+        let mut block = pack_position(trial.pos).to_be_bytes().to_vec();
+        let mut data = block.clone();
+        put_varint(&mut block, id as usize);
+        put_varint(&mut data, kind as usize);
+        data.extend(
+            crate::nbt::write_network(&trial.update_tag())
+                .map_err(|_| invalid("invalid trial spawner update"))?,
+        );
+        let players = self.players.clone();
+        let cell = cell(trial.pos);
+        Ok(move || {
+            players.broadcast_chunk(
+                cell,
+                [
+                    Packet {
+                        id: 8,
+                        payload: block,
+                    },
+                    Packet {
+                        id: 6,
+                        payload: data,
+                    },
+                ],
+            )
+        })
+    }
+}
+
 impl Tick<'_> {
     fn choose(&self, trial: &mut Trial) -> io::Result<()> {
         trial.spawn = Some(with_level_random(|rng| Ok(trial.profile.choose(rng)))?);

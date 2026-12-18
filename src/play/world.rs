@@ -3628,6 +3628,10 @@ impl World {
                             && !(*old.name() == "minecraft:spawner"
                                 && !loaded.copied
                                 && mobs.get().is_some())
+                            && !(matches!(
+                                &*old.name().to_string_lossy(),
+                                "minecraft:trial_spawner" | crate::chunk::vault::ID
+                            ) && !loaded.copied)
                             && !(cooking && old_furnace.is_some())
                             && !(brewing && *old.name() == crate::brewing::STAND)
                             && !(circuit.get().is_some()
@@ -4188,6 +4192,18 @@ impl World {
                 return Ok((Some(old.clone()), None));
             }
             if changed_type
+                && *old.name() == "minecraft:trial_spawner"
+                && (loaded.copied || edited.remove_trial_spawner([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && *old.name() == crate::chunk::vault::ID
+                && (loaded.copied || edited.remove_vault([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
                 && circuit::sensor(old)
                 && (loaded.copied
                     || circuit::remove_sensor(
@@ -4273,6 +4289,18 @@ impl World {
                 if edited.place_spawner([x, y, z], &sim.spawner_settings()).is_err() {
                     return Ok((Some(old.clone()), None));
                 }
+            }
+            if changed_type
+                && *new.name() == "minecraft:trial_spawner"
+                && (loaded.copied || edited.place_trial_spawner([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
+            }
+            if changed_type
+                && *new.name() == crate::chunk::vault::ID
+                && (loaded.copied || edited.place_vault([x, y, z]).is_err())
+            {
+                return Ok((Some(old.clone()), None));
             }
             if changed_type
                 && circuit::sensor(&new)
@@ -5162,5 +5190,71 @@ impl World {
             return Ok((None, Some(reply)));
         }
         Ok((block, None))
+    }
+}
+
+impl World {
+    /// SpawnEggItem.useOn on a trial spawner retargets the stored entity.
+    /// The owner re-reads the live block entity, so a tick that advanced
+    /// the spawner after the click is kept rather than overwritten.
+    pub(in crate::play) fn configure_trial_spawner(
+        &self,
+        view: &View,
+        pos @ [x, y, z]: [i32; 3],
+        expected: Arc<ChunkData>,
+        actor: [u8; 16],
+        kind: crate::mobs::Kind,
+    ) -> io::Result<spawner_egg::Reply> {
+        use spawner_egg::Reply;
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        if self.copied()
+            || expected.pos() != key
+            || !visible(view.center, key)
+            || expected.trial(pos).is_none()
+        {
+            return Ok(Reply::Denied);
+        }
+        let _guard = self.files[stripe(key)].lock().unwrap();
+        let simulation = self.mobs.clone();
+        let protection = self.spawn_protection.clone();
+        let (reply, staged) = self.call(view.center, move |chunks| -> io::Result<_> {
+            let deny = || Ok((Reply::Denied, None));
+            let (Some(sim), Some(loaded)) = (simulation.get(), chunks.get_mut(&key)) else {
+                return deny();
+            };
+            if !loaded.editable
+                || loaded.copied
+                || loaded.writing.strong_count() != 0
+                || protection.is_some_and(|p| p.applies(pos, actor))
+                || !sim.allowed(kind)
+            {
+                return deny();
+            }
+            let current = loaded.chunk.read().unwrap().clone();
+            let mut edited = (*current).clone();
+            let Some((_, after)) = edited.retarget_trial(pos, kind) else {
+                return deny();
+            };
+            let Some(state) = edited.block(x, y, z).cloned() else {
+                return deny();
+            };
+            if !sim.spawners_enabled() {
+                return Ok((Reply::Disabled, None));
+            }
+            let notify = sim.trial_retargeted(&state, &after)?;
+            Ok((
+                Reply::Changed,
+                Some((Arc::new(edited), notify, loaded.begin_write())),
+            ))
+        })??;
+        if let Some((edited, notify, _token)) = staged {
+            self.save.write(&edited)?;
+            self.commit(view.center, move |chunks| {
+                let loaded = chunks.get_mut(&key).expect("view pins edited spawner");
+                loaded.replace(edited);
+                notify();
+            })?;
+        }
+        Ok(reply)
     }
 }
