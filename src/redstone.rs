@@ -30,6 +30,27 @@ pub(crate) mod trapdoor;
 #[cfg(test)]
 mod trapdoor_comparison;
 pub(crate) mod tripwire;
+pub(crate) mod wall;
+
+pub(crate) fn mushroom(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:red_mushroom_block"
+            | "minecraft:brown_mushroom_block"
+            | "minecraft:mushroom_stem"
+    )
+}
+
+pub(crate) fn mushroom_shape(
+    name: &str,
+    mut same: impl FnMut(usize) -> bool,
+) -> crate::chunk::BlockState {
+    let mut state = crate::chunk::BlockState::new(name);
+    for (side, key) in NAMES.into_iter().enumerate() {
+        state = state.with_property(key, boolean(!same(side)));
+    }
+    state
+}
 
 pub(crate) type Pos = [i32; 3];
 pub(crate) const DIRECTIONS: [Pos; 6] = [

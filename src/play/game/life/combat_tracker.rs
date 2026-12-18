@@ -1,6 +1,7 @@
 //! CombatTracker entries are transient. The 100 tick kill credit belongs to
 //! LivingEntity separately, including when a hook only records a combat entry.
 use super::*;
+use crate::chat::Component;
 use std::collections::VecDeque;
 
 const END: u32 = 67;
@@ -42,7 +43,7 @@ impl Source {
 
     // Folia consults the present owner and equipment when displaying the
     // message. Do not retain a live player or cross-region entity reference.
-    fn display(self, session: &Session<'_>) -> Option<(String, Option<String>)> {
+    pub(super) fn display(self, session: &Session<'_>) -> Option<(Component, Option<Component>)> {
         let slot = session.slot;
         match self {
             Self::Player(uuid) => {
@@ -52,13 +53,10 @@ impl Source {
                     .current_id(uuid)
                     .and_then(|id| players.details(id))
                     .and_then(|details| {
-                        details
-                            .inventory
-                            .get(details.selected)?
-                            .as_ref()?
-                            .custom_name()
+                        let item = details.inventory.get(details.selected)?.as_ref()?;
+                        attack::weapon::custom_name(item)
                     });
-                Some((name, item))
+                Some((Component::literal(name), item))
             }
             Self::Mob(uuid) => {
                 let owner = session
@@ -73,29 +71,20 @@ impl Source {
                 if session.world.live.owner(mob.pose.chunk()) != Some(owner) {
                     return None;
                 }
-                let name = mob.custom_name.clone().unwrap_or_else(|| {
-                    mob.kind
-                        .id()
-                        .trim_start_matches("minecraft:")
-                        .split('_')
-                        .map(|word| {
-                            let mut letters = word.chars();
-                            match letters.next() {
-                                Some(first) => {
-                                    format!("{}{}", first.to_ascii_uppercase(), letters.as_str())
-                                }
-                                None => String::new(),
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
-                Some((name, None))
+                let name = mob
+                    .custom_name
+                    .as_ref()
+                    .map_or_else(|| death::entity_name(mob.kind.id()), Component::literal);
+                let item = mob
+                    .equipped_item(0)
+                    .as_ref()
+                    .and_then(attack::weapon::custom_name);
+                Some((name, item))
             }
             Self::Dragon => session
                 .world
                 .dragon()
-                .map(|_| ("Ender Dragon".into(), None)),
+                .map(|_| (death::entity_name("minecraft:ender_dragon"), None)),
         }
     }
 }
@@ -127,16 +116,18 @@ impl Location {
         water.then_some(Self::Water)
     }
 
-    fn accident(self) -> &'static str {
-        match self {
-            Self::Ladder => "fell off a ladder",
-            Self::Vines => "fell off some vines",
-            Self::Twisting => "fell off some twisting vines",
-            Self::Weeping => "fell off some weeping vines",
-            Self::Scaffolding => "fell off scaffolding",
-            Self::Climbable => "fell while climbing",
-            Self::Water => "fell out of the water",
-        }
+    fn accident(location: Option<Self>, victim: Component) -> Component {
+        let (key, fallback) = match location {
+            None => ("generic", "%s fell from a high place"),
+            Some(Self::Ladder) => ("ladder", "%s fell off a ladder"),
+            Some(Self::Vines) => ("vines", "%s fell off some vines"),
+            Some(Self::Twisting) => ("twisting_vines", "%s fell off some twisting vines"),
+            Some(Self::Weeping) => ("weeping_vines", "%s fell off some weeping vines"),
+            Some(Self::Scaffolding) => ("scaffolding", "%s fell off scaffolding"),
+            Some(Self::Climbable) => ("other_climbable", "%s fell while climbing"),
+            Some(Self::Water) => ("water", "%s fell out of the water"),
+        };
+        death::translated(format!("death.fell.accident.{key}"), fallback, [victim])
     }
 }
 
@@ -260,27 +251,50 @@ impl Tracker {
         }
     }
 
-    pub(super) fn fall_message(&self, session: &Session<'_>, credit: Option<String>) -> String {
-        let victim = &session.slot.name;
+    pub(super) fn fall_message(&self, session: &Session<'_>) -> Component {
+        let victim = Component::literal(&session.slot.name);
+        let last = self.entries.back();
         let Some(entry) = self.significant_fall() else {
-            return match credit {
-                Some(name) => {
-                    format!("{victim} hit the ground too hard while trying to escape {name}")
-                }
-                None => format!("{victim} hit the ground too hard"),
-            };
+            return Location::accident(last.and_then(|entry| entry.location), victim);
         };
         if entry.fall() {
-            let description = entry
-                .location
-                .map_or("fell from a high place", Location::accident);
-            return format!("{victim} {description}");
+            return Location::accident(entry.location, victim);
         }
-        let Some((name, item)) = entry.source.and_then(|s| s.display(session)) else {
-            return format!("{victim} was doomed to fall");
-        };
-        let suffix = item.map_or_else(String::new, |item| format!(" using [{item}]"));
-        format!("{victim} was doomed to fall by {name}{suffix}")
+        let attacker = entry.source.and_then(|s| s.display(session));
+        let finisher = last
+            .and_then(|entry| entry.source)
+            .and_then(|s| s.display(session));
+        assisted_fall(victim, attacker, finisher)
+    }
+}
+
+fn assisted_fall(
+    victim: Component,
+    attacker: Option<(Component, Option<Component>)>,
+    finisher: Option<(Component, Option<Component>)>,
+) -> Component {
+    if let Some(attacker) = attacker
+        && finisher
+            .as_ref()
+            .is_none_or(|finisher| attacker.0 != finisher.0)
+    {
+        death::attributed(
+            "death.fell.assist",
+            "%s was doomed to fall by %s",
+            "%s was doomed to fall by %s using %s",
+            victim,
+            attacker,
+        )
+    } else if let Some(finisher) = finisher {
+        death::attributed(
+            "death.fell.finish",
+            "%s fell too far and was finished by %s",
+            "%s fell too far and was finished by %s using %s",
+            victim,
+            finisher,
+        )
+    } else {
+        death::translated("death.fell.killer", "%s was doomed to fall", [victim])
     }
 }
 
@@ -298,5 +312,30 @@ impl Player {
             self.life.state.health,
             self.life.state.fall_distance,
         )
+    }
+}
+
+#[test]
+fn fall_messages_use_accident_assist_and_finish_translations() {
+    use crate::chat::ComponentSerialization;
+    let victim = || Component::literal("Alex");
+    for (location, key) in [
+        (None, "death.fell.accident.generic"),
+        (Some(Location::Ladder), "death.fell.accident.ladder"),
+        (Some(Location::Vines), "death.fell.accident.vines"),
+        (Some(Location::Water), "death.fell.accident.water"),
+    ] {
+        let json =
+            ComponentSerialization::to_json(&Location::accident(location, victim())).unwrap();
+        assert_eq!(json["translate"], key);
+        assert_eq!(json["with"].as_array().unwrap().len(), 1);
+    }
+    let attacker = || (Component::literal("Pat"), None);
+    let assist = assisted_fall(victim(), Some(attacker()), None);
+    let finish = assisted_fall(victim(), Some(attacker()), Some(attacker()));
+    for (component, key) in [(assist, "death.fell.assist"), (finish, "death.fell.finish")] {
+        let json = ComponentSerialization::to_json(&component).unwrap();
+        assert_eq!(json["translate"], key);
+        assert_eq!(json["with"].as_array().unwrap().len(), 2);
     }
 }

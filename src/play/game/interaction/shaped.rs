@@ -26,6 +26,7 @@ pub(super) fn supports(item: &str) -> bool {
         || cake::candle(item)
         || item == crate::chunk::CRAFTER
         || item == redstone::sulfur::ID
+        || redstone::wall::supports(item)
         || redstone::fence::supports(item)
         || item.ends_with("_slab")
         || item.ends_with("_stairs")
@@ -280,6 +281,10 @@ pub(super) fn placement(
             })?
         } else if chains::supports(item) {
             chains::placement(item, face, wet)
+        } else if redstone::wall::supports(item) {
+            redstone::wall::shape(registry, item, wet, None, |side| {
+                registry.block_id(&session.view.block(redstone::offset(pos, side))?)
+            })?
         } else if redstone::fence::supports(item) {
             redstone::fence::placement(registry, item, wet, |side| {
                 registry.block_id(&session.view.block(redstone::offset(pos, side))?)

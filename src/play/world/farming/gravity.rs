@@ -2,13 +2,16 @@
 //! Recheck the live block below at dispatch, including a repaired floor.
 use super::*;
 
-pub(super) const IDS: [&str; 22] = [
+pub(super) const IDS: [&str; 25] = [
     "minecraft:sand",
     "minecraft:red_sand",
     "minecraft:gravel",
     crate::chunk::brush::SAND,
     crate::chunk::brush::GRAVEL,
     "minecraft:dragon_egg",
+    "minecraft:anvil",
+    "minecraft:chipped_anvil",
+    "minecraft:damaged_anvil",
     "minecraft:white_concrete_powder",
     "minecraft:orange_concrete_powder",
     "minecraft:magenta_concrete_powder",
@@ -27,16 +30,18 @@ pub(super) const IDS: [&str; 22] = [
     "minecraft:black_concrete_powder",
 ];
 
+const POWDER_START: usize = IDS.len() - 16;
+
 pub(in crate::play) fn powder(state: &BlockState) -> bool {
     // Avoid scanning every color for common neighbor and section checks.
     let name = state.name().as_utf16();
     name.len() >= "minecraft:red_concrete_powder".len()
         && name.last() == Some(&u16::from(b'r'))
-        && IDS[6..].iter().any(|id| *state.name() == *id)
+        && IDS[POWDER_START..].iter().any(|id| *state.name() == *id)
 }
 
 pub(in crate::play::world) fn grain(state: &BlockState) -> bool {
-    IDS[..6].iter().any(|id| *state.name() == *id) || powder(state)
+    IDS[..POWDER_START].iter().any(|id| *state.name() == *id) || powder(state)
 }
 
 fn water(registry: &RegistrySnapshot, state: &BlockState, face: Option<usize>) -> bool {
@@ -149,11 +154,47 @@ pub(super) fn tick(p: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::Resul
         return Ok(());
     }
     let new = BlockState::new("minecraft:air");
-    let falling = p
-        .sim
-        .falling(pos, BlockState::new(state.name().clone()), 0.)?;
+    let falling = if crate::anvil::is_anvil(&state.name().to_string_lossy()) {
+        let oriented = if state.property("facing").is_some() {
+            state.clone()
+        } else {
+            state.clone().with_property("facing", "north")
+        };
+        p.sim.falling(pos, oriented, 2.)?
+    } else {
+        p.sim
+            .falling(pos, BlockState::new(state.name().clone()), 0.)?
+    };
     if falling.approved(p.sim, &p.terrain[&key], pos, state, &new) && p.set(pos, new)? {
         p.batch.falling.push(falling);
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn anvils_fall_only_without_support_and_retain_facing() -> io::Result<()> {
+    crops::with_owner(Default::default(), |patch| {
+        let pos = [40, 65, 40];
+        let below = offset(pos, 0);
+        for name in [
+            "minecraft:anvil",
+            "minecraft:chipped_anvil",
+            "minecraft:damaged_anvil",
+        ] {
+            let state = BlockState::new(name).with_property("facing", "west");
+            assert!(grain(&state) && !powder(&state));
+            patch.set(below, BlockState::new("minecraft:stone"))?;
+            patch.set(pos, state.clone())?;
+            tick(patch, pos, &state)?;
+            assert!(patch.batch.falling.is_empty());
+            patch.set(below, BlockState::new("minecraft:air"))?;
+            tick(patch, pos, &state)?;
+            let fall = patch.batch.falling.pop().unwrap();
+            assert_eq!(fall.state, state);
+            assert_eq!(fall.hurt, 2.);
+            assert_eq!(patch.block(pos), Some(BlockState::new("minecraft:air")));
+        }
+        Ok(())
+    })
 }

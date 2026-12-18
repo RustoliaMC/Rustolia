@@ -10,6 +10,7 @@ mod arrow;
 #[cfg(test)]
 mod bed_comparison;
 pub(super) mod bed_spawn;
+mod breach;
 mod combat_tracker;
 mod credit;
 mod death;
@@ -45,7 +46,7 @@ enum Impact<'a> {
     Potion(&'a roster::Splash),
     Pearl(i32, [u8; 16]),
     Firework(&'a FireworkSource, Option<(i32, &'a str)>),
-    Player(&'a roster::combat::Request),
+    Player(&'a roster::combat::Request, &'a attack::weapon::Weapon),
 }
 
 /// ServerExplosion checks lastDamageCancelled independently of the
@@ -478,6 +479,28 @@ impl Player {
         Ok(())
     }
 
+    fn landed_on_stalagmite(&self, session: &Session<'_>, old: Pose) -> bool {
+        let support = crate::play::world::farming::trample::support(
+            session.registry,
+            self.geometry().body(self.pose.pos),
+            self.pose.pos,
+            old.pos,
+            &|x, y, z| {
+                let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+                session.registry.block_id(chunk.block(x, y, z)?)
+            },
+        );
+        support
+            .and_then(|pos| session.view.block(pos))
+            .is_some_and(|state| {
+                *state.name() == "minecraft:pointed_dripstone"
+                    && state
+                        .property("vertical_direction")
+                        .is_some_and(|v| *v == "up")
+                    && state.property("thickness").is_some_and(|v| *v == "tip")
+            })
+    }
+
     fn fall_on(
         &mut self,
         session: &mut Session<'_>,
@@ -568,6 +591,8 @@ impl Player {
         let distance = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
         let farmland = self.landing_farmland(session, old, distance);
         let block = session.view.block(farmland.unwrap_or([x, y - 1, z]));
+        let stalagmite =
+            self.pose.grounded && distance > 0. && self.landed_on_stalagmite(session, old);
         let modifier = match block
             .as_ref()
             .map(|s| s.name().to_string_lossy())
@@ -633,12 +658,15 @@ impl Player {
                 crate::attributes::Key::SafeFall,
                 3. + f64::from(self.life.effects.level(Kind::JumpBoost)),
             );
-            self.life.state.fall_distance = effective - (safe - 3.);
+            // Upward dripstone lowers the damage threshold from three blocks to two.
+            let threshold = if stalagmite { safe - 1. } else { safe };
+            self.life.state.fall_distance = effective - (threshold - 3.);
             0.
         } else {
             dy
         };
-        let modifier = modifier * self.command_value(crate::attributes::Key::FallDamage, 1.) as f32;
+        let modifier = if stalagmite { 2. } else { modifier }
+            * self.command_value(crate::attributes::Key::FallDamage, 1.) as f32;
         let amount = self
             .life
             .state
@@ -647,7 +675,8 @@ impl Player {
             // Vitals consumes the accumulator. CombatTracker sees the
             // unmodified descent until the landing callback returns.
             self.life.combat.landing = Some(distance as f32);
-            let result = self.hurt_from(session, "fall", amount as f32, None);
+            let cause = if stalagmite { "stalagmite" } else { "fall" };
+            let result = self.hurt_from(session, cause, amount as f32, None);
             self.life.combat.landing = None;
             if result? {
                 self.attack.impulse.clear();
@@ -796,6 +825,11 @@ impl Player {
         {
             return Ok(DamageResult::Ignored);
         }
+        let weapon = match strike {
+            Some(Impact::Player(_, weapon)) => Some(weapon),
+            _ => None,
+        };
+        let breach = weapon.map_or(0, |weapon| weapon.breach);
         let command = match strike {
             Some(Impact::Command(source)) => Some(source),
             _ => None,
@@ -899,7 +933,9 @@ impl Player {
                 Some((id, name))
             }
             Some(Impact::Firework(_, shooter)) => shooter.filter(|(id, _)| *id != session.slot.id),
-            Some(Impact::Player(request)) => Some((request.hit.player, request.attacker.as_str())),
+            Some(Impact::Player(request, _)) => {
+                Some((request.hit.player, request.attacker.as_str()))
+            }
             Some(Impact::Arrow(hit, Some(name))) => Some((hit.owner, name)),
             Some(Impact::Fireball(hit)) => hit.player_name.as_deref().map(|name| (hit.owner, name)),
             Some(Impact::Wind(hit, Some(name))) => Some((hit.owner, name)),
@@ -957,7 +993,7 @@ impl Player {
             Some(Impact::Wind(hit, _)) => self.blocking_item(hit.pose.pos, None),
             Some(Impact::Arrow(hit, _)) => self.blocking_item(hit.pose.pos, None),
             Some(Impact::Dragon(hit)) => self.blocking_item(hit.origin, None),
-            Some(Impact::Player(request)) => self.blocking_item(
+            Some(Impact::Player(request, _)) => self.blocking_item(
                 request.origin,
                 request.hit.disable_shield.then_some(request.hit.player),
             ),
@@ -1028,7 +1064,7 @@ impl Player {
                         Some(Impact::Command(hit)) => hit.cause_player().map(|t| t.actor.id),
                         Some(Impact::Crystal(_, Some((id, ..))) | Impact::Tnt(_, Some((id, ..)))) => Some(id),
                         Some(Impact::Firework(_, Some((id, _)))) => Some(id),
-                        Some(Impact::Player(request)) => Some(request.hit.player),
+                        Some(Impact::Player(request, _)) => Some(request.hit.player),
                         _ => None,
                     },
                     // eventEntityDamager does not set either network source.
@@ -1036,8 +1072,8 @@ impl Player {
                         Some(Impact::Pearl(id, uuid)) => Some((id, uuid)),
                         _ => None,
                     },
-                    critical: matches!(strike, Some(Impact::Player(request)) if request.hit.critical),
-                    sweep: matches!(strike, Some(Impact::Player(request)) if request.swept()),
+                    critical: matches!(strike, Some(Impact::Player(request, _)) if request.hit.critical),
+                    sweep: matches!(strike, Some(Impact::Player(request, _)) if request.swept()),
                     amount,
                     reduction: amount - cost,
                     blocking,
@@ -1084,7 +1120,11 @@ impl Player {
         let incoming = amount;
         let amount = adjusted;
         let amount = if let Some(armor) = session.armor {
-            let hit = self.hurt_armor(session, armor, cause, amount)?;
+            let hit = if breach > 0 {
+                self.hurt_armor_with_breach(session, armor, cause, amount, breach)?
+            } else {
+                self.hurt_armor(session, armor, cause, amount)?
+            };
             if hit.damage > 0. {
                 self.exhaust(session, "DAMAGED", hit.exhaustion)?;
             }
@@ -1119,11 +1159,15 @@ impl Player {
                     | "unattributed_fireball"
                     | "wither_skull"
                     | "player_attack"
+                    | "mace_smash"
+                    | "spear"
                     | "bad_respawn_point"
                     | "explosion"
                     | "player_explosion"
                     | "fireworks"
                     | "falling_stalactite"
+                    | "falling_anvil"
+                    | "falling_block"
                     | "lightning_bolt"
             ) {
                 0.1
@@ -1135,7 +1179,13 @@ impl Player {
             let physical = if crate::armor::tags::bypasses_armor(cause) {
                 amount
             } else {
-                damage_after_armor_absorb(amount, stats.armor as f32, stats.toughness)
+                let armored =
+                    damage_after_armor_absorb(amount, stats.armor as f32, stats.toughness);
+                if breach == 0 {
+                    armored
+                } else {
+                    crate::mobs::Mob::damage_after_breach(amount, armored, breach)
+                }
             };
             let resistance = self
                 .life
@@ -1181,7 +1231,7 @@ impl Player {
             Some(Impact::Crystal(_, Some((_, uuid, _))) | Impact::Tnt(_, Some((_, uuid, _)))) => {
                 Some(uuid)
             }
-            Some(Impact::Player(request)) => Some(request.hit.uuid),
+            Some(Impact::Player(request, _)) => Some(request.hit.uuid),
             Some(Impact::Wind(hit, Some(_))) => Some(hit.shooter),
             Some(Impact::Fireball(hit)) if hit.player() && hit.owner != session.slot.id => {
                 Some(hit.shooter)
@@ -1271,7 +1321,7 @@ impl Player {
                 ],
                 Some(Impact::Dragon(h)) => [Some(h.source); 2],
                 Some(Impact::Falling((id, ..))) => [Some(id); 2],
-                Some(Impact::Player(request)) => [Some(request.hit.player); 2],
+                Some(Impact::Player(request, _)) => [Some(request.hit.player); 2],
                 Some(Impact::Potion(hit)) => [
                     hit.shooter.as_ref().map(|p| p.id).or(breath),
                     Some(hit.projectile),
@@ -1300,6 +1350,15 @@ impl Player {
             session.entity_event(25, &body)?;
         }
         let death = if self.dead() && !self.check_death_protection(session, cause)? {
+            let message = death::message(
+                session,
+                &self.life.combat,
+                cause,
+                strike,
+                attacker,
+                player,
+                self.life.kill_credit(session.slot, session.world),
+            );
             self.resolve_death(
                 session,
                 cause,
@@ -1319,6 +1378,7 @@ impl Player {
                 lightning,
                 bee,
                 command.map(|hit| hit.event()),
+                message,
             )?
         } else {
             None
@@ -1340,7 +1400,7 @@ impl Player {
                 Some(Impact::Command(hit)) => hit.cause.as_ref().map(|t| t.actor.kind),
                 Some(Impact::Fangs(hit, _)) => (hit.source > 0).then_some(hit.kind.id()),
                 Some(Impact::Mob(m, _)) => Some(m.kind.id()),
-                Some(Impact::Player(_)) => Some("minecraft:player"),
+                Some(Impact::Player(..)) => Some("minecraft:player"),
                 Some(Impact::Dragon(_)) => Some("minecraft:ender_dragon"),
                 Some(Impact::Bullet(_)) => Some("minecraft:shulker"),
                 Some(Impact::Wind(_, Some(_))) => Some("minecraft:player"),
@@ -1516,7 +1576,7 @@ impl Player {
                     self.dragon_hurt(session, hit)?;
                 }
             }
-            Some(Impact::Player(request)) => {
+            Some(Impact::Player(request, _)) => {
                 self.player_impact(session, request, animate)?;
             }
             Some(Impact::Command(hit)) if animate => {
@@ -1532,21 +1592,20 @@ impl Player {
             Some(Impact::Command(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => {}
         }
         if let Some(death) = death {
-            let message = death.screen;
             let mut payload = Vec::new();
             put_varint(&mut payload, session.slot.id as usize);
-            payload.extend(
-                crate::nbt::write_network(&crate::nbt::Tag::String(message.into()))
-                    .map_err(io::Error::other)?,
-            );
+            payload.extend(crate::chat::ComponentSerialization::write_network(
+                &death.screen,
+            )?);
             session.conn.send(69, &payload)?;
             self.life.combat.recheck(session, self.life.age, true)?;
-            if !death.broadcast.is_empty() {
+            if let Some(message) = death.broadcast {
                 let teams = session.time.teams();
-                session.slot.notify_death(
-                    &death.broadcast,
+                death::broadcast(
+                    session.slot,
+                    &message,
                     death::recipients(&teams, &session.slot.name),
-                );
+                )?;
             }
             let mut event = session.slot.id.to_be_bytes().to_vec();
             event.push(3); // EntityEvent.DEATH

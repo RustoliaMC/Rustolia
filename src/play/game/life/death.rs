@@ -2,6 +2,7 @@
 //! PlayerDeathEvent must leave the open menu, drops and load timer alone.
 
 use super::*;
+use crate::chat::{ClickEvent, Component, ComponentSerialization, HoverEvent};
 use crate::experience::OrbOrigin;
 use crate::gamerules::GameRules;
 use crate::menu::Inventory;
@@ -10,8 +11,8 @@ use std::collections::HashSet;
 use time::teams::Teams;
 
 pub(super) struct DeathMessages {
-    pub broadcast: String,
-    pub screen: String,
+    pub broadcast: Option<Component>,
+    pub screen: Component,
 }
 
 /// ServerPlayer.die chooses a system-chat audience after PlayerDeathEvent.
@@ -37,44 +38,368 @@ pub(super) fn recipients<'a>(teams: &'a Teams, victim: &str) -> impl Fn(&str) ->
     }
 }
 
-fn description(cause: &str) -> &'static str {
-    match cause {
-        "lightning_bolt" => "was struck by lightning",
-        "explosion" => "blew up",
-        "fireworks" => "went off with a bang",
-        "fireball" => "was fireballed by Blaze",
-        "wind_charge" => "was slain by Wind Charge",
-        "unattributed_fireball" => "was burned by a projectile",
-        "bad_respawn_point" => "was killed by [Intentional Game Design]",
-        "starve" => "starved to death",
-        "wither" => "withered away",
-        "magic" | "indirect_magic" => "was killed by magic",
-        "mob_attack" => "was slain by Zombie",
-        "sting" => "was stung to death by Bee",
-        "mob_projectile" => "was slain by Shulker",
-        "freeze" => "froze to death",
-        "sweet_berry_bush" => "was poked to death by a sweet berry bush",
-        "fall" => "fell from a high place",
-        "fly_into_wall" => "experienced kinetic energy",
-        "falling_stalactite" => "was skewered by a falling stalactite",
-        "ender_pearl" => "hit the ground too hard",
-        "drown" => "drowned",
-        "lava" => "tried to swim in lava",
-        "on_fire" => "burned to death",
-        "in_fire" | "campfire" => "went up in flames",
-        "hot_floor" => "discovered the floor was lava",
-        "in_wall" => "suffocated in a wall",
-        "out_of_world" => "fell out of the world",
-        "generic_kill" => "was killed",
-        "cramming" => "was squished too much",
-        "outside_border" => "left the confines of this world",
-        "dry_out" => "died from dehydration",
-        "stalagmite" => "was impaled on a stalagmite",
-        "falling_anvil" => "was squashed by a falling anvil",
-        "falling_block" => "was squashed by a falling block",
-        "cactus" => "was pricked to death",
-        _ => "died",
+pub(super) fn translated(
+    key: impl Into<String>,
+    fallback: &str,
+    args: impl IntoIterator<Item = Component>,
+) -> Component {
+    Component::translatable_with_fallback(
+        key,
+        Some(fallback.into()),
+        args.into_iter().map(Into::into).collect(),
+    )
+}
+
+pub(super) fn entity_name(id: &str) -> Component {
+    let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    let fallback = path
+        .split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    translated(format!("entity.{namespace}.{path}"), &fallback, [])
+}
+
+pub(super) fn attributed(
+    key: &str,
+    fallback: &str,
+    item_fallback: &str,
+    victim: Component,
+    (attacker, item): (Component, Option<Component>),
+) -> Component {
+    if let Some(item) = item {
+        translated(
+            format!("{key}.item"),
+            item_fallback,
+            [victim, attacker, item],
+        )
+    } else {
+        translated(key, fallback, [victim, attacker])
     }
+}
+
+fn damage_message(
+    cause: &str,
+    victim: Component,
+    attacker: Option<(Component, Option<Component>)>,
+    credit: Option<Component>,
+) -> Component {
+    if cause == "bad_respawn_point" {
+        let mut link = Component::literal("[");
+        link.append(translated(
+            "death.attack.badRespawnPoint.link",
+            "Intentional Game Design",
+            [],
+        ));
+        link.append_text("]");
+        link.style.click_event = Some(ClickEvent::OpenUrl(
+            "https://bugs.mojang.com/browse/MCPE-28723".into(),
+        ));
+        link.style.hover_event = Some(Box::new(HoverEvent::ShowText(Component::literal(
+            "MCPE-28723",
+        ))));
+        return translated(
+            "death.attack.badRespawnPoint.message",
+            "%s was killed by %s",
+            [victim, link],
+        );
+    }
+
+    let direct = match cause {
+        "player_attack" => Some(("player", "was slain by", "using", "minecraft:player")),
+        "mob_attack" | "mob_attack_no_aggro" | "mob_projectile" | "wind_charge" | "ram" => {
+            Some(("mob", "was slain by", "using", "minecraft:zombie"))
+        }
+        "arrow" => Some(("arrow", "was shot by", "using", "minecraft:arrow")),
+        "trident" => Some(("trident", "was impaled by", "with", "minecraft:trident")),
+        "fireball" => Some((
+            "fireball",
+            "was fireballed by",
+            "using",
+            "minecraft:fireball",
+        )),
+        "wither_skull" => Some((
+            "witherSkull",
+            "was shot by a skull from",
+            "using",
+            "minecraft:wither_skull",
+        )),
+        "thrown" => Some(("thrown", "was pummeled by", "using", "minecraft:snowball")),
+        "indirect_magic" => Some(("indirectMagic", "was killed by", "using", "minecraft:witch")),
+        "thorns" => Some((
+            "thorns",
+            "was killed while trying to hurt",
+            "using",
+            "minecraft:guardian",
+        )),
+        "mace_smash" => Some(("mace_smash", "was smashed by", "with", "minecraft:player")),
+        "spear" => Some(("spear", "was speared by", "using", "minecraft:player")),
+        _ => None,
+    };
+    if let Some((id, action, using, default_actor)) = direct {
+        let killer = attacker.unwrap_or_else(|| (entity_name(default_actor), None));
+        let fallback = match cause {
+            "indirect_magic" => "%s was killed by %s using magic".into(),
+            _ => format!("%s {action} %s"),
+        };
+        let item_fallback = if cause == "thorns" {
+            "%1$s was killed by %3$s while trying to hurt %2$s".into()
+        } else {
+            format!("%s {action} %s {using} %s")
+        };
+        return attributed(
+            &format!("death.attack.{id}"),
+            &fallback,
+            &item_fallback,
+            victim,
+            killer,
+        );
+    }
+
+    let (id, fallback, with_credit) = match cause {
+        "explosion" | "player_explosion" => ("explosion", "blew up", "was blown up by %s"),
+        "fireworks" => (
+            "fireworks",
+            "went off with a bang",
+            "went off with a bang while fighting %s",
+        ),
+        "sonic_boom" => (
+            "sonic_boom",
+            "was obliterated by a sonically-charged shriek",
+            "was obliterated by a sonically-charged shriek while trying to escape %s",
+        ),
+        "magic" => (
+            "magic",
+            "was killed by magic",
+            "was killed by magic while trying to escape %s",
+        ),
+        "in_fire" | "campfire" => (
+            "inFire",
+            "went up in flames",
+            "walked into fire while fighting %s",
+        ),
+        "on_fire" | "unattributed_fireball" => (
+            "onFire",
+            "burned to death",
+            "was burned to a crisp while fighting %s",
+        ),
+        "lava" => (
+            "lava",
+            "tried to swim in lava",
+            "tried to swim in lava to escape %s",
+        ),
+        "hot_floor" => (
+            "hotFloor",
+            "discovered the floor was lava",
+            "walked into the danger zone due to %s",
+        ),
+        "cactus" => (
+            "cactus",
+            "was pricked to death",
+            "walked into a cactus while trying to escape %s",
+        ),
+        "sweet_berry_bush" => (
+            "sweetBerryBush",
+            "was poked to death by a sweet berry bush",
+            "was poked to death by a sweet berry bush while trying to escape %s",
+        ),
+        "in_wall" => (
+            "inWall",
+            "suffocated in a wall",
+            "suffocated in a wall while fighting %s",
+        ),
+        "drown" => ("drown", "drowned", "drowned while trying to escape %s"),
+        "freeze" => ("freeze", "froze to death", "was frozen to death by %s"),
+        "starve" => (
+            "starve",
+            "starved to death",
+            "starved to death while fighting %s",
+        ),
+        "out_of_world" => (
+            "outOfWorld",
+            "fell out of the world",
+            "didn't want to live in the same world as %s",
+        ),
+        "cramming" => ("cramming", "was squished too much", "was squashed by %s"),
+        "lightning_bolt" => (
+            "lightningBolt",
+            "was struck by lightning",
+            "was struck by lightning while fighting %s",
+        ),
+        "wither" => ("wither", "withered away", "withered away while fighting %s"),
+        "falling_anvil" => (
+            "anvil",
+            "was squashed by a falling anvil",
+            "was squashed by a falling anvil while fighting %s",
+        ),
+        "falling_block" => (
+            "fallingBlock",
+            "was squashed by a falling block",
+            "was squashed by a falling block while fighting %s",
+        ),
+        "falling_stalactite" => (
+            "fallingStalactite",
+            "was skewered by a falling stalactite",
+            "was skewered by a falling stalactite while fighting %s",
+        ),
+        "stalagmite" => (
+            "stalagmite",
+            "was impaled on a stalagmite",
+            "was impaled on a stalagmite while fighting %s",
+        ),
+        "dragon_breath" => (
+            "dragonBreath",
+            "was roasted in dragon's breath",
+            "was roasted in dragon's breath by %s",
+        ),
+        "fly_into_wall" => (
+            "flyIntoWall",
+            "experienced kinetic energy",
+            "experienced kinetic energy while trying to escape %s",
+        ),
+        "outside_border" => (
+            "outsideBorder",
+            "left the confines of this world",
+            "left the confines of this world while fighting %s",
+        ),
+        "generic_kill" => ("genericKill", "was killed", "was killed while fighting %s"),
+        "dry_out" => (
+            "dryout",
+            "died from dehydration",
+            "died from dehydration while trying to escape %s",
+        ),
+        "ender_pearl" | "fall" => (
+            "fall",
+            "hit the ground too hard",
+            "hit the ground too hard while trying to escape %s",
+        ),
+        "sting" => ("sting", "was stung to death", "was stung to death by %s"),
+        _ => ("generic", "died", "died because of %s"),
+    };
+    let key = format!("death.attack.{id}");
+    if matches!(cause, "sonic_boom" | "dragon_breath")
+        && attacker.as_ref().is_some_and(|actor| actor.1.is_none())
+    {
+        return translated(key, &format!("%s {fallback}"), [victim]);
+    }
+    let attacker = attacker.or_else(|| credit.map(|name| (name, None)));
+    if let Some(killer) = attacker {
+        let player_key = format!("{key}.player");
+        let fallback = format!("%s {with_credit}");
+        if id == "explosion" {
+            return attributed(
+                &player_key,
+                &fallback,
+                "%s was blown up by %s using %s",
+                victim,
+                killer,
+            );
+        }
+        if killer.1.is_some() {
+            let item_fallback = match id {
+                "onFire" => Some("%s was burned to a crisp while fighting %s wielding %s"),
+                "sonic_boom" => Some(
+                    "%s was obliterated by a sonically-charged shriek while trying to escape %s wielding %s",
+                ),
+                "fireworks" => {
+                    Some("%1$s went off with a bang due to a firework fired from %3$s by %2$s")
+                }
+                "sting" => Some("%s was stung to death by %s using %s"),
+                _ => None,
+            };
+            if let Some(item_fallback) = item_fallback {
+                return attributed(&key, &fallback, item_fallback, victim, killer);
+            }
+        }
+        return translated(player_key, &fallback, [victim, killer.0]);
+    }
+    translated(key, &format!("%s {fallback}"), [victim])
+}
+
+pub(super) fn message(
+    session: &Session<'_>,
+    combat: &combat_tracker::Tracker,
+    cause: &str,
+    strike: Option<Impact<'_>>,
+    attacker: Option<(i32, &str)>,
+    player: Option<[u8; 16]>,
+    credit: Option<String>,
+) -> Component {
+    if cause == "fall" {
+        return combat.fall_message(session);
+    }
+    let source = combat_tracker::Source::of(strike, player);
+    let live = source.and_then(|source| source.display(session));
+    let actor = match strike {
+        Some(Impact::Player(_, weapon)) => attacker.map(|(_, name)| {
+            (
+                Component::literal(name),
+                weapon
+                    .name
+                    .clone()
+                    .or_else(|| live.and_then(|actor| actor.1)),
+            )
+        }),
+        _ => live.or_else(|| {
+            let kind = match strike {
+                Some(Impact::Mob(mob, _) | Impact::Fangs(mob, _)) if mob.source > 0 => {
+                    Some(mob.kind.id())
+                }
+                Some(Impact::Arrow(arrow, _)) => arrow.shooter_mob.as_ref().map(|mob| mob.kind),
+                Some(Impact::Fireball(fireball)) => {
+                    fireball.shooter_mob.as_ref().map(|mob| mob.kind)
+                }
+                Some(Impact::Creeper(_)) => Some("minecraft:creeper"),
+                Some(Impact::Bullet(_)) => Some("minecraft:shulker"),
+                Some(Impact::Command(hit)) => hit.cause.as_ref().map(|target| target.actor.kind),
+                _ => None,
+            };
+            attacker
+                .map(|(_, name)| Component::literal(name))
+                .or_else(|| kind.map(entity_name))
+                .map(|name| (name, None))
+        }),
+    };
+    damage_message(
+        cause,
+        Component::literal(&session.slot.name),
+        actor,
+        credit.map(Component::literal),
+    )
+}
+
+pub(super) fn broadcast(
+    slot: &Slot,
+    message: &Component,
+    visible: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let mut packet = Vec::new();
+    put_varint(&mut packet, 124);
+    packet.extend(ComponentSerialization::write_network(message)?);
+    packet.push(0);
+
+    // Ask the system-chat audience to select names, then enqueue components
+    // after it releases the roster lock.
+    let names = std::cell::RefCell::new(HashSet::new());
+    slot.notify_death("", |name| {
+        if visible(name) {
+            names.borrow_mut().insert(name.to_owned());
+        }
+        false
+    });
+    let names = names.into_inner();
+    let players = slot.roster.entities();
+    for (id, name) in slot.roster.chat_targets(slot.id, "@a") {
+        if id != slot.id && names.contains(&name) {
+            players.send_virtual_packet(id, &packet);
+        }
+    }
+    Ok(())
 }
 
 // Consume exactly one equal stack per retained slot. The list is independent
@@ -114,6 +439,7 @@ impl Player {
         lightning: Option<crate::play::LightningSource>,
         bee: Option<(i32, crate::play::HitMob)>,
         command: Option<crate::play::CommandDamageSource>,
+        message: Component,
     ) -> io::Result<Option<DeathMessages>> {
         let (mut inventory, mut drops) = self.death_inventory(session.registry)?;
         let keep = rules.keep_inventory || self.abilities.mode == GameMode::Spectator;
@@ -122,13 +448,7 @@ impl Player {
             drops.retain(|item| item.enchantment("vanishing_curse") == 0);
         }
         let max_health = self.max_health();
-        let guardian = bee.as_ref().and_then(|(_, mob)| match mob.kind {
-            "minecraft:guardian" => Some("Guardian"),
-            "minecraft:evoker" => Some("Evoker"),
-            "minecraft:elder_guardian" => Some("Elder Guardian"),
-            "minecraft:warden" => Some("Warden"),
-            _ => None,
-        });
+        let default_text = message.get_string();
         let mut death = PlayerDeath {
             command,
             cause,
@@ -161,105 +481,7 @@ impl Player {
             new_total_exp: 0,
             new_exp: 0,
             show_death_messages: rules.show_death_messages,
-            message: match attacker {
-                _ if cause == "fall" => self
-                    .life
-                    .combat
-                    .fall_message(session, self.life.kill_credit(session.slot, session.world)),
-                Some((_, name)) if cause == "fireball" => {
-                    format!("{} was fireballed by {name}", session.slot.name)
-                }
-                Some((_, name)) if cause == "trident" => {
-                    format!("{} was impaled by {name}", session.slot.name)
-                }
-                Some((_, name)) if cause == "arrow" => {
-                    format!("{} was shot by {name}", session.slot.name)
-                }
-                Some((_, name)) if cause == "fireworks" => {
-                    format!(
-                        "{} went off with a bang while fighting {name}",
-                        session.slot.name
-                    )
-                }
-                Some((_, name)) if cause == "player_explosion" => {
-                    format!("{} was blown up by {name}", session.slot.name)
-                }
-                Some((_, name)) if cause == "indirect_magic" => {
-                    format!("{} was killed by {name} using magic", session.slot.name)
-                }
-                Some((_, name)) => format!("{} was slain by {name}", session.slot.name),
-                None if let Some(name) = guardian => match cause {
-                    "sonic_boom" => format!(
-                        "{} was obliterated by a sonically-charged shriek",
-                        session.slot.name
-                    ),
-                    "indirect_magic" => {
-                        format!("{} was killed by {name} using magic", session.slot.name)
-                    }
-                    "thorns" => format!(
-                        "{} was killed while trying to hurt {name}",
-                        session.slot.name
-                    ),
-                    _ => format!("{} was slain by {name}", session.slot.name),
-                },
-                None if cause == "trident" => {
-                    let source = if arrow.is_some_and(|shot| shot.shooter_mob.is_some()) {
-                        "Drowned"
-                    } else {
-                        "Trident"
-                    };
-                    format!("{} was impaled by {source}", session.slot.name)
-                }
-                None if let Some(hit) = arrow => {
-                    let name = if hit.shooter_mob.is_none() {
-                        "Arrow"
-                    } else if hit.parched {
-                        "Parched"
-                    } else if hit.bogged {
-                        "Bogged"
-                    } else if hit.stray {
-                        "Stray"
-                    } else {
-                        "Skeleton"
-                    };
-                    format!("{} was shot by {name}", session.slot.name)
-                }
-                None if creeper.is_some() => {
-                    format!("{} was blown up by Creeper", session.slot.name)
-                }
-                None if let Some(hit) = fireball
-                    .filter(|h| (h.spawn || h.wither.is_some()) && h.shooter_mob.is_some()) =>
-                {
-                    let action = if hit.explosion {
-                        "blown up"
-                    } else {
-                        "shot by a skull"
-                    };
-                    format!("{} was {action} by Wither", session.slot.name)
-                }
-                None if let Some(hit) =
-                    fireball.filter(|h| h.power.is_some() && h.shooter_mob.is_some()) =>
-                {
-                    let action = if hit.explosion {
-                        "blown up"
-                    } else {
-                        "fireballed"
-                    };
-                    format!("{} was {action} by Ghast", session.slot.name)
-                }
-                None => {
-                    let mut message = format!("{} {}", session.slot.name, description(cause));
-                    // Teleportation reset the fall distance before damage.
-                    // DamageSource uses death.attack.fall[.player] here.
-                    if cause == "ender_pearl"
-                        && let Some(killer) = self.life.kill_credit(session.slot, session.world)
-                    {
-                        message.push_str(" while trying to escape ");
-                        message.push_str(&killer);
-                    }
-                    message
-                }
-            },
+            message: default_text.clone(),
             screen_override: None,
         };
         if session.controls.is_some() {
@@ -369,16 +591,21 @@ impl Player {
         }
         session.refresh(self)?;
         let messages = if death.show_death_messages {
+            let broadcast = if death.message == default_text {
+                message
+            } else {
+                Component::literal(death.message)
+            };
             DeathMessages {
                 screen: death
                     .screen_override
-                    .unwrap_or_else(|| death.message.clone()),
-                broadcast: death.message,
+                    .map_or_else(|| broadcast.clone(), Component::literal),
+                broadcast: (!broadcast.get_string().is_empty()).then_some(broadcast),
             }
         } else {
             DeathMessages {
-                screen: String::new(),
-                broadcast: String::new(),
+                screen: Component::empty(),
+                broadcast: None,
             }
         };
         Ok(Some(messages))
@@ -388,6 +615,99 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damage_types_emit_vanilla_keys_and_argument_counts() {
+        for (cause, id, count) in [
+            ("player_attack", "player", 2),
+            ("mob_attack", "mob", 2),
+            ("arrow", "arrow", 2),
+            ("trident", "trident", 2),
+            ("fireball", "fireball", 2),
+            ("wither_skull", "witherSkull", 2),
+            ("thrown", "thrown", 2),
+            ("magic", "magic", 1),
+            ("indirect_magic", "indirectMagic", 2),
+            ("sonic_boom", "sonic_boom", 1),
+            ("explosion", "explosion", 1),
+            ("bad_respawn_point", "badRespawnPoint.message", 2),
+            ("in_fire", "inFire", 1),
+            ("on_fire", "onFire", 1),
+            ("lava", "lava", 1),
+            ("hot_floor", "hotFloor", 1),
+            ("cactus", "cactus", 1),
+            ("sweet_berry_bush", "sweetBerryBush", 1),
+            ("in_wall", "inWall", 1),
+            ("drown", "drown", 1),
+            ("freeze", "freeze", 1),
+            ("starve", "starve", 1),
+            ("out_of_world", "outOfWorld", 1),
+            ("cramming", "cramming", 1),
+            ("lightning_bolt", "lightningBolt", 1),
+            ("wither", "wither", 1),
+            ("thorns", "thorns", 2),
+            ("falling_anvil", "anvil", 1),
+            ("falling_block", "fallingBlock", 1),
+            ("falling_stalactite", "fallingStalactite", 1),
+            ("stalagmite", "stalagmite", 1),
+            ("dragon_breath", "dragonBreath", 1),
+            ("fly_into_wall", "flyIntoWall", 1),
+            ("outside_border", "outsideBorder", 1),
+            ("mace_smash", "mace_smash", 2),
+            ("spear", "spear", 2),
+            ("generic", "generic", 1),
+        ] {
+            let message = damage_message(cause, Component::literal("Alex"), None, None);
+            let json = ComponentSerialization::to_json(&message).unwrap();
+            assert_eq!(
+                json["translate"].as_str().unwrap(),
+                format!("death.attack.{id}")
+            );
+            assert_eq!(json["with"].as_array().unwrap().len(), count);
+            assert!(message.get_string().starts_with("Alex "));
+        }
+    }
+
+    #[test]
+    fn named_killers_and_weapons_fill_translation_arguments() {
+        for (cause, key, weapon, plain) in [
+            (
+                "player_attack",
+                "player.item",
+                Some("[Edge]"),
+                "Alex was slain by Pat using [Edge]",
+            ),
+            (
+                "mob_attack",
+                "mob.item",
+                Some("[Edge]"),
+                "Alex was slain by Pat using [Edge]",
+            ),
+            (
+                "player_explosion",
+                "explosion.player",
+                None,
+                "Alex was blown up by Pat",
+            ),
+        ] {
+            let message = damage_message(
+                cause,
+                Component::literal("Alex"),
+                Some((Component::literal("Pat"), weapon.map(Component::literal))),
+                None,
+            );
+            let json = ComponentSerialization::to_json(&message).unwrap();
+            assert_eq!(
+                json["translate"].as_str().unwrap(),
+                format!("death.attack.{key}")
+            );
+            assert_eq!(
+                json["with"].as_array().unwrap().len(),
+                if weapon.is_some() { 3 } else { 2 }
+            );
+            assert_eq!(message.get_string(), plain);
+        }
+    }
 
     #[test]
     fn team_death_message_visibility_selects_only_peer_chat() -> io::Result<()> {

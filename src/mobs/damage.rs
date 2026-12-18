@@ -87,6 +87,19 @@ fn equipped_mob_protection_applies_with_a_twenty_point_cap() -> std::io::Result<
 }
 
 impl Mob {
+    pub(crate) fn fire_aspect_ticks(existing: i32, level: u8) -> i32 {
+        if level == 0 {
+            existing
+        } else {
+            existing.max(80 * i32::from(level))
+        }
+    }
+
+    pub(crate) fn damage_after_breach(damage: f32, after_armor: f32, level: u8) -> f32 {
+        let effectiveness = (1. - 0.15 * f32::from(level)).clamp(0., 1.);
+        damage - (damage - after_armor) * effectiveness
+    }
+
     /// Horizontal components are already scaled and point away from the hit.
     pub fn hurt(&mut self, damage: f32, knockback: [f64; 2], attacker: Option<i32>) -> bool {
         let cause = if attacker.is_some() {
@@ -99,6 +112,29 @@ impl Mob {
 
     pub(crate) fn creative_hit(&mut self, damage: f32, knockback: [f64; 2], attacker: i32) -> bool {
         self.hurt_living(damage, knockback, Some(attacker), "minecraft:player_attack")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hurt_by_weapon(
+        &mut self,
+        damage: f32,
+        knockback: [f64; 2],
+        attacker: i32,
+        cause: &'static str,
+        breach: u8,
+        fire_aspect: u8,
+        creative: bool,
+    ) -> bool {
+        if (self.invulnerable && !creative)
+            || !self.living_hit(damage, knockback, Some(attacker), cause, false, breach)
+        {
+            return false;
+        }
+        if !self.kind.fire_immune() && self.effects.level(Effect::FireResistance) == 0 {
+            self.fire_ticks =
+                Self::fire_aspect_ticks(i32::from(self.fire_ticks), fire_aspect) as i16;
+        }
+        true
     }
 
     /// Only a snowball against a blaze has a nonzero thrown damage amount.
@@ -291,6 +327,7 @@ impl Mob {
                 owner,
                 cause,
                 reflected,
+                0,
             )
         {
             return false;
@@ -342,10 +379,11 @@ impl Mob {
         true
     }
 
-    pub(crate) fn hurt_stalactite(
+    pub(crate) fn hurt_by_falling_block(
         &mut self,
         damage: f32,
         source: i32,
+        cause: &'static str,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
         let push = if self.damage_cooldown <= COOLDOWN / 2 {
@@ -355,7 +393,7 @@ impl Mob {
         };
         // This entity is both the direct and causing entity. It grants
         // no player kill credit and is not an indirect projectile.
-        self.take_damage(damage, push, Some(source), "minecraft:falling_stalactite")
+        self.take_damage(damage, push, Some(source), cause)
     }
 
     pub(crate) fn hurt_creeper_blast(&mut self, damage: f32, entity: i32) {
@@ -547,7 +585,7 @@ impl Mob {
         attacker: Option<i32>,
         cause: &'static str,
     ) -> bool {
-        self.living_hit(damage, direction, attacker, cause, false)
+        self.living_hit(damage, direction, attacker, cause, false, 0)
     }
 
     fn living_hit(
@@ -557,6 +595,7 @@ impl Mob {
         attacker: Option<i32>,
         cause: &'static str,
         reflected: bool,
+        breach: u8,
     ) -> bool {
         if self.kind == Kind::Wither && !self.wither_damage(cause) {
             return false;
@@ -677,11 +716,16 @@ impl Mob {
                 armor.toughness = toughness as f32;
             }
             if armor.armor > 0 {
-                cost = damage_after_armor_absorb(
+                let armored = damage_after_armor_absorb(
                     cost,
                     armor.armor.clamp(0, 30) as f32,
                     armor.toughness.clamp(0., 20.),
                 );
+                cost = if breach == 0 {
+                    armored
+                } else {
+                    Self::damage_after_breach(cost, armored, breach)
+                };
             }
         }
         // Resistance and enchantment protection precede the witch modifier
@@ -735,15 +779,26 @@ impl Mob {
         }
         self.health = (self.health - cost).max(0.);
         self.brain.revived_hit = false;
-        // The region performs the event before committing loot. Keep the
-        // actual fatal type even on a stronger hit with no damage packet.
+        // The region performs the event before committing loot.
         if self.health <= 0. {
             self.brain.pending_protection = !crate::armor::tags::bypasses_invulnerability(cause);
         }
-        if !partial {
+        if !partial
+            || self.health <= 0.
+                && matches!(
+                    cause,
+                    "minecraft:mace_smash"
+                        | "minecraft:spear"
+                        | "minecraft:falling_anvil"
+                        | "minecraft:falling_block"
+                        | "minecraft:falling_stalactite"
+                )
+        {
             self.attacker = attacker;
             self.damage_projectile = None;
             self.damage_type = cause;
+        }
+        if !partial {
             self.damage_cooldown = COOLDOWN;
             self.hurt_ticks = 10;
             self.damage_sequence = self.damage_sequence.wrapping_add(1);
@@ -802,5 +857,70 @@ impl Mob {
             self.hurt_ticks -= 1;
         }
         self.damage_cooldown = self.damage_cooldown.saturating_sub(1);
+    }
+}
+
+#[test]
+fn fire_aspect_ignites_accepted_melee_and_preserves_longer_burns() -> std::io::Result<()> {
+    let mut cow = Mob::initialize(1, [1; 16], Kind::Cow, Default::default(), false);
+    let hit = |mob: &mut Mob, amount, level| {
+        mob.hurt_by_weapon(
+            amount,
+            [0.; 2],
+            7,
+            "minecraft:player_attack",
+            0,
+            level,
+            false,
+        )
+    };
+    assert!(hit(&mut cow, 1., 2));
+    assert_eq!(cow.fire_ticks, 160);
+    assert!(!hit(&mut cow, 1., 4));
+    assert_eq!(cow.fire_ticks, 160);
+    assert!(hit(&mut cow, 2., 1));
+    assert_eq!(cow.fire_ticks, 160);
+
+    let mut blaze = Mob::initialize(2, [2; 16], Kind::Blaze, Default::default(), false);
+    assert!(hit(&mut blaze, 1., 2));
+    assert_eq!(blaze.fire_ticks, 0);
+
+    let mut protected = Mob::initialize(3, [3; 16], Kind::Cow, Default::default(), false);
+    protected.effects.give(
+        Effect::FireResistance,
+        crate::effects::Instance::visible(Effect::FireResistance, 200, 0).current(),
+    )?;
+    assert!(hit(&mut protected, 1., 2));
+    assert_eq!(protected.fire_ticks, 0);
+    assert_eq!(Mob::fire_aspect_ticks(-20, 0), -20);
+    Ok(())
+}
+
+#[test]
+fn breach_reduces_only_the_mitigation_of_the_accepted_melee_hit() {
+    for (level, expected) in [(0, 3.), (1, 4.05), (4, 7.2), (7, 10.)] {
+        let mut mob = Mob::initialize(1, [1; 16], Kind::Cow, Default::default(), false);
+        mob.attributes.set(crate::attributes::Key::Armor, 20.);
+        mob.attributes.set(crate::attributes::Key::Toughness, 8.);
+        let health = mob.health;
+        assert!(mob.hurt_by_weapon(10., [0.; 2], 7, "minecraft:mace_smash", level, 0, false));
+        assert!((health - mob.health - expected).abs() < 1e-5);
+        assert_eq!(mob.damage_type, "minecraft:mace_smash");
+    }
+}
+
+#[test]
+fn falling_blocks_keep_their_source_even_on_a_fatal_cooldown_delta() {
+    for cause in [
+        "minecraft:falling_anvil",
+        "minecraft:falling_block",
+        "minecraft:falling_stalactite",
+    ] {
+        let mut mob = Mob::initialize(1, [1; 16], Kind::Cow, Default::default(), false);
+        assert!(mob.hurt(1., [0.; 2], None));
+        assert!(mob.hurt_by_falling_block(20., 8, cause, |_| [0.; 2]));
+        assert_eq!(mob.health, 0.);
+        assert_eq!(mob.damage_type, cause);
+        assert_eq!(mob.attacker, Some(8));
     }
 }

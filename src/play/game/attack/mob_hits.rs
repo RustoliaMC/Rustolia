@@ -1,0 +1,168 @@
+//! Resolve weapon enchantments and the smash impulse on the mob owner.
+use super::super::*;
+
+impl World {
+    pub(in crate::play) fn hit_mob_with_weapon(
+        &self,
+        view: &View,
+        hit: Hit,
+        cause: &'static str,
+        breach: u8,
+        fire_aspect: u8,
+    ) -> io::Result<Option<(HitOutcome, usize)>> {
+        let center = view.center;
+        let simulation = self.mobs.clone();
+        let ground = self.ground.clone();
+        self.call(center, move |chunks| {
+            let Some(sim) = simulation.get() else {
+                return Ok(None);
+            };
+            let Some((pos, index, mut mob)) =
+                sim.target(chunks, center, hit.entity, hit.eye, hit.reach)
+            else {
+                return Ok(None);
+            };
+            if mob.likes(hit.uuid) {
+                return Ok(None);
+            }
+            let bounds = mob.body(mob.pose.pos);
+            let [x, _, z] = mob.pose.pos;
+            let (dx, dz) = (x - hit.eye[0], z - hit.eye[2]);
+            let norm = dx.hypot(dz);
+            let mut kb = hit.knockback;
+            if norm > 1e-5 {
+                kb[0] += 0.4 * dx / norm;
+                kb[1] += 0.4 * dz / norm;
+            }
+            let before = mob.health;
+            let sequence = mob.damage_sequence;
+            if hit.damage > 0. && mob.kind.guardian() && !mob.brain.guardian.moving {
+                // Reflected damage precedes the guardian's own immunity check.
+                sim.players.mob_contact(
+                    crate::play::roster::MobContact::Thorns,
+                    mob.guardian_strike(hit.player),
+                );
+            }
+            let creative = mob.invulnerable && sim.creative_damage(hit.player);
+            let hurt = hit.damage > 0.
+                && mob.hurt_by_weapon(
+                    hit.damage,
+                    kb,
+                    hit.player,
+                    cause,
+                    breach,
+                    fire_aspect,
+                    creative,
+                );
+            let result = HitOutcome {
+                keep_charge: false,
+                hurt,
+                lost: before - mob.health,
+                center: [x, (bounds.min[1] + bounds.max[1]) * 0.5, z],
+                bounds,
+                grounded: mob.pose.grounded,
+            };
+            let kills = if hurt {
+                let mut impacts = vec![Impact {
+                    pos,
+                    index,
+                    mob,
+                    sequence,
+                }];
+                if let Some(sweep) = &hit.sweep {
+                    sweep.collect(sim, chunks, center, &hit, bounds, &mut impacts);
+                }
+                sim.commit_impacts(chunks, ground.get(), Some(hit.uuid), impacts)?
+            } else {
+                0
+            };
+            Ok(Some((result, kills)))
+        })?
+    }
+
+    pub(in crate::play) fn mace_smash_push(
+        &self,
+        center: [f64; 3],
+        victim: i32,
+        attacker: [u8; 16],
+        heavy: bool,
+    ) -> io::Result<()> {
+        let Some(simulation) = self.mobs.get() else {
+            return Ok(());
+        };
+        let key = ChunkPos::new(center[0].floor() as i32 >> 4, center[2].floor() as i32 >> 4);
+        let live = &self.live;
+        let mut regions = HashMap::<_, Vec<_>>::new();
+        for group in simulation.mob_snapshot(key) {
+            let Some(mob) = group.first() else { continue };
+            let pos = mob.pose.chunk();
+            if pos.x.abs_diff(key.x) <= 1
+                && pos.z.abs_diff(key.z) <= 1
+                && let Some(region) = live.owner(pos)
+            {
+                regions.entry(region).or_default().push(pos);
+            }
+        }
+        for columns in regions.into_values() {
+            let simulation = self.mobs.clone();
+            let live = live.clone();
+            self.dispatch(columns[0], RequestMode::Resident, move |chunks| {
+                let Some(sim) = simulation.get() else { return };
+                let mut impacts = Vec::new();
+                sim.area_targets(chunks, &live, key, |pos, index, source| {
+                    if !columns.contains(&pos)
+                        || source.id == victim
+                        || source.wolf.owner == Some(attacker)
+                        || source.horse.owner == Some(attacker)
+                    {
+                        return;
+                    }
+                    let Some(push) = Self::mace_smash_impulse(
+                        center,
+                        source.pose.pos,
+                        source.knockback_scale(),
+                        heavy,
+                    ) else {
+                        return;
+                    };
+                    let mut mob = source.clone();
+                    mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
+                    for (velocity, delta) in mob.pose.motion.iter_mut().zip(push) {
+                        *velocity += delta;
+                    }
+                    impacts.push(Impact {
+                        pos,
+                        index,
+                        mob,
+                        sequence: source.damage_sequence,
+                    });
+                });
+                sim.publish_impacts(impacts, Vec::new());
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::play) fn mace_smash_impulse(
+        center: [f64; 3],
+        position: [f64; 3],
+        scale: f64,
+        heavy: bool,
+    ) -> Option<[f64; 3]> {
+        let [x, y, z] = std::array::from_fn(|i| position[i] - center[i]);
+        let distance_sq = x * x + y * y + z * z;
+        let power = crate::living_combat::mace_smash_knockback_power(distance_sq, 3.5)
+            * scale
+            * if heavy { 2. } else { 1. };
+        if power <= 0. {
+            return None;
+        }
+        let distance = distance_sq.sqrt();
+        let horizontal = if distance > 1e-5 {
+            power / distance
+        } else {
+            0.
+        };
+        Some([x * horizontal, 0.7 * power, z * horizontal])
+    }
+}

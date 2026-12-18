@@ -10,6 +10,25 @@ pub(super) struct Dig {
     delayed: bool,
 }
 
+fn ice_melts(
+    registry: &RegistrySnapshot,
+    below: Option<&BlockState>,
+    mode: GameMode,
+    silk: bool,
+    evaporates: bool,
+) -> bool {
+    mode == GameMode::Survival
+        && !silk
+        && !evaporates
+        && below.is_some_and(|state| {
+            *state.name() == "minecraft:water"
+                || *state.name() == "minecraft:lava"
+                || registry
+                    .chunk_metadata(state)
+                    .is_some_and(|meta| meta.blocks_motion)
+        })
+}
+
 fn progress(speed: f32, hardness: f32, correct: bool, grounded: bool) -> f32 {
     if hardness == -1.0 {
         return 0.0;
@@ -204,6 +223,21 @@ impl Player {
         {
             let count = world::farming::turtle::count(&dig.state) - 1;
             dig.state.clone().with_property("eggs", count.to_string())
+        } else if mined == "minecraft:ice"
+            && ice_melts(
+                registry,
+                session
+                    .view
+                    .block(crate::redstone::offset(dig.pos, 0))
+                    .as_ref(),
+                self.abilities.mode,
+                self.inventory[self.selected]
+                    .as_ref()
+                    .is_some_and(|item| item.enchantment("minecraft:silk_touch") > 0),
+                session.world.water_evaporates(),
+            )
+        {
+            BlockState::new("minecraft:water").with_property("level", "0")
         } else {
             BlockState::new(replacement)
         };
@@ -465,6 +499,64 @@ mod tests {
             )?);
             break_block(player, session, orphan)?;
             assert!(drops.try_recv().unwrap().is_empty());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn ice_checks_support_game_mode_dimension_and_silk_touch() {
+        let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+        for (below, mode, silk, evaporates, melts) in [
+            ("stone", GameMode::Survival, false, false, true),
+            ("water", GameMode::Survival, false, false, true),
+            ("lava", GameMode::Survival, false, false, true),
+            ("air", GameMode::Survival, false, false, false),
+            ("stone", GameMode::Creative, false, false, false),
+            ("stone", GameMode::Survival, true, false, false),
+            ("stone", GameMode::Survival, false, true, false),
+        ] {
+            let support = BlockState::new(format!("minecraft:{below}"));
+            assert_eq!(
+                ice_melts(&registry, Some(&support), mode, silk, evaporates),
+                melts
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry and loot snapshots"]
+    fn ordinary_ice_melts_only_above_solid_or_liquid_in_survival() -> io::Result<()> {
+        with_mining_session(|player, session, _drops| {
+            player.abilities = PlayerAbilities::new(GameMode::Survival);
+            let pos = [42, 66, 40];
+            let base = crate::redstone::offset(pos, 0);
+            for (below, melts) in [
+                ("minecraft:stone", true),
+                ("minecraft:water", true),
+                ("minecraft:lava", true),
+                ("minecraft:air", false),
+            ] {
+                session
+                    .world
+                    .set_block(&session.view, base, BlockState::new(below))?;
+                let state = BlockState::new("minecraft:ice");
+                assert!(session.world.set_block(&session.view, pos, state.clone())?);
+                assert!(player.harvest(
+                    session,
+                    Dig {
+                        pos,
+                        state,
+                        started: 0,
+                        delayed: false
+                    }
+                )?);
+                let expected = if melts {
+                    BlockState::new("minecraft:water").with_property("level", "0")
+                } else {
+                    BlockState::new("minecraft:air")
+                };
+                assert_eq!(session.view.block(pos), Some(expected));
+            }
             Ok(())
         })
     }

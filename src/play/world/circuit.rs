@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicI64;
 mod alternate_current;
 mod analog;
 mod beacon;
+mod command_block;
 mod conduit;
 mod crafter;
 mod daylight;
@@ -67,6 +68,7 @@ pub(super) struct Simulation {
     allow_blocked_chests: bool,
     limit: i32,
     next_tick_order: Arc<AtomicI64>,
+    commands: Mutex<Vec<command_block::Invocation>>,
     entity_events: vibration::EntityEvents,
     events: Option<RedstoneEvents>,
     owner: Weak<TickWorld>,
@@ -94,6 +96,7 @@ fn pending(name: &str) -> Option<Pending> {
 #[derive(Default)]
 pub(super) struct Queue {
     pub(super) observed: bool,
+    commands: command_block::Devices,
     plates: u32,
     sensors: Option<Box<[vibration::Station]>>,
     conduits: Option<Box<[conduit::Clock]>>,
@@ -195,6 +198,7 @@ impl World {
                 allow_blocked_chests: self.chests_can_open_with_full_block_above,
                 limit,
                 next_tick_order: self.next_tick_order.clone(),
+                commands: Mutex::default(),
                 entity_events: vibration::EntityEvents::default(),
                 events,
                 owner: Arc::downgrade(&self.live),
@@ -1005,12 +1009,23 @@ impl Simulation {
             self.in_place_java && !self.mobs.upgrade().is_some_and(|mobs| mobs.get().is_some());
         let mut blocked = Vec::new();
         let cache = RefCell::new(HashMap::new());
+        let command_inputs = RefCell::new(Vec::new());
         let read = |p: Pos| {
             *cache.borrow_mut().entry(p).or_insert_with(|| {
                 if alternate && !self.dimension.build_range().contains(&p[1]) {
                     self.registry.default_block_state("minecraft:air")
                 } else {
-                    self.read(chunks, p)
+                    let id = self.read(chunks, p)?;
+                    if command_block::named(&self.registry.block_state(id)?.name) {
+                        command_inputs.borrow_mut().push(p);
+                        // The signal graph recognizes barrels as solid analog sources.
+                        // Project only its read view, keeping the actual state for edits.
+                        self.registry
+                            .default_block_state("minecraft:barrel")
+                            .or(Some(id))
+                    } else {
+                        Some(id)
+                    }
                 }
             })
         };
@@ -1268,6 +1283,10 @@ impl Simulation {
                     }
                 }
             }
+        }
+        // Capture pulses even when the supply drops again before the next tick.
+        for pos in command_inputs.into_inner() {
+            self.sample_command(chunks, pos);
         }
         for (pos, event, manual) in batch.events {
             if event == crate::redstone::music::PLAY {
@@ -1640,6 +1659,8 @@ impl Simulation {
     ) -> io::Result<()> {
         // Collect all due blocks before applying any. A lamp scheduled
         // by a button release must keep its full four ticks of delay.
+        // Command deadlines use the owner clock alongside the saved block ticks.
+        self.tick_commands(chunks, &keys);
         let due = index.collect(chunks, self, keys, ticks::MAX_TICKS)?;
         for tick in &due {
             if let Some(ty) = pending(&tick.name) {
