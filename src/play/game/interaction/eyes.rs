@@ -18,7 +18,7 @@ impl Player {
         };
         if self.dead()
             || self.has_transient_items()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || item.count == 0
             || crate::menu::metadata(session.registry, item).is_err()
         {

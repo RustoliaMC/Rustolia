@@ -141,7 +141,7 @@ impl Simulation {
         let key = mob.pose.chunk();
         let Some(cell) = chunks
             .get(&key)
-            .filter(|cell| cell.editable && !cell.copied && live.owns(key))
+            .filter(|cell| self.gameplay_editable(cell) && live.owns(key))
         else {
             return Ok(false);
         };
@@ -325,7 +325,7 @@ impl Simulation {
             self.resolve_arrow(shot, false);
             return Ok(None);
         };
-        if !live.owns(pos) || chunks[&pos].copied {
+        if !live.owns(pos) || (chunks[&pos].copied && !self.in_place_java) {
             self.resolve_arrow(shot, false);
             return Ok(None);
         }

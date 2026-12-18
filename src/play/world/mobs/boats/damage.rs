@@ -101,7 +101,7 @@ impl Boat {
         sim.boat_lead_drop(chunks, ground, self, &mut drops)?;
         let mut riders = passengers::Riders::default();
         if self.mob_seats().next().is_some() {
-            let terrain = terrain(chunks, live);
+            let terrain = terrain(sim, chunks, live);
             riders = passengers::Riders::nearby(sim, &terrain, std::slice::from_ref(self));
             riders.release(sim, &terrain, &mut self.clone(), true)?;
         }
@@ -157,7 +157,7 @@ impl World {
         hit: &Hit,
         creative: bool,
     ) -> io::Result<Option<HitOutcome>> {
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || self.ground.get().is_none()
             || !visible(view.center, key)
             || !hit.damage.is_finite()
@@ -177,7 +177,7 @@ impl World {
             let sim = simulation.get().unwrap();
             let Some(loaded) = chunks
                 .get(&key)
-                .filter(|c| owner.owns(key) && c.editable && !c.copied)
+                .filter(|c| owner.owns(key) && sim.gameplay_editable(c))
             else {
                 return claim.respond(None);
             };

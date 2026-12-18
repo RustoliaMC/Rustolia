@@ -272,7 +272,7 @@ impl World {
             return Ok(None);
         };
         let denied = Some(FrameResult::Denied);
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || !roster::combat::reachable(eye, &frame.bounds(), reach)
             || matches!(action, FrameAction::Hit(_))
                 && self
@@ -298,16 +298,16 @@ impl World {
         let circuit = self.circuit.clone();
         let (player, uuid) = (slot.id, slot.profile_id);
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
-            if !owner.owns(key)
-                || chunks
-                    .get(&key)
-                    .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
-            {
-                return claim.respond(denied);
-            }
             let Some(sim) = residents.get() else {
                 return claim.respond(denied);
             };
+            if !owner.owns(key)
+                || chunks
+                    .get(&key)
+                    .is_none_or(|c| !sim.gameplay_editable(c) || c.writing.strong_count() != 0)
+            {
+                return claim.respond(denied);
+            }
             use crate::play::ItemFrameAction as Event;
             let k = (frame.pos, frame.face);
             if !sim

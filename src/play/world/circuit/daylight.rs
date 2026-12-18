@@ -131,7 +131,8 @@ impl Simulation {
     ) -> io::Result<()> {
         let mut due = Vec::new();
         for (&key, loaded) in chunks.iter_mut() {
-            if !loaded.editable || loaded.copied || loaded.writing.strong_count() != 0 {
+            if !loaded.editable || !self.allows_chunk(loaded) || loaded.writing.strong_count() != 0
+            {
                 continue;
             }
             let group = loaded

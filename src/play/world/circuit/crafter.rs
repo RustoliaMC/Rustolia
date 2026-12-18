@@ -54,21 +54,31 @@ impl Queue {
     }
 }
 
-fn pending(snapshot: &ChunkData) -> Vec<Pos> {
+fn pending(snapshot: &ChunkData, in_place_java: bool) -> Vec<Pos> {
     let mut active = Vec::new();
     if let Ok(entities) = snapshot.block_entities() {
         for tag in entities {
             let Tag::Compound(fields) = tag else { continue };
-            if !matches!(fields.get("id"),Some(Tag::String(id)) if *id == CRAFTER)
-                || !matches!(fields.get("crafting_ticks_remaining"),Some(Tag::Int(n)) if *n > 0)
-            {
+            if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == CRAFTER) {
                 continue;
             }
             if let (Some(&Tag::Int(x)), Some(&Tag::Int(y)), Some(&Tag::Int(z))) =
                 (fields.get("x"), fields.get("y"), fields.get("z"))
             {
                 let pos = [x, y, z];
-                if chunk(pos) == snapshot.pos() && !active.contains(&pos) {
+                let ticking =
+                    matches!(fields.get("crafting_ticks_remaining"), Some(Tag::Int(n)) if *n > 0);
+                let stale_crafting = in_place_java
+                    && snapshot.block(x, y, z).is_some_and(|state| {
+                        *state.name() == CRAFTER
+                            && state
+                                .property("crafting")
+                                .is_some_and(|value| *value == "true")
+                    });
+                if (ticking || stale_crafting)
+                    && chunk(pos) == snapshot.pos()
+                    && !active.contains(&pos)
+                {
                     active.push(pos);
                 }
             }
@@ -88,13 +98,14 @@ impl Simulation {
     ) -> io::Result<()> {
         let mut updates = Vec::new();
         for (&key, loaded) in chunks.iter_mut() {
-            if !loaded.editable || loaded.copied || loaded.writing.strong_count() != 0 {
+            if !loaded.editable || !self.allows_chunk(loaded) || loaded.writing.strong_count() != 0
+            {
                 continue;
             }
             let active = loaded
                 .circuit
                 .crafting
-                .get_or_insert_with(|| pending(&loaded.chunk.read().unwrap()));
+                .get_or_insert_with(|| pending(&loaded.chunk.read().unwrap(), self.in_place_java));
             if active.is_empty()
                 || !live.owns(key)
                 || !live.tick_readiness(key).is_some_and(|s| {
@@ -115,13 +126,16 @@ impl Simulation {
                     work.swap_remove(i);
                     continue;
                 };
-                if state.ticks == 0 {
+                let had_ticks = state.ticks > 0;
+                if !had_ticks && !self.in_place_java {
                     work.swap_remove(i);
                     continue;
                 }
-                state.ticks -= 1;
                 let data = Arc::make_mut(&mut snapshot);
-                data.set_crafter(pos, &state, &self.registry)?;
+                if had_ticks {
+                    state.ticks -= 1;
+                    data.set_crafter(pos, &state, &self.registry)?;
+                }
                 let mut change = None;
                 if state.ticks == 0 {
                     work.swap_remove(i);
@@ -139,7 +153,9 @@ impl Simulation {
                     i += 1;
                 }
                 drop(snapshot);
-                self.dirty.mark(key, loaded);
+                if had_ticks || change.is_some() {
+                    self.dirty.mark(key, loaded);
+                }
                 if let Some((old, new)) = change {
                     loaded.broadcast(pos, &old, &new, false);
                     updates.push((pos, self.registry.block_id(&old)));
@@ -151,5 +167,48 @@ impl Simulation {
             self.notify(chunks, ground, pos, old)?;
         }
         Ok(())
+    }
+}
+
+impl World {
+    pub(in crate::play) fn toggle_mounted_crafter(
+        &self,
+        view: &View,
+        pos: Pos,
+        expected: Arc<ChunkData>,
+        slot: usize,
+        enabled: bool,
+    ) -> io::Result<Option<Arc<ChunkData>>> {
+        let key = chunk(pos);
+        if !self.in_place_java() || !visible(view.center, key) || expected.pos() != key {
+            return Ok(None);
+        }
+        let Some(registry) = self.registry.clone() else {
+            return Ok(None);
+        };
+        let dirty = self.dirty.clone();
+        self.call(view.center, move |chunks| {
+            let Some(loaded) = chunks
+                .get_mut(&key)
+                .filter(|loaded| loaded.editable && loaded.writing.strong_count() == 0)
+            else {
+                return Ok(None);
+            };
+            let mut staged = loaded.chunk.read().unwrap().clone();
+            if !edit_crafter(
+                Arc::make_mut(&mut staged),
+                &expected,
+                pos,
+                Vec::new(),
+                ContainerEdit::CrafterSlot(slot, enabled),
+                &registry,
+            )? {
+                return Ok(None);
+            }
+            *loaded.chunk.write().unwrap() = staged.clone();
+            dirty.mark(key, loaded);
+            loaded.container_changed(pos);
+            Ok(Some(staged))
+        })?
     }
 }

@@ -29,8 +29,8 @@ fn key([x, _, z]: Pos) -> ChunkPos {
     ChunkPos::new(x >> 4, z >> 4)
 }
 
-fn writable(loaded: &Loaded) -> bool {
-    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+fn writable(sim: &Simulation, loaded: &Loaded) -> bool {
+    sim.gameplay_editable(loaded) && loaded.writing.strong_count() == 0
 }
 
 fn center(pos: Pos) -> [f64; 3] {
@@ -123,7 +123,7 @@ impl Simulation {
     }
 
     pub(super) fn can_enter_hive(&self, chunks: &Chunks, pos @ [x, y, z]: Pos) -> bool {
-        let Some(loaded) = chunks.get(&key(pos)).filter(|c| writable(c)) else {
+        let Some(loaded) = chunks.get(&key(pos)).filter(|c| writable(self, c)) else {
             return false;
         };
         let room = loaded
@@ -230,7 +230,7 @@ impl Simulation {
             }
         }
         let loaded = chunks.get_mut(&key(pos)).unwrap();
-        if !writable(loaded) {
+        if !writable(self, loaded) {
             return Ok(());
         }
         hive.bees.push(occupant);
@@ -277,7 +277,7 @@ impl Simulation {
     ) -> io::Result<()> {
         let mut active = Vec::new();
         for (&key, loaded) in chunks.iter_mut() {
-            if !writable(loaded) {
+            if !writable(self, loaded) {
                 continue;
             }
             if !loaded.hives.current {

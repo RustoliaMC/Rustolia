@@ -26,6 +26,7 @@ impl World {
     ) -> io::Result<Option<(Hotbar, bool)>> {
         let (column, selected) = hit;
         let center = view.center;
+        let in_place_java = self.in_place_java();
         if !WoodenShelf::block(expected)
             || column >= 3
             || selected >= 9
@@ -80,10 +81,9 @@ impl World {
             for (index, &at) in chain.iter().enumerate() {
                 let [x, y, z] = at;
                 let k = key(at);
-                let Some(loaded) = chunks
-                    .get(&k)
-                    .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
-                else {
+                let Some(loaded) = chunks.get(&k).filter(|c| {
+                    c.editable && (!c.copied || in_place_java) && c.writing.strong_count() == 0
+                }) else {
                     return claim.respond(None);
                 };
                 if !visible(center, k) || protection.as_ref().is_some_and(|p| p.applies(at, uuid)) {

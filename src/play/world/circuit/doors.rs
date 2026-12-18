@@ -111,7 +111,7 @@ impl Simulation {
         placement: Option<&BlockPlacement>,
     ) -> Option<DoorEdit> {
         let loaded = chunks.get(&chunk(pos))?;
-        if loaded.copied || !loaded.editable || loaded.writing.strong_count() != 0 {
+        if !self.allows_chunk(loaded) || !loaded.editable || loaded.writing.strong_count() != 0 {
             return None;
         }
         let read = |p| self.read(chunks, p);

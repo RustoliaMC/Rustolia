@@ -56,7 +56,7 @@ impl World {
         target: Candidate,
         source: Arc<CommandHit>,
     ) -> io::Result<Option<bool>> {
-        if self.copied() {
+        if self.copied() && !self.in_place_java() {
             return Err(invalid("Cannot modify copied entity data"));
         }
         if target.kind == "minecraft:ender_dragon" {
@@ -72,19 +72,19 @@ impl World {
         let ground = self.ground.clone();
         let flow = self.liquid.clone();
         self.call(key, move |chunks| {
+            let Some(sim) = simulation.get() else {
+                return Ok(None);
+            };
             if !live.owns(key)
                 || !live
                     .chunk_state(key)
                     .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
                 || !chunks
                     .get(&key)
-                    .is_some_and(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                    .is_some_and(|c| sim.gameplay_editable(c) && c.writing.strong_count() == 0)
             {
                 return Ok(None);
             }
-            let Some(sim) = simulation.get() else {
-                return Ok(None);
-            };
             let ground = ground.get();
             let mob = sim
                 .state
@@ -171,7 +171,8 @@ impl World {
                                     let k = ChunkPos::new(key.x + dx, key.z + dz);
                                     live.owns(k)
                                         && chunks.get(&k).is_some_and(|v| {
-                                            v.editable && !v.copied && v.writing.strong_count() == 0
+                                            sim.gameplay_editable(v)
+                                                && v.writing.strong_count() == 0
                                         })
                                 })
                             })

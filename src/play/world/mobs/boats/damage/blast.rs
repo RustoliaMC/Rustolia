@@ -38,7 +38,7 @@ impl Simulation {
                     gust.loaded(*key)
                         && live.owns(*key)
                         && chunks.get(key).is_some_and(|c| {
-                            c.editable && !c.copied && c.writing.strong_count() == 0
+                            self.gameplay_editable(c) && c.writing.strong_count() == 0
                         })
                 })
                 .filter_map(|key| groups.get(&key))

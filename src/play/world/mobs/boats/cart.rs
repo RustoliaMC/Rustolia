@@ -24,7 +24,7 @@ impl World {
             return Ok(false);
         };
         let key = ChunkPos::new(x >> 4, z >> 4);
-        let mounted = self.in_place_java() && Boat::special_cart(kind);
+        let mounted = self.in_place_java();
         if self.copied() && !mounted
             || !visible(view.center, key)
             || !self.dimension().build_range().contains(&y)
@@ -302,14 +302,6 @@ impl Boat {
             Self::SPAWNER_CART => Some(Self::SPAWNER_CART),
             _ => None,
         }
-    }
-
-    fn special_cart(kind: &str) -> bool {
-        matches!(kind, Self::COMMAND_CART | Self::SPAWNER_CART)
-    }
-
-    pub(super) fn is_special_cart(&self) -> bool {
-        Self::special_cart(self.kind)
     }
 
     pub(in crate::play) fn is_cart(&self) -> bool {

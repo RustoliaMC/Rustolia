@@ -284,10 +284,10 @@ impl Boat {
 
 pub(super) type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
 
-fn terrain(chunks: &Chunks, live: &TickWorld) -> Terrain {
+fn terrain(sim: &Simulation, chunks: &Chunks, live: &TickWorld) -> Terrain {
     chunks
         .iter()
-        .filter(|(key, loaded)| live.owns(**key) && loaded.editable && !loaded.copied)
+        .filter(|(key, loaded)| live.owns(**key) && sim.gameplay_editable(loaded))
         .map(|(&key, entry)| (key, entry.chunk.read().unwrap().clone()))
         .collect()
 }
@@ -403,7 +403,7 @@ impl Simulation {
                 .map(|(&key, loaded)| (key, loaded.chunk.read().unwrap().clone()))
                 .collect()
         } else {
-            terrain(chunks, live)
+            terrain(self, chunks, live)
         };
         let mut next: HashMap<ChunkPos, Vec<Boat>> = HashMap::new();
         let mut active = Vec::new();
@@ -417,13 +417,7 @@ impl Simulation {
                 next.entry(key).or_default().extend_from_slice(group);
                 continue;
             }
-            for boat in group {
-                if ground.in_place_java && !boat.is_special_cart() {
-                    next.entry(key).or_default().push(boat.clone());
-                } else {
-                    active.push(boat.clone());
-                }
-            }
+            active.extend_from_slice(group);
         }
         active.sort_unstable_by_key(|boat| boat.id);
         let mut riders = passengers::Riders::nearby(self, &terrain, &active);
@@ -587,7 +581,7 @@ impl World {
             return Ok(None);
         };
         let pos = pose.chunk();
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || self.ground.get().is_none()
             || !item
                 .stack_size(1)
@@ -605,23 +599,29 @@ impl World {
         let player = slot.id;
         let profile = slot.profile_id;
         let simulation = self.mobs.clone();
-        self.ground_call(view, Some(slot), move |_, chunks, claim| {
+        self.ground_call(view, Some(slot), move |ground, chunks, claim| {
             let Some(sim) = simulation.get() else {
                 return claim.respond(None);
             };
             let Some(live) = sim.owner.upgrade().filter(|live| live.owns(pos)) else {
                 return claim.respond(None);
             };
-            let Some(loaded) = chunks.get(&pos).filter(|l| l.editable && !l.copied) else {
+            let Some(loaded) = chunks
+                .get(&pos)
+                .filter(|l| sim.gameplay_editable(l) && ground.writable_entities(pos))
+            else {
                 return claim.respond(None);
             };
+            if ground.in_place_java {
+                ground.activate_java_entities(sim)?;
+            }
             let snapshot = loaded.chunk.read().unwrap().clone();
             if !sim.can_launch(
                 pose,
                 player,
                 eye,
                 || before(chunks),
-                &terrain(chunks, &live),
+                &terrain(sim, chunks, &live),
             )? {
                 return claim.respond(None);
             }

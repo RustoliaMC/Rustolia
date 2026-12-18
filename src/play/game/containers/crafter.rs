@@ -6,10 +6,17 @@ impl Player {
         session: &mut Session<'_>,
         pos: [i32; 3],
     ) -> io::Result<bool> {
-        if !session.world.supports_chests() || !self.in_reach(pos) {
+        if !self.in_reach(pos)
+            || (!session.world.supports_chests() && !session.world.in_place_java())
+        {
             return Ok(false);
         }
-        let Some(snapshot) = session.world.storage_snapshot(&session.view, pos)? else {
+        let snapshot = if session.world.in_place_java() {
+            session.world.mounted_machine_snapshot(&session.view, pos)?
+        } else {
+            session.world.storage_snapshot(&session.view, pos)?
+        };
+        let Some(snapshot) = snapshot else {
             return Ok(false);
         };
         let Ok(machine) = snapshot.crafter(pos, session.registry) else {
@@ -103,14 +110,27 @@ impl Player {
         let Some(shared) = &self.menus.shared else {
             return Ok(());
         };
-        let result = session.world.write_menu_slots(
-            &session.view,
-            shared.pos,
-            shared.snapshot.clone(),
-            self.menus.active.container().to_vec(),
-            world::ContainerEdit::CrafterSlot(slot, enable != 0),
-        )?;
-        if let Some((snapshot, _)) = result {
+        let result = if session.world.in_place_java() {
+            session.world.toggle_mounted_crafter(
+                &session.view,
+                shared.pos,
+                shared.snapshot.clone(),
+                slot,
+                enable != 0,
+            )?
+        } else {
+            session
+                .world
+                .write_menu_slots(
+                    &session.view,
+                    shared.pos,
+                    shared.snapshot.clone(),
+                    self.menus.active.container().to_vec(),
+                    world::ContainerEdit::CrafterSlot(slot, enable != 0),
+                )?
+                .map(|(snapshot, _)| snapshot)
+        };
+        if let Some(snapshot) = result {
             return self.poll_crafter(session, snapshot);
         }
         self.poll_menu(session)?;

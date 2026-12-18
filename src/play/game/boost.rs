@@ -141,7 +141,7 @@ impl Player {
             }),
         };
         let Some(fireworks) = fireworks.filter(|_| {
-            (!session.world.copied() || placed.is_none())
+            (!session.world.copied() || session.world.in_place_java() || placed.is_none())
                 && self.life.active.is_none()
                 && !self.has_transient_items()
                 && crate::drops::stack_limit(item, session.registry).is_ok()

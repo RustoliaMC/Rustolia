@@ -125,7 +125,9 @@ impl World {
                 if hook.player == player
                     && in_range(hook.bobber.pose.pos, pose.pos)
                     && live.owns(key)
-                    && chunks.get(&key).is_some_and(|loaded| hook.attached(loaded))
+                    && chunks
+                        .get(&key)
+                        .is_some_and(|loaded| hook.attached(sim, loaded))
                 {
                     let result =
                         hook.retrieve(sim, chunks, ground, &treasure, pose.pos, hand, bonus)?;
@@ -147,7 +149,7 @@ impl World {
             let cast = motion::cast(pose, eye, &mut random);
             let Some(loaded) = chunks
                 .get(&cast.chunk())
-                .filter(|c| c.editable && !c.copied && live.owns(cast.chunk()))
+                .filter(|c| sim.gameplay_editable(c) && live.owns(cast.chunk()))
             else {
                 return Ok(None);
             };
@@ -230,7 +232,7 @@ impl Simulation {
                 if !live.owns(key) {
                     return true;
                 }
-                if !chunks.get(&key).is_some_and(|c| hook.attached(c)) {
+                if !chunks.get(&key).is_some_and(|c| hook.attached(self, c)) {
                     return false;
                 }
                 if live
@@ -266,8 +268,8 @@ impl Simulation {
 }
 
 impl Hook {
-    fn attached(&self, loaded: &Loaded) -> bool {
-        loaded.editable && !loaded.copied && self.cell.ptr_eq(&Arc::downgrade(&loaded.chunk))
+    fn attached(&self, sim: &Simulation, loaded: &Loaded) -> bool {
+        sim.gameplay_editable(loaded) && self.cell.ptr_eq(&Arc::downgrade(&loaded.chunk))
     }
 
     fn event(

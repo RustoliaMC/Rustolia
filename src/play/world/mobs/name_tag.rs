@@ -47,7 +47,10 @@ impl World {
         reach: f64,
         name: String,
     ) -> io::Result<Option<bool>> {
-        if self.copied() || self.ground.get().is_none() || !(FIRST_ID..END_ID).contains(&entity) {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || !(FIRST_ID..END_ID).contains(&entity)
+        {
             return Ok(None);
         }
         let simulation = self.mobs.clone();
@@ -111,7 +114,7 @@ impl World {
             let Some(loaded) = chunks.get(&key) else {
                 return claim.respond(Some(false));
             };
-            if !loaded.editable || loaded.copied || !live.owns(key) {
+            if !sim.gameplay_editable(loaded) || !live.owns(key) {
                 return claim.respond(Some(false));
             }
 

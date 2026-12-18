@@ -76,8 +76,7 @@ impl Simulation {
         let Some(loaded) = chunks.get(&mob.pose.chunk()) else {
             return;
         };
-        if loaded.editable
-            && !loaded.copied
+        if self.gameplay_editable(loaded)
             && self.allowed(mob.kind)
             && self.approve_silverfish(&mob, CreatureSpawnReason::SilverfishBlock, || {
                 loaded.chunk.read().unwrap().clone()

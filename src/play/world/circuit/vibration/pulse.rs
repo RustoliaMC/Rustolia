@@ -40,10 +40,10 @@ impl Simulation {
             if let Some(state) = loaded.circuit.pistons.as_mut() {
                 tones.append(&mut state.tones);
             }
-            if !writable(loaded) {
+            if !self.sensor_writable(loaded) {
                 continue;
             }
-            loaded.index_sensors();
+            loaded.index_sensors(self.in_place_java);
             if loaded
                 .circuit
                 .sensors
@@ -280,7 +280,7 @@ impl Simulation {
         pos: Pos,
         id: u32,
     ) -> io::Result<()> {
-        if !writable(&chunks[&chunk(pos)]) {
+        if !self.sensor_writable(&chunks[&chunk(pos)]) {
             return Ok(());
         }
         let state = self.state(id);

@@ -13,7 +13,10 @@ impl World {
         origin: [f64; 3],
         rotation: [f32; 2],
     ) -> io::Result<bool> {
-        if self.copied() || self.mobs.get().is_none() || !game::allowed(origin) {
+        if (self.copied() && !self.in_place_java())
+            || self.mobs.get().is_none()
+            || !game::allowed(origin)
+        {
             return Ok(false);
         }
         let mobs = self.mobs.clone();
@@ -22,6 +25,9 @@ impl World {
             rotation,
             ..Default::default()
         };
+        if !self.mounted_spawn_chunk_editable(pose.chunk())? {
+            return Ok(false);
+        }
         // A listener can redirect the teleport beyond the pearl's ticket.
         // The player keeps the old view until the position is acknowledged.
         crate::play::roster::Slot::on_region(&self.live, destination, move || {

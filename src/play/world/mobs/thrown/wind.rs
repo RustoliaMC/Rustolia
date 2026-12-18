@@ -104,7 +104,7 @@ impl Simulation {
         if !live.owns(key)
             || !chunks
                 .get(&key)
-                .is_some_and(|cell| cell.editable && !cell.copied)
+                .is_some_and(|cell| self.gameplay_editable(cell))
         {
             return Ok(false);
         }
@@ -199,7 +199,7 @@ impl World {
             cooled,
             ..
         } = *hit;
-        if !(FIRST_ID..END_ID).contains(&entity) || self.copied() {
+        if !(FIRST_ID..END_ID).contains(&entity) || (self.copied() && !self.in_place_java()) {
             return Ok(None);
         }
         let key = {
@@ -225,7 +225,7 @@ impl World {
             if !live.owns(key)
                 || !chunks
                     .get(&key)
-                    .is_some_and(|cell| cell.editable && !cell.copied)
+                    .is_some_and(|cell| sim.gameplay_editable(cell))
                 || sim.players.shot_player(player, &live) != Some(uuid)
             {
                 return None;

@@ -15,7 +15,7 @@ pub(super) fn exists(session: &Session<'_>, [x, y, z]: [i32; 3]) -> bool {
         .chunk(ChunkPos::new(x >> 4, z >> 4))
         .is_some_and(|chunk| {
             chunk.ender_chest(x, y, z).is_ok()
-                && (!session.world.copied()
+                && (!(session.world.copied() && !session.world.in_place_java())
                     || chunk.accepts_copied_ender([x, y, z], session.registry))
         })
 }
@@ -46,7 +46,7 @@ impl Player {
         if !self.in_reach(pos)
             || !exists(session, pos)
             || (!session.world.supports_chests()
-                && (!session.world.copied()
+                && (!(session.world.copied() && !session.world.in_place_java())
                     || session
                         .world
                         .storage_snapshot(&session.view, pos)?

@@ -139,7 +139,7 @@ impl Tick<'_> {
             || !self.live.owns(at)
             || chunks
                 .get(&at)
-                .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
+                .is_none_or(|c| !self.sim.gameplay_editable(c) || c.writing.strong_count() != 0)
         {
             return Ok(None);
         }
@@ -150,8 +150,7 @@ impl Tick<'_> {
             for z in at.z - 1..=at.z + 1 {
                 let key = ChunkPos::new(x, z);
                 if let Some(chunk) = chunks.get(&key)
-                    && chunk.editable
-                    && !chunk.copied
+                    && self.sim.gameplay_editable(chunk)
                 {
                     terrain.insert(key, chunk.chunk.read().unwrap().clone());
                 }
@@ -256,7 +255,7 @@ impl World {
             for key in grid(center) {
                 if !chunks
                     .get(&key)
-                    .is_some_and(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                    .is_some_and(|c| sim.gameplay_editable(c) && c.writing.strong_count() == 0)
                 {
                     continue;
                 }

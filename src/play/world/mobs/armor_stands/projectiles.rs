@@ -24,7 +24,7 @@ impl Simulation {
                     && live.owns(key)
                     && chunks
                         .get(&key)
-                        .is_some_and(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                        .is_some_and(|c| self.gameplay_editable(c) && c.writing.strong_count() == 0)
             })
             .map(|s| (s.id, s.body()))
             .collect()
@@ -80,7 +80,7 @@ impl Simulation {
             || !live.owns(key)
             || chunks
                 .get(&key)
-                .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
+                .is_none_or(|c| !self.gameplay_editable(c) || c.writing.strong_count() != 0)
         {
             return Ok(Some(false));
         }

@@ -56,7 +56,7 @@ impl LeashKnot {
 
 fn support(sim: &Simulation, chunks: &Chunks, post: Post) -> Option<u8> {
     let loaded = chunks.get(&key(post))?;
-    if !loaded.editable || loaded.copied {
+    if !sim.gameplay_editable(loaded) {
         return None;
     }
     let chunk = loaded.chunk.read().unwrap();
@@ -190,7 +190,7 @@ impl World {
         offhand: bool,
         action: KnotAction,
     ) -> io::Result<Option<LeadUse>> {
-        if self.copied() || self.ground.get().is_none() {
+        if (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
             return Ok(None);
         }
         let Some(sim) = self.mobs.get() else {

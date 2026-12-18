@@ -83,7 +83,7 @@ impl<'a> Area<'a> {
     fn new(sim: &Simulation, chunks: &Chunks, players: &'a [Target]) -> Self {
         let terrain: HashMap<_, _> = chunks
             .iter()
-            .filter(|(_, c)| c.editable && !c.copied)
+            .filter(|(_, c)| sim.gameplay_editable(c))
             .map(|(&key, c)| (key, c.chunk.read().unwrap().clone()))
             .collect();
         let residents: Vec<_> = {
@@ -260,7 +260,7 @@ impl Simulation {
         let mut trials = Vec::new();
         let mut keys = Vec::new();
         for (&key, loaded) in chunks.iter_mut() {
-            if !loaded.editable || loaded.copied || loaded.writing.strong_count() != 0 {
+            if !self.gameplay_editable(loaded) || loaded.writing.strong_count() != 0 {
                 continue;
             }
             let cache = loaded

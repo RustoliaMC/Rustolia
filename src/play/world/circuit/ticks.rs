@@ -198,7 +198,7 @@ impl TickIndex {
     pub(super) fn collect(
         &mut self,
         chunks: &mut Chunks,
-        dirty: &Dirty,
+        power: &Simulation,
         mut keys: Vec<ChunkPos>,
         limit: usize,
     ) -> io::Result<Vec<Tick>> {
@@ -228,11 +228,11 @@ impl TickIndex {
                 }
                 let loaded = chunks.clock(key);
                 if loaded.editable
-                    && !loaded.copied
+                    && power.allows_chunk(loaded)
                     && loaded.writing.strong_count() == 0
                     && let Some(container) = loaded.advance(key, false)?
                 {
-                    container.publish(loaded, dirty)?;
+                    container.publish(loaded, &power.dirty)?;
                 }
             }
         }
@@ -251,7 +251,7 @@ impl TickIndex {
         });
         for container in containers.into_values() {
             let loaded = chunks.get_mut(&container.key).unwrap();
-            container.publish(loaded, dirty)?;
+            container.publish(loaded, &power.dirty)?;
         }
         Ok(due)
     }

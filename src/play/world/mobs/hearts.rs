@@ -43,8 +43,8 @@ fn distance2(a: [f64; 3], b: [f64; 3]) -> f64 {
     a.into_iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum()
 }
 
-fn writable(loaded: &Loaded) -> bool {
-    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+fn writable(sim: &Simulation, loaded: &Loaded) -> bool {
+    sim.gameplay_editable(loaded) && loaded.writing.strong_count() == 0
 }
 
 fn axis(s: &BlockState) -> usize {
@@ -136,7 +136,7 @@ impl Simulation {
             }
             let data = chunks
                 .get(&cell(other))
-                .filter(|l| writable(l))?
+                .filter(|l| writable(self, l))?
                 .chunk
                 .read()
                 .unwrap();
@@ -169,7 +169,7 @@ impl Simulation {
         chunks: &mut Chunks,
         pos @ [x, y, z]: Pos,
     ) -> io::Result<()> {
-        let Some(loaded) = chunks.get(&cell(pos)).filter(|c| writable(c)) else {
+        let Some(loaded) = chunks.get(&cell(pos)).filter(|c| writable(self, c)) else {
             return Ok(());
         };
         let base = loaded.chunk.read().unwrap().clone();
@@ -258,7 +258,7 @@ impl Simulation {
     ) -> io::Result<()> {
         let mut active = Vec::new();
         for (&key, loaded) in chunks.iter_mut() {
-            if !writable(loaded) {
+            if !writable(self, loaded) {
                 continue;
             }
             if !loaded.hearts.current {

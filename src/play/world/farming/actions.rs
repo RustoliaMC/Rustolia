@@ -197,7 +197,7 @@ impl World {
     }
 
     pub(in crate::play) fn trample(&self, view: &View, pos: Pos) -> io::Result<bool> {
-        if self.copied() || !visible(view.center, cell(pos)) {
+        if (self.copied() && !self.in_place_java()) || !visible(view.center, cell(pos)) {
             return Ok(false);
         }
         let residents = self.mobs.clone();
@@ -225,7 +225,8 @@ impl World {
             FarmAction::Use(place) => place.against,
         };
         let center = view.center;
-        if self.copied() || face >= 6 || !visible(center, cell(clicked)) {
+        if (self.copied() && !self.in_place_java()) || face >= 6 || !visible(center, cell(clicked))
+        {
             return Ok(FarmResult::Denied);
         }
         let fruit = match &action {

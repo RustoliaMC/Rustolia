@@ -27,6 +27,7 @@ impl World {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let owner = self.live.clone();
         let block_owner = owner.clone();
+        let mounted = self.in_place_java();
         let (uuid, entity_id) = (slot.profile_id, slot.id);
         let interact = self.block_interact_events.clone();
         let place = self.boat_place_events.clone();
@@ -41,7 +42,7 @@ impl World {
                 let Some(loaded) = chunks.get(&key) else {
                     return false;
                 };
-                if !block_owner.owns(key) || loaded.copied {
+                if !block_owner.owns(key) || !loaded.editable || (loaded.copied && !mounted) {
                     return false;
                 }
                 let chunk = loaded.chunk.read().unwrap().clone();

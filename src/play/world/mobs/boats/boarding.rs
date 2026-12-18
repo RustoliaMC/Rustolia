@@ -134,8 +134,7 @@ impl World {
             let pos = boat.pose.chunk();
             let loaded = chunks.get(&pos)?;
             if !owner.owns(pos)
-                || !loaded.editable
-                || loaded.copied
+                || !sim.gameplay_editable(loaded)
                 || (boat.is_cart() && boat.kind != Boat::CART)
                 || boat.must_eject()
                 || boat.underwater()

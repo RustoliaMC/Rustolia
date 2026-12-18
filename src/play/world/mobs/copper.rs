@@ -320,7 +320,7 @@ impl World {
     ) -> io::Result<bool> {
         let key = key(pos);
         let uuid = player.profile_id;
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || !visible(view.center, key)
             || self
                 .spawn_protection
@@ -467,8 +467,7 @@ impl Simulation {
         let loaded = chunks.get(&key)?;
         (owner.owns(key)
             && self.dimension.build_range().contains(&pos[1])
-            && loaded.editable
-            && !loaded.copied
+            && self.gameplay_editable(loaded)
             && loaded.writing.strong_count() == 0)
             .then(|| loaded.chunk.read().unwrap().clone())
     }

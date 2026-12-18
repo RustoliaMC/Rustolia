@@ -11,26 +11,21 @@ impl Frame {
         crate::redstone::offset(self.pos, usize::from(self.face ^ 1))
     }
 
-    fn survives(
-        &self,
-        chunks: &Chunks,
-        live: &TickWorld,
-        registry: &RegistrySnapshot,
-    ) -> Option<bool> {
+    fn survives(&self, chunks: &Chunks, live: &TickWorld, sim: &Simulation) -> Option<bool> {
         let read = |pos @ [x, y, z]: Pos| {
             let at = key(pos);
             if !live.owns(at) {
                 return None;
             }
             let loaded = chunks.get(&at)?;
-            if !loaded.editable || loaded.copied || loaded.writing.strong_count() != 0 {
+            if !sim.gameplay_editable(loaded) || loaded.writing.strong_count() != 0 {
                 return None;
             }
             let data = loaded.chunk.read().unwrap();
             data.block(x, y, z).cloned()
         };
         let mount = read(self.backing())?;
-        if !registry.chunk_metadata(&mount)?.legacy_solid
+        if !sim.registry.chunk_metadata(&mount)?.legacy_solid
             && !(self.face >= 2
                 && (*mount.name() == "minecraft:repeater"
                     || *mount.name() == "minecraft:comparator"))
@@ -42,7 +37,7 @@ impl Frame {
         let bounds = self.bounding_box(false);
         let base = self.pos.map(f64::from);
         Some(
-            !registry
+            !sim.registry
                 .chunk_metadata(&state)?
                 .collision
                 .iter()
@@ -76,7 +71,7 @@ impl World {
         hand: u32,
     ) -> io::Result<FrameResult> {
         let at = key(pos);
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || face > 5
             || !visible(view.center, at)
             || !self.dimension().build_range().contains(&pos[1])
@@ -125,7 +120,7 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return claim.respond(FrameResult::Denied);
             };
-            if frame.survives(chunks, &owner, &sim.registry) != Some(true)
+            if frame.survives(chunks, &owner, sim) != Some(true)
                 || sim
                     .paintings
                     .lock()
@@ -209,7 +204,7 @@ impl Simulation {
         if self.frames.lock().unwrap().is_empty() {
             return Ok(());
         }
-        let active = decorations::active_chunks(chunks, live);
+        let active = decorations::active_chunks(self, chunks, live);
         let candidates = {
             let mut frames = self.frames.lock().unwrap();
             let mut candidates = Vec::new();
@@ -227,7 +222,7 @@ impl Simulation {
             candidates
         };
         for frame in candidates {
-            if frame.survives(chunks, live, &self.registry) != Some(false) {
+            if frame.survives(chunks, live, self) != Some(false) {
                 continue;
             }
             self.decoration_support_loss(chunks, ground, decorations::Attached::Frame(frame))?;

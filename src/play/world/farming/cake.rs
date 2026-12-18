@@ -92,7 +92,7 @@ impl World {
         let center = view.center;
         let key = cell(pos);
         let (id, uuid) = (slot.id, slot.profile_id);
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || !visible(center, key)
             || self
                 .spawn_protection

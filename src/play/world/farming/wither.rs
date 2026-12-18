@@ -141,7 +141,7 @@ impl World {
     ) -> io::Result<()> {
         let pos = point.map(|v| v.floor() as i32);
         let key = cell(pos);
-        if self.copied() || !visible(view.center, key) {
+        if (self.copied() && !self.in_place_java()) || !visible(view.center, key) {
             return Ok(());
         }
         let simulation = self.mobs.clone();

@@ -24,7 +24,7 @@ impl mobs::Simulation {
                     .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
                 || !chunks.get(&key).is_some_and(|loaded| {
                     loaded.editable
-                        && !loaded.copied
+                        && (!loaded.copied || ground.in_place_java)
                         && loaded.writing.strong_count() == 0
                         && loaded
                             .chunk

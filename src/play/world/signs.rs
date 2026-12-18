@@ -126,11 +126,21 @@ fn publish(
     mut snapshot: Arc<ChunkData>,
     pos @ [x, y, z]: Pos,
     replacement: Option<Sign>,
+    in_place_java: bool,
 ) -> Option<()> {
     let state = snapshot.block(x, y, z)?.clone();
     let next = Arc::make_mut(&mut snapshot);
     if let Some(sign) = &replacement {
-        next.set_sign(x, y, z, sign).ok()?;
+        if in_place_java {
+            let kind = Sign::entity_id(&state.name().to_string_lossy())?;
+            let mut record = next.tile_record(pos, kind).ok()?.clone();
+            for (field, value) in sign.update_tag().ok()?.iter() {
+                record.insert(field.clone(), value.clone());
+            }
+            next.replace_tile_record(pos, kind, record).ok()?;
+        } else {
+            next.set_sign(x, y, z, sign).ok()?;
+        }
     }
     next.advance_sign_revision();
     *loaded.chunk.write().unwrap() = snapshot;
@@ -160,7 +170,7 @@ impl World {
         }
         let chunk = view.chunk(key(pos))?;
         let kind = Sign::entity_id(&chunk.block(x, y, z)?.name().to_string_lossy())?;
-        let sign = if self.save.is_copy() {
+        let sign = if self.save.is_copy() && !self.in_place_java() {
             chunk.copied_sign(pos, registry)?
         } else {
             chunk.sign(x, y, z).ok()?
@@ -181,6 +191,7 @@ impl World {
             return Ok(None);
         }
         let copied = self.save.is_copy();
+        let donor = copied && !self.in_place_java();
         let protection = self.spawn_protection.clone();
         let (id, uuid) = (slot.id, slot.profile_id);
         self.call(center, move |chunks| {
@@ -204,7 +215,7 @@ impl World {
                 return None;
             }
             let snapshot = loaded.chunk.read().unwrap().clone();
-            let sign = if copied {
+            let sign = if donor {
                 snapshot.copied_sign(pos, loaded.registry.as_deref()?)?
             } else {
                 snapshot.sign(x, y, z).ok()?
@@ -224,8 +235,9 @@ impl World {
         slot: &roster::Slot,
     ) -> io::Result<Option<SignEditor>> {
         let id = slot.id;
+        let donor = self.save.is_copy() && !self.in_place_java();
         self.with_sign(view, pos, slot, 1., move |loaded, snapshot, sign| {
-            let expected = if loaded.copied {
+            let expected = if donor {
                 let [x, y, z] = pos;
                 Some(Box::new((snapshot.block(x, y, z)?.clone(), sign)))
             } else {
@@ -261,10 +273,9 @@ impl World {
         } = editor;
         let [x, y, z] = pos;
         let center = view.center;
-        let _guard = self
-            .save
-            .is_copy()
-            .then(|| self.files[stripe(key(pos))].lock().unwrap());
+        let in_place_java = self.in_place_java();
+        let donor = self.save.is_copy() && !in_place_java;
+        let _guard = donor.then(|| self.files[stripe(key(pos))].lock().unwrap());
         let uuid = slot.profile_id;
         let events = self.sign_change_events.clone();
         let owner = self.live.clone();
@@ -280,7 +291,7 @@ impl World {
                     return None;
                 }
                 loaded.sign_editors.remove(&pos);
-                if loaded.copied {
+                if donor {
                     let (state, reserved) = expected.as_deref()?;
                     if snapshot.block(x, y, z)? != state || &sign != reserved {
                         return None;
@@ -304,9 +315,7 @@ impl World {
                     sign.side_mut(front).set_lines(lines, edited);
                     sign
                 });
-                if loaded.copied
-                    && let Some(sign) = replacement.as_ref()
-                {
+                if donor && let Some(sign) = replacement.as_ref() {
                     if !active(
                         loaded.effects.recipients.get()?,
                         *login,
@@ -322,7 +331,7 @@ impl World {
                     return Some(Some((snapshot, loaded.begin_write())));
                 }
                 // Native edits and veto refreshes retain their normal path.
-                publish(loaded, &dirty, snapshot, pos, replacement)?;
+                publish(loaded, &dirty, snapshot, pos, replacement, in_place_java)?;
                 Some(None)
             },
         )?;
@@ -352,7 +361,8 @@ impl World {
         slot: &roster::Slot,
         action: SignAction,
     ) -> io::Result<bool> {
-        if self.save.is_copy() {
+        let in_place_java = self.in_place_java();
+        if self.save.is_copy() && !in_place_java {
             return Ok(false);
         }
         let dirty = self.dirty.clone();
@@ -369,7 +379,7 @@ impl World {
                     SignAction::Wax => sign.waxed = true,
                     _ => return None,
                 }
-                publish(loaded, &dirty, snapshot, pos, Some(sign))?;
+                publish(loaded, &dirty, snapshot, pos, Some(sign), in_place_java)?;
                 if wax {
                     loaded.sign_editors.remove(&pos);
                     loaded.effects.level_event(pos, 3003);
@@ -490,5 +500,83 @@ fn sign_edit_lease_is_per_login_and_block_and_preserves_queued_text() -> io::Res
     assert_eq!(&stored.sign(42, 64, 40)?, last.as_ref());
     drop(b);
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn mounted_signs_accept_dye_and_wax_while_donor_signs_stay_unchanged() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let target = tempfile::tempdir()?;
+    let pos @ [x, y, z] = [-6, 64, 8];
+    let region = farming::java_gameplay_fixture(root.path(), |chunk| {
+        let state = BlockState::new("minecraft:oak_sign")
+            .with_property("rotation", "0")
+            .with_property("waterlogged", "false");
+        chunk.set_block(x, y, z, state).map_err(io::Error::other)?;
+        let mut sign = Sign::default();
+        sign.front.lines[0] = "Mounted sign".into();
+        chunk.set_sign(x, y, z, &sign)
+    })?;
+    let original = std::fs::read(&region)?;
+    let copy = target.path().join("copy");
+    crate::level::copy_world(root.path(), &copy)?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    for mounted in [false, true] {
+        let (mut world, executor) = if mounted {
+            World::open_java(crate::level::MountedJava::primary(root.path())?, &settings)?
+        } else {
+            World::open(&copy, settings.rate)?
+        };
+        world.registry = Some(registry.clone());
+        let roster = Roster::default();
+        world.effects.attach(roster.entities())?;
+        let slot = roster
+            .reserve(
+                &world,
+                &Profile {
+                    id: [7; 16],
+                    name: "SignTest".into(),
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        slot.stage(
+            world.spawn(),
+            Default::default(),
+            GameMode::Survival,
+            Default::default(),
+        );
+        slot.set_mob_active(true);
+        let (view, _) = world.watch(world.spawn().chunk())?;
+        assert_eq!(
+            world.apply_sign(&view, pos, true, &slot, SignAction::Dye("red".into()))?,
+            mounted
+        );
+        assert_eq!(
+            world.apply_sign(&view, pos, true, &slot, SignAction::Wax)?,
+            mounted
+        );
+        let (_, sign) = world.sign_in_view(&view, pos).unwrap();
+        assert_eq!(sign.front.color, if mounted { "red" } else { "black" });
+        assert_eq!(sign.front.lines[0], "Mounted sign");
+        assert_eq!(sign.waxed, mounted);
+        if mounted {
+            world.save_chunks()?;
+        } else {
+            assert_eq!(std::fs::read(&region)?, original);
+        }
+        drop(view);
+        drop(slot);
+        executor.shutdown().unwrap();
+    }
+    let saved = crate::storage::RegionFile::open(region.parent().unwrap(), key(pos).into())?
+        .read_chunk(key(pos))?
+        .unwrap()
+        .sign(x, y, z)?;
+    assert!(saved.waxed);
+    assert_eq!(saved.front.color, "red");
     Ok(())
 }

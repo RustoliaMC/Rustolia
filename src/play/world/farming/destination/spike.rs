@@ -4,7 +4,10 @@ use super::*;
 
 impl World {
     pub(in crate::play::world) fn rebuild_spike(&self, pos: Pos) -> io::Result<bool> {
-        if TickWorld::is_worker() || self.dimension() != BuiltinDimension::End || self.copied() {
+        if TickWorld::is_worker()
+            || self.dimension() != BuiltinDimension::End
+            || (self.copied() && !self.in_place_java())
+        {
             return Ok(false);
         }
         let Some(sim) = self.mobs.get() else {
@@ -36,7 +39,9 @@ impl World {
                     let key = ChunkPos::new(center.x + dx, center.z + dz);
                     if !owner.owns(key)
                         || !chunks.get(&key).is_some_and(|loaded| {
-                            loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+                            loaded.editable
+                                && (!loaded.copied || ground.in_place_java)
+                                && loaded.writing.strong_count() == 0
                         })
                     {
                         return Ok(false);

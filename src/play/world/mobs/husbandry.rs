@@ -205,7 +205,7 @@ impl World {
                 && let Some((pos, index, mob)) = sim.target(chunks, center, entity, eye, reach)
                 && matches!(mob.kind, Kind::ZombieHorse | Kind::CamelHusk)
                 && !mob.persistent
-                && !chunks[&pos].copied
+                && sim.gameplay_editable(&chunks[&pos])
             {
                 let mut state = sim.state.lock().unwrap();
                 if let Some(group) = state.by_chunk.get_mut(&pos) {
@@ -235,7 +235,7 @@ impl World {
             let (pos, index, mut mob) = sim.target(chunks, center, entity, eye, reach)?;
             mob.promote_rider();
             let rear = mob.passenger().is_some();
-            if chunks[&pos].copied
+            if !sim.gameplay_editable(&chunks[&pos])
                 || (mob.kind == Kind::SkeletonHorse && !mob.horse.tamed)
                 || !(mob.kind.horse_family()
                     || (mob.kind.nautilus() && mob.horse.tamed)
@@ -344,8 +344,9 @@ impl World {
         view: &View,
         request: AnimalUse<'_>,
     ) -> io::Result<Option<(BucketReply, bool)>> {
+        let read_only_copy = self.copied() && !self.in_place_java();
         let egg_name = if let AnimalAction::SpawnEgg(kind) = request.action {
-            if self.copied()
+            if read_only_copy
                 || !kind.farm_animal()
                 || request.stack.id.strip_suffix("_spawn_egg") != Some(kind.id())
             {
@@ -359,7 +360,7 @@ impl World {
             None
         };
         if matches!(request.action, AnimalAction::Saddle)
-            && (self.copied()
+            && (read_only_copy
                 || request.stack.id != "minecraft:saddle"
                 || request.stack.count != 1
                 || request.stack.has_components())
@@ -375,7 +376,7 @@ impl World {
             .then(|| (request.actor.id, request.stack.clone()));
         let uuid = request.actor.profile_id;
         if matches!(request.action, AnimalAction::RepairGolem)
-            && (self.copied()
+            && (read_only_copy
                 || request.stack.id != "minecraft:iron_ingot"
                 || request.stack.count == 0)
         {
@@ -383,9 +384,9 @@ impl World {
         }
         let barter = matches!(request.action, AnimalAction::Barter)
             .then(|| request.stack.clone())
-            .filter(|s| !self.copied() && s.count > 0 && s.id == "minecraft:gold_ingot");
+            .filter(|s| !read_only_copy && s.count > 0 && s.id == "minecraft:gold_ingot");
         if matches!(request.action, AnimalAction::Brush)
-            && (self.copied() || request.stack.id != "minecraft:brush" || request.stack.count != 1)
+            && (read_only_copy || request.stack.id != "minecraft:brush" || request.stack.count != 1)
         {
             return Ok(None);
         }
@@ -421,6 +422,7 @@ impl World {
             else {
                 return Ok(None);
             };
+            let editable = sim.gameplay_editable(&chunks[&pos]);
             let mut guard = None;
             let mut predicted = true;
             let mut child = None;
@@ -433,7 +435,7 @@ impl World {
                 return Ok(None);
             }
             match (mob.kind, request.action) {
-                (Kind::Armadillo, AnimalAction::Brush) if !mob.baby() && !chunks[&pos].copied => {
+                (Kind::Armadillo, AnimalAction::Brush) if !mob.baby() && editable => {
                     let ground = ground
                         .get()
                         .ok_or_else(|| invalid("missing ground store"))?;
@@ -446,7 +448,7 @@ impl World {
                         sim.play_sound("minecraft:entity.armadillo.brush", 6, mob.pose.pos, 1., 1.);
                     }
                 }
-                (Kind::Piglin, AnimalAction::Barter) if !chunks[&pos].copied => {
+                (Kind::Piglin, AnimalAction::Barter) if editable => {
                     let Some(stack) = barter else { return Ok(None) };
                     if !mob.admire_ingot(stack) {
                         return Ok(None);
@@ -456,9 +458,7 @@ impl World {
                 // targets an entity, sneaking and block protection do not
                 // affect it. Both adults and young animals can be targeted.
                 (kind, AnimalAction::SpawnEgg(egg))
-                    if kind == egg
-                        && !matches!(kind, Kind::Frog | Kind::CamelHusk)
-                        && !chunks[&pos].copied =>
+                    if kind == egg && !matches!(kind, Kind::Frog | Kind::CamelHusk) && editable =>
                 {
                     let chunk = chunks[&pos].chunk.read().unwrap().clone();
                     let mut baby = match sim.egg_offspring(&mut mob, &chunk) {
@@ -608,12 +608,12 @@ impl World {
                         sim.play_sound("minecraft:entity.frog.eat", 6, mob.pose.pos, 2., 1.);
                     }
                 }
-                (Kind::Creeper, AnimalAction::Ignite(charge)) if !chunks[&pos].copied => {
+                (Kind::Creeper, AnimalAction::Ignite(charge)) if editable => {
                     // Creeper.mobInteract succeeds (including tool use) even
                     // if CreeperIgniteEvent leaves the flag unchanged.
                     sim.ignite_creeper(chunks, &mut mob, actor_id, charge)?;
                 }
-                (Kind::IronGolem, AnimalAction::RepairGolem) if !chunks[&pos].copied => {
+                (Kind::IronGolem, AnimalAction::RepairGolem) if editable => {
                     // IronGolem.mobInteract calls heal even at full health, and
                     // only consumes the ingot when the final health differs.
                     let before = mob.health;
@@ -670,16 +670,14 @@ impl World {
                     return Ok(Some((reply, true)));
                 }
                 (Kind::Pig | Kind::Strider, AnimalAction::Saddle)
-                    if !mob.baby() && mob.saddle.is_none() && !chunks[&pos].copied =>
+                    if !mob.baby() && mob.saddle.is_none() && editable =>
                 {
                     mob.saddle = Some(Item::new("minecraft:saddle", 1)?);
                     mob.saddle_drop = true;
                     sim.saddle_sound(&mut mob, true);
                 }
                 (Kind::Pig | Kind::Strider, AnimalAction::Shear(false))
-                    if mob.saddle.is_some()
-                        && mob.passenger().is_none()
-                        && !chunks[&pos].copied =>
+                    if mob.saddle.is_some() && mob.passenger().is_none() && editable =>
                 {
                     guard = Some(sim.rewards.read().unwrap());
                     let ground = ground

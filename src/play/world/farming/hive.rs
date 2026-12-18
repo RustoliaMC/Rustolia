@@ -116,7 +116,7 @@ impl World {
         tool: Item,
     ) -> io::Result<bool> {
         let key = cell(pos);
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || !visible(view.center, key)
             || hand > 1
             || !matches!(

@@ -109,7 +109,7 @@ impl World {
         id: i32,
         fuel: bool,
     ) -> io::Result<Option<bool>> {
-        if self.copied() || self.ground.get().is_none() {
+        if (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
             return Ok(None);
         }
         let owner = self.live.clone();
@@ -133,7 +133,7 @@ impl World {
             let [x, _, z] = cart.pose.pos;
             let half = border.size * 0.5;
             if !owner.owns(key)
-                || !chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
+                || !chunks.get(&key).is_some_and(|c| sim.gameplay_editable(c))
                 || !(border.center_x - half..border.center_x + half).contains(&x.floor())
                 || !(border.center_z - half..border.center_z + half).contains(&z.floor())
                 || !roster::combat::reachable(eye, &cart.body(), if creative { 8. } else { 6. })

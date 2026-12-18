@@ -95,7 +95,7 @@ impl World {
         offhand: bool,
         hand: Option<&Item>,
     ) -> io::Result<Option<Option<Item>>> {
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || self.mobs.get().is_none()
             || self.ground.get().is_none()
             || (offhand && hand.is_none())
@@ -122,7 +122,7 @@ impl World {
                 return claim.respond(None);
             };
             if mob.kind != Kind::Allay
-                || chunks[&pos].copied
+                || !sim.gameplay_editable(&chunks[&pos])
                 || !live.owns(pos)
                 || sim.players.shot_player(player, &live) != Some(uuid)
             {

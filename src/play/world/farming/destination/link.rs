@@ -13,7 +13,7 @@ impl World {
         from: Pos,
         view: &View,
     ) -> io::Result<()> {
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || self.dimension() != BuiltinDimension::End
             || !Arc::ptr_eq(&self.live, &view.window.live)
             || !view.window.visible.contains_key(&cell(from))
@@ -28,7 +28,10 @@ impl World {
     }
 
     pub(in crate::play) fn link_gateway(&self, from: Pos) -> io::Result<()> {
-        if TickWorld::is_worker() || self.copied() || self.dimension() != BuiltinDimension::End {
+        if TickWorld::is_worker()
+            || (self.copied() && !self.in_place_java())
+            || self.dimension() != BuiltinDimension::End
+        {
             return Ok(());
         }
         let center = cell(from);

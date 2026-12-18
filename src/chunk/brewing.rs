@@ -85,10 +85,8 @@ impl ChunkData {
                 return Err(invalid("invalid block entity position"));
             };
             if [x, y, z] == [bx, by, bz] {
-                let entity = BrewingStand::from_nbt(
-                    super::filled::inventory_fields(root)?.as_ref(),
-                    registry,
-                )?;
+                let entity =
+                    BrewingStand::from_nbt(&super::furnace::machine_inventory(root), registry)?;
                 if previous.replace((index, entity)).is_some() {
                     return Err(invalid("duplicate brewing stand entity"));
                 }
@@ -104,7 +102,9 @@ impl ChunkData {
         z: i32,
         registry: &RegistrySnapshot,
     ) -> io::Result<BrewingStand> {
-        Ok(self.find_stand(x, y, z, registry)?.ok_or_else(missing)?.1)
+        let (_, mut stand) = self.find_stand(x, y, z, registry)?.ok_or_else(missing)?;
+        stand.normalize_java_timers();
+        Ok(stand)
     }
 
     /// Bottle flags are world block changes and are published by the owner

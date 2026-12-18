@@ -18,7 +18,7 @@ impl World {
         offhand: bool,
         item: Item,
     ) -> io::Result<BucketReply> {
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || self.ground.get().is_none()
             || item.id != "minecraft:water_bucket"
             || item.count == 0
@@ -37,7 +37,10 @@ impl World {
                 return claim.respond(BucketReply::Cancel);
             };
             let loaded = &chunks[&pos];
-            if !live.owns(pos) || loaded.copied || !(mob.kind.fish() || mob.kind == Kind::Axolotl) {
+            if !live.owns(pos)
+                || !sim.gameplay_editable(loaded)
+                || !(mob.kind.fish() || mob.kind == Kind::Axolotl)
+            {
                 return claim.respond(BucketReply::Cancel);
             }
             let filled = Item::filled_fish_bucket(&mob)?;
@@ -137,7 +140,7 @@ impl Simulation {
         let pos = ChunkPos::new(x >> 4, z >> 4);
         let Some(loaded) = chunks
             .get(&pos)
-            .filter(|c| c.editable && !c.copied && live.owns(pos))
+            .filter(|c| self.gameplay_editable(c) && live.owns(pos))
         else {
             return Ok(());
         };

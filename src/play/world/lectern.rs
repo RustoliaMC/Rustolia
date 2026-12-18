@@ -83,10 +83,11 @@ impl World {
         let center = view.center;
         let key = ChunkPos::new(x >> 4, z >> 4);
         let copied = self.save.is_copy();
+        let donor = copied && !self.in_place_java();
         if !visible(center, key)
             || self.registry.is_none()
             || self.ground.get().is_none()
-            || copied
+            || donor
                 && !matches!(
                     &action,
                     Action::Menu {
@@ -100,7 +101,7 @@ impl World {
         }
         // As with copied machines, reserve the file stripe through the
         // owner's installation and the new disk digest's acknowledgement.
-        let _guard = copied.then(|| self.files[stripe(key)].lock().unwrap());
+        let _guard = donor.then(|| self.files[stripe(key)].lock().unwrap());
         let events = self.lectern_events.clone();
         let inserts = self.lectern_insert_events.clone();
         let (id, uuid) = (slot.id, slot.profile_id);
@@ -129,7 +130,7 @@ impl World {
             }
             let registry = &ground.registry;
             let mut snapshot = loaded.chunk.read().unwrap().clone();
-            let stand = if copied {
+            let stand = if donor {
                 snapshot.copied_lectern(pos, registry)
             } else {
                 snapshot.lectern(x, y, z, registry).ok()
@@ -228,7 +229,7 @@ impl World {
                 }
             };
             let data = Arc::make_mut(&mut snapshot);
-            if copied {
+            if donor {
                 // The player, prior page and plugin decision have all been
                 // checked on the owner. No copied action exchanges inventory.
                 data.set_copied_lectern_page(pos, next.page)?;

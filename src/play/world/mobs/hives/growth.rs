@@ -41,7 +41,7 @@ impl Simulation {
     pub(super) fn grow_crops(&self, chunks: &mut Chunks, bee: &Mob) -> io::Result<()> {
         let [x, y, z] = bee.pose.pos.map(|n| n.floor() as i32);
         let key = bee.pose.chunk();
-        let Some(loaded) = chunks.get_mut(&key).filter(|c| writable(c)) else {
+        let Some(loaded) = chunks.get_mut(&key).filter(|c| writable(self, c)) else {
             return Ok(());
         };
         for dy in 1..=2 {

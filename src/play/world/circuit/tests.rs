@@ -1919,3 +1919,91 @@ fn mounted_java_sticky_piston_extends_and_retracts() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn mounted_redstone_placement_and_pressure_plates_run_on_the_owner() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    const PLATE: Pos = [-6, 64, 8];
+    const DUST: Pos = [-7, 64, 8];
+    let center = chunk(PLATE);
+    farming::java_gameplay_fixture(root.path(), |data| {
+        data.set_block(
+            PLATE[0],
+            PLATE[1],
+            PLATE[2],
+            BlockState::new("minecraft:stone_pressure_plate").with_property("powered", "false"),
+        )
+        .map_err(io::Error::other)?;
+        data.set_block(
+            DUST[0],
+            DUST[1] - 1,
+            DUST[2],
+            BlockState::new("minecraft:stone"),
+        )
+        .map_err(io::Error::other)?;
+        Ok(())
+    })?;
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) =
+        World::open_java(crate::level::MountedJava::primary(root.path())?, &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(crate::play::time::Time::start(
+        root.path(),
+        &registry,
+        &world,
+        None,
+    )?);
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    world.install_circuit(false, 1_000_000, None);
+    let (view, _) = world.watch(center)?;
+    let dust = BlockState::new("minecraft:redstone_wire")
+        .with_property("east", "side")
+        .with_property("west", "side")
+        .with_property("north", "none")
+        .with_property("south", "none")
+        .with_property("power", "0");
+    assert!(world.set_block(&view, DUST, dust)?);
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                id: [7; 16],
+                name: "PlateTest".into(),
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let mut pose = world.spawn();
+    pose.pos = [-5.5, 64., 8.5];
+    pose.grounded = true;
+    slot.stage(
+        pose,
+        Default::default(),
+        GameMode::Survival,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while property(&view, PLATE, "powered") != "true" {
+        assert!(
+            Instant::now() < deadline,
+            "mounted pressure plate did not activate"
+        );
+        world.call(center, |_| ())?;
+    }
+    assert_eq!(property(&view, DUST, "power"), "15");
+    drop(slot);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}

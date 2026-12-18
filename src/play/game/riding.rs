@@ -284,7 +284,10 @@ impl Player {
     ) -> io::Result<()> {
         // Preserve the parked record through an early disconnect or a
         // cancelled spawn callback. Other player fields still save.
-        if self.confirmed.is_none() || world.copied() || world.parked_mount(data.uuid).is_some() {
+        if self.confirmed.is_none()
+            || (world.copied() && !world.in_place_java())
+            || world.parked_mount(data.uuid).is_some()
+        {
             return Ok(());
         }
         let current = match self

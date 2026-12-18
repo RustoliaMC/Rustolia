@@ -133,7 +133,7 @@ impl Player {
         let held = self.inventory[slot].as_ref().unwrap();
         if self.waiting
             || self.dead()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || self.life.active.is_some()
             || self.has_transient_items()
             || crate::drops::stack_limit(held, session.registry).is_err()
@@ -212,7 +212,7 @@ impl Player {
         one: Item,
     ) -> io::Result<Option<bool>> {
         let held = self.inventory[slot].as_ref().unwrap();
-        if session.world.copied()
+        if session.world.copied() && !session.world.in_place_java()
             || self.life.active.is_some()
             || self.has_transient_items()
             || crate::drops::stack_limit(held, session.registry).is_err()

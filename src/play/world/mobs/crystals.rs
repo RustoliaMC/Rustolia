@@ -314,7 +314,7 @@ impl World {
         &self,
         arena: &PortalSnapshot,
     ) -> io::Result<()> {
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || self.dimension() != BuiltinDimension::End
             || !Arc::ptr_eq(&self.live, &arena.live)
         {
@@ -366,7 +366,7 @@ impl World {
     }
 
     pub(in crate::play::world) fn save_spike_crystals(&self) -> io::Result<()> {
-        if self.dimension() != BuiltinDimension::End || self.copied() {
+        if self.dimension() != BuiltinDimension::End || (self.copied() && !self.in_place_java()) {
             return Ok(());
         }
         let (Some(sim), Some(seed)) = (self.mobs.get(), self.seed()) else {
@@ -449,7 +449,7 @@ impl World {
                     let pos = ChunkPos::new(key.x + dx, key.z + dz);
                     owner.owns(pos)
                         && chunks.get(&pos).is_some_and(|c| {
-                            c.editable && !c.copied && c.writing.strong_count() == 0
+                            sim.gameplay_editable(c) && c.writing.strong_count() == 0
                         })
                 })
             });

@@ -81,7 +81,7 @@ impl World {
         let id = slot.id;
         let mobs = self.mobs.clone();
         let hook = self.bucket_events.clone();
-        if self.ground.get().is_none() || self.copied() {
+        if self.ground.get().is_none() || (self.copied() && !self.in_place_java()) {
             return Ok(BucketReply::Cancel);
         }
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
@@ -94,6 +94,7 @@ impl World {
                 if !visible(center, key)
                     || !live.owns(key)
                     || !loaded.editable
+                    || (loaded.copied && !ground.in_place_java)
                     || loaded.writing.strong_count() != 0
                 {
                     return None;

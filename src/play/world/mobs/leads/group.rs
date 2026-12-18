@@ -143,7 +143,7 @@ impl Simulation {
         if !(FIRST_ID..END_ID).contains(&entity) || !eye.into_iter().all(f64::is_finite) {
             return None;
         }
-        let editable = |key: &ChunkPos| chunks.get(key).is_some_and(|c| c.editable && !c.copied);
+        let editable = |key: &ChunkPos| chunks.get(key).is_some_and(|c| self.gameplay_editable(c));
         let state = self.state.lock().unwrap();
         let animal = grid(center).filter(&editable).find_map(|key| {
             let group = state.by_chunk.get(&key)?;
@@ -189,7 +189,7 @@ impl Simulation {
         at: Point,
     ) -> Vec<Candidate> {
         let mut candidates = Vec::new();
-        let editable = |key: &ChunkPos| chunks.get(key).is_some_and(|c| c.editable && !c.copied);
+        let editable = |key: &ChunkPos| chunks.get(key).is_some_and(|c| self.gameplay_editable(c));
         {
             let state = self.state.lock().unwrap();
             for key in grid(center).filter(&editable) {

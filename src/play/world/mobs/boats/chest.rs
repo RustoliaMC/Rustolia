@@ -39,10 +39,7 @@ impl Simulation {
             return Ok(true);
         };
         let key = boat.pose.chunk();
-        let Some(world) = self.gateway_world.get().and_then(Weak::upgrade) else {
-            return Ok(false);
-        };
-        if !world.live.owns(key) || world.copied() {
+        if !self.owner.upgrade().is_some_and(|owner| owner.owns(key)) {
             return Ok(false);
         }
         // Only the cart owner can enter here. The template consumes no
@@ -60,7 +57,7 @@ impl Simulation {
             return Ok(false);
         };
         let pos = cart.pose.pos.map(|c| c.floor() as i32);
-        let items = world.treasure.roll(roll, pos, &self.registry)?;
+        let items = self.treasure.roll(roll, pos, &self.registry)?;
         if items.len() != crate::chunk::CHEST_SLOTS {
             return Err(invalid("invalid minecart loot capacity"));
         }
@@ -84,7 +81,7 @@ impl World {
         uuid: [u8; 16],
         opening: bool,
     ) -> io::Result<()> {
-        if self.copied() {
+        if self.copied() && !self.in_place_java() {
             return Ok(());
         }
         let center = view.center;
@@ -96,7 +93,9 @@ impl World {
             };
             if current.uuid != uuid
                 || current.kind == Boat::HOPPER_CART
-                || !chunks.contains_key(&current.pose.chunk())
+                || !chunks
+                    .get(&current.pose.chunk())
+                    .is_some_and(|loaded| sim.gameplay_editable(loaded))
             {
                 return;
             }
@@ -129,7 +128,7 @@ impl World {
         }
         // AbstractMinecartContainer.createMenu refuses spectators while
         // a loot table is pending, but permits inspection after discovery.
-        if spectator || self.copied() || self.ground.get().is_none() {
+        if spectator || (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
             return Ok(None);
         }
         let simulation = self.mobs.clone();
@@ -149,7 +148,7 @@ impl World {
                 || !boat.inventory_in_range(eye, creative)
                 || !chunks
                     .get(&boat.pose.chunk())
-                    .is_some_and(|c| c.editable && !c.copied)
+                    .is_some_and(|c| sim.gameplay_editable(c))
             {
                 return claim.respond(None);
             }
@@ -172,7 +171,10 @@ impl World {
         expected: Inventory,
         slots: Inventory,
     ) -> io::Result<bool> {
-        if self.copied() || self.ground.get().is_none() || slots.len() != expected.len() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || slots.len() != expected.len()
+        {
             return Ok(false);
         }
         let simulation = self.mobs.clone();
@@ -204,7 +206,7 @@ impl World {
                 || !owner.owns(pos)
                 || !chunks
                     .get(&pos)
-                    .is_some_and(|loaded| loaded.editable && !loaded.copied)
+                    .is_some_and(|loaded| sim.gameplay_editable(loaded))
                 || !boat.inventory_in_range(eye, creative)
             {
                 return claim.respond(false);

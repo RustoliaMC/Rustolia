@@ -89,7 +89,7 @@ impl Simulation {
     ) -> Vec<(i32, CollisionBox)> {
         let mut targets = self.stand_targets(chunks, live, center);
         for d in self.decorations_near(center, 2) {
-            if d.live(chunks, live) {
+            if d.live(self, chunks, live) {
                 targets.push((d.id(), d.body()));
             }
         }
@@ -113,7 +113,7 @@ impl Simulation {
         let Some(d) = self.decoration(id, shot.pose.chunk()) else {
             return Ok(None);
         };
-        if !d.live(chunks, live) {
+        if !d.live(self, chunks, live) {
             return Ok(Some(false));
         }
         let player = if self.players.shot_player(shot.owner, live) == Some(shooter) {
@@ -220,7 +220,7 @@ impl Simulation {
             return Ok(Broken(losses));
         }
         for d in self.decorations_near(center, 2) {
-            if !d.live(chunks, live) {
+            if !d.live(self, chunks, live) {
                 continue;
             }
             let pos = d.pose().pos;
@@ -248,7 +248,8 @@ impl Simulation {
         let mut losses = Vec::new();
         let [x, _, z] = sweep.pos;
         for d in self.decorations_near(ChunkPos::new(x >> 4, z >> 4), 1) {
-            if !sweep.strips.iter().any(|s| s.intersects_entity(&d.body())) || !d.live(chunks, live)
+            if !sweep.strips.iter().any(|s| s.intersects_entity(&d.body()))
+                || !d.live(self, chunks, live)
             {
                 continue;
             }
@@ -282,7 +283,7 @@ impl Simulation {
             .collect::<Vec<_>>();
         for c in seats {
             let d = Attached::Cushion(c);
-            if !d.live(chunks, live) {
+            if !d.live(self, chunks, live) {
                 continue;
             }
             let mut loss = d.prepare(self, chunks, ground, Cause::Lightning, -1, false, None)?;

@@ -20,7 +20,10 @@ impl World {
         height: f64,
         angles: &[f32],
     ) -> io::Result<usize> {
-        if self.copied() || self.mobs.get().is_none() || angles.is_empty() {
+        if (self.copied() && !self.in_place_java())
+            || self.mobs.get().is_none()
+            || angles.is_empty()
+        {
             return Ok(0);
         }
         if angles.len() > 2
@@ -36,6 +39,9 @@ impl World {
             ..Default::default()
         };
         pose.validate()?;
+        if !self.mounted_spawn_chunk_editable(pose.chunk())? {
+            return Ok(0);
+        }
         let angles = angles.to_vec();
         let mobs = self.mobs.clone();
         // Damage may occur after a pearl transfer before the connection has

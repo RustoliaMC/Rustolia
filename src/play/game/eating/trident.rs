@@ -7,7 +7,7 @@ impl Player {
     pub(super) fn can_draw_trident(&self, session: &Session<'_>, stack: &Item) -> io::Result<bool> {
         if self.waiting
             || self.dead()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || self.abilities.mode == GameMode::Spectator
             || stack.count != 1
             || stack.id != "minecraft:trident"

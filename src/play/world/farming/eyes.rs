@@ -91,7 +91,7 @@ impl World {
     ) -> io::Result<bool> {
         let pos @ [x, y, z] = place.against;
         let center = view.center;
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || !visible(center, cell(pos))
             || *expected.name() != FRAME
             || expected.property("eye").is_some_and(|v| *v == "true")

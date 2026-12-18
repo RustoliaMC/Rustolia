@@ -172,7 +172,8 @@ impl World {
         actor: &roster::Slot,
         placement: CushionPlacement,
     ) -> io::Result<bool> {
-        if self.copied() || Cushion::color(&placement.stack.id).is_none() {
+        if (self.copied() && !self.in_place_java()) || Cushion::color(&placement.stack.id).is_none()
+        {
             return Ok(false);
         }
         let simulation = self.mobs.clone();
@@ -202,7 +203,7 @@ impl World {
                 return claim.respond(false);
             };
             let Some(loaded) = chunks.get(&at).filter(|c| {
-                owner.owns(at) && c.editable && !c.copied && c.writing.strong_count() == 0
+                owner.owns(at) && sim.gameplay_editable(c) && c.writing.strong_count() == 0
             }) else {
                 return claim.respond(false);
             };
@@ -275,7 +276,7 @@ impl Simulation {
         if self.cushions.lock().unwrap().is_empty() {
             return Ok(());
         }
-        let active = decorations::active_chunks(chunks, live);
+        let active = decorations::active_chunks(self, chunks, live);
         let candidates = self
             .cushions
             .lock()

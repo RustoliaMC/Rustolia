@@ -476,7 +476,10 @@ impl World {
         shift: bool,
         held: Option<&str>,
     ) -> io::Result<Option<LeadUse>> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(None);
         }
         let lead = held == Some("minecraft:lead");

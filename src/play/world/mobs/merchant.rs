@@ -72,7 +72,7 @@ impl Simulation {
         let Some(tables) = world.trading.as_deref() else {
             return Ok(());
         };
-        if world.copied()
+        if world.copied() && !world.in_place_java()
             || (mob.villager.profession == "minecraft:cartographer"
                 && !tables
                     .destinations(mob.villager.level, mob.villager.biome)
@@ -113,7 +113,7 @@ impl Simulation {
         let key = mob.pose.chunk();
         let owner = self.owner.upgrade()?;
         let loaded = chunks.get(&key)?;
-        if !owner.owns(key) || loaded.copied || !loaded.editable {
+        if !owner.owns(key) || !self.gameplay_editable(loaded) {
             return None;
         }
         let chunk = loaded.chunk.read().unwrap().clone();
@@ -164,7 +164,10 @@ impl World {
         actor: &roster::Slot,
         action: TradeAction,
     ) -> io::Result<TradeOutcome> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(Rejected);
         }
         let Some(tables) = self.trading.clone() else {
@@ -194,7 +197,7 @@ impl World {
                 return claim.respond(Rejected);
             };
             if !live.owns(key)
-                || chunks[&key].copied
+                || !sim.gameplay_editable(&chunks[&key])
                 || !matches!(mob.kind, Kind::Villager | Kind::WanderingTrader)
                 || mob.villager.ai.sleeping.is_some()
             {

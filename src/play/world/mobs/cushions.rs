@@ -245,7 +245,7 @@ impl World {
         let Some(cushion) = self.cushion(view.center, entity) else {
             return Ok(false);
         };
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || !mode.may_build()
             || !roster::combat::reachable(eye, &cushion.body(), reach)
             || self
@@ -292,7 +292,7 @@ impl World {
         eye: [f64; 3],
         reach: f64,
     ) -> io::Result<Option<Cushion>> {
-        if self.copied() {
+        if self.copied() && !self.in_place_java() {
             return Ok(None);
         }
         let residents = self.mobs.clone();
@@ -349,7 +349,7 @@ impl World {
 impl Simulation {
     fn cushion_live(&self, chunks: &Chunks, cushion: &Cushion) -> bool {
         let key = cushion.pose.chunk();
-        chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
+        chunks.get(&key).is_some_and(|c| self.gameplay_editable(c))
             && self.owner.upgrade().is_some_and(|owner| owner.owns(key))
     }
 }

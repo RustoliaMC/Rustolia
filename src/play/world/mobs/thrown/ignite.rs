@@ -31,8 +31,7 @@ impl Simulation {
             return Ok(None);
         };
         let Some(loaded) = chunks.get(&key).filter(|c| {
-            c.editable
-                && !c.copied
+            self.gameplay_editable(c)
                 && c.writing.strong_count() == 0
                 && owner.owns(key)
                 && owner.owns(shot.pose.chunk())
