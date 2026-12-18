@@ -2,12 +2,13 @@
 //! Recheck the live block below at dispatch, including a repaired floor.
 use super::*;
 
-pub(super) const IDS: [&str; 21] = [
+pub(super) const IDS: [&str; 22] = [
     "minecraft:sand",
     "minecraft:red_sand",
     "minecraft:gravel",
     crate::chunk::brush::SAND,
     crate::chunk::brush::GRAVEL,
+    "minecraft:dragon_egg",
     "minecraft:white_concrete_powder",
     "minecraft:orange_concrete_powder",
     "minecraft:magenta_concrete_powder",
@@ -31,11 +32,11 @@ pub(in crate::play) fn powder(state: &BlockState) -> bool {
     let name = state.name().as_utf16();
     name.len() >= "minecraft:red_concrete_powder".len()
         && name.last() == Some(&u16::from(b'r'))
-        && IDS[5..].iter().any(|id| *state.name() == *id)
+        && IDS[6..].iter().any(|id| *state.name() == *id)
 }
 
 pub(in crate::play::world) fn grain(state: &BlockState) -> bool {
-    IDS[..5].iter().any(|id| *state.name() == *id) || powder(state)
+    IDS[..6].iter().any(|id| *state.name() == *id) || powder(state)
 }
 
 fn water(registry: &RegistrySnapshot, state: &BlockState, face: Option<usize>) -> bool {

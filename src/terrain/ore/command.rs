@@ -231,6 +231,10 @@ impl TerrainDecorator {
             .iter_mut()
             .map(CarvedVolume::as_decoration_chunk)
             .collect::<Vec<_>>();
+        let mut replay = columns
+            .iter_mut()
+            .map(GridChunk::direct)
+            .collect::<Vec<_>>();
         let mut grid = Grid {
             decorator,
             generation_min: terrain.generator_min_y().max(decorator.min_y),
@@ -239,7 +243,9 @@ impl TerrainDecorator {
             width: 3,
             nw_x: origin.x - 1,
             nw_z: origin.z - 1,
-            chunks: &mut columns,
+            chunks: &mut replay,
+            biomes: Vec::new(),
+            eligible: Vec::new(),
             stats: DecorationStats::default(),
             fluid_ticks: vec![],
             block_ticks: vec![],
@@ -251,7 +257,9 @@ impl TerrainDecorator {
             center: 4,
             region_random: Some(XoroshiroRandomSource::new(site.seed)),
             village_writes: None,
-            floor: [[i16::MIN; 256]; 9],
+            floor: vec![[i16::MIN; 256]; 9],
+            next_source_floor: Vec::new(),
+            plant_tops: vec![std::array::from_fn(|_| std::cell::Cell::new([-1; 3])); 9],
         };
         if !action(&mut grid, plan)? || !grid.crystals.is_empty() {
             return Ok(false);

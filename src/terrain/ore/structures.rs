@@ -35,14 +35,14 @@ pub(super) struct StructurePass<'a> {
     order: Vec<(i32, i32, Piece)>,
     generated: GeneratedStructures,
     temples: Vec<TempleReplay>,
-    monuments: Vec<crate::terrain::structure::monument::Start>,
+    monuments: Vec<Arc<crate::terrain::structure::monument::Start>>,
     mansions: Vec<crate::terrain::structure::TemplateStart<'a>>,
     mines: Option<mineshaft::Replay<'a>>,
     templates: Vec<TemplateSlice>,
     portal: Option<crate::terrain::structure::PortalStart<'a>>,
     villages: Vec<VillageStart<'a>>,
     fortresses: Vec<FortressStart<'a>>,
-    strongholds: Vec<crate::terrain::structure::stronghold::Start>,
+    strongholds: Vec<Arc<crate::terrain::structure::stronghold::Start>>,
 }
 
 impl GeneratedStructures {
@@ -112,7 +112,7 @@ impl mineshaft::Level for Grid<'_, '_> {
     fn write(&mut self, pos: [i32; 3], state: u32, post: bool) {
         if let Some((chunk, cell)) = self.index(pos) {
             self.set(pos, state);
-            self.chunks[chunk].cells.updates[cell] = false;
+            self.chunks[chunk].clear_update(cell);
             if post {
                 self.post_processing.push(pos);
             }
@@ -130,7 +130,7 @@ impl Grid<'_, '_> {
 impl StructurePass<'_> {
     pub(super) fn prepare_templates(
         &mut self,
-        grid: &[CarvedVolume],
+        grid: &[Arc<CarvedVolume>],
         load: &mut impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
     ) -> io::Result<()> {
         let fossils = self
@@ -150,7 +150,8 @@ impl StructurePass<'_> {
         let target = self.target;
         let slot = |p: ChunkPos| {
             let (dx, dz) = (p.x - target.x, p.z - target.z);
-            (dx.abs() <= 2 && dz.abs() <= 2).then(|| &grid[(dx + 2 + (dz + 2) * 5) as usize])
+            (dx.abs() <= 2 && dz.abs() <= 2)
+                .then(|| grid[(dx + 2 + (dz + 2) * 5) as usize].as_ref())
         };
         let mut extra = std::collections::BTreeMap::new();
         // Ruin clusters extend at most three chunks northwest and one
@@ -281,7 +282,7 @@ impl StructurePass<'_> {
             // Preserve that order ahead of fence updates, even when a
             // later piece replaces the fluid at a marked position.
             let target = grid.chunk(self.target.x, self.target.z);
-            let cells = &mut grid.chunks[target].cells;
+            let cells = grid.chunks[target].cells_mut();
             for x in 0..16 {
                 for z in 0..16 {
                     let base = (x + 16 * z) * grid.decorator.height;
@@ -359,8 +360,16 @@ impl StructurePass<'_> {
                             .temple_start(self.terrain, source, TempleKind::Desert)?
                     {
                         self.temples.push(TempleReplay::new(start, |x, z| {
-                            let index = grid.chunk(x >> 4, z >> 4);
-                            column_height(self.registry, grid.chunks[index].cells, x, z)
+                            let (index, column) = grid.column(x, z);
+                            let start = column * 384;
+                            grid.chunks[index]
+                                .rposition(start..start + 384, |state| {
+                                    self.registry
+                                        .block_metadata(state)
+                                        .unwrap()
+                                        .motion_blocking_no_leaves
+                                })
+                                .map_or(-64, |i| i as i32 - 63)
                         }));
                     }
                 }
@@ -390,7 +399,7 @@ impl StructurePass<'_> {
                         self.templates.extend(start.place(self.registry, |pos| {
                             let (chunk, index) =
                                 grid.index(pos).expect("checked template position");
-                            grid.chunks[chunk].cells.states[index]
+                            grid.chunks[chunk].state(index)
                         })?);
                     }
                 }
@@ -411,7 +420,6 @@ impl StructurePass<'_> {
                 break;
             }
             *cursor += 1;
-            let cells = &mut grid.chunks[grid.center].cells;
             match piece {
                 Piece::Mineshaft { mesa } => {
                     if let Some(mines) = &mut self.mines {
@@ -436,7 +444,7 @@ impl StructurePass<'_> {
                     for &(pos, state) in &slice.blocks {
                         if let Some((chunk, index)) = grid.index(pos) {
                             grid.set(pos, state);
-                            grid.chunks[chunk].cells.updates[index] = false;
+                            grid.chunks[chunk].clear_update(index);
                         }
                     }
                     grid.template_ticks(&slice);
@@ -465,7 +473,7 @@ impl StructurePass<'_> {
                                 continue;
                             };
                             grid.set(p, id);
-                            grid.chunks[chunk].cells.updates[cell] = false;
+                            grid.chunks[chunk].clear_update(cell);
                         }
                         grid.template_ticks(&slice);
                         if source == self.target {
@@ -481,6 +489,7 @@ impl StructurePass<'_> {
                     let mut starts = self
                         .strongholds
                         .iter()
+                        .map(Arc::as_ref)
                         .filter(|s| s.intersects(source, 0))
                         .collect::<Vec<_>>();
                     if starts.is_empty() {
@@ -501,7 +510,7 @@ impl StructurePass<'_> {
                             let dy = (y - grid.decorator.min_y) as usize;
                             let index =
                                 ((x & 15) + 16 * (z & 15)) as usize * grid.decorator.height + dy;
-                            grid.chunks[grid.center].cells.updates[index] = false;
+                            grid.chunks[grid.center].clear_update(index);
                         }
                         grid.post_processing.extend(slice.posts);
                         grid.fluid_ticks.extend(slice.fluids);
@@ -530,7 +539,7 @@ impl StructurePass<'_> {
                             |p| grid.state_id(p),
                             &mut rng,
                         )?;
-                        let cells = &mut grid.chunks[grid.center].cells;
+                        let cells = grid.chunks[grid.center].cells_mut();
                         for &([x, y, z], id) in &slice.template.blocks {
                             let index = ((x & 15) + 16 * (z & 15)) as usize * grid.decorator.height
                                 + y as usize;
@@ -548,7 +557,8 @@ impl StructurePass<'_> {
                     let Some(start) = self.plan.buried_treasure_start(self.terrain, source)? else {
                         continue;
                     };
-                    let generated = start.place(cells, self.registry)?;
+                    let generated =
+                        start.place(grid.chunks[grid.center].cells_mut(), self.registry)?;
                     if source == self.target {
                         self.generated.treasure = Some(generated);
                     }
@@ -560,7 +570,7 @@ impl StructurePass<'_> {
                             continue;
                         };
                         self.temples.push(TempleReplay::new(start, |x, z| {
-                            column_height(self.registry, cells, x, z)
+                            column_height(self.registry, grid.chunks[grid.center].cells_mut(), x, z)
                         }));
                     }
                     let mut touched = false;
@@ -569,7 +579,12 @@ impl StructurePass<'_> {
                         .temples
                         .ok_or_else(|| invalid("missing temple geometry"))?;
                     for replay in self.temples.iter_mut().filter(|t| t.touches(kind, source)) {
-                        let slice = replay.apply(catalog, self.registry, source, cells)?;
+                        let slice = replay.apply(
+                            catalog,
+                            self.registry,
+                            source,
+                            grid.chunks[grid.center].cells_mut(),
+                        )?;
                         if source == self.target {
                             self.generated.temples.push(slice);
                         }
@@ -622,8 +637,8 @@ impl StructurePass<'_> {
                             }
                             let index =
                                 ((x & 15) + 16 * (z & 15)) as usize * grid.decorator.height + dy;
-                            cells.states[index] = id;
-                            cells.updates[index] = false;
+                            grid.chunks[grid.center].write_state(index, id);
+                            grid.chunks[grid.center].clear_update(index);
                         }
                         grid.fluid_ticks.extend_from_slice(&slice.fluid_ticks);
                         grid.block_ticks.extend_from_slice(&slice.block_ticks);
@@ -646,7 +661,7 @@ impl StructurePass<'_> {
                         for &(pos, id) in &slice.blocks {
                             if let Some((chunk, index)) = grid.index(pos) {
                                 grid.set(pos, id);
-                                grid.chunks[chunk].cells.updates[index] = false;
+                                grid.chunks[chunk].clear_update(index);
                             }
                         }
                         grid.template_ticks(&slice);
@@ -660,8 +675,12 @@ impl StructurePass<'_> {
                         if !start.intersects(source) {
                             continue;
                         }
-                        let slice =
-                            start.place(cells, self.registry, source, &mut grid.fluid_ticks)?;
+                        let slice = start.place(
+                            grid.chunks[grid.center].cells_mut(),
+                            self.registry,
+                            source,
+                            &mut grid.fluid_ticks,
+                        )?;
                         if source == self.target {
                             self.generated.templates.push(slice);
                         }
@@ -671,7 +690,8 @@ impl StructurePass<'_> {
                     let Some(start) = self.plan.swamp_hut_start(self.terrain, source)? else {
                         continue;
                     };
-                    let generated = start.place(cells, self.registry)?;
+                    let generated =
+                        start.place(grid.chunks[grid.center].cells_mut(), self.registry)?;
                     grid.post_processing
                         .extend_from_slice(&generated.post_processing);
                     if source == self.target {
@@ -679,7 +699,10 @@ impl StructurePass<'_> {
                     }
                 }
             }
-            grid.floor[4].fill(i16::MIN);
+            grid.floor[grid.center].fill(i16::MIN);
+            for top in &grid.plant_tops[grid.center] {
+                top.set([-1; 3]);
+            }
         }
         Ok(())
     }
@@ -702,8 +725,8 @@ impl TerrainDecorator {
         registry: &RegistrySnapshot,
         profile: StructureProfile,
     ) -> io::Result<Vec<StructureTarget>> {
-        OreDecorator::replay_rect(nw, size, load, |target, load, scratch| {
-            self.replay_structure_target(target, load, plan, terrain, registry, profile, scratch)
+        OreDecorator::replay_rect(nw, size, load, |target, load| {
+            self.decorate_structure_target(target, load, plan, terrain, registry, profile)
         })
     }
 
@@ -718,31 +741,6 @@ impl TerrainDecorator {
         registry: &RegistrySnapshot,
         profile: StructureProfile,
     ) -> io::Result<(DecoratedVolume, Vec<GeneratedNest>, GeneratedStructures)> {
-        self.replay_structure_target(
-            target,
-            load,
-            plan,
-            terrain,
-            registry,
-            profile,
-            &mut Vec::new(),
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Keep reusable scratch buffer explicit alongside decorate_structure_target inputs"
-    )]
-    fn replay_structure_target(
-        &self,
-        target: ChunkPos,
-        load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
-        plan: &StructurePlan<'_>,
-        terrain: &TerrainSampler,
-        registry: &RegistrySnapshot,
-        profile: StructureProfile,
-        scratch: &mut Vec<CarvedVolume>,
-    ) -> io::Result<StructureTarget> {
         if !plan.uses(terrain)
             || self.0.seed != terrain.seed()
             || self.0.min_y != terrain.settings().min_y
@@ -952,7 +950,6 @@ impl TerrainDecorator {
                     terrain,
                     structures: None,
                 }),
-                scratch,
             )?;
             return Ok((volume, nests, GeneratedStructures::default()));
         }
@@ -983,7 +980,6 @@ impl TerrainDecorator {
                 terrain,
                 structures: Some(&mut pass),
             }),
-            scratch,
         )?;
         let mut generated = pass.generated;
         if let Some(start) = &pass.portal

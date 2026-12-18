@@ -31,35 +31,51 @@ impl<'a> StructurePlan<'a> {
         terrain: &TerrainSampler,
         source: ChunkPos,
     ) -> io::Result<Option<TemplateStart<'a>>> {
-        let Some(set) = self.center_set(terrain, source, "minecraft:ocean_ruins")? else {
+        const SET: &str = "minecraft:ocean_ruins";
+        let choose = || -> io::Result<_> {
+            let Some(set) = self.center_set(terrain, source, SET)? else {
+                return Ok(None);
+            };
+            for entry in set.attempt_order(self.seed, source) {
+                if !matches!(
+                    entry.name.as_str(),
+                    "minecraft:ocean_ruin_cold" | "minecraft:ocean_ruin_warm"
+                ) {
+                    return Err(invalid("unsupported ocean ruin variant"));
+                }
+                if self.center_valid(terrain, source, entry, |b| b == BaseBlock::Stone) {
+                    return Ok(set.entries.iter().position(|e| std::ptr::eq(e, entry)));
+                }
+            }
+            Ok(None)
+        };
+        let index = if let Some(cache) = self.replay_cache {
+            *cache.ruins.get_or_init(source, choose)?
+        } else {
+            choose()?
+        };
+        let Some(entry) = index.and_then(|i| self.set(SET)?.entries.get(i)) else {
             return Ok(None);
         };
-        for entry in set.attempt_order(self.seed, source) {
-            let kind = match entry.name.as_str() {
-                "minecraft:ocean_ruin_cold" => TemplateKind::ColdRuin,
-                "minecraft:ocean_ruin_warm" => TemplateKind::WarmRuin,
-                _ => return Err(invalid("unsupported ocean ruin variant")),
-            };
-            if !self.center_valid(terrain, source, entry, |b| b == BaseBlock::Stone) {
-                continue;
-            }
-            let catalog = self
-                .ruins
-                .ok_or_else(|| invalid("missing ocean ruin templates"))?;
-            let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
-            rng.set_large_feature_seed(self.seed, source.x, source.z);
-            let origin = [source.x << 4, 90, source.z << 4];
-            let pieces = catalog.layout(kind, origin, &mut rng);
-            return Ok(Some(TemplateStart {
-                source,
-                kind,
-                seed: self.seed,
-                step: entry.step,
-                index: entry.index,
-                pieces,
-            }));
-        }
-        Ok(None)
+        let kind = match entry.name.as_str() {
+            "minecraft:ocean_ruin_cold" => TemplateKind::ColdRuin,
+            "minecraft:ocean_ruin_warm" => TemplateKind::WarmRuin,
+            _ => return Err(invalid("unsupported ocean ruin variant")),
+        };
+        let catalog = self
+            .ruins
+            .ok_or_else(|| invalid("missing ocean ruin templates"))?;
+        let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
+        rng.set_large_feature_seed(self.seed, source.x, source.z);
+        let origin = [source.x << 4, 90, source.z << 4];
+        Ok(Some(TemplateStart {
+            source,
+            kind,
+            seed: self.seed,
+            step: entry.step,
+            index: entry.index,
+            pieces: catalog.layout(kind, origin, &mut rng),
+        }))
     }
 }
 

@@ -149,6 +149,8 @@ impl Player {
         if from != to {
             let mut fields = spawn_info(self, session.world, session.registry)?;
             if session.transfer_screen {
+                // The Canvas portal round-trip probe expects a loading-screen
+                // Respawn followed by the destination placement Respawn.
                 fields.push(3); // KEEP_ALL_DATA while the loading screen opens
                 session.conn.send(84, &fields)?;
                 fields.pop();

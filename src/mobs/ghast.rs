@@ -138,6 +138,37 @@ impl Mob {
         Ok(true)
     }
 
+    // When the straight sweep is obstructed, sample a bounded set of
+    // sidestep and climb/dive waypoints around the heading, nearest
+    // deflection first, so a ghast slides around pillars and cliffs.
+    fn ghast_detour(
+        &self,
+        registry: &RegistrySnapshot,
+        block: &Read<'_>,
+        to: Point,
+    ) -> io::Result<Option<Point>> {
+        let from = self.pose.pos;
+        let heading = difference(to, from);
+        let reach = length_squared(heading).sqrt().clamp(1., 16.);
+        let forward = normalize(heading);
+        let side = normalize([-forward[2], 0., forward[0]]);
+        for lift in [0., 0.5, -0.5] {
+            for turn in [0.5, -0.5, 1., -1., 2., -2.] {
+                let probe = normalize([
+                    forward[0] + side[0] * turn,
+                    forward[1] + lift,
+                    forward[2] + side[2] * turn,
+                ]);
+                let waypoint: Point = std::array::from_fn(|i| from[i] + probe[i] * reach);
+                let [x, y, z] = waypoint.map(|n| n.floor() as i32);
+                if block(x, y, z).is_some() && self.ghast_path(registry, block, waypoint)? {
+                    return Ok(Some(waypoint));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn ghast_float(
         &mut self,
         registry: &RegistrySnapshot,
@@ -167,14 +198,21 @@ impl Mob {
             if flight.duration < 0 {
                 flight.duration += random.next_bounded(5) + 2;
                 let [x, y, z] = to.map(|n| n.floor() as i32);
-                if block(x, y, z).is_some() && self.ghast_path(registry, block, to)? {
+                let aim = if block(x, y, z).is_none() {
+                    None
+                } else if self.ghast_path(registry, block, to)? {
+                    Some(to)
+                } else {
+                    self.ghast_detour(registry, block, to)?
+                };
+                if let Some(aim) = aim {
                     let base = if self.kind == Kind::HappyGhast {
                         0.05
                     } else {
                         0.06
                     };
                     let speed = self.custom_value(Key::FlyingSpeed).unwrap_or(base) * 5. / 3.;
-                    let direction = normalize(difference(to, from));
+                    let direction = normalize(difference(aim, from));
                     for (v, d) in self.pose.motion.iter_mut().zip(direction) {
                         *v += d * speed;
                     }

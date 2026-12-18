@@ -1,8 +1,13 @@
 //! NoiseBasedAquifer. Per-volume caches retain the aquifer center locations,
 //! water tables and preliminary surface heights while evaluating a chunk.
 use super::*;
+use crate::generation::InputCache;
+use crate::region::ChunkPos;
 use BaseBlock::*;
 use graph::Id;
+use std::sync::Arc;
+
+pub(super) type SurfaceCache = InputCache<[i32; 16]>;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -87,6 +92,8 @@ pub(super) struct Aquifer<'a> {
     side: usize,
     skip_above: i32,
     surface: HashMap<(i32, i32), i32>,
+    shared_surface: Option<&'a SurfaceCache>,
+    surface_tiles: HashMap<ChunkPos, Arc<[i32; 16]>>,
     centers: Vec<Center>,
 }
 
@@ -104,6 +111,7 @@ impl<'a> Aquifer<'a> {
         x: i32,
         z: i32,
         width: usize,
+        shared_surface: Option<&'a SurfaceCache>,
     ) -> Self {
         let TerrainSettings {
             min_y,
@@ -139,6 +147,8 @@ impl<'a> Aquifer<'a> {
             side,
             skip_above: 0,
             surface: HashMap::new(),
+            shared_surface,
+            surface_tiles: HashMap::new(),
             centers,
         };
         // Sample quart positions through the last possible center (+9).
@@ -156,13 +166,32 @@ impl<'a> Aquifer<'a> {
     }
 
     fn surface(&mut self, x: i32, z: i32) -> i32 {
-        let key = (x & !3, z & !3);
-        *self.surface.entry(key).or_insert_with(|| {
+        let mut sample = |x, z| {
             self.eval
-                .sample(self.config.surface, [key.0, 0, key.1])
+                .sample(self.config.surface, [x, 0, z])
                 .clamp(-4096., 4096.)
                 .floor() as i32
-        })
+        };
+        if let Some(shared) = self.shared_surface {
+            let pos = ChunkPos::new(x >> 4, z >> 4);
+            let tile = self.surface_tiles.entry(pos).or_insert_with(|| {
+                shared.get_or_insert(pos, || {
+                    std::array::from_fn(|i| {
+                        sample(
+                            (pos.x << 4) + ((i & 3) as i32 * 4),
+                            (pos.z << 4) + ((i >> 2) as i32 * 4),
+                        )
+                    })
+                })
+            });
+            tile[((x & 12) >> 2) as usize + (z & 12) as usize]
+        } else {
+            let key = (x & !3, z & !3);
+            *self
+                .surface
+                .entry(key)
+                .or_insert_with(|| sample(key.0, key.1))
+        }
     }
 
     fn global(&self, y: i32) -> Status {
@@ -276,10 +305,19 @@ impl<'a> Aquifer<'a> {
                     let dy = by - y;
                     let dz = bz.wrapping_sub(z);
                     let distance = dx * dx + dy * dy + dz * dz;
-                    if let Some(slot) = closest.iter().position(|&(d, _)| d >= distance) {
-                        closest.copy_within(slot..3, slot + 1);
-                        closest[slot] = (distance, i);
-                    }
+                    let [a, b, c, d] = closest;
+                    let candidate = (distance, i);
+                    closest = if distance <= a.0 {
+                        [candidate, a, b, c]
+                    } else if distance <= b.0 {
+                        [a, candidate, b, c]
+                    } else if distance <= c.0 {
+                        [a, b, candidate, c]
+                    } else if distance <= d.0 {
+                        [a, b, c, candidate]
+                    } else {
+                        closest
+                    };
                 }
             }
         }
@@ -358,14 +396,14 @@ impl TerrainSampler {
     /// Vanilla base generation before surface replacement and carvers.
     /// Same layout as density_chunk, Y contiguous, then X, then Z.
     pub fn base_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<BaseCell> {
-        self.base_volume(chunk_x << 4, chunk_z << 4, 16, None, None)
+        self.base_volume(chunk_x << 4, chunk_z << 4, 16, None, None, None)
     }
 
     pub fn base_column(&self, x: i32, z: i32) -> Vec<BaseCell> {
         if let Some(column) = &self.flat_column {
             return column.clone();
         }
-        self.base_volume(x, z, 1, None, None)
+        self.base_volume(x, z, 1, None, None, None)
     }
 
     pub(super) fn base_height(&self, x: i32, z: i32, opaque: impl Fn(BaseBlock) -> bool) -> i32 {
@@ -402,7 +440,25 @@ impl TerrainSampler {
         beard: &super::structure::Beardifier,
         blender: Option<&crate::worldgen_density::blending::Blender>,
     ) -> Vec<BaseCell> {
-        self.base_volume(chunk_x << 4, chunk_z << 4, 16, Some(beard), blender)
+        self.base_volume(chunk_x << 4, chunk_z << 4, 16, Some(beard), blender, None)
+    }
+
+    pub(super) fn base_chunk_with_surface_cache(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        beard: &super::structure::Beardifier,
+        blender: Option<&crate::worldgen_density::blending::Blender>,
+        surface_cache: &SurfaceCache,
+    ) -> Vec<BaseCell> {
+        self.base_volume(
+            chunk_x << 4,
+            chunk_z << 4,
+            16,
+            Some(beard),
+            blender,
+            Some(surface_cache),
+        )
     }
 
     fn base_volume(
@@ -412,6 +468,7 @@ impl TerrainSampler {
         width: usize,
         beard: Option<&super::structure::Beardifier>,
         blender: Option<&crate::worldgen_density::blending::Blender>,
+        surface_cache: Option<&SurfaceCache>,
     ) -> Vec<BaseCell> {
         SCRATCH.with_borrow_mut(|scratch| {
             let density = &mut scratch.density;
@@ -436,7 +493,7 @@ impl TerrainSampler {
             let mut aquifer = self
                 .program
                 .aquifer
-                .map(|config| Aquifer::new(self, config, x, z, width));
+                .map(|config| Aquifer::new(self, config, x, z, width, surface_cache));
             let solid = if aquifer.is_some() {
                 Stone
             } else if self.islands.is_some() {

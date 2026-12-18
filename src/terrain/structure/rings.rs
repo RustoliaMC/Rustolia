@@ -56,8 +56,22 @@ pub(super) struct Rings {
     pub preferred: Vec<u32>,
 }
 
+pub(crate) struct RingSearch {
+    origin: ChunkPos,
+    random: LegacyRandomSource,
+    relocated: OnceLock<ChunkPos>,
+}
+
+impl RingSearch {
+    pub(super) fn near(&self, chunk: ChunkPos, radius: u32) -> bool {
+        // Relocation samples up to 112 blocks from the chunk center.
+        self.origin.x.abs_diff(chunk.x) <= radius + 7
+            && self.origin.z.abs_diff(chunk.z) <= radius + 7
+    }
+}
+
 impl Rings {
-    pub fn generate(&self, sampler: &ClimateSampler<'_>, seed: i64) -> Vec<ChunkPos> {
+    pub(super) fn searches(&self, seed: i64) -> Vec<RingSearch> {
         let mut rng = LegacyRandomSource::new(seed);
         let mut angle = rng.next_double() * PI * 2.;
         let (mut circle, mut pos, mut spread) = (0, 0, self.spread);
@@ -69,7 +83,11 @@ impl Rings {
                 (angle.cos() * distance + 0.5).floor() as i32,
                 (angle.sin() * distance + 0.5).floor() as i32,
             );
-            searches.push((chunk, rng.fork()));
+            searches.push(RingSearch {
+                origin: chunk,
+                random: rng.fork(),
+                relocated: OnceLock::new(),
+            });
             angle += TAU / f64::from(spread);
             pos += 1;
             if pos == spread {
@@ -80,6 +98,27 @@ impl Rings {
                 angle += rng.next_double() * PI * 2.;
             }
         }
+        searches
+    }
+
+    pub(super) fn resolve(&self, sampler: &ClimateSampler<'_>, search: &RingSearch) -> ChunkPos {
+        *search
+            .relocated
+            .get_or_init(|| self.relocate(sampler, search.origin, search.random.clone()))
+    }
+
+    pub fn generate(&self, sampler: &ClimateSampler<'_>, seed: i64) -> Vec<ChunkPos> {
+        self.resolve_all(sampler, &self.searches(seed))
+    }
+
+    pub(super) fn resolve_all(
+        &self,
+        sampler: &ClimateSampler<'_>,
+        searches: &[RingSearch],
+    ) -> Vec<ChunkPos> {
+        if searches.is_empty() {
+            return Vec::new();
+        }
         // Keep every fork in ring order. The independent biome scans are
         // CPU-heavy and can run concurrently, as in Java's background pool.
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
@@ -88,8 +127,8 @@ impl Rings {
         std::thread::scope(|scope| {
             for (jobs, output) in searches.chunks(width).zip(positions.chunks_mut(width)) {
                 let relocate = move || {
-                    for ((chunk, random), out) in jobs.iter().zip(output) {
-                        *out = self.relocate(sampler, *chunk, random.clone());
+                    for (search, out) in jobs.iter().zip(output) {
+                        *out = self.resolve(sampler, search);
                     }
                 };
                 if workers == 1 {

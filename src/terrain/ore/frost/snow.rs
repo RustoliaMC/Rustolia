@@ -92,7 +92,7 @@ impl Snow {
                 let sea_level = grid.sea_level;
                 let cold =
                     |pos| self.temperature.at_height(pos, sea_level, &climate.weather) < 0.15;
-                let mut state = grid.chunks[index].cells.states[cell];
+                let mut state = grid.chunks[index].state(cell);
                 if state == self.still_water && cold(below) {
                     grid.set(below, self.ice);
                     state = self.ice;

@@ -64,6 +64,21 @@ impl StructurePlan<'_> {
         terrain: &TerrainSampler,
         source: ChunkPos,
     ) -> io::Result<Option<Arc<Start>>> {
+        if let Some(cache) = self.replay_cache {
+            return Ok(cache
+                .mineshafts
+                .get_or_init(source, || self.find_mineshaft(terrain, source))?
+                .as_ref()
+                .clone());
+        }
+        self.find_mineshaft(terrain, source)
+    }
+
+    fn find_mineshaft(
+        &self,
+        terrain: &TerrainSampler,
+        source: ChunkPos,
+    ) -> io::Result<Option<Arc<Start>>> {
         let Some(catalog) = self.mineshafts else {
             return Ok(None);
         };

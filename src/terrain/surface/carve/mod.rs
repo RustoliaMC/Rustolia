@@ -52,6 +52,28 @@ impl SurfaceSampler {
         climate: &ClimateSampler<'_>,
         chunk: &mut SurfaceChunk,
     ) -> io::Result<Vec<CarvingRange>> {
+        self.carve_with_common_order(cx, cz, climate, chunk, None)
+    }
+
+    /// The same carver sequence can be used directly when every possible
+    /// biome of this generator has that sequence.
+    pub(crate) fn common_carvers(&self, ids: impl IntoIterator<Item = u32>) -> Option<u32> {
+        let catalog = self.catalog.as_ref()?;
+        let mut ids = ids.into_iter();
+        let first = ids.next()?;
+        let order = catalog.ordered.get(first as usize)?;
+        ids.all(|id| catalog.ordered.get(id as usize) == Some(order))
+            .then_some(first)
+    }
+
+    pub(crate) fn carve_with_common_order(
+        &self,
+        cx: i32,
+        cz: i32,
+        climate: &ClimateSampler<'_>,
+        chunk: &mut SurfaceChunk,
+        common_biome: Option<u32>,
+    ) -> io::Result<Vec<CarvingRange>> {
         let catalog = self
             .catalog
             .as_ref()
@@ -80,15 +102,22 @@ impl SurfaceSampler {
             return Ok(Vec::new());
         }
         let mut biomes = climate.resolver();
-        let mask = mask::Mask::create(self, catalog, cx, cz, &mut biomes)?;
+        let common = common_biome.map(|id| catalog.ordered[id as usize].as_slice());
+        let mut restore_biome_search = common.is_some();
+        let mask = mask::Mask::create(self, catalog, cx, cz, &mut biomes, common)?;
         if mask.is_empty() {
             return Ok(mask);
         }
-        let mut aquifer = self
-            .sampler
-            .program
-            .aquifer
-            .map(|config| Aquifer::new(&self.sampler, config, cx << 4, cz << 4, 16));
+        let mut aquifer = self.sampler.program.aquifer.map(|config| {
+            Aquifer::new(
+                &self.sampler,
+                config,
+                cx << 4,
+                cz << 4,
+                16,
+                Some(&self.aquifer_surface),
+            )
+        });
         for &CarvingRange { x, z, bottom, top } in &mask {
             let mut grass = false;
             let bx = (cx << 4) + x as i32;
@@ -119,13 +148,22 @@ impl SurfaceSampler {
                 let id = self.id(block);
                 chunk.states[index] = id;
                 chunk.updates[index] |= marked;
-                if grass
-                    && chunk.states[index - 1] == catalog.dirt
-                    && let Some(top) =
+                if grass && chunk.states[index - 1] == catalog.dirt {
+                    if std::mem::take(&mut restore_biome_search) {
+                        // Preserve the previous climate result used to break
+                        // ties in the first top-material lookup.
+                        for x in cx - 8..=cx + 8 {
+                            for z in cz - 8..=cz + 8 {
+                                biomes.biome_quart([x << 2, 0, z << 2]);
+                            }
+                        }
+                    }
+                    if let Some(top) =
                         self.top_material(chunk, [bx, y - 1, bz], self.fluid(id), &mut biomes)
-                {
-                    chunk.states[index - 1] = top;
-                    chunk.updates[index - 1] |= self.fluid(top);
+                    {
+                        chunk.states[index - 1] = top;
+                        chunk.updates[index - 1] |= self.fluid(top);
+                    }
                 }
             }
         }
@@ -167,9 +205,15 @@ impl SurfaceSampler {
             depth_above: 1,
             depth_below: 1,
             water: wet.then_some(y + 1),
-            biome: biomes.biome_quart(self.zoom.quart(pos)),
         };
-        self.rule
-            .apply(&context, self, &mut Evaluator::new(&self.sampler))
+        // The carver's resolver shares its previous climate result across
+        // top-material lookups, including lookups without a biome rule.
+        let biome = biomes.biome_quart(self.zoom.quart(pos));
+        self.rule.apply(
+            &context,
+            self,
+            &mut Evaluator::new(&self.sampler),
+            &mut || biome,
+        )
     }
 }

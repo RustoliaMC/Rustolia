@@ -1,13 +1,16 @@
 use super::{BlockState, ChunkData};
 use crate::nbt::{Compound, Tag};
 use crate::protocol_game::{
-    JigsawJoint, Mirror, Rotation, ServerboundSetJigsawBlockPacket,
-    ServerboundSetStructureBlockPacket, ServerboundSetTestBlockPacket,
-    ServerboundTestInstanceBlockActionPacket, StructureMode, TestBlockMode, TestInstanceAction,
-    TestInstanceStatus,
+    CommandBlockMode, JigsawJoint, Mirror, Rotation, ServerboundSetCommandBlockPacket,
+    ServerboundSetJigsawBlockPacket, ServerboundSetStructureBlockPacket,
+    ServerboundSetTestBlockPacket, ServerboundTestInstanceBlockActionPacket, StructureMode,
+    TestBlockMode, TestInstanceAction, TestInstanceStatus,
 };
 use std::io;
 
+const COMMAND_BLOCK: &str = "minecraft:command_block";
+const REPEATING_COMMAND_BLOCK: &str = "minecraft:repeating_command_block";
+const CHAIN_COMMAND_BLOCK: &str = "minecraft:chain_command_block";
 const JIGSAW: &str = "minecraft:jigsaw";
 pub(crate) const STRUCTURE: &str = "minecraft:structure_block";
 const TEST: &str = "minecraft:test_block";
@@ -15,7 +18,15 @@ pub(crate) const TEST_INSTANCE: &str = "minecraft:test_instance_block";
 
 pub(crate) type StructureArea = ([i32; 3], [i32; 3]);
 
+fn is_command_block(name: &str) -> bool {
+    matches!(
+        name,
+        COMMAND_BLOCK | REPEATING_COMMAND_BLOCK | CHAIN_COMMAND_BLOCK
+    )
+}
+
 pub(crate) enum Edit {
+    CommandBlock(ServerboundSetCommandBlockPacket),
     Jigsaw(ServerboundSetJigsawBlockPacket),
     Structure(ServerboundSetStructureBlockPacket),
     Test(ServerboundSetTestBlockPacket),
@@ -25,6 +36,7 @@ pub(crate) enum Edit {
 impl Edit {
     pub(crate) fn pos(&self) -> [i32; 3] {
         match self {
+            Self::CommandBlock(packet) => packet.pos,
             Self::Jigsaw(packet) => packet.pos,
             Self::Structure(packet) => packet.pos,
             Self::Test(packet) => packet.position,
@@ -33,7 +45,11 @@ impl Edit {
     }
 
     fn entity(&self, state: &BlockState) -> Option<&'static str> {
+        if let Self::CommandBlock(_) = self {
+            return is_command_block(&state.name().to_string_lossy()).then_some(COMMAND_BLOCK);
+        }
         let kind = match self {
+            Self::CommandBlock(_) => unreachable!(),
             Self::Jigsaw(_) => JIGSAW,
             Self::Structure(_) => STRUCTURE,
             Self::Test(_) => TEST,
@@ -49,6 +65,34 @@ impl Edit {
         area: Option<StructureArea>,
     ) -> io::Result<BlockState> {
         Ok(match self {
+            Self::CommandBlock(packet) => {
+                fields.insert("Command", string(packet.command));
+                fields.insert("TrackOutput", flag(packet.flags.track_output));
+                fields.insert("auto", flag(packet.flags.automatic));
+                if !packet.flags.track_output {
+                    fields.remove("LastOutput");
+                }
+                for key in ["conditionMet", "powered"] {
+                    if fields.get(key).is_none() {
+                        fields.insert(key, flag(false));
+                    }
+                }
+                if fields.get("SuccessCount").is_none() {
+                    fields.insert("SuccessCount", Tag::Int(0));
+                }
+                if fields.get("UpdateLastExecution").is_none() {
+                    fields.insert("UpdateLastExecution", flag(true));
+                }
+                let name = match packet.mode {
+                    CommandBlockMode::Sequence => CHAIN_COMMAND_BLOCK,
+                    CommandBlockMode::Auto => REPEATING_COMMAND_BLOCK,
+                    CommandBlockMode::Redstone => COMMAND_BLOCK,
+                };
+                state
+                    .clone()
+                    .with_name(name)
+                    .with_property("conditional", packet.flags.conditional.to_string())
+            }
             Self::Jigsaw(packet) => {
                 fields.insert("name", string(packet.name.as_str()));
                 fields.insert("target", string(packet.target.as_str()));
@@ -217,6 +261,19 @@ impl ChunkData {
 
 pub(crate) fn update_tag(state: &BlockState, fields: &Compound) -> Option<(&'static str, Tag)> {
     let (kind, keys): (_, &[&str]) = match state.name().to_string_lossy().as_str() {
+        COMMAND_BLOCK | REPEATING_COMMAND_BLOCK | CHAIN_COMMAND_BLOCK => (
+            COMMAND_BLOCK,
+            &[
+                "Command",
+                "SuccessCount",
+                "LastOutput",
+                "TrackOutput",
+                "UpdateLastExecution",
+                "auto",
+                "conditionMet",
+                "powered",
+            ],
+        ),
         JIGSAW => (
             JIGSAW,
             &[
@@ -274,6 +331,7 @@ impl ChunkData {
         state: &BlockState,
     ) -> Option<(&'static str, Tag)> {
         let kind = match state.name().to_string_lossy().as_str() {
+            COMMAND_BLOCK | REPEATING_COMMAND_BLOCK | CHAIN_COMMAND_BLOCK => COMMAND_BLOCK,
             JIGSAW => JIGSAW,
             STRUCTURE => STRUCTURE,
             TEST => TEST,

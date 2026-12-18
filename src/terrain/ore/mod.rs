@@ -49,6 +49,9 @@ pub const VANILLA_ORES: &str = "target/registry/ores.bin";
 const BIOMES: &str = "minecraft:worldgen/biome";
 type Random = WorldgenRandom<XoroshiroRandomSource>;
 
+mod replay;
+use replay::{GridChunk, REPLAY_PAGES};
+
 mod structures;
 use structures::StructurePass;
 
@@ -68,12 +71,6 @@ pub struct CarvedVolume {
 }
 
 impl CarvedVolume {
-    fn copy_into(&self, output: &mut Self) {
-        output.cells.states.clone_from(&self.cells.states);
-        output.cells.updates.clone_from(&self.cells.updates);
-        output.biomes.clone_from(&self.biomes);
-    }
-
     pub fn as_decoration_chunk(&mut self) -> DecorationChunk<'_> {
         DecorationChunk {
             cells: &mut self.cells,
@@ -387,7 +384,7 @@ impl TerrainDecorator {
             &crate::terrain::TerrainSampler,
         )>,
     ) -> io::Result<Vec<FeatureTarget>> {
-        OreDecorator::replay_rect(nw, size, load, |target, load, scratch| {
+        OreDecorator::replay_rect(nw, size, load, |target, load| {
             self.0.replay_target(
                 target.x,
                 target.z,
@@ -397,7 +394,6 @@ impl TerrainDecorator {
                     terrain,
                     structures: None,
                 }),
-                scratch,
             )
         })
     }
@@ -433,18 +429,17 @@ impl OreDecorator {
         load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
         context: Option<DecorationContext<'_, '_>>,
     ) -> io::Result<FeatureTarget> {
-        self.replay_target(cx, cz, load, context, &mut Vec::new())
+        self.replay_target(cx, cz, load, context)
     }
 
     // Earlier sources can change the blocks probed by later sources. Each
     // target therefore starts with its own pristine 5x5 window and replays
-    // its own nine sources. Share the immutable input tile and recycle the
-    // other 24 mutable chunk buffers as each target is extracted.
+    // its own nine sources. Share the immutable input tile across targets.
     fn replay_rect<T>(
         nw: ChunkPos,
         [width, depth]: [usize; 2],
         mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
-        mut replay: impl FnMut(ChunkPos, &mut CarvedLoader<'_>, &mut Vec<CarvedVolume>) -> io::Result<T>,
+        mut replay: impl FnMut(ChunkPos, &mut CarvedLoader<'_>) -> io::Result<T>,
     ) -> io::Result<Vec<T>> {
         let mut inputs = HashMap::new();
         let mut load = |x, z| {
@@ -454,11 +449,10 @@ impl OreDecorator {
             };
             Ok(Arc::clone(slot))
         };
-        let mut scratch = Vec::with_capacity(25);
         let mut results = Vec::with_capacity(width * depth);
         for z in nw.z..nw.z + depth as i32 {
             for x in nw.x..nw.x + width as i32 {
-                results.push(replay(ChunkPos::new(x, z), &mut load, &mut scratch)?);
+                results.push(replay(ChunkPos::new(x, z), &mut load)?);
             }
         }
         Ok(results)
@@ -470,7 +464,6 @@ impl OreDecorator {
         cz: i32,
         mut load: impl FnMut(i32, i32) -> io::Result<Arc<CarvedVolume>>,
         mut context: Option<DecorationContext<'_, '_>>,
-        volumes: &mut Vec<CarvedVolume>,
     ) -> io::Result<FeatureTarget> {
         if cx.unsigned_abs() > crate::terrain::MAX_DECORATED_CHUNK
             || cz.unsigned_abs() > crate::terrain::MAX_DECORATED_CHUNK
@@ -485,31 +478,34 @@ impl OreDecorator {
                 vec![],
             ));
         }
-        volumes.reserve(25 - volumes.len());
-        for (row, z) in (cz - 2..=cz + 2).enumerate() {
-            for (column, x) in (cx - 2..=cx + 2).enumerate() {
-                let input = load(x, z)?;
-                if let Some(volume) = volumes.get_mut(row * 5 + column) {
-                    input.copy_into(volume);
-                } else {
-                    volumes.push(Arc::unwrap_or_clone(input));
-                }
+        let mut inputs = Vec::with_capacity(25);
+        for z in cz - 2..=cz + 2 {
+            for x in cx - 2..=cx + 2 {
+                inputs.push(load(x, z)?);
             }
         }
         if let Some(pass) = context.as_mut().and_then(|c| c.structures.as_deref_mut()) {
-            pass.prepare_templates(volumes, &mut load)?;
+            pass.prepare_templates(&inputs, &mut load)?;
         }
-        let mut chunks = volumes
-            .iter_mut()
-            .map(CarvedVolume::as_decoration_chunk)
-            .collect::<Vec<_>>();
-        let mut report = self.run_grid(cx - 2, cz - 2, 5, &mut chunks, context)?;
-        let mut nests = std::mem::take(&mut report.nests);
-        nests.retain(|nest| nest.pos[0] >> 4 == cx && nest.pos[2] >> 4 == cz);
-        Ok((
-            DecoratedVolume::target(volumes.swap_remove(12), report, cx, cz),
-            nests,
-        ))
+        REPLAY_PAGES.with_borrow_mut(|scratch| {
+            scratch.validate(&inputs, self)?;
+            let mut chunks = Vec::with_capacity(25);
+            for (input, pages) in inputs.iter().zip(&mut scratch.pages) {
+                let mut chunk = GridChunk::replay(input, pages);
+                if input.cells.states.len() != 256 * self.height {
+                    self.expand(chunk.cells_mut());
+                }
+                chunks.push(chunk);
+            }
+            let mut report = self.replay_grid(cx - 2, cz - 2, 5, &mut chunks, context)?;
+            let mut nests = std::mem::take(&mut report.nests);
+            nests.retain(|nest| nest.pos[0] >> 4 == cx && nest.pos[2] >> 4 == cz);
+            let volume = CarvedVolume {
+                cells: chunks[12].take_cells(),
+                biomes: inputs[12].biomes.clone(),
+            };
+            Ok((DecoratedVolume::target(volume, report, cx, cz), nests))
+        })
     }
 
     fn expand(&self, cells: &mut SurfaceChunk) {
@@ -610,6 +606,26 @@ impl OreDecorator {
                 }
             }
         }
+        let mut chunks = chunks.iter_mut().map(GridChunk::direct).collect::<Vec<_>>();
+        self.replay_grid(nw_x, nw_z, width, &mut chunks, context)
+    }
+
+    fn replay_grid(
+        &self,
+        nw_x: i32,
+        nw_z: i32,
+        width: usize,
+        chunks: &mut [GridChunk<'_>],
+        context: Option<DecorationContext<'_, '_>>,
+    ) -> io::Result<DecorationReport> {
+        let depth = chunks.len() / width;
+        let biome_words = self.biome_count.div_ceil(64);
+        let mut biomes = vec![0; chunks.len() * biome_words];
+        for (chunk, words) in chunks.iter().zip(biomes.chunks_exact_mut(biome_words)) {
+            for &id in chunk.biomes.iter().flatten() {
+                words[id as usize / 64] |= 1u64 << (id % 64);
+            }
+        }
         let registry = context.as_ref().map(|c| c.registry);
         let terrain = context.as_ref().map(|c| c.terrain);
         let mut structures = context.and_then(|c| c.structures);
@@ -622,6 +638,8 @@ impl OreDecorator {
             nw_x,
             nw_z,
             chunks,
+            biomes,
+            eligible: Vec::new(),
             stats: DecorationStats::default(),
             fluid_ticks: vec![],
             block_ticks: vec![],
@@ -633,7 +651,9 @@ impl OreDecorator {
             center: 0,
             region_random: None,
             village_writes: None,
-            floor: [[i16::MIN; 256]; 9],
+            floor: vec![[i16::MIN; 256]; width * depth],
+            next_source_floor: Vec::new(),
+            plant_tops: vec![std::array::from_fn(|_| std::cell::Cell::new([-1; 3])); width * depth],
         };
         if let Some(pass) = structures.as_deref_mut() {
             pass.prepare(&mut grid)?;
@@ -665,7 +685,9 @@ pub(in crate::terrain) struct Grid<'a, 'b> {
     width: usize,
     nw_x: i32,
     nw_z: i32,
-    chunks: &'a mut [DecorationChunk<'b>],
+    chunks: &'a mut [GridChunk<'b>],
+    biomes: Vec<u64>,
+    eligible: Vec<usize>,
     stats: DecorationStats,
     nests: Vec<GeneratedNest>,
     gateways: Vec<GeneratedGateway>,
@@ -681,7 +703,9 @@ pub(in crate::terrain) struct Grid<'a, 'b> {
     // Only active inside a village feature pool element. The grid still
     // owns all writes reaching neighboring source and destination chunks.
     village_writes: Option<Vec<([i32; 3], u32)>>,
-    floor: [[i16; 256]; 9],
+    floor: Vec<[i16; 256]>,
+    next_source_floor: Vec<(usize, usize)>,
+    plant_tops: Vec<[std::cell::Cell<[i16; 3]>; 256]>,
 }
 
 impl Grid<'_, '_> {
@@ -692,15 +716,24 @@ impl Grid<'_, '_> {
         mut structures: Option<&mut StructurePass<'_>>,
     ) -> io::Result<()> {
         let d = self.decorator;
-        let mut eligible = vec![false; d.biome_count];
-        for z in cz - 1..=cz + 1 {
-            for x in cx - 1..=cx + 1 {
-                for &id in self.chunks[self.chunk(x, z)].biomes.iter().flatten() {
-                    eligible[id as usize] = true;
+        self.eligible.clear();
+        let words = d.biome_count.div_ceil(64);
+        for word in 0..words {
+            let mut mask = 0;
+            for z in cz - 1..=cz + 1 {
+                for x in cx - 1..=cx + 1 {
+                    mask |= self.biomes[self.chunk(x, z) * words + word];
                 }
             }
+            while mask != 0 {
+                self.eligible
+                    .push(word * 64 + mask.trailing_zeros() as usize);
+                mask &= mask - 1;
+            }
         }
-        self.floor.fill([i16::MIN; 256]);
+        for (chunk, column) in self.next_source_floor.drain(..) {
+            self.floor[chunk][column] = i16::MIN;
+        }
         self.region_random = None;
         let mut random = Random::new(XoroshiroRandomSource::new(0));
         let seed = random.set_decoration_seed(d.seed, cx << 4, cz << 4);
@@ -710,7 +743,7 @@ impl Grid<'_, '_> {
             if let Some(pass) = structures.as_deref_mut() {
                 pass.before(&mut cursor, feature.step, source, self)?;
             }
-            if !feature.biomes.iter().zip(&eligible).any(|(&a, &b)| a && b) {
+            if !self.eligible.iter().any(|&id| feature.biomes[id]) {
                 continue;
             }
             self.stats.active += 1;
@@ -721,6 +754,18 @@ impl Grid<'_, '_> {
                 self.stats.successful += usize::from(success);
                 continue;
             }
+            // Initial placements stay in the source chunk. Biome zoom
+            // selects a quart from its one-chunk halo, represented by
+            // eligible, so a fully covered halo needs no per-attempt probe.
+            let filter = !matches!(
+                feature.kind,
+                Feature::Aquatic(_)
+                    | Feature::Flowers(_)
+                    | Feature::Lush(_)
+                    | Feature::Threshold(_)
+                    | Feature::Speleothem(_)
+                    | Feature::SulfurPool(_)
+            ) && !self.eligible.iter().all(|&id| feature.biomes[id]);
             let mut success = false;
             // The compiled vanilla modifier sequence is count/rarity,
             // in-square, height, biome. Each attempt finishes the entire
@@ -746,8 +791,7 @@ impl Grid<'_, '_> {
                 };
                 if let Some(pos) = feature.placement.sample(x, z, self, &mut random)
                     // Some modifiers run between the heightmap and biome filter.
-                    && (matches!(feature.kind, Feature::Aquatic(_) | Feature::Flowers(_) | Feature::Lush(_) | Feature::Threshold(_) | Feature::Speleothem(_) | Feature::SulfurPool(_))
-                        || feature.biomes[self.biome(pos)])
+                    && (!filter || feature.biomes[self.biome(pos)])
                 {
                     success |= self.invoke(feature, &mut random, pos, &feature.biomes)?;
                 }
@@ -826,29 +870,21 @@ impl Grid<'_, '_> {
 
     fn air(&self, pos: [i32; 3]) -> bool {
         self.index(pos).is_none_or(|(chunk, cell)| {
-            let id = self.chunks[chunk].cells.states[cell];
+            let id = self.chunks[chunk].state(cell);
             self.decorator.states[id as usize].air
         })
-    }
-
-    fn slot(&self, chunk: usize) -> usize {
-        let relative = chunk + self.width + 1 - self.center;
-        relative / self.width * 3 + relative % self.width
     }
 
     // OCEAN_FLOOR_WG stores first available Y. Vanilla ore replacements
     // leave this heightmap unchanged. Springs invalidate changed columns.
     fn ocean_floor(&mut self, x: i32, z: i32) -> i32 {
         let (chunk, column) = self.column(x, z);
-        let slot = self.slot(chunk);
-        let entry = &mut self.floor[slot][column];
+        let entry = &mut self.floor[chunk][column];
         if *entry == i16::MIN {
             let d = self.decorator;
             let start = column * d.height;
-            let states = &self.chunks[chunk].cells.states[start..start + d.height];
-            let first = states
-                .iter()
-                .rposition(|&id| d.states[id as usize].motion)
+            let first = self.chunks[chunk]
+                .rposition(start..start + d.height, |id| d.states[id as usize].motion)
                 .map_or(0, |y| y as i32 + 1);
             *entry = (d.min_y + first) as i16;
         }

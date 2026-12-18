@@ -1488,7 +1488,9 @@ impl View {
 
     #[cfg(test)]
     pub fn changes(&self) -> io::Result<impl Iterator<Item = Change> + '_> {
-        assert!(!self.watch.overflow.load(Ordering::Acquire));
+        if self.watch.overflow.load(Ordering::Acquire) {
+            return Err(io::Error::other("block subscription overflowed"));
+        }
         Ok(self.block_changes())
     }
 }

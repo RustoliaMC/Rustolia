@@ -43,18 +43,44 @@ pub(crate) fn stronghold_boxes(seed: i64, source: ChunkPos, flat: bool) -> Vec<[
 }
 
 impl StructurePlan<'_> {
-    pub(in crate::terrain) fn stronghold_starts(&self, center: ChunkPos) -> Vec<Start> {
-        let Some(entry) = self
-            .set("minecraft:strongholds")
-            .and_then(|s| s.entries.iter().find(|e| e.name == "minecraft:stronghold"))
-        else {
+    pub(in crate::terrain) fn stronghold_starts(
+        &self,
+        center: ChunkPos,
+    ) -> Vec<std::sync::Arc<Start>> {
+        let (Some(rings), Some(entry)) = (self.stronghold_rings(), self.stronghold_entry()) else {
             return Vec::new();
         };
-        self.strongholds
+        let Some(positions) = self.valid_strongholds else {
+            return Vec::new();
+        };
+        if !self.stronghold_searches.iter().any(|search| {
+            search.near(center, 9) && {
+                let p = rings.resolve(&self.sampler, search);
+                p.x.abs_diff(center.x) <= 9 && p.z.abs_diff(center.z) <= 9
+            }
+        }) {
+            return Vec::new();
+        }
+        positions
+            .get_or_init(|| self.resolve_strongholds())
             .iter()
             .copied()
             .filter(|p| p.x.abs_diff(center.x) <= 9 && p.z.abs_diff(center.z) <= 9)
-            .filter_map(|source| self.stronghold_start(source, entry))
+            .filter_map(|source| {
+                let build = || {
+                    self.stronghold_start(source, entry)
+                        .map(std::sync::Arc::new)
+                };
+                if let Some(cache) = self.replay_cache {
+                    cache
+                        .strongholds
+                        .get_or_insert(source, build)
+                        .as_ref()
+                        .clone()
+                } else {
+                    build()
+                }
+            })
             .filter(|start| start.intersects(center, 1))
             .collect()
     }

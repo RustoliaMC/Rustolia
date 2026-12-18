@@ -188,7 +188,7 @@ impl Player {
                     id,
                     session.slot.id,
                     pose,
-                    Item::new("minecraft:bow", 1)?,
+                    cleared.clone(),
                     *intangible || self.abilities.mode == GameMode::Creative,
                     true,
                     item.clone(),
@@ -248,6 +248,7 @@ impl Player {
         if !launched {
             return self.force_held_slot(session, slot);
         }
+        // CrossbowItem.getDurabilityUse charges 3 per firework and 1 per arrow.
         self.wear_and_break(session, slot, charged::wear(&ammo), meta.max_damage)?;
         self.stats.increment(session, statistics::USED, ID, 1);
         self.crossbow_sound(session, "minecraft:item.crossbow.shoot", 1., 1.);
@@ -272,9 +273,13 @@ fn crossbow_load_preserves_ammo_payload_and_spread() -> io::Result<()> {
     let loaded = charged::write(&crossbow, &ammo)?;
     assert_eq!(charged::read(&loaded)?, ammo);
     assert_eq!(charged::angles(ammo.len()), &[0., -10., 10.]);
-    assert_eq!(charged::wear(&ammo), 3);
+    assert_eq!(charged::wear(&ammo), 9);
     assert_eq!(charged::write(&loaded, &[])?, crossbow);
     let arrow = Item::new("minecraft:spectral_arrow", 1)?;
-    assert_eq!(charged::wear(&[(arrow, false)]), 1);
+    assert_eq!(charged::wear(&[(arrow.clone(), false)]), 1);
+    assert_eq!(
+        charged::wear(&[(arrow.clone(), false), (arrow.clone(), true), (arrow, true)]),
+        3
+    );
     Ok(())
 }

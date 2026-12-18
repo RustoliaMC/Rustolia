@@ -6,15 +6,21 @@ use crate::{
     storage::{self, Compression, RegionChunk, RegionFile, RegionPos},
 };
 use std::{
+    collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering::Relaxed},
         mpsc::{Receiver, SyncSender, TrySendError, sync_channel},
     },
     thread::{self, JoinHandle},
 };
+
+/// A panicked writer must not turn every later checkpoint into a panic.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// An immutable chunk publication includes dirty block entities in its NBT.
 /// A separate entity-region payload can accompany the same publication.
@@ -76,7 +82,7 @@ struct Progress {
 
 impl Progress {
     fn result(&self) -> io::Result<()> {
-        match self.error.lock().unwrap().as_ref() {
+        match lock(&self.error).as_ref() {
             Some(error) => Err(error.raw_os_error().map_or_else(
                 || io::Error::new(error.kind(), error.to_string()),
                 io::Error::from_raw_os_error,
@@ -147,7 +153,7 @@ impl AsyncSaveQueue {
     }
 
     pub fn take_low_disk_space_warning(&self) -> Option<LowDiskSpaceWarning> {
-        self.progress.warning.lock().unwrap().take()
+        lock(&self.progress.warning).take()
     }
 }
 
@@ -210,10 +216,7 @@ impl AsyncRegionSaver {
     pub fn flush(&self) -> io::Result<()> {
         check_barrier_thread()?;
         let (done, wait) = sync_channel(1);
-        self.queue
-            .sender
-            .lock()
-            .unwrap()
+        lock(&self.queue.sender)
             .as_ref()
             .ok_or_else(worker_stopped)?
             .send(Work::Flush(done))
@@ -222,21 +225,53 @@ impl AsyncRegionSaver {
         self.queue.progress.result()
     }
 
+    /// Submit as many autosave snapshots as the bounded queue accepts without
+    /// blocking and return how many were taken. Snapshots that do not fit stay
+    /// in `pending`, in order, for the next autosave pass.
+    pub fn enqueue_autosave(&self, pending: &mut VecDeque<ChunkSnapshot>) -> io::Result<usize> {
+        let mut accepted = 0;
+        while let Some(snapshot) = pending.pop_front() {
+            match self.queue.try_enqueue(snapshot) {
+                Ok(()) => accepted += 1,
+                Err(TrySendError::Full(snapshot)) => {
+                    pending.push_front(snapshot);
+                    break;
+                }
+                Err(TrySendError::Disconnected(snapshot)) => {
+                    pending.push_front(snapshot);
+                    return Err(worker_stopped());
+                }
+            }
+        }
+        Ok(accepted)
+    }
+
     /// Close admission and drain every accepted submission, even after errors.
     pub fn shutdown(&mut self) -> io::Result<()> {
         check_barrier_thread()?;
-        self.queue.sender.lock().unwrap().take();
+        lock(&self.queue.sender).take();
         if let Some(worker) = self.worker.take() {
             worker.join().map_err(|_| worker_stopped())?;
         }
         self.queue.progress.result()
     }
+
+    /// Drain the queue, stop the worker and report the first write failure.
+    pub fn flush_and_shutdown(&mut self) -> io::Result<()> {
+        self.shutdown()
+    }
 }
 
 impl Drop for AsyncRegionSaver {
     fn drop(&mut self) {
-        // Closing admission lets the detached worker finish accepted jobs.
-        self.queue.sender.lock().unwrap().take();
+        // Closing admission lets the worker finish accepted jobs and exit.
+        lock(&self.queue.sender).take();
+        if let Some(worker) = self.worker.take() {
+            // A tick worker must not block on disk I/O, so its drop detaches.
+            if !crate::scheduler::TickWorld::is_worker() {
+                let _ = worker.join();
+            }
+        }
     }
 }
 
@@ -269,10 +304,15 @@ fn run(
             Work::Write(snapshot) => {
                 progress.in_flight.fetch_add(1, Relaxed);
                 progress.queued.fetch_sub(1, Relaxed);
+                let pos = snapshot.chunk.pos();
                 let result = write(snapshot, progress, region, entities, minimum_free_mib);
                 if let Err(error) = result {
+                    crate::util_runtime::eventlog::log_error(&format!(
+                        "Region checkpoint failed for chunk [{}, {}]: {error}",
+                        pos.x, pos.z
+                    ));
                     progress.failed.fetch_add(1, Relaxed);
-                    progress.error.lock().unwrap().get_or_insert(error);
+                    lock(&progress.error).get_or_insert(error);
                 } else {
                     progress.completed.fetch_add(1, Relaxed);
                 }
@@ -293,7 +333,7 @@ fn write(
     minimum_free_mib: u64,
 ) -> io::Result<()> {
     if let Some(warning) = check_disk_space(region, minimum_free_mib)? {
-        *progress.warning.lock().unwrap() = Some(warning);
+        *lock(&progress.warning) = Some(warning);
     }
     if snapshot.chunk.data_version() != DATA_VERSION {
         return Err(io::Error::new(
@@ -319,7 +359,7 @@ fn write(
     write_record(region, record(&chunk_bytes), progress)?;
     if let Some(bytes) = entity_bytes.as_deref() {
         if let Some(warning) = check_disk_space(entities, minimum_free_mib)? {
-            *progress.warning.lock().unwrap() = Some(warning);
+            *lock(&progress.warning) = Some(warning);
         }
         write_record(entities, record(bytes), progress)?;
     }

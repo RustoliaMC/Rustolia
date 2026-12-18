@@ -226,7 +226,7 @@ impl Tree {
     fn info(&self, grid: &Grid, pos: Pos) -> &TreeState {
         let id = grid
             .index(pos)
-            .map_or(0, |(chunk, cell)| grid.chunks[chunk].cells.states[cell]);
+            .map_or(0, |(chunk, cell)| grid.chunks[chunk].state(cell));
         &self.states[id as usize]
     }
 
@@ -439,7 +439,7 @@ impl Tree {
     fn check_vine(&self, grid: &mut Grid, [x, y, z]: Pos) {
         let id = |p| {
             grid.index(p)
-                .map_or(0, |(chunk, cell)| grid.chunks[chunk].cells.states[cell])
+                .map_or(0, |(chunk, cell)| grid.chunks[chunk].state(cell))
         };
         let current = id([x, y, z]);
         if !self.states[current as usize].vine {

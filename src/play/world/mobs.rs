@@ -3445,13 +3445,20 @@ impl World {
             }),
         };
         if mounted {
+            // Read-only donor copies returned above. A writable mount owns
+            // its Java save, so resident groups that live in world data
+            // rather than the native checkpoint are initialised here too.
             let ground = self
                 .ground
                 .get()
                 .ok_or_else(|| invalid("missing Java entity store"))?;
-            for mut mob in ground.take_java_mobs() {
+            let mut adopted = ground.take_java_mobs();
+            for mob in &mut adopted {
                 mob.id = sim.allocate()?;
                 mob.baby_speed = sim.baby_zombie_movement_modifier;
+            }
+            sim.load_raids(&self.save, &mut adopted)?;
+            for mob in adopted {
                 sim.state.get_mut().unwrap().insert(mob);
             }
             return self

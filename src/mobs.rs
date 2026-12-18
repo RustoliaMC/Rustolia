@@ -328,6 +328,8 @@ impl Kind {
             EntityTypeIds::CREAKING => Self::Creaking,
             EntityTypeIds::WITHER => Self::Wither,
             EntityTypeIds::SILVERFISH => Self::Silverfish,
+            EntityTypeIds::SHULKER => Self::Shulker,
+            EntityTypeIds::STRIDER => Self::Strider,
             EntityTypeIds::SLIME => Self::Slime(1),
             EntityTypeIds::MAGMA_CUBE => Self::MagmaCube(1),
             _ => return None,
@@ -1233,6 +1235,8 @@ pub(crate) struct Mob {
     pub chicken_jockey: bool,
     pub egg_time: i32,
     pub chicken_variant: ChickenVariant,
+    /// Cow and pig temperature variant. Chickens use `chicken_variant`.
+    pub land_variant: ChickenVariant,
     pub age: i32,
     pub forced_age: i32,
     pub age_locked: bool,
@@ -1269,7 +1273,12 @@ pub(crate) struct Mob {
     pub(crate) scoreboard_tags: crate::auxiliary::EntityTags,
     pub(crate) waypoint: crate::protocol::waypoint::Icon,
     pub glowing_tag: bool,
+    /// Entity.Invisible shared flag set by NBT, independent of the effect.
+    pub invisible_tag: bool,
     pub custom_name: Option<String>,
+    /// Text component compound behind `custom_name`, kept with the plain text
+    /// it was derived from so a later rename discards it.
+    pub(crate) custom_name_component: Option<(String, crate::nbt::Tag)>,
     pub name_revision: u32,
     pub name_visible: bool,
     pub no_ai: bool,
@@ -1488,6 +1497,7 @@ impl Mob {
             leash: None,
             portal_cooldown: 0,
             chicken_variant: ChickenVariant::Temperate,
+            land_variant: ChickenVariant::Temperate,
             age: 0,
             forced_age: 0,
             age_locked: false,
@@ -1534,7 +1544,9 @@ impl Mob {
             scoreboard_tags: Default::default(),
             waypoint: Default::default(),
             glowing_tag: false,
+            invisible_tag: false,
             custom_name: None,
+            custom_name_component: None,
             name_revision: 0,
             name_visible: false,
             no_ai: false,

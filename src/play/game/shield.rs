@@ -131,6 +131,16 @@ impl Player {
     }
 
     pub(super) fn blocking_item(&self, source: [f64; 3], axe: Option<i32>) -> Option<Block> {
+        self.blocking_item_with_piercing(source, axe, 0)
+    }
+
+    /// A projectile with a pierce level bypasses the guard entirely.
+    pub(super) fn blocking_item_with_piercing(
+        &self,
+        source: [f64; 3],
+        axe: Option<i32>,
+        piercing: u8,
+    ) -> Option<Block> {
         let (
             eating::Active::Block {
                 hand,
@@ -146,7 +156,7 @@ impl Player {
         if (*guard == Guard::Shield && *elapsed < RAISE_TICKS)
             || !guard.equipped(self.inventory[slot].as_ref())
             || self.has_transient_items()
-            || !blocks(self.pose.rotation[0], self.pose.pos, source, 0)
+            || !blocks(self.pose.rotation[0], self.pose.pos, source, piercing)
         {
             return None;
         }

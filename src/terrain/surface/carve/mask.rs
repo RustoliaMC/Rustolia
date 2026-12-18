@@ -25,6 +25,7 @@ impl Mask {
         cx: i32,
         cz: i32,
         biomes: &mut BiomeResolver<'_>,
+        common: Option<&[usize]>,
     ) -> io::Result<Vec<CarvingRange>> {
         let settings = owner.settings();
         let mut mask = Self {
@@ -35,11 +36,15 @@ impl Mask {
         let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
         for x in cx - 8..=cx + 8 {
             for z in cz - 8..=cz + 8 {
-                let biome = biomes.biome_quart([x << 2, 0, z << 2]);
-                let order = catalog
-                    .ordered
-                    .get(biome as usize)
-                    .ok_or_else(|| invalid("invalid source biome"))?;
+                let order = if let Some(order) = common {
+                    order
+                } else {
+                    let biome = biomes.biome_quart([x << 2, 0, z << 2]);
+                    catalog
+                        .ordered
+                        .get(biome as usize)
+                        .ok_or_else(|| invalid("invalid source biome"))?
+                };
                 for (index, &id) in order.iter().enumerate() {
                     rng.set_large_feature_seed(
                         owner.sampler.seed().wrapping_add(index as i64),

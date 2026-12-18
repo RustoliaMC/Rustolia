@@ -117,6 +117,15 @@ fn attack_range(creative: bool) -> f64 {
     if creative { 8. } else { 6. }
 }
 
+fn arthropod(kind: crate::mobs::Kind) -> bool {
+    use crate::mobs::Kind;
+    // The arthropod entity type tag.
+    matches!(
+        kind,
+        Kind::Spider | Kind::CaveSpider | Kind::Silverfish | Kind::Endermite | Kind::Bee
+    )
+}
+
 fn attack_scale(speed: f64, elapsed: i64, legacy: bool, partial_tick: f32) -> f32 {
     if legacy {
         return 1.;
@@ -363,6 +372,12 @@ impl Player {
         session: &mut Session<'_>,
         entity: i32,
     ) -> io::Result<()> {
+        self.strike(session, entity, false)
+    }
+
+    /// Resolve one melee hit. A spear stab is a full-strength strike that
+    /// never sprints, critically hits or sweeps.
+    fn strike(&mut self, session: &mut Session<'_>, entity: i32, stab: bool) -> io::Result<()> {
         self.tick_attack(session)?;
         let tick = session.slot.tick();
         let combat = &session.world.combat_settings();
@@ -378,7 +393,7 @@ impl Player {
             else {
                 return Ok(());
             };
-            if !meta.enabled || id.ends_with("_spear") {
+            if !meta.enabled || (id.ends_with("_spear") && !stab) {
                 return Ok(());
             }
             meta.max_damage
@@ -402,7 +417,11 @@ impl Player {
             crate::attributes::Key::AttackSpeed,
             self.life.effects.attack_speed().value(modifier),
         );
-        let charge = attack_scale(speed, elapsed, legacy, 0.5);
+        let charge = if stab {
+            1.
+        } else {
+            attack_scale(speed, elapsed, legacy, 0.5)
+        };
         let level = |name| held.map_or(0., |item| f32::from(item.enchantment(name)));
         let sharpness = level("sharpness");
         let sharp_bonus = if sharpness > 0. {
@@ -410,7 +429,29 @@ impl Player {
         } else {
             0.
         };
-        let magic = charge * sharp_bonus;
+        // Smite and Bane of Arthropods depend on the victim's species.
+        let species = if level("smite") + level("bane_of_arthropods") > 0. {
+            session
+                .world
+                .mob_snapshot(session.view.center)
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.id == entity)
+                .map(|mob| mob.kind)
+        } else {
+            None
+        };
+        let species_bonus = species.map_or(0., |kind| {
+            let mut bonus = 0.;
+            if kind.undead() {
+                bonus += 2.5 * level("smite");
+            }
+            if arthropod(kind) {
+                bonus += 2.5 * level("bane_of_arthropods");
+            }
+            bonus
+        });
+        let magic = charge * (sharp_bonus + species_bonus);
         let mut base = if spin_slot.is_some() {
             scaled_damage(8., 0., charge)
         } else if self.attributes.has(crate::attributes::Key::AttackDamage) {
@@ -531,12 +572,13 @@ impl Player {
         let living = boat.is_none() && bullet.is_none();
         let attack = Attack::new(
             charge,
-            self.motion.sprint,
+            self.motion.sprint && !stab,
             // EnderDragonPart delegates damage to a LivingEntity, but is
             // not itself a living target for Player.canCriticalAttack.
             charge > 0.9
                 && living
                 && !dragon.is_some_and(|target| target.part())
+                && !stab
                 && self.can_critical_attack(session)?,
             combat,
         );

@@ -587,6 +587,8 @@ struct Metadata {
     creaking_home: Option<[i32; 3]>,
     peek: u8,
     chicken_variant: ChickenVariant,
+    cow_variant: ChickenVariant,
+    pig_variant: ChickenVariant,
     converting: bool,
     cold: bool,
     boost: u16,
@@ -670,6 +672,8 @@ impl Metadata {
         creaking_home: None,
         peek: 0,
         chicken_variant: ChickenVariant::Temperate,
+        cow_variant: ChickenVariant::Temperate,
+        pig_variant: ChickenVariant::Temperate,
         converting: false,
         cold: false,
         boost: 0,
@@ -896,6 +900,16 @@ impl Metadata {
                         | Kind::Silverfish
                 ) && mob.brain.pursuing,
             chicken_variant: mob.chicken_variant,
+            cow_variant: if mob.kind == Kind::Cow {
+                mob.land_variant
+            } else {
+                ChickenVariant::Temperate
+            },
+            pig_variant: if mob.kind == Kind::Pig {
+                mob.land_variant
+            } else {
+                ChickenVariant::Temperate
+            },
             shulker_face: mob.brain.shulker_face,
             creepy: mob.kind == Kind::Enderman && mob.brain.prey.is_some(),
             stared: mob.brain.enderman.stared_at,
@@ -959,10 +973,9 @@ impl Metadata {
         }
         if previous.named != self.named || previous.name_revision != self.name_revision {
             data.extend([2, 6, u8::from(self.named)]);
-            if let Some(name) = mob.custom_name.as_deref() {
+            if let Some(name) = mob.name_tag() {
                 data.extend(
-                    crate::nbt::write_network(&crate::nbt::Tag::String(name.into()))
-                        .map_err(|_| invalid("invalid mob name"))?,
+                    crate::nbt::write_network(&name).map_err(|_| invalid("invalid mob name"))?,
                 );
             }
         }
@@ -1304,6 +1317,20 @@ impl Metadata {
                 .id("minecraft:chicken_variant", self.chicken_variant.id())
                 .ok_or_else(|| invalid("missing chicken variant"))?;
             data.extend([18, 30]); // Chicken.DATA_VARIANT_ID, CHICKEN_VARIANT
+            put_varint(&mut data, variant as usize);
+        }
+        if self.cow_variant != previous.cow_variant {
+            let variant = registry
+                .id("minecraft:cow_variant", self.cow_variant.id())
+                .ok_or_else(|| invalid("missing cow variant"))?;
+            data.extend([18, 23]); // Cow.DATA_VARIANT_ID, COW_VARIANT
+            put_varint(&mut data, variant as usize);
+        }
+        if self.pig_variant != previous.pig_variant {
+            let variant = registry
+                .id("minecraft:pig_variant", self.pig_variant.id())
+                .ok_or_else(|| invalid("missing pig variant"))?;
+            data.extend([19, 28]); // Pig.DATA_VARIANT_ID, PIG_VARIANT
             put_varint(&mut data, variant as usize);
         }
         if self.boost != previous.boost {

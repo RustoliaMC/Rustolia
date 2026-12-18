@@ -419,7 +419,10 @@ impl Simulation {
         } else {
             w.focus = None;
             w.charging = 0;
-            if w.dig == 0 && !mob.persistent && mob.pose.grounded {
+            // Dig.checkExtraStartConditions also accepts a warden in water
+            // or lava, where it is never on the ground.
+            let liquid = mob.brain.in_lava || mob.brain.eyes_in_water;
+            if w.dig == 0 && !mob.persistent && (mob.pose.grounded || liquid) {
                 w.pose = 14;
                 w.phase = 100;
                 self.play_sound("minecraft:entity.warden.dig", 5, origin, 5., 1.);

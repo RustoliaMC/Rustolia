@@ -58,6 +58,22 @@ impl LocalServer {
     }
 
     pub fn world_command(&self, input: &str) -> io::Result<String> {
+        let body = input.trim();
+        let body = body.strip_prefix('/').unwrap_or(body);
+        match body {
+            "plugins" | "pl" | "bukkit:plugins" | "bukkit:pl" => {
+                return Ok(self.rust_plugins().map_or_else(
+                    || "Rust plugins (0):".into(),
+                    crate::rust_plugins::WasmPluginManager::listing,
+                ));
+            }
+            "tps" => {
+                return Ok(crate::play::game::command::tps_line(
+                    self.world.live.tick_rate(),
+                ));
+            }
+            _ => {}
+        }
         ConsoleSource {
             world: &self.world,
             worlds: &self.worlds,
@@ -215,6 +231,14 @@ impl ConsoleSource<'_> {
             CommandKind::TimeQuery,
             CommandKind::TimeSet,
             CommandKind::GameRule,
+            CommandKind::Schedule,
+            CommandKind::Return,
+            CommandKind::Dialog,
+            CommandKind::FetchProfile,
+            CommandKind::Debug,
+            CommandKind::Perf,
+            CommandKind::Ride,
+            CommandKind::Test,
         ]);
         let commands = if run.is_nested() || self.cart.is_some() {
             commands
@@ -271,6 +295,17 @@ impl ConsoleSource<'_> {
             }
         };
         match command {
+            Command::Return(action) => {
+                crate::play::game::command::console_return(action, run, &mut |input, run| {
+                    self.command(input, run).map(|_| ())
+                })
+            }
+            command @ (Command::Schedule(_)
+            | Command::Dialog(_)
+            | Command::FetchProfile(_)
+            | Command::Debug(_)
+            | Command::Perf(_)
+            | Command::Test(_)) => crate::play::game::command::console_server_command(command),
             Command::GameMode(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Only players may use this command without a target",

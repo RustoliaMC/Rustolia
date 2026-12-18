@@ -29,12 +29,11 @@ impl Simulation {
         read: &Read<'_>,
     ) {
         let now = self.clock.game_time();
-        let ticking = |key| {
-            live.owns(key)
-                && live
-                    .chunk_state(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+        let loaded = |key: ChunkPos| {
+            live.chunk_state(key)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
         };
+        let ticking = |key: ChunkPos| live.owns(key) && loaded(key);
         let mut opportunities = Vec::new();
         for (&key, group) in next.iter() {
             for (i, mob) in group.iter().enumerate() {
@@ -59,7 +58,9 @@ impl Simulation {
                 let Some(neighbors) = next.get(&cell) else {
                     continue;
                 };
-                if !ticking(cell) {
+                // Neighbouring villagers in loaded chunks owned by another
+                // region may be heard, but only as a read-only snapshot.
+                if !loaded(cell) {
                     continue;
                 }
                 for (j, other) in neighbors.iter().enumerate() {
@@ -79,12 +80,17 @@ impl Simulation {
                 continue;
             };
             let eyes = mob.eyes();
-            let source = &mut next.get_mut(&cell).unwrap()[j];
-            source.villager.ai.plan().last_gossip = now;
-            source.brain.look_target = Some(eyes);
-            source.brain.look_ticks = 2;
-            let gossip = source.villager.gossip.clone();
-            let eyes = source.eyes();
+            let (gossip, source_eyes) = if ticking(cell) {
+                let source = &mut next.get_mut(&cell).unwrap()[j];
+                source.villager.ai.plan().last_gossip = now;
+                source.brain.look_target = Some(eyes);
+                source.brain.look_ticks = 2;
+                (source.villager.gossip.clone(), source.eyes())
+            } else {
+                let source = &next[&cell][j];
+                (source.villager.gossip.clone(), source.eyes())
+            };
+            let eyes = source_eyes;
             let listener = &mut next.get_mut(&key).unwrap()[i];
             listener.brain.look_target = Some(eyes);
             listener.brain.look_ticks = 2;

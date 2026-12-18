@@ -185,6 +185,16 @@ impl Mob {
         load(&[("attributes", Tag::List(entries))].into_iter().collect())
     }
 
+    /// The CustomName value to save or send: the original text component
+    /// while the name is unchanged, otherwise a literal string.
+    pub(crate) fn name_tag(&self) -> Option<Tag> {
+        let name = self.custom_name.as_deref()?;
+        match &self.custom_name_component {
+            Some((plain, component)) if plain == name => Some(component.clone()),
+            _ => Some(Tag::String(name.into())),
+        }
+    }
+
     /// Restore a standalone living mob and retain fields outside its codec.
     pub fn load(id: i32, tag: &Compound) -> io::Result<Self> {
         let original = tag;
@@ -327,6 +337,8 @@ impl Mob {
             "Fire",
             "Glowing",
             "locator_bar_icon",
+            "Invisible",
+            "invulnerableTime",
             "CustomName",
             "CustomNameVisible",
             "Johnny",
@@ -383,14 +395,12 @@ impl Mob {
             return Err(invalid("invalid standalone mob record"));
         }
         let kind = match (record.id.as_str(), tag.get("Size"), tag.get("wasOnGround")) {
-            ("minecraft:slime", Some(&Tag::Int(size @ (0 | 1 | 3))), Some(Tag::Byte(0 | 1))) => {
+            ("minecraft:slime", Some(&Tag::Int(size @ 0..=127)), Some(Tag::Byte(0 | 1))) => {
                 Kind::Slime(size as u8 + 1)
             }
-            (
-                "minecraft:magma_cube",
-                Some(&Tag::Int(size @ (0 | 1 | 3))),
-                Some(Tag::Byte(0 | 1)),
-            ) => Kind::MagmaCube(size as u8 + 1),
+            ("minecraft:magma_cube", Some(&Tag::Int(size @ 0..=127)), Some(Tag::Byte(0 | 1))) => {
+                Kind::MagmaCube(size as u8 + 1)
+            }
             ("minecraft:slime" | "minecraft:magma_cube", _, _) => {
                 return Err(invalid("invalid cube data"));
             }
@@ -633,13 +643,26 @@ impl Mob {
             None | Some(Tag::Byte(0)) => Ok(false),
             _ => Err(invalid("invalid mob flag")),
         };
+        let mut name_component = None;
         mob.custom_name = match tag.get("CustomName") {
             Some(Tag::String(name)) if crate::anvil::valid_name(name) => {
                 Some(name.to_string_lossy())
             }
+            // Text components may also be stored as compounds. Keep the
+            // compound for saves and the network, and a plain-text label
+            // for the name-based mob logic.
+            Some(Tag::Compound(parts)) => {
+                let plain = match parts.get("text").or_else(|| parts.get("translate")) {
+                    Some(Tag::String(text)) => text.to_string_lossy(),
+                    _ => String::new(),
+                };
+                name_component = Some((plain.clone(), Tag::Compound(parts.clone())));
+                Some(plain)
+            }
             None => None,
             _ => return Err(invalid("invalid mob name")),
         };
+        mob.custom_name_component = name_component;
         mob.name_visible = flag("CustomNameVisible")?;
         if kind == Kind::Vindicator {
             // Vindicator.readAdditionalSaveData reads the independent
@@ -652,6 +675,12 @@ impl Mob {
         mob.silent = flag("Silent")?;
         mob.no_gravity = flag("NoGravity")?;
         mob.invulnerable = flag("Invulnerable")?;
+        mob.invisible_tag = flag("Invisible")?;
+        mob.damage_cooldown = match tag.get("invulnerableTime") {
+            None => 0,
+            Some(&Tag::Int(ticks @ 0..=20)) => ticks as u8,
+            _ => return Err(invalid("invalid mob invulnerable time")),
+        };
         if kind.fish() || kind == Kind::Axolotl {
             mob.fish.load(kind, tag)?;
         }
@@ -848,14 +877,15 @@ impl Mob {
             return Err(invalid("unexpected neutral mob anger"));
         }
         // Read the same four values that Creeper.addAdditionalSaveData
-        // writes. This store only creates vanilla fuse and explosion sizes.
-        // The live swelling counter and direction intentionally reset.
+        // writes. Any non-negative fuse and explosion radius is valid, as
+        // /summon and plugins may set them. The live swelling counter and
+        // direction intentionally reset.
         if kind == Kind::Creeper {
             let (
                 Some(&Tag::Byte(powered @ 0..=1)),
                 Some(&Tag::Byte(ignited @ 0..=1)),
-                Some(Tag::Short(30)),
-                Some(Tag::Byte(3)),
+                Some(&Tag::Short(fuse @ 0..)),
+                Some(&Tag::Byte(radius @ 0..)),
             ) = (
                 tag.get("powered"),
                 tag.get("ignited"),
@@ -867,6 +897,8 @@ impl Mob {
             };
             mob.powered = powered != 0;
             mob.ignited = ignited != 0;
+            mob.fuse = i32::from(fuse);
+            mob.explosion_radius = i32::from(radius);
         }
         if let Some(spec) = &conversion {
             if let Some(value) = tag.get(spec.affliction_tag) {
@@ -1167,23 +1199,29 @@ impl Mob {
                 mob.saddle = Some(item);
             }
         }
-        // Older checkpoints contain only the default temperate chicken.
+        // Older checkpoints contain only the default temperate chicken, cow
+        // and pig.
         if !matches!(
             kind,
             Kind::Wolf | Kind::Cat | Kind::Frog | Kind::ZombieNautilus
         ) && let Some(variant) = tag.get("variant")
         {
-            let (Kind::Chicken, Tag::String(name)) = (kind, variant) else {
+            let (Kind::Chicken | Kind::Cow | Kind::Pig, Tag::String(name)) = (kind, variant) else {
                 return Err(invalid("unexpected mob variant"));
             };
-            mob.chicken_variant = [
+            let found = [
                 ChickenVariant::Temperate,
                 ChickenVariant::Cold,
                 ChickenVariant::Warm,
             ]
             .into_iter()
             .find(|v| *name == v.id())
-            .ok_or_else(|| invalid("invalid chicken variant"))?;
+            .ok_or_else(|| invalid("invalid mob variant"))?;
+            if kind == Kind::Chicken {
+                mob.chicken_variant = found;
+            } else {
+                mob.land_variant = found;
+            }
         }
         if let Some(jockey) = tag.get("IsChickenJockey") {
             mob.chicken_jockey = match (kind, jockey) {
@@ -1265,16 +1303,20 @@ impl Mob {
                 _ => return Err(invalid("invalid sheep sheared flag")),
             }
         }
-        // EndermanTakeBlockGoal stores the default state, represented
-        // by a plain registry name in BlockState.CODEC.
+        // BlockState.CODEC writes a plain registry name for the default state
+        // and a {Name, Properties} compound otherwise. Accept both spellings.
         if let Some(block) = tag.get("carriedBlockState") {
-            let Tag::String(name) = block else {
-                return Err(invalid("unsupported carried block state"));
+            let state = match block {
+                Tag::String(name) => crate::chunk::BlockState::new(name.clone()),
+                Tag::Compound(fields) => crate::chunk::BlockState::from_nbt(fields.clone())
+                    .map_err(|_| invalid("unsupported carried block state"))?,
+                _ => return Err(invalid("unsupported carried block state")),
             };
-            if kind != Kind::Enderman || !super::carried::holdable(&name.to_string_lossy()) {
+            if kind != Kind::Enderman || !super::carried::holdable(&state.name().to_string_lossy())
+            {
                 return Err(invalid("invalid carried block"));
             }
-            mob.carried_block = Some(crate::chunk::BlockState::new(name.clone()));
+            mob.carried_block = Some(state);
         }
         mob.brain.was_on_ground = matches!(tag.get("wasOnGround"), Some(Tag::Byte(1)));
         if let Some((_, hands)) = &detached {
@@ -1337,8 +1379,8 @@ impl Mob {
         if !self.kind.horse_family() && !(self.kind == Kind::Shulker && self.brain.covered) {
             self.attributes.save(&mut tag);
         }
-        if let Some(name) = &self.custom_name {
-            tag.insert("CustomName", Tag::String(name.as_str().into()));
+        if let Some(name) = self.name_tag() {
+            tag.insert("CustomName", name);
         }
         if self.kind == Kind::Vindicator && self.brain.johnny {
             tag.insert("Johnny", Tag::Byte(1));
@@ -1348,6 +1390,7 @@ impl Mob {
             ("Silent", self.silent),
             ("NoGravity", self.no_gravity),
             ("Invulnerable", self.invulnerable),
+            ("Invisible", self.invisible_tag),
             ("CustomNameVisible", self.name_visible),
         ] {
             if flag {
@@ -1406,9 +1449,15 @@ impl Mob {
         if let Some(block) = &self.carried_block {
             tag.insert("carriedBlockState", block.clone().into_tag());
         }
-        // LivingEntity persists hurtTime. Its separate damageCooldownTime
-        // expires on reload. Entity.invulnerableTime is a different counter.
+        // LivingEntity persists hurtTime. The hit-immunity window is saved
+        // as well so a reload cannot reopen it.
         tag.insert("HurtTime", Tag::Short(self.hurt_ticks as i16));
+        if self.damage_cooldown > 0 {
+            tag.insert(
+                "invulnerableTime",
+                Tag::Int(i32::from(self.damage_cooldown)),
+            );
+        }
         tag.insert("Spigot.ticksLived", Tag::Int(self.ticks));
         tag.insert("PersistenceRequired", Tag::Byte(self.persistent.into()));
         if self.brain.piglin.portal {
@@ -1657,6 +1706,9 @@ impl Mob {
             tag.insert("EggLayTime", Tag::Int(self.egg_time));
             tag.insert("IsChickenJockey", Tag::Byte(self.chicken_jockey.into()));
             tag.insert("variant", Tag::String(self.chicken_variant.id().into()));
+        }
+        if matches!(self.kind, Kind::Cow | Kind::Pig) {
+            tag.insert("variant", Tag::String(self.land_variant.id().into()));
         }
         if self.kind == Kind::Sheep {
             tag.insert("Sheared", Tag::Byte(self.sheared.into()));

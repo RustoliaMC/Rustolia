@@ -5,6 +5,8 @@ use crate::play::world::Display;
 #[derive(Default)]
 pub(in crate::play::game) struct Tracker {
     seen: BTreeMap<i32, Display>,
+    // The metadata last delivered for each tracked display.
+    sent: BTreeMap<i32, Option<Vec<u8>>>,
 }
 
 impl Tracker {
@@ -16,6 +18,7 @@ impl Tracker {
     ) -> io::Result<()> {
         if player.confirmed.is_none() || !player.client_load.ready() {
             self.seen.clear();
+            self.sent.clear();
             return Ok(());
         }
         let range = session.world.tracking.display;
@@ -35,14 +38,23 @@ impl Tracker {
                 session
                     .conn
                     .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
+                self.sent.remove(&id);
             }
         }
         for (&id, display) in &current {
+            let data = display.packet(session.registry, strip_lore)?;
             if self
                 .seen
                 .get(&id)
                 .is_some_and(|old| old.uuid == display.uuid)
             {
+                // Live edits to a tracked display update its watchers in place.
+                if self.sent.get(&id) != Some(&data) {
+                    if let Some(data) = &data {
+                        session.conn.send(wire::SET_ENTITY_DATA, data)?;
+                    }
+                    self.sent.insert(id, data);
+                }
                 continue;
             }
             let kind = session
@@ -54,10 +66,11 @@ impl Tracker {
                 wire::ADD_ENTITY,
                 &wire::spawn(id, display.uuid, display.pose, kind),
             )?;
-            if let Some(data) = display.packet(session.registry, strip_lore)? {
-                session.conn.send(wire::SET_ENTITY_DATA, &data)?;
+            if let Some(data) = &data {
+                session.conn.send(wire::SET_ENTITY_DATA, data)?;
             }
             session.conn.send(0, &[])?;
+            self.sent.insert(id, data);
         }
         self.seen = current;
         Ok(())

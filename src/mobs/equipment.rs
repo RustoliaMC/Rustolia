@@ -46,6 +46,10 @@ pub(crate) struct Gear {
     trial: Option<trial::TrialGear>,
     pub left: bool,
     pub shell: bool,
+    /// Mob.canPickUpLoot, rolled during zombie spawn finalization.
+    pub pick_up_loot: bool,
+    /// Zombie.canBreakDoors, rolled during zombie spawn finalization.
+    pub break_doors: bool,
 }
 
 impl Kind {
@@ -128,7 +132,7 @@ impl Mob {
         let zombie = self.kind.zombie();
         if zombie {
             // Zombie.finalizeSpawn shares a single baby roll across a group.
-            let _ = random.next_float(); // canPickUpLoot
+            self.gear.pick_up_loot = random.next_float() < 0.55 * special;
             self.baby_zombie = group.unwrap_or_else(|| random.next_float() < 0.05);
             self.brain.jockey = if !self.baby_zombie {
                 None
@@ -139,7 +143,11 @@ impl Mob {
             } else {
                 None
             };
-            let _ = random.next_float(); // canBreakDoors
+            // Zombie.supportsBreakDoorGoal excludes drowned and piglins, but
+            // the roll is still consumed to keep the random sequence intact.
+            let door_roll = random.next_float() < special * 0.1;
+            self.gear.break_doors =
+                door_roll && !matches!(self.kind, Kind::Drowned | Kind::ZombifiedPiglin);
             if self.kind == Kind::Drowned {
                 if f64::from(random.next_float()) > 0.9 {
                     self.gear.weapon = Some(if random.next_bounded(16) < 10 { 3 } else { 4 });

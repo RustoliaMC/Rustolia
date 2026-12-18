@@ -543,6 +543,23 @@ impl Player {
             return Ok(());
         }
         let dy = self.pose.pos[1] - old.pos[1];
+        // HoneyBlock.entityInside: sliding down a wall clamps the descent to
+        // -0.05, keeps the horizontal direction and resets the fall.
+        if contact.honey && dy < -0.08 {
+            let scale = if dy < -0.13 { -0.05 / dy } else { 1. };
+            let velocity = [
+                (self.pose.pos[0] - old.pos[0]) * scale,
+                -0.05,
+                (self.pose.pos[2] - old.pos[2]) * scale,
+            ];
+            self.life.state.fall_distance = 0.;
+            self.set_flight_motion(velocity);
+            session.entity_event(
+                crate::drops::wire::SET_ENTITY_MOTION,
+                &crate::drops::wire::motion(session.slot.id, velocity),
+            )?;
+            return Ok(());
+        }
         // FarmlandBlock receives the complete descent, before jump boost
         // reduces damage. This includes the final movement packet.
         let distance = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
@@ -558,6 +575,28 @@ impl Player {
             Some(id) if id.ends_with("_bed") => 0.5,
             _ => 1.,
         };
+        // SlimeBlock.updateEntityMovementAfterFallOn reverses the downward
+        // velocity unless the player is suppressing the bounce. Fall damage
+        // is already zero through the modifier above.
+        if self.pose.grounded
+            && !old.grounded
+            && dy < 0.
+            && !self.motion.shift
+            && block
+                .as_ref()
+                .is_some_and(|s| *s.name() == "minecraft:slime_block")
+        {
+            let velocity = [
+                self.pose.pos[0] - old.pos[0],
+                -dy,
+                self.pose.pos[2] - old.pos[2],
+            ];
+            self.set_flight_motion(velocity);
+            session.entity_event(
+                crate::drops::wire::SET_ENTITY_MOTION,
+                &crate::drops::wire::motion(session.slot.id, velocity),
+            )?;
+        }
         if old.grounded && dy > 0. && !self.pose.grounded {
             self.stats.custom(session, "minecraft:jump", 1);
         }
@@ -1733,7 +1772,9 @@ impl Player {
             match destination.deplete_anchor(charge) {
                 Ok(true) => {
                     for chunk in &mut chunks {
-                        *chunk = session.view.chunk(chunk.pos()).unwrap();
+                        if let Some(fresh) = session.view.chunk(chunk.pos()) {
+                            *chunk = fresh;
+                        }
                     }
                 }
                 Ok(false) => {}

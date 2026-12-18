@@ -21,6 +21,7 @@ pub(crate) struct Arrow {
     pub shake: u8,
     pub life: i16,
     embedded_ticks: i16,
+    pierce: u8,
     damage: u64,
     // Thrown.bow identifies a player shot. Capture a skeleton's actual
     // weapon separately so it cannot turn into a player projectile.
@@ -144,6 +145,7 @@ impl Arrow {
             dealt_damage: false,
             returning: false,
             embedded_ticks: 0,
+            pierce: 0,
             mob_bow: MobBow::Plain,
             damage: 2f64.to_bits(),
         }
@@ -190,7 +192,7 @@ impl Arrow {
         }
         data.insert("damage", Tag::Double(self.damage));
         data.insert("crit", Tag::Byte(self.critical.into()));
-        data.insert("PierceLevel", Tag::Byte(0));
+        data.insert("PierceLevel", Tag::Byte(self.pierce as i8));
         data.insert("SoundEvent", Tag::String(self.impact_sound().into()));
         let mut item = shot.item.compound(None);
         if (self.stray || self.bogged || self.parched)
@@ -268,6 +270,11 @@ impl Arrow {
             shake: shake as u8,
             life,
             embedded_ticks: short("Rustolia.EmbeddedTicks"),
+            pierce: match data.get("PierceLevel") {
+                Some(&Tag::Byte(level @ 0..=127)) => level as u8,
+                None => 0,
+                Some(_) => return Err(invalid("invalid arrow pierce level")),
+            },
             mob_bow: match data.get("weapon") {
                 Some(Tag::Compound(bow)) if *pickup == 0 => MobBow::from_item(&Item::parse(bow)?),
                 _ => MobBow::Plain,
@@ -303,7 +310,9 @@ impl Arrow {
 }
 
 fn valid_bow(item: &Item) -> bool {
-    item.id == "minecraft:bow" && item.count == 1 && crate::menu::supported(item)
+    matches!(item.id.as_str(), "minecraft:bow" | "minecraft:crossbow")
+        && item.count == 1
+        && crate::menu::supported(item)
 }
 
 impl Thrown {
@@ -335,6 +344,7 @@ impl Thrown {
             dealt_damage: false,
             returning: false,
             embedded_ticks: 0,
+            pierce: bow.enchantment("piercing").min(127),
             mob_bow: MobBow::Plain,
             damage: 2f64.to_bits(),
         };
@@ -390,6 +400,7 @@ impl Thrown {
             dealt_damage: false,
             returning: false,
             embedded_ticks: 0,
+            pierce: 0,
             mob_bow: MobBow::Plain,
             damage: damage.to_bits(),
         };

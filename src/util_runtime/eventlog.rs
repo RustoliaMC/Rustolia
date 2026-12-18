@@ -12,7 +12,11 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -67,6 +71,39 @@ impl LogDate {
             date[4..6].parse().ok()?,
             date[6..].parse().ok()?,
         )
+    }
+
+    /// Calendar date (UTC) containing the given Unix timestamp.
+    fn from_unix_seconds(seconds: u64) -> Self {
+        let days = i64::try_from(seconds / 86_400).unwrap_or(0) + 719_468;
+        let era = days.div_euclid(146_097);
+        let day_of_era = days.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted_month = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+        let month = if shifted_month < 10 {
+            shifted_month + 3
+        } else {
+            shifted_month - 9
+        };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        Self::new(
+            u16::try_from(year).unwrap_or(1970),
+            u8::try_from(month).unwrap_or(1),
+            u8::try_from(day).unwrap_or(1),
+        )
+        .unwrap_or(Self {
+            year: 1970,
+            month: 1,
+            day: 1,
+        })
+    }
+
+    /// `YYYY-MM-DD`, as used by archived server log names.
+    fn dashed(self) -> String {
+        format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
     fn days(self) -> i64 {
@@ -534,4 +571,247 @@ impl<T, R: Read> JsonEventLogReader<T, R> {
     }
 
     pub fn close(self) {}
+}
+
+const LATEST_LOG: &str = "latest.log";
+
+static SERVER_LOG: OnceLock<Mutex<ServerLogWriter>> = OnceLock::new();
+static SERVER_LOG_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Persists console output to `logs/latest.log`. The previous run's log (or
+/// the previous day's, on a date rollover) is compressed to
+/// `logs/YYYY-MM-DD-N.log.gz` before a fresh file is started.
+pub struct ServerLogWriter {
+    directory: PathBuf,
+    file: Option<File>,
+    date: LogDate,
+}
+
+impl ServerLogWriter {
+    /// Archive any non-empty `latest.log` and open a fresh one.
+    pub fn open(directory: impl Into<PathBuf>) -> io::Result<Self> {
+        let directory = directory.into();
+        fs::create_dir_all(&directory)?;
+        let latest = directory.join(LATEST_LOG);
+        let today = LogDate::from_unix_seconds(unix_seconds(SystemTime::now()));
+        match fs::metadata(&latest) {
+            Ok(metadata) if metadata.len() > 0 => {
+                let date = metadata
+                    .modified()
+                    .map_or(today, |time| LogDate::from_unix_seconds(unix_seconds(time)));
+                // An archive failure keeps appending to the existing file so
+                // that no log text is lost.
+                if let Err(error) = archive_log(&directory, &latest, date) {
+                    report_log_failure(&format!("Could not archive logs/latest.log: {error}"));
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let file = open_latest(&latest)?;
+        Ok(Self {
+            directory,
+            file: Some(file),
+            date: today,
+        })
+    }
+
+    /// Append one record, prefixed with the UTC time, and flush it.
+    pub fn write_line(&mut self, line: &str) -> io::Result<()> {
+        self.write_line_at(SystemTime::now(), line)
+    }
+
+    fn write_line_at(&mut self, now: SystemTime, line: &str) -> io::Result<()> {
+        let seconds = unix_seconds(now);
+        let today = LogDate::from_unix_seconds(seconds);
+        if today != self.date {
+            self.rotate(today);
+        }
+        let latest = self.directory.join(LATEST_LOG);
+        let mut file = match self.file.take() {
+            Some(file) => file,
+            None => open_latest(&latest)?,
+        };
+        let clock = seconds % 86_400;
+        let prefix = format!(
+            "[{:02}:{:02}:{:02}] ",
+            clock / 3_600,
+            clock / 60 % 60,
+            clock % 60
+        );
+        let mut record = String::with_capacity(prefix.len() + line.len() + 1);
+        for part in crate::craftbukkit_misc::strip_ansi::strip_ansi(line).split('\n') {
+            record.push_str(&prefix);
+            record.push_str(part.trim_end_matches('\r'));
+            record.push('\n');
+        }
+        file.write_all(record.as_bytes())?;
+        file.flush()?;
+        self.file = Some(file);
+        Ok(())
+    }
+
+    fn rotate(&mut self, today: LogDate) {
+        // Release the handle first so the archive reads a complete file.
+        self.file = None;
+        let latest = self.directory.join(LATEST_LOG);
+        if let Err(error) = archive_log(&self.directory, &latest, self.date) {
+            report_log_failure(&format!("Could not rotate logs/latest.log: {error}"));
+        }
+        self.date = today;
+    }
+}
+
+fn unix_seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+fn open_latest(path: &Path) -> io::Result<File> {
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Compress `latest` to the first free `date-N.log.gz` and remove it. The
+/// original stays in place when compression fails.
+fn archive_log(directory: &Path, latest: &Path, date: LogDate) -> io::Result<()> {
+    match fs::metadata(latest) {
+        Ok(metadata) if metadata.len() > 0 => {}
+        Ok(_) => return fs::remove_file(latest),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    for index in 1..=i32::MAX {
+        let target = directory.join(format!("{}-{index}.log.gz", date.dashed()));
+        let output = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(output) => output,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        return match compress_into(latest, output) {
+            Ok(()) => fs::remove_file(latest),
+            Err(error) => {
+                let _ = fs::remove_file(&target);
+                Err(error)
+            }
+        };
+    }
+    Err(io::Error::other("Server log sequence exhausted"))
+}
+
+fn compress_into(source: &Path, output: File) -> io::Result<()> {
+    let mut input = File::open(source)?;
+    let mut gzip = GzEncoder::new(io::BufWriter::new(output), Compression::default());
+    io::copy(&mut input, &mut gzip)?;
+    let mut output = gzip.finish()?;
+    output.flush()?;
+    output.get_ref().sync_all()
+}
+
+/// Warn about a logging fault on stderr at most once, so a read-only or full
+/// disk cannot flood the console or take the server down.
+fn report_log_failure(message: &str) {
+    if !SERVER_LOG_FAILED.swap(true, Ordering::Relaxed) {
+        eprintln!("{message}");
+    }
+}
+
+/// Start persisting server output to `<root>/logs/latest.log`. Later calls
+/// keep the first writer.
+pub fn init_server_log(root: &Path) -> io::Result<()> {
+    if SERVER_LOG.get().is_some() {
+        return Ok(());
+    }
+    let writer = ServerLogWriter::open(root.join("logs"))?;
+    let _ = SERVER_LOG.set(Mutex::new(writer));
+    Ok(())
+}
+
+/// Append a line to `logs/latest.log` when the log is active. Never panics
+/// or returns an error; failures are reported once on stderr.
+pub fn log_line(line: &str) {
+    let Some(writer) = SERVER_LOG.get() else {
+        return;
+    };
+    let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Err(error) = writer.write_line(line) {
+        report_log_failure(&format!("Could not write logs/latest.log: {error}"));
+    }
+}
+
+/// Print to stderr and persist the same line to `logs/latest.log`.
+pub fn log_error(line: &str) {
+    eprintln!("{line}");
+    log_line(line);
+}
+
+#[cfg(test)]
+mod server_log_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn at(seconds: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn unix_seconds_map_to_utc_dates() {
+        assert_eq!(LogDate::from_unix_seconds(0).dashed(), "1970-01-01");
+        assert_eq!(LogDate::from_unix_seconds(86_399).dashed(), "1970-01-01");
+        assert_eq!(LogDate::from_unix_seconds(86_400).dashed(), "1970-01-02");
+        assert_eq!(
+            LogDate::from_unix_seconds(1_709_164_800).dashed(),
+            "2024-02-29"
+        );
+        assert_eq!(
+            LogDate::from_unix_seconds(1_766_016_000).dashed(),
+            "2025-12-18"
+        );
+    }
+
+    #[test]
+    fn startup_archives_previous_log_with_incrementing_index() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let latest = root.path().join(LATEST_LOG);
+        let today = LogDate::from_unix_seconds(unix_seconds(SystemTime::now()));
+        for run in 0..2 {
+            fs::write(&latest, format!("run {run}\n"))?;
+            drop(ServerLogWriter::open(root.path())?);
+        }
+        for (index, text) in [(1, "run 0\n"), (2, "run 1\n")] {
+            let name = format!("{}-{index}.log.gz", today.dashed());
+            let mut decoded = String::new();
+            let file = File::open(root.path().join(name))?;
+            MultiGzDecoder::new(file).read_to_string(&mut decoded)?;
+            assert_eq!(decoded, text);
+        }
+        assert_eq!(fs::read(&latest)?, b"");
+        Ok(())
+    }
+
+    #[test]
+    fn date_rollover_rotates_and_lines_are_flushed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut writer = ServerLogWriter::open(root.path())?;
+        writer.date = LogDate::from_unix_seconds(0);
+        writer.write_line_at(at(3_661), "first\nsecond")?;
+        assert_eq!(
+            fs::read_to_string(root.path().join(LATEST_LOG))?,
+            "[01:01:01] first\n[01:01:01] second\n"
+        );
+        writer.write_line_at(at(86_400 + 5), "next day")?;
+        assert_eq!(
+            fs::read_to_string(root.path().join(LATEST_LOG))?,
+            "[00:00:05] next day\n"
+        );
+        let mut decoded = String::new();
+        MultiGzDecoder::new(File::open(root.path().join("1970-01-01-1.log.gz"))?)
+            .read_to_string(&mut decoded)?;
+        assert!(decoded.starts_with("[01:01:01] first\n"));
+        Ok(())
+    }
 }

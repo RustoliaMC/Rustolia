@@ -19,6 +19,7 @@ pub(super) mod monument;
 pub use hut::{GeneratedSwampHut, StructureSpawn, SwampHutStart};
 pub(crate) use monument::monument_box;
 mod rings;
+pub(crate) use rings::RingSearch;
 mod site;
 mod spread;
 mod template;
@@ -210,6 +211,19 @@ impl StructureSet {
     }
 }
 
+// Entries are keyed by the origin chunk and belong to a single
+// generator configuration. Adjacent replay windows share rejected starts
+// as well as accepted starts and their layouts.
+#[derive(Default)]
+pub(crate) struct StructureReplayCache {
+    mineshafts: crate::generation::InputCache<Option<std::sync::Arc<mineshaft::Start>>>,
+    monuments: crate::generation::InputCache<Option<std::sync::Arc<monument::Start>>>,
+    strongholds: crate::generation::InputCache<Option<std::sync::Arc<stronghold::Start>>>,
+    mansions: crate::generation::InputCache<Option<template::mansion::Site>>,
+    ruins: crate::generation::InputCache<Option<usize>>,
+    portals: crate::generation::InputCache<Option<template::portal::PortalLayout>>,
+}
+
 pub struct StructurePlan<'a> {
     preset: &'a Preset,
     dimension: BiomePreset,
@@ -234,7 +248,9 @@ pub struct StructurePlan<'a> {
     config: StructureSeeds,
     spawn: OnceLock<[i32; 3]>,
     rings: OnceLock<Vec<ChunkPos>>,
-    pub(crate) strongholds: &'a [ChunkPos],
+    pub(crate) stronghold_searches: &'a [RingSearch],
+    pub(crate) valid_strongholds: Option<&'a OnceLock<Vec<ChunkPos>>>,
+    pub(crate) replay_cache: Option<&'a StructureReplayCache>,
 }
 
 pub struct StructureCandidate<'a> {
@@ -430,7 +446,9 @@ impl StructureCatalog {
             config,
             spawn: OnceLock::new(),
             rings: OnceLock::new(),
-            strongholds: &[],
+            stronghold_searches: &[],
+            valid_strongholds: None,
+            replay_cache: None,
         }
     }
 }
@@ -480,6 +498,41 @@ impl<'a> StructurePlan<'a> {
             })),
             _ => None,
         }
+    }
+
+    fn stronghold_rings(&self) -> Option<&'a rings::Rings> {
+        match &self.set("minecraft:strongholds")?.placement {
+            Placement::Rings(rings) => Some(rings),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn stronghold_searches(&self) -> Vec<RingSearch> {
+        self.stronghold_rings().map_or_else(Vec::new, |rings| {
+            rings.searches(self.config.stronghold.unwrap_or(self.seed))
+        })
+    }
+
+    pub(crate) fn resolve_strongholds(&self) -> Vec<ChunkPos> {
+        let Some(rings) = self.stronghold_rings() else {
+            return Vec::new();
+        };
+        let Some(entry) = self.stronghold_entry() else {
+            return Vec::new();
+        };
+        let mut resolver = self.sampler.resolver();
+        rings
+            .resolve_all(&self.sampler, self.stronghold_searches)
+            .into_iter()
+            .filter(|p| entry.accepts_biome(resolver.biome_quart([p.x * 4, 0, p.z * 4])))
+            .collect()
+    }
+
+    fn stronghold_entry(&self) -> Option<&'a StructureEntry> {
+        self.set("minecraft:strongholds")?
+            .entries
+            .iter()
+            .find(|entry| entry.name == "minecraft:stronghold")
     }
 
     pub fn is_candidate(&self, name: &str, source: ChunkPos) -> bool {

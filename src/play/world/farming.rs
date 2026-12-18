@@ -82,12 +82,18 @@ pub(in crate::play) use soil::dirt_lift;
 pub(super) use soil::solid as legacy_solid;
 mod splash;
 pub(super) use splash::{douse_candle, douse_water};
+pub(in crate::play) mod attached;
+mod ore;
 mod stems;
 mod thaw;
 pub(in crate::play) mod trample;
 #[cfg(test)]
 mod vegetation_comparison;
 mod vines;
+pub(in crate::play) use ore::{is_ore as redstone_ore, lighten as light_ore};
+pub(in crate::play) mod scaffold;
+pub(in crate::play) mod sniffer;
+mod sponge;
 pub(super) use index::FastRandom;
 pub(super) fn flush_scheduled(
     chunks: &mut Chunks,
@@ -135,6 +141,8 @@ pub(super) fn flush_scheduled(
                 garden::reshape(&mut patch, pos, &state)?;
             } else if bamboo::is_bamboo(&state) {
                 bamboo::support::propagate(&mut patch, offset(pos, 1))?;
+            } else if sponge::is_sponge(&state) {
+                sponge::update(&mut patch, pos, &state)?;
             } else if let Some(vine) = vines::kind(&state) {
                 if let Some(name) = vine.update(&mut patch, pos, &state)? {
                     delayed.push((pos, name.to_owned(), 1));
@@ -183,6 +191,7 @@ pub(in crate::play) fn scheduled_plant(name: &str) -> bool {
         || name == DRIED_GHAST
         || name == frogspawn::ID
         || gravity::IDS.contains(&name)
+        || name == scaffold::ID
         || dripstone::scheduled(name)
         || leaf_name(name)
 }
@@ -735,24 +744,40 @@ impl<'a> Patch<'a> {
             cake::remove_unsupported(self, pos, &state)?;
         } else if garden::orphan(self, pos, &state) {
             self.set(pos, garden::empty(&state))?;
-        } else if self.set(
-            pos,
-            if (aquatic::plant(&state.name().to_string_lossy())
-                || state.property("waterlogged").is_some_and(|v| *v == "true"))
-                && aquatic::full_water(self.registry, &state)
-            {
-                BlockState::new("minecraft:water").with_property("level", "0")
-            } else {
-                BlockState::new("minecraft:air")
-            },
-        )? {
-            if let Some(id) = self.registry.block_id(&state) {
+        } else {
+            self.break_block(pos, &state)?;
+        }
+        Ok(())
+    }
+
+    /// Remove a block whose support is gone. Water takes its place when the
+    /// block was waterlogged or grew underwater, and the loot table pays out.
+    fn break_block(&mut self, pos: Pos, state: &BlockState) -> io::Result<()> {
+        let replacement = if (aquatic::plant(&state.name().to_string_lossy())
+            || state.property("waterlogged").is_some_and(|v| *v == "true"))
+            && aquatic::full_water(self.registry, state)
+        {
+            BlockState::new("minecraft:water").with_property("level", "0")
+        } else {
+            BlockState::new("minecraft:air")
+        };
+        self.break_block_into(pos, state, replacement)
+    }
+
+    fn break_block_into(
+        &mut self,
+        pos: Pos,
+        state: &BlockState,
+        replacement: BlockState,
+    ) -> io::Result<()> {
+        if self.set(pos, replacement)? {
+            if let Some(id) = self.registry.block_id(state) {
                 self.batch.events.push((pos, 2001, id));
             }
             if let Some(tables) = &self.sim.loot {
                 let mut random = reward_random()?;
-                let items = seed_drops(&state, None, &mut random)?
-                    .or_else(|| tables.drops_with_random(self.registry, &state, None, &mut random));
+                let items = seed_drops(state, None, &mut random)?
+                    .or_else(|| tables.drops_with_random(self.registry, state, None, &mut random));
                 self.drops.extend(
                     items
                         .into_iter()
@@ -859,6 +884,8 @@ impl Scheduled<'_> {
                     dripstone::tick(&mut patch, pos, &state)?;
                 } else if gravity::IDS.contains(&expected) {
                     gravity::tick(&mut patch, pos, &state)?;
+                } else if expected == scaffold::ID {
+                    scaffold::tick(&mut patch, pos, &state)?;
                 } else if expected == pointed::ID {
                     pointed::tick(&mut patch, pos, &state)?;
                 } else if expected == bamboo::STALK {
@@ -1020,6 +1047,10 @@ pub(super) fn tick(
                 snow::random_tick(staged, pos, &state)?;
             } else if *state.name() == turtle::EGGS {
                 turtle::random_tick(staged, pos, &state, random)?;
+            } else if *state.name() == sniffer::ID {
+                sniffer::random_tick(staged, pos, &state, random)?;
+            } else if ore::lit(&state) {
+                ore::random_tick(staged, pos, &state)?;
             } else if *state.name() == "minecraft:ice" {
                 frost::melt(staged, pos, &state)?;
             } else if *state.name() == dripstone::POINTED {

@@ -311,7 +311,7 @@ impl Disk {
 impl Grid<'_, '_> {
     pub(in crate::terrain) fn state_id(&self, pos: [i32; 3]) -> u32 {
         self.index(pos)
-            .map_or(0, |(chunk, cell)| self.chunks[chunk].cells.states[cell])
+            .map_or(0, |(chunk, cell)| self.chunks[chunk].state(cell))
     }
 
     pub(super) fn state(&self, pos: [i32; 3]) -> &State {
@@ -322,9 +322,9 @@ impl Grid<'_, '_> {
         let Some((chunk, cell)) = self.index(pos) else {
             return;
         };
-        let old = std::mem::replace(&mut self.chunks[chunk].cells.states[cell], id);
+        let old = self.chunks[chunk].write_state(cell, id);
         if let Some(writes) = &mut self.village_writes {
-            self.chunks[chunk].cells.updates[cell] = false;
+            self.chunks[chunk].clear_update(cell);
             if chunk == self.center {
                 writes.push((pos, id));
             }
@@ -337,23 +337,28 @@ impl Grid<'_, '_> {
         {
             self.room_entities.retain(|entry| entry.pos != pos);
         }
+        self.invalidate_plant_tops(chunk, cell, old, id);
         if self.decorator.states[old as usize].motion != self.decorator.states[id as usize].motion {
-            let slot = self.slot(chunk);
-            self.floor[slot][cell / self.decorator.height] = i16::MIN;
+            self.floor[chunk][cell / self.decorator.height] = i16::MIN;
         }
         self.stats.blocks += 1;
         self.stats.neighbor_blocks += usize::from(chunk != self.center);
     }
 
+    pub(super) fn invalidate_plant_tops(&self, chunk: usize, cell: usize, old: u32, new: u32) {
+        let old = &self.decorator.states[old as usize];
+        let new = &self.decorator.states[new as usize];
+        if old.air != new.air
+            || old.motion_blocking != new.motion_blocking
+            || old.plant.no_leaves != new.plant.no_leaves
+        {
+            self.plant_tops[chunk][cell / self.decorator.height].set([-1; 3]);
+        }
+    }
+
     pub(super) fn motion_blocking(&self, x: i32, z: i32) -> i32 {
-        let (chunk, column) = self.column(x, z);
-        let d = self.decorator;
-        let start = column * d.height;
-        let states = &self.chunks[chunk].cells.states[start..start + d.height];
-        d.min_y
-            + states
-                .iter()
-                .rposition(|&id| d.states[id as usize].motion_blocking)
-                .map_or(0, |y| y as i32 + 1)
+        PlantMap::Motion
+            .top(self, x, z)
+            .map_or(self.decorator.min_y, |p| p[1])
     }
 }

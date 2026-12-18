@@ -759,7 +759,9 @@ impl<'a> Session<'a> {
         self.stream.relocate(self.conn, &next, radius)?;
         self.view = next;
         for chunk in &mut chunks {
-            *chunk = self.view.chunk(chunk.pos()).unwrap();
+            if let Some(fresh) = self.view.chunk(chunk.pos()) {
+                *chunk = fresh;
+            }
         }
         self.relight(&chunks)
     }
@@ -1500,10 +1502,10 @@ pub(super) fn run(
                     session.slot.publish_rockets(&[]);
                 }
                 world = session.world;
-                settings = &worlds
-                    .get(world.dimension())
-                    .expect("mounted session")
-                    .settings;
+                let Some(mounted) = worlds.get(world.dimension()) else {
+                    return Err(invalid("unmounted destination dimension").into());
+                };
+                settings = &mounted.settings;
                 // Entity IDs and timestamps in the old level cannot identify
                 // entities in the new one. The tab list remains global.
                 arena_check = None;

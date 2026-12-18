@@ -88,6 +88,7 @@ impl StructureCatalog {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::terrain::structure) struct Site {
     pos: Pos,
     rotation: usize,
@@ -96,6 +97,21 @@ pub(in crate::terrain::structure) struct Site {
 
 impl<'a> StructurePlan<'a> {
     pub(in crate::terrain::structure) fn mansion_site(
+        &self,
+        terrain: &TerrainSampler,
+        source: ChunkPos,
+    ) -> io::Result<Option<Site>> {
+        if let Some(cache) = self.replay_cache {
+            return Ok(cache
+                .mansions
+                .get_or_init(source, || self.find_mansion_site(terrain, source))?
+                .as_ref()
+                .clone());
+        }
+        self.find_mansion_site(terrain, source)
+    }
+
+    fn find_mansion_site(
         &self,
         terrain: &TerrainSampler,
         source: ChunkPos,

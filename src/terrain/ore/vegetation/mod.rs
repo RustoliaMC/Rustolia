@@ -44,9 +44,10 @@ pub(super) struct PlantState {
     fluid: bool,
     pub(super) source: super::liquids::Source,
     pub(super) water: bool,
-    no_leaves: bool,
+    pub(super) no_leaves: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum PlantMap {
     World,
     Motion,
@@ -54,20 +55,28 @@ pub(super) enum PlantMap {
 }
 
 impl PlantMap {
-    pub(super) fn top(&self, grid: &Grid, x: i32, z: i32) -> Option<[i32; 3]> {
+    pub(super) fn top(self, grid: &Grid, x: i32, z: i32) -> Option<[i32; 3]> {
         let (chunk, column) = grid.column(x, z);
         let d = grid.decorator;
-        let start = column * d.height;
-        let states = &grid.chunks[chunk].cells.states[start..start + d.height];
-        let y = states.iter().rposition(|&id| {
-            let state = &d.states[id as usize];
-            match self {
-                Self::World => !state.air,
-                Self::Motion => state.motion_blocking,
-                Self::WithoutLeaves => state.plant.no_leaves,
-            }
-        })?;
-        Some([x, d.min_y + y as i32 + 1, z])
+        let cached = &grid.plant_tops[chunk][column];
+        let mut heights = cached.get();
+        let kind = self as usize;
+        if heights[kind] < 0 {
+            let start = column * d.height;
+            heights[kind] = grid.chunks[chunk]
+                .rposition(start..start + d.height, |id| {
+                    let state = &d.states[id as usize];
+                    match self {
+                        Self::World => !state.air,
+                        Self::Motion => state.motion_blocking,
+                        Self::WithoutLeaves => state.plant.no_leaves,
+                    }
+                })
+                .map_or(0, |y| y as i16 + 1);
+            cached.set(heights);
+        }
+        let height = heights[kind];
+        (height != 0).then_some([x, d.min_y + i32::from(height), z])
     }
 }
 

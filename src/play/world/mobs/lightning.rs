@@ -339,6 +339,28 @@ impl Simulation {
                 }
                 continue;
             }
+            if mob.kind == Kind::Villager && self.difficulty() != Difficulty::Peaceful {
+                // Villager.thunderHit swaps the villager for a persistent
+                // witch that keeps its place, facing and name.
+                let mut pose = mob.pose;
+                pose.motion = [0.; 3];
+                let mut witch = self.spawn_at(Kind::Witch, pose, true)?;
+                witch.custom_name.clone_from(&mob.custom_name);
+                witch
+                    .custom_name_component
+                    .clone_from(&mob.custom_name_component);
+                witch.name_visible = mob.name_visible;
+                witch.no_ai = mob.no_ai;
+                witch.brain.body_yaw = mob.brain.body_yaw;
+                let spawn = self.approve_creature(&witch, CreatureSpawnReason::Lightning, || {
+                    loaded.chunk.read().unwrap().clone()
+                });
+                // A spawn veto leaves the villager untouched.
+                if spawn {
+                    conversions.push((pos, mob.id, Some(witch)));
+                }
+                continue;
+            }
 
             mob.fire_ticks = mob.fire_ticks.saturating_add(1);
             if mob.fire_ticks == 0 {

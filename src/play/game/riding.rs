@@ -474,7 +474,8 @@ impl Player {
                 .store(input, std::sync::atomic::Ordering::Relaxed);
             let Vehicle::Animal(kind) = &ride.vehicle else {
                 if matches!(&ride.vehicle,Vehicle::Boat(b) if b.is_cart()) {
-                    *ride.seat.steering.lock().unwrap() = Some(self.pose.rotation);
+                    *ride.seat.steering.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(self.pose.rotation);
                 }
                 return;
             };
@@ -485,7 +486,8 @@ impl Player {
                         .as_ref()
                         .is_some_and(|item| kind.controls(&item.id))
                 });
-            *ride.seat.steering.lock().unwrap() = steering.then_some(self.pose.rotation);
+            *ride.seat.steering.lock().unwrap_or_else(|e| e.into_inner()) =
+                steering.then_some(self.pose.rotation);
         }
     }
 
@@ -700,19 +702,25 @@ impl Player {
             Vehicle::Boat(boat) => !boat.is_cart() && boat.driver(&ride.seat),
             Vehicle::Cushion => false,
             Vehicle::Animal(kind) if kind.equine() || kind.nautilus() => ride.saddled,
-            Vehicle::Animal(_) => ride.seat.steering.lock().unwrap().is_some(),
+            Vehicle::Animal(_) => ride
+                .seat
+                .steering
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
         };
         if !controls {
             return Ok(());
         }
-        let distance = ride
+        let distance_squared = ride
             .pose
             .pos
             .into_iter()
             .zip(requested)
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f64>();
-        if distance > 0.0625 {
+        // Allow 1.5 blocks of drift while client prediction and owner ticks catch up.
+        if distance_squared > 2.25 {
             let mut body = Vec::with_capacity(32);
             for value in ride.pose.pos {
                 body.extend(value.to_be_bytes());

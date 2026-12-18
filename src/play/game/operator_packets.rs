@@ -40,10 +40,9 @@ impl Action {
                 ServerboundPongPacket::decode(body)?;
                 Self::Pong
             }
-            55 => {
-                ServerboundSetCommandBlockPacket::decode(body)?;
-                Self::Disabled("Command blocks are not enabled with region threading")
-            }
+            55 => Self::Edit(Edit::CommandBlock(
+                ServerboundSetCommandBlockPacket::decode(body)?,
+            )),
             56 => {
                 ServerboundSetCommandMinecartPacket::decode(body)?;
                 Self::Disabled("Command block minecarts are not enabled with region threading")

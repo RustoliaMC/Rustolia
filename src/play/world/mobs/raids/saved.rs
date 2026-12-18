@@ -23,7 +23,7 @@ pub(super) struct Disk {
 // Paper BukkitValues) even if Rust never interprets them.
 fn read(save: &save::Save) -> io::Result<Option<Compound>> {
     let root = save.root();
-    if save.is_copy() || level_data::lab_is_copy(root)? {
+    if (save.is_copy() && !save.in_place_java()) || level_data::lab_is_copy(root)? {
         return Err(invalid("raids require a native world"));
     }
     let data = root.join("data");
@@ -45,7 +45,9 @@ fn read(save: &save::Save) -> io::Result<Option<Compound>> {
         bytes = Compression::Gzip.decode(&bytes, limits.max_bytes as usize)?;
     }
     let doc = nbt::read_file(&bytes, limits).map_err(|_| invalid("invalid saved raids"))?;
-    if nbt::write_file(&doc).map_err(|_| invalid("invalid saved raids"))? != bytes {
+    if !save.in_place_java()
+        && nbt::write_file(&doc).map_err(|_| invalid("invalid saved raids"))? != bytes
+    {
         return Err(invalid("noncanonical or duplicate saved raid fields"));
     }
     level_data::data(&doc)?;

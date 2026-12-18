@@ -275,8 +275,12 @@ impl Simulation {
                 let cell = &chunks[&ChunkPos::new(x >> 4, z >> 4)];
                 let chunk = cell.chunk.read().unwrap().clone();
                 if let Some(block) = chunk.block(x, y, z) {
+                    let rod = *block.name() == "minecraft:lightning_rod";
                     shot.embed(block.clone());
                     self.resolve_arrow(shot, true);
+                    if rod {
+                        self.channel_trident(chunks, shot, [x, y + 1, z], [0.5, 0., 0.5]);
+                    }
                 }
                 return Ok(None);
             }
@@ -360,6 +364,7 @@ impl Simulation {
                 |mob| sweep::push(mob, [x, z]),
             );
         if accepted {
+            let strike_at = mob.pose.pos;
             if hit.burning && hit.ammo.id != "minecraft:trident" {
                 mob.ignite(100);
             }
@@ -412,8 +417,52 @@ impl Simulation {
             {
                 self.clock.score_mob_kill(&name);
             }
+            let [sx, sy, sz] = strike_at.map(|v| v.floor());
+            self.channel_trident(
+                chunks,
+                shot,
+                [sx as i32, sy as i32, sz as i32],
+                [0.5, 0., 0.5],
+            );
         }
         self.resolve_arrow(shot, accepted);
         Ok(None)
+    }
+
+    /// ThrownTrident Channeling: during a thunderstorm a hit on an entity or a
+    /// lightning rod calls down lightning when the position sees the sky.
+    fn channel_trident(&self, chunks: &Chunks, shot: &Thrown, cell: [i32; 3], offset: [f64; 3]) {
+        let channeling = matches!(shot.kind, Projectile::Arrow(a) if a.trident)
+            && shot.item.enchantment("channeling") > 0;
+        if !channeling || self.dimension != crate::level::BuiltinDimension::Overworld {
+            return;
+        }
+        let (_, weather) = self.clock.climate();
+        if !(weather.is_raining() && weather.is_thundering()) {
+            return;
+        }
+        let [x, y, z] = cell;
+        let Some(loaded) = chunks.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+            return;
+        };
+        let chunk = loaded.chunk.read().unwrap().clone();
+        let sky = chunk.sky_light(x, y, z).map_or_else(
+            || point_light::direct_sky(&chunk, &self.registry, x, y, z).sky <= y,
+            |light| light == 15,
+        );
+        if !sky {
+            return;
+        }
+        let pos = [
+            f64::from(x) + offset[0],
+            f64::from(y) + offset[1],
+            f64::from(z) + offset[2],
+        ];
+        if self
+            .strike_lightning(chunks, pos, LightningAction::Command)
+            .is_ok()
+        {
+            self.play_sound("minecraft:item.trident.thunder", 3, pos, 5., 1.);
+        }
     }
 }

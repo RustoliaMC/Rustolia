@@ -9,7 +9,7 @@ pub(super) struct Updates {
     has_targets: Option<bool>,
     changes: Vec<(u64, Pos)>,
     // Bits 0 and 1 preserve changes below and above for vertical plants.
-    // Bit 2 marks updateShape and bit 3 onPlace. A deferred frogspawn
+    // Bit 5 marks a sponge's own placement. Bit 2 marks updateShape and bit 3 onPlace. A deferred frogspawn
     // recheck may need to do both after the same chunk write.
     deferred: HashMap<Pos, (u64, u8)>,
 }
@@ -31,6 +31,8 @@ fn target(state: &BlockState) -> bool {
         || bubble::target(state)
         || crate::chunk::Campfire::block(state)
         || gravity::grain(state)
+        || scaffold::is_scaffold(state)
+        || sponge::is_sponge(state)
 }
 
 impl Updates {
@@ -139,6 +141,18 @@ fn schedule(
                 let delay =
                     precipitation::with_level_random(|rng| Ok(3600 + rng.next_bounded(8400)))?;
                 loaded.schedule_block(pos, frogspawn::ID, delay, 0, power)?;
+            }
+            return Ok(());
+        }
+        if scaffold::is_scaffold(state) {
+            drop(chunk);
+            return loaded.schedule(pos, scaffold::ID, 1, 0, power);
+        }
+        if sponge::is_sponge(state) {
+            // A dry sponge reacts to every neighbor edit and to its own
+            // placement. A wet one only checks the dimension once it exists.
+            if *state.name() == sponge::DRY || vertical & 32 != 0 {
+                immediate.push(pos);
             }
             return Ok(());
         }
@@ -254,8 +268,10 @@ pub(super) fn flush_leaves(
             || bubble::source(&state)
         {
             schedule(chunks, power, p, None, 8, &mut immediate)?;
-        } else if gravity::grain(&state) {
+        } else if gravity::grain(&state) || scaffold::is_scaffold(&state) {
             schedule(chunks, power, p, None, 0, &mut immediate)?;
+        } else if sponge::is_sponge(&state) {
+            schedule(chunks, power, p, None, 32, &mut immediate)?;
         }
         // BlockBehaviour.UPDATE_SHAPE_ORDER is W, E, N, S, D, U.
         for face in [4, 5, 2, 3, 0, 1] {
