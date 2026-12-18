@@ -716,7 +716,7 @@ fn compress_into(source: &Path, output: File) -> io::Result<()> {
 /// disk cannot flood the console or take the server down.
 fn report_log_failure(message: &str) {
     if !SERVER_LOG_FAILED.swap(true, Ordering::Relaxed) {
-        eprintln!("{message}");
+        let _ = writeln!(io::stderr(), "{message}");
     }
 }
 
@@ -741,6 +741,20 @@ pub fn log_line(line: &str) {
     if let Err(error) = writer.write_line(line) {
         report_log_failure(&format!("Could not write logs/latest.log: {error}"));
     }
+}
+
+/// Persist a warning and tolerate a closed diagnostic stream.
+pub fn log_warn(message: &str) {
+    let line = format!("[WARN] {message}");
+    log_line(&line);
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// Persist a notice and tolerate a closed console.
+pub fn log_info(message: &str) {
+    let line = format!("[INFO] {message}");
+    log_line(&line);
+    let _ = writeln!(io::stdout(), "{line}");
 }
 
 /// Print to stderr and persist the same line to `logs/latest.log`.

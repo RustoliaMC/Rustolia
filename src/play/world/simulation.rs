@@ -477,6 +477,7 @@ impl World {
             tile.active.clone(),
             Activation::Tile { generate },
         )?;
+        tile.changes().track_active(self.active_tiles.clone());
         let tile = Arc::new(tile);
         let mut cache = tiles.lock().unwrap();
         if let Some(active) = cache.get(&center).and_then(Weak::upgrade) {

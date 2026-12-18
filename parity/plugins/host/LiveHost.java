@@ -34,7 +34,7 @@ abstract class LiveHost {
     private final ThreadLocal<Boolean> inEvent = ThreadLocal.withInitial(() -> false);
     final PaperPluginManagerImpl manager;
     final AtomicReference<Throwable> failure = new AtomicReference<>();
-    private final MethodHandle run, callbackWorld;
+    private final MethodHandle run, callbackWorld, status;
     final MethodHandle breakRewards;
     private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals, loginEvents;
     private final MethodHandle installLogin, loginWord;
@@ -56,6 +56,8 @@ abstract class LiveHost {
         api = new RustApiBridge(symbols);
         advancements = new LiveAdvancements(api);
         entityTypes = new EntityTypeConversion(api);
+        status = linker.downcallHandle(symbols.findOrThrow("rustolia_live_status"),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
         callbackWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_live_callback_dimension"),
             FunctionDescriptor.of(JAVA_INT));
         breakRewards = linker.downcallHandle(symbols.findOrThrow("rustolia_live_break_rewards"),
@@ -103,6 +105,18 @@ abstract class LiveHost {
         var signal = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
         signals = map == null ? MemorySegment.NULL : linker.upcallStub(
             lookup.findVirtual(LiveHost.class, "signal", signal.toMethodType()).bindTo(this), signal, arena);
+    }
+
+    final String liveStatus() {
+        try (var arena = Arena.ofConfined()) {
+            int capacity = 64 * 1024;
+            var buffer = arena.allocate(capacity);
+            int length = (int) status.invokeExact(buffer, capacity);
+            if (length < 0 || length > capacity) return "Rustolia status unavailable";
+            return new String(buffer.asSlice(0, length).toArray(JAVA_BYTE), StandardCharsets.UTF_8);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Could not read Rustolia status", error);
+        }
     }
 
     /** Collect a native byte response consisting of aligned, big-endian words. */

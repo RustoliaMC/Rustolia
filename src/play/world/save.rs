@@ -193,6 +193,15 @@ struct GenerationSlots<'a> {
 }
 
 impl GenerationBudget {
+    fn snapshot(&self) -> (usize, usize, usize) {
+        let active = self.active.lock().unwrap();
+        (
+            active.workers,
+            active.foreground_waiters,
+            active.background_waiters,
+        )
+    }
+
     fn admit<'a>(
         &'a self,
         requested: usize,
@@ -928,6 +937,10 @@ impl Save {
             return Err(invalid("incompatible play-world chunk"));
         }
         Ok(())
+    }
+
+    pub(super) fn generation_snapshot(&self) -> (usize, usize, usize) {
+        self.foreground.snapshot()
     }
 
     pub(super) fn load(

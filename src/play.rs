@@ -173,7 +173,8 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use world::World;
 pub use world::border::{BorderEdit, BorderEvent, BorderEvents};
 pub use world::{
@@ -1261,8 +1262,154 @@ impl Drop for FunctionWorker {
     }
 }
 
+struct ServerWatchdog {
+    stop: Arc<(Mutex<bool>, Condvar)>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl ServerWatchdog {
+    fn start(worlds: Arc<dimensions::Worlds>, roster: Roster) -> io::Result<Self> {
+        use crate::moonrise_paper::runtime::FoliaWatchdogThread;
+
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = stop.clone();
+        let worker = std::thread::Builder::new()
+            .name("rustolia-watchdog".into())
+            .spawn(move || {
+                let (stopped, wake) = &*signal;
+                let mut gen_wait_streak = std::collections::HashMap::<&'static str, u32>::new();
+                let mut last_world_warn = std::collections::HashMap::<&'static str, Instant>::new();
+                let mut last_player_warn = std::collections::HashMap::<String, Instant>::new();
+                loop {
+                    let guard = stopped.lock().unwrap_or_else(|e| e.into_inner());
+                    if *guard {
+                        break;
+                    }
+                    let (guard, timeout) = wake
+                        .wait_timeout(guard, Duration::from_secs(2))
+                        .unwrap_or_else(|e| e.into_inner());
+                    if *guard {
+                        break;
+                    }
+                    drop(guard);
+                    if !timeout.timed_out() {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    for alert in Self::poll(&worlds, now) {
+                        let thread = &alert.tick.thread;
+                        crate::util_runtime::eventlog::log_warn(&format!(
+                            "{}\n{}\nCurrent Thread: {}\n\tPID: {:?}",
+                            alert.message(),
+                            FoliaWatchdogThread::BREAK_LINE,
+                            thread.name().unwrap_or("<unnamed>"),
+                            thread.id(),
+                        ));
+                    }
+                    for level in worlds.active_levels() {
+                        let diag = level.world.diagnostics();
+                        let gen_waiters = diag.gen_fg_waiters + diag.gen_bg_waiters;
+                        let streak = gen_wait_streak.entry(diag.dimension).or_default();
+                        if gen_waiters > 0 {
+                            *streak = streak.saturating_add(1);
+                        } else {
+                            *streak = 0;
+                        }
+                        let dispatch_stalled =
+                            diag.dispatch_queue > 16 || diag.dispatch_oldest_ms >= 2_000;
+                        let stream_backed_up = diag.stream_queue >= 128;
+                        let gen_stalled = *streak >= 3;
+                        let save_slow = diag.autosave_active_ms.is_some_and(|ms| ms >= 2_000);
+                        if (dispatch_stalled || stream_backed_up || gen_stalled || save_slow)
+                            && last_world_warn
+                                .get(diag.dimension)
+                                .is_none_or(|prev| now.duration_since(*prev) >= Duration::from_secs(10))
+                        {
+                            last_world_warn.insert(diag.dimension, now);
+                            crate::util_runtime::eventlog::log_warn(&format!(
+                                "World stall alert dim={} dispatch={}(oldest={}ms) stream_q={}(workers={}) gen={}/fg_w={}/bg_w={} dirty={} autosave={}ms chunks={} tiles={}",
+                                diag.dimension,
+                                diag.dispatch_queue,
+                                diag.dispatch_oldest_ms,
+                                diag.stream_queue,
+                                diag.stream_workers,
+                                diag.gen_workers,
+                                diag.gen_fg_waiters,
+                                diag.gen_bg_waiters,
+                                diag.dirty_chunks,
+                                diag.autosave_active_ms.unwrap_or(0),
+                                diag.indexed_chunks,
+                                diag.active_tiles,
+                            ));
+                        }
+                    }
+                    for (name, dim, stream) in roster.player_stream_diagnostics() {
+                        if stream.blocked_secs >= 5
+                            && last_player_warn
+                                .get(&name)
+                                .is_none_or(|prev| now.duration_since(*prev) >= Duration::from_secs(10))
+                        {
+                            last_player_warn.insert(name.clone(), now);
+                            crate::util_runtime::eventlog::log_warn(&format!(
+                                "Player chunk stream stalled: player={} dim={} chunk=({},{}) batch={}/{} blocked={}s ready={} waiting={} jobs={} sent={} failed={}",
+                                name,
+                                dim.id(),
+                                stream.chunk_x,
+                                stream.chunk_z,
+                                stream.pending,
+                                stream.limit,
+                                stream.blocked_secs,
+                                stream.ready,
+                                stream.waiting,
+                                stream.jobs,
+                                stream.sent,
+                                stream.failed,
+                            ));
+                        }
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop,
+            worker: Some(worker),
+        })
+    }
+
+    fn poll(
+        worlds: &dimensions::Worlds,
+        now: Instant,
+    ) -> Vec<crate::moonrise_paper::runtime::WatchdogReport> {
+        worlds
+            .executors()
+            .filter_map(|executor| Some(executor.as_ref()?.poll_watchdog(now)))
+            .flatten()
+            .collect()
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let (stopped, wake) = &*self.stop;
+        *stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        wake.notify_one();
+        worker
+            .join()
+            .map_err(|_| io::Error::other("watchdog failed"))
+    }
+}
+
+impl Drop for ServerWatchdog {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
 #[must_use]
 pub struct LocalServer {
+    // Fields drop in declaration order. Join before releasing any server resources.
+    watchdog: ServerWatchdog,
+    started_at: Instant,
     world: Arc<World>,
     directory: std::path::PathBuf,
     command_storage: command_storage::Storage,
@@ -1781,6 +1928,8 @@ impl LocalServer {
             )?
         };
         Ok(Self {
+            watchdog: ServerWatchdog::start(worlds.clone(), roster.clone())?,
+            started_at: Instant::now(),
             world: service,
             rust_plugins,
             directory,
@@ -1814,11 +1963,121 @@ impl LocalServer {
         &self,
         now: std::time::Instant,
     ) -> Vec<crate::moonrise_paper::runtime::WatchdogReport> {
-        self.worlds
-            .executors()
-            .filter_map(|executor| Some(executor.as_ref()?.poll_watchdog(now)))
-            .flatten()
-            .collect()
+        ServerWatchdog::poll(&self.worlds, now)
+    }
+
+    pub fn detailed_status(&self) -> String {
+        Self::format_status(&self.worlds, &self.roster, self.started_at, self.address())
+    }
+
+    /// The host registration can outlive shutdown. Keep only a weak world reference.
+    pub fn status_reporter(&self) -> Arc<dyn Fn() -> String + Send + Sync> {
+        let worlds = Arc::downgrade(&self.worlds);
+        let roster = self.roster.clone();
+        let started_at = self.started_at;
+        let address = self.address();
+        Arc::new(move || {
+            let Some(worlds) = worlds.upgrade() else {
+                return String::new();
+            };
+            Self::format_status(&worlds, &roster, started_at, address)
+        })
+    }
+
+    fn format_status(
+        worlds: &dimensions::Worlds,
+        roster: &Roster,
+        started_at: Instant,
+        address: SocketAddr,
+    ) -> String {
+        use std::fmt::Write;
+
+        let players = roster.snapshots();
+        let mut report = format!(
+            "Rustolia status | uptime={}s | players={}/{} | addr={address}",
+            started_at.elapsed().as_secs(),
+            players.len(),
+            roster.limits.maximum(),
+        );
+        // Pair slots before filtering so unloaded dimensions keep their indices.
+        for (level, slot) in worlds.levels.iter().zip(&worlds.executors) {
+            if !level.world.mount.is_active() {
+                continue;
+            }
+            let dim = level.world.dimension().id();
+            let runtime = slot
+                .try_lock()
+                .ok()
+                .and_then(|slot| slot.as_ref()?.snapshot());
+            let Some(runtime) = runtime else {
+                let _ = write!(report, "\n  dim={dim} | scheduler busy or unavailable");
+                continue;
+            };
+            let tps = runtime
+                .global_tps
+                .map_or_else(|| "warming up".into(), |rate| format!("{rate:.2}"));
+            let diag = level.world.diagnostics();
+            let autosave = diag
+                .autosave_active_ms
+                .map_or_else(|| "idle".to_string(), |ms| format!("{ms}ms"));
+            let _ = write!(
+                report,
+                "\n  dim={dim} | tps={tps} | regions={} | workers={} | pending_tasks={} | stopped={} | chunks={} tiles={} win={} dirty={} | dispatch={}({}ms) stream_q={}/{} gen={}(fg={},bg={}) autosave={autosave}",
+                runtime.regions,
+                runtime.workers,
+                runtime.pending,
+                runtime.stopped,
+                diag.indexed_chunks,
+                diag.active_tiles,
+                diag.active_windows,
+                diag.dirty_chunks,
+                diag.dispatch_queue,
+                diag.dispatch_oldest_ms,
+                diag.stream_queue,
+                diag.stream_workers,
+                diag.gen_workers,
+                diag.gen_fg_waiters,
+                diag.gen_bg_waiters,
+            );
+        }
+        let entities = roster.entities();
+        let streams: std::collections::HashMap<_, _> = roster
+            .player_stream_diagnostics()
+            .into_iter()
+            .map(|(name, _, stream)| (name, stream))
+            .collect();
+        for player in players {
+            let [x, y, z] = player.pos;
+            let ping = entities.ping(player.id).unwrap_or_default();
+            if let Some(s) = streams.get(&player.name) {
+                let _ = write!(
+                    report,
+                    "\n  player={} dim={} pos=({x:.1}, {y:.1}, {z:.1}) chunk=({}, {}) ping={ping}ms | sent={} wait={} jobs={} ready={} batch={}/{} blocked={}s failed={}",
+                    player.name,
+                    player.dimension.id(),
+                    x.floor() as i32 >> 4,
+                    z.floor() as i32 >> 4,
+                    s.sent,
+                    s.waiting,
+                    s.jobs,
+                    s.ready,
+                    s.pending,
+                    s.limit,
+                    s.blocked_secs,
+                    s.failed,
+                );
+            } else {
+                let _ = write!(
+                    report,
+                    "\n  player={} dim={} pos=({x:.1}, {y:.1}, {z:.1}) chunk=({}, {}) ping={ping}ms",
+                    player.name,
+                    player.dimension.id(),
+                    x.floor() as i32 >> 4,
+                    z.floor() as i32 >> 4,
+                );
+            }
+        }
+        report
     }
 
     pub fn reload_config(&self) -> io::Result<crate::config::ConfigReloadReport> {
@@ -1956,13 +2215,15 @@ impl LocalServer {
     /// Give the plugin host a final synchronous shutdown context after all
     /// region workers stop, while held worlds are still available for saving.
     pub fn shutdown_with(mut self, after_workers: impl FnOnce()) -> io::Result<()> {
+        let watchdog = self.watchdog.stop();
         let functions = self.functions.stop();
         let unloads = self.worlds.start_shutdown();
         let mut result = self
             .network
             .shutdown()
             .and(dimensions::Worlds::join_unloads(unloads))
-            .and(functions);
+            .and(functions)
+            .and(watchdog);
         result = result.and(self.worlds.stop_transfers());
         // Gateway pairing can still be waiting on either region's owner.
         for level in self.worlds.active_levels() {

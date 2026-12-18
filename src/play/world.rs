@@ -9,7 +9,7 @@ use crate::datapack::{DataPackLoad, DataPackOverlay};
 use crate::scheduler::{GuardError, GuardOutcome, Scheduler, TickGuard, TickWorld};
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{OnceLock, RwLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
@@ -1328,7 +1328,7 @@ impl Partner {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RequestMode {
     View,
     Commit,
@@ -1354,10 +1354,67 @@ enum Activation {
 }
 
 struct Request {
+    id: u64,
+    queued_at: Instant,
     mode: RequestMode,
     center: ChunkPos,
     expires: Instant,
     run: Box<dyn FnOnce(&mut Chunks) + Send>,
+}
+
+const DISPATCH_CAPACITY: usize = 256;
+// Keep the last 64 slots available to foreground requests.
+const FULL_TILE_QUEUE_LIMIT: usize = 192;
+
+fn dispatch_has_room(pending: &mut VecDeque<Request>, mode: RequestMode, now: Instant) -> bool {
+    pending.retain(|job| now < job.expires);
+    let capacity = if mode == RequestMode::FullTile {
+        FULL_TILE_QUEUE_LIMIT
+    } else {
+        DISPATCH_CAPACITY
+    };
+    pending.len() < capacity
+}
+
+#[cfg(test)]
+#[test]
+fn dispatch_prunes_expired_and_reserves_foreground_headroom() {
+    let now = Instant::now();
+    let request = |id, mode, expires| Request {
+        id,
+        queued_at: now,
+        mode,
+        center: ChunkPos::new(0, 0),
+        expires,
+        run: Box::new(|_| {}),
+    };
+    let expires = now + Duration::from_secs(10);
+    let mut pending = (0..FULL_TILE_QUEUE_LIMIT as u64)
+        .map(|id| request(id, RequestMode::FullTile, expires))
+        .collect::<VecDeque<_>>();
+    pending[1].expires = now;
+    pending[FULL_TILE_QUEUE_LIMIT - 1].expires = now;
+    assert!(dispatch_has_room(&mut pending, RequestMode::FullTile, now));
+    assert_eq!(pending.len(), FULL_TILE_QUEUE_LIMIT - 2);
+    assert!(!pending.iter().any(|job| job.expires == now));
+    for id in 256..258 {
+        pending.push_back(request(id, RequestMode::FullTile, expires));
+    }
+    assert!(!dispatch_has_room(&mut pending, RequestMode::FullTile, now));
+    let foreground = [
+        RequestMode::View,
+        RequestMode::Commit,
+        RequestMode::Resident,
+        RequestMode::FullColumn(crate::queue::Priority::Normal),
+    ];
+    for (index, mode) in foreground.into_iter().cycle().take(64).enumerate() {
+        assert!(dispatch_has_room(&mut pending, mode, now));
+        pending.push_back(request(258 + index as u64, mode, expires));
+    }
+    assert_eq!(pending.len(), DISPATCH_CAPACITY);
+    for mode in foreground {
+        assert!(!dispatch_has_room(&mut pending, mode, now));
+    }
 }
 
 fn owns_view(live: &TickWorld, center: ChunkPos) -> bool {
@@ -1513,6 +1570,23 @@ impl SpawnProtection {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(in crate::play) struct WorldDiagnostics {
+    pub dimension: &'static str,
+    pub dispatch_queue: usize,
+    pub dispatch_oldest_ms: u64,
+    pub stream_queue: usize,
+    pub stream_workers: usize,
+    pub gen_workers: usize,
+    pub gen_fg_waiters: usize,
+    pub gen_bg_waiters: usize,
+    pub dirty_chunks: usize,
+    pub autosave_active_ms: Option<u64>,
+    pub indexed_chunks: usize,
+    pub active_windows: usize,
+    pub active_tiles: usize,
+}
+
 pub(super) struct World {
     pub lights: super::game::ViewLights,
     pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
@@ -1592,6 +1666,8 @@ pub(super) struct World {
     pub enchanting: Option<Arc<crate::enchanting::Enchanting>>,
     pub full_chiseled_bookshelves: bool,
     requests: Arc<Mutex<VecDeque<Request>>>,
+    next_request: AtomicU64,
+    last_slow_dispatch: Mutex<Option<Instant>>,
     data_key: DataKey<RegionChunks>,
     chunk_stores: ChunkStores,
     pub live: Arc<TickWorld>,
@@ -1601,6 +1677,7 @@ pub(super) struct World {
     cooking: Arc<std::sync::OnceLock<cooking::Cooking>>,
     brewing: Arc<std::sync::OnceLock<brewing::Brewers>>,
     dirty: Arc<Dirty>,
+    autosave_running: AtomicBool,
     sign_seams: Arc<signs::Seams>,
     next_tick_order: Arc<std::sync::atomic::AtomicI64>,
     circuit: Arc<std::sync::OnceLock<circuit::Simulation>>,
@@ -1625,7 +1702,55 @@ pub(super) struct World {
     // worker takes these locks.
     files: [FileStripe; 32],
     windows: Mutex<HashMap<ChunkPos, Weak<Window>>>,
+    active_tiles: Arc<AtomicUsize>,
     next: AtomicU32,
+}
+
+#[cfg(test)]
+#[test]
+fn background_autosave_persists_dirty_chunks_and_deduplicates() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    world.weak.set(Arc::downgrade(&world)).unwrap();
+    world.trigger_background_autosave();
+    assert!(!world.autosave_running.load(Ordering::Acquire));
+
+    let pos = ChunkPos::new(0, 0);
+    let (view, _) = world.watch(pos)?;
+    let dirty = world.dirty.clone();
+    let expected = BlockState::new("minecraft:gold_block");
+    let state = expected.clone();
+    world.call(pos, move |chunks| {
+        let mut chunk = crate::storage::flat_chunk(pos);
+        chunk.set_block(0, 100, 0, state).unwrap();
+        let loaded = chunks.get_mut(&pos).unwrap();
+        loaded.replace(Arc::new(chunk));
+        dirty.mark(pos, loaded);
+    })?;
+    assert_eq!(world.dirty.pending_count(), 1);
+
+    let stripe_guard = world.files[stripe(pos)].lock().unwrap();
+    let references = Arc::strong_count(&world);
+    world.trigger_background_autosave();
+    assert!(world.autosave_running.load(Ordering::Acquire));
+    world.trigger_background_autosave();
+    assert_eq!(Arc::strong_count(&world), references + 1);
+    drop(stripe_guard);
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while world.autosave_running.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "background save did not finish");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(world.dirty.pending_count(), 0);
+    assert!(world.dirty.active_save_ms().is_none());
+    let (saved, missing) = world.save.read_columns(std::iter::once(pos), None)?;
+    assert!(missing.is_empty());
+    assert_eq!(saved[0].data.block(0, 100, 0), Some(&expected));
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[derive(Default)]
@@ -2127,6 +2252,7 @@ impl World {
                 cooking,
                 brewing,
                 dirty,
+                autosave_running: AtomicBool::new(false),
                 sign_seams,
                 next_tick_order: Default::default(),
                 circuit,
@@ -2190,6 +2316,8 @@ impl World {
                 enchanting: None,
                 full_chiseled_bookshelves: false,
                 requests,
+                next_request: AtomicU64::new(0),
+                last_slow_dispatch: Mutex::new(None),
                 data_key,
                 chunk_stores,
                 players: Arc::new(players),
@@ -2213,6 +2341,7 @@ impl World {
                     .tracking
                     .scaled(settings.entity_broadcast_range_percentage),
                 windows: Default::default(),
+                active_tiles: Default::default(),
                 next: AtomicU32::new(1),
             },
             executor,
@@ -2524,6 +2653,90 @@ impl World {
         self.save.dimension()
     }
 
+    pub(in crate::play) fn diagnostics(&self) -> WorldDiagnostics {
+        let (dispatch_queue, dispatch_oldest_ms) = {
+            let pending = self.requests.lock().unwrap();
+            let now = Instant::now();
+            let mut live = pending.iter().filter(|job| now < job.expires);
+            let oldest = live.next();
+            (
+                live.count() + usize::from(oldest.is_some()),
+                oldest.map_or(0, |job| {
+                    now.duration_since(job.queued_at).as_millis() as u64
+                }),
+            )
+        };
+        let (stream_queue, stream_workers) = self
+            .stream_worker
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or((0, 0), streaming::Worker::snapshot);
+        let (gen_workers, gen_fg_waiters, gen_bg_waiters) = self.save.generation_snapshot();
+        let indexed_chunks = self.index.lock().unwrap().len();
+        let active_windows = self
+            .windows
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|window| window.strong_count() != 0)
+            .count();
+        WorldDiagnostics {
+            dimension: self.dimension().id(),
+            dispatch_queue,
+            dispatch_oldest_ms,
+            stream_queue,
+            stream_workers,
+            gen_workers,
+            gen_fg_waiters,
+            gen_bg_waiters,
+            dirty_chunks: self.dirty.pending_count(),
+            autosave_active_ms: self.dirty.active_save_ms(),
+            indexed_chunks,
+            active_windows,
+            active_tiles: self.active_tiles.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(super) fn trigger_background_autosave(&self) {
+        if !self.dirty.has_pending()
+            || self
+                .autosave_running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return;
+        }
+        let Some(world) = self.weak.get().and_then(Weak::upgrade) else {
+            self.autosave_running.store(false, Ordering::Release);
+            return;
+        };
+        struct Running(Arc<World>);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.autosave_running.store(false, Ordering::Release);
+            }
+        }
+        let running = Running(world);
+        let dimension = self.dimension().id();
+        let log_failure = move |error: io::Error| {
+            crate::util_runtime::eventlog::log_error(&format!(
+                "[WARN] Periodic chunk autosave failed in {dimension}: {error}"
+            ));
+        };
+        let spawned = std::thread::Builder::new()
+            .name("rustolia-autosave".into())
+            .spawn(move || {
+                let running = running;
+                if let Err(error) = running.0.save_chunks() {
+                    log_failure(error);
+                }
+            });
+        if let Err(error) = spawned {
+            log_failure(error);
+        }
+    }
+
     pub(in crate::play) fn locate_structure(
         &self,
         targets: &[&'static str],
@@ -2589,13 +2802,17 @@ impl World {
         let (out, result) = mpsc::channel();
         let timeout = Duration::from_secs(10);
         let mut pending = self.requests.lock().unwrap();
-        if pending.len() >= 32 || self.live.is_stopped() {
+        let queued_at = Instant::now();
+        if !dispatch_has_room(&mut pending, mode, queued_at) || self.live.is_stopped() {
             return Err(io::Error::other("owner unavailable"));
         }
+        let request_id = self.next_request.fetch_add(1, Ordering::Relaxed);
         pending.push_back(Request {
+            id: request_id,
+            queued_at,
             mode,
             center,
-            expires: Instant::now() + timeout,
+            expires: queued_at + timeout,
             run: Box::new(move |chunks| {
                 let _ = out.send(action(chunks));
             }),
@@ -2632,10 +2849,7 @@ impl World {
                     }
                     let job = {
                         let mut pending = queue.lock().unwrap();
-                        let Some(i) = pending
-                            .iter()
-                            .position(|job| job.mode == mode && job.center == center)
-                        else {
+                        let Some(i) = pending.iter().position(|job| job.id == request_id) else {
                             return;
                         };
                         pending.remove(i).unwrap()
@@ -2647,7 +2861,36 @@ impl World {
                 },
             );
         }
-        result.recv_timeout(timeout).map_err(io::Error::other)
+        let result = result.recv_timeout(timeout.saturating_sub(queued_at.elapsed()));
+        let elapsed = queued_at.elapsed();
+        let warning = match result {
+            Err(_) => {
+                let mut pending = self.requests.lock().unwrap();
+                pending.retain(|job| job.id != request_id);
+                Some(("World dispatch timed out", pending.len()))
+            }
+            Ok(_) if elapsed >= Duration::from_secs(1) => {
+                let mut last = self.last_slow_dispatch.lock().unwrap();
+                if last.is_none_or(|time| time.elapsed() >= Duration::from_secs(5)) {
+                    *last = Some(Instant::now());
+                    drop(last);
+                    Some(("Slow world dispatch", self.requests.lock().unwrap().len()))
+                } else {
+                    None
+                }
+            }
+            Ok(_) => None,
+        };
+        if let Some((message, queue)) = warning {
+            crate::util_runtime::eventlog::log_error(&format!(
+                "[WARN] {message}: dim={} mode={mode:?} center=({},{}) elapsed={}ms queue={queue}",
+                self.dimension().id(),
+                center.x,
+                center.z,
+                elapsed.as_millis()
+            ));
+        }
+        result.map_err(io::Error::other)
     }
 
     pub(super) fn watch(&self, center: ChunkPos) -> io::Result<(View, Vec<Arc<ChunkData>>)> {
@@ -2829,6 +3072,7 @@ impl World {
             Activation::Tile { .. } => RequestMode::FullTile,
             Activation::Plugin { priority, .. } => RequestMode::FullColumn(priority),
         };
+        let active_tiles = self.active_tiles.clone();
         self.dispatch(center, mode, move |chunks| {
             if let Some(sim) = residents.get() {
                 sim.activate(chunks, population, &prepared);
@@ -2897,6 +3141,9 @@ impl World {
                 && let (Some(flow), Some(ground)) = (liquid.get(), ground.get())
             {
                 flow.promote(&live, chunks, ground, center, activation)?;
+            }
+            if let Some(tile) = &subscribers.1 {
+                tile.track_active(active_tiles);
             }
             Ok::<_, io::Error>(visible)
         })?

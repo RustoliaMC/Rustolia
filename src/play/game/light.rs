@@ -290,7 +290,11 @@ impl Session<'_> {
         let prepared = match self.prepare_lights(chunks, inputs, refresh) {
             Ok(prepared) => prepared,
             Err(error) if refresh => {
-                streaming::report_terrain_error("Preparing core view refresh", &error);
+                streaming::report_terrain_error_at(
+                    "Preparing core view refresh",
+                    Some(self.view.anchor()),
+                    &error,
+                );
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -389,7 +393,7 @@ impl Session<'_> {
                         .push((pos, source.block_revision(), packet.clone(), frame));
                 }
                 Err(error) if refresh => {
-                    streaming::report_terrain_error("Preparing core column", &error)
+                    streaming::report_terrain_error_at("Preparing core column", Some(pos), &error)
                 }
                 Err(error) => return Err(error),
             }

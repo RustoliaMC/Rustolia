@@ -28,6 +28,7 @@ impl TickWorld {
         // Only overdue regions need a center. Drop the topology lock before
         // writing and keep a closed diagnostic stream from failing the tick.
         let message = self.overload_message(region, missed);
+        crate::util_runtime::eventlog::log_line(&format!("[WARN] {message}"));
         let _ = writeln!(std::io::stderr().lock(), "[WARN] {message}");
     }
 

@@ -375,7 +375,7 @@ fn chunk_batch_emits_only_prepared_columns() -> io::Result<()> {
 }
 
 #[test]
-fn failed_terrain_worker_job_stops_retrying_at_the_column_limit() -> io::Result<()> {
+fn failed_terrain_worker_job_backs_off_instead_of_blacklisting() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let (world, executor) = World::open(dir.path(), TickRate::default())?;
     let world = Arc::new(world);
@@ -387,17 +387,93 @@ fn failed_terrain_worker_job_stops_retrying_at_the_column_limit() -> io::Result<
     stream.location = Some((center, 8, load));
     stream.pending = stream.limit;
     stream.waiting.push_back(pos);
-    for attempt in 1..=MAX_COLUMN_ATTEMPTS {
+    for attempt in 1u8..=4 {
         let (job, reply) = Job::test_channel(load.tile(pos), vec![pos]);
         reply
             .send(Err(io::Error::other("test terrain I/O")))
             .unwrap();
         stream.jobs.push(job);
         assert_eq!(stream.poll(&world, i64::from(attempt), -1., true)?, 0);
-        assert_eq!(stream.failures.get(&pos), Some(&attempt));
-        assert_eq!(stream.waiting.contains(&pos), attempt < MAX_COLUMN_ATTEMPTS);
+        let (count, until) = stream.failures[&pos];
+        assert_eq!(count, attempt);
+        assert!(until > Instant::now());
+        assert!(stream.waiting.contains(&pos));
         assert!(!stream.sent.contains_key(&pos));
     }
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn sustained_high_speed_flight_streams_across_regions_with_concurrent_autosave() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    let world = Arc::new(world);
+    world.weak.set(Arc::downgrade(&world)).unwrap();
+
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    conn.batch_play();
+    let mut stream = Stream::joining(-1);
+    stream.acknowledged(32.0);
+    let mut view = world.watch(ChunkPos::new(0, 0))?.0;
+    let mut total_sent = 0usize;
+
+    // Rapidly fly 48 chunks across multiple Folia region boundaries while
+    // triggering concurrent background chunk autosaves and verifying zero stalls.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for step in 0..16 {
+        let center = ChunkPos::new(step * 3, (step % 3) * 3);
+        let (next, _) = world.watch_from(center, Some(&view))?;
+        view = next;
+        stream.relocate(&mut conn, &view, 6)?;
+        if step % 4 == 0 {
+            world.edit(
+                &view,
+                [center.x * 16, 64, center.z * 16],
+                Some(BlockState::new("minecraft:stone")),
+            )?;
+            world.trigger_background_autosave();
+        }
+        let mut delivered_this_step = 0usize;
+        for tick in 0..200 {
+            assert!(
+                Instant::now() < deadline,
+                "flight step {step} stalled: sent={total_sent}, diag={:?}",
+                world.diagnostics()
+            );
+            let count = stream.poll(&world, i64::from(step * 200 + tick), -1., true)?;
+            if count > 0 {
+                for _ in 0..count {
+                    let (_, col) = stream.ready.pop_front().unwrap();
+                    stream.sent.insert(col.pos, col.stamp);
+                }
+                stream.sent_batch();
+                stream.acknowledged(32.0);
+                delivered_this_step += count;
+                total_sent += count;
+                if delivered_this_step >= 9 {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            delivered_this_step > 0,
+            "flight step {step} delivered zero chunks; diag={:?}",
+            world.diagnostics()
+        );
+    }
+    assert!(
+        total_sent >= 144,
+        "expected sustained delivery, got {total_sent}"
+    );
+    drop((stream, view));
+    world.stop_streaming()?;
+    let diag = world.diagnostics();
+    assert_eq!(diag.dispatch_queue, 0);
     executor.shutdown().unwrap();
     Ok(())
 }

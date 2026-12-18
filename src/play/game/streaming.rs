@@ -2,28 +2,45 @@
 //! Mirrors RegionizedPlayerChunkLoader.wantChunkSent and the client's chunk
 //! batch feedback. No stream job can delay a foreground terrain handshake.
 use super::*;
+use crate::play::roster::StreamDiagnostics;
 use crate::protocol::PreparedFrame;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use world::streaming::{Column, Job, Limiter, Load, Stamp};
 
 mod spectator;
 
-const MAX_COLUMN_ATTEMPTS: u8 = 3;
-
 pub(super) fn report_terrain_error(task: &str, error: &io::Error) {
+    report_terrain_error_at(task, None, error);
+}
+
+pub(super) fn report_terrain_error_at(task: &str, pos: Option<ChunkPos>, error: &io::Error) {
     static LAST_WARNING: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST_WARNING.lock().unwrap();
     let now = Instant::now();
-    if last.is_none_or(|previous| now.duration_since(previous) >= Duration::from_secs(30)) {
+    if last.is_none_or(|previous| now.duration_since(previous) >= Duration::from_secs(5)) {
         *last = Some(now);
-        eprintln!("{task} failed ({})", error.kind());
+        drop(last);
+        let location = pos.map_or_else(String::new, |p| format!(" at chunk ({}, {})", p.x, p.z));
+        crate::util_runtime::eventlog::log_error(&format!(
+            "[WARN] {task} failed{location}: {error}"
+        ));
     }
 }
 
-fn record_failure(failures: &mut HashMap<ChunkPos, u8>, pos: ChunkPos) -> bool {
-    let attempts = failures.entry(pos).or_default();
-    *attempts = attempts.saturating_add(1).min(MAX_COLUMN_ATTEMPTS);
-    *attempts < MAX_COLUMN_ATTEMPTS
+fn retry_delay(attempt: u8) -> Duration {
+    match attempt {
+        1 => Duration::from_millis(250),
+        2 => Duration::from_secs(1),
+        3 => Duration::from_secs(2),
+        _ => Duration::from_secs(5),
+    }
+}
+
+fn record_failure(failures: &mut HashMap<ChunkPos, (u8, Instant)>, pos: ChunkPos) {
+    let now = Instant::now();
+    let (attempt, until) = failures.entry(pos).or_insert((0, now));
+    *attempt = attempt.saturating_add(1);
+    *until = now + retry_delay(*attempt);
 }
 
 pub(super) fn send_chunk_batch<'a>(
@@ -98,8 +115,8 @@ pub(super) struct Stream {
     location: Option<(ChunkPos, u8, Load)>,
     sent: HashMap<ChunkPos, Stamp>,
     waiting: VecDeque<ChunkPos>,
-    failures: HashMap<ChunkPos, u8>,
-    light_failures: HashMap<ChunkPos, u8>,
+    failures: HashMap<ChunkPos, (u8, Instant)>,
+    light_failures: HashMap<ChunkPos, (u8, Instant)>,
     light_job: Option<Job>,
     last_delta_tick: Option<i64>,
     ready: VecDeque<(ChunkPos, Column)>,
@@ -112,6 +129,8 @@ pub(super) struct Stream {
     quota: f32,
     pending: u32,
     limit: u32,
+    blocked_since: Option<Instant>,
+    last_stall_warn: Option<Instant>,
 }
 
 impl Default for Stream {
@@ -135,16 +154,18 @@ impl Default for Stream {
             quota: 0.,
             pending: 0,
             limit: 1,
+            blocked_since: None,
+            last_stall_warn: None,
         }
     }
 }
 
 impl Stream {
     pub(super) fn active(&self) -> bool {
-        !self.waiting.is_empty()
-            || !self.jobs.is_empty()
-            || !self.ready.is_empty()
+        !self.jobs.is_empty()
             || self.light_job.is_some()
+            || (self.pending < self.limit
+                && (!self.ready.is_empty() || self.waiting.iter().any(|&pos| self.can_retry(pos))))
     }
 
     pub(super) fn joining(compression: i32) -> Self {
@@ -156,19 +177,22 @@ impl Stream {
     }
 
     pub(super) fn acknowledged(&mut self, rate: f32) {
-        if self.pending == 0 {
-            return;
+        if self.pending != 0 {
+            self.pending -= 1;
+            self.rate = if rate.is_nan() {
+                0.01
+            } else {
+                rate.clamp(0.01, 64.)
+            };
+            if self.pending == 0 {
+                self.quota = 1.;
+            }
+            self.limit = 10;
         }
-        self.pending -= 1;
-        self.rate = if rate.is_nan() {
-            0.01
-        } else {
-            rate.clamp(0.01, 64.)
-        };
-        if self.pending == 0 {
-            self.quota = 1.;
+        if self.pending < self.limit {
+            self.blocked_since = None;
+            self.last_stall_warn = None;
         }
-        self.limit = 10;
     }
 
     pub(super) fn sent_batch(&mut self) {
@@ -195,6 +219,8 @@ impl Stream {
             rate: self.rate,
             pending: self.pending,
             limit: self.limit,
+            blocked_since: self.blocked_since,
+            last_stall_warn: self.last_stall_warn,
             compression: self.compression,
             ..Self::default()
         };
@@ -251,7 +277,6 @@ impl Stream {
             for z in center.z - r..=center.z + r {
                 let p = ChunkPos::new(x, z);
                 if outer(p)
-                    && self.can_retry(p)
                     && self.sent.get(&p).is_none_or(|stamp| stamp.changed(p))
                     && !self.ready.iter().any(|(_, column)| column.pos == p)
                 {
@@ -275,10 +300,11 @@ impl Stream {
         };
         self.jobs.sort_by_cached_key(job_priority);
         if let Some(near) = pending.iter().copied().find(|&p| {
-            !self
-                .jobs
-                .iter()
-                .any(|job| job.center == load.tile(p) || job.wanted.contains(&p))
+            self.can_retry(p)
+                && !self
+                    .jobs
+                    .iter()
+                    .any(|job| job.center == load.tile(p) || job.wanted.contains(&p))
         }) {
             while self.jobs.len() > MAX_IN_FLIGHT_JOBS / 2
                 && job_priority(self.jobs.last().unwrap()) > priority(near)
@@ -308,16 +334,52 @@ impl Stream {
     fn can_retry(&self, pos: ChunkPos) -> bool {
         self.failures
             .get(&pos)
-            .is_none_or(|&n| n < MAX_COLUMN_ATTEMPTS)
+            .is_none_or(|&(_, until)| Instant::now() >= until)
     }
 
     fn retry_column(&mut self, pos: ChunkPos) {
-        let retry = record_failure(&mut self.failures, pos);
-        self.waiting.retain(|&p| p != pos);
-        if retry {
+        record_failure(&mut self.failures, pos);
+        if !self.waiting.contains(&pos) {
             self.waiting.push_back(pos);
         }
         self.refill = true;
+    }
+
+    fn batch_blocked(&mut self) -> bool {
+        if self.pending >= self.limit {
+            let since = *self.blocked_since.get_or_insert_with(Instant::now);
+            let elapsed = since.elapsed();
+            if elapsed >= Duration::from_secs(5)
+                && self
+                    .last_stall_warn
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(5))
+            {
+                self.last_stall_warn = Some(Instant::now());
+                crate::util_runtime::eventlog::log_error(&format!(
+                    "[WARN] Chunk stream stalled waiting for batch ACK: pending={}/{} ready={} waiting={} jobs={} blocked={}s",
+                    self.pending,
+                    self.limit,
+                    self.ready.len(),
+                    self.waiting.len(),
+                    self.jobs.len(),
+                    elapsed.as_secs()
+                ));
+            }
+            if elapsed >= Duration::from_secs(10) {
+                self.pending = self.pending.saturating_sub(1);
+                self.blocked_since = (self.pending >= self.limit).then(Instant::now);
+                crate::util_runtime::eventlog::log_error(&format!(
+                    "[WARN] Recovering stalled chunk batch window (pending -> {}/{})",
+                    self.pending, self.limit
+                ));
+            }
+        }
+        let blocked = self.pending >= self.limit;
+        if !blocked {
+            self.blocked_since = None;
+            self.last_stall_warn = None;
+        }
+        blocked
     }
 
     fn poll(
@@ -327,6 +389,7 @@ impl Stream {
         send_rate: f64,
         generate: bool,
     ) -> io::Result<usize> {
+        let blocked = self.batch_blocked();
         let Some((center, radius, load)) = self.location else {
             return Ok(0);
         };
@@ -335,7 +398,6 @@ impl Stream {
         if !generate {
             self.jobs.retain(|job| !job.generate);
         }
-        let blocked = self.pending >= self.limit;
         let next_tick = self.last_tick != Some(tick);
         if next_tick {
             self.last_tick = Some(tick);
@@ -355,7 +417,11 @@ impl Stream {
             let columns = match result {
                 Ok(Some(columns)) => columns,
                 Err(error) => {
-                    report_terrain_error("Preparing outer terrain tile", &error);
+                    report_terrain_error_at(
+                        "Preparing outer terrain tile",
+                        Some(job.center),
+                        &error,
+                    );
                     for pos in job.wanted.iter().copied().filter(|&p| outer(p)) {
                         self.retry_column(pos);
                     }
@@ -369,7 +435,11 @@ impl Stream {
                     continue;
                 }
                 if let Some(error) = column.encoding_error() {
-                    report_terrain_error("Encoding outer terrain column", error);
+                    report_terrain_error_at(
+                        "Encoding outer terrain column",
+                        Some(column.pos),
+                        error,
+                    );
                     self.retry_column(column.pos);
                     continue;
                 }
@@ -425,6 +495,7 @@ impl Stream {
             return Vec::new();
         }
         self.last_delta_tick = Some(tick);
+        let now = Instant::now();
         let mut edits = Vec::new();
         let mut stale = Vec::new();
         for (&pos, stamp) in &mut self.sent {
@@ -436,7 +507,7 @@ impl Stream {
                 None if self
                     .failures
                     .get(&pos)
-                    .is_none_or(|&n| n < MAX_COLUMN_ATTEMPTS)
+                    .is_none_or(|&(_, until)| until <= now)
                     && !self.waiting.contains(&pos)
                     && !self.ready.iter().any(|(_, column)| column.pos == pos) =>
                 {
@@ -466,7 +537,7 @@ impl Stream {
                 Ok(None) => return Vec::new(),
                 Ok(Some(columns)) => columns,
                 Err(error) => {
-                    report_terrain_error("Preparing outer light", &error);
+                    report_terrain_error_at("Preparing outer light", Some(job.center), &error);
                     for &pos in job.wanted.iter() {
                         record_failure(&mut self.light_failures, pos);
                     }
@@ -489,10 +560,11 @@ impl Stream {
                 })
                 .collect();
         }
+        let now = Instant::now();
         let due = |pos, stamp: &Stamp| {
             self.light_failures
                 .get(&pos)
-                .is_none_or(|&n| n < MAX_COLUMN_ATTEMPTS)
+                .is_none_or(|&(_, until)| until <= now)
                 .then(|| stamp.light_due(pos, tick))
                 .flatten()
         };
@@ -505,7 +577,7 @@ impl Stream {
             match world.request_outer_light(tile, wanted.clone()) {
                 Ok(job) => self.light_job = job,
                 Err(error) => {
-                    report_terrain_error("Queueing outer light", &error);
+                    report_terrain_error_at("Queueing outer light", Some(tile), &error);
                     for pos in wanted {
                         record_failure(&mut self.light_failures, pos);
                     }
@@ -525,7 +597,7 @@ impl Stream {
         let active: HashSet<_> = self.jobs.iter().map(|job| job.center).collect();
         let claimed: HashSet<_> = self.jobs.iter().flat_map(|job| job.wanted.iter()).collect();
         let mut seen = active;
-        let available = |p| !claimed.contains(p);
+        let available = |&p: &ChunkPos| !claimed.contains(&p) && self.can_retry(p);
         let mut candidates = self
             .waiting
             .iter()
@@ -560,7 +632,7 @@ impl Stream {
                 Ok(Some(job)) => self.jobs.push(job),
                 Ok(None) => break,
                 Err(error) => {
-                    report_terrain_error("Queueing outer terrain", &error);
+                    report_terrain_error_at("Queueing outer terrain", Some(tile), &error);
                     for pos in columns {
                         self.retry_column(pos);
                     }
@@ -580,6 +652,7 @@ impl Session<'_> {
         &mut self,
         chunks: &[Arc<crate::chunk::ChunkData>],
     ) -> io::Result<()> {
+        self.publish_stream_diagnostics();
         // The foreground window already owns its columns. Send it as one
         // batch before player setup, independently of the outer loader's budget.
         self.relight(chunks)?;
@@ -644,6 +717,31 @@ impl Session<'_> {
     }
 
     pub(super) fn stream_terrain(&mut self) -> io::Result<()> {
+        let result = self.deliver_stream_terrain();
+        self.publish_stream_diagnostics();
+        result
+    }
+
+    fn publish_stream_diagnostics(&self) {
+        let center = self.view.anchor();
+        self.slot.publish_stream_diagnostics(StreamDiagnostics {
+            chunk_x: center.x,
+            chunk_z: center.z,
+            sent: self.stream.sent.len(),
+            waiting: self.stream.waiting.len(),
+            jobs: self.stream.jobs.len(),
+            ready: self.stream.ready.len(),
+            pending: self.stream.pending,
+            limit: self.stream.limit,
+            blocked_secs: self
+                .stream
+                .blocked_since
+                .map_or(0, |since| since.elapsed().as_secs()),
+            failed: self.stream.failures.len() + self.stream.light_failures.len(),
+        });
+    }
+
+    fn deliver_stream_terrain(&mut self) -> io::Result<()> {
         let Some(mounted) = self.worlds.and_then(|w| w.get(self.world.dimension())) else {
             return Ok(());
         };
@@ -666,7 +764,7 @@ impl Session<'_> {
                     }
                 }
                 Err(error) => {
-                    report_terrain_error("Preparing outer block update", &error);
+                    report_terrain_error_at("Preparing outer block update", Some(pos), &error);
                     stale.insert(pos);
                     self.stream.sent.get_mut(&pos).unwrap().invalidate();
                 }
@@ -695,7 +793,7 @@ impl Session<'_> {
                 let frame = (|| {
                     let bypass = *bypass
                         .as_ref()
-                        .map_err(|error| io::Error::from(error.kind()))?;
+                        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
                     if startup {
                         if let Some(frame) = column.prepared_frame() {
                             return Ok(frame);
@@ -709,7 +807,7 @@ impl Session<'_> {
                         .entry(center)
                         .or_insert_with(|| self.world.terrain_snapshots(center))
                         .as_ref()
-                        .map_err(|error| io::Error::from(error.kind()))?;
+                        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
                     let (frame, revision) =
                         self.prepare_reloaded_column(pos, inputs, controller.as_deref(), bypass)?;
                     column.stamp.set_block_revision(revision);
@@ -721,7 +819,7 @@ impl Session<'_> {
                         prepared.push((column, frame));
                     }
                     Err(error) => {
-                        report_terrain_error("Preparing outer chunk frame", &error);
+                        report_terrain_error_at("Preparing outer chunk frame", Some(pos), &error);
                         self.stream.retry_column(pos);
                     }
                 }
@@ -748,6 +846,82 @@ impl Session<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn stream_active_false_when_blocked_without_jobs() {
+        let pos = ChunkPos::new(4, 0);
+        let mut stream = Stream::default();
+        stream.waiting.push_back(pos);
+        assert!(stream.active());
+        stream.sent_batch();
+        assert!(!stream.active());
+
+        let (job, _reply) = Job::test_channel(pos, vec![pos]);
+        stream.jobs.push(job);
+        assert!(stream.active());
+        stream.jobs.clear();
+        stream.acknowledged(1.);
+        assert!(stream.active());
+    }
+
+    #[test]
+    fn stream_recovers_after_backoff_without_permanent_blacklist() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let world = Arc::new(world);
+        let center = ChunkPos::new(0, 0);
+        let pos = ChunkPos::new(4, 0);
+        let (view, _) = world.watch(center)?;
+        let load = view.load_bounds(8);
+        let mut stream = Stream::default();
+
+        for (index, millis) in [250, 1_000, 2_000, 5_000, 5_000].into_iter().enumerate() {
+            let before = Instant::now();
+            stream.retry_column(pos);
+            let (attempt, until) = stream.failures[&pos];
+            assert_eq!(usize::from(attempt), index + 1);
+            assert!(until >= before + Duration::from_millis(millis));
+            assert_eq!(stream.waiting.iter().copied().collect::<Vec<_>>(), [pos]);
+            stream.failures.get_mut(&pos).unwrap().1 = Instant::now() + Duration::from_secs(60);
+            stream.fill_pipeline(&world, load, true)?;
+            assert!(stream.jobs.is_empty());
+            assert!(!stream.active());
+            stream.failures.get_mut(&pos).unwrap().1 = Instant::now();
+            assert!(stream.active());
+        }
+        stream.fill_pipeline(&world, load, true)?;
+        assert_eq!(stream.jobs.len(), 1);
+        assert!(stream.jobs[0].wanted.contains(&pos));
+        drop((stream, view));
+        world.stop_streaming()?;
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn stream_ack_stall_recovery_decays_pending() {
+        let mut stream = Stream {
+            pending: 2,
+            blocked_since: Instant::now().checked_sub(Duration::from_secs(11)),
+            ..Stream::default()
+        };
+        assert!(stream.batch_blocked());
+        assert_eq!(stream.pending, 1);
+        assert!(stream.blocked_since.is_some());
+        assert!(stream.batch_blocked());
+        assert_eq!(stream.pending, 1);
+
+        stream.blocked_since = Instant::now().checked_sub(Duration::from_secs(11));
+        assert!(!stream.batch_blocked());
+        assert_eq!(stream.pending, 0);
+        assert!(stream.blocked_since.is_none());
+        assert!(stream.last_stall_warn.is_none());
+    }
+}
 
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]

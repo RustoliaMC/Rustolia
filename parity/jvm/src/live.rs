@@ -356,6 +356,7 @@ impl Frame {
 }
 
 pub(super) struct LiveAccess {
+    pub(super) status: Arc<dyn Fn() -> String + Send + Sync>,
     pub(super) world: WorldAccess,
     worlds: [Option<WorldAccess>; 3],
     pub(super) unload: rustolia::play::WorldUnloadAccess,
@@ -1073,6 +1074,7 @@ pub(super) fn register_server(
 ) -> Option<crate::plugins::Registration> {
     register_live(
         LiveAccess {
+            status: server.status_reporter(),
             world: server.world_access(),
             worlds: dimensions::mounts(server),
             unload: server.world_unload_access(),
@@ -1271,6 +1273,30 @@ pub extern "C" fn rustolia_live_world_block_get(dimension: i32, x: i32, y: i32, 
                 i32::try_from(registry.block_id(chunk.block(x, y, z)?)?).ok()
             },
         )
+    })
+}
+
+/// Copy the live status report as UTF-8 without a trailing NUL.
+///
+/// # Safety
+/// `buffer` must point to `capacity` writable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_live_status(buffer: *mut u8, capacity: i32) -> i32 {
+    ffi(|| {
+        let capacity = usize::try_from(capacity).ok()?;
+        if buffer.is_null() || capacity == 0 {
+            return None;
+        }
+        let live = live_access()?;
+        let report = (live.status)();
+        if report.is_empty() {
+            return None;
+        }
+        let length = report.floor_char_boundary(capacity.min(report.len()));
+        // SAFETY: the caller lends a writable buffer and length is bounded by capacity.
+        let output = unsafe { std::slice::from_raw_parts_mut(buffer, length) };
+        output.copy_from_slice(&report.as_bytes()[..length]);
+        i32::try_from(length).ok()
     })
 }
 

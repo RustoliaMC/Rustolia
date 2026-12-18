@@ -1309,11 +1309,48 @@ impl Player {
         // Announce loading only after the join hook.
         self.client_load.notify(session.slot)?;
         self.confirm_pose(session.world);
+        let center = self.pose.chunk();
+        let message = format!(
+            "[INFO] Player {} joined {} at chunk ({}, {})",
+            session.slot.name,
+            session.world.dimension().id(),
+            center.x,
+            center.z
+        );
+        println!("{message}");
+        crate::util_runtime::eventlog::log_line(&message);
         Ok(())
     }
 }
 
 pub(super) fn run(
+    client: ConfiguredClient<'_, transport::Transport>,
+    profile: &Profile,
+    destination: &dimensions::Mounted,
+    registry: &RegistrySnapshot,
+    slot: &Slot,
+    runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
+    saved: Option<crate::player_data::PlayerData>,
+) -> io::Result<()> {
+    let result = run_session(client, profile, destination, registry, slot, runtime, saved);
+    match &result {
+        Ok(()) => {
+            let message = format!(
+                "[INFO] Player {} disconnected: connection closed",
+                profile.name
+            );
+            println!("{message}");
+            crate::util_runtime::eventlog::log_line(&message);
+        }
+        Err(error) => crate::util_runtime::eventlog::log_error(&format!(
+            "[INFO] Player {} disconnected: {error}",
+            profile.name
+        )),
+    }
+    result
+}
+
+fn run_session(
     client: ConfiguredClient<'_, transport::Transport>,
     profile: &Profile,
     destination: &dimensions::Mounted,
@@ -1573,11 +1610,11 @@ pub(super) fn run(
                     .and_then(|()| player.save_plugin_profile(&world.players, &mut data, registry));
                 match profile {
                     Ok(()) => slot.notify_saved(false),
-                    Err(error) => eprintln!("Periodic player autosave failed: {error}"),
+                    Err(error) => crate::util_runtime::eventlog::log_error(&format!(
+                        "[WARN] Periodic player autosave failed: {error}"
+                    )),
                 }
-                if let Err(error) = world.save_chunks() {
-                    eprintln!("Periodic chunk autosave failed: {error}");
-                }
+                world.trigger_background_autosave();
                 last_save = Instant::now();
             }
             // End credits keep a live connection and a pinned view while
