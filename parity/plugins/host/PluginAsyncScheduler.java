@@ -31,7 +31,7 @@ final class PluginAsyncScheduler implements AsyncScheduler, AutoCloseable {
     private boolean closed;
 
     PluginAsyncScheduler() {
-        this(MAX_WORKERS, 4096, 512);
+        this(MAX_WORKERS, 32768, 8192);
     }
 
     PluginAsyncScheduler(int threads, int capacity, int perPlugin) {
