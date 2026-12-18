@@ -164,7 +164,7 @@ pub(crate) fn relative(path: &Path) -> io::Result<&str> {
     Ok(text)
 }
 
-pub(crate) fn checked_path(root: &Path, path: &Path, create: bool) -> io::Result<PathBuf> {
+pub fn checked_path(root: &Path, path: &Path, create: bool) -> io::Result<PathBuf> {
     relative(path)?;
     let mut current = root.to_owned();
     let mut parts = path.components().peekable();
@@ -201,7 +201,7 @@ pub(crate) fn checked_path(root: &Path, path: &Path, create: bool) -> io::Result
     Ok(current)
 }
 
-pub(crate) fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(
         path.parent()
             .ok_or_else(|| invalid("missing output directory"))?,

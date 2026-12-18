@@ -504,3 +504,156 @@ impl Goal for ZombieAttackGoal {
         ));
     }
 }
+
+#[derive(Default)]
+pub struct BreakDoorGoal {
+    door: DoorInteractGoal,
+    ticks: u32,
+    stage: Option<u8>,
+}
+
+impl BreakDoorGoal {
+    const DURATION: u32 = 240;
+
+    fn valid(&self, cx: &Context<'_>) -> bool {
+        let Some(pos) = self.door.door_position() else {
+            return false;
+        };
+        let block = cx.world.block(pos);
+        block.wooden_door
+            && block.door_open == Some(false)
+            && cx.world.hard_difficulty()
+            && cx.world.mob_griefing()
+            && distance_sq(cx.agent.body.pos, super::super::util::center(pos)) < 4.
+    }
+}
+
+impl Goal for BreakDoorGoal {
+    fn can_use(&mut self, cx: &mut Context<'_>) -> bool {
+        self.door.can_use(cx) && self.valid(cx)
+    }
+    fn can_continue_to_use(&mut self, cx: &mut Context<'_>) -> bool {
+        self.ticks < Self::DURATION && self.valid(cx)
+    }
+    fn requires_update_every_tick(&self) -> bool {
+        true
+    }
+    fn start(&mut self, cx: &mut Context<'_>) {
+        self.door.start(cx);
+        self.ticks = 0;
+        self.stage = None;
+    }
+    fn tick(&mut self, cx: &mut Context<'_>) {
+        if !self.can_continue_to_use(cx) {
+            return;
+        }
+        self.door.tick(cx);
+        let pos = self.door.door;
+        if cx.random.bounded(20) == 0 {
+            cx.effect(Effect::HitDoor(pos));
+        }
+        self.ticks += 1;
+        let stage = ((self.ticks * 10 / Self::DURATION).min(9)) as u8;
+        if self.stage != Some(stage) {
+            self.stage = Some(stage);
+            cx.effect(Effect::DoorCracks(pos, self.stage));
+        }
+        if self.ticks == Self::DURATION {
+            cx.effect(Effect::BreakDoor(pos));
+        }
+    }
+    fn stop(&mut self, cx: &mut Context<'_>) {
+        cx.effect(Effect::DoorCracks(self.door.door, None));
+    }
+}
+
+pub struct TemptGoal {
+    speed: f64,
+    sensor: super::super::sensing::TemptingSensor,
+    pub can_scare: bool,
+    target: Option<EntityId>,
+    watched_pos: Vec3,
+    rotation: [f32; 2],
+    calm_until: i64,
+}
+
+impl TemptGoal {
+    pub fn new(speed: f64, item: impl Fn(&Item) -> bool + 'static, can_scare: bool) -> Self {
+        Self {
+            speed,
+            sensor: super::super::sensing::TemptingSensor::new(item),
+            can_scare,
+            target: None,
+            watched_pos: [0.; 3],
+            rotation: [0.; 2],
+            calm_until: i64::MIN,
+        }
+    }
+    fn watch(&mut self, cx: &Context<'_>, player: &Entity) {
+        self.target = Some(player.id);
+        self.watched_pos = player.pos;
+        self.rotation = cx.world.rotation(player);
+    }
+}
+
+impl Goal for TemptGoal {
+    fn flags(&self) -> Flags {
+        MOVE_LOOK
+    }
+    fn can_use(&mut self, cx: &mut Context<'_>) -> bool {
+        if cx.world.game_time() < self.calm_until {
+            return false;
+        }
+        let Some(player) = self.sensor.nearest(cx) else {
+            return false;
+        };
+        self.watch(cx, &player);
+        true
+    }
+    fn can_continue_to_use(&mut self, cx: &mut Context<'_>) -> bool {
+        if self.can_scare {
+            let Some(player) = cx.entity(self.target) else {
+                return false;
+            };
+            let rotation = cx.world.rotation(&player);
+            if cx.agent.body.distance_sq(&player) < 36. {
+                if distance_sq(player.pos, self.watched_pos) > 0.1_f64.powi(2)
+                    || (rotation[0] - self.rotation[0]).abs() > 5.
+                    || (rotation[1] - self.rotation[1]).abs() > 5.
+                {
+                    return false;
+                }
+            } else {
+                self.watched_pos = player.pos;
+            }
+            self.rotation = rotation;
+        }
+        let Some(player) = self.sensor.nearest(cx) else {
+            return false;
+        };
+        if Some(player.id) != self.target {
+            self.watch(cx, &player);
+        }
+        true
+    }
+    fn tick(&mut self, cx: &mut Context<'_>) {
+        let Some(player) = cx.entity(self.target) else {
+            return;
+        };
+        cx.look(
+            player.id,
+            cx.agent.head_rotation_speed + 20.,
+            cx.agent.max_head_pitch,
+        );
+        if cx.agent.body.distance_sq(&player) < 2.5 * 2.5 {
+            cx.effect(Effect::StopNavigation);
+        } else {
+            cx.navigate(player.pos, self.speed);
+        }
+    }
+    fn stop(&mut self, cx: &mut Context<'_>) {
+        self.target = None;
+        self.calm_until = cx.world.game_time().saturating_add(100);
+        cx.effect(Effect::StopNavigation);
+    }
+}

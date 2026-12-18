@@ -1,0 +1,18 @@
+[package]
+name = "rustolia-runtime-models"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+rustolia-core.workspace = true
+flate2 = "1"
+getrandom = "0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize", "serialize"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
+tempfile = "3"

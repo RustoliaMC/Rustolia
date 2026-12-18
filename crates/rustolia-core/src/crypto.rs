@@ -3,11 +3,11 @@ use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
-pub(crate) fn tls_provider() -> Arc<CryptoProvider> {
+pub fn tls_provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     // The ring provider is an explicit deployment requirement.
     #[allow(deprecated)]
@@ -16,7 +16,7 @@ pub(crate) fn tls_provider() -> Arc<CryptoProvider> {
         .clone()
 }
 
-pub(crate) fn http_tls(roots: RootCerts) -> TlsConfig {
+pub fn http_tls(roots: RootCerts) -> TlsConfig {
     TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(tls_provider())
@@ -24,7 +24,7 @@ pub(crate) fn http_tls(roots: RootCerts) -> TlsConfig {
         .build()
 }
 
-pub(crate) fn system_http_tls() -> TlsConfig {
+pub fn system_http_tls() -> TlsConfig {
     static ROOTS: OnceLock<RootCerts> = OnceLock::new();
     http_tls(ROOTS.get_or_init(system_roots).clone())
 }

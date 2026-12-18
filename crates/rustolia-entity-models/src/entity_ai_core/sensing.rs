@@ -548,13 +548,7 @@ impl TemptingSensor {
     pub fn for_animal() -> Self {
         Self::with_mob(|world, agent, item| world.is_food(agent, item))
     }
-}
-impl SensorLogic for TemptingSensor {
-    fn config_key(&self) -> &'static str {
-        "temptingsensor"
-    }
-    requires!(TEMPTING_PLAYER);
-    fn scan(&mut self, cx: &mut Context<'_>) {
+    pub(crate) fn nearest(&self, cx: &mut Context<'_>) -> Option<Entity> {
         let conditions = Targeting {
             range: f64::from(cx.agent.tempt_range as f32),
             combat: false,
@@ -575,7 +569,16 @@ impl SensorLogic for TemptingSensor {
                 .distance_sq(a)
                 .total_cmp(&cx.agent.body.distance_sq(b))
         });
-        if let Some(player) = candidates.first() {
+        candidates.into_iter().next()
+    }
+}
+impl SensorLogic for TemptingSensor {
+    fn config_key(&self) -> &'static str {
+        "temptingsensor"
+    }
+    requires!(TEMPTING_PLAYER);
+    fn scan(&mut self, cx: &mut Context<'_>) {
+        if let Some(player) = self.nearest(cx) {
             use super::world::{TargetDecision, TargetReason};
             if let TargetDecision::Set(target) =
                 cx.world

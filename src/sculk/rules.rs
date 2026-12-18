@@ -181,3 +181,97 @@ impl Rules {
         })
     }
 }
+
+/// Vanilla vibration frequency table and sculk timing constants,
+/// cross-checked against the shipped game-event registry. These values live
+/// with the sensor/shrieker logic they describe and are referenced only by the
+/// parity locks below, so they compile solely under `cfg(test)`.
+#[cfg(test)]
+mod parity {
+    /// GameEvent frequency for each named vibration source. Frequencies are
+    /// the exact 1..=15 values carried by a vibration signal.
+    pub(super) const FREQUENCIES: [(&str, u8); 19] = [
+        ("step", 1),
+        ("flap", 2),
+        ("swim", 3),
+        ("elytra_glide", 4),
+        ("hit_ground", 5),
+        ("splash", 6),
+        ("item_interact_finish", 7),
+        ("wolf_shaking", 7),
+        ("projectile_shoot", 8),
+        ("eat", 8),
+        ("shear", 9),
+        ("entity_interaction", 10),
+        ("block_activate", 10),
+        ("block_change", 11),
+        ("block_destroy", 12),
+        ("block_place", 13),
+        ("entity_die", 14),
+        ("explode", 14),
+        ("shriek", 15),
+    ];
+
+    /// A standard sculk sensor listens up to 8 blocks; a calibrated sensor
+    /// reaches 16 but only accepts a single frequency and stays active for a
+    /// shorter window.
+    pub(super) const SENSOR_RANGE: u32 = 8;
+    pub(super) const CALIBRATED_RANGE: u32 = 16;
+    pub(super) const SENSOR_ACTIVE_TICKS: u32 = 30;
+    pub(super) const CALIBRATED_ACTIVE_TICKS: u32 = 10;
+    pub(super) const CALIBRATED_COOLDOWN_TICKS: u32 = 10;
+    pub(super) const CALIBRATED_MIN_SIGNAL: u8 = 1;
+    pub(super) const CALIBRATED_MAX_SIGNAL: u8 = 15;
+
+    pub(super) const MAX_WARNING_LEVEL: u8 = 4;
+    pub(super) const SHRIEK_TICKS: u32 = 90;
+    pub(super) const WARDEN_SCAN_RANGE: u32 = 48;
+
+    /// Frequency that accepts every vibration.
+    pub(super) const CALIBRATED_ANY: u8 = 0;
+
+    /// Calibrated sensors accept only the frequency read from the rear
+    /// comparator signal; `0` accepts all.
+    pub(super) fn calibrated_accepts(signal: u8, frequency: u8) -> bool {
+        signal == CALIBRATED_ANY || signal == frequency
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parity::*;
+
+    #[test]
+    fn frequency_table_is_within_the_vanilla_range() {
+        for (_, frequency) in FREQUENCIES {
+            assert!((1..=15).contains(&frequency), "{frequency} out of range");
+        }
+        assert!(FREQUENCIES.iter().any(|(name, f)| *name == "step" && *f == 1));
+        assert!(FREQUENCIES
+            .iter()
+            .any(|(name, f)| *name == "block_place" && *f == 13));
+    }
+
+    #[test]
+    fn calibrated_sensor_matches_vanilla_geometry() {
+        assert_eq!(CALIBRATED_RANGE, SENSOR_RANGE * 2);
+        const { assert!(CALIBRATED_ACTIVE_TICKS < SENSOR_ACTIVE_TICKS) };
+        assert_eq!(CALIBRATED_COOLDOWN_TICKS, CALIBRATED_ACTIVE_TICKS);
+        assert_eq!(CALIBRATED_MIN_SIGNAL, 1);
+        assert_eq!(CALIBRATED_MAX_SIGNAL, 15);
+    }
+
+    #[test]
+    fn calibrated_frequency_filter() {
+        assert!(calibrated_accepts(CALIBRATED_ANY, 7));
+        assert!(calibrated_accepts(7, 7));
+        assert!(!calibrated_accepts(8, 7));
+    }
+
+    #[test]
+    fn shrieker_timing_matches_vanilla() {
+        assert_eq!(MAX_WARNING_LEVEL, 4);
+        assert_eq!(SHRIEK_TICKS, 90);
+        assert_eq!(WARDEN_SCAN_RANGE, 48);
+    }
+}

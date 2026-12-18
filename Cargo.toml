@@ -18,7 +18,9 @@ members = [
     "crates/rustolia-entity-models",
     "crates/rustolia-nbt",
     "crates/rustolia-plugin-api",
+    "crates/rustolia-runtime-models",
     "crates/rustolia-wasm-host",
+    "crates/rustolia-world-models",
     "examples/rust-plugins/hello-folia",
 ]
 resolver = "3"
@@ -30,7 +32,9 @@ rustolia-datafix = { path = "crates/rustolia-datafix" }
 rustolia-entity-models = { path = "crates/rustolia-entity-models" }
 rustolia-nbt = { path = "crates/rustolia-nbt" }
 rustolia-plugin-api = { path = "crates/rustolia-plugin-api" }
+rustolia-runtime-models = { path = "crates/rustolia-runtime-models" }
 rustolia-wasm-host = { path = "crates/rustolia-wasm-host" }
+rustolia-world-models = { path = "crates/rustolia-world-models" }
 
 [dependencies]
 rustolia-compat-models.workspace = true
@@ -39,7 +43,9 @@ rustolia-datafix.workspace = true
 rustolia-entity-models.workspace = true
 rustolia-nbt.workspace = true
 rustolia-plugin-api.workspace = true
+rustolia-runtime-models.workspace = true
 rustolia-wasm-host.workspace = true
+rustolia-world-models.workspace = true
 ctrlc = { version = "3.5.4", features = ["termination"] }
 flate2 = "1"
 getrandom = "0.4"

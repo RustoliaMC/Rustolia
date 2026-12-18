@@ -38,6 +38,11 @@ impl AiRandom for ScriptedRandom {
 
 #[derive(Default)]
 struct TestWorld {
+    hard: bool,
+    prevent_griefing: bool,
+    walks_on_snow: bool,
+    velocity: Vec3,
+    rotation: [f32; 2],
     entities: BTreeMap<EntityId, Entity>,
     blocks: BTreeMap<BlockPos, Block>,
     blocked: HashSet<EntityId>,
@@ -59,6 +64,21 @@ struct TestWorld {
 }
 
 impl World for TestWorld {
+    fn hard_difficulty(&self) -> bool {
+        self.hard
+    }
+    fn mob_griefing(&self) -> bool {
+        !self.prevent_griefing
+    }
+    fn can_stand_on_powder_snow(&self, _: &Agent) -> bool {
+        self.walks_on_snow
+    }
+    fn velocity(&self, _: &Entity) -> Vec3 {
+        self.velocity
+    }
+    fn rotation(&self, _: &Entity) -> [f32; 2] {
+        self.rotation
+    }
     fn entity(&self, id: EntityId) -> Option<Entity> {
         self.entities.get(&id).cloned()
     }
@@ -1277,4 +1297,277 @@ fn secondary_poi_sensor_uses_profession_blocks_and_erases_stale_sites() {
     cx.agent.secondary_poi_blocks.clear();
     sensor.scan(&mut cx);
     assert_eq!(cx.agent.brain.get(SECONDARY_JOB_SITE), None);
+}
+
+#[test]
+fn powder_snow_jump_checks_walkability_and_headroom() {
+    let mut agent = Agent {
+        in_powder_snow: true,
+        ..Default::default()
+    };
+    let mut world = TestWorld::default();
+    let mut rng = ScriptedRandom::default();
+    let mut goal = goal::ClimbOnTopOfPowderSnowGoal;
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.walks_on_snow = true;
+    world.blocks.insert(
+        [0, 1, 0],
+        Block {
+            id: "minecraft:stone".into(),
+            solid: true,
+            ..Default::default()
+        },
+    );
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.blocks.insert(
+        [0, 1, 0],
+        Block {
+            id: "minecraft:powder_snow".into(),
+            powder_snow: true,
+            ..Default::default()
+        },
+    );
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(goal.can_use(&mut cx));
+    goal.tick(&mut cx);
+    cx.agent.in_powder_snow = false;
+    assert!(!goal.can_continue_to_use(&mut cx));
+    cx.agent.was_in_powder_snow = true;
+    assert!(goal.can_use(&mut cx));
+    assert_eq!(world.effects, [Effect::Jump]);
+}
+
+#[test]
+fn leap_gates_distance_and_preserves_horizontal_momentum() {
+    let mut agent = Agent {
+        target: Some(1),
+        ..Default::default()
+    };
+    let mut world = TestWorld {
+        velocity: [0.5, 2., -0.5],
+        ..Default::default()
+    };
+    let mut rng = ScriptedRandom {
+        ints: [1, 0, 0].into(),
+        ..Default::default()
+    };
+    let mut goal = goal::LeapAtTargetGoal::new(0.5);
+    for (x, allowed) in [
+        (1.99, false),
+        (4.01, false),
+        (2., false),
+        (2., true),
+        (4., true),
+    ] {
+        world.entities.insert(1, entity(1, "player", [x, 0., 0.]));
+        assert_eq!(
+            goal.can_use(&mut context(&mut agent, &mut world, &mut rng)),
+            allowed
+        );
+    }
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    goal.start(&mut cx);
+    cx.agent.on_ground = false;
+    assert!(goal.can_continue_to_use(&mut cx));
+    assert!(!goal.can_use(&mut cx));
+    cx.agent.on_ground = true;
+    assert!(!goal.can_continue_to_use(&mut cx));
+    cx.agent.body.controlling_passenger = Some(2);
+    assert!(!goal.can_use(&mut cx));
+    assert_eq!(world.effects, [Effect::SetVelocity([0.5, 0.5, -0.1])]);
+    assert_eq!(rng.calls, [3, 3, 3]);
+}
+
+#[test]
+fn crossbow_waits_for_sight_draws_aims_and_fires_once() {
+    let mut agent = Agent {
+        target: Some(1),
+        ..Default::default()
+    };
+    agent.body.off_hand.id = "minecraft:crossbow".into();
+    let mut world = TestWorld::default();
+    world.entities.insert(1, entity(1, "player", [5., 0., 0.]));
+    let mut rng = ScriptedRandom {
+        ints: [0, 0].into(),
+        ..Default::default()
+    };
+    let mut goal = goal::RangedCrossbowAttackGoal::new(1., 8.);
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(goal.can_use(&mut cx));
+    goal.start(&mut cx);
+    for _ in 0..4 {
+        goal.tick(&mut cx);
+    }
+    assert!(!cx.agent.using_item);
+    goal.tick(&mut cx);
+    assert!(cx.agent.using_item);
+    for _ in 0..24 {
+        goal.tick(&mut cx);
+    }
+    assert!(cx.agent.using_item);
+    goal.tick(&mut cx);
+    assert!(!cx.agent.using_item);
+    assert!(
+        world
+            .effects
+            .contains(&Effect::LoadCrossbow { off_hand: true })
+    );
+    for _ in 0..20 {
+        goal.tick(&mut context(&mut agent, &mut world, &mut rng));
+    }
+    world.blocked.insert(1);
+    goal.tick(&mut context(&mut agent, &mut world, &mut rng));
+    let shot = Effect::FireCrossbow {
+        target: 1,
+        off_hand: true,
+        speed: 1.6,
+    };
+    assert!(!world.effects.contains(&shot));
+    assert!(
+        world
+            .effects
+            .contains(&Effect::Navigate(Destination::Entity(1), 0.5))
+    );
+    world.blocked.clear();
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    goal.tick(&mut cx);
+    goal.tick(&mut cx);
+    goal.stop(&mut cx);
+    assert_eq!(world.effects.iter().filter(|e| **e == shot).count(), 1);
+    assert_eq!(agent.target, None);
+    assert_eq!(rng.calls, [21, 20, 21]);
+}
+
+#[test]
+fn crossbow_interrupted_draw_cancels_and_requires_weapon() {
+    let mut agent = Agent {
+        target: Some(1),
+        ..Default::default()
+    };
+    let mut world = TestWorld::default();
+    world.entities.insert(1, entity(1, "player", [3., 0., 0.]));
+    let mut rng = ScriptedRandom::default();
+    let mut goal = goal::RangedCrossbowAttackGoal::new(1., 8.);
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(!goal.can_use(&mut cx));
+    cx.agent.body.main_hand.id = "minecraft:crossbow".into();
+    assert!(goal.can_use(&mut cx));
+    goal.start(&mut cx);
+    for _ in 0..5 {
+        goal.tick(&mut cx);
+    }
+    cx.agent.using_item = false;
+    goal.tick(&mut cx);
+    cx.agent.body.main_hand = Item::default();
+    assert!(!goal.can_continue_to_use(&mut cx));
+    assert!(world.effects.contains(&Effect::ChargeCrossbow {
+        off_hand: false,
+        active: false
+    }));
+}
+
+#[test]
+fn door_breaking_obeys_rules_and_emits_each_crack_once() {
+    let pos = [0, 1, 0];
+    let mut agent = Agent {
+        horizontal_collision: true,
+        path: Some(Path {
+            nodes: vec![[0; 3]],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut world = TestWorld::default();
+    world.blocks.insert(
+        pos,
+        Block {
+            wooden_door: true,
+            door_open: Some(false),
+            ..Default::default()
+        },
+    );
+    let mut rng = ScriptedRandom {
+        ints: [0].into(),
+        ..Default::default()
+    };
+    let mut goal = goal::BreakDoorGoal::default();
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.hard = true;
+    world.prevent_griefing = true;
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.prevent_griefing = false;
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(goal.can_use(&mut cx));
+    goal.start(&mut cx);
+    for _ in 0..239 {
+        goal.tick(&mut cx);
+    }
+    assert!(!world.effects.contains(&Effect::BreakDoor(pos)));
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    goal.tick(&mut cx);
+    assert!(!goal.can_continue_to_use(&mut cx));
+    goal.stop(&mut cx);
+    let mut expected = vec![Effect::HitDoor(pos)];
+    expected.extend((0..10).map(|stage| Effect::DoorCracks(pos, Some(stage))));
+    expected.extend([Effect::BreakDoor(pos), Effect::DoorCracks(pos, None)]);
+    assert_eq!(world.effects, expected);
+    world.blocks.get_mut(&pos).unwrap().door_open = Some(true);
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+}
+
+#[test]
+fn temptation_uses_either_hand_range_and_elapsed_cooldown() {
+    let mut agent = Agent::default();
+    let mut world = TestWorld::default();
+    let mut rng = ScriptedRandom::default();
+    let mut player = entity(1, "player", [10.01, 0., 0.]);
+    player.off_hand.id = "minecraft:cod".into();
+    world.entities.insert(1, player);
+    world.blocked.insert(1);
+    let mut goal = goal::TemptGoal::new(1.2, |i| i.id == "minecraft:cod", true);
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.entities.get_mut(&1).unwrap().pos[0] = 10.;
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(goal.can_use(&mut cx));
+    goal.start(&mut cx);
+    goal.tick(&mut cx);
+    assert!(
+        world
+            .effects
+            .contains(&Effect::Navigate(Destination::Position([10., 0., 0.]), 1.2))
+    );
+    world.entities.get_mut(&1).unwrap().pos[0] = 6.;
+    assert!(goal.can_continue_to_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.entities.get_mut(&1).unwrap().pos[0] = 5.8;
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(!goal.can_continue_to_use(&mut cx));
+    goal.stop(&mut cx);
+    world.time = 99;
+    assert!(!goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.time = 100;
+    assert!(goal.can_use(&mut context(&mut agent, &mut world, &mut rng)));
+}
+
+#[test]
+fn temptation_scare_checks_rotation_only_for_skittish_mobs() {
+    let mut agent = Agent::default();
+    let mut world = TestWorld::default();
+    let mut rng = ScriptedRandom::default();
+    let mut player = entity(1, "player", [2., 0., 0.]);
+    player.main_hand.id = "minecraft:salmon".into();
+    world.entities.insert(1, player);
+    let mut goal = goal::TemptGoal::new(1., |i| i.id == "minecraft:salmon", true);
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(goal.can_use(&mut cx));
+    goal.tick(&mut cx);
+    assert_eq!(world.effects.last(), Some(&Effect::StopNavigation));
+    world.rotation = [5., 5.];
+    assert!(goal.can_continue_to_use(&mut context(&mut agent, &mut world, &mut rng)));
+    world.rotation = [5., 10.1];
+    let mut cx = context(&mut agent, &mut world, &mut rng);
+    assert!(!goal.can_continue_to_use(&mut cx));
+    goal.can_scare = false;
+    assert!(goal.can_continue_to_use(&mut cx));
+    world.entities.get_mut(&1).unwrap().main_hand = Item::default();
+    assert!(!goal.can_continue_to_use(&mut context(&mut agent, &mut world, &mut rng)));
 }
