@@ -2,9 +2,18 @@
 interface scoreboard {
     use types.{uuid, error};
     use text.{text-component};
+    record team-options {
+        color: option<string>, prefix: option<text-component>, suffix: option<text-component>,
+        friendly-fire: bool, see-friendly-invisibles: bool,
+        nametag-visibility: string, collision-rule: string,
+    }
     assign: func(player: uuid, board: string) -> result<_, error>;
     objective: func(board: string, name: string, title: text-component) -> result<_, error>;
+    set-display-slot: func(board: string, objective: string, slot: string) -> result<_, error>;
     set-score: func(board: string, objective: string, entry: string, score: s32) -> result<_, error>;
+    reset-score: func(board: string, objective: string, entry: string) -> result<_, error>;
+    clear-objective: func(board: string, objective: string) -> result<_, error>;
     team: func(board: string, name: string, members: list<string>) -> result<_, error>;
+    configure-team: func(board: string, name: string, options: team-options, members: list<string>) -> result<_, error>;
     remove: func(board: string) -> result<_, error>;
 }

@@ -37,7 +37,9 @@ use std::{
 };
 
 mod gameplay;
+mod hud;
 mod live_imports;
+mod menus;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -444,6 +446,8 @@ pub struct WasmPluginManager {
     plugins: Vec<Plugin>,
     live: Arc<LiveServer>,
     pool: Arc<AsyncPool>,
+    hud: Arc<hud::HudState>,
+    menus: Arc<menus::MenuRegistry>,
 }
 
 /// Check for regular top-level components before allocating an engine, store
@@ -475,6 +479,8 @@ impl WasmPluginManager {
             plugins: Vec::new(),
             live: Arc::new(live),
             pool: Arc::default(),
+            hud: Arc::new(hud::HudState::default()),
+            menus: Arc::new(menus::MenuRegistry::default()),
         };
         let metadata = Arc::new(
             candidates
@@ -505,6 +511,8 @@ impl WasmPluginManager {
                 live: manager.live.clone(),
                 metadata: Arc::clone(&metadata),
                 pool: manager.pool.clone(),
+                hud: Arc::clone(&manager.hud),
+                menus: Arc::clone(&manager.menus),
                 store: store_ref.clone(),
                 registrations: Arc::clone(&registrations),
                 enabled: enabled.clone(),
@@ -637,7 +645,16 @@ impl WasmPluginManager {
                 store.backend_mut().visible_player = join;
                 store.backend_mut().terrain_event = matches!(
                     kind,
-                    EventKind::BlockBreak | EventKind::BlockPlace | EventKind::PlayerInteract
+                    EventKind::BlockBreak
+                        | EventKind::BlockPlace
+                        | EventKind::PlayerInteract
+                        | EventKind::ProjectileHit
+                        | EventKind::EntityExplode
+                        | EventKind::BlockExplode
+                        | EventKind::PlayerBucketEmpty
+                        | EventKind::PlayerBucketFill
+                        | EventKind::BlockPistonExtend
+                        | EventKind::BlockPistonRetract
                 );
                 let result = store.event(&listener, &mut input);
                 store.backend_mut().visible_player = None;
@@ -1011,6 +1028,8 @@ struct Backend {
     name: String,
     live: Arc<LiveServer>,
     metadata: Arc<Vec<abi::types::PluginMeta>>,
+    pub(super) hud: Arc<hud::HudState>,
+    pub(super) menus: Arc<menus::MenuRegistry>,
     pool: Arc<AsyncPool>,
     store: Arc<OnceLock<Weak<Store>>>,
     registrations: Arc<Mutex<Registrations>>,
@@ -1377,22 +1396,7 @@ impl abi::events::Host for Backend {
         ignore_cancelled: bool,
         handler: u64,
     ) -> Result<(), Error> {
-        if !matches!(
-            kind,
-            EventKind::PlayerJoin
-                | EventKind::PlayerQuit
-                | EventKind::WorldLoad
-                | EventKind::ServerReady
-                | EventKind::ServerCommand
-                | EventKind::PlayerChat
-                | EventKind::PlayerCommandPreprocess
-                | EventKind::BlockBreak
-                | EventKind::BlockPlace
-                | EventKind::PlayerInteract
-                | EventKind::EntityDamage
-                | EventKind::PlayerMove
-                | EventKind::EntityDeath
-        ) {
+        if matches!(kind, EventKind::ChunkLoad | EventKind::ChunkUnload) {
             return Err(unavailable());
         }
         let mut registrations = self.registrations.lock().unwrap();
@@ -1597,6 +1601,70 @@ impl abi::world::Host for Backend {
     ) -> Result<(), Error> {
         self.live.set_block(id, state, physics)
     }
+    fn set_blocks(
+        &mut self,
+        id: Uuid,
+        states: Vec<abi::block::BlockState>,
+        physics: bool,
+    ) -> Result<u32, Error> {
+        if states.len() > 4096 {
+            return Err(invalid("block batch exceeds 4096 entries"));
+        }
+        let world = &self.live.world(id)?.access;
+        let scheduler = world.scheduler();
+        if states
+            .iter()
+            .any(|state| !scheduler.owns(ChunkPos::new(state.pos.x >> 4, state.pos.z >> 4)))
+        {
+            return Err(Error::WrongRegion);
+        }
+        // WorldAccess only publishes the edited cells and manages their block entities.
+        if physics {
+            return Err(Error::Unavailable(
+                "block physics updates are unavailable".into(),
+            ));
+        }
+
+        let mut edits = Vec::with_capacity(states.len());
+        for state in states {
+            let abi::types::BlockPos { x, y, z } = state.pos;
+            if !(-30_000_000..30_000_000).contains(&x)
+                || !(-30_000_000..30_000_000).contains(&z)
+                || !world.dimension().build_range().contains(&y)
+            {
+                return Err(invalid("block position out of bounds"));
+            }
+            let chunk = world
+                .owned_chunk(ChunkPos::new(x >> 4, z >> 4))
+                .ok_or_else(unavailable)?;
+            chunk.block(x, y, z).ok_or_else(unavailable)?;
+            let name = live_imports::identifier(state.material)?;
+            let properties: Vec<_> = state
+                .properties
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            let registry = &self.live.registry;
+            let state_id = if properties.is_empty() {
+                registry.default_block_state(&name)
+            } else {
+                registry.block_state_id(&name, &properties)
+            }
+            .ok_or_else(|| invalid("unknown block state or invalid properties"))?;
+            edits.push(([x, y, z], state_id));
+        }
+
+        let mut applied = 0;
+        for (pos, state) in edits {
+            match world.plugin_set_block(pos, state) {
+                Ok(true) => applied += 1,
+                Ok(false) => {}
+                Err(PluginBlockError::Unavailable) if applied > 0 => return Ok(applied),
+                Err(error) => return Err(block_error(error)),
+            }
+        }
+        Ok(applied)
+    }
     fn get_highest_block_y(&mut self, id: Uuid, x: i32, z: i32) -> Result<i32, Error> {
         self.live
             .world(id)?
@@ -1639,63 +1707,100 @@ impl abi::world::Host for Backend {
     }
     fn play_sound(
         &mut self,
-        _: Uuid,
-        _: Vector3,
-        _: NamespacedKey,
-        _: f32,
-        _: f32,
+        id: Uuid,
+        pos: Vector3,
+        sound: NamespacedKey,
+        volume: f32,
+        pitch: f32,
     ) -> Result<(), Error> {
-        Err(unavailable())
+        if !volume.is_finite() || volume < 0. || !pitch.is_finite() || pitch < 0. {
+            return Err(invalid("invalid sound volume or pitch"));
+        }
+        let world = &self.live.world(id)?.access;
+        let pos = live_imports::owned_position(world, pos)?;
+        let key = live_imports::identifier(sound)?;
+        let registered = self.live.registry.id("minecraft:sound_event", &key);
+        self.live.visit_effect_recipients(
+            world.dimension(),
+            pos,
+            16. * f64::from(volume.max(1.)),
+            |player| {
+                self.live.players.client_feedback(
+                    player,
+                    crate::play::ClientFeedback::Sound {
+                        key: key.clone(),
+                        registered,
+                        category: 0,
+                        pos,
+                        entity: None,
+                        volume,
+                        pitch,
+                        seed: 0,
+                    },
+                )
+            },
+        )
     }
+
     fn spawn_particle(
         &mut self,
-        _: Uuid,
-        _: Vector3,
-        _: NamespacedKey,
-        _: u32,
+        id: Uuid,
+        pos: Vector3,
+        kind: NamespacedKey,
+        count: u32,
     ) -> Result<(), Error> {
-        Err(unavailable())
+        use crate::protocol::{particle, put_varint};
+
+        let world = &self.live.world(id)?.access;
+        let pos = live_imports::owned_position(world, pos)?;
+        let key = live_imports::identifier(kind)?;
+        let options = particle::options(&self.live.registry, &key, &Compound::new())
+            .ok_or_else(|| invalid("unknown particle or particle requires options"))?;
+        if count == 0 {
+            return Ok(());
+        }
+        let packet = particle::packet(options, false, pos, [0.; 6], count.min(1000) as usize);
+        let mut bytes = Vec::with_capacity(packet.payload.len() + 5);
+        put_varint(&mut bytes, packet.id as usize);
+        bytes.extend(packet.payload);
+        self.live
+            .visit_effect_recipients(world.dimension(), pos, 32., |player| {
+                self.live.players.send_virtual_packet(player, &bytes)
+            })
     }
 }
 
-impl abi::boss_bar::Host for Backend {
-    fn update(
-        &mut self,
-        _: String,
-        _: abi::text::TextComponent,
-        _: f32,
-        _: String,
+impl LiveServer {
+    fn visit_effect_recipients(
+        &self,
+        dimension: BuiltinDimension,
+        origin: [f64; 3],
+        range: f64,
+        send: impl Fn(i32) -> bool,
     ) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn show(&mut self, _: String, _: Uuid) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn hide(&mut self, _: String, _: Uuid) -> Result<(), Error> {
-        Err(unavailable())
-    }
-}
-
-impl abi::scoreboard::Host for Backend {
-    fn assign(&mut self, _: Uuid, _: String) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn objective(
-        &mut self,
-        _: String,
-        _: String,
-        _: abi::text::TextComponent,
-    ) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn set_score(&mut self, _: String, _: String, _: String, _: i32) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn team(&mut self, _: String, _: String, _: Vec<String>) -> Result<(), Error> {
-        Err(unavailable())
-    }
-    fn remove(&mut self, _: String) -> Result<(), Error> {
-        Err(unavailable())
+        let mut failed = false;
+        for player in (self.snapshots)() {
+            if player.dimension != dimension
+                || self.players.plugin_player_uuid(player.id) != Some(player.uuid)
+            {
+                continue;
+            }
+            let Some(state) = self.players.state(player.id) else {
+                continue;
+            };
+            let distance_squared = state
+                .location
+                .pos
+                .into_iter()
+                .zip(origin)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>();
+            if state.dimension == dimension && distance_squared <= range * range && !send(player.id)
+            {
+                failed = true;
+            }
+        }
+        if failed { Err(unavailable()) } else { Ok(()) }
     }
 }
 

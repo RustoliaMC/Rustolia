@@ -2,7 +2,10 @@
 use super::{text as rich_text, *};
 use crate::{
     auxiliary::EntityPose,
-    play::{ClientFeedback, PlayerDetails, PlayerLocation, TeleportCause},
+    play::{
+        ClientFeedback, ExperienceEdit, PlayerDetails, PlayerLocation, PluginVital, TeleportCause,
+        ViewerChange,
+    },
     player_data::Item,
     properties::GameMode,
     registry::RegistrySnapshot,
@@ -105,22 +108,26 @@ impl LiveServer {
                 "block physics updates are unavailable".into(),
             ));
         }
+        let state_id = self.resolve_state(state)?;
+        world
+            .plugin_set_block([x, y, z], state_id)
+            .map_err(block_error)?;
+        Ok(())
+    }
+
+    fn resolve_state(&self, state: BlockState) -> Result<u32, Error> {
         let name = identifier(state.material)?;
         let properties: Vec<_> = state
             .properties
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
             .collect();
-        let state_id = if properties.is_empty() {
+        if properties.is_empty() {
             self.registry.default_block_state(&name)
         } else {
             self.registry.block_state_id(&name, &properties)
         }
-        .ok_or_else(|| invalid("unknown block state or invalid properties"))?;
-        world
-            .plugin_set_block([x, y, z], state_id)
-            .map_err(block_error)?;
-        Ok(())
+        .ok_or_else(|| invalid("unknown block state or invalid properties"))
     }
 }
 
@@ -128,7 +135,7 @@ fn accepted(queued: bool) -> Result<(), Error> {
     queued.then_some(()).ok_or_else(unavailable)
 }
 
-fn player_reply(queued: Option<bool>) -> Result<(), Error> {
+pub(super) fn player_reply(queued: Option<bool>) -> Result<(), Error> {
     match queued {
         Some(true) => Ok(()),
         Some(false) => Err(Error::Retired),
@@ -136,14 +143,14 @@ fn player_reply(queued: Option<bool>) -> Result<(), Error> {
     }
 }
 
-fn component_tag(message: &TextComponent) -> Result<Tag, Error> {
+pub(super) fn component_tag(message: &TextComponent) -> Result<Tag, Error> {
     if rich_text::to_plain(message).len() > 8192 {
         return Err(invalid("component exceeds text limit"));
     }
     Ok(rich_text::to_nbt(message))
 }
 
-fn encode_component(component: &Tag) -> Result<Vec<u8>, Error> {
+pub(super) fn encode_component(component: &Tag) -> Result<Vec<u8>, Error> {
     let encoded = nbt::write_network(component).map_err(|_| invalid("invalid text component"))?;
     if encoded.len() > 1024 * 1024 - 1 {
         return Err(invalid("component exceeds packet limit"));
@@ -723,6 +730,66 @@ impl abi::entity::Host for Backend {
     }
 }
 
+pub(super) fn sound_category(category: &str) -> Result<u8, Error> {
+    [
+        "master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient",
+        "voice", "ui",
+    ]
+    .iter()
+    .position(|&name| name == category)
+    .map(|n| n as u8)
+    .ok_or_else(|| invalid("unknown sound category"))
+}
+
+pub(super) fn check_batch(size: usize) -> Result<(), Error> {
+    if size > 4096 {
+        return Err(invalid("too many block changes"));
+    }
+    Ok(())
+}
+
+fn signed(value: u32) -> Result<i32, Error> {
+    i32::try_from(value).map_err(|_| invalid("value exceeds protocol range"))
+}
+
+fn effect_kind(key: NamespacedKey) -> Result<crate::effects::Kind, Error> {
+    crate::effects::Kind::lookup(&identifier(key)?).ok_or_else(|| invalid("unknown potion effect"))
+}
+
+impl Backend {
+    pub(super) fn owned_player(&self, id: Uuid) -> Result<i32, Error> {
+        let login = self.live.player(id)?;
+        self.live
+            .players
+            .check_plugin_owner(login)
+            .map_err(block_error)?;
+        Ok(login)
+    }
+
+    fn visibility(&self, viewer: Uuid, target: Uuid, visible: bool) -> Result<(), Error> {
+        let viewer = self.owned_player(viewer)?;
+        let target = self.live.player(target)?;
+        if viewer == target {
+            return Err(invalid("cannot change self visibility"));
+        }
+        let players = &self.live.players;
+        let inverted = players.visible_by_default(target) != visible;
+        accepted(
+            players.set_visibility_inverted(viewer, target, inverted)
+                || players.can_see(viewer, target) == visible,
+        )
+    }
+
+    fn cooldown_group(&self, item: NamespacedKey) -> Result<String, Error> {
+        let key = identifier(item)?;
+        self.live
+            .registry
+            .id("minecraft:item", &key)
+            .ok_or_else(|| invalid("unknown item"))?;
+        Ok(key)
+    }
+}
+
 impl abi::player::Host for Backend {
     fn inspect(&mut self, id: Uuid) -> Result<abi::player::Snapshot, Error> {
         let login = self.live.player(id)?;
@@ -795,6 +862,18 @@ impl abi::player::Host for Backend {
         volume: f32,
         pitch: f32,
     ) -> Result<(), Error> {
+        self.play_sound_in(id, sound, "master".into(), volume, pitch)
+    }
+
+    fn play_sound_in(
+        &mut self,
+        id: Uuid,
+        sound: NamespacedKey,
+        category: String,
+        volume: f32,
+        pitch: f32,
+    ) -> Result<(), Error> {
+        let category = sound_category(&category)?;
         if !volume.is_finite() || volume < 0. || !pitch.is_finite() || pitch < 0. {
             return Err(invalid("invalid sound volume or pitch"));
         }
@@ -813,7 +892,7 @@ impl abi::player::Host for Backend {
             ClientFeedback::Sound {
                 key,
                 registered,
-                category: 0,
+                category,
                 pos,
                 entity: None,
                 volume,
@@ -822,10 +901,279 @@ impl abi::player::Host for Backend {
             },
         )
     }
+
+    fn stop_sound(
+        &mut self,
+        id: Uuid,
+        sound: Option<NamespacedKey>,
+        category: Option<String>,
+    ) -> Result<(), Error> {
+        self.player_feedback(
+            id,
+            ClientFeedback::StopSound {
+                key: sound.map(identifier).transpose()?,
+                category: category.as_deref().map(sound_category).transpose()?,
+            },
+        )
+    }
+
+    fn send_title_times(
+        &mut self,
+        id: Uuid,
+        fade_in: u32,
+        stay: u32,
+        fade_out: u32,
+    ) -> Result<(), Error> {
+        self.player_feedback(
+            id,
+            ClientFeedback::TitleTimes([signed(fade_in)?, signed(stay)?, signed(fade_out)?]),
+        )
+    }
+
+    fn clear_title(&mut self, id: Uuid) -> Result<(), Error> {
+        self.player_feedback(id, ClientFeedback::ClearTitle { reset: false })
+    }
+
+    fn set_game_mode(&mut self, id: Uuid, mode: abi::types::GameMode) -> Result<(), Error> {
+        use abi::types::GameMode as Mode;
+        let mode = match mode {
+            Mode::Survival => GameMode::Survival,
+            Mode::Creative => GameMode::Creative,
+            Mode::Adventure => GameMode::Adventure,
+            Mode::Spectator => GameMode::Spectator,
+        };
+        player_reply(
+            self.live
+                .players
+                .plugin_game_mode(self.owned_player(id)?, mode),
+        )
+    }
+
+    fn set_health(&mut self, id: Uuid, health: f32) -> Result<(), Error> {
+        if !health.is_finite() || health < 0. {
+            return Err(invalid("invalid health"));
+        }
+        player_reply(
+            self.live
+                .players
+                .plugin_set_vital(self.owned_player(id)?, PluginVital::Health(health)),
+        )
+    }
+
+    fn set_food(&mut self, id: Uuid, food: u32, saturation: f32) -> Result<(), Error> {
+        if !saturation.is_finite() || saturation < 0. {
+            return Err(invalid("invalid saturation"));
+        }
+        let login = self.owned_player(id)?;
+        for vital in [
+            PluginVital::Food(food.min(20) as i32),
+            PluginVital::Saturation(saturation),
+        ] {
+            player_reply(self.live.players.plugin_set_vital(login, vital))?;
+        }
+        Ok(())
+    }
+
+    fn set_exp(&mut self, id: Uuid, level: u32, progress: f32, total: u32) -> Result<(), Error> {
+        if !(0.0..=1.0).contains(&progress) {
+            return Err(invalid("invalid experience progress"));
+        }
+        let login = self.owned_player(id)?;
+        for edit in [
+            ExperienceEdit::Level(signed(level)?),
+            ExperienceEdit::Progress(progress),
+            ExperienceEdit::Total(signed(total)?),
+        ] {
+            accepted(self.live.players.edit_experience(login, edit))?;
+        }
+        Ok(())
+    }
+
+    fn add_potion_effect(
+        &mut self,
+        id: Uuid,
+        effect: abi::player::PotionEffect,
+    ) -> Result<(), Error> {
+        let kind = effect_kind(effect.kind)?;
+        if effect.duration_ticks == 0 {
+            return Err(invalid("empty effect duration"));
+        }
+        let details = crate::effects::Details {
+            duration: signed(effect.duration_ticks)?,
+            amplifier: effect.amplifier,
+            ambient: effect.ambient,
+            visible: effect.particles,
+            icon: effect.icon,
+        };
+        self.live
+            .players
+            .plugin_change_effect(self.live.player(id)?, kind, Some(details), |_, _| {
+                Some(true)
+            })
+            .map_err(block_error)?;
+        Ok(())
+    }
+
+    fn remove_potion_effect(&mut self, id: Uuid, kind: NamespacedKey) -> Result<(), Error> {
+        self.live
+            .players
+            .plugin_change_effect(self.live.player(id)?, effect_kind(kind)?, None, |_, _| {
+                Some(true)
+            })
+            .map_err(block_error)?;
+        Ok(())
+    }
+
+    fn clear_potion_effects(&mut self, id: Uuid) -> Result<(), Error> {
+        let login = self.owned_player(id)?;
+        let effects = self
+            .live
+            .players
+            .plugin_effects(login)
+            .ok_or_else(unavailable)?;
+        for effect in effects.iter() {
+            self.live
+                .players
+                .plugin_change_effect(login, effect.kind, None, |_, _| Some(true))
+                .map_err(block_error)?;
+        }
+        Ok(())
+    }
+
+    fn set_allow_flight(&mut self, id: Uuid, allow: bool) -> Result<(), Error> {
+        accepted(
+            self.live
+                .players
+                .plugin_edit_player_state(self.live.player(id)?, 0, i32::from(allow))
+                .map_err(block_error)?,
+        )
+    }
+
+    fn set_flying(&mut self, id: Uuid, flying: bool) -> Result<(), Error> {
+        accepted(
+            self.live
+                .players
+                .plugin_edit_player_state(self.live.player(id)?, 1, i32::from(flying))
+                .map_err(block_error)?,
+        )
+    }
+
+    fn hide_player(&mut self, viewer: Uuid, target: Uuid) -> Result<(), Error> {
+        self.visibility(viewer, target, false)
+    }
+
+    fn show_player(&mut self, viewer: Uuid, target: Uuid) -> Result<(), Error> {
+        self.visibility(viewer, target, true)
+    }
+
+    fn get_item_cooldown(&mut self, id: Uuid, item: NamespacedKey) -> Result<u32, Error> {
+        Ok(self
+            .live
+            .players
+            .plugin_item_cooldown(self.live.player(id)?, &self.cooldown_group(item)?)
+            .map_err(block_error)? as u32)
+    }
+
+    fn set_item_cooldown(
+        &mut self,
+        id: Uuid,
+        item: NamespacedKey,
+        ticks: u32,
+    ) -> Result<(), Error> {
+        self.live
+            .players
+            .plugin_set_item_cooldown(
+                self.live.player(id)?,
+                self.cooldown_group(item)?,
+                Some(signed(ticks)?),
+            )
+            .map_err(block_error)
+    }
+
+    fn set_compass_target(&mut self, id: Uuid, world: Uuid, pos: BlockPos) -> Result<(), Error> {
+        let dimension = self.live.world(world)?.access.dimension();
+        self.player_feedback(
+            id,
+            ClientFeedback::Compass {
+                dimension,
+                pos: [pos.x, pos.y, pos.z],
+                rotation: [0.; 2],
+            },
+        )
+    }
+
+    fn damage(&mut self, id: Uuid, amount: f32, source: String) -> Result<(), Error> {
+        if !amount.is_finite() || amount <= 0. {
+            return Err(invalid("invalid damage amount"));
+        }
+        // The roster accepts an attacking entity ID, with zero for generic damage.
+        let source = match source.as_str() {
+            "" | "generic" | "minecraft:generic" => 0,
+            value => value
+                .parse::<i32>()
+                .ok()
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| invalid("expected generic or an entity ID"))?,
+        };
+        accepted(
+            self.live
+                .players
+                .plugin_damage_player(self.live.player(id)?, f64::from(amount), source)
+                .map_err(block_error)?,
+        )
+    }
+
+    fn send_block_change(&mut self, id: Uuid, state: BlockState) -> Result<(), Error> {
+        self.send_multi_block_change(id, vec![state])
+    }
+
+    fn send_multi_block_change(&mut self, id: Uuid, states: Vec<BlockState>) -> Result<(), Error> {
+        check_batch(states.len())?;
+        let login = self.live.player(id)?;
+        if states.is_empty() {
+            return Ok(());
+        }
+        let dimension = self.live.players.dimension(login).ok_or(Error::Retired)?;
+        let changes = states
+            .into_iter()
+            .map(|state| {
+                let BlockPos { x, y, z } = state.pos;
+                let pos = [x, y, z];
+                if crate::protocol::unpack_position(crate::protocol::pack_position(pos)) != pos {
+                    return Err(invalid("block position out of range"));
+                }
+                Ok((pos, self.live.resolve_state(state)?))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        accepted(self.live.players.send_view_change(
+            login,
+            &self.live.registry,
+            ViewerChange::Blocks { dimension, changes },
+        ))
+    }
 }
 
 impl abi::inventory::Host for Backend {
+    fn open_menu(
+        &mut self,
+        player: Uuid,
+        title: TextComponent,
+        rows: u8,
+        items: Vec<(u32, ItemStack)>,
+    ) -> Result<u64, Error> {
+        self.menus.open(self, player, title, rows, items)
+    }
+
+    fn close_menu(&mut self, player: Uuid) -> Result<(), Error> {
+        self.menus.close(self, player)
+    }
+
     fn inspect(&mut self, handle: u64) -> Result<abi::inventory::View, Error> {
+        if menus::custom(handle) {
+            return self
+                .menus
+                .access(self, handle, |menu| Ok(menu.view(handle)));
+        }
         let (_, player, details) = self.player_inventory(handle)?;
         Ok(abi::inventory::View {
             id: handle,
@@ -836,6 +1184,9 @@ impl abi::inventory::Host for Backend {
     }
 
     fn get_slot(&mut self, handle: u64, slot: u32) -> Result<Option<ItemStack>, Error> {
+        if menus::custom(handle) {
+            return self.menus.access(self, handle, |menu| menu.get(slot));
+        }
         let (_, _, details) = self.player_inventory(handle)?;
         let stack = details
             .inventory
@@ -845,6 +1196,11 @@ impl abi::inventory::Host for Backend {
     }
 
     fn set_slot(&mut self, handle: u64, slot: u32, stack: Option<ItemStack>) -> Result<(), Error> {
+        if menus::custom(handle) {
+            return self.menus.access(self, handle, |menu| {
+                menu.set(&self.live.registry, slot, stack)
+            });
+        }
         let (id, _, details) = self.player_inventory(handle)?;
         if slot as usize >= details.inventory.len() {
             return Err(invalid("inventory slot out of bounds"));

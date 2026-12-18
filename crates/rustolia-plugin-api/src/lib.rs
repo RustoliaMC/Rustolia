@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #![forbid(unsafe_code)]
 //! Shared plugin lifecycle. Each bridge is scoped to a single plugin instance.
+pub mod boss_bar;
 pub mod commands;
 pub mod entity;
 pub mod events;
@@ -9,6 +10,7 @@ pub mod pdc;
 pub mod permissions;
 pub mod player;
 pub mod scheduler;
+pub mod scoreboard;
 pub mod server;
 pub mod text;
 pub mod world;
@@ -17,13 +19,160 @@ pub mod world;
 pub mod wasm;
 
 use commands::CommandBuilder;
+use entity::EntitySnapshot;
 use events::EventRegistry;
+use inventory::{InventoryView, ItemStack};
+use pdc::{NamespacedKey, PdcTarget};
+use permissions::PermissionDefault;
+use player::{GameMode, PlayerSnapshot, PotionEffect};
 use scheduler::{Schedule, Task, TaskHandle};
+use scoreboard::TeamOptions;
 use std::sync::Arc;
 use text::Component;
+use world::{BlockPos, BlockState, Location, Vector3, WorldInfo};
 
 pub type Result<T = ()> = std::result::Result<T, String>;
 pub type Uuid = (u64, u64);
+
+/// Error returned by `HostBridge` operations a host does not provide.
+pub fn unavailable<T>(operation: &str) -> Result<T> {
+    Err(format!("unavailable: {operation}"))
+}
+
+/// Host operations that default to `unavailable`, so small test bridges only
+/// override what they exercise. Every entry mirrors a function of the WIT
+/// surface. Invoke with a callback macro that receives the whole list.
+macro_rules! host_methods {
+    ($callback:ident) => {
+        $callback! {
+            // Server
+            server_name() -> String;
+            server_version() -> String;
+            minecraft_version() -> String;
+            online_players() -> Vec<Uuid>;
+            worlds() -> Vec<Uuid>;
+            dispatch_command(command: &str) -> bool;
+            data_folder() -> String;
+            plugin_list() -> Vec<PluginMeta>;
+            // Text
+            from_mini_message(input: &str) -> Component;
+            to_mini_message(value: &Component) -> String;
+            from_json(input: &str) -> Component;
+            to_json(value: &Component) -> String;
+            // Permissions
+            is_op(player: Uuid) -> bool;
+            register_permission(node: &str, default: PermissionDefault) -> ();
+            // Player
+            inspect_player(player: Uuid) -> PlayerSnapshot;
+            send_action_bar(player: Uuid, message: Component) -> ();
+            send_title(player: Uuid, title: Component, subtitle: Component) -> ();
+            send_title_times(player: Uuid, fade_in: u32, stay: u32, fade_out: u32) -> ();
+            clear_title(player: Uuid) -> ();
+            kick_player(player: Uuid, reason: Component) -> ();
+            perform_command(player: Uuid, command: &str) -> bool;
+            teleport_player_async(player: Uuid, target: Location, completion: u64) -> ();
+            play_player_sound(player: Uuid, sound: &NamespacedKey, volume: f32, pitch: f32) -> ();
+            play_player_sound_in(
+                player: Uuid,
+                sound: &NamespacedKey,
+                category: &str,
+                volume: f32,
+                pitch: f32
+            ) -> ();
+            stop_player_sound(player: Uuid, sound: Option<&NamespacedKey>, category: Option<&str>) -> ();
+            set_game_mode(player: Uuid, mode: GameMode) -> ();
+            set_health(player: Uuid, health: f32) -> ();
+            set_food(player: Uuid, food: u32, saturation: f32) -> ();
+            set_exp(player: Uuid, level: u32, progress: f32, total: u32) -> ();
+            add_potion_effect(player: Uuid, effect: &PotionEffect) -> ();
+            remove_potion_effect(player: Uuid, kind: &NamespacedKey) -> ();
+            clear_potion_effects(player: Uuid) -> ();
+            set_allow_flight(player: Uuid, allow: bool) -> ();
+            set_flying(player: Uuid, flying: bool) -> ();
+            hide_player(viewer: Uuid, target: Uuid) -> ();
+            show_player(viewer: Uuid, target: Uuid) -> ();
+            get_item_cooldown(player: Uuid, item: &NamespacedKey) -> u32;
+            set_item_cooldown(player: Uuid, item: &NamespacedKey, ticks: u32) -> ();
+            set_compass_target(player: Uuid, world: Uuid, pos: BlockPos) -> ();
+            damage_player(player: Uuid, amount: f32, source: &str) -> ();
+            send_block_change(player: Uuid, state: &BlockState) -> ();
+            send_multi_block_change(player: Uuid, states: &[BlockState]) -> ();
+            // Inventory and menus
+            inspect_inventory(inventory: u64) -> InventoryView;
+            get_slot(inventory: u64, slot: u32) -> Option<ItemStack>;
+            set_slot(inventory: u64, slot: u32, stack: Option<&ItemStack>) -> ();
+            open_menu(player: Uuid, title: Component, rows: u8, items: &[(u32, ItemStack)]) -> u64;
+            close_menu(player: Uuid) -> ();
+            // World
+            world_info(world: Uuid) -> WorldInfo;
+            set_blocks(world: Uuid, states: &[BlockState], physics: bool) -> u32;
+            get_highest_block_y(world: Uuid, x: i32, z: i32) -> i32;
+            spawn_entity(world: Uuid, pos: Vector3, kind: &NamespacedKey) -> Uuid;
+            drop_item(world: Uuid, pos: Vector3, stack: &ItemStack) -> Uuid;
+            play_world_sound(
+                world: Uuid,
+                pos: Vector3,
+                sound: &NamespacedKey,
+                volume: f32,
+                pitch: f32
+            ) -> ();
+            spawn_particle(world: Uuid, pos: Vector3, kind: &NamespacedKey, count: u32) -> ();
+            // Entity
+            inspect_entity(entity: Uuid) -> EntitySnapshot;
+            set_entity_velocity(entity: Uuid, velocity: Vector3) -> ();
+            set_entity_custom_name(entity: Uuid, name: Option<Component>) -> ();
+            teleport_entity_async(entity: Uuid, target: Location, completion: u64) -> ();
+            remove_entity(entity: Uuid) -> ();
+            // Boss bars
+            update_boss_bar(id: &str, title: Component, progress: f32, color: &str) -> ();
+            update_boss_bar_styled(
+                id: &str,
+                title: Component,
+                progress: f32,
+                color: &str,
+                overlay: &str
+            ) -> ();
+            show_boss_bar(id: &str, player: Uuid) -> ();
+            hide_boss_bar(id: &str, player: Uuid) -> ();
+            remove_boss_bar(id: &str) -> ();
+            // Scoreboards
+            assign_scoreboard(player: Uuid, board: &str) -> ();
+            set_scoreboard_objective(board: &str, name: &str, title: Component) -> ();
+            set_scoreboard_display_slot(board: &str, objective: &str, slot: &str) -> ();
+            set_score(board: &str, objective: &str, entry: &str, score: i32) -> ();
+            reset_score(board: &str, objective: &str, entry: &str) -> ();
+            clear_objective(board: &str, objective: &str) -> ();
+            set_scoreboard_team(board: &str, name: &str, members: &[String]) -> ();
+            configure_scoreboard_team(
+                board: &str,
+                name: &str,
+                options: &TeamOptions,
+                members: &[String]
+            ) -> ();
+            remove_scoreboard(board: &str) -> ();
+        }
+    };
+}
+macro_rules! unavailable_defaults {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
+        $(
+            #[allow(unused_variables, clippy::wrong_self_convention)]
+            fn $name(&self $(, $arg: $ty)*) -> Result<$ret> {
+                unavailable(stringify!($name))
+            }
+        )*
+    };
+}
+macro_rules! context_delegates {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*) => {
+        $(
+            #[allow(clippy::wrong_self_convention)]
+            pub fn $name(&self $(, $arg: $ty)*) -> Result<$ret> {
+                self.0.$name($($arg),*)
+            }
+        )*
+    };
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PluginMeta {
@@ -65,6 +214,34 @@ pub trait HostBridge: Send + Sync {
     }
     fn player_data(&self, player: Uuid, key: &pdc::NamespacedKey) -> Result<Option<pdc::Value>>;
     fn set_player_data(&self, player: Uuid, key: &pdc::NamespacedKey, value: pdc::Value) -> Result;
+
+    /// Player targets fall back to `player_data`. Other targets need a host
+    /// implementation.
+    fn pdc_get(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<Option<pdc::Value>> {
+        match target {
+            PdcTarget::Player(id) => self.player_data(*id, key),
+            _ => unavailable("pdc_get"),
+        }
+    }
+    fn pdc_set(&self, target: &PdcTarget, key: &NamespacedKey, value: pdc::Value) -> Result {
+        match target {
+            PdcTarget::Player(id) => self.set_player_data(*id, key, value),
+            _ => unavailable("pdc_set"),
+        }
+    }
+    fn pdc_has(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<bool> {
+        self.pdc_get(target, key).map(|value| value.is_some())
+    }
+    #[allow(unused_variables)]
+    fn pdc_remove(&self, target: &PdcTarget, key: &NamespacedKey) -> Result {
+        unavailable("pdc_remove")
+    }
+    #[allow(unused_variables)]
+    fn pdc_keys(&self, target: &PdcTarget) -> Result<Vec<NamespacedKey>> {
+        unavailable("pdc_keys")
+    }
+
+    host_methods!(unavailable_defaults);
 }
 
 #[derive(Clone)]
@@ -91,6 +268,38 @@ impl PluginContext {
     pub fn register_events(&self, events: EventRegistry) -> Result {
         self.0.register_events(events)
     }
+    pub fn broadcast(&self, message: Component) {
+        self.0.broadcast(message)
+    }
+    pub fn send_message(&self, player: Uuid, message: Component) -> Result {
+        self.0.send_message(player, message)
+    }
+    pub fn has_permission(&self, player: Uuid, node: &str) -> bool {
+        self.0.has_permission(player, node)
+    }
+    pub fn get_block(&self, world: Uuid, pos: BlockPos) -> Result<BlockState> {
+        self.0.get_block(world, pos)
+    }
+    pub fn set_block(&self, world: Uuid, state: BlockState, physics: bool) -> Result {
+        self.0.set_block(world, state, physics)
+    }
+    pub fn pdc_get(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<Option<pdc::Value>> {
+        self.0.pdc_get(target, key)
+    }
+    pub fn pdc_set(&self, target: &PdcTarget, key: &NamespacedKey, value: pdc::Value) -> Result {
+        self.0.pdc_set(target, key, value)
+    }
+    pub fn pdc_has(&self, target: &PdcTarget, key: &NamespacedKey) -> Result<bool> {
+        self.0.pdc_has(target, key)
+    }
+    pub fn pdc_remove(&self, target: &PdcTarget, key: &NamespacedKey) -> Result {
+        self.0.pdc_remove(target, key)
+    }
+    pub fn pdc_keys(&self, target: &PdcTarget) -> Result<Vec<NamespacedKey>> {
+        self.0.pdc_keys(target)
+    }
+
+    host_methods!(context_delegates);
 }
 
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32")))]

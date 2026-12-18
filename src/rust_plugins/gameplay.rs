@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 use super::*;
-use crate::play::{BlockClick, BlockUse, ControlReply, PlayerControl};
-use abi::types::BlockPos;
+use crate::{
+    auxiliary::EntityPose,
+    play::{
+        ArrowSource, BlockClick, BlockUse, BucketReply, ControlReply, FireballHit, LifeChange,
+        PlayerControl, PlayerDeath, PlayerHands, PlayerLocation, PotionHit, RespawnSource,
+        WindContact,
+    },
+    player_data::Item,
+};
+use abi::{
+    events::*,
+    types::{BlockPos, Location, NamespacedKey, Uuid, Vector3},
+};
 
 pub(super) fn install(
     settings: &mut PlaySettings,
@@ -21,22 +32,40 @@ pub(super) fn install(
     let plugins = manager.clone();
     let prior = settings.controls.take();
     settings.controls = Some(Arc::new(move |id, action| {
-        // Retain the input required by the component before handing the
-        // original action to the installed provider.
-        let input = match &action {
-            PlayerControl::Command(command) => ControlEvent::Command(command.clone()),
-            PlayerControl::Damage { amount, .. } => ControlEvent::Damage(*amount),
-            PlayerControl::Move { from, to } => ControlEvent::Move(*from, *to),
-            PlayerControl::Death(_) => ControlEvent::Death,
-            _ => ControlEvent::Other,
+        let Some(plugins) = plugins.get() else {
+            return prior
+                .as_ref()
+                .map_or_else(ControlReply::default, |prior| prior(id, action));
         };
+        if !matches!(
+            action,
+            PlayerControl::Command(_)
+                | PlayerControl::Damage { .. }
+                | PlayerControl::Move { .. }
+                | PlayerControl::Death(_)
+                | PlayerControl::Respawn { .. }
+                | PlayerControl::RightClickAir { .. }
+                | PlayerControl::Launch { .. }
+                | PlayerControl::Bow { .. }
+                | PlayerControl::TridentLaunch { .. }
+                | PlayerControl::RocketLaunch { .. }
+                | PlayerControl::RocketBoost { .. }
+                | PlayerControl::DropItem(_)
+                | PlayerControl::PickupItem { .. }
+                | PlayerControl::SwapHands(_)
+                | PlayerControl::HeldSlot { .. }
+                | PlayerControl::ToggleSneak(_)
+                | PlayerControl::Food { .. }
+                | PlayerControl::InventorySlotChange { .. }
+        ) {
+            return prior
+                .as_ref()
+                .map_or_else(ControlReply::default, |prior| prior(id, action));
+        }
         let mut reply = prior
             .as_ref()
-            .map(|prior| prior(id, action))
-            .unwrap_or_default();
-        if let Some(plugins) = plugins.get() {
-            plugins.control(id, input, &mut reply);
-        }
+            .map_or_else(ControlReply::default, |prior| prior(id, action.clone()));
+        plugins.control(id, action, &mut reply);
         reply
     }));
 
@@ -88,20 +117,466 @@ pub(super) fn install(
             prior.as_ref().map(|prior| prior(event)).unwrap_or_default()
         }
     }));
+
+    install_projectiles(settings, manager);
+    install_world_protection(settings, manager);
 }
 
-enum ControlEvent {
-    Other,
-    Command(String),
-    Damage(f32),
-    Move(crate::play::PlayerLocation, crate::play::PlayerLocation),
-    Death,
+fn install_projectiles(
+    settings: &mut PlaySettings,
+    manager: &Arc<OnceLock<Arc<WasmPluginManager>>>,
+) {
+    let plugins = manager.clone();
+    let prior = settings.projectile_hit_events.take();
+    settings.projectile_hit_events = Some(Arc::new(move |impact, mob| {
+        let allow = plugins
+            .get()
+            .is_none_or(|plugins| !plugins.projectile_hit_cancelled(&impact, mob.as_ref()));
+        allow && prior.as_ref().is_none_or(|prior| prior(impact, mob))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.arrow_events.take();
+    settings.arrow_events = Some(Arc::new(move |event| {
+        let world = plugins
+            .get()
+            .and_then(|plugins| plugins.event_world(&event.owner));
+        let shot = &event.arrow;
+        let mut pose = shot.pose;
+        let (projectile, kind, shooter) = (shot.uuid, arrow_kind(shot), present_uuid(shot.shooter));
+        if let Some(prior) = &prior {
+            pose.motion = prior(event)?;
+        }
+        let cancelled = plugins.get().zip(world).is_some_and(|(plugins, world)| {
+            plugins.projectile_launch(world, projectile, kind, shooter, pose)
+        });
+        (!cancelled).then_some(pose.motion)
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.small_fireball_events.take();
+    settings.small_fireball_events = Some(Arc::new(move |event| {
+        let allowed = plugins.get().is_none_or(|plugins| {
+            plugins.event_world(&event.owner).is_none_or(|world| {
+                let shot = &event.projectile;
+                !plugins.projectile_launch(
+                    world,
+                    shot.uuid,
+                    fireball_kind(shot),
+                    present_uuid(shot.shooter),
+                    shot.pose,
+                )
+            })
+        });
+        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.wind_launch_events.take();
+    settings.wind_launch_events = Some(Arc::new(move |event| {
+        let allowed = plugins.get().is_none_or(|plugins| {
+            plugins.event_world(&event.owner).is_none_or(|world| {
+                let kind = match event.shooter.as_ref().map(|(_, mob)| mob.kind) {
+                    Some("minecraft:breeze") => "breeze_wind_charge",
+                    Some("minecraft:llama" | "minecraft:trader_llama") => "llama_spit",
+                    _ => thrown_kind(&event.item).unwrap_or(match event.item.id.as_str() {
+                        "minecraft:fire_charge" => "small_fireball",
+                        "minecraft:tipped_arrow" => "arrow",
+                        kind => kind,
+                    }),
+                };
+                !plugins.projectile_launch(
+                    world,
+                    event.uuid,
+                    kind,
+                    event.shooter.as_ref().map(|(_, mob)| uuid(mob.uuid)),
+                    event.pose,
+                )
+            })
+        });
+        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.firework_events.take();
+    settings.firework_events = Some(Arc::new(move |event| {
+        let allowed = !event.launch
+            || plugins.get().is_none_or(|plugins| {
+                plugins.event_world(&event.owner).is_none_or(|world| {
+                    let shot = &event.rocket;
+                    !plugins.projectile_launch(
+                        world,
+                        shot.uuid,
+                        "firework_rocket",
+                        present_uuid(shot.shooter_uuid),
+                        shot.pose,
+                    )
+                })
+            });
+        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+    }));
+}
+
+fn install_world_protection(
+    settings: &mut PlaySettings,
+    manager: &Arc<OnceLock<Arc<WasmPluginManager>>>,
+) {
+    let plugins = manager.clone();
+    let prior = settings.entity_explode_events.take();
+    settings.entity_explode_events = Some(Arc::new(move |event| {
+        let world = plugins
+            .get()
+            .and_then(|plugins| plugins.event_world(&event.owner));
+        let source = Some(uuid(event.uuid));
+        let pos = event.center;
+        let default_yield = if event.dragon.is_some() {
+            0.
+        } else {
+            explosion_yield(event.decay, event.radius)
+        };
+        let (blocks, yield_) = if let Some(prior) = &prior {
+            prior(event)?
+        } else {
+            (event.blocks, default_yield)
+        };
+        let cancelled = plugins.get().zip(world).is_some_and(|(plugins, world)| {
+            plugins.explosion_cancelled(world, pos, source, &blocks, yield_)
+        });
+        (!cancelled).then_some((blocks, yield_))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.block_explode_events.take();
+    settings.block_explode_events = Some(Arc::new(move |event| {
+        let world = plugins
+            .get()
+            .and_then(|plugins| plugins.event_world(&event.owner));
+        let pos = event.pos.map(|coord| f64::from(coord) + 0.5);
+        let default_yield = explosion_yield(event.decay, 5.);
+        let (blocks, yield_) = if let Some(prior) = &prior {
+            prior(event)?
+        } else {
+            (event.blocks, default_yield)
+        };
+        let cancelled = plugins.get().zip(world).is_some_and(|(plugins, world)| {
+            plugins.explosion_cancelled(world, pos, None, &blocks, yield_)
+        });
+        (!cancelled).then_some((blocks, yield_))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.piston_events.take();
+    settings.piston_events = Some(Arc::new(move |event| {
+        let cancelled = plugins
+            .get()
+            .is_some_and(|plugins| plugins.piston_cancelled(&event));
+        !cancelled && prior.as_ref().is_none_or(|prior| prior(event))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.bucket_events.take();
+    settings.bucket_events = Some(Arc::new(move |event| {
+        let cancelled = plugins.get().is_some_and(|plugins| {
+            plugins.bucket_cancelled(
+                &event.owner,
+                uuid(event.uuid),
+                event.pos,
+                event.face as usize,
+                &event.item,
+                event.item.id == "minecraft:bucket",
+            )
+        });
+        if cancelled {
+            BucketReply::Cancel
+        } else if let Some(prior) = &prior {
+            prior(event)
+        } else if event.initially_cancelled {
+            BucketReply::Cancel
+        } else {
+            BucketReply::Allow
+        }
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.fish_bucket_events.take();
+    settings.fish_bucket_events = Some(Arc::new(move |event| {
+        let cancelled = plugins.get().is_some_and(|plugins| {
+            plugins
+                .live
+                .players
+                .plugin_player_uuid(event.player)
+                .is_some_and(|player| {
+                    plugins.bucket_cancelled(
+                        &event.owner,
+                        uuid(player),
+                        event.mob.pose.pos.map(|coord| coord.floor() as i32),
+                        crate::play::BucketEvent::SELF_FACE as usize,
+                        &event.item,
+                        true,
+                    )
+                })
+        });
+        if cancelled {
+            BucketReply::Cancel
+        } else {
+            prior
+                .as_ref()
+                .map_or(BucketReply::Allow, |prior| prior(event))
+        }
+    }));
+}
+
+fn explosion_yield(decay: bool, radius: f32) -> f32 {
+    if decay && radius > 1. {
+        1. / radius
+    } else {
+        1.
+    }
+}
+
+fn present_uuid(value: [u8; 16]) -> Option<Uuid> {
+    (value != [0; 16]).then(|| uuid(value))
+}
+
+fn namespaced(name: &str) -> NamespacedKey {
+    let (namespace, key) = name.split_once(':').unwrap_or(("minecraft", name));
+    NamespacedKey {
+        namespace: namespace.into(),
+        key: key.into(),
+    }
+}
+
+fn block_pos([x, y, z]: [i32; 3]) -> BlockPos {
+    BlockPos { x, y, z }
+}
+
+fn face_name(face: usize) -> &'static str {
+    ["down", "up", "north", "south", "west", "east"]
+        .get(face)
+        .copied()
+        .unwrap_or("")
+}
+
+fn interaction(
+    player: Uuid,
+    world: Uuid,
+    pos: [i32; 3],
+    face: usize,
+    offhand: bool,
+    sneaking: bool,
+    item: Option<&Item>,
+) -> Interaction {
+    Interaction {
+        player,
+        world,
+        pos: block_pos(pos),
+        action: if face == BlockClick::AIR_FACE {
+            "right-click-air"
+        } else {
+            "right-click-block"
+        }
+        .into(),
+        hand: if offhand { "off_hand" } else { "main_hand" }.into(),
+        face: face_name(face).into(),
+        sneaking,
+        item: item.map(live_imports::item_snapshot),
+    }
+}
+
+fn sneak_event(player: Uuid, sneaking: bool) -> (EventKind, Payload) {
+    (
+        EventKind::PlayerToggleSneak,
+        Payload::PlayerToggleSneak(ToggleSneakData { player, sneaking }),
+    )
+}
+
+fn swap_event(player: Uuid, hands: &PlayerHands) -> (EventKind, Payload) {
+    (
+        EventKind::PlayerSwapHandItems,
+        Payload::PlayerSwapHandItems(SwapHandsData {
+            player,
+            main_hand: hands.main.as_ref().map(live_imports::item_snapshot),
+            off_hand: hands.off.as_ref().map(live_imports::item_snapshot),
+        }),
+    )
+}
+
+fn launch_pose(mut pose: EntityPose, reply: &ControlReply) -> EntityPose {
+    if let Some(LifeChange::Launch { motion, .. }) = &reply.life {
+        pose.motion = *motion;
+    }
+    pose
+}
+
+fn arrow_kind(shot: &ArrowSource) -> &'static str {
+    match shot.ammo.id.as_str() {
+        "minecraft:trident" => "trident",
+        "minecraft:spectral_arrow" => "spectral_arrow",
+        _ => "arrow",
+    }
+}
+
+fn fireball_kind(shot: &FireballHit) -> &'static str {
+    if shot.wither.is_some() {
+        "wither_skull"
+    } else if shot.power.is_some() {
+        "fireball"
+    } else {
+        "small_fireball"
+    }
+}
+
+fn wind_kind(shot: &WindContact) -> &'static str {
+    if shot.breeze {
+        "breeze_wind_charge"
+    } else {
+        "wind_charge"
+    }
+}
+
+fn thrown_kind(item: &Item) -> Option<&'static str> {
+    crate::thrown::Kind::for_item(&item.id).map(crate::thrown::Kind::id)
+}
+
+fn entity_location(world: Uuid, pose: EntityPose) -> Location {
+    live_imports::location(
+        world,
+        PlayerLocation {
+            pos: pose.pos,
+            rotation: pose.rotation,
+        },
+    )
+}
+
+#[derive(Clone, Copy)]
+struct DamageProposal {
+    amount: f32,
+    last_hit: f32,
+    health_cost: f32,
+    blocking: f32,
+}
+
+fn apply_damage(player: Uuid, original: DamageProposal, event: Event, reply: &mut ControlReply) {
+    if event.cancelled {
+        reply.cancelled = true;
+    } else if let Payload::EntityDamage(data) = event.data
+        && data.entity == player
+        && data.amount.is_finite()
+        && data.amount >= 0.
+        && data.amount != original.amount
+    {
+        // Keep the proportions between the hit, shield wear and health cost.
+        let change = if original.amount > 0. {
+            let scale = f64::from(data.amount) / f64::from(original.amount);
+            let limit = f64::from(f32::MAX);
+            let scaled = |value: f32| (f64::from(value) * scale).clamp(-limit, limit) as f32;
+            LifeChange::Damage {
+                base: scaled(original.last_hit).max(0.),
+                damage: scaled(original.health_cost).max(0.),
+                blocking: scaled(original.blocking),
+            }
+        } else {
+            LifeChange::Damage {
+                base: data.amount,
+                damage: data.amount,
+                blocking: 0.,
+            }
+        };
+        reply.life = Some(change);
+    }
+}
+
+fn death_data(player: Uuid, killer: Option<Uuid>, death: &PlayerDeath) -> DeathData {
+    DeathData {
+        entity: player,
+        is_player: true,
+        killer,
+        keep_inventory: death.keep_inventory,
+        drop_exp: if death.drop_experience {
+            death.dropped_exp.max(0) as u32
+        } else {
+            0
+        },
+        message: death
+            .show_death_messages
+            .then(|| plain(death.message.clone())),
+    }
+}
+
+fn apply_death(
+    original: DeathData,
+    event: Event,
+    mut death: Box<PlayerDeath>,
+    reply: &mut ControlReply,
+) {
+    if event.cancelled {
+        reply.cancelled = true;
+    } else if let Payload::EntityDeath(data) = event.data
+        && data.entity == original.entity
+    {
+        death.keep_inventory = data.keep_inventory;
+        if data.drop_exp != original.drop_exp
+            && let Ok(exp) = i32::try_from(data.drop_exp)
+        {
+            death.drop_experience = exp > 0;
+            death.dropped_exp = exp;
+        }
+        match data.message {
+            Some(message) => {
+                let message = text(message);
+                if message.len() <= 8192 && !message.contains('\0') {
+                    death.message = message;
+                    death.show_death_messages = true;
+                }
+            }
+            None => death.show_death_messages = false,
+        }
+        reply.death = Some(death);
+    }
+}
+
+fn apply_respawn(
+    player: Uuid,
+    world: Uuid,
+    original: PlayerLocation,
+    event: Event,
+    reply: &mut ControlReply,
+) {
+    if let Payload::PlayerRespawn(data) = event.data
+        && data.player == player
+        && data.destination.world == world
+    {
+        let Location {
+            position: Vector3 { x, y, z },
+            yaw,
+            pitch,
+            ..
+        } = data.destination;
+        if x.abs() < 29_999_984.
+            && z.abs() < 29_999_984.
+            && (-2048. ..=512.).contains(&y)
+            && yaw.is_finite()
+            && pitch.is_finite()
+        {
+            let edited = PlayerLocation {
+                pos: [x, y, z],
+                rotation: [yaw, pitch],
+            };
+            if edited != original {
+                reply.destination = Some(edited);
+            }
+        }
+    }
 }
 
 pub(super) fn valid_command(body: &str) -> bool {
     !body.trim().is_empty()
         && body.encode_utf16().count() <= 256
         && !body.contains(['\r', '\n', '\0'])
+}
+
+fn apply_veto(event: Event, reply: &mut ControlReply) {
+    reply.cancelled |= event.cancelled;
 }
 
 fn apply_command(player: Uuid, result: Event, reply: &mut ControlReply) {
@@ -157,16 +632,22 @@ impl WasmPluginManager {
             .collect()
     }
 
-    fn control(&self, id: i32, input: ControlEvent, reply: &mut ControlReply) {
-        if matches!(input, ControlEvent::Other) || reply.cancelled {
+    fn control(&self, id: i32, input: PlayerControl, reply: &mut ControlReply) {
+        if reply.cancelled && !matches!(input, PlayerControl::Respawn { .. }) {
             return;
         }
         let Some(player) = self.live.players.plugin_player_uuid(id).map(uuid) else {
             return;
         };
-        match input {
-            ControlEvent::Other => {}
-            ControlEvent::Command(original) => {
+        let world = || {
+            let dimension = self.live.players.dimension(id)?;
+            self.live
+                .worlds
+                .iter()
+                .find(|world| world.access.dimension() == dimension)
+        };
+        let (kind, payload) = match input {
+            PlayerControl::Command(original) => {
                 let input = reply.command.as_ref().unwrap_or(&original).clone();
                 let event = self.gameplay(
                     EventKind::PlayerCommandPreprocess,
@@ -177,44 +658,485 @@ impl WasmPluginManager {
                 {
                     apply_command(player, event, reply);
                 }
+                return;
             }
-            ControlEvent::Damage(amount) => {
-                let damage = match reply.life.as_ref() {
-                    Some(crate::play::LifeChange::Damage { base, .. }) => *base,
-                    _ => amount,
+            PlayerControl::Damage {
+                amount,
+                reduction,
+                blocking,
+                cause,
+                attacker,
+                command,
+                arrow,
+                fireball,
+                firework,
+                wind,
+                pearl,
+                spit,
+                bee,
+                creeper,
+                ..
+            } => {
+                let original = match reply.life.as_ref() {
+                    Some(LifeChange::Damage {
+                        base,
+                        damage,
+                        blocking,
+                    }) => DamageProposal {
+                        amount: *base,
+                        last_hit: *base,
+                        health_cost: *damage,
+                        blocking: *blocking,
+                    },
+                    _ => DamageProposal {
+                        amount,
+                        last_hit: amount + blocking,
+                        health_cost: amount - reduction + blocking,
+                        blocking,
+                    },
                 };
-                reply.cancelled = self
-                    .gameplay(
-                        EventKind::EntityDamage,
-                        Payload::EntityDamage((player, damage)),
+                let (projectile, projectile_kind, shooter) = if let Some(shot) = &arrow {
+                    (Some(shot.uuid), Some(arrow_kind(shot)), Some(shot.shooter))
+                } else if let Some(shot) = &fireball {
+                    (
+                        Some(shot.uuid),
+                        Some(fireball_kind(shot)),
+                        Some(shot.shooter),
                     )
-                    .cancelled;
+                } else if let Some(shot) = &firework {
+                    (
+                        Some(shot.uuid),
+                        Some("firework_rocket"),
+                        Some(shot.shooter_uuid),
+                    )
+                } else if let Some(shot) = &wind {
+                    (Some(shot.uuid), Some(wind_kind(shot)), Some(shot.shooter))
+                } else if let Some((_, projectile)) = pearl {
+                    (
+                        Some(projectile),
+                        Some("ender_pearl"),
+                        Some(uuid_bytes(player)),
+                    )
+                } else if let Some((_, projectile, _)) = spit {
+                    (Some(projectile), Some("llama_spit"), None)
+                } else {
+                    (None, None, None)
+                };
+                let attacker = command
+                    .and_then(|command| command.cause.map(|actor| actor.1))
+                    .or_else(|| attacker.and_then(|id| self.live.players.plugin_player_uuid(id)))
+                    .or_else(|| shooter.filter(|uuid| *uuid != [0; 16]))
+                    .or_else(|| bee.map(|(_, mob)| mob.uuid))
+                    .or_else(|| creeper.map(|mob| mob.uuid));
+                let event = self.gameplay(
+                    EventKind::EntityDamage,
+                    Payload::EntityDamage(DamageData {
+                        entity: player,
+                        amount: original.amount,
+                        cause: cause.into(),
+                        attacker: attacker.map(uuid),
+                        projectile: projectile.map(uuid),
+                        projectile_kind: projectile_kind.map(namespaced),
+                        is_player: true,
+                    }),
+                );
+                apply_damage(player, original, event, reply);
+                return;
             }
-            ControlEvent::Move(from, to) => {
-                if let Some(dimension) = self.live.players.dimension(id)
-                    && let Some(world) = self
-                        .live
-                        .worlds
-                        .iter()
-                        .find(|world| world.access.dimension() == dimension)
-                {
-                    let world = LiveServer::world_id(&world.access);
-                    let from = live_imports::location(world, from);
-                    let to = live_imports::location(world, reply.destination.unwrap_or(to));
-                    reply.cancelled = self
-                        .gameplay(
-                            EventKind::PlayerMove,
-                            Payload::PlayerMove((player, from, to)),
-                        )
-                        .cancelled;
-                }
+            PlayerControl::Move { from, to } => {
+                let Some(world) = world() else {
+                    return;
+                };
+                let world = LiveServer::world_id(&world.access);
+                (
+                    EventKind::PlayerMove,
+                    Payload::PlayerMove((
+                        player,
+                        live_imports::location(world, from),
+                        live_imports::location(world, reply.destination.unwrap_or(to)),
+                    )),
+                )
             }
-            ControlEvent::Death => {
-                reply.cancelled = self
-                    .gameplay(EventKind::EntityDeath, Payload::EntityDeath(player))
-                    .cancelled;
+            PlayerControl::Death(death) => {
+                let death = reply.death.clone().unwrap_or(death);
+                let killer = death
+                    .command
+                    .and_then(|command| command.cause.map(|actor| actor.1))
+                    .or_else(|| {
+                        death
+                            .attacker
+                            .and_then(|id| self.live.players.plugin_player_uuid(id))
+                    })
+                    .or_else(|| death.arrow.as_ref().map(|shot| shot.shooter))
+                    .or_else(|| death.fireball.as_ref().map(|shot| shot.shooter))
+                    .or_else(|| death.wind.as_ref().map(|shot| shot.shooter))
+                    .or_else(|| death.firework.as_ref().map(|shot| shot.shooter_uuid))
+                    .or_else(|| death.creeper.map(|mob| mob.uuid))
+                    .or_else(|| death.bee.as_ref().map(|(_, mob)| mob.uuid))
+                    .filter(|uuid| *uuid != [0; 16])
+                    .map(uuid);
+                let original = death_data(player, killer, &death);
+                let event = self.gameplay(
+                    EventKind::EntityDeath,
+                    Payload::EntityDeath(original.clone()),
+                );
+                apply_death(original, event, death, reply);
+                return;
             }
-        }
+            PlayerControl::Respawn {
+                dimension,
+                spawn,
+                source,
+                ..
+            } => {
+                let Some(world) = self
+                    .live
+                    .worlds
+                    .iter()
+                    .find(|world| world.access.dimension() == dimension)
+                else {
+                    return;
+                };
+                let world = LiveServer::world_id(&world.access);
+                let destination = reply.destination.unwrap_or(spawn);
+                let event = self.gameplay(
+                    EventKind::PlayerRespawn,
+                    Payload::PlayerRespawn(RespawnData {
+                        player,
+                        destination: live_imports::location(world, destination),
+                        is_bed: source == RespawnSource::Bed,
+                        is_anchor: source == RespawnSource::Anchor,
+                    }),
+                );
+                apply_respawn(player, world, destination, event, reply);
+                return;
+            }
+            PlayerControl::RightClickAir { offhand, item } => {
+                let Some(state) = self.live.players.state(id) else {
+                    return;
+                };
+                let Some(world) = world() else {
+                    return;
+                };
+                (
+                    EventKind::PlayerInteract,
+                    Payload::PlayerInteract(interaction(
+                        player,
+                        LiveServer::world_id(&world.access),
+                        state.location.pos.map(|coord| coord.floor() as i32),
+                        BlockClick::AIR_FACE,
+                        offhand,
+                        state.flags & 2 != 0,
+                        Some(&item),
+                    )),
+                )
+            }
+            PlayerControl::Launch {
+                uuid: projectile,
+                pose,
+                item,
+                ..
+            } => {
+                let (Some(world), Some(kind)) = (world(), thrown_kind(&item)) else {
+                    return;
+                };
+                reply.cancelled = self.projectile_launch(
+                    LiveServer::world_id(&world.access),
+                    projectile,
+                    kind,
+                    Some(player),
+                    launch_pose(pose, reply),
+                );
+                return;
+            }
+            PlayerControl::Bow {
+                uuid: projectile,
+                pose,
+                projectile: ammo,
+                ..
+            } => {
+                let Some(world) = world() else {
+                    return;
+                };
+                let kind = if ammo.id == "minecraft:spectral_arrow" {
+                    "spectral_arrow"
+                } else {
+                    "arrow"
+                };
+                reply.cancelled = self.projectile_launch(
+                    LiveServer::world_id(&world.access),
+                    projectile,
+                    kind,
+                    Some(player),
+                    launch_pose(pose, reply),
+                );
+                return;
+            }
+            PlayerControl::TridentLaunch { shot } => {
+                let Some(world) = world() else {
+                    return;
+                };
+                reply.cancelled = self.projectile_launch(
+                    LiveServer::world_id(&world.access),
+                    shot.uuid,
+                    "trident",
+                    Some(player),
+                    launch_pose(shot.pose, reply),
+                );
+                return;
+            }
+            PlayerControl::RocketLaunch {
+                uuid: projectile,
+                pose,
+                ..
+            }
+            | PlayerControl::RocketBoost {
+                uuid: projectile,
+                pose,
+                ..
+            } => {
+                let Some(world) = world() else {
+                    return;
+                };
+                reply.cancelled = self.projectile_launch(
+                    LiveServer::world_id(&world.access),
+                    projectile,
+                    "firework_rocket",
+                    Some(player),
+                    launch_pose(pose, reply),
+                );
+                return;
+            }
+            PlayerControl::DropItem(item) => {
+                let Some(stack) = reply.ground_item.as_ref().or_else(|| item.item()) else {
+                    return;
+                };
+                (
+                    EventKind::PlayerDropItem,
+                    Payload::PlayerDropItem(ItemDropData {
+                        player,
+                        stack: live_imports::item_snapshot(stack),
+                    }),
+                )
+            }
+            PlayerControl::PickupItem { item, .. } => {
+                let Some(stack) = reply.ground_item.as_ref().or_else(|| item.item()) else {
+                    return;
+                };
+                (
+                    EventKind::PlayerPickupItem,
+                    Payload::PlayerPickupItem(ItemPickupData {
+                        player,
+                        item_entity: uuid(item.uuid()),
+                        stack: live_imports::item_snapshot(stack),
+                    }),
+                )
+            }
+            PlayerControl::SwapHands(hands) => {
+                swap_event(player, reply.hands.as_ref().unwrap_or(&hands))
+            }
+            PlayerControl::HeldSlot { from, to } => (
+                EventKind::PlayerItemHeld,
+                Payload::PlayerItemHeld(ItemHeldData {
+                    player,
+                    previous_slot: u32::from(from),
+                    new_slot: u32::from(to),
+                }),
+            ),
+            PlayerControl::ToggleSneak(sneaking) => sneak_event(player, sneaking),
+            PlayerControl::Food { level, .. } => {
+                let food = match reply.life.as_ref() {
+                    Some(LifeChange::Food(level)) => *level,
+                    _ => level,
+                };
+                let saturation = self
+                    .live
+                    .players
+                    .details(id)
+                    .map_or(0., |details| details.vitals.saturation);
+                (
+                    EventKind::FoodLevelChange,
+                    Payload::FoodLevelChange(FoodLevelData {
+                        player,
+                        food: food.max(0) as u32,
+                        saturation,
+                    }),
+                )
+            }
+            // The slot has already committed. A veto suppresses its advancement checks.
+            PlayerControl::InventorySlotChange { slot, old, .. } => (
+                EventKind::InventoryClick,
+                Payload::InventoryClick(InventoryClickData {
+                    player,
+                    inventory: id as u64,
+                    slot,
+                    click: "slot-change".into(),
+                    shift: false,
+                    clicked: old.as_ref().map(live_imports::item_snapshot),
+                    cursor: None,
+                }),
+            ),
+            _ => return,
+        };
+        apply_veto(self.gameplay(kind, payload), reply);
+    }
+
+    fn projectile_launch(
+        &self,
+        world: Uuid,
+        projectile: [u8; 16],
+        kind: &str,
+        shooter: Option<Uuid>,
+        pose: EntityPose,
+    ) -> bool {
+        self.gameplay(
+            EventKind::ProjectileLaunch,
+            Payload::ProjectileLaunch(ProjectileLaunchData {
+                projectile: uuid(projectile),
+                kind: namespaced(kind),
+                shooter,
+                at: entity_location(world, pose),
+                velocity: live_imports::vector(pose.motion),
+            }),
+        )
+        .cancelled
+    }
+
+    fn projectile_hit_cancelled(
+        &self,
+        impact: &crate::play::BottleImpact,
+        mob: Option<&crate::play::HitMob>,
+    ) -> bool {
+        let Some(world) = self.event_world(&impact.owner) else {
+            return false;
+        };
+        let kind = if let Some(shot) = &impact.arrow {
+            arrow_kind(shot)
+        } else if let Some(shot) = &impact.fireball {
+            fireball_kind(shot)
+        } else if impact.rocket.is_some() {
+            "firework_rocket"
+        } else if let Some((breeze, _)) = &impact.wind {
+            if *breeze {
+                "breeze_wind_charge"
+            } else {
+                "wind_charge"
+            }
+        } else if impact.spit {
+            "llama_spit"
+        } else if let Some(kind) = thrown_kind(&impact.item) {
+            kind
+        } else if impact.item.id == "minecraft:fire_charge" {
+            "dragon_fireball"
+        } else {
+            &impact.item.id
+        };
+        let (hit_entity, hit_block) = match impact.hit {
+            PotionHit::Block(pos, _) => (None, Some(block_pos(pos))),
+            PotionHit::Entity(id) => (
+                mob.map(|mob| mob.uuid)
+                    .or_else(|| impact.vehicle.as_ref().map(|vehicle| vehicle.uuid))
+                    .or_else(|| impact.decoration.as_ref().map(|target| target.uuid))
+                    .or_else(|| self.live.players.plugin_player_uuid(id))
+                    .map(uuid),
+                None,
+            ),
+        };
+        self.gameplay(
+            EventKind::ProjectileHit,
+            Payload::ProjectileHit(ProjectileHitData {
+                projectile: uuid(impact.uuid),
+                kind: namespaced(kind),
+                shooter: impact.shooter_uuid.map(uuid),
+                at: entity_location(world, impact.pose),
+                hit_entity,
+                hit_block,
+            }),
+        )
+        .cancelled
+    }
+
+    fn explosion_cancelled(
+        &self,
+        world: Uuid,
+        center: [f64; 3],
+        source: Option<Uuid>,
+        blocks: &[[i32; 3]],
+        yield_: f32,
+    ) -> bool {
+        let data = ExplodeData {
+            source,
+            world,
+            at: live_imports::location(
+                world,
+                PlayerLocation {
+                    pos: center,
+                    rotation: [0.; 2],
+                },
+            ),
+            blocks: blocks.iter().copied().map(block_pos).collect(),
+            yield_,
+        };
+        let (kind, payload) = if source.is_some() {
+            (EventKind::EntityExplode, Payload::EntityExplode(data))
+        } else {
+            (EventKind::BlockExplode, Payload::BlockExplode(data))
+        };
+        self.gameplay(kind, payload).cancelled
+    }
+
+    fn piston_cancelled(&self, event: &crate::play::PistonEvent) -> bool {
+        let Some(world) = self.event_world(&event.owner) else {
+            return false;
+        };
+        let data = PistonData {
+            world,
+            pos: block_pos(event.pos),
+            direction: face_name(event.direction).into(),
+            blocks: event.blocks.iter().copied().map(block_pos).collect(),
+        };
+        let (kind, payload) = if event.extending {
+            (
+                EventKind::BlockPistonExtend,
+                Payload::BlockPistonExtend(data),
+            )
+        } else {
+            (
+                EventKind::BlockPistonRetract,
+                Payload::BlockPistonRetract(data),
+            )
+        };
+        self.gameplay(kind, payload).cancelled
+    }
+
+    fn bucket_cancelled(
+        &self,
+        owner: &Arc<crate::scheduler::TickWorld>,
+        player: Uuid,
+        pos: [i32; 3],
+        face: usize,
+        item: &Item,
+        filling: bool,
+    ) -> bool {
+        let Some(world) = self.event_world(owner) else {
+            return false;
+        };
+        let data = BucketData {
+            player,
+            world,
+            pos: block_pos(pos),
+            face: face_name(face).into(),
+            bucket: namespaced(&item.id),
+        };
+        let (kind, payload) = if filling {
+            (EventKind::PlayerBucketFill, Payload::PlayerBucketFill(data))
+        } else {
+            (
+                EventKind::PlayerBucketEmpty,
+                Payload::PlayerBucketEmpty(data),
+            )
+        };
+        self.gameplay(kind, payload).cancelled
     }
 
     fn event_world(&self, owner: &Arc<crate::scheduler::TickWorld>) -> Option<Uuid> {
@@ -262,20 +1184,22 @@ impl WasmPluginManager {
         let Some(world) = self.event_world(&event.owner) else {
             return false;
         };
-        let [x, y, z] = event.click.pos;
-        let action = if event.click.face == BlockClick::AIR_FACE {
-            "right-click-air"
-        } else {
-            "right-click-block"
-        };
+        let sneaking = self
+            .live
+            .players
+            .state(event.entity_id)
+            .is_some_and(|state| state.flags & 2 != 0);
         self.gameplay(
             EventKind::PlayerInteract,
-            Payload::PlayerInteract(abi::events::Interaction {
-                player: uuid(event.uuid),
+            Payload::PlayerInteract(interaction(
+                uuid(event.uuid),
                 world,
-                pos: BlockPos { x, y, z },
-                action: action.into(),
-            }),
+                event.click.pos,
+                event.click.face,
+                event.click.hand != 0,
+                sneaking,
+                event.click.item.as_ref(),
+            )),
         )
         .cancelled
     }
@@ -301,5 +1225,218 @@ mod tests {
         }
         apply_command(player, output(player, "/help", true), &mut reply);
         assert!(reply.cancelled);
+    }
+
+    #[test]
+    fn damage_amount_edits_preserve_mitigation_and_reject_invalid_values() {
+        let player = (1, 2);
+        let output = |amount, cancelled| Event {
+            data: Payload::EntityDamage(DamageData {
+                entity: player,
+                amount,
+                cause: "arrow".into(),
+                attacker: Some((1, 3)),
+                projectile: Some((1, 4)),
+                projectile_kind: Some(namespaced("arrow")),
+                is_player: true,
+            }),
+            cancelled,
+        };
+        let original = DamageProposal {
+            amount: 8.,
+            last_hit: 6.,
+            health_cost: 4.,
+            blocking: -2.,
+        };
+        let mut reply = ControlReply::default();
+        for amount in [-1., f32::NAN, f32::INFINITY, 8.] {
+            apply_damage(player, original, output(amount, false), &mut reply);
+            assert!(reply.life.is_none());
+        }
+        apply_damage(player, original, output(2., false), &mut reply);
+        assert_eq!(
+            reply.life,
+            Some(LifeChange::Damage {
+                base: 1.5,
+                damage: 1.,
+                blocking: -0.5
+            })
+        );
+        apply_damage(player, original, output(0., true), &mut reply);
+        assert!(reply.cancelled);
+    }
+
+    #[test]
+    fn death_edits_keep_inventory_and_apply_xp_and_message() {
+        let player = (1, 2);
+        let death = Box::new(PlayerDeath {
+            cause: "fall",
+            command: None,
+            attacker: None,
+            anchor: None,
+            falling: None,
+            crystal: None,
+            creeper: None,
+            tnt: None,
+            firework: None,
+            fireball: None,
+            wind: None,
+            fangs: None,
+            spit: None,
+            arrow: None,
+            lightning: None,
+            bee: None,
+            revive_health: 20.,
+            keep_inventory: false,
+            drops: Vec::new(),
+            items_to_keep: Vec::new(),
+            keep_level: false,
+            drop_experience: true,
+            dropped_exp: 5,
+            new_level: 0,
+            new_total_exp: 0,
+            new_exp: 0,
+            show_death_messages: true,
+            message: "Fell from a high place".into(),
+            screen_override: None,
+        });
+        let original = death_data(player, None, &death);
+        let mut edited = original.clone();
+        edited.keep_inventory = true;
+        edited.drop_exp = 17;
+        edited.message = Some(plain("A long fall".into()));
+        let mut reply = ControlReply::default();
+        apply_death(
+            original,
+            Event {
+                data: Payload::EntityDeath(edited),
+                cancelled: false,
+            },
+            death,
+            &mut reply,
+        );
+        let death = reply.death.unwrap();
+        assert!(death.keep_inventory);
+        assert!(death.drop_experience);
+        assert_eq!(death.dropped_exp, 17);
+        assert_eq!(death.message, "A long fall");
+    }
+
+    #[test]
+    fn interaction_preserves_the_clicked_face_hand_sneak_state_and_item() {
+        let item = Item::new("minecraft:stick", 3).unwrap();
+        let data = interaction((1, 2), (3, 4), [-2, 64, 7], 4, true, true, Some(&item));
+        assert_eq!(data.player, (1, 2));
+        assert_eq!(data.world, (3, 4));
+        assert_eq!((data.pos.x, data.pos.y, data.pos.z), (-2, 64, 7));
+        assert_eq!(data.action, "right-click-block");
+        assert_eq!(data.hand, "off_hand");
+        assert_eq!(data.face, "west");
+        assert!(data.sneaking);
+        let stack = data.item.unwrap();
+        assert_eq!(stack.material.key, "stick");
+        assert_eq!(stack.count, 3);
+
+        let air = interaction(
+            (1, 2),
+            (3, 4),
+            [0; 3],
+            BlockClick::AIR_FACE,
+            false,
+            false,
+            None,
+        );
+        assert_eq!(air.action, "right-click-air");
+        assert_eq!(air.hand, "main_hand");
+        assert!(air.face.is_empty());
+        assert!(air.item.is_none());
+    }
+
+    #[test]
+    fn respawn_applies_only_valid_same_world_overrides() {
+        let (player, world) = ((1, 2), (3, 4));
+        let original = PlayerLocation {
+            pos: [0., 64., 0.],
+            rotation: [0.; 2],
+        };
+        let changed = PlayerLocation {
+            pos: [-40.5, 72., 15.],
+            rotation: [45., -10.],
+        };
+        let output = |world, pose| Event {
+            data: Payload::PlayerRespawn(RespawnData {
+                player,
+                destination: live_imports::location(world, pose),
+                is_bed: true,
+                is_anchor: false,
+            }),
+            cancelled: false,
+        };
+        let mut reply = ControlReply::default();
+        apply_respawn(player, world, original, output(world, original), &mut reply);
+        apply_respawn(player, world, original, output((4, 5), changed), &mut reply);
+        apply_respawn(
+            player,
+            world,
+            original,
+            output(
+                world,
+                PlayerLocation {
+                    pos: [f64::NAN, 64., 0.],
+                    ..original
+                },
+            ),
+            &mut reply,
+        );
+        assert_eq!(reply.destination, None);
+        apply_respawn(player, world, original, output(world, changed), &mut reply);
+        assert_eq!(reply.destination, Some(changed));
+    }
+
+    #[test]
+    fn toggle_sneak_reports_the_proposal_and_honors_a_veto() {
+        let player = (1, 2);
+        for sneaking in [true, false] {
+            let (kind, payload) = sneak_event(player, sneaking);
+            assert_eq!(kind, EventKind::PlayerToggleSneak);
+            assert!(matches!(&payload, Payload::PlayerToggleSneak(data)
+                if data.player == player && data.sneaking == sneaking));
+            let mut reply = ControlReply::default();
+            apply_veto(
+                Event {
+                    data: payload,
+                    cancelled: true,
+                },
+                &mut reply,
+            );
+            assert!(reply.cancelled);
+        }
+    }
+
+    #[test]
+    fn swap_hand_items_reports_the_proposed_stacks_and_honors_a_veto() {
+        let player = (1, 2);
+        let hands = PlayerHands {
+            main: Some(Item::new("minecraft:shield", 1).unwrap()),
+            off: Some(Item::new("minecraft:torch", 7).unwrap()),
+        };
+        let (kind, payload) = swap_event(player, &hands);
+        assert_eq!(kind, EventKind::PlayerSwapHandItems);
+        let Payload::PlayerSwapHandItems(data) = &payload else {
+            panic!("expected a swap event");
+        };
+        assert_eq!(data.player, player);
+        assert_eq!(data.main_hand.as_ref().unwrap().material.key, "shield");
+        assert_eq!(data.off_hand.as_ref().unwrap().count, 7);
+        let mut reply = ControlReply::default();
+        apply_veto(
+            Event {
+                data: payload,
+                cancelled: true,
+            },
+            &mut reply,
+        );
+        assert!(reply.cancelled);
+        assert!(reply.hands.is_none());
     }
 }

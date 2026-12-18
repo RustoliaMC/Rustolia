@@ -109,3 +109,20 @@ impl Component {
         self
     }
 }
+
+impl Component {
+    /// Parse MiniMessage markup using the host parser.
+    pub fn from_mini_message(ctx: &crate::PluginContext, input: &str) -> crate::Result<Self> {
+        ctx.from_mini_message(input)
+    }
+    /// Parse a JSON text component using the host parser.
+    pub fn from_json(ctx: &crate::PluginContext, input: &str) -> crate::Result<Self> {
+        ctx.from_json(input)
+    }
+    pub fn to_mini_message(&self, ctx: &crate::PluginContext) -> crate::Result<String> {
+        ctx.to_mini_message(self)
+    }
+    pub fn to_json(&self, ctx: &crate::PluginContext) -> crate::Result<String> {
+        ctx.to_json(self)
+    }
+}

@@ -13,6 +13,7 @@ interface %world {
     info: func(id: uuid) -> result<world-info, error>;
     get-block: func(id: uuid, pos: block-pos) -> result<block-state, error>;
     set-block: func(id: uuid, state: block-state, physics: bool) -> result<_, error>;
+    set-blocks: func(id: uuid, states: list<block-state>, physics: bool) -> result<u32, error>;
     get-highest-block-y: func(id: uuid, x: s32, z: s32) -> result<s32, error>;
     spawn-entity: func(id: uuid, pos: vector3, kind: namespaced-key) -> result<uuid, error>;
     drop-item: func(id: uuid, pos: vector3, stack: item-stack) -> result<uuid, error>;

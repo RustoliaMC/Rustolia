@@ -7,4 +7,6 @@ interface inventory {
     inspect: func(id: u64) -> result<view, error>;
     get-slot: func(id: u64, slot: u32) -> result<option<item-stack>, error>;
     set-slot: func(id: u64, slot: u32, stack: option<item-stack>) -> result<_, error>;
+    open-menu: func(player: uuid, title: text-component, rows: u8, items: list<tuple<u32, item-stack>>) -> result<u64, error>;
+    close-menu: func(player: uuid) -> result<_, error>;
 }

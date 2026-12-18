@@ -28,6 +28,8 @@ fn backend(server: &LocalServer) -> io::Result<Backend> {
             registry: registry()?,
             manager: OnceLock::new(),
         }),
+        hud: Arc::default(),
+        menus: Arc::default(),
         metadata: Arc::default(),
         pool: Arc::default(),
         store,
@@ -455,4 +457,178 @@ fn item_stack_conversion_preserves_rich_name_and_lore() -> io::Result<()> {
     );
     assert_eq!(snapshot.lore[1][0].color.as_deref(), Some("#123456"));
     Ok(())
+}
+
+#[derive(Default)]
+struct HudPackets(RefCell<Vec<(i32, bool)>>);
+
+impl hud::Sink for HudPackets {
+    fn send(&self, login: i32, change: crate::play::ViewerChange) -> Result<(), Error> {
+        use crate::play::ViewerChange;
+        let boss = match change {
+            ViewerChange::BossEvent(_) => true,
+            ViewerChange::Scoreboard(_) => false,
+            _ => panic!("unexpected HUD packet"),
+        };
+        self.0.borrow_mut().push((login, boss));
+        Ok(())
+    }
+}
+
+#[test]
+fn boss_bar_lifecycle_and_validation() {
+    let hud = hud::HudState::default();
+    let packets = HudPackets::default();
+    let update = |title: &str, progress, color: &str, overlay: &str| {
+        hud.update(
+            &packets,
+            "round".into(),
+            plain(title.into()),
+            progress,
+            color,
+            overlay,
+        )
+    };
+    for progress in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
+        assert!(update("bad", progress, "blue", "progress").is_err());
+    }
+    assert!(update("bad", 0.0, "black", "progress").is_err());
+    assert!(update("bad", 0.0, "blue", "notched_7").is_err());
+    assert!(hud.display(&packets, "round", 1, true).is_err());
+    update("start", 0.0, "blue", "progress").unwrap();
+    hud.display(&packets, "round", 1, true).unwrap();
+    hud.display(&packets, "round", 1, true).unwrap();
+    update("finish", 1.0, "white", "notched_10").unwrap();
+    assert_eq!(packets.0.take(), vec![(1, true); 4]);
+    hud.display(&packets, "round", 1, false).unwrap();
+    hud.display(&packets, "round", 1, false).unwrap();
+    update("reset", 0.0, "pink", "progress").unwrap();
+    hud.display(&packets, "round", 2, true).unwrap();
+    hud.remove_bar(&packets, "round").unwrap();
+    assert_eq!(packets.0.take(), vec![(1, true), (2, true), (2, true)]);
+    assert!(hud.display(&packets, "round", 1, true).is_err());
+}
+
+#[test]
+fn scoreboard_replay_changes_and_cleanup() {
+    let hud = hud::HudState::default();
+    let packets = HudPackets::default();
+    let options = || abi::scoreboard::TeamOptions {
+        color: Some("dark_green".into()),
+        prefix: Some(plain("[".into())),
+        suffix: Some(plain("]".into())),
+        friendly_fire: false,
+        see_friendly_invisibles: true,
+        nametag_visibility: "hideForOtherTeams".into(),
+        collision_rule: "pushOwnTeam".into(),
+    };
+    hud.edit(&packets, "game".into(), true, |board| {
+        board.objective("wins".into(), plain("Wins".into()))?;
+        assert!(board.slot("wins".into(), "invalid").is_err());
+        for slot in ["sidebar", "list", "below_name"] {
+            board.slot("wins".into(), slot)?;
+        }
+        board.score("wins".into(), "Alex".into(), Some(-1))?;
+        let mut bad = options();
+        bad.collision_rule = "invalid".into();
+        assert!(board.team("green".into(), bad, vec![]).is_err());
+        board.team("green".into(), options(), vec!["Alex".into()])
+    })
+    .unwrap();
+    assert!(packets.0.take().is_empty());
+    hud.assign(&packets, 7, "game".into()).unwrap();
+    hud.assign(&packets, 7, "game".into()).unwrap();
+    assert_eq!(packets.0.take(), vec![(7, false); 6]);
+    hud.edit(&packets, "game".into(), false, |board| {
+        board.score("wins".into(), "Alex".into(), None)
+    })
+    .unwrap();
+    hud.edit(&packets, "game".into(), false, |board| board.clear("wins"))
+        .unwrap();
+    assert_eq!(packets.0.take(), vec![(7, false); 2]);
+    assert!(
+        hud.edit(&packets, "game".into(), false, |board| board.score(
+            "wins".into(),
+            "Alex".into(),
+            Some(1)
+        ))
+        .is_err()
+    );
+    hud.assign(&packets, 8, "game".into()).unwrap();
+    hud.assign(&packets, 7, "next".into()).unwrap();
+    hud.remove_board(&packets, "game").unwrap();
+    assert_eq!(packets.0.take(), vec![(8, false), (7, false), (8, false)]);
+    assert!(hud.remove_board(&packets, "game").is_err());
+}
+
+#[test]
+fn chest_handles_slots_and_close_are_login_specific() {
+    let registry = menus::MenuRegistry::default();
+    let create =
+        |login, rows| menus::Menu::new(login, (0, login as u64), plain("Chest".into()), rows);
+    assert!(create(1, 0).is_err());
+    assert!(create(1, 7).is_err());
+    let mut menu = create(1, 6).unwrap();
+    assert_eq!(menu.view(123).size, 54);
+    assert!(menu.get(53).unwrap().is_none());
+    let stone = crate::player_data::Item::new("minecraft:stone", 2).unwrap();
+    menu.replace(53, Some(stone)).unwrap();
+    assert_eq!(menu.get(53).unwrap().unwrap().count, 2);
+    assert!(menu.get(54).is_err());
+    assert!(menu.replace(54, None).is_err());
+    let first = registry.insert(menu).unwrap();
+    let second = registry.insert(create(2, 1).unwrap()).unwrap();
+    assert_ne!(first, second);
+    assert!(menus::custom(first) && menus::custom(second));
+    assert!(!menus::custom(i32::MAX as u64));
+    assert!(registry.contains(first));
+    assert!(registry.callback(first, menus::CLOSE).is_none());
+    assert!(!registry.contains(first));
+    assert!(registry.contains(second));
+}
+
+#[test]
+fn sound_ordinals_and_fake_block_batch_limit() {
+    for (ordinal, category) in [
+        "master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient",
+        "voice", "ui",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            live_imports::sound_category(category).unwrap(),
+            ordinal as u8
+        );
+    }
+    assert!(live_imports::sound_category("invalid").is_err());
+    assert!(live_imports::check_batch(0).is_ok());
+    assert!(live_imports::check_batch(4096).is_ok());
+    assert!(live_imports::check_batch(4097).is_err());
+}
+
+#[test]
+fn scoreboard_retries_resume_after_accepted_objective() {
+    struct Limited(std::cell::Cell<usize>);
+    impl hud::Sink for Limited {
+        fn send(&self, _: i32, _: crate::play::ViewerChange) -> Result<(), Error> {
+            self.0
+                .set(self.0.get().checked_sub(1).ok_or_else(unavailable)?);
+            Ok(())
+        }
+    }
+    let hud = hud::HudState::default();
+    let sink = Limited(std::cell::Cell::new(1));
+    hud.edit(&sink, "round".into(), true, |board| {
+        board.objective("wins".into(), plain("Wins".into()))?;
+        board.slot("wins".into(), "sidebar")
+    })
+    .unwrap();
+    assert!(matches!(
+        hud.assign(&sink, 1, "round".into()),
+        Err(Error::Unavailable(_))
+    ));
+    sink.0.set(1);
+    hud.assign(&sink, 1, "round".into()).unwrap();
+    assert_eq!(sink.0.get(), 0);
 }

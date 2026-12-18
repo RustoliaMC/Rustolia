@@ -1,24 +1,83 @@
 // SPDX-License-Identifier: GPL-3.0-only
 interface events {
-    use types.{uuid, location, block-pos, chunk-pos, error};
+    use types.{uuid, location, block-pos, chunk-pos, vector3, namespaced-key, error};
     use text.{text-component};
     use block.{block-state};
+    use item.{item-stack};
+
     enum event-priority { lowest, low, normal, high, highest, monitor }
     enum event-kind {
         player-join, player-quit, player-chat, player-move, player-command-preprocess,
         server-command, block-break, block-place, player-interact, entity-damage,
         entity-death, world-load, chunk-load, chunk-unload, server-list-ping, server-ready,
+        player-respawn, projectile-launch, projectile-hit,
+        player-drop-item, player-pickup-item, player-swap-hand-items, player-item-held,
+        player-toggle-sneak, food-level-change,
+        inventory-click, inventory-open, inventory-close,
+        entity-explode, block-explode, block-from-to,
+        player-bucket-empty, player-bucket-fill, block-piston-extend, block-piston-retract,
     }
+
     record join { player: uuid, name: string, at: location, message: text-component }
-    record interaction { player: uuid, %world: uuid, pos: block-pos, action: string }
+    record interaction {
+        player: uuid, %world: uuid, pos: block-pos, action: string,
+        hand: string, face: string, sneaking: bool, item: option<item-stack>,
+    }
+    record damage-data {
+        entity: uuid, amount: f32, cause: string, attacker: option<uuid>,
+        projectile: option<uuid>, projectile-kind: option<namespaced-key>, is-player: bool,
+    }
+    record death-data {
+        entity: uuid, is-player: bool, killer: option<uuid>,
+        keep-inventory: bool, drop-exp: u32, message: option<text-component>,
+    }
+    record respawn-data { player: uuid, destination: location, is-bed: bool, is-anchor: bool }
+    record projectile-launch-data {
+        projectile: uuid, kind: namespaced-key, shooter: option<uuid>,
+        at: location, velocity: vector3,
+    }
+    record projectile-hit-data {
+        projectile: uuid, kind: namespaced-key, shooter: option<uuid>,
+        at: location, hit-entity: option<uuid>, hit-block: option<block-pos>,
+    }
+    record item-drop-data { player: uuid, stack: item-stack }
+    record item-pickup-data { player: uuid, item-entity: uuid, stack: item-stack }
+    record swap-hands-data { player: uuid, main-hand: option<item-stack>, off-hand: option<item-stack> }
+    record item-held-data { player: uuid, previous-slot: u32, new-slot: u32 }
+    record toggle-sneak-data { player: uuid, sneaking: bool }
+    record food-level-data { player: uuid, food: u32, saturation: f32 }
+    record inventory-click-data {
+        player: uuid, inventory: u64, slot: s32, click: string, shift: bool,
+        clicked: option<item-stack>, cursor: option<item-stack>,
+    }
+    record inventory-view-data { player: uuid, inventory: u64, title: text-component }
+    record explode-data {
+        source: option<uuid>, %world: uuid, at: location,
+        blocks: list<block-pos>, yield: f32,
+    }
+    record block-from-to-data { %world: uuid, %from: block-pos, to: block-pos, block: block-state }
+    record bucket-data { player: uuid, %world: uuid, pos: block-pos, face: string, bucket: namespaced-key }
+    record piston-data { %world: uuid, pos: block-pos, direction: string, blocks: list<block-pos> }
+
     variant payload {
         player-join(join), player-quit(tuple<uuid, text-component>),
         player-chat(tuple<uuid, text-component>), player-move(tuple<uuid, location, location>),
         player-command-preprocess(tuple<uuid, string>), server-command(string),
         block-break(tuple<uuid, uuid, block-state>), block-place(tuple<uuid, uuid, block-state>),
-        player-interact(interaction), entity-damage(tuple<uuid, f32>), entity-death(uuid),
+        player-interact(interaction), entity-damage(damage-data), entity-death(death-data),
         world-load(uuid), chunk-load(tuple<uuid, chunk-pos>), chunk-unload(tuple<uuid, chunk-pos>),
         server-list-ping(tuple<text-component, u32>), server-ready,
+        player-respawn(respawn-data), projectile-launch(projectile-launch-data),
+        projectile-hit(projectile-hit-data),
+        player-drop-item(item-drop-data), player-pickup-item(item-pickup-data),
+        player-swap-hand-items(swap-hands-data), player-item-held(item-held-data),
+        player-toggle-sneak(toggle-sneak-data), food-level-change(food-level-data),
+        inventory-click(inventory-click-data), inventory-open(inventory-view-data),
+        inventory-close(inventory-view-data),
+        entity-explode(explode-data), block-explode(explode-data),
+        block-from-to(block-from-to-data), player-bucket-empty(bucket-data),
+        player-bucket-fill(bucket-data), block-piston-extend(piston-data),
+        block-piston-retract(piston-data),
     }
     /// Host validates edits and ignores writes at monitor priority.
     record event { data: payload, cancelled: bool }
