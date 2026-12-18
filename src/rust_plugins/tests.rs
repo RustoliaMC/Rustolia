@@ -206,3 +206,253 @@ fn cancellation_and_shutdown_retire_reserved_and_queued_work() {
     assert!(state.jobs.is_empty() && state.reserved.is_empty());
     assert!(recv.try_recv().is_err());
 }
+
+#[test]
+fn mini_message_scopes_colors_and_decorations() {
+    use abi::text::Decorations as D;
+
+    let spans = text::from_mini_message(concat!(
+        "<red>red<b><em><u><st><obf>all<!italic>no italic</i>",
+        "<italic:false>still off</italic>all again</obfuscated></st></u></em></bold>red again</red>",
+        "<#ABCDEF>hex</#abcdef><c:#123456>color</color>",
+        "<grey>gray</grey><dark_grey>dark gray</dark_gray>",
+        "<color:dark_red><blue>blue</color>outside<green><bold>green and bold<reset>plain \\<red>"
+    ))
+    .unwrap();
+    let all = D::BOLD | D::ITALIC | D::UNDERLINED | D::STRIKETHROUGH | D::OBFUSCATED;
+    let without_italic = D::BOLD | D::UNDERLINED | D::STRIKETHROUGH | D::OBFUSCATED;
+    let expected = [
+        ("red", Some("red"), D::empty()),
+        ("all", Some("red"), all),
+        ("no italic", Some("red"), without_italic),
+        ("still off", Some("red"), without_italic),
+        ("all again", Some("red"), all),
+        ("red again", Some("red"), D::empty()),
+        ("hex", Some("#abcdef"), D::empty()),
+        ("color", Some("#123456"), D::empty()),
+        ("gray", Some("gray"), D::empty()),
+        ("dark gray", Some("dark_gray"), D::empty()),
+        ("blue", Some("blue"), D::empty()),
+        ("outside", None, D::empty()),
+        ("green and bold", Some("green"), D::BOLD),
+        ("plain <red>", None, D::empty()),
+    ];
+    assert_eq!(spans.len(), expected.len());
+    for (span, (literal, color, style)) in spans.iter().zip(expected) {
+        assert!(matches!(&span.value, abi::text::Content::Plain(value) if value == literal));
+        assert_eq!(span.color.as_deref(), color);
+        assert_eq!(span.style, style);
+    }
+}
+
+#[test]
+fn mini_message_scopes_events_and_round_trips_escaping() {
+    use abi::text::{ClickEvent, HoverEvent};
+
+    let spans = text::from_mini_message(concat!(
+        r#"<click:run_command:'/say \'hi\' > there'>run"#,
+        r#"<hover:show_text:"note: > \"quoted\"">hover</hover>run again</click>"#,
+        r#"<click:suggest_command:"/say hi">suggest</click>"#,
+        r#"<click:open_url:https://example.org/path>url</click>"#,
+        r#"<click:copy_to_clipboard:'a\\b'><hover:show_text:hint>copy<reset>clear"#,
+        r#"<lang:'chat.type.text':'author':'a:b'>\<end>"#
+    ))
+    .unwrap();
+    assert!(
+        matches!(&spans[0].click, Some(ClickEvent::RunCommand(value)) if value == "/say 'hi' > there")
+    );
+    assert!(
+        matches!(&spans[1].hover, Some(HoverEvent::ShowText(value)) if value == "note: > \"quoted\"")
+    );
+    assert!(matches!(&spans[2].click, Some(ClickEvent::RunCommand(_))));
+    assert!(spans[2].hover.is_none());
+    assert!(
+        matches!(&spans[3].click, Some(ClickEvent::SuggestCommand(value)) if value == "/say hi")
+    );
+    assert!(
+        matches!(&spans[4].click, Some(ClickEvent::OpenUrl(value)) if value == "https://example.org/path")
+    );
+    assert!(matches!(&spans[5].click, Some(ClickEvent::Copy(value)) if value == r"a\b"));
+    assert!(spans[6].click.is_none() && spans[6].hover.is_none());
+    assert_eq!(
+        text::to_plain(&spans),
+        "runhoverrun againsuggesturlcopyclearauthor a:b<end>"
+    );
+
+    let parsed = text::from_mini_message(&text::to_mini_message(&spans)).unwrap();
+    assert_eq!(text::to_json(&parsed), text::to_json(&spans));
+}
+
+#[test]
+fn component_json_round_trip_preserves_spans_and_inheritance() {
+    let input = r##"[
+        {"text":"base","color":"#22AbEf","bold":true,"clickEvent":{"action":"open_url","value":"https://example.org"},
+         "extra":[{"text":"child","bold":false,"italic":true,"hoverEvent":{"action":"show_text","contents":{"text":"tip"}}}]},
+        {"translate":"chat.type.text","with":["author",{"text":"message"}],"underlined":true,
+         "strikethrough":true,"obfuscated":true},
+        {"text":"entity","hover_event":{"action":"show_entity","id":"minecraft:pig","uuid":"48e9e539-f00c-45d6-9804-c23298f6cc79"}},
+        {"text":"item","hover_event":{"action":"show_item","id":"minecraft:stone","count":2}}
+    ]"##;
+    let spans = text::from_json(input).unwrap();
+    assert_eq!(spans.len(), 5);
+    assert_eq!(spans[1].color.as_deref(), Some("#22AbEf"));
+    assert_eq!(spans[1].style, abi::text::Decorations::ITALIC);
+    assert!(matches!(&spans[1].hover, Some(abi::text::HoverEvent::ShowText(tip)) if tip == "tip"));
+    assert!(
+        matches!(&spans[2].value, abi::text::Content::Translatable((key, args))
+        if key == "chat.type.text" && args.iter().map(String::as_str).eq(["author", "message"]))
+    );
+    assert!(spans[2].style.contains(abi::text::Decorations::BOLD));
+
+    let serialized = text::to_json(&spans);
+    let parsed = text::from_json(&serialized).unwrap();
+    assert_eq!(text::to_json(&parsed), serialized);
+    assert_eq!(
+        text::to_plain(&text::from_json(r#""just text""#).unwrap()),
+        "just text"
+    );
+    for invalid in [
+        "{",
+        "null",
+        "[]",
+        r#"{"text":5}"#,
+        r#"{"text":"x","extra":0}"#,
+    ] {
+        assert!(matches!(text::from_json(invalid), Err(Error::Invalid(_))));
+    }
+}
+
+#[test]
+fn component_nbt_preserves_minecraft_network_fields() {
+    use serde_json::json;
+
+    let spans = text::from_mini_message(concat!(
+        "<color:#AbC123><b><i><u><st><obf>",
+        "<click:run_command:'/say hi'><hover:show_text:tip>run<reset>",
+        "<click:suggest_command:'/help'>suggest</click>",
+        "<click:open_url:https://example.org>open</click>",
+        "<click:copy_to_clipboard:copied>copy</click>",
+        "<lang:'chat.type.text':'author':'message'>plain"
+    ))
+    .unwrap();
+    let tag = text::to_nbt(&spans);
+    let Tag::Compound(root) = &tag else {
+        panic!("expected compound")
+    };
+    let Some(Tag::List(extra)) = root.get("extra") else {
+        panic!("expected extra")
+    };
+    assert_eq!(root.get("text"), Some(&Tag::String("".into())));
+    assert_eq!(extra.len(), 6);
+    let Tag::Compound(run) = &extra[0] else {
+        panic!("expected styled span")
+    };
+    assert_eq!(run.get("color"), Some(&Tag::String("#AbC123".into())));
+    for key in [
+        "bold",
+        "italic",
+        "underlined",
+        "strikethrough",
+        "obfuscated",
+    ] {
+        assert_eq!(run.get(key), Some(&Tag::Byte(1)));
+    }
+    assert_eq!(
+        run.get("hover_event"),
+        Some(&Tag::Compound(
+            [
+                ("action", Tag::String("show_text".into())),
+                ("value", Tag::String("tip".into())),
+            ]
+            .into_iter()
+            .collect()
+        ))
+    );
+    let actions = [
+        ("run_command", "command", "/say hi"),
+        ("suggest_command", "command", "/help"),
+        ("open_url", "url", "https://example.org"),
+        ("copy_to_clipboard", "value", "copied"),
+    ];
+    for (span, (action, key, value)) in extra.iter().zip(actions) {
+        let Tag::Compound(fields) = span else {
+            panic!("expected event span")
+        };
+        let Some(Tag::Compound(click)) = fields.get("click_event") else {
+            panic!("expected click event");
+        };
+        assert_eq!(click.get("action"), Some(&Tag::String(action.into())));
+        assert_eq!(click.get(key), Some(&Tag::String(value.into())));
+    }
+    let Tag::Compound(translated) = &extra[4] else {
+        panic!("expected translation")
+    };
+    assert_eq!(
+        translated.get("translate"),
+        Some(&Tag::String("chat.type.text".into()))
+    );
+    assert_eq!(
+        translated.get("with"),
+        Some(&Tag::List(vec![
+            Tag::String("author".into()),
+            Tag::String("message".into()),
+        ]))
+    );
+    assert_eq!(text::to_nbt(&[]), Tag::String("".into()));
+    assert_eq!(
+        text::to_nbt(&plain("literal".into())),
+        Tag::String("literal".into())
+    );
+
+    let bytes = nbt::write_network(&tag).unwrap();
+    let decoded = nbt::read_network(&bytes, Default::default()).unwrap();
+    assert!(crate::chat::ComponentSerialization::from_nbt(&decoded).is_ok());
+    let parsed = text::from_nbt(&decoded).unwrap();
+    let parsed = serde_json::from_str::<serde_json::Value>(&text::to_json(&parsed)).unwrap();
+    assert_eq!(parsed["extra"][0]["hover_event"]["value"], json!("tip"));
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn item_stack_conversion_preserves_rich_name_and_lore() -> io::Result<()> {
+    let registry = registry()?;
+    let display_name = text::from_mini_message("<gold><bold>Golden stone").unwrap();
+    let lore = vec![
+        plain("Ordinary line".into()),
+        text::from_mini_message("<color:#123456>Colored line").unwrap(),
+    ];
+    let item = live_imports::item_from_abi(
+        &registry,
+        abi::item::ItemStack {
+            material: NamespacedKey {
+                namespace: "minecraft".into(),
+                key: "stone".into(),
+            },
+            count: 1,
+            display_name: Some(display_name),
+            lore,
+            custom_model_data: None,
+            enchantments: Vec::new(),
+            pdc: Vec::new(),
+        },
+    )
+    .map_err(|error| io::Error::other(format!("{error:?}")))?;
+
+    let Some(Tag::Compound(name)) = item.components().get(crate::anvil::CUSTOM_NAME) else {
+        panic!("expected a rich item name");
+    };
+    assert_eq!(name.get("color"), Some(&Tag::String("gold".into())));
+    assert_eq!(name.get("bold"), Some(&Tag::Byte(1)));
+    let Some(Tag::List(lines)) = item.components().get(crate::player_data::Item::LORE) else {
+        panic!("expected item lore");
+    };
+    assert!(matches!(&lines[..], [Tag::String(_), Tag::Compound(line)]
+        if line.get("color") == Some(&Tag::String("#123456".into()))));
+    let snapshot = live_imports::item_snapshot(&item);
+    assert_eq!(
+        snapshot.display_name.unwrap()[0].color.as_deref(),
+        Some("gold")
+    );
+    assert_eq!(snapshot.lore[1][0].color.as_deref(), Some("#123456"));
+    Ok(())
+}
