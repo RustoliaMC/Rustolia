@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::*;
+use super::{text as rich_text, *};
 use crate::{
     auxiliary::EntityPose,
     play::{ClientFeedback, PlayerDetails, PlayerLocation, TeleportCause},
@@ -136,16 +136,35 @@ fn player_reply(queued: Option<bool>) -> Result<(), Error> {
     }
 }
 
-fn component_tag(message: TextComponent) -> Result<Tag, Error> {
-    let message = text(message);
-    if message.len() > 8192 {
+fn component_tag(message: &TextComponent) -> Result<Tag, Error> {
+    if rich_text::to_plain(message).len() > 8192 {
         return Err(invalid("component exceeds text limit"));
     }
-    Ok(Tag::String(message.into()))
+    Ok(rich_text::to_nbt(message))
 }
 
-fn component_bytes(message: TextComponent) -> Result<Vec<u8>, Error> {
-    nbt::write_network(&component_tag(message)?).map_err(|_| invalid("invalid text component"))
+fn encode_component(component: &Tag) -> Result<Vec<u8>, Error> {
+    let encoded = nbt::write_network(component).map_err(|_| invalid("invalid text component"))?;
+    if encoded.len() > 1024 * 1024 - 1 {
+        return Err(invalid("component exceeds packet limit"));
+    }
+    crate::chat::ComponentSerialization::from_nbt(component)
+        .map_err(|_| invalid("invalid text component"))?;
+    Ok(encoded)
+}
+
+fn component_bytes(message: &TextComponent) -> Result<Vec<u8>, Error> {
+    encode_component(&component_tag(message)?)
+}
+
+pub(super) fn send_component(live: &LiveServer, id: i32, component: &Tag) -> Result<(), Error> {
+    // An empty reply checks the same login and chat visibility as a plain reply.
+    player_reply(live.players.plugin_messages(id, Vec::new()))?;
+    let mut packet = Vec::new();
+    crate::protocol::put_varint(&mut packet, 124);
+    packet.extend(encode_component(component)?);
+    packet.push(0); // System chat overlay flag.
+    accepted(live.players.send_virtual_packet(id, &packet))
 }
 
 fn item_enchantment_component(item: &Item) -> &str {
@@ -174,17 +193,30 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
     }
     let mut item =
         Item::new(&name, stack.count as u8).map_err(|_| invalid("invalid item stack"))?;
-    if let Some(name) = stack.display_name {
-        item.set_custom_name(Some(&text(name)))
-            .map_err(|_| invalid("invalid item name"))?;
-    }
+    let rich_name = if let Some(name) = stack.display_name {
+        match component_tag(&name)? {
+            Tag::String(name) => {
+                item.set_custom_name(Some(&name.to_string_lossy()))
+                    .map_err(|_| invalid("invalid item name"))?;
+                None
+            }
+            name => Some(name),
+        }
+    } else {
+        None
+    };
     let lore = stack
         .lore
-        .into_iter()
+        .iter()
         .map(component_tag)
         .collect::<Result<Vec<_>, _>>()?;
-    item.add_lore(lore, false)
-        .map_err(|_| invalid("invalid item lore"))?;
+    let rich_lore = if lore.iter().all(|line| matches!(line, Tag::String(_))) {
+        item.add_lore(lore, false)
+            .map_err(|_| invalid("invalid item lore"))?;
+        None
+    } else {
+        Some(lore)
+    };
     for (key, level) in stack.enchantments {
         let key = identifier(key)?;
         let level = u8::try_from(level)
@@ -229,37 +261,59 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
                 Tag::Compound([(ITEM_PDC, Tag::Compound(data))].into_iter().collect()),
             );
         }
-        item = Item::parse_template(
-            &[
-                ("id", Tag::String(item.id.as_str().into())),
-                ("count", Tag::Int(i32::from(item.count))),
-                ("components", Tag::Compound(components)),
-            ]
-            .into_iter()
-            .collect(),
-        )
-        .map_err(|_| invalid("invalid item component data"))?;
+        item = item_with_components(&item, components)?;
     }
-    // Validate the whole stack with the same encoder used by the connection.
+    // The connection codec supports literal item text. Validate the wire-ready
+    // portion of the stack before adding the rich components to the template.
     let mut encoded = Vec::new();
     crate::menu::write_stack(&mut encoded, registry, Some(&item))
         .map_err(|_| invalid("item components cannot be sent to a player"))?;
     if encoded.len() > 256 * 1024 {
         return Err(invalid("item component data is too large"));
     }
-    Ok(item)
+    if rich_name.is_none() && rich_lore.is_none() {
+        return Ok(item);
+    }
+    let mut component_bytes = encoded.len();
+    let mut components = item.components().clone();
+    if let Some(name) = rich_name {
+        component_bytes += encode_component(&name)?.len();
+        components.insert(crate::anvil::CUSTOM_NAME, name);
+    }
+    if let Some(lore) = rich_lore {
+        let mut lore_bytes = 0;
+        for line in &lore {
+            lore_bytes += encode_component(line)?.len();
+            if lore_bytes > 16 * 1024 {
+                return Err(invalid("item lore is too large"));
+            }
+        }
+        component_bytes += lore_bytes;
+        components.insert(Item::LORE, Tag::List(lore));
+    }
+    if component_bytes > 256 * 1024 {
+        return Err(invalid("item component data is too large"));
+    }
+    item_with_components(&item, components)
 }
 
-fn item_snapshot(item: &Item) -> ItemStack {
+fn item_with_components(item: &Item, components: Compound) -> Result<Item, Error> {
+    Item::parse_template(
+        &[
+            ("id", Tag::String(item.id.as_str().into())),
+            ("count", Tag::Int(i32::from(item.count))),
+            ("components", Tag::Compound(components)),
+        ]
+        .into_iter()
+        .collect(),
+    )
+    .map_err(|_| invalid("invalid item component data"))
+}
+
+pub(super) fn item_snapshot(item: &Item) -> ItemStack {
     let components = item.components();
     let lore = match components.get(Item::LORE) {
-        Some(Tag::List(lines)) => lines
-            .iter()
-            .filter_map(|line| match line {
-                Tag::String(line) => Some(plain(line.to_string_lossy())),
-                _ => None,
-            })
-            .collect(),
+        Some(Tag::List(lines)) => lines.iter().filter_map(rich_text::from_nbt).collect(),
         _ => Vec::new(),
     };
     let enchantments = match components.get(item_enchantment_component(item)) {
@@ -305,7 +359,9 @@ fn item_snapshot(item: &Item) -> ItemStack {
     ItemStack {
         material: namespaced(&item.id),
         count: u32::from(item.count),
-        display_name: item.custom_name().map(plain),
+        display_name: components
+            .get(crate::anvil::CUSTOM_NAME)
+            .and_then(rich_text::from_nbt),
         lore,
         custom_model_data,
         enchantments,
@@ -642,7 +698,7 @@ impl abi::entity::Host for Backend {
                 "player custom names are unavailable".into(),
             ));
         }
-        let name = name.map(text);
+        let name = name.as_deref().map(rich_text::to_plain);
         if name.as_ref().is_some_and(|name| name.len() > 256) {
             return Err(invalid("entity name too long"));
         }
@@ -696,11 +752,11 @@ impl abi::player::Host for Backend {
     }
 
     fn send_message(&mut self, id: Uuid, message: TextComponent) -> Result<(), Error> {
-        self.live.send(self.live.player(id)?, text(message))
+        send_component(&self.live, self.live.player(id)?, &component_tag(&message)?)
     }
 
     fn send_action_bar(&mut self, id: Uuid, message: TextComponent) -> Result<(), Error> {
-        self.player_feedback(id, ClientFeedback::ActionBar(component_bytes(message)?))
+        self.player_feedback(id, ClientFeedback::ActionBar(component_bytes(&message)?))
     }
 
     fn send_title(
@@ -709,8 +765,8 @@ impl abi::player::Host for Backend {
         title: TextComponent,
         subtitle: TextComponent,
     ) -> Result<(), Error> {
-        let title = component_bytes(title)?;
-        let subtitle = component_bytes(subtitle)?;
+        let title = component_bytes(&title)?;
+        let subtitle = component_bytes(&subtitle)?;
         self.player_feedback(id, ClientFeedback::Subtitle(subtitle))?;
         self.player_feedback(id, ClientFeedback::Title(title))
     }
@@ -718,7 +774,7 @@ impl abi::player::Host for Backend {
     fn kick(&mut self, id: Uuid, reason: TextComponent) -> Result<(), Error> {
         accepted(self.live.players.request_kick(
             self.live.player(id)?,
-            component_bytes(reason)?,
+            component_bytes(&reason)?,
             "PLUGIN".into(),
         ))
     }
@@ -796,6 +852,12 @@ impl abi::inventory::Host for Backend {
         let item = stack
             .map(|stack| item_from_abi(&self.live.registry, stack))
             .transpose()?;
+        if item
+            .as_ref()
+            .is_some_and(|item| !crate::menu::supported_with_registry(item, &self.live.registry))
+        {
+            return Err(invalid("item components cannot be sent to a player"));
+        }
         player_reply(self.live.players.plugin_set_item(id, slot as usize, item))
     }
 }

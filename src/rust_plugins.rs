@@ -24,11 +24,12 @@ use rustolia_wasm_host::{
     scheduler_bridge::Job,
 };
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, OnceLock, PoisonError, TryLockError, Weak,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -39,9 +40,211 @@ mod gameplay;
 mod live_imports;
 #[cfg(test)]
 mod tests;
+mod text;
 
 const MAX_REGISTRATIONS: usize = 256;
-type Store = Mutex<Instance<Backend>>;
+const MAX_PERMISSIONS: usize = 1024;
+const MAX_PERMISSION_NODE: usize = 128;
+/// Longest a gameplay event waits for a busy plugin store before giving up.
+const GAMEPLAY_LOCK_WAIT: Duration = Duration::from_millis(25);
+type Store = StoreLock<Instance<Backend>>;
+
+thread_local! {
+    /// Addresses of the stores whose lock this thread currently holds.
+    static ACTIVE_STORES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Marks a store as held by the current thread until dropped, so panics and
+/// early returns always unwind the marker.
+struct ActiveStore(usize);
+
+impl ActiveStore {
+    fn enter(address: usize) -> Self {
+        ACTIVE_STORES.with(|active| active.borrow_mut().push(address));
+        Self(address)
+    }
+}
+
+impl Drop for ActiveStore {
+    fn drop(&mut self) {
+        let _ = ACTIVE_STORES.try_with(|active| {
+            let mut active = active.borrow_mut();
+            if let Some(index) = active.iter().rposition(|address| *address == self.0) {
+                active.remove(index);
+            }
+        });
+    }
+}
+
+/// A mutex with re-entrancy detection and a bounded, condvar-backed wait.
+struct StoreLock<T> {
+    inner: Mutex<T>,
+    gate: Mutex<()>,
+    released: Condvar,
+}
+
+struct StoreGuard<'a, T> {
+    // Declared before `active` so the mutex is released first.
+    guard: Option<std::sync::MutexGuard<'a, T>>,
+    lock: &'a StoreLock<T>,
+    _active: ActiveStore,
+}
+
+impl<T> StoreLock<T> {
+    fn new(value: T) -> Self {
+        Self {
+            inner: Mutex::new(value),
+            gate: Mutex::new(()),
+            released: Condvar::new(),
+        }
+    }
+
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+
+    /// True when the calling thread is already executing inside this store.
+    fn held_by_current_thread(&self) -> bool {
+        let address = self.address();
+        ACTIVE_STORES.with(|active| active.borrow().contains(&address))
+    }
+
+    fn wrap<'a>(&'a self, guard: std::sync::MutexGuard<'a, T>) -> StoreGuard<'a, T> {
+        StoreGuard {
+            guard: Some(guard),
+            lock: self,
+            _active: ActiveStore::enter(self.address()),
+        }
+    }
+
+    /// Blocking acquire. The caller must not already hold this store.
+    fn lock(&self) -> StoreGuard<'_, T> {
+        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.wrap(guard)
+    }
+
+    /// Acquire without waiting for longer than `timeout`. Returns `None` for
+    /// same-thread re-entrancy (immediately) or when the wait expires.
+    fn lock_timeout(&self, timeout: Duration) -> Option<StoreGuard<'_, T>> {
+        if self.held_by_current_thread() {
+            return None;
+        }
+        let deadline = Instant::now() + timeout;
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            match self.inner.try_lock() {
+                Ok(guard) => return Some(self.wrap(guard)),
+                Err(TryLockError::Poisoned(poisoned)) => {
+                    return Some(self.wrap(poisoned.into_inner()));
+                }
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            // The releaser notifies while holding `gate`, so a release between
+            // the failed try_lock above and this wait cannot be missed.
+            gate = self
+                .released
+                .wait_timeout(gate, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl<T> std::ops::Deref for StoreGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.guard.as_ref().unwrap()
+    }
+}
+
+impl<T> std::ops::DerefMut for StoreGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.guard.as_mut().unwrap()
+    }
+}
+
+impl<T> Drop for StoreGuard<'_, T> {
+    fn drop(&mut self) {
+        self.guard.take();
+        let _gate = self
+            .lock
+            .gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.lock.released.notify_all();
+    }
+}
+
+/// Validate and normalise a permission node.
+fn permission_node(node: &str) -> Result<String, Error> {
+    if node.is_empty()
+        || node.len() > MAX_PERMISSION_NODE
+        || !node
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'*'))
+    {
+        return Err(invalid("invalid permission node"));
+    }
+    Ok(node.to_ascii_lowercase())
+}
+
+fn register_permission(
+    map: &mut BTreeMap<String, abi::permissions::PermissionDefault>,
+    node: &str,
+    default: abi::permissions::PermissionDefault,
+) -> Result<(), Error> {
+    let node = permission_node(node)?;
+    if map.len() >= MAX_PERMISSIONS && !map.contains_key(&node) {
+        return Err(invalid("too many registered permissions"));
+    }
+    map.insert(node, default);
+    Ok(())
+}
+
+/// Exact match first, then `a.b.*` parents from most to least specific, then `*`.
+fn permission_default(
+    map: &BTreeMap<String, abi::permissions::PermissionDefault>,
+    node: &str,
+) -> Option<abi::permissions::PermissionDefault> {
+    let node = node.to_ascii_lowercase();
+    if let Some(default) = map.get(&node) {
+        return Some(*default);
+    }
+    let mut end = node.len();
+    while let Some(dot) = node[..end].rfind('.') {
+        if let Some(default) = map.get(&format!("{}.*", &node[..dot])) {
+            return Some(*default);
+        }
+        end = dot;
+    }
+    map.get("*").copied()
+}
+
+fn permission_allows(default: Option<abi::permissions::PermissionDefault>, is_op: bool) -> bool {
+    use abi::permissions::PermissionDefault as D;
+    match default {
+        Some(D::Everyone) => true,
+        Some(D::Op) | None => is_op,
+        Some(D::NonOp) => !is_op,
+        Some(D::Nobody) => false,
+    }
+}
+
+/// Authorise a command node. Console is always allowed.
+fn node_authorized(
+    permission: Option<&str>,
+    sender_op: Option<bool>,
+    lookup: impl Fn(&str) -> Option<abi::permissions::PermissionDefault>,
+) -> bool {
+    match (permission, sender_op) {
+        (None, _) | (_, None) => true,
+        (Some(node), Some(is_op)) => permission_allows(lookup(node), is_op),
+    }
+}
 
 type PlayerSnapshots = Arc<dyn Fn() -> Vec<PlayerSnapshot> + Send + Sync>;
 
@@ -227,6 +430,7 @@ fn uuid_bytes((high, low): Uuid) -> [u8; 16] {
 struct Registrations {
     commands: BTreeMap<String, (Vec<Node>, u64)>,
     listeners: Vec<(EventKind, Subscription<()>)>,
+    permissions: BTreeMap<String, abi::permissions::PermissionDefault>,
 }
 
 struct Plugin {
@@ -312,7 +516,7 @@ impl WasmPluginManager {
             let instance = host.instantiate(root, &candidate, backend).map_err(|e| {
                 io::Error::other(format!("Rust plugin {name} instantiation: {e:#}"))
             })?;
-            let store = Arc::new(Mutex::new(instance));
+            let store = Arc::new(StoreLock::new(instance));
             store_ref.set(Arc::downgrade(&store)).ok().unwrap();
             let plugin = Plugin {
                 name: name.clone(),
@@ -327,12 +531,11 @@ impl WasmPluginManager {
                 .unwrap()
                 .store
                 .lock()
-                .unwrap()
                 .load()
                 .map_err(|e| io::Error::other(format!("Rust plugin {name} on_load: {e:#}")))?;
         }
         for plugin in &manager.plugins {
-            let mut instance = plugin.store.lock().unwrap();
+            let mut instance = plugin.store.lock();
             instance.enable().map_err(|e| {
                 io::Error::other(format!("Rust plugin {} on_enable: {e:#}", plugin.name))
             })?;
@@ -409,12 +612,24 @@ impl WasmPluginManager {
             if listener.ignore_cancelled && input.cancelled {
                 continue;
             }
-            // A region callback may hold a terrain transaction. A busy store
-            // can be executing on another owner or inside this very callback.
-            let store = if gameplay {
-                plugin.store.try_lock().ok()
+            // A store already running on this thread (a callback re-entering
+            // the dispatcher) is skipped. Otherwise gameplay events wait a
+            // bounded time for the store, so contention never drops them
+            // silently and lock inversion cannot freeze the server.
+            let store = if plugin.store.held_by_current_thread() {
+                None
+            } else if gameplay {
+                let store = plugin.store.lock_timeout(GAMEPLAY_LOCK_WAIT);
+                if store.is_none() {
+                    eprintln!(
+                        "[{}] gameplay event {kind:?} skipped: plugin store busy for {}ms",
+                        plugin.name,
+                        GAMEPLAY_LOCK_WAIT.as_millis()
+                    );
+                }
+                store
             } else {
-                plugin.store.lock().ok()
+                Some(plugin.store.lock())
             };
             if let Some(mut store) = store
                 && plugin.enabled.load(Ordering::Acquire)
@@ -521,12 +736,21 @@ impl WasmPluginManager {
             .collect()
     }
 
+    /// Default registered for `node` by any enabled plugin.
+    fn registered_default(&self, node: &str) -> Option<abi::permissions::PermissionDefault> {
+        self.plugins.iter().find_map(|plugin| {
+            permission_default(&plugin.registrations.lock().unwrap().permissions, node)
+        })
+    }
+
     fn allowed(&self, sender: &CommandSender, node: &Node) -> bool {
-        node.permission.is_none()
-            || match sender {
-                CommandSender::Console => true,
-                CommandSender::Player(id) => self.live.is_op(*id),
-            }
+        let sender_op = match sender {
+            CommandSender::Console => None,
+            CommandSender::Player(id) => Some(self.live.is_op(*id)),
+        };
+        node_authorized(node.permission.as_deref(), sender_op, |node| {
+            self.registered_default(node)
+        })
     }
 
     fn invoke(&self, sender: CommandSender, line: &str, suggest: bool) -> Option<Vec<String>> {
@@ -555,7 +779,7 @@ impl WasmPluginManager {
                 label,
                 args,
             };
-            let mut store = plugin.store.lock().unwrap();
+            let mut store = plugin.store.lock();
             if !plugin.enabled.load(Ordering::Acquire) {
                 return None;
             }
@@ -599,7 +823,7 @@ impl WasmPluginManager {
 
     pub fn shutdown(&self) {
         for plugin in self.plugins.iter().rev() {
-            if let Err(error) = plugin.store.lock().unwrap().disable() {
+            if let Err(error) = plugin.store.lock().disable() {
                 eprintln!("[{}] disable failed: {error:#}", plugin.name);
             }
         }
@@ -798,6 +1022,20 @@ struct Backend {
 }
 
 impl Backend {
+    /// Own registrations first, then every plugin's (via the manager);
+    /// unregistered nodes fall back to operator status.
+    fn check_permission(&self, player: Uuid, node: &str) -> bool {
+        let own = permission_default(&self.registrations.lock().unwrap().permissions, node);
+        let default = own.or_else(|| {
+            self.live
+                .manager
+                .get()
+                .and_then(Weak::upgrade)
+                .and_then(|manager| manager.registered_default(node))
+        });
+        permission_allows(default, self.live.is_op(player))
+    }
+
     fn allocate_task(&mut self) -> Result<u64, Error> {
         if self.tasks.len() >= MAX_REGISTRATIONS || self.store.get().is_none() {
             return Err(unavailable());
@@ -811,7 +1049,7 @@ impl Backend {
         let Some(store) = store.upgrade() else {
             return false;
         };
-        let mut store = store.lock().unwrap();
+        let mut store = store.lock();
         let backend = store.backend_mut();
         backend.enabled.load(Ordering::Acquire) && backend.tasks.remove(&id).is_some()
     }
@@ -902,7 +1140,7 @@ impl Backend {
 
     fn run(store: &Weak<Store>, id: u64, handler: u64, finished: bool, async_job: Option<Job>) {
         let Some(store) = store.upgrade() else { return };
-        let mut store = store.lock().unwrap();
+        let mut store = store.lock();
         let backend = store.backend_mut();
         if !backend.enabled.load(Ordering::Acquire) || !backend.tasks.contains_key(&id) {
             return;
@@ -994,14 +1232,7 @@ fn block_error(error: PluginBlockError) -> Error {
 }
 
 fn text(spans: abi::text::TextComponent) -> String {
-    spans
-        .into_iter()
-        .map(|span| match span.value {
-            abi::text::Content::Plain(text) => text,
-            abi::text::Content::Translatable((key, args)) if args.is_empty() => key,
-            abi::text::Content::Translatable((_, args)) => args.join(" "),
-        })
-        .collect()
+    text::to_plain(&spans)
 }
 
 fn plain(input: String) -> abi::text::TextComponent {
@@ -1039,10 +1270,11 @@ impl abi::server::Host for Backend {
             .collect()
     }
     fn broadcast(&mut self, message: abi::text::TextComponent) {
-        let message = text(message);
-        self.log("INFO", &message, Vec::new());
+        let plain = text::to_plain(&message);
+        let tag = text::to_nbt(&message);
+        self.log("INFO", &plain, Vec::new());
         for player in (self.live.snapshots)() {
-            let _ = self.live.send(player.id, message.clone());
+            let _ = live_imports::send_component(&self.live, player.id, &tag);
         }
     }
     fn dispatch_command(&mut self, _: String) -> Result<bool, Error> {
@@ -1076,18 +1308,16 @@ impl abi::logging::Host for Backend {
 
 impl abi::text::Host for Backend {
     fn from_mini_message(&mut self, input: String) -> Result<abi::text::TextComponent, Error> {
-        Ok(plain(input))
+        text::from_mini_message(&input)
     }
     fn to_mini_message(&mut self, value: abi::text::TextComponent) -> String {
-        text(value)
+        text::to_mini_message(&value)
     }
     fn from_json(&mut self, input: String) -> Result<abi::text::TextComponent, Error> {
-        serde_json::from_str::<String>(&input)
-            .map(plain)
-            .map_err(|_| invalid("expected a JSON string"))
+        text::from_json(&input)
     }
     fn to_json(&mut self, value: abi::text::TextComponent) -> String {
-        serde_json::Value::String(text(value)).to_string()
+        text::to_json(&value)
     }
 }
 
@@ -1183,14 +1413,22 @@ impl abi::events::Host for Backend {
 }
 
 impl abi::permissions::Host for Backend {
-    fn has_permission(&mut self, player: Uuid, _: String) -> bool {
-        self.live.is_op(player)
+    fn has_permission(&mut self, player: Uuid, node: String) -> bool {
+        self.check_permission(player, &node)
     }
     fn is_op(&mut self, player: Uuid) -> bool {
         self.live.is_op(player)
     }
-    fn register(&mut self, _: String, _: abi::permissions::PermissionDefault) -> Result<(), Error> {
-        Err(unavailable())
+    fn register(
+        &mut self,
+        node: String,
+        default_value: abi::permissions::PermissionDefault,
+    ) -> Result<(), Error> {
+        register_permission(
+            &mut self.registrations.lock().unwrap().permissions,
+            &node,
+            default_value,
+        )
     }
 }
 
@@ -1608,5 +1846,144 @@ impl WasmPluginManager {
                 }
             })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod permission_and_lock_tests {
+    use super::*;
+    use abi::permissions::PermissionDefault as D;
+    use std::sync::mpsc;
+
+    fn lookup(map: &BTreeMap<String, D>) -> impl Fn(&str) -> Option<D> + '_ {
+        |node| permission_default(map, node)
+    }
+
+    #[test]
+    fn register_validates_nodes() {
+        let mut map = BTreeMap::new();
+        assert!(register_permission(&mut map, "Plugin.Use", D::Everyone).is_ok());
+        assert!(map.contains_key("plugin.use"));
+        for bad in ["", "has space", "ctl\u{1}", "naïve", &"a".repeat(129)] {
+            assert!(
+                register_permission(&mut map, bad, D::Op).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(register_permission(&mut map, &"a".repeat(128), D::Op).is_ok());
+        for i in map.len()..MAX_PERMISSIONS {
+            register_permission(&mut map, &format!("n{i}"), D::Op).unwrap();
+        }
+        assert!(register_permission(&mut map, "overflow", D::Op).is_err());
+        // Re-registering an existing node is still allowed at the cap.
+        assert!(register_permission(&mut map, "plugin.use", D::Nobody).is_ok());
+    }
+
+    #[test]
+    fn defaults_resolve_for_ops_and_players() {
+        for (default, op, player) in [
+            (Some(D::Everyone), true, true),
+            (Some(D::Op), true, false),
+            (Some(D::NonOp), false, true),
+            (Some(D::Nobody), false, false),
+            (None, true, false),
+        ] {
+            assert_eq!(permission_allows(default, true), op, "{default:?}");
+            assert_eq!(permission_allows(default, false), player, "{default:?}");
+        }
+    }
+
+    #[test]
+    fn wildcards_and_command_authorization() {
+        let mut map = BTreeMap::new();
+        register_permission(&mut map, "shop.*", D::Everyone).unwrap();
+        register_permission(&mut map, "shop.admin", D::Op).unwrap();
+        register_permission(&mut map, "locked", D::Nobody).unwrap();
+        assert_eq!(permission_default(&map, "SHOP.buy.bulk"), Some(D::Everyone));
+        assert_eq!(permission_default(&map, "shop.admin"), Some(D::Op));
+        assert_eq!(permission_default(&map, "other"), None);
+        register_permission(&mut map, "*", D::NonOp).unwrap();
+        assert_eq!(permission_default(&map, "other"), Some(D::NonOp));
+
+        let auth = |node, op| node_authorized(node, op, lookup(&map));
+        assert!(auth(None, Some(false)));
+        assert!(auth(Some("locked"), None), "console bypasses nodes");
+        assert!(auth(Some("shop.buy"), Some(false)));
+        assert!(!auth(Some("shop.admin"), Some(false)));
+        assert!(auth(Some("shop.admin"), Some(true)));
+        assert!(!auth(Some("locked"), Some(true)));
+        // Unregistered nodes fall back to operator status.
+        let empty = BTreeMap::new();
+        assert!(!node_authorized(Some("x"), Some(false), lookup(&empty)));
+        assert!(node_authorized(Some("x"), Some(true), lookup(&empty)));
+    }
+
+    #[test]
+    fn store_lock_waits_for_a_concurrent_holder() {
+        let lock = Arc::new(StoreLock::new(0u32));
+        let (held, ready) = mpsc::channel();
+        let holder = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                let mut guard = lock.lock();
+                *guard += 1;
+                held.send(()).unwrap();
+                thread::sleep(Duration::from_millis(5));
+            })
+        };
+        ready.recv().unwrap();
+        let mut guard = lock
+            .lock_timeout(Duration::from_secs(5))
+            .expect("event must not be dropped");
+        *guard += 1;
+        drop(guard);
+        holder.join().unwrap();
+        assert_eq!(*lock.lock(), 2);
+    }
+
+    #[test]
+    fn store_lock_detects_reentrancy_and_times_out() {
+        let lock = Arc::new(StoreLock::new(()));
+        {
+            let _guard = lock.lock();
+            assert!(lock.held_by_current_thread());
+            let start = Instant::now();
+            assert!(lock.lock_timeout(Duration::from_secs(5)).is_none());
+            assert!(start.elapsed() < Duration::from_secs(1), "no waiting");
+        }
+        assert!(!lock.held_by_current_thread());
+
+        let (held, ready) = mpsc::channel();
+        let (done, finish) = mpsc::channel::<()>();
+        let holder = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                let _guard = lock.lock();
+                held.send(()).unwrap();
+                let _ = finish.recv();
+            })
+        };
+        ready.recv().unwrap();
+        let start = Instant::now();
+        assert!(lock.lock_timeout(Duration::from_millis(20)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(5), "wait is bounded");
+        done.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(lock.lock_timeout(Duration::from_millis(20)).is_some());
+    }
+
+    #[test]
+    fn store_lock_releases_after_a_panic() {
+        let lock = Arc::new(StoreLock::new(()));
+        let panicking = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                let _guard = lock.lock();
+                panic!("plugin panic");
+            })
+        };
+        assert!(panicking.join().is_err());
+        assert!(lock.lock_timeout(Duration::from_millis(50)).is_some());
+        assert!(!lock.held_by_current_thread());
     }
 }
