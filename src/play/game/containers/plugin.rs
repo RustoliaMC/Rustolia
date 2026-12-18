@@ -71,11 +71,12 @@ impl Player {
         session: &mut Session<'_>,
         token: i32,
     ) -> io::Result<()> {
-        if self
-            .menus
-            .plugin
-            .as_ref()
-            .is_some_and(|screen| screen.token == token)
+        if token == 0
+            || self
+                .menus
+                .plugin
+                .as_ref()
+                .is_some_and(|screen| screen.token == token)
         {
             self.close_screen(session, true)?;
         }

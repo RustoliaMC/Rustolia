@@ -11,6 +11,10 @@ interface types {
     enum difficulty { peaceful, easy, normal, hard }
     record namespaced-key { namespace: string, key: string }
     type dimension-id = namespaced-key;
+    record potion-effect {
+        kind: namespaced-key, duration-ticks: u32, amplifier: u8,
+        ambient: bool, particles: bool, icon: bool,
+    }
     variant error { wrong-region, retired, denied, invalid(string), unavailable(string) }
     record plugin-meta {
         name: string, version: string, api-version: string, authors: list<string>,

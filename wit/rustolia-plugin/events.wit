@@ -8,8 +8,9 @@ interface events {
     enum event-priority { lowest, low, normal, high, highest, monitor }
     enum event-kind {
         player-join, player-quit, player-chat, player-move, player-command-preprocess,
-        server-command, block-break, block-place, player-interact, entity-damage,
-        entity-death, world-load, chunk-load, chunk-unload, server-list-ping, server-ready,
+        server-command, block-break, block-place, player-interact, player-interact-entity,
+        entity-damage, entity-death, world-load, chunk-load, chunk-unload,
+        server-list-ping, server-ready,
         player-respawn, projectile-launch, projectile-hit,
         player-drop-item, player-pickup-item, player-swap-hand-items, player-item-held,
         player-toggle-sneak, food-level-change,
@@ -22,6 +23,9 @@ interface events {
     record interaction {
         player: uuid, %world: uuid, pos: block-pos, action: string,
         hand: string, face: string, sneaking: bool, item: option<item-stack>,
+    }
+    record entity-interaction {
+        player: uuid, entity: uuid, entity-kind: namespaced-key, hand: string, sneaking: bool,
     }
     record damage-data {
         entity: uuid, amount: f32, cause: string, attacker: option<uuid>,
@@ -64,7 +68,8 @@ interface events {
         player-chat(tuple<uuid, text-component>), player-move(tuple<uuid, location, location>),
         player-command-preprocess(tuple<uuid, string>), server-command(string),
         block-break(tuple<uuid, uuid, block-state>), block-place(tuple<uuid, uuid, block-state>),
-        player-interact(interaction), entity-damage(damage-data), entity-death(death-data),
+        player-interact(interaction), player-interact-entity(entity-interaction),
+        entity-damage(damage-data), entity-death(death-data),
         world-load(uuid), chunk-load(tuple<uuid, chunk-pos>), chunk-unload(tuple<uuid, chunk-pos>),
         server-list-ping(tuple<text-component, u32>), server-ready,
         player-respawn(respawn-data), projectile-launch(projectile-launch-data),

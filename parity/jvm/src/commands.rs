@@ -317,7 +317,9 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             | PlayerControl::InventoryClose { .. }
             | PlayerControl::InventoryClick { .. }
             | PlayerControl::LeftClickBlock { .. }
-            | PlayerControl::LeftClickAir { .. } => return ControlReply::default(),
+            | PlayerControl::LeftClickAir { .. }
+            | PlayerControl::EmptyRightClickAir { .. }
+            | PlayerControl::InteractEntity { .. } => return ControlReply::default(),
             PlayerControl::Input(bits) => (8, (bits & 0x7f).to_string()),
             PlayerControl::ToggleSneak(enabled) => (9, enabled.to_string()),
             PlayerControl::ToggleSprint(enabled) => (10, enabled.to_string()),

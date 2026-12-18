@@ -602,6 +602,15 @@ pub enum PlayerControl {
         offhand: bool,
         item: Item,
     },
+    EmptyRightClickAir {
+        offhand: bool,
+    },
+    InteractEntity {
+        entity: [u8; 16],
+        kind: String,
+        offhand: bool,
+        sneaking: bool,
+    },
     StopUsingItem {
         item: Item,
         elapsed: i32,
@@ -719,6 +728,9 @@ pub struct ControlReply {
     pub portal_destination: Option<BuiltinDimension>,
     pub show_credits: Option<bool>,
     pub life: Option<LifeChange>,
+    pub food_saturation: Option<f32>,
+    /// Styled replacement for the player death broadcast and default screen.
+    pub death_component: Option<crate::nbt::Tag>,
     /// A cancelled death uses only the revive health from this proposal.
     pub death: Option<Box<PlayerDeath>>,
     /// Pickup cooldown, repair amount for Mend, or credited points.
@@ -1250,7 +1262,7 @@ impl Player {
 }
 
 impl PlayerLocation {
-    fn valid(self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         allowed(self.pos) && self.rotation.into_iter().all(f32::is_finite)
     }
 

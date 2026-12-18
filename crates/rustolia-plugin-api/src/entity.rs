@@ -14,6 +14,16 @@ pub struct Entity {
     pub velocity: [f64; 3],
     pub custom_name: Option<Component>,
 }
+impl Entity {
+    pub fn teleport_async(
+        &self,
+        ctx: &crate::PluginContext,
+        target: Location,
+        on_complete: Option<crate::scheduler::Task>,
+    ) -> crate::Result {
+        ctx.teleport_entity_async(self.uuid, target, on_complete)
+    }
+}
 /// Point-in-time view of an entity. `pdc` is an opaque container handle that
 /// can be used with `PdcTarget::Container`.
 #[derive(Clone, Debug)]

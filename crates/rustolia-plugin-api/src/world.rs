@@ -72,6 +72,16 @@ pub struct WorldInfo {
     pub level: Difficulty,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParticleOptions {
+    pub offset: Vector3,
+    pub speed: f32,
+    pub color: Option<u32>,
+    pub scale: Option<f32>,
+    pub block: Option<NamespacedKey>,
+    pub item: Option<NamespacedKey>,
+}
+
 /// A world ID does not grant ownership. Query blocks from the region scheduler.
 pub struct World<'a> {
     pub id: Uuid,
@@ -131,6 +141,17 @@ impl World<'_> {
     ) -> crate::Result {
         self.host
             .play_world_sound(self.id, pos, sound, volume, pitch)
+    }
+
+    pub fn spawn_particle_styled(
+        &self,
+        pos: Vector3,
+        kind: &NamespacedKey,
+        count: u32,
+        options: &ParticleOptions,
+    ) -> crate::Result {
+        self.host
+            .spawn_particle_styled(self.id, pos, kind, count, options)
     }
 
     pub fn spawn_particle(&self, pos: Vector3, kind: &NamespacedKey, count: u32) -> crate::Result {

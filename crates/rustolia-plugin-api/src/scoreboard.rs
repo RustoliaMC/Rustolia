@@ -17,7 +17,7 @@ impl Default for TeamOptions {
             prefix: None,
             suffix: None,
             friendly_fire: true,
-            see_friendly_invisibles: false,
+            see_friendly_invisibles: true,
             nametag_visibility: "always".into(),
             collision_rule: "always".into(),
         }

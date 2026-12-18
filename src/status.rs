@@ -134,10 +134,18 @@ impl StatusResponse {
                            max: i64,
                            sample: &[ListedPlayer],
                            favicon: Option<&str>| {
+            let description = if motd.starts_with('{') || motd.starts_with('[') {
+                serde_json::from_str::<serde_json::Value>(motd)
+                    .ok()
+                    .filter(|v| v.is_object() || v.is_array())
+                    .unwrap_or_else(|| serde_json::json!({"text": motd}))
+            } else {
+                serde_json::json!({"text": motd})
+            };
             let mut json = serde_json::json!({
                 "version": {"name": "Rustolia 26.3", "protocol": VERSION},
                 "players": {"max": max, "online": online},
-                "description": {"text": motd},
+                "description": description,
                 // The prototype has no profile key validation service.
                 "enforcesSecureChat": false
             });

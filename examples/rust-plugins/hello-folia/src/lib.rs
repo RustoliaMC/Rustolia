@@ -24,6 +24,7 @@ fn greeting() -> Component {
     Component::text("Hello")
         .color(NamedTextColor::Gold)
         .bold()
+        .not_italic()
         .append(
             Component::text(" from Folia!")
                 .color(NamedTextColor::Aqua)
@@ -67,7 +68,7 @@ fn welcome(ctx: &PluginContext, event: &mut PlayerJoinEvent) -> Result {
             Ok(block) => host
                 .server()
                 .info(&format!("Arrival block: {}", block.material.key)),
-            Err(reason) => host.server().info(&reason),
+            Err(reason) => host.server().warn(&reason),
         }
     })?;
     Ok(())
@@ -90,7 +91,7 @@ impl RustoliaPlugin for HelloFolia {
         // Declaring the node is best effort: older hosts treat it as unavailable.
         if let Err(reason) = ctx.register_permission(GREET_PERMISSION, PermissionDefault::Everyone)
         {
-            ctx.server().info(&reason);
+            ctx.server().warn(&reason);
         }
         Ok(())
     }
@@ -107,7 +108,7 @@ impl RustoliaPlugin for HelloFolia {
             true,
             move |event: &mut PlayerJoinEvent| {
                 if let Err(reason) = welcome(&host, event) {
-                    host.server().info(&reason)
+                    host.server().warn(&reason)
                 }
             },
         );

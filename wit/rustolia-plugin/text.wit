@@ -6,7 +6,7 @@ interface text {
     variant click-event { open-url(string), run-command(string), suggest-command(string), copy(string) }
     variant hover-event { show-text(string), show-item(string), show-entity(string) }
     record span {
-        value: content, color: option<string>, style: decorations,
+        value: content, color: option<string>, style: decorations, unset: decorations,
         click: option<click-event>, hover: option<hover-event>,
     }
     type text-component = list<span>;

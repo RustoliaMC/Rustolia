@@ -12,33 +12,19 @@ pub mod wit {
 }
 use wit::rustolia::plugin as abi;
 mod convert;
+use crate::wasm_tasks::{allocate, remove_task, teleport};
 use convert::*;
 
 #[derive(Default)]
 struct Registry {
-    next: u64,
     plugin: Option<Box<dyn RustoliaPlugin>>,
     listeners: BTreeMap<u64, Listener>,
     commands: BTreeMap<u64, CommandBuilder>,
-    tasks: BTreeMap<u64, (Task, Option<u64>)>,
 }
 thread_local! {
     static STATE: RefCell<Registry> = RefCell::default();
 }
 
-fn allocate() -> u64 {
-    STATE.with_borrow_mut(|r| {
-        r.next += 1;
-        r.next
-    })
-}
-fn remove_task(id: u64) {
-    STATE.with_borrow_mut(|r| {
-        if let Some((_, Some(other))) = r.tasks.remove(&id) {
-            r.tasks.remove(&other);
-        }
-    });
-}
 fn error(err: abi::types::Error) -> String {
     format!("{err:?}")
 }
@@ -74,10 +60,10 @@ impl HostBridge for Bridge {
         };
         let retire = retired.map(|callback| {
             let other = allocate();
-            STATE.with_borrow_mut(|r| r.tasks.insert(other, (callback, Some(id))));
+            wasm_tasks::insert(other, callback, Some(id));
             other
         });
-        STATE.with_borrow_mut(|r| r.tasks.insert(id, (task, retire)));
+        wasm_tasks::insert(id, task, retire);
         let Schedule {
             owner,
             delay,
@@ -154,6 +140,18 @@ impl HostBridge for Bridge {
     }
     fn send_message(&self, player: Uuid, message: Component) -> Result {
         abi::player::send_message(player, &spans(message)).map_err(error)
+    }
+    fn log_trace(&self, message: &str) {
+        abi::logging::trace(message, &abi::logging::Fields::new())
+    }
+    fn log_debug(&self, message: &str) {
+        abi::logging::debug(message, &abi::logging::Fields::new())
+    }
+    fn log_warn(&self, message: &str) {
+        abi::logging::warn(message, &abi::logging::Fields::new())
+    }
+    fn log_error(&self, message: &str) {
+        abi::logging::error(message, &abi::logging::Fields::new())
     }
     fn log(&self, message: &str) {
         abi::logging::info(message, &abi::logging::Fields::new())
@@ -287,9 +285,11 @@ impl HostBridge for Bridge {
         &self,
         player: Uuid,
         target: world::Location,
-        completion: u64,
+        on_complete: Option<Task>,
     ) -> Result {
-        abi::player::teleport_async(player, target.into(), completion).map_err(error)
+        teleport(on_complete, |id| {
+            abi::player::teleport_async(player, target.into(), id).map_err(error)
+        })
     }
     fn play_player_sound(
         &self,
@@ -360,6 +360,12 @@ impl HostBridge for Bridge {
     }
     fn set_compass_target(&self, player: Uuid, world: Uuid, pos: world::BlockPos) -> Result {
         abi::player::set_compass_target(player, world, pos.into()).map_err(error)
+    }
+    fn kill_player(&self, player: Uuid, source: &str) -> Result {
+        abi::player::kill(player, source).map_err(error)
+    }
+    fn set_listed(&self, viewer: Uuid, target: Uuid, listed: bool) -> Result {
+        abi::player::set_listed(viewer, target, listed).map_err(error)
     }
     fn damage_player(&self, player: Uuid, amount: f32, source: &str) -> Result {
         abi::player::damage(player, amount, source).map_err(error)
@@ -440,6 +446,23 @@ impl HostBridge for Bridge {
     ) -> Result {
         abi::world::play_sound(world, pos.into(), &wit_key(sound), volume, pitch).map_err(error)
     }
+    fn spawn_particle_styled(
+        &self,
+        world: Uuid,
+        pos: Vector3,
+        kind: &NamespacedKey,
+        count: u32,
+        options: &ParticleOptions,
+    ) -> Result {
+        abi::world::spawn_particle_styled(
+            world,
+            pos.into(),
+            &wit_key(kind),
+            count,
+            &options.clone().into(),
+        )
+        .map_err(error)
+    }
     fn spawn_particle(
         &self,
         world: Uuid,
@@ -465,9 +488,11 @@ impl HostBridge for Bridge {
         &self,
         entity: Uuid,
         target: world::Location,
-        completion: u64,
+        on_complete: Option<Task>,
     ) -> Result {
-        abi::entity::teleport_async(entity, target.into(), completion).map_err(error)
+        teleport(on_complete, |id| {
+            abi::entity::teleport_async(entity, target.into(), id).map_err(error)
+        })
     }
     fn remove_entity(&self, entity: Uuid) -> Result {
         abi::entity::remove(entity).map_err(error)
@@ -553,20 +578,17 @@ impl<P: RustoliaPlugin + Default + 'static> wit::Guest for Adapter<P> {
         Self::with_plugin(|p, c| p.on_load(c))
     }
     fn on_enable() -> Result {
-        Self::with_plugin(|p, c| p.on_enable(c))
+        Self::with_plugin(|p, c| p.on_enable(c))?;
+        wasm_tasks::begin_runtime();
+        Ok(())
     }
     fn on_disable() {
         Self::with_plugin(|p, c| p.on_disable(c));
         STATE.with_borrow_mut(|r| *r = Registry::default());
+        wasm_tasks::clear();
     }
     fn handle_task(handler: u64, finished: bool) {
-        let task = STATE.with_borrow(|r| r.tasks.get(&handler).map(|(task, _)| task.clone()));
-        if finished {
-            remove_task(handler)
-        }
-        if let Some(task) = task {
-            task()
-        }
+        wasm_tasks::handle_task(handler, finished)
     }
     fn handle_command(handler: u64, input: abi::command::Invocation) -> bool {
         STATE

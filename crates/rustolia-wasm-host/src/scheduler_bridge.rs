@@ -6,7 +6,7 @@ use crate::{abi, host_state::HostState};
 use abi::types::Error;
 use rustolia_plugin_api::scheduler::{Owner, Schedule};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Job {
     pub schedule: Schedule,
     pub handler: u64,
@@ -43,6 +43,11 @@ pub trait ServerBackend:
     fn shutdown(&mut self);
 }
 impl<B: ServerBackend> HostState<B> {
+    fn cancel_job(&mut self, id: u64) -> bool {
+        self.repeating.remove(&id);
+        self.backend.cancel(id)
+    }
+
     fn submit(
         &mut self,
         owner: Owner,
@@ -52,10 +57,19 @@ impl<B: ServerBackend> HostState<B> {
         period: Option<u64>,
     ) -> Result<u64, Error> {
         let schedule = Schedule::new(owner, delay, period).map_err(Error::Invalid)?;
-        self.backend.enqueue(Job {
+        let job = Job {
             schedule,
             handler,
             retired,
+        };
+        // Only startup callbacks can be reconstructed after a trap.
+        if period.is_some() && !self.startup.active() {
+            let id = self.backend.enqueue(job)?;
+            self.repeating.insert(id, job);
+            return Ok(id);
+        }
+        self.register_once(crate::host_state::Registration::Task(job), |backend| {
+            backend.enqueue(job)
         })
     }
 }
@@ -70,7 +84,7 @@ impl<B: ServerBackend> abi::global_region_scheduler::Host for HostState<B> {
         self.submit(Owner::Global, handler, None, delay, Some(period))
     }
     fn cancel(&mut self, id: u64) -> bool {
-        self.backend.cancel(id)
+        self.cancel_job(id)
     }
 }
 impl<B: ServerBackend> abi::region_scheduler::Host for HostState<B> {
@@ -105,7 +119,7 @@ impl<B: ServerBackend> abi::region_scheduler::Host for HostState<B> {
         )
     }
     fn cancel(&mut self, id: u64) -> bool {
-        self.backend.cancel(id)
+        self.cancel_job(id)
     }
 }
 impl<B: ServerBackend> abi::entity_scheduler::Host for HostState<B> {
@@ -137,7 +151,7 @@ impl<B: ServerBackend> abi::entity_scheduler::Host for HostState<B> {
         self.submit(Owner::Entity(entity), handler, retired, delay, Some(period))
     }
     fn cancel(&mut self, id: u64) -> bool {
-        self.backend.cancel(id)
+        self.cancel_job(id)
     }
 }
 impl<B: ServerBackend> abi::async_scheduler::Host for HostState<B> {
@@ -156,6 +170,6 @@ impl<B: ServerBackend> abi::async_scheduler::Host for HostState<B> {
         self.submit(Owner::Async, handler, None, delay, Some(period))
     }
     fn cancel(&mut self, id: u64) -> bool {
-        self.backend.cancel(id)
+        self.cancel_job(id)
     }
 }

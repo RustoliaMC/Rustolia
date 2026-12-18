@@ -186,7 +186,7 @@ impl MenuRegistry {
     }
 
     /// The manager should be captured weakly because it owns this registry.
-    /// Returning true vetoes a click. Close notifications are observational.
+    /// Returning true vetoes an open, click or drag. Close notifications are observational.
     pub(super) fn set_dispatcher(&self, dispatcher: Arc<MenuDispatcher>) {
         let _ = self.dispatcher.set(dispatcher);
     }
@@ -395,26 +395,57 @@ impl MenuRegistry {
             }
         }
         menu.encode(&backend.live.registry)?;
-        let contents = menu.slots.clone();
+        self.open_with(menu, |id, contents| {
+            let weak = Arc::downgrade(self);
+            let live = Arc::downgrade(&backend.live);
+            player_reply(backend.live.players.plugin_open_menu(
+                login,
+                id as i32,
+                PluginMenuKind::Chest(rows),
+                tag,
+                contents,
+                Arc::new(move |action, data| {
+                    let menus = weak.upgrade()?;
+                    let live = live.upgrade()?;
+                    let details = matches!(action, CLICK | DRAG)
+                        .then(|| live.players.details(login))
+                        .flatten();
+                    let inventory = details.as_ref().map_or(&[][..], |d| &d.inventory[..]);
+                    menus.handle_callback(id, action, &data, &live.registry, inventory)
+                }),
+            ))
+        })
+    }
+
+    pub(super) fn open_with(
+        &self,
+        menu: Menu,
+        submit: impl FnOnce(u64, Vec<Option<Item>>) -> Result<(), Error>,
+    ) -> Result<u64, Error> {
+        let player = menu.viewer;
+        let title = menu.title.clone();
         let id = self.insert(menu)?;
-        let weak = Arc::downgrade(self);
-        let live = Arc::downgrade(&backend.live);
-        let result = player_reply(backend.live.players.plugin_open_menu(
-            login,
-            id as i32,
-            PluginMenuKind::Chest(rows),
-            tag,
-            contents,
-            Arc::new(move |action, data| {
-                let menus = weak.upgrade()?;
-                let live = live.upgrade()?;
-                let details = matches!(action, CLICK | DRAG)
-                    .then(|| live.players.details(login))
-                    .flatten();
-                let inventory = details.as_ref().map_or(&[][..], |d| &d.inventory[..]);
-                menus.handle_callback(id, action, &data, &live.registry, inventory)
+        // Dispatch without the registry lock so listeners can inspect and edit slots.
+        let result = if self.cancelled(
+            EventKind::InventoryOpen,
+            Payload::InventoryOpen(InventoryViewData {
+                player,
+                inventory: id,
+                title,
             }),
-        ));
+        ) {
+            Err(Error::Denied)
+        } else {
+            let contents = self
+                .open
+                .lock()
+                .map_err(|_| unavailable())?
+                .get(&id)
+                .ok_or(Error::Retired)?
+                .slots
+                .clone();
+            submit(id, contents)
+        };
         if let Err(error) = result {
             self.open.lock().map_err(|_| unavailable())?.remove(&id);
             return Err(error);
@@ -424,16 +455,29 @@ impl MenuRegistry {
 
     pub(super) fn close(&self, backend: &Backend, viewer: Uuid) -> Result<(), Error> {
         let login = backend.owned_player(viewer)?;
-        let id = *self
+        self.close_with(login, |token| {
+            if token == 0 {
+                backend.live.players.plugin_close_any_menu(login)
+            } else {
+                backend.live.players.plugin_close_menu(login, token)
+            }
+        })
+    }
+
+    pub(super) fn close_with(
+        &self,
+        login: i32,
+        submit: impl FnOnce(i32) -> Option<bool>,
+    ) -> Result<(), Error> {
+        let token = self
             .open
             .lock()
             .map_err(|_| unavailable())?
             .iter()
             .rev()
             .find(|(_, m)| m.login == login)
-            .ok_or(Error::Retired)?
-            .0;
-        player_reply(backend.live.players.plugin_close_menu(login, id as i32))
+            .map_or(0, |(&id, _)| id as i32);
+        player_reply(submit(token))
     }
 }
 

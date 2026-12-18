@@ -49,7 +49,8 @@ impl Host {
         backend: B,
     ) -> Result<lifecycle::Instance<B>> {
         let component = Component::from_binary(&self.0, &candidate.bytes)?;
-        let state = HostState::new(root, &candidate.metadata.name, backend)?;
+        let mut state = HostState::new(root, &candidate.metadata.name, backend)?;
+        state.begin_startup();
         let mut store = Store::new(&self.0, state);
         store.limiter(|s| &mut s.limits);
         store.set_fuel(FUEL)?;
@@ -65,24 +66,10 @@ impl Host {
             };
         }
         services!(
-            types,
-            logging,
-            text,
-            pdc,
-            permissions,
-            item,
-            inventory,
-            block,
-            world,
-            entity,
-            player,
-            command,
-            events,
-            scoreboard,
-            boss_bar,
-            server
+            types, logging, text, pdc, item, inventory, block, world, entity, player, scoreboard,
+            boss_bar, server
         );
-        macro_rules! schedulers {
+        macro_rules! state_services {
             ($($name:ident),*) => {
                 $(
                     abi::$name::add_to_linker::<_, HasSelf<HostState<B>>>(
@@ -91,15 +78,23 @@ impl Host {
                 )*
             };
         }
-        schedulers!(
+        state_services!(
+            permissions,
+            command,
+            events,
             global_region_scheduler,
             region_scheduler,
             entity_scheduler,
             async_scheduler
         );
-        let guest = bindings::Runtime::instantiate(&mut store, &component, &linker)
+        let pre = linker
+            .instantiate_pre(&component)
+            .and_then(bindings::RuntimePre::new)
             .inspect_err(|_| store.data_mut().backend.shutdown())?;
-        Ok(lifecycle::Instance::new(store, guest))
+        let guest = pre
+            .instantiate(&mut store)
+            .inspect_err(|_| store.data_mut().backend.shutdown())?;
+        Ok(lifecycle::Instance::new(store, guest, pre))
     }
 }
 

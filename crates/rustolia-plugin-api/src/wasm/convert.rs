@@ -199,6 +199,7 @@ cases!(
     BlockBreak,
     BlockPlace,
     PlayerInteract,
+    PlayerInteractEntity,
     EntityDamage,
     EntityDeath,
     WorldLoad,
@@ -283,6 +284,13 @@ impl From<ItemStack> for abi::item::ItemStack {
             display_name: v.display_name.map(spans),
             lore: v.lore.into_iter().map(spans).collect(),
             custom_model_data: v.custom_model_data,
+            damage: v.damage,
+            unbreakable: v.unbreakable,
+            dye_color: v.dye_color,
+            potion_type: v.potion_type.map(Into::into),
+            potion_color: v.potion_color,
+            potion_effects: v.potion_effects.into_iter().map(Into::into).collect(),
+            hide_flags: v.hide_flags,
             enchantments: v
                 .enchantments
                 .into_iter()
@@ -304,6 +312,13 @@ impl From<abi::item::ItemStack> for ItemStack {
             display_name: v.display_name.map(Into::into),
             lore: v.lore.into_iter().map(Into::into).collect(),
             custom_model_data: v.custom_model_data,
+            damage: v.damage,
+            unbreakable: v.unbreakable,
+            dye_color: v.dye_color,
+            potion_type: v.potion_type.map(Into::into),
+            potion_color: v.potion_color,
+            potion_effects: v.potion_effects.into_iter().map(Into::into).collect(),
+            hide_flags: v.hide_flags,
             enchantments: v
                 .enchantments
                 .into_iter()
@@ -322,11 +337,11 @@ impl From<Component> for Vec<t::Span> {
         spans(v)
     }
 }
-records!(PotionEffect, abi::player::PotionEffect, {
+records!(PotionEffect, ty::PotionEffect, {
     kind: one, duration_ticks: one, amplifier: one, ambient: one, particles: one, icon: one
 });
 records!(PlayerSnapshot, abi::player::Snapshot, {
-    name: one, id: one, mode: one, health: one, food: one, exp: one,
+    name: one, id: one, mode: one, health: one, food: one, saturation: one, exp: one, exp_level: one, total_exp: one,
     inventory: one, ping: one, permissions: one
 });
 records!(InventoryView, abi::inventory::View, {
@@ -336,6 +351,9 @@ records!(EntitySnapshot, abi::entity::Snapshot, {
     id: one, unique_id: one, kind: one, position: one, velocity: one,
     custom_name: opt, pdc: one
 });
+records!(ParticleOptions, abi::world::ParticleOptions, {
+    offset: one, speed: one, color: one, scale: one, block: opt, item: opt
+});
 records!(WorldInfo, abi::world::WorldInfo, {
     name: one, id: one, dimension: one, seed: one, time: one, climate: one,
     boundary: one, rules: one, level: one
@@ -343,6 +361,9 @@ records!(WorldInfo, abi::world::WorldInfo, {
 records!(TeamOptions, abi::scoreboard::TeamOptions, {
     color: one, prefix: opt, suffix: opt, friendly_fire: one,
     see_friendly_invisibles: one, nametag_visibility: one, collision_rule: one
+});
+records!(EntityInteraction, e::EntityInteraction, {
+    player: one, entity: one, entity_kind: one, hand: one, sneaking: one
 });
 records!(Interaction, e::Interaction, {
     player: one, world: one, pos: one, action: one, hand: one, face: one,
@@ -396,27 +417,30 @@ records!(BucketData, e::BucketData, {
 records!(PistonData, e::PistonData, {
     world: one, pos: one, direction: one, blocks: vec
 });
+impl From<text::Decorations> for t::Decorations {
+    fn from(flags: text::Decorations) -> Self {
+        Self::from_bits_truncate(flags.bits())
+    }
+}
+impl From<t::Decorations> for text::Decorations {
+    fn from(flags: t::Decorations) -> Self {
+        Self::from_bits_truncate(flags.bits())
+    }
+}
 pub(super) fn spans(message: Component) -> Vec<t::Span> {
     message
         .0
         .into_iter()
-        .map(|s| {
-            let mut style = t::Decorations::empty();
-            style.set(t::Decorations::BOLD, s.bold);
-            style.set(t::Decorations::ITALIC, s.italic);
-            style.set(t::Decorations::UNDERLINED, s.underlined);
-            style.set(t::Decorations::STRIKETHROUGH, s.strikethrough);
-            style.set(t::Decorations::OBFUSCATED, s.obfuscated);
-            t::Span {
-                value: match s.value {
-                    text::Content::Plain(s) => t::Content::Plain(s),
-                    text::Content::Translatable(k, a) => t::Content::Translatable((k, a)),
-                },
-                color: s.color,
-                style,
-                click: s.click.map(Into::into),
-                hover: s.hover.map(Into::into),
-            }
+        .map(|s| t::Span {
+            value: match s.value {
+                text::Content::Plain(s) => t::Content::Plain(s),
+                text::Content::Translatable(k, a) => t::Content::Translatable((k, a)),
+            },
+            color: s.color,
+            style: s.style.into(),
+            unset: s.unset.into(),
+            click: s.click.map(Into::into),
+            hover: s.hover.map(Into::into),
         })
         .collect()
 }
@@ -432,11 +456,8 @@ impl From<Vec<t::Span>> for Component {
                     color: s.color,
                     click: s.click.map(Into::into),
                     hover: s.hover.map(Into::into),
-                    bold: s.style.contains(t::Decorations::BOLD),
-                    italic: s.style.contains(t::Decorations::ITALIC),
-                    underlined: s.style.contains(t::Decorations::UNDERLINED),
-                    strikethrough: s.style.contains(t::Decorations::STRIKETHROUGH),
-                    obfuscated: s.style.contains(t::Decorations::OBFUSCATED),
+                    style: s.style.into(),
+                    unset: s.unset.into(),
                 })
                 .collect(),
         )
@@ -455,6 +476,10 @@ impl From<e::Event> for Event {
                     location: j.at.into(),
                 },
                 message: j.message.into(),
+                cancelled,
+            }),
+            W::PlayerInteractEntity(i) => Self::PlayerInteractEntity(EntityInteractionEvent {
+                data: i.into(),
                 cancelled,
             }),
             W::PlayerInteract(i) => Self::PlayerInteract(PlayerInteractEvent {
@@ -614,6 +639,7 @@ impl From<Event> for e::Event {
                 at: j.player.location.into(),
                 message: spans(j.message),
             }),
+            Event::PlayerInteractEntity(v) => W::PlayerInteractEntity(v.data.into()),
             Event::PlayerInteract(v) => W::PlayerInteract(v.data.into()),
             Event::PlayerQuit(v) => W::PlayerQuit((v.player, spans(v.message))),
             Event::PlayerChat(v) => W::PlayerChat((v.player, spans(v.message))),
@@ -661,5 +687,41 @@ impl From<Event> for e::Event {
             Event::BlockPistonRetract(v) => W::BlockPistonRetract(v.data.into()),
         };
         Self { data, cancelled }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_metadata_and_decorations_round_trip() {
+        let key = |name| NamespacedKey::new("minecraft", name).unwrap();
+        let mut stack = ItemStack::new(key("potion"), 1);
+        stack.display_name = Some(Component::text("Speed").bold().not_italic());
+        stack.damage = Some(2);
+        stack.unbreakable = true;
+        stack.dye_color = Some(0xabcdef);
+        stack.potion_type = Some(key("swiftness"));
+        stack.potion_color = Some(0x123456);
+        stack
+            .potion_effects
+            .push(PotionEffect::new(key("speed"), 60, 1));
+        stack.hide_flags.push("attributes".into());
+        let encoded: abi::item::ItemStack = stack.clone().into();
+        let span = &encoded.display_name.as_ref().unwrap()[0];
+        assert_eq!(span.style, t::Decorations::BOLD);
+        assert_eq!(span.unset, t::Decorations::ITALIC);
+        let decoded: ItemStack = encoded.into();
+        assert_eq!(decoded.damage, stack.damage);
+        assert!(decoded.unbreakable);
+        assert_eq!(decoded.dye_color, stack.dye_color);
+        assert_eq!(decoded.potion_type, stack.potion_type);
+        assert_eq!(decoded.potion_color, stack.potion_color);
+        assert_eq!(decoded.potion_effects, stack.potion_effects);
+        assert_eq!(decoded.hide_flags, stack.hide_flags);
+        let name = decoded.display_name.unwrap();
+        assert_eq!(name.0[0].style, text::Decorations::BOLD);
+        assert_eq!(name.0[0].unset, text::Decorations::ITALIC);
     }
 }

@@ -14,10 +14,12 @@ use crate::{
 use abi::{scoreboard::TeamOptions, text::TextComponent};
 use std::sync::atomic::AtomicU64;
 
+type HudKey = (String, String);
+
 #[derive(Default)]
 pub(super) struct HudState {
-    bars: Mutex<BTreeMap<String, Boss>>,
-    boards: Mutex<BTreeMap<String, Board>>,
+    bars: Mutex<BTreeMap<HudKey, Boss>>,
+    boards: Mutex<BTreeMap<HudKey, Board>>,
 }
 
 pub(super) trait Sink {
@@ -49,8 +51,8 @@ fn name(value: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn capacity<T>(map: &BTreeMap<String, T>, key: &str) -> Result<(), Error> {
-    name(key)?;
+fn capacity<T>(map: &BTreeMap<HudKey, T>, key: &HudKey) -> Result<(), Error> {
+    name(&key.1)?;
     if map.len() >= MAX_REGISTRATIONS && !map.contains_key(key) {
         return Err(unavailable());
     }
@@ -80,15 +82,52 @@ struct Boss {
     viewers: BTreeMap<i32, Arc<Bar>>,
 }
 
+impl Boss {
+    fn hide_all(&mut self, sink: &impl Sink) -> Result<(), Error> {
+        let bytes = boss::remove_packet(self.bar.id);
+        broadcast(&mut self.viewers, true, |login, _| {
+            sink.send(login, boss_packet(&bytes)?)
+        })
+    }
+}
+
 fn boss_packet(bytes: &[u8]) -> Result<ViewerChange, Error> {
     ViewerChange::boss_event(bytes).ok_or_else(|| invalid("invalid boss bar"))
 }
 
 impl HudState {
+    pub(super) fn cleanup_plugin(&self, plugin: &str, live: &LiveServer) {
+        self.cleanup(plugin, live);
+    }
+
+    pub(super) fn cleanup(&self, plugin: &str, sink: &impl Sink) {
+        // Shutdown retires all registrations even if a viewer has disconnected.
+        self.bars
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(owner, _), boss| {
+                if owner != plugin {
+                    return true;
+                }
+                let _ = boss.hide_all(sink);
+                false
+            });
+        self.boards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(owner, _), board| {
+                if owner != plugin {
+                    return true;
+                }
+                let _ = board.flush(sink, true);
+                false
+            });
+    }
+
     pub(super) fn update(
         &self,
         sink: &impl Sink,
-        id: String,
+        id: HudKey,
         title: TextComponent,
         progress: f32,
         color: &str,
@@ -144,12 +183,12 @@ impl HudState {
     pub(super) fn display(
         &self,
         sink: &impl Sink,
-        id: &str,
+        id: HudKey,
         login: i32,
         show: bool,
     ) -> Result<(), Error> {
         let mut bars = self.bars.lock().map_err(|_| unavailable())?;
-        let boss = bars.get_mut(id).ok_or(Error::Retired)?;
+        let boss = bars.get_mut(&id).ok_or(Error::Retired)?;
         if boss.viewers.contains_key(&login) == show {
             return Ok(());
         }
@@ -166,14 +205,11 @@ impl HudState {
         Ok(())
     }
 
-    pub(super) fn remove_bar(&self, sink: &impl Sink, id: &str) -> Result<(), Error> {
+    pub(super) fn remove_bar(&self, sink: &impl Sink, id: HudKey) -> Result<(), Error> {
         let mut bars = self.bars.lock().map_err(|_| unavailable())?;
-        let boss = bars.get_mut(id).ok_or(Error::Retired)?;
-        let bytes = boss::remove_packet(boss.bar.id);
-        broadcast(&mut boss.viewers, true, |login, _| {
-            sink.send(login, boss_packet(&bytes)?)
-        })?;
-        bars.remove(id);
+        let boss = bars.get_mut(&id).ok_or(Error::Retired)?;
+        boss.hide_all(sink)?;
+        bars.remove(&id);
         Ok(())
     }
 }
@@ -196,19 +232,34 @@ impl abi::boss_bar::Host for Backend {
         color: String,
         overlay: String,
     ) -> Result<(), Error> {
-        self.hud
-            .update(self.live.as_ref(), id, title, progress, &color, &overlay)
+        self.hud.update(
+            self.live.as_ref(),
+            (self.name.clone(), id),
+            title,
+            progress,
+            &color,
+            &overlay,
+        )
     }
     fn show(&mut self, id: String, player: Uuid) -> Result<(), Error> {
-        self.hud
-            .display(self.live.as_ref(), &id, self.live.player(player)?, true)
+        self.hud.display(
+            self.live.as_ref(),
+            (self.name.clone(), id),
+            self.live.player(player)?,
+            true,
+        )
     }
     fn hide(&mut self, id: String, player: Uuid) -> Result<(), Error> {
-        self.hud
-            .display(self.live.as_ref(), &id, self.live.player(player)?, false)
+        self.hud.display(
+            self.live.as_ref(),
+            (self.name.clone(), id),
+            self.live.player(player)?,
+            false,
+        )
     }
     fn remove(&mut self, id: String) -> Result<(), Error> {
-        self.hud.remove_bar(self.live.as_ref(), &id)
+        self.hud
+            .remove_bar(self.live.as_ref(), (self.name.clone(), id))
     }
 }
 
@@ -489,7 +540,7 @@ impl HudState {
     pub(super) fn edit(
         &self,
         sink: &impl Sink,
-        id: String,
+        id: HudKey,
         create: bool,
         edit: impl FnOnce(&mut Board) -> Result<(), Error>,
     ) -> Result<(), Error> {
@@ -508,14 +559,15 @@ impl HudState {
         Ok(())
     }
 
-    pub(super) fn assign(&self, sink: &impl Sink, login: i32, id: String) -> Result<(), Error> {
+    pub(super) fn assign(&self, sink: &impl Sink, login: i32, id: HudKey) -> Result<(), Error> {
         let mut boards = self.boards.lock().map_err(|_| unavailable())?;
         capacity(&boards, &id)?;
         if let std::collections::btree_map::Entry::Vacant(entry) = boards.entry(id.clone()) {
             entry.insert(Board::new()?);
         }
         for (other, board) in boards.iter_mut() {
-            if *other != id
+            if other.0 == id.0
+                && other.1 != id.1
                 && let Some(mut sent) = board.viewers.remove(&login)
                 && let Err(error) = board.sync(sink, login, &mut sent, true)
             {
@@ -532,21 +584,24 @@ impl HudState {
         result
     }
 
-    pub(super) fn remove_board(&self, sink: &impl Sink, id: &str) -> Result<(), Error> {
+    pub(super) fn remove_board(&self, sink: &impl Sink, id: HudKey) -> Result<(), Error> {
         let mut boards = self.boards.lock().map_err(|_| unavailable())?;
         boards
-            .get_mut(id)
+            .get_mut(&id)
             .ok_or(Error::Retired)?
             .flush(sink, true)?;
-        boards.remove(id);
+        boards.remove(&id);
         Ok(())
     }
 }
 
 impl abi::scoreboard::Host for Backend {
     fn assign(&mut self, player: Uuid, board: String) -> Result<(), Error> {
-        self.hud
-            .assign(self.live.as_ref(), self.live.player(player)?, board)
+        self.hud.assign(
+            self.live.as_ref(),
+            self.live.player(player)?,
+            (self.name.clone(), board),
+        )
     }
     fn objective(
         &mut self,
@@ -554,9 +609,10 @@ impl abi::scoreboard::Host for Backend {
         name: String,
         title: TextComponent,
     ) -> Result<(), Error> {
-        self.hud.edit(self.live.as_ref(), board, true, |b| {
-            b.objective(name, title)
-        })
+        self.hud
+            .edit(self.live.as_ref(), (self.name.clone(), board), true, |b| {
+                b.objective(name, title)
+            })
     }
     fn set_display_slot(
         &mut self,
@@ -564,9 +620,10 @@ impl abi::scoreboard::Host for Backend {
         objective: String,
         slot: String,
     ) -> Result<(), Error> {
-        self.hud.edit(self.live.as_ref(), board, false, |b| {
-            b.slot(objective, &slot)
-        })
+        self.hud
+            .edit(self.live.as_ref(), (self.name.clone(), board), false, |b| {
+                b.slot(objective, &slot)
+            })
     }
     fn set_score(
         &mut self,
@@ -575,9 +632,10 @@ impl abi::scoreboard::Host for Backend {
         entry: String,
         score: i32,
     ) -> Result<(), Error> {
-        self.hud.edit(self.live.as_ref(), board, false, |b| {
-            b.score(objective, entry, Some(score))
-        })
+        self.hud
+            .edit(self.live.as_ref(), (self.name.clone(), board), false, |b| {
+                b.score(objective, entry, Some(score))
+            })
     }
     fn reset_score(
         &mut self,
@@ -585,13 +643,16 @@ impl abi::scoreboard::Host for Backend {
         objective: String,
         entry: String,
     ) -> Result<(), Error> {
-        self.hud.edit(self.live.as_ref(), board, false, |b| {
-            b.score(objective, entry, None)
-        })
+        self.hud
+            .edit(self.live.as_ref(), (self.name.clone(), board), false, |b| {
+                b.score(objective, entry, None)
+            })
     }
     fn clear_objective(&mut self, board: String, objective: String) -> Result<(), Error> {
         self.hud
-            .edit(self.live.as_ref(), board, false, |b| b.clear(&objective))
+            .edit(self.live.as_ref(), (self.name.clone(), board), false, |b| {
+                b.clear(&objective)
+            })
     }
     fn team(&mut self, board: String, name: String, members: Vec<String>) -> Result<(), Error> {
         self.configure_team(
@@ -616,11 +677,13 @@ impl abi::scoreboard::Host for Backend {
         options: TeamOptions,
         members: Vec<String>,
     ) -> Result<(), Error> {
-        self.hud.edit(self.live.as_ref(), board, true, |b| {
-            b.team(name, options, members)
-        })
+        self.hud
+            .edit(self.live.as_ref(), (self.name.clone(), board), true, |b| {
+                b.team(name, options, members)
+            })
     }
     fn remove(&mut self, board: String) -> Result<(), Error> {
-        self.hud.remove_board(self.live.as_ref(), &board)
+        self.hud
+            .remove_board(self.live.as_ref(), (self.name.clone(), board))
     }
 }

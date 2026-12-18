@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::{ServerBackend, bindings::Runtime, host_state::HostState};
+use crate::{
+    ServerBackend,
+    bindings::{Runtime, RuntimePre},
+    host_state::HostState,
+};
 use rustolia_plugin_api::{PluginContext, RustoliaPlugin};
-use wasmtime::{Error, Result, Store, ensure};
+use wasmtime::{Error, Result, Store, Trap, ensure};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Phase {
@@ -11,35 +15,113 @@ enum Phase {
     Stopped,
 }
 
+const MAX_EXHAUSTIONS: u8 = 10;
+
+#[derive(Default)]
+pub(crate) struct FuelStreak(u8);
+impl FuelStreak {
+    pub(crate) fn record<T>(&mut self, result: &Result<T>) -> bool {
+        match result {
+            Ok(_) => {
+                self.0 = 0;
+                false
+            }
+            Err(err) if matches!(err.downcast_ref::<Trap>(), Some(Trap::OutOfFuel)) => {
+                self.0 += 1;
+                self.0 >= MAX_EXHAUSTIONS
+            }
+            Err(_) => true,
+        }
+    }
+}
+
 pub struct Instance<B: ServerBackend> {
-    store: Store<HostState<B>>,
+    store: Option<Store<HostState<B>>>,
+    pre: RuntimePre<HostState<B>>,
     guest: Runtime,
     phase: Phase,
+    fuel: FuelStreak,
 }
 impl<B: ServerBackend> Instance<B> {
-    pub(crate) fn new(store: Store<HostState<B>>, guest: Runtime) -> Self {
+    pub(crate) fn new(
+        store: Store<HostState<B>>,
+        guest: Runtime,
+        pre: RuntimePre<HostState<B>>,
+    ) -> Self {
         Self {
-            store,
+            store: Some(store),
+            pre,
             guest,
             phase: Phase::New,
+            fuel: FuelStreak::default(),
         }
     }
     pub fn backend_mut(&mut self) -> &mut B {
-        &mut self.store.data_mut().backend
+        &mut self.store.as_mut().unwrap().data_mut().backend
     }
     fn stop(&mut self) {
         if self.phase != Phase::Stopped {
             self.phase = Phase::Stopped;
-            self.store.data_mut().backend.shutdown()
+            self.backend_mut().shutdown()
         }
+    }
+    // Wasmtime poisons the entire component store on a trap. Rebuild the
+    // guest before the next call, without retrying the failed callback.
+    fn recover(&mut self) -> Result<()> {
+        let state = self.store.as_mut().unwrap().data_mut();
+        for id in std::mem::take(&mut state.repeating).into_keys() {
+            state.backend.cancel(id);
+        }
+        state.reset_guest()?;
+        let state = self.store.take().unwrap().into_data();
+        let store = self.store.insert(Store::new(self.pre.engine(), state));
+        store.limiter(|s| &mut s.limits);
+        store.set_fuel(crate::FUEL)?;
+        self.guest = self.pre.instantiate(&mut *store)?;
+        if matches!(self.phase, Phase::Loaded | Phase::Enabled) {
+            store.set_fuel(crate::FUEL)?;
+            self.guest.call_on_load(&mut *store)?.map_err(Error::msg)?;
+        }
+        if self.phase == Phase::Enabled {
+            store.set_fuel(crate::FUEL)?;
+            self.guest
+                .call_on_enable(&mut *store)?
+                .map_err(Error::msg)?;
+            store.data_mut().startup.finish()?;
+        }
+        Ok(())
     }
     fn call<T>(
         &mut self,
         f: impl FnOnce(&Runtime, &mut Store<HostState<B>>) -> Result<T>,
     ) -> Result<T> {
-        self.store.set_fuel(crate::FUEL)?;
-        let result = f(&self.guest, &mut self.store);
-        if result.is_err() {
+        let result = (|| {
+            if self.fuel.0 > 0 {
+                self.recover()?;
+            }
+            let store = self.store.as_mut().unwrap();
+            store.set_fuel(crate::FUEL)?;
+            f(&self.guest, store)
+        })();
+        let stop = self.fuel.record(&result);
+        if let Err(err) = &result
+            && matches!(err.downcast_ref::<Trap>(), Some(Trap::OutOfFuel))
+        {
+            let count = self.fuel.0;
+            let action = if stop {
+                "stopping plugin"
+            } else {
+                "restarting guest on next call"
+            };
+            crate::abi::logging::Host::error(
+                self.backend_mut(),
+                format!(
+                    "Plugin ran out of fuel ({count}/{MAX_EXHAUSTIONS} consecutive calls), {action}"
+                ),
+                vec![],
+            );
+        }
+        if stop {
             self.stop()
         }
         result
@@ -59,7 +141,13 @@ impl<B: ServerBackend> Instance<B> {
     }
     pub fn enable(&mut self) -> Result<()> {
         ensure!(self.phase == Phase::Loaded, "plugin must be loaded first");
-        if let Err(message) = self.call(|g, s| g.call_on_enable(s))? {
+        if let Err(message) = self.call(|g, s| {
+            let result = g.call_on_enable(&mut *s)?;
+            if result.is_ok() {
+                s.data_mut().startup.finish()?;
+            }
+            Ok(result)
+        })? {
             let _ = self.disable();
             return Err(Error::msg(message));
         }
@@ -67,7 +155,7 @@ impl<B: ServerBackend> Instance<B> {
         Ok(())
     }
     pub fn disable(&mut self) -> Result<()> {
-        let result = if matches!(self.phase, Phase::Enabled | Phase::Loaded) {
+        let result = if self.fuel.0 == 0 && matches!(self.phase, Phase::Enabled | Phase::Loaded) {
             self.call(|g, s| g.call_on_disable(s))
         } else {
             Ok(())
@@ -77,6 +165,14 @@ impl<B: ServerBackend> Instance<B> {
     }
     /// Pass finished=true on the final execution or retirement.
     pub fn task(&mut self, handler: u64, finished: bool) -> Result<()> {
+        if finished {
+            self.store
+                .as_mut()
+                .unwrap()
+                .data_mut()
+                .repeating
+                .retain(|_, job| job.handler != handler && job.retired != Some(handler));
+        }
         self.dispatch(|g, s| g.call_handle_task(s, handler, finished))
     }
 }

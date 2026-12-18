@@ -60,6 +60,8 @@ enum DamageResult {
 #[derive(Default)]
 pub(super) struct Life {
     pub state: Vitals,
+    pub(super) food_saturation: std::cell::Cell<Option<f32>>,
+    pub(super) death_component: std::cell::RefCell<Option<(crate::nbt::Tag, bool)>>,
     pub respawn: Option<crate::player_data::RespawnConfig>,
     pub sleeping: Option<crate::chunk::Bed>,
     pub sleep_ticks: i32,
@@ -130,6 +132,9 @@ impl Player {
     }
 
     pub(super) fn sync_health(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        if let Some(saturation) = self.life.food_saturation.take() {
+            self.life.state.saturation = saturation.clamp(0., self.life.state.food as f32);
+        }
         let v = self.life.state;
         let indicator = (v.health, v.food, v.saturation == 0.);
         if self.life.sent != Some(indicator) {
@@ -153,7 +158,25 @@ impl Player {
                 .slot
                 .refresh_plugin_state(self.plugin_snapshot(flags));
         }
-        session.control(action)
+        let death = matches!(action, PlayerControl::Death(_));
+        let food = matches!(action, PlayerControl::Food { .. });
+        let reply = session.control(action)?;
+        if food && !reply.cancelled {
+            self.life
+                .food_saturation
+                .set(reply.food_saturation.filter(|value| value.is_finite()));
+        }
+        if death {
+            let component = reply.death_component.clone().map(|tag| {
+                let default_screen = reply
+                    .death
+                    .as_ref()
+                    .is_none_or(|death| death.screen_override.is_none());
+                (tag, default_screen)
+            });
+            self.life.death_component.replace(component);
+        }
+        Ok(reply)
     }
 
     pub(super) fn exhaust(
@@ -188,6 +211,7 @@ impl Player {
             return Ok(self.life.state.tick_food(difficulty, regen, max_health));
         }
         let mut state = self.life.state;
+        let mut saturation = None;
         let starve = state.tick_food_with(difficulty, regen, max_health, |previous, event| {
             self.life.state = previous;
             let action = match event {
@@ -210,6 +234,9 @@ impl Player {
             if response.cancelled {
                 return Ok(None);
             }
+            if matches!(event, FoodChange::Level(_)) {
+                saturation = self.life.food_saturation.take();
+            }
             Ok(match (response.life, event) {
                 (None, _) => Some(event),
                 (Some(LifeChange::Exhaust(amount)), FoodChange::Exhaust(_)) => {
@@ -224,8 +251,91 @@ impl Player {
                 _ => None,
             })
         })?;
+        if let Some(saturation) = saturation {
+            state.saturation = saturation.clamp(0., state.food as f32);
+        }
         self.life.state = state;
         Ok(starve)
+    }
+
+    fn tick_plugin_combat(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        use crate::commands::data::Selector;
+        use command::{mailbox::harm::Hit, targets::Target};
+
+        if self.dead() {
+            session.slot.take_plugin_combat();
+            return Ok(());
+        }
+        if !self.client_load.ready() {
+            return Ok(());
+        }
+        // A listener may queue another hit while this batch is being applied.
+        for damage in session.slot.take_plugin_combat() {
+            let cause = damage.kind.trim_start_matches("minecraft:");
+            let key = format!("minecraft:{cause}");
+            if session.registry.id("minecraft:damage_type", &key).is_none() {
+                continue;
+            }
+            let actor = (damage.source > 0)
+                .then(|| {
+                    let dimension = session.world.dimension();
+                    let (uuid, kind, pos, name) = if let Some(player) =
+                        session.slot.roster.snapshots().into_iter().find(|player| {
+                            player.id == damage.source && player.dimension == dimension
+                        }) {
+                        (
+                            player.uuid,
+                            "minecraft:player",
+                            player.pos,
+                            Some(player.name),
+                        )
+                    } else {
+                        let entity = session
+                            .world
+                            .access()
+                            .plugin_entities(damage.source)
+                            .into_iter()
+                            .next()?;
+                        (entity.uuid, entity.kind, entity.pose.pos, None)
+                    };
+                    let mut actor = None;
+                    Selector::Uuid(uuid).consider(
+                        &mut actor,
+                        pos,
+                        pos,
+                        damage.source,
+                        uuid,
+                        kind,
+                        name.as_deref(),
+                    );
+                    Some(Target {
+                        actor: actor?,
+                        dimension,
+                        player: name,
+                    })
+                })
+                .flatten();
+            let hit = Hit {
+                kind: damage.kind,
+                amount: damage.amount(),
+                kill: damage.kill,
+                direct: actor.clone(),
+                cause: actor,
+                at: None,
+            };
+            self.damage_result_with_kill(
+                session,
+                cause,
+                hit.amount,
+                Some(Impact::Command(&hit)),
+                damage.kill,
+            )?;
+            if self.dead() {
+                session.slot.take_plugin_combat();
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn tick_life(
@@ -233,6 +343,7 @@ impl Player {
         session: &mut Session<'_>,
         settings: &PlaySettings,
     ) -> io::Result<()> {
+        self.tick_plugin_combat(session)?;
         self.block_lifts(session)?;
         let tick = session.slot.tick();
         let first_tick = self.life.tick.is_none();
@@ -819,9 +930,20 @@ impl Player {
         amount: f32,
         strike: Option<Impact<'_>>,
     ) -> io::Result<DamageResult> {
+        self.damage_result_with_kill(session, cause, amount, strike, false)
+    }
+
+    fn damage_result_with_kill(
+        &mut self,
+        session: &mut Session<'_>,
+        cause: &'static str,
+        amount: f32,
+        strike: Option<Impact<'_>>,
+        kill: bool,
+    ) -> io::Result<DamageResult> {
         if !self.client_load.ready()
             || self.dead()
-            || (!self.vulnerable() && !crate::armor::tags::bypasses_invulnerability(cause))
+            || (!kill && !self.vulnerable() && !crate::armor::tags::bypasses_invulnerability(cause))
         {
             return Ok(DamageResult::Ignored);
         }
@@ -958,17 +1080,18 @@ impl Player {
             }
             _ => true,
         };
-        if !enabled {
+        if !kill && !enabled {
             return Ok(DamageResult::Ignored);
         }
-        if let Some(armor) = session.armor
+        if !kill
+            && let Some(armor) = session.armor
             && armor.immune(&self.inventory, session.registry, cause)?
         {
             return Ok(DamageResult::Ignored);
         }
         self.leave_bed(session, beds::Wake::Forced)?;
         let block = match strike {
-            Some(Impact::Command(hit)) => hit
+            Some(Impact::Command(hit)) if !kill => hit
                 .origin()
                 .filter(|_| !crate::armor::tags::bypasses_shield(cause))
                 .and_then(|pos| self.blocking_item(pos, None)),
@@ -998,7 +1121,10 @@ impl Player {
                 request.hit.disable_shield.then_some(request.hit.player),
             ),
             // #bypasses_shield also names lightning directly.
-            Some(Impact::Potion(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => None,
+            Some(
+                Impact::Command(_) | Impact::Potion(_) | Impact::Pearl(..) | Impact::Lightning(_),
+            )
+            | None => None,
         };
         let explosion = crate::armor::tags::is_explosion(cause)
             || matches!(
@@ -1017,7 +1143,8 @@ impl Player {
         let ravager =
             matches!(strike, Some(Impact::Mob(hit, _)) if hit.kind == crate::mobs::Kind::Ravager);
         let mut cooldown = self.life.cooldown;
-        let Some((cost, animate)) = cooldown.apply_for(amount, cause) else {
+        let cooldown_cause = if kill { "generic_kill" } else { cause };
+        let Some((cost, animate)) = cooldown.apply_for(amount, cooldown_cause) else {
             // Paper still wears and disables the shield during damage immunity.
             if let Some(block) = block.filter(|_| amount > 0.) {
                 let stopped = block.reduction(amount);
@@ -1119,7 +1246,9 @@ impl Player {
         self.life.cooldown = cooldown;
         let incoming = amount;
         let amount = adjusted;
-        let amount = if let Some(armor) = session.armor {
+        let amount = if kill {
+            amount
+        } else if let Some(armor) = session.armor {
             let hit = if breach > 0 {
                 self.hurt_armor_with_breach(session, armor, cause, amount, breach)?
             } else {
@@ -1349,7 +1478,7 @@ impl Player {
             }
             session.entity_event(25, &body)?;
         }
-        let death = if self.dead() && !self.check_death_protection(session, cause)? {
+        let mut death = if self.dead() && (kill || !self.check_death_protection(session, cause)?) {
             let message = death::message(
                 session,
                 &self.life.combat,
@@ -1383,6 +1512,15 @@ impl Player {
         } else {
             None
         };
+        if let Some((tag, default_screen)) = self.life.death_component.get_mut().take()
+            && let Some(death) = death.as_mut()
+            && let Ok(component) = crate::chat::ComponentSerialization::from_nbt(&tag)
+        {
+            if default_screen {
+                death.screen = component.clone();
+            }
+            death.broadcast = (!component.get_string().is_empty()).then_some(component);
+        }
         if death.is_some() {
             self.end_riptide(session)?;
             if rules.ender_pearls_vanish_on_death {
