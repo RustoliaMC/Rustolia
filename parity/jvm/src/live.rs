@@ -356,6 +356,7 @@ impl Frame {
 }
 
 pub(super) struct LiveAccess {
+    pub console_command: rustolia::play::ConsoleCommandRunner,
     pub(super) status: Arc<dyn Fn() -> String + Send + Sync>,
     pub(super) world: WorldAccess,
     worlds: [Option<WorldAccess>; 3],
@@ -1075,6 +1076,7 @@ pub(super) fn register_server(
     register_live(
         LiveAccess {
             status: server.status_reporter(),
+            console_command: server.console_command_runner(),
             world: server.world_access(),
             worlds: dimensions::mounts(server),
             unload: server.world_unload_access(),
@@ -1273,6 +1275,43 @@ pub extern "C" fn rustolia_live_world_block_get(dimension: i32, x: i32, y: i32, 
                 i32::try_from(registry.block_id(chunk.block(x, y, z)?)?).ok()
             },
         )
+    })
+}
+
+/// Dispatch once, returning -2 for unknown commands and -1 for unavailable sessions.
+///
+/// # Safety
+/// The caller lends disjoint buffers of `cmd_len` readable and `out_cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_live_console_command(
+    cmd: *const u8,
+    cmd_len: i32,
+    out: *mut u8,
+    out_cap: i32,
+) -> i32 {
+    ffi(|| {
+        if cmd.is_null() || out.is_null() || cmd_len <= 0 || out_cap <= 0 {
+            return None;
+        }
+        let live = live_access()?;
+        let scheduler = live.world.scheduler();
+        if scheduler.is_stopped() || scheduler.owns_global() {
+            return None;
+        }
+        // SAFETY: the input is borrowed only for the duration of this call.
+        let bytes = unsafe { std::slice::from_raw_parts(cmd, cmd_len as usize) };
+        let line = std::str::from_utf8(bytes).ok()?;
+        if line.trim().is_empty() || line.contains(['\0', '\n', '\r']) {
+            return None;
+        }
+        let Some(lines) = (live.console_command)(line) else {
+            return (!scheduler.is_stopped()).then_some(-2);
+        };
+        let report = lines.join("\n");
+        let length = report.floor_char_boundary(report.len().min(out_cap as usize));
+        // SAFETY: the copy is bounded by the supplied capacity.
+        unsafe { std::ptr::copy_nonoverlapping(report.as_ptr(), out, length) };
+        Some(length as i32)
     })
 }
 

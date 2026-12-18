@@ -44,6 +44,7 @@ impl Player {
             return Ok(None);
         }
         let body = self.geometry().body(self.pose.pos);
+        let weapon = attack::weapon::received(session.world, request);
         if !request.in_range(self.pose.pos, &body) || !request.valid(session.slot) {
             return Ok(None);
         }
@@ -90,11 +91,17 @@ impl Player {
             && hit.damage > 0.
             && self.hurt_from(
                 session,
-                "player_attack",
+                weapon.damage_type(),
                 hit.damage,
-                Some(Impact::Player(request)),
+                Some(Impact::Player(request, &weapon)),
             )?;
         if hurt {
+            if !self.dead() && self.life.effects.level(Kind::FireResistance) == 0 {
+                self.life.exposure.fire = crate::mobs::Mob::fire_aspect_ticks(
+                    self.life.exposure.fire,
+                    weapon.fire_aspect,
+                );
+            }
             let kills = session.world.sweep_mobs(&session.view, hit, body)?;
             for _ in 0..kills {
                 session.time.score_mob_kill(&request.attacker);

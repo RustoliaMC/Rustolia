@@ -52,6 +52,18 @@ impl Falling {
                         .iter()
                         .any(|v| self.state == block.clone().with_property("dusted", *v)));
         }
+        if crate::anvil::is_anvil(&self.state.name().to_string_lossy()) {
+            let Some(facing) = self.state.property("facing") else {
+                return false;
+            };
+            let facing_str = facing.to_string_lossy();
+            let valid_facing = matches!(facing_str.as_ref(), "north" | "south" | "east" | "west");
+            let expected =
+                BlockState::new(self.state.name().clone()).with_property("facing", facing.clone());
+            return valid_facing
+                && self.state == expected
+                && (self.hurt == 2.0 || self.hurt.to_bits() == 0);
+        }
         if farming::gravity::grain(&self.state) {
             return self.hurt.to_bits() == 0
                 && matches!(self.state.clone().into_tag(), Tag::String(_));

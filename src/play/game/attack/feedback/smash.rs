@@ -209,3 +209,109 @@ fn mace_feedback_orders_motion_sound_and_one_landing_burst() -> io::Result<()> {
     }
     Ok(())
 }
+
+struct SmashPush {
+    world: std::sync::Weak<crate::scheduler::TickWorld>,
+    player: i32,
+    center: [f64; 3],
+    heavy: bool,
+    expires: std::time::Instant,
+}
+
+static SMASH_PUSHES: std::sync::Mutex<Vec<SmashPush>> = std::sync::Mutex::new(Vec::new());
+
+impl Player {
+    pub(in crate::play::game::attack) fn smash_radial(
+        &mut self,
+        session: &Session<'_>,
+        victim: i32,
+        center: [f64; 3],
+        heavy: bool,
+    ) -> io::Result<()> {
+        let live = &session.world.live;
+        session
+            .world
+            .mace_smash_push(center, victim, session.slot.profile_id, heavy)?;
+        let players = session.slot.roster.entities_for(session.slot.dimension());
+        let now = std::time::Instant::now();
+        let mut pushes = SMASH_PUSHES.lock().unwrap();
+        pushes.retain(|push| push.expires > now);
+        for target in players.mob_targets() {
+            if target.id == victim
+                || target.id == session.slot.id
+                || World::mace_smash_impulse(center, target.pos, 1., heavy).is_none()
+            {
+                continue;
+            }
+            pushes.push(SmashPush {
+                world: Arc::downgrade(live),
+                player: target.id,
+                center,
+                heavy,
+                expires: now + Duration::from_millis(500),
+            });
+        }
+        Ok(())
+    }
+
+    pub(in crate::play::game) fn tick_mace_smash_push(
+        &mut self,
+        session: &mut Session<'_>,
+    ) -> io::Result<()> {
+        let live = Arc::downgrade(&session.world.live);
+        let now = std::time::Instant::now();
+        let mut pending = Vec::new();
+        SMASH_PUSHES.lock().unwrap().retain(|push| {
+            if push.expires <= now {
+                return false;
+            }
+            if push.player == session.slot.id && push.world.ptr_eq(&live) {
+                pending.push((push.center, push.heavy));
+                return false;
+            }
+            true
+        });
+        if self.waiting
+            || self.dead()
+            || self.abilities.mode == GameMode::Spectator
+            || self.abilities.flying
+        {
+            return Ok(());
+        }
+        let scale = crate::living_combat::knockback_after_resistance(
+            1.,
+            f64::from(self.life.armor.knockback_resistance),
+        );
+        let mut motion = self.flight_motion();
+        let mut pushed = false;
+        for (center, heavy) in pending {
+            if let Some(push) = World::mace_smash_impulse(center, self.pose.pos, scale, heavy) {
+                for (velocity, delta) in motion.iter_mut().zip(push) {
+                    *velocity += delta;
+                }
+                pushed = true;
+            }
+        }
+        if pushed {
+            self.set_flight_motion(motion);
+            session.tracked_motion(motion, true)?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn radial_smash_uses_three_dimensional_range_and_resistance() {
+    let center = [4., 64., 2.];
+    let target = [5., 65., 2.];
+    let impulse = World::mace_smash_impulse(center, target, 1., false).unwrap();
+    let reduced = World::mace_smash_impulse(center, target, 0.5, false).unwrap();
+    let heavy = World::mace_smash_impulse(center, target, 1., true).unwrap();
+    assert_eq!(reduced, impulse.map(|v| v * 0.5));
+    assert_eq!(heavy, impulse.map(|v| v * 2.));
+    assert!(impulse[0] > 0. && impulse[1] > 0. && impulse[2] == 0.);
+    let power = crate::living_combat::mace_smash_knockback_power(2., 3.5);
+    assert_eq!(impulse[1], 0.7 * power);
+    assert!(World::mace_smash_impulse(center, target, 0., false).is_none());
+    assert!(World::mace_smash_impulse(center, [4., 67.5, 2.], 1., false).is_none());
+}

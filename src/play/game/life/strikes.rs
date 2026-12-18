@@ -181,6 +181,7 @@ impl Player {
         session: &mut Session<'_>,
     ) -> io::Result<()> {
         self.flush_blasts(session)?;
+        self.tick_mace_smash_push(session)?;
         for hit in session.slot.effects.firework_hits()? {
             if !self.waiting && self.vulnerable() {
                 self.hurt_firework(
@@ -194,9 +195,14 @@ impl Player {
         // Falling objects are not living attackers. Do not scale by difficulty.
         for hit in session.slot.effects.falling_hits()? {
             if !self.waiting && self.vulnerable() {
+                let state = session
+                    .registry
+                    .block_state(hit.source.3)
+                    .ok_or_else(|| invalid("unknown falling block state"))?;
+                let cause = World::falling_damage_type(&state.name);
                 self.hurt_from(
                     session,
-                    "falling_stalactite",
+                    cause.trim_start_matches("minecraft:"),
                     hit.damage,
                     Some(Impact::Falling(hit.source)),
                 )?;

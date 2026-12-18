@@ -290,7 +290,8 @@ impl Signals<'_> {
                                 | Kind::Rail
                                 | Kind::Sensor
                                 | Kind::WoodenShelf
-                        ) || fence::supports(&state.name))
+                        ) || fence::supports(&state.name)
+                            || wall::supports(&state.name))
                     {
                         chain.batch.trapdoor_water(pos, state);
                     }
@@ -364,6 +365,30 @@ impl Chain<'_> {
         }
     }
 
+    fn neighbor_shape(&self, pos: Pos, state: &BlockState) -> Option<u32> {
+        let registry = self.signals.registry;
+        let read = |side| self.read(offset(pos, side));
+        let next = if wall::supports(&state.name) {
+            wall::shape(
+                registry,
+                &state.name,
+                trapdoor::wet(state),
+                Some(state),
+                read,
+            )?
+        } else {
+            mushroom_shape(&state.name, |side| {
+                read(side)
+                    .and_then(|id| registry.block_state(id))
+                    .map_or_else(
+                        || prop(state, NAMES[side]) == "false",
+                        |other| other.name == state.name,
+                    )
+            })
+        };
+        crate::chunk_wire::ChunkIds::block_id(registry, &next)
+    }
+
     // A changed fence or pane requests another group of six notifications.
     fn shape_input(&mut self, pos: Pos, from: Option<usize>) -> bool {
         let Some(id) = self.read(pos) else {
@@ -426,6 +451,18 @@ impl Chain<'_> {
             }
             Kind::Other if state.name == sulfur::ID => {
                 if let Some(next) = self.view(|v| v.sulfur_shape(pos, state))
+                    && next != id
+                    && (self.writable)(pos)
+                {
+                    self.batch.set(pos, next);
+                    return true;
+                }
+            }
+            Kind::Other
+                if from.is_some() && (wall::supports(&state.name) || mushroom(&state.name)) =>
+            {
+                self.batch.trapdoor_water(pos, state);
+                if let Some(next) = self.neighbor_shape(pos, state)
                     && next != id
                     && (self.writable)(pos)
                 {
@@ -1304,6 +1341,15 @@ impl Chain<'_> {
                     for center in wire_neighbors(above) {
                         self.group(center);
                     }
+                }
+            }
+            Kind::Other if wall::supports(&state.name) || mushroom(&state.name) => {
+                if let Some(next) = self.neighbor_shape(p, state)
+                    && next != id
+                    && (self.writable)(p)
+                {
+                    self.batch.trapdoor_water(p, state);
+                    self.set(p, next);
                 }
             }
             Kind::Other if fence::supports(&state.name) => {

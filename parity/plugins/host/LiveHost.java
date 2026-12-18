@@ -34,7 +34,7 @@ abstract class LiveHost {
     private final ThreadLocal<Boolean> inEvent = ThreadLocal.withInitial(() -> false);
     final PaperPluginManagerImpl manager;
     final AtomicReference<Throwable> failure = new AtomicReference<>();
-    private final MethodHandle run, callbackWorld, status;
+    private final MethodHandle run, callbackWorld, status, consoleCommand;
     final MethodHandle breakRewards;
     private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals, loginEvents;
     private final MethodHandle installLogin, loginWord;
@@ -58,6 +58,8 @@ abstract class LiveHost {
         entityTypes = new EntityTypeConversion(api);
         status = linker.downcallHandle(symbols.findOrThrow("rustolia_live_status"),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+        consoleCommand = linker.downcallHandle(symbols.findOrThrow("rustolia_live_console_command"),
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
         callbackWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_live_callback_dimension"),
             FunctionDescriptor.of(JAVA_INT));
         breakRewards = linker.downcallHandle(symbols.findOrThrow("rustolia_live_break_rewards"),
@@ -105,6 +107,21 @@ abstract class LiveHost {
         var signal = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
         signals = map == null ? MemorySegment.NULL : linker.upcallStub(
             lookup.findVirtual(LiveHost.class, "signal", signal.toMethodType()).bindTo(this), signal, arena);
+    }
+
+    final String runNativeConsoleCommand(String line) {
+        try (var arena = Arena.ofConfined()) {
+            var bytes = line.getBytes(StandardCharsets.UTF_8);
+            var input = arena.allocateFrom(JAVA_BYTE, bytes);
+            int capacity = 1024 * 1024;
+            var output = arena.allocate(capacity);
+            int length = (int) consoleCommand.invokeExact(input, bytes.length, output, capacity);
+            if (length == -2) return null;
+            if (length < 0 || length > capacity) return "Rustolia console unavailable";
+            return new String(output.asSlice(0, length).toArray(JAVA_BYTE), StandardCharsets.UTF_8);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Could not execute Rustolia console command", error);
+        }
     }
 
     final String liveStatus() {

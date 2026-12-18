@@ -1458,6 +1458,8 @@ impl SaveAllHandle {
     }
 }
 
+pub type ConsoleCommandRunner = Arc<dyn Fn(&str) -> Option<Vec<String>> + Send + Sync>;
+
 impl LocalServer {
     pub fn start(
         directory: impl AsRef<Path>,
@@ -1968,6 +1970,63 @@ impl LocalServer {
 
     pub fn detailed_status(&self) -> String {
         Self::format_status(&self.worlds, &self.roster, self.started_at, self.address())
+    }
+
+    /// Host callbacks may outlive the server. Only hold the mounted worlds during dispatch.
+    pub fn console_command_runner(&self) -> ConsoleCommandRunner {
+        let worlds = Arc::downgrade(&self.worlds);
+        let disk = Arc::downgrade(&self.region_save_io);
+        let roster = self.roster.clone();
+        let time = self.time.clone();
+        let storage = self.command_storage.clone();
+        let directory = self.directory.clone();
+        let status = self.status_reporter();
+        Arc::new(move |line| {
+            let worlds = worlds.upgrade()?;
+            if worlds.primary().live.is_stopped() || crate::scheduler::TickWorld::is_worker() {
+                return None;
+            }
+            let line = line.trim();
+            let line = line.strip_prefix('/').unwrap_or(line).trim_start();
+            let line = line.strip_prefix("minecraft:").unwrap_or(line);
+            let mut words = line.split_whitespace();
+            let result = match words.next()? {
+                "save-all" => (|| -> io::Result<String> {
+                    let flush = match (words.next(), words.next()) {
+                        (None, None) => false,
+                        (Some("flush"), None) => true,
+                        _ => return Ok("Usage: save-all [flush]".into()),
+                    };
+                    let disk = disk
+                        .upgrade()
+                        .ok_or_else(|| io::Error::other("Server stopped"))?;
+                    let _disk = disk.lock().unwrap_or_else(|e| e.into_inner());
+                    let _pause = roster.checkpoints.pause(Duration::from_secs(10))?;
+                    worlds
+                        .save(&time, PearlSave::All)
+                        .and(storage.save(&directory))?;
+                    if flush && cfg!(unix) {
+                        worlds.flush_directories()?;
+                    }
+                    Ok("Saved the game".into())
+                })(),
+                "tick" => Self::execute_console_tick(&worlds, &words.collect::<Vec<_>>(), &*status),
+                "save-on" | "save-off" | "op" | "deop" | "whitelist" | "ban" | "banlist"
+                | "pardon" | "ban-ip" | "pardon-ip" | "kick" | "say" | "time" | "weather"
+                | "gamerule" | "difficulty" | "gamemode" | "defaultgamemode" | "tp"
+                | "teleport" | "give" | "clear" | "summon" | "kill" | "seed" | "effect"
+                | "enchant" | "xp" | "experience" | "forceload" | "setworldspawn"
+                | "spawnpoint" | "worldborder" | "datapack" | "reload" | "locate"
+                | "scoreboard" | "team" | "bossbar" | "tag" | "title" | "tellraw" | "playsound"
+                | "stopsound" | "particle" | "fill" | "setblock" | "clone" | "spreadplayers"
+                | "transfer" | "setidletimeout" | "execute" | "function" | "data" => {
+                    Self::execute_console_command(&worlds, &roster, &time, line)
+                }
+                _ => return None,
+            };
+            let output = result.unwrap_or_else(|error| format!("Command failed: {error}"));
+            Some(output.lines().map(str::to_owned).collect())
+        })
     }
 
     /// The host registration can outlive shutdown. Keep only a weak world reference.

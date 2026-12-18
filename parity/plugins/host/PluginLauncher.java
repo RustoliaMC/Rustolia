@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
@@ -386,8 +387,10 @@ public final class PluginLauncher extends LiveHost {
         return new ItemStack(type, count);
     }
 
+    // Bukkit dispatch belongs to the global scheduler. Return native work to the
+    // console reader so a command can wait for global or region callbacks.
     @SuppressWarnings("deprecation")
-    private void runConsoleCommand(String line) {
+    private Runnable runConsoleCommand(String line) {
         var sender = Bukkit.getConsoleSender();
         var label = StringUtils.normalizeSpace(line);
         if (label.startsWith("/")) label = label.substring(1).trim();
@@ -414,7 +417,15 @@ public final class PluginLauncher extends LiveHost {
             }
             case "help", "bukkit:help", "minecraft:help" -> {
                 var labels = new TreeSet<>(List.of(
-                    "help", "list", "pl", "plugins", "status", "stop", "tps", "ver", "version"));
+                    "help", "list", "pl", "plugins", "status", "stop", "tps", "ver", "version",
+                    "save-all", "save-on", "save-off", "op", "deop", "whitelist", "ban", "banlist",
+                    "pardon", "ban-ip", "pardon-ip", "kick", "say", "tick", "time", "weather",
+                    "gamerule", "difficulty", "gamemode", "defaultgamemode", "tp", "teleport",
+                    "give", "clear", "summon", "kill", "seed", "effect", "enchant", "xp",
+                    "experience", "forceload", "setworldspawn", "spawnpoint", "worldborder",
+                    "datapack", "reload", "locate", "scoreboard", "team", "bossbar", "tag",
+                    "title", "tellraw", "playsound", "stopsound", "particle", "fill", "setblock",
+                    "clone", "spreadplayers", "transfer", "setidletimeout", "execute", "function", "data"));
                 Bukkit.getCommandMap().getKnownCommands().forEach((name, command) -> {
                     if (command instanceof PluginIdentifiableCommand owned) {
                         var plugin = owned.getPlugin();
@@ -426,10 +437,20 @@ public final class PluginLauncher extends LiveHost {
             }
             default -> {
                 if (!Bukkit.dispatchCommand(sender, line)) {
-                    sender.sendMessage("Unknown command. Type help for available commands.");
+                    return () -> {
+                        String nativeOut = runNativeConsoleCommand(line);
+                        if (nativeOut == null) {
+                            sender.sendMessage("Unknown command. Type help for available commands.");
+                        } else {
+                            for (String message : nativeOut.split("\n")) {
+                                if (!message.isEmpty()) sender.sendMessage(message);
+                            }
+                        }
+                    };
                 }
             }
         }
+        return null;
     }
 
     private void console() {
@@ -441,9 +462,10 @@ public final class PluginLauncher extends LiveHost {
                 if (label.isEmpty()) continue;
                 if (label.equalsIgnoreCase("stop") || label.equalsIgnoreCase("minecraft:stop")) break;
                 var completed = new CountDownLatch(1);
+                var fallback = new AtomicReference<Runnable>();
                 scheduler.execute(consoleOwner, () -> {
                     try {
-                        if (stop.getCount() != 0) runConsoleCommand(command);
+                        if (stop.getCount() != 0) fallback.set(runConsoleCommand(command));
                     } catch (RuntimeException error) {
                         Bootstrap.realStdoutPrintln("Command failed: " + error);
                     } catch (Error error) {
@@ -457,6 +479,7 @@ public final class PluginLauncher extends LiveHost {
                 while (!completed.await(250, TimeUnit.MILLISECONDS) && stop.getCount() != 0) {
                     // Shutdown may cancel the task before its callback runs.
                 }
+                if (stop.getCount() != 0 && fallback.get() != null) fallback.get().run();
             }
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();

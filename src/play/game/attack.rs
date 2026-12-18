@@ -11,6 +11,8 @@ pub(super) mod grace;
 #[cfg(test)]
 mod sweep_tests;
 mod swing;
+pub(super) mod weapon;
+use weapon::Weapon;
 
 #[derive(Default)]
 pub(super) struct AttackState {
@@ -605,6 +607,18 @@ impl Player {
             }
             return Ok(());
         }
+        let weapon = Weapon {
+            cause: if smash {
+                Some("mace_smash")
+            } else if stab {
+                Some("spear")
+            } else {
+                None
+            },
+            breach: level("breach") as u8,
+            fire_aspect: level("fire_aspect") as u8,
+            name: held.and_then(weapon::custom_name),
+        };
         let hit = world::Hit {
             entity,
             player: session.slot.id,
@@ -697,17 +711,30 @@ impl Player {
             }
             outcome
         } else if player {
-            self.attack_peer(session, hit)?
+            self.attack_peer(session, hit, weapon)?
         } else {
-            session
-                .world
-                .hit_mob(&session.view, hit)?
-                .map(|(outcome, kills)| {
-                    for _ in 0..kills {
-                        session.time.score_mob_kill(&session.slot.name);
-                    }
-                    outcome
-                })
+            let result = if weapon.changes_damage() {
+                let cause = match weapon.damage_type() {
+                    "mace_smash" => "minecraft:mace_smash",
+                    "spear" => "minecraft:spear",
+                    _ => "minecraft:player_attack",
+                };
+                session.world.hit_mob_with_weapon(
+                    &session.view,
+                    hit,
+                    cause,
+                    weapon.breach,
+                    weapon.fire_aspect,
+                )?
+            } else {
+                session.world.hit_mob(&session.view, hit)?
+            };
+            result.map(|(outcome, kills)| {
+                for _ in 0..kills {
+                    session.time.score_mob_kill(&session.slot.name);
+                }
+                outcome
+            })
         };
         let Some(outcome) = outcome else {
             return Ok(());
@@ -751,6 +778,8 @@ impl Player {
             feedback::animate(session, entity, 2)?;
         }
         if smash && living {
+            let center = [outcome.center[0], outcome.bounds.min[1], outcome.center[2]];
+            self.smash_radial(session, entity, center, distance > 5.)?;
             self.smash(session, outcome.grounded, distance)?;
             if let Some(multiplier) = wind_burst {
                 self.mace_wind_burst(session, multiplier)?;
@@ -794,7 +823,10 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         hit: world::Hit,
+        weapon: Weapon,
     ) -> io::Result<Option<world::HitOutcome>> {
+        let _weapon = (weapon.changes_damage() || weapon.name.is_some())
+            .then(|| weapon::Offer::new(session.world, &hit, weapon));
         let Some(pending) = session.slot.offer_hit(hit, self.pose.pos) else {
             return Ok(None);
         };

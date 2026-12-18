@@ -60,6 +60,9 @@ impl Simulation {
         let state = data.block(x, y, z)?;
         match state.name().to_string_lossy().as_str() {
             "minecraft:comparator" => data.comparator_output(pos).ok(),
+            name if command_block::named(name) && self.allows_chunk(loaded) => Some(
+                command_block::signal(data.tile_record(pos, command_block::TILE).ok()?),
+            ),
             crate::chunk::heart::ID if self.allows_chunk(loaded) => Some(loaded.hearts.signal(pos)),
             crate::chunk::JUKEBOX if self.allows_chunk(loaded) => Some(
                 data.jukebox(pos, &self.registry)
