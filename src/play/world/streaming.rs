@@ -110,6 +110,10 @@ struct QueueState {
 }
 
 impl WorkQueue {
+    fn len(&self) -> usize {
+        self.state.lock().unwrap().pending.len()
+    }
+
     fn try_send(&self, work: Work) -> Result<(), mpsc::TrySendError<Work>> {
         let mut state = self.state.lock().unwrap();
         if state.closed {
@@ -171,6 +175,12 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    pub(super) fn snapshot(&self) -> (usize, usize) {
+        let queued = self.queue.upgrade().map_or(0, |queue| queue.len());
+        let workers = self.joins.iter().filter(|join| !join.is_finished()).count();
+        (queued, workers)
+    }
+
     fn start(level: Weak<World>) -> io::Result<Self> {
         let count = terrain_workers();
         let queue = Arc::new(WorkQueue::default());
@@ -488,6 +498,7 @@ impl ChunkChanges {
 pub(super) struct TileChanges {
     center: ChunkPos,
     changes: [[Mutex<ChunkChanges>; 3]; 3],
+    active: OnceLock<Arc<AtomicUsize>>,
 }
 
 impl TileChanges {
@@ -495,7 +506,16 @@ impl TileChanges {
         Self {
             center,
             changes: Default::default(),
+            active: OnceLock::new(),
         }
+    }
+
+    pub(super) fn track_active(&self, count: Arc<AtomicUsize>) {
+        // Account for the published tile until its last subscriber releases it.
+        self.active.get_or_init(|| {
+            count.fetch_add(1, Ordering::Relaxed);
+            count
+        });
     }
 
     fn chunk(&self, pos: ChunkPos) -> &Mutex<ChunkChanges> {
@@ -527,6 +547,14 @@ impl TileChanges {
 
     pub(super) fn revision(&self, pos: ChunkPos) -> TileRevision {
         self.chunk(pos).lock().unwrap().revision
+    }
+}
+
+impl Drop for TileChanges {
+    fn drop(&mut self) {
+        if let Some(count) = self.active.get() {
+            count.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1086,7 +1114,14 @@ impl World {
             if cancelled() {
                 return Ok(Vec::new());
             }
-            self.persist_stream_light(request.center, &mut chunks, &lights)?;
+            if let Err(error) = self.persist_stream_light(request.center, &mut chunks, &lights) {
+                // Persisting newly computed light is an optimization; a transient
+                // owner split or timeout must not drop already-computed outer chunks.
+                crate::util_runtime::eventlog::log_warn(&format!(
+                    "Deferring outer light persistence at ({}, {}): {error}",
+                    request.center.x, request.center.z
+                ));
+            }
             self.publish_light(chunks.iter(), &lights);
             for (&pos, packet) in request.wanted.iter().zip(&mut packets_light) {
                 if packet.is_none() {

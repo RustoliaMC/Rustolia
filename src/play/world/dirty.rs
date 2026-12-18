@@ -23,9 +23,18 @@ struct Pending {
 pub(super) struct Dirty {
     pending: Mutex<Pending>,
     checkpoint: Mutex<()>,
+    save_started: Mutex<Option<Instant>>,
 }
 
 pub(super) struct Publication<'a>(&'a Dirty, ThreadId);
+
+struct ActiveSave<'a>(&'a Dirty);
+
+impl Drop for ActiveSave<'_> {
+    fn drop(&mut self) {
+        *self.0.save_started.lock().unwrap() = None;
+    }
+}
 
 impl Drop for Publication<'_> {
     fn drop(&mut self) {
@@ -62,6 +71,21 @@ impl Dirty {
 
     pub(super) fn pending(&self, pos: ChunkPos) -> Option<Published> {
         self.pending.lock().unwrap().chunks.get(&pos).cloned()
+    }
+
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap().chunks.len()
+    }
+
+    pub(super) fn has_pending(&self) -> bool {
+        self.pending_count() != 0
+    }
+
+    pub(super) fn active_save_ms(&self) -> Option<u64> {
+        self.save_started
+            .lock()
+            .unwrap()
+            .map(|started| started.elapsed().as_millis() as u64)
     }
 
     #[cfg(test)]
@@ -128,7 +152,26 @@ impl World {
                 "cannot checkpoint from the tick owner",
             ));
         }
-        let _checkpoint = self.dirty.checkpoint.lock().unwrap();
+        let checkpoint = self.dirty.checkpoint.lock().unwrap();
+        let started = Instant::now();
+        *self.dirty.save_started.lock().unwrap() = Some(started);
+        let saving = ActiveSave(&self.dirty);
+        let mut written = 0;
+        let result = self.write_chunk_checkpoint(&mut written);
+        let elapsed = started.elapsed();
+        drop(saving);
+        drop(checkpoint);
+        if elapsed >= Duration::from_millis(500) {
+            crate::util_runtime::eventlog::log_error(&format!(
+                "[WARN] Slow chunk save in {}: {written} chunks in {}ms",
+                self.dimension().id(),
+                elapsed.as_millis()
+            ));
+        }
+        result
+    }
+
+    fn write_chunk_checkpoint(&self, written: &mut usize) -> io::Result<()> {
         // Keep player commits from overtaking an older checkpoint. Reserve
         // only dirty stripes, in the same order as player transactions. If
         // an in-flight owner also dirties a neighbor, release and recapture
@@ -158,18 +201,27 @@ impl World {
             let mut snapshots = snapshots.into_values().collect::<Vec<_>>();
             snapshots.sort_unstable_by_key(|s| stripe(s.pos()));
             let mut iter = snapshots.into_iter().peekable();
-            for (i, _guard) in guards {
+            for (i, guard) in guards {
+                let mut batch = Vec::new();
                 while let Some(snapshot) = iter.next_if(|s| stripe(s.pos()) == i) {
-                    self.save.write(&snapshot)?;
-                    let pos = snapshot.pos();
+                    batch.push(snapshot);
+                }
+                if !batch.is_empty() {
+                    let refs: Vec<&ChunkData> = batch.iter().map(Arc::as_ref).collect();
+                    self.save.write_group(&refs)?;
+                    *written += batch.len();
                     let mut pending = self.dirty.pending.lock().unwrap();
-                    if pending.chunks.get(&pos).is_some_and(|p| {
-                        p.try_read()
-                            .is_ok_and(|current| Arc::ptr_eq(&snapshot, &current))
-                    }) {
-                        pending.chunks.remove(&pos);
+                    for snapshot in batch {
+                        let pos = snapshot.pos();
+                        if pending.chunks.get(&pos).is_some_and(|p| {
+                            p.try_read()
+                                .is_ok_and(|current| Arc::ptr_eq(&snapshot, &current))
+                        }) {
+                            pending.chunks.remove(&pos);
+                        }
                     }
                 }
+                drop(guard);
             }
             break;
         }

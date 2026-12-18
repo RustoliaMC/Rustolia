@@ -407,8 +407,14 @@ public final class PluginLauncher extends LiveHost {
                 sender.sendMessage("There are " + names.size() + " of a max of " + Bukkit.getMaxPlayers()
                     + " players online: " + String.join(", ", names));
             }
+            case "status", "tps", "rustolia:status", "rustolia:tps", "bukkit:tps" -> {
+                for (String outLine : liveStatus().split("\n")) {
+                    if (!outLine.isEmpty()) sender.sendMessage(outLine);
+                }
+            }
             case "help", "bukkit:help", "minecraft:help" -> {
-                var labels = new TreeSet<>(List.of("help", "list", "pl", "plugins", "stop", "ver", "version"));
+                var labels = new TreeSet<>(List.of(
+                    "help", "list", "pl", "plugins", "status", "stop", "tps", "ver", "version"));
                 Bukkit.getCommandMap().getKnownCommands().forEach((name, command) -> {
                     if (command instanceof PluginIdentifiableCommand owned) {
                         var plugin = owned.getPlugin();

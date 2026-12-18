@@ -365,6 +365,7 @@ pub(super) struct Peer {
     ender: Option<Arc<ender::Access>>,
     entity: EntityHandle,
     staged: Weak<Mutex<Option<Staged>>>,
+    stream_diagnostics: Arc<Mutex<StreamDiagnostics>>,
     pub pose: Option<(Pose, RegionId)>,
     pub(super) camera: Option<Arc<(i32, Option<crate::play::HitMob>)>>,
     pub(super) waypoint: crate::protocol::waypoint::Icon,
@@ -1811,6 +1812,24 @@ impl Roster {
             .address
     }
 
+    pub(in crate::play) fn player_stream_diagnostics(
+        &self,
+    ) -> Vec<(String, BuiltinDimension, StreamDiagnostics)> {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|peer| !peer.quitting)
+            .map(|peer| {
+                (
+                    peer.profile.name.clone(),
+                    peer.dimension,
+                    *peer.stream_diagnostics.lock().unwrap(),
+                )
+            })
+            .collect()
+    }
+
     fn duplicate(peers: &BTreeMap<i32, Peer>, profile: &Profile) -> bool {
         peers.values().any(|peer| {
             peer.profile.id == profile.id || peer.profile.name.eq_ignore_ascii_case(&profile.name)
@@ -1903,6 +1922,7 @@ impl Roster {
         let (command_send, command_requests) = mpsc::sync_channel(mailbox::CAPACITY);
         let kick = Arc::new(console::KickSlot::default());
         let staged = Arc::new(Mutex::new(None));
+        let stream_diagnostics = Arc::new(Mutex::new(StreamDiagnostics::default()));
         peers.insert(
             id,
             Peer {
@@ -1920,6 +1940,7 @@ impl Roster {
                 ender: None,
                 entity: entity.clone(),
                 staged: Arc::downgrade(&staged),
+                stream_diagnostics: stream_diagnostics.clone(),
                 pose: None,
                 advancements: None,
                 recipe_book: None,
@@ -2002,6 +2023,7 @@ impl Roster {
             spawnpoint,
             roster: self.clone(),
             staged,
+            stream_diagnostics,
             lifecycle: OnceCell::new(),
             quit: OnceCell::new(),
         };
@@ -2076,6 +2098,20 @@ struct Staged {
     mends: Vec<xp::Mend>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::play) struct StreamDiagnostics {
+    pub chunk_x: i32,
+    pub chunk_z: i32,
+    pub sent: usize,
+    pub waiting: usize,
+    pub jobs: usize,
+    pub ready: usize,
+    pub pending: u32,
+    pub limit: u32,
+    pub blocked_secs: u64,
+    pub failed: usize,
+}
+
 pub(super) struct Slot {
     pub visibility: Arc<visibility::Visibility>,
     channels: Arc<Mutex<channels::Channels>>,
@@ -2109,11 +2145,16 @@ pub(super) struct Slot {
     spawnpoint: Arc<Mutex<spawnpoint::Mailbox>>,
     pub(super) roster: Roster,
     staged: Arc<Mutex<Option<Staged>>>,
+    stream_diagnostics: Arc<Mutex<StreamDiagnostics>>,
     lifecycle: OnceCell<PlayerEvents>,
     quit: OnceCell<()>,
 }
 
 impl Slot {
+    pub(in crate::play) fn publish_stream_diagnostics(&self, diagnostics: StreamDiagnostics) {
+        *self.stream_diagnostics.lock().unwrap() = diagnostics;
+    }
+
     pub fn dimension(&self) -> BuiltinDimension {
         self.dimension.get()
     }
