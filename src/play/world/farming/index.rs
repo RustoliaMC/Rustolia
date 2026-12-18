@@ -22,6 +22,8 @@ pub(super) fn eligible(state: &BlockState) -> bool {
         || *state.name() == "minecraft:snow"
         || *state.name() == super::turtle::EGGS
         || *state.name() == super::DRIED_GHAST
+        || *state.name() == super::sniffer::ID
+        || super::ore::lit(state)
         || *state.name() == "minecraft:ice"
         || grass::ticks(state)
         || crops::ticks(state)

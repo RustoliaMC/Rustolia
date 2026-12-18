@@ -204,14 +204,16 @@ impl Parser<'_> {
                 .ok_or_else(|| invalid("missing station result"))?;
             if output
                 .keys()
-                .any(|key| !matches!(key.as_str(), "id" | "count"))
+                .any(|key| !matches!(key.as_str(), "id" | "count" | "components"))
             {
-                return Err(invalid("unsupported station result patch"));
+                return Err(invalid("unsupported station result fields"));
             }
             let amount = output.get("count").map(count).transpose()?.unwrap_or(1);
-            let item = Item::new(text(&raw["result"]["id"])?, amount)?;
-            metadata(self.registry, &item)?;
-            Ok(item)
+            let id = text(&raw["result"]["id"])?;
+            Item::new(id, amount)?;
+            // The shared reader applies any component patch and validates
+            // the stack against the registry.
+            datapack::recipe_result(&raw["result"], self.registry)
         };
         let smithing = || -> io::Result<[Ingredient; 3]> {
             Ok([
@@ -319,17 +321,31 @@ impl Parser<'_> {
             let fields = patch
                 .as_object()
                 .ok_or_else(|| invalid("invalid recipe components"))?;
-            if fields.len() != 1
-                || !fields.contains_key(stew::COMPONENT)
-                || kind != "minecraft:crafting_shapeless"
+            if fields.len() == 1
+                && fields.contains_key(stew::COMPONENT)
+                && kind == "minecraft:crafting_shapeless"
             {
-                return Ok(None);
+                let effect = stew::StewEffect::recipe(&fields[stew::COMPONENT])?;
+                result
+                    .as_mut()
+                    .ok_or_else(|| invalid("missing stew result"))?
+                    .set_stew_effect(effect)?;
+            } else if fields.is_empty() {
+                // An empty patch leaves the result unchanged.
+            } else {
+                let Some(name) = target else {
+                    return Ok(None);
+                };
+                // Component patches the generic codec cannot decode keep the
+                // recipe unavailable instead of crafting an unpatched result.
+                let Ok(patched) = datapack::recipe_result(&raw["result"], self.registry) else {
+                    return Ok(None);
+                };
+                if patched.id != name {
+                    return Ok(None);
+                }
+                result = Some(patched);
             }
-            let effect = stew::StewEffect::recipe(&fields[stew::COMPONENT])?;
-            result
-                .as_mut()
-                .ok_or_else(|| invalid("missing stew result"))?
-                .set_stew_effect(effect)?;
         }
         if let Some(item) = &result {
             metadata(self.registry, item)?;

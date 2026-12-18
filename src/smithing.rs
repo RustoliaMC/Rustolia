@@ -74,6 +74,9 @@ struct Rule {
     transform: Option<String>,
     #[serde(skip)]
     count: Option<u8>,
+    /// Datapack transform result whose component patch merges onto the base.
+    #[serde(skip)]
+    patch: Option<Item>,
 }
 
 #[derive(Clone, Debug)]
@@ -190,7 +193,8 @@ impl Smithing {
                     inputs: [template?, base?, addition?],
                     pattern,
                     count: result.as_ref().map(|item| item.count),
-                    transform: result.map(|item| item.id),
+                    transform: result.as_ref().map(|item| item.id.clone()),
+                    patch: result.filter(|item| !item.components().is_empty()),
                 })
             })();
             match parsed {
@@ -270,6 +274,11 @@ impl Smithing {
             output.set_trim(material, pattern, registry)?;
         } else if let Some(name) = &rule.transform {
             output.id.clone_from(name);
+            if let Some(patch) = &rule.patch {
+                let count = output.count;
+                output = crate::crafting::merge_result_patch(&output, patch)?;
+                output.count = count;
+            }
         }
         menu::metadata(registry, &output)?;
         Ok(Some((&rule.name, output)))

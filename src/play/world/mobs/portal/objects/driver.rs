@@ -18,7 +18,12 @@ impl Simulation {
         uuid: [u8; 16],
         seat: &Arc<Seat>,
     ) -> Option<Parked> {
-        let mut pending = self.portals.objects.0.lock().unwrap();
+        let mut pending = self
+            .portals
+            .objects
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let record = pending.get(&uuid)?;
         let Object::Vehicle(boat) = record.value.as_ref() else {
             return None;
@@ -48,7 +53,11 @@ impl Simulation {
         uuid: [u8; 16],
         seat: &Arc<Seat>,
     ) -> Option<Mob> {
-        let mut pending = self.portals.pending.lock().unwrap();
+        let mut pending = self
+            .portals
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let record = pending.get(&uuid)?;
         let mob = record.source.first()?;
         if record.token.strong_count() != 0
@@ -110,7 +119,7 @@ impl World {
                     && m.brain.cart == Some(boat.id)
                     && m.health > 0.
             };
-            let state = sim.state.lock().unwrap();
+            let state = sim.state.lock().unwrap_or_else(|e| e.into_inner());
             let rider = grid(boat.pose.chunk())
                 .filter_map(|key| state.by_chunk.get(&key))
                 .flat_map(|group| group.iter())
@@ -118,7 +127,12 @@ impl World {
                 .cloned()
                 .map(Arc::new)
                 .or_else(|| {
-                    let pending = sim.portals.objects.0.lock().unwrap();
+                    let pending = sim
+                        .portals
+                        .objects
+                        .0
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     pending
                         .get(&boat.uuid)?
                         .passenger
@@ -144,7 +158,7 @@ impl World {
         seat: &Arc<Seat>,
     ) -> Option<Boat> {
         let sim = self.mobs.get()?;
-        let boats = sim.boats.lock().unwrap();
+        let boats = sim.boats.lock().unwrap_or_else(|e| e.into_inner());
         let matches = |b: &Boat| b.uuid == uuid && b.id == seat.entity && b.carries(seat);
         if let Some(boat) = grid(center)
             .filter_map(|key| boats.get(&key))
@@ -153,7 +167,12 @@ impl World {
         {
             return Some(boat.clone());
         }
-        let pending = sim.portals.objects.0.lock().unwrap();
+        let pending = sim
+            .portals
+            .objects
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let Object::Vehicle(boat) = pending.get(&uuid)?.value.as_ref() else {
             return None;
         };
@@ -166,21 +185,27 @@ impl World {
         seat: &Arc<Seat>,
     ) -> Option<(Arc<Vec<Mob>>, usize)> {
         let sim = self.mobs.get()?;
-        let state = sim.state.lock().unwrap();
+        let state = sim.state.lock().unwrap_or_else(|e| e.into_inner());
         let matches = |m: &Mob| m.id == seat.entity && m.carries_player(seat);
         for group in grid(center).filter_map(|key| state.by_chunk.get(&key)) {
             if let Some(index) = group.iter().position(matches) {
                 return Some((group.clone(), index));
             }
         }
-        let pending = sim.portals.pending.lock().unwrap();
-        let record = pending.values().find(|record| matches(&record.source[0]))?;
+        let pending = sim
+            .portals
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let record = pending
+            .values()
+            .find(|record| record.source.first().is_some_and(matches))?;
         Some((record.source.clone(), 0))
     }
 
     pub(in crate::play) fn claim_vehicle(&self, uuid: [u8; 16], seat: &Arc<Seat>) -> Option<Trip> {
         let source = &self.mobs.get()?.portals.objects.0;
-        let mut pending = source.lock().unwrap();
+        let mut pending = source.lock().unwrap_or_else(|e| e.into_inner());
         let record = pending.get_mut(&uuid)?;
         let Object::Vehicle(boat) = record.value.as_ref() else {
             return None;
@@ -197,11 +222,14 @@ impl World {
 
     pub(in crate::play) fn claim_animal(&self, seat: &Arc<Seat>) -> Option<Trip> {
         let source = &self.mobs.get()?.portals.pending;
-        let mut pending = source.lock().unwrap();
-        let record = pending
-            .values_mut()
-            .find(|r| r.source[0].id == seat.entity && r.source[0].carries_player(seat))?;
-        let mob = &record.source[0];
+        let mut pending = source.lock().unwrap_or_else(|e| e.into_inner());
+        let record = pending.values_mut().find(|record| {
+            record
+                .source
+                .first()
+                .is_some_and(|mob| mob.id == seat.entity && mob.carries_player(seat))
+        })?;
+        let mob = record.source.first()?;
         record.driver.as_mut()?.claim(
             seat,
             self.dimension(),
@@ -472,12 +500,12 @@ impl DriverLanding {
         !match &self.trip.source {
             Reservation::Boat(source) => source
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .get_mut(&uuid)
                 .is_some_and(|r| cancelled(&mut r.token)),
             Reservation::Animal(source) => source
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .get_mut(&uuid)
                 .is_some_and(|r| cancelled(&mut r.token)),
         }

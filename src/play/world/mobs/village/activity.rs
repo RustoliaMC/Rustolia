@@ -32,6 +32,28 @@ pub(super) fn approach(mob: &mut Mob, pos: Pos, range: f64) -> Option<(Point, Po
     None
 }
 
+// Baby villagers run around the meeting point, or their bed when the
+// village has no bell. They return when they stray, otherwise they pick a
+// fresh spot nearby every couple of seconds.
+fn play(mob: &mut Mob, anchor: Pos) -> Option<(Point, Point)> {
+    if distance(mob.pose.pos, anchor) >= 12. * 12. {
+        let target = center(anchor);
+        return Some((target, target));
+    }
+    if !mob.brain.path.is_empty() {
+        return None;
+    }
+    let mut random = mob.brain.rng();
+    let wander = random.next_bounded(40) == 0;
+    let offset = [random.next_bounded(11) - 5, random.next_bounded(11) - 5];
+    mob.brain.random = random.state().seed;
+    if !wander {
+        return None;
+    }
+    let target = center([anchor[0] + offset[0], anchor[1], anchor[2] + offset[1]]);
+    Some((target, target))
+}
+
 impl Village {
     pub(in crate::play::world::mobs) fn social(mob: &Mob, now: i64) -> bool {
         mob.kind == Kind::Villager
@@ -184,6 +206,10 @@ impl Village {
             (REST, Villager { home: Some(p), .. }) => {
                 let p = *p;
                 Ok(approach(mob, p, 2.))
+            }
+            (PLAY, Villager { meeting, home, .. }) if mob.baby() => {
+                let anchor = meeting.or(*home);
+                Ok(anchor.and_then(|p| play(mob, p)))
             }
             _ => Ok(None),
         }

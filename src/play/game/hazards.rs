@@ -75,6 +75,9 @@ pub(super) struct Contact {
     pub berry: bool,
     wall: bool,
     cactus: bool,
+    wither_rose: bool,
+    /// Body is against a honey block it is sliding down.
+    pub honey: bool,
     fire: u8,
 }
 
@@ -150,6 +153,21 @@ impl Contact {
                             out.portals.push(([x, y, z], PortalBlock::End));
                         }
                         "minecraft:cactus" => out.cactus = true,
+                        "minecraft:wither_rose" => out.wither_rose = true,
+                        // HoneyBlock.isSlidingDown: airborne, at or below the
+                        // block's top face and pressed against a side.
+                        "minecraft:honey_block"
+                            if !player.pose.grounded
+                                && py <= f64::from(y) + 0.9375 - 1.0e-7
+                                && {
+                                    let limit = 0.4375
+                                        + f64::from(player.geometry().dimensions()[0] as f32) / 2.;
+                                    (f64::from(x) + 0.5 - px).abs() + 1.0e-7 > limit
+                                        || (f64::from(z) + 0.5 - pz).abs() + 1.0e-7 > limit
+                                } =>
+                        {
+                            out.honey = true
+                        }
                         "minecraft:powder_snow" => {
                             out.powder = true;
                             out.extinguishers.push(([x, y, z], Extinguisher::Powder));
@@ -447,6 +465,29 @@ impl Player {
         }
         if c.cactus {
             self.hurt(session, "cactus", 1.)?;
+        }
+        // WitherRoseBlock.entityInside skips Peaceful and invulnerable
+        // players, then adds Wither for two seconds.
+        if c.wither_rose
+            && self.vulnerable()
+            && session.difficulty.0 != crate::properties::Difficulty::Peaceful
+            && let Some(change) = self.allow_effect(
+                session,
+                crate::effects::Kind::Wither,
+                Some(crate::effects::Details {
+                    duration: 40,
+                    amplifier: 0,
+                    ambient: false,
+                    visible: true,
+                    icon: true,
+                }),
+                None,
+                false,
+                crate::play::EffectCause::Unknown,
+            )?
+            && let Some(event) = change.apply(&mut self.life.effects)?
+        {
+            self.effect_events(session, vec![event])?;
         }
         let immune = self.abilities.mode == GameMode::Spectator
             || self.inventory[36..40].iter().flatten().any(|item| {

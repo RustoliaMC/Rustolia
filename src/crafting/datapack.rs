@@ -1,6 +1,8 @@
 use super::*;
+use crate::components::DataComponentPatch;
 use crate::data_core::Identifier;
 use crate::datapack::DataPackOverlay;
+use crate::nbt::{Compound, Tag};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,16 +24,53 @@ pub(crate) fn recipe_result(value: &Value, registry: &RegistrySnapshot) -> io::R
             .map_or(Some(1), Value::as_u64)
             .and_then(|count| u8::try_from(count).ok())
             .ok_or_else(|| invalid("invalid result count"))?;
-        if value
-            .get("components")
-            .is_some_and(|patch| patch.as_object().is_none_or(|obj| !obj.is_empty()))
-        {
-            return Err(invalid("unsupported recipe components"));
+        let item = Item::new(name, count)?;
+        match value.get("components") {
+            Some(patch) if patch.as_object().is_none_or(|obj| !obj.is_empty()) => {
+                let patch = DataComponentPatch::from_json(patch, registry)?;
+                let Tag::Compound(mut fields) = item.compound(None) else {
+                    return Err(invalid("invalid recipe result stack"));
+                };
+                fields.insert("components", Tag::Compound(patch.to_nbt(registry)?));
+                Item::parse(&fields)?
+            }
+            _ => item,
         }
-        Item::new(name, count)?
     };
     menu::metadata(registry, &result)?;
     Ok(result)
+}
+
+/// Apply a recipe result's component patch onto an existing stack, the way
+/// `SmithingTransformRecipe.assemble` copies the base and then applies the
+/// result components. Removal markers (`!key`) drop the base value.
+pub(crate) fn merge_result_patch(base: &Item, result: &Item) -> io::Result<Item> {
+    if result.components().is_empty() {
+        return Ok(base.clone());
+    }
+    let Tag::Compound(mut fields) = base.compound(None) else {
+        return Err(invalid("invalid smithing base stack"));
+    };
+    let mut merged = match fields.get("components") {
+        Some(Tag::Compound(existing)) => existing.clone(),
+        _ => Compound::new(),
+    };
+    for (key, value) in result.components().iter() {
+        let key = String::from_utf16(key.as_utf16())
+            .map_err(|_| invalid("invalid recipe component key"))?;
+        match key.strip_prefix('!') {
+            Some(removed) => {
+                merged.remove(removed);
+                merged.insert(key.as_str(), value.clone());
+            }
+            None => {
+                merged.remove(&format!("!{key}"));
+                merged.insert(key.as_str(), value.clone());
+            }
+        }
+    }
+    fields.insert("components", Tag::Compound(merged));
+    Item::parse(&fields)
 }
 
 pub(crate) fn ingredient_names(

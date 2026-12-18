@@ -69,6 +69,41 @@ pub(in crate::play) fn give_limit_error(
     ))
 }
 
+/// Console execution of `/return`, sharing the function runner's result rules.
+pub(in crate::play) fn console_return(
+    action: crate::commands::vanilla::Return,
+    run: &mut functions::Run,
+    command: &mut impl FnMut(&str, &mut functions::Run) -> io::Result<()>,
+) -> io::Result<String> {
+    run.return_command(action, command)?;
+    Ok(match run.result {
+        Some(value) => format!("Returned {value}"),
+        None => "Returned failure".into(),
+    })
+}
+
+/// Server-scoped vanilla commands the console cannot service directly. Each
+/// reports why instead of reaching the player-only command runtime.
+pub(in crate::play) fn console_server_command(command: Command) -> io::Result<String> {
+    let reply = match command {
+        Command::Dialog(_) => team::failure("A player is required to run this command here"),
+        Command::Test(_) => team::failure("GameTest execution is unavailable in this server world"),
+        _ => team::failure("Server command runtime is unavailable from the console"),
+    };
+    reply.console()
+}
+
+/// Current TPS and MSPT budget for `/tps`.
+pub(in crate::play) fn tps_line(rate: crate::tick::TickRate) -> String {
+    let mspt = rate.interval_ns() as f64 / 1.0e6;
+    format!("TPS: {:.2}, MSPT: {mspt:.2}", rate.tps())
+}
+
+/// Aliases of the plugin listing command.
+fn is_plugins_label(body: &str) -> bool {
+    matches!(body, "plugins" | "pl" | "bukkit:plugins" | "bukkit:pl")
+}
+
 /// Optional Bukkit command provider. Arguments exclude the leading slash.
 /// The provider receives the current player entity ID on its owner thread.
 /// None delegates to native commands, while an empty list is a handled
@@ -785,6 +820,22 @@ impl Player {
             None => input,
         };
         let commands = session.input_commands(true)?;
+        let trimmed = input.strip_prefix('/').unwrap_or(input).trim();
+        let trimmed = trimmed.to_ascii_lowercase();
+        let operator = session.slot.operator_level().is_none_or(|level| level >= 2);
+        if operator && is_plugins_label(&trimmed) {
+            let lines = session
+                .plugin(PluginCommand::Execute("plugins".into()))?
+                .unwrap_or_else(|| vec!["Rust plugins (0):".into()]);
+            for text in lines {
+                session.message(&text)?;
+            }
+            return Ok(());
+        }
+        if operator && trimmed == "tps" {
+            let text = tps_line(session.world.live.tick_rate());
+            return session.message(&text);
+        }
         if session.plugin_commands.is_some() {
             let body = input.strip_prefix('/').unwrap_or(input);
             let label = body

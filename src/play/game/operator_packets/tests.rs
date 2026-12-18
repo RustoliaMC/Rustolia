@@ -210,12 +210,17 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
     player.waiting = false;
     player.handle(command_block, &mut session)?;
     player.handle(command_minecart, &mut session)?;
-    assert!(fields(&session.view, COMMAND, "minecraft:command_block").is_none());
+    assert_eq!(
+        fields(&session.view, COMMAND, "minecraft:command_block")
+            .unwrap()
+            .get("Command"),
+        Some(&Tag::String("say hello".into()))
+    );
     assert_eq!(
         *session.view.block(COMMAND).unwrap().name(),
-        "minecraft:command_block"
+        "minecraft:chain_command_block"
     );
-    assert_eq!(observer.changes()?.count(), 0);
+    assert_eq!(observer.changes()?.count(), 1);
     for (id, pos, kind, key, value) in BLOCKS {
         player.handle(edit_packet(id, pos), &mut session)?;
         assert_eq!(
@@ -418,9 +423,7 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
     let len = data.get_ref().len() as u64;
     let mut receiver = Connection::new(std::io::Cursor::new(data.into_inner()));
     let expected_messages = [
-        "Command blocks are not enabled with region threading",
         "Command block minecarts are not enabled with region threading",
-        "Command blocks are not enabled with region threading",
         "Command block minecarts are not enabled with region threading",
         "structure_block.size_success",
         "structure_block.save_success",

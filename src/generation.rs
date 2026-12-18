@@ -20,9 +20,9 @@ use crate::region::ChunkPos;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::structure::{
     AncientCityCatalog, BastionCatalog, Beardifier, CampCatalog, CityCatalog, FortressCatalog,
-    FossilCatalog, GeneratedStructures, MansionCatalog, OutpostCatalog, RuinCatalog,
-    StructureCatalog, StructurePlan, StructureProfile, StructureSeeds, TemplateCatalog,
-    TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog, VANILLA_ANCIENT_CITIES,
+    FossilCatalog, GeneratedStructures, MansionCatalog, OutpostCatalog, RingSearch, RuinCatalog,
+    StructureCatalog, StructurePlan, StructureProfile, StructureReplayCache, StructureSeeds,
+    TemplateCatalog, TempleCatalog, TrailRuinsCatalog, TrialChamberCatalog, VANILLA_ANCIENT_CITIES,
     VANILLA_BASTIONS, VANILLA_CAMPS, VANILLA_CITIES, VANILLA_FORTRESSES, VANILLA_FOSSILS,
     VANILLA_MANSIONS, VANILLA_OUTPOSTS, VANILLA_RUINS, VANILLA_STRUCTURES, VANILLA_TEMPLATES,
     VANILLA_TEMPLES, VANILLA_TRAIL_RUINS, VANILLA_TRIAL_CHAMBERS, VANILLA_VILLAGES, VillageCatalog,
@@ -52,7 +52,7 @@ pub(crate) fn chunk_cache_shard(pos: ChunkPos) -> usize {
     (x ^ z) as usize & (SHARDS - 1)
 }
 
-struct InputCache<T> {
+pub(crate) struct InputCache<T> {
     shards: [Mutex<CacheState<T>>; SHARDS],
 }
 
@@ -77,7 +77,7 @@ impl<T> Default for InputCache<T> {
 }
 
 impl<T> InputCache<T> {
-    fn with_capacity(capacity: usize) -> Self {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
         assert!(capacity > 0);
         Self {
             shards: std::array::from_fn(|index: usize| {
@@ -100,7 +100,7 @@ impl<T> InputCache<T> {
         Some(value)
     }
 
-    fn get_or_init(
+    pub(crate) fn get_or_init(
         &self,
         pos: ChunkPos,
         init: impl FnOnce() -> io::Result<T>,
@@ -128,6 +128,11 @@ impl<T> InputCache<T> {
         }
         drop(cache);
         Self::clone_result(result)
+    }
+
+    pub(crate) fn get_or_insert(&self, pos: ChunkPos, init: impl FnOnce() -> T) -> Arc<T> {
+        self.get_or_init(pos, || Ok(init()))
+            .expect("infallible generation cache")
     }
 
     fn clone_result(result: &io::Result<Arc<T>>) -> io::Result<Arc<T>> {
@@ -592,6 +597,7 @@ pub fn preview_seed_for(bytes: &[u8], requested: BiomePreset) -> io::Result<i64>
 pub struct Generator {
     registry: Arc<RegistrySnapshot>,
     sampler: SurfaceSampler,
+    common_carvers: Option<u32>,
     climate: Arc<Climate>,
     climate_noise: OwnedClimateSampler,
     seed: i64,
@@ -600,8 +606,12 @@ pub struct Generator {
     stage: Stage,
     decoration: Decoration,
     cache: Cache,
+    last_single: Mutex<Option<(std::thread::ThreadId, ChunkPos)>>,
+    quart_biomes: InputCache<Vec<[u32; 64]>>,
     beards: InputCache<Beardifier>,
+    structure_replay: StructureReplayCache,
     strongholds: OnceLock<Vec<ChunkPos>>,
+    stronghold_searches: OnceLock<Vec<RingSearch>>,
     custom: Option<Box<CustomGenerator>>,
     flat: Option<flat::Flat>,
     requested_flat: Option<Box<serde_json::Map<String, serde_json::Value>>>,
@@ -624,8 +634,16 @@ impl Generator {
                 })?;
         }
         let sampler = SurfaceSampler::new(terrain.sampler(preset, seed), &registry)?;
+        let common_carvers = match preset {
+            BiomePreset::End => None,
+            BiomePreset::Nether => {
+                sampler.common_carvers(climate.nether.points().iter().map(|p| p.biome))
+            }
+            _ => sampler.common_carvers(climate.overworld.points().iter().map(|p| p.biome)),
+        };
         Ok(Self {
             registry,
+            common_carvers,
             climate: Arc::new(climate),
             climate_noise: OwnedClimateSampler::new(preset, seed),
             seed,
@@ -635,8 +653,12 @@ impl Generator {
             stage: Stage::Carved,
             decoration: Decoration::None,
             cache: Cache::default(),
+            last_single: Mutex::default(),
+            quart_biomes: InputCache::default(),
             beards: InputCache::default(),
+            structure_replay: StructureReplayCache::default(),
             strongholds: OnceLock::new(),
+            stronghold_searches: OnceLock::new(),
             custom: None,
             flat: None,
             requested_flat: None,
@@ -701,6 +723,7 @@ impl Generator {
             }
         };
         self.strongholds.take();
+        self.stronghold_searches.take();
         self.decoration = match stage {
             Stage::Carved => Decoration::None,
             Stage::Ores => Decoration::Ores(OreDecorator::load(
@@ -850,8 +873,11 @@ impl Generator {
         };
         // Stages can change the structure catalog and the terrain it shapes.
         self.cache = Cache::default();
+        self.quart_biomes = InputCache::default();
         self.beards = InputCache::default();
+        self.structure_replay = StructureReplayCache::default();
         self.strongholds = OnceLock::new();
+        self.stronghold_searches = OnceLock::new();
         self.stage = stage;
         Ok(self)
     }
@@ -1070,12 +1096,14 @@ impl Generator {
     }
 
     fn structure_plan<'a>(&'a self, catalog: &'a StructureCatalog) -> StructurePlan<'a> {
-        catalog.plan_with_sampler(
+        let mut plan = catalog.plan_with_sampler(
             self.climate_noise.bind(&self.climate),
             self.preset,
             self.seed,
             StructureSeeds::default(),
-        )
+        );
+        plan.replay_cache = Some(&self.structure_replay);
+        plan
     }
 
     fn decoration_plan(&self) -> Option<StructurePlan<'_>> {
@@ -1083,8 +1111,10 @@ impl Generator {
             return None;
         };
         let mut plan = self.structure_plan(catalog);
-        // Share the relocated, biome-checked candidates with eyes and locate.
-        plan.strongholds = self.ring_positions();
+        plan.stronghold_searches = self
+            .stronghold_searches
+            .get_or_init(|| plan.stronghold_searches());
+        plan.valid_strongholds = Some(&self.strongholds);
         Some(plan)
     }
 
@@ -1111,28 +1141,10 @@ impl Generator {
         if self.dimension() != crate::level::BuiltinDimension::Overworld {
             return &[];
         }
-        let Decoration::Structures(_, catalog) = &self.decoration else {
+        let Some(plan) = self.decoration_plan() else {
             return &[];
         };
-        self.strongholds.get_or_init(|| {
-            const SET: &str = "minecraft:strongholds";
-            let plan = self.structure_plan(catalog);
-            let Some(stronghold) = plan.set(SET).and_then(|set| {
-                set.entries
-                    .iter()
-                    .find(|s| s.name == "minecraft:stronghold")
-            }) else {
-                return Vec::new();
-            };
-            let sampler = self.biome_sampler();
-            let mut resolver = sampler.resolver();
-            plan.ring_positions(SET)
-                .unwrap_or_default()
-                .iter()
-                .copied()
-                .filter(|p| stronghold.accepts_biome(resolver.biome_quart([p.x * 4, 0, p.z * 4])))
-                .collect()
-        })
+        self.strongholds.get_or_init(|| plan.resolve_strongholds())
     }
 
     /// ChunkGenerator ranks the chunk centres but returns the placement's
@@ -1261,6 +1273,105 @@ impl Generator {
     }
 
     pub fn generate(&self, pos: ChunkPos) -> io::Result<ChunkData> {
+        let workers = Self::terrain_workers();
+        if !self.replays_decoration() || workers == 1 {
+            return self.generate_on_worker(pos);
+        }
+        Self::validate(pos)?;
+        let plan = self.decoration_plan();
+        let nw = ChunkPos::new(pos.x - 2, pos.z - 2);
+        let inputs: [_; 25] = std::array::from_fn(|index| {
+            let input = ChunkPos::new(nw.x + (index % 5) as i32, nw.z + (index / 5) as i32);
+            (input, self.cache.ready(input))
+        });
+        let decorate = || {
+            self.generate_decorated(
+                pos,
+                |x, z| {
+                    let (dx, dz) = (x - nw.x, z - nw.z);
+                    if (0..5).contains(&dx)
+                        && (0..5).contains(&dz)
+                        && let Some(input) = &inputs[(dx + 5 * dz) as usize].1
+                    {
+                        return Ok(Arc::clone(input));
+                    }
+                    self.load_carved(x, z)
+                },
+                || self.carve(pos, None),
+                plan.as_ref(),
+            )
+        };
+        let mut work = inputs
+            .iter()
+            .filter_map(|(pos, input)| input.is_none().then_some(*pos))
+            .collect::<Vec<_>>();
+        work.extend(self.moving_halo(pos, workers));
+        if work.len() <= 1 {
+            return decorate();
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let jobs = (0..(workers - 1).min(work.len()))
+                .map(|_| {
+                    scope.spawn(|| {
+                        while let Some(pos) =
+                            work.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
+                            // The replay fetches required inputs itself, so an
+                            // error in a speculative column cannot fail this chunk.
+                            let _ = self.load_carved(pos.x, pos.z);
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            let result = decorate();
+            for job in jobs {
+                job.join()
+                    .map_err(|_| io::Error::other("terrain generation failed"))?;
+            }
+            result
+        })
+    }
+
+    /// Follow consecutive cardinal requests on the same caller thread. The
+    /// entering edges can carve while the current target decorates. Limit
+    /// both the lookahead distance and the work given to the carving workers.
+    fn moving_halo(&self, pos: ChunkPos, workers: usize) -> Vec<ChunkPos> {
+        let thread = std::thread::current().id();
+        let previous = self.last_single.lock().unwrap().replace((thread, pos));
+        let Some((owner, previous)) = previous else {
+            return Vec::new();
+        };
+        let (dx, dz) = (pos.x - previous.x, pos.z - previous.z);
+        if owner != thread || dx.abs() + dz.abs() != 1 {
+            return Vec::new();
+        }
+        let mut missing = Vec::new();
+        let limit = 2 * (workers - 1);
+        for distance in 1..=8 {
+            let target = ChunkPos::new(pos.x + distance * dx, pos.z + distance * dz);
+            if Self::validate(target).is_err() {
+                break;
+            }
+            for offset in -2..=2 {
+                let input = ChunkPos::new(
+                    target.x + 2 * dx + offset * dz,
+                    target.z + 2 * dz + offset * dx,
+                );
+                if self.cache.ready(input).is_none() {
+                    missing.push(input);
+                }
+            }
+            if missing.is_empty() || missing.len() >= limit {
+                break;
+            }
+        }
+        missing
+    }
+
+    // Live generation already admits a bounded set of workers. Each worker
+    // reuses its replay pages as it moves through the assigned columns.
+    pub(crate) fn generate_on_worker(&self, pos: ChunkPos) -> io::Result<ChunkData> {
         if let Some(custom) = &self.custom {
             return custom.generate_preview(pos, self.stage());
         }
@@ -1272,6 +1383,10 @@ impl Generator {
             || self.carve(pos, None),
             plan.as_ref(),
         )
+    }
+
+    fn terrain_workers() -> usize {
+        std::thread::available_parallelism().map_or(1, |cpus| (cpus.get() / 2).clamp(1, 12))
     }
 
     /// Generate a new chunk using the saved borders collected for this position.
@@ -1359,7 +1474,7 @@ impl Generator {
     }
 
     /// Generate consecutive chunks in northwest-to-southeast row order.
-    /// Up to three rows of targets share each tile's carved input windows.
+    /// Each worker reuses scratch across adjacent targets.
     pub fn generate_rect(
         &self,
         nw: ChunkPos,
@@ -1394,69 +1509,119 @@ impl Generator {
             return Ok(chunks);
         }
 
+        let mut tiles = Vec::with_capacity(depth * width.div_ceil(3));
+        for z in nw.z..=se.z {
+            for x in (nw.x..=se.x).step_by(3) {
+                tiles.push((ChunkPos::new(x, z), [(se.x - x + 1).min(3) as usize, 1]));
+            }
+        }
+        self.generate_tiles(&tiles, &mut chunks)?;
+        Ok(chunks)
+    }
+
+    fn generate_tiles(
+        &self,
+        tiles: &[(ChunkPos, [usize; 2])],
+        chunks: &mut Vec<ChunkData>,
+    ) -> io::Result<()> {
         let plan = self.decoration_plan();
-        let plan = plan.as_ref();
-        let bands = depth.div_ceil(3);
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |cpus| (cpus.get() / 2).clamp(1, 12))
-            .min(bands);
-        if workers == 1 {
-            self.generate_decoration_rows(nw, se, plan, &mut chunks)?;
-        } else {
-            // Keep tile boundaries and append each worker's rows in order.
-            std::thread::scope(|scope| -> io::Result<()> {
-                let jobs = (0..workers)
-                    .map(|worker: usize| {
-                        let first = worker * bands / workers;
-                        let end = (worker + 1) * bands / workers;
-                        let start = ChunkPos::new(nw.x, nw.z + (first * 3) as i32);
-                        let end = ChunkPos::new(se.x, (nw.z + (end * 3 - 1) as i32).min(se.z));
-                        scope.spawn(move || {
-                            let mut rows = Vec::new();
-                            self.generate_decoration_rows(start, end, plan, &mut rows)?;
-                            Ok::<_, io::Error>(rows)
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                for job in jobs {
-                    chunks.extend(
-                        job.join()
-                            .map_err(|_| io::Error::other("terrain generation failed"))??,
-                    );
+        for tiles in tiles.chunks(32) {
+            let workers = Self::terrain_workers().min(tiles.len());
+            if workers <= 1 {
+                for &(nw, size) in tiles {
+                    chunks.extend(self.generate_decoration_rect(nw, size, plan.as_ref())?);
+                }
+                continue;
+            }
+            self.preload_terrain(tiles.iter().copied(), workers)?;
+            for result in Self::run_terrain_workers(workers, |worker| {
+                let first = worker * tiles.len() / workers;
+                let end = (worker + 1) * tiles.len() / workers;
+                let mut chunks = Vec::new();
+                for &(nw, size) in &tiles[first..end] {
+                    chunks.extend(self.generate_decoration_rect(nw, size, plan.as_ref())?);
+                }
+                Ok(chunks)
+            })? {
+                chunks.extend(result);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preload_live_terrain(
+        &self,
+        positions: &[ChunkPos],
+        workers: usize,
+    ) -> io::Result<()> {
+        if workers <= 1 {
+            return Ok(());
+        }
+        for &pos in positions {
+            Self::validate(pos)?;
+        }
+        self.preload_terrain(positions.iter().map(|&pos| (pos, [1, 1])), workers)
+    }
+
+    fn preload_terrain(
+        &self,
+        tiles: impl IntoIterator<Item = (ChunkPos, [usize; 2])>,
+        workers: usize,
+    ) -> io::Result<()> {
+        let mut inputs = std::collections::HashSet::new();
+        for (nw, [width, depth]) in tiles {
+            for z in nw.z - 2..nw.z + depth as i32 + 2 {
+                for x in nw.x - 2..nw.x + width as i32 + 2 {
+                    inputs.insert(ChunkPos::new(x, z));
+                }
+            }
+        }
+        // Dense batches can carve in parallel before replay workers begin
+        // waiting on overlapping inputs. Sparse groups load on demand
+        // within the same bounded cache.
+        if inputs.len() <= 384 {
+            let mut missing = inputs
+                .into_iter()
+                .filter(|&pos| self.cache.ready(pos).is_none())
+                .collect::<Vec<_>>();
+            missing.sort_unstable_by_key(|pos| (pos.z, pos.x));
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            Self::run_terrain_workers(workers.min(missing.len()), |_| {
+                while let Some(pos) =
+                    missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    self.load_carved(pos.x, pos.z)?;
                 }
                 Ok(())
             })?;
         }
-        Ok(chunks)
+        Ok(())
     }
 
-    fn generate_decoration_rows(
-        &self,
-        nw: ChunkPos,
-        se: ChunkPos,
-        plan: Option<&StructurePlan<'_>>,
-        chunks: &mut Vec<ChunkData>,
-    ) -> io::Result<()> {
-        for z in (nw.z..=se.z).step_by(3) {
-            let depth = (se.z - z + 1).min(3) as usize;
-            let mut rows: [Vec<ChunkData>; 3] = std::array::from_fn(|_| Vec::new());
-            for x in (nw.x..=se.x).step_by(3) {
-                let width = (se.x - x + 1).min(3) as usize;
-                let tile =
-                    self.generate_decoration_rect(ChunkPos::new(x, z), [width, depth], plan)?;
-                for (index, chunk) in tile.into_iter().enumerate() {
-                    rows[index / width].push(chunk);
-                }
-            }
-            chunks.extend(rows.into_iter().flatten());
-        }
-        Ok(())
+    fn run_terrain_workers<T: Send>(
+        workers: usize,
+        run: impl Fn(usize) -> io::Result<T> + Sync,
+    ) -> io::Result<Vec<T>> {
+        std::thread::scope(|scope| {
+            let jobs = (0..workers)
+                .map(|worker| {
+                    let run = &run;
+                    scope.spawn(move || run(worker))
+                })
+                .collect::<Vec<_>>();
+            jobs.into_iter()
+                .map(|job| {
+                    job.join()
+                        .map_err(|_| io::Error::other("terrain generation failed"))?
+                })
+                .collect()
+        })
     }
 
     /// Generate a sparse set of chunks in caller order, including duplicates.
     /// Dense rectangles of up to 3×3 share terrain inputs and replay buffers.
     pub fn generate_batch(&self, positions: &[ChunkPos]) -> io::Result<Vec<(ChunkPos, ChunkData)>> {
-        if positions.is_empty() || !self.replays_decoration() {
+        if positions.len() <= 1 || !self.replays_decoration() {
             return positions
                 .iter()
                 .map(|&pos| Ok((pos, self.generate(pos)?)))
@@ -1470,10 +1635,10 @@ impl Generator {
         }
         let mut order: Vec<_> = remaining.keys().copied().collect();
         order.sort_unstable_by_key(|pos| (pos.z, pos.x));
-        let mut result: Vec<_> = positions.iter().map(|_| None).collect();
-        let plan = self.decoration_plan();
+        let mut unassigned: std::collections::HashSet<_> = order.iter().copied().collect();
+        let mut tiles = Vec::new();
         for nw in order {
-            if !remaining.contains_key(&nw) {
+            if !unassigned.contains(&nw) {
                 continue;
             }
             let mut size = [1, 1];
@@ -1482,8 +1647,8 @@ impl Generator {
                     if width * depth > size[0] * size[1]
                         && (0..depth).all(|z| {
                             (0..width).all(|x| {
-                                remaining
-                                    .contains_key(&ChunkPos::new(nw.x + x as i32, nw.z + z as i32))
+                                unassigned
+                                    .contains(&ChunkPos::new(nw.x + x as i32, nw.z + z as i32))
                             })
                         })
                     {
@@ -1492,15 +1657,25 @@ impl Generator {
                 }
             }
 
-            for chunk in self.generate_decoration_rect(nw, size, plan.as_ref())? {
-                let pos = chunk.pos();
-                let indices = remaining.remove(&pos).expect("requested tile position");
-                let (&last, duplicates) = indices.split_last().expect("requested tile indices");
-                for &index in duplicates {
-                    result[index] = Some((pos, chunk.clone()));
+            for z in 0..size[1] {
+                for x in 0..size[0] {
+                    unassigned.remove(&ChunkPos::new(nw.x + x as i32, nw.z + z as i32));
                 }
-                result[last] = Some((pos, chunk));
             }
+            tiles.push((nw, size));
+        }
+
+        let mut generated = Vec::with_capacity(remaining.len());
+        self.generate_tiles(&tiles, &mut generated)?;
+        let mut result: Vec<_> = positions.iter().map(|_| None).collect();
+        for chunk in generated {
+            let pos = chunk.pos();
+            let indices = remaining.remove(&pos).expect("requested tile position");
+            let (&last, duplicates) = indices.split_last().expect("requested tile indices");
+            for &index in duplicates {
+                result[index] = Some((pos, chunk.clone()));
+            }
+            result[last] = Some((pos, chunk));
         }
         Ok(result
             .into_iter()
@@ -1508,7 +1683,7 @@ impl Generator {
             .collect())
     }
 
-    fn replays_decoration(&self) -> bool {
+    pub(crate) fn replays_decoration(&self) -> bool {
         self.custom.is_none()
             && matches!(
                 self.decoration,
@@ -1650,7 +1825,12 @@ impl Generator {
         if let Some(flat) = &self.flat {
             return Ok(flat.carve());
         }
-        let (min_section, climate, mut biomes) = self.biomes(pos);
+        let climate = self.biome_sampler();
+        let sample = |x, z| {
+            self.quart_biomes
+                .get_or_insert(ChunkPos::new(x, z), || self.biomes(ChunkPos::new(x, z)).2)
+        };
+        let mut biomes = sample(pos.x, pos.z).as_ref().clone();
         let beard = if matches!(self.stage, Stage::Villages | Stage::TrialChambers)
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
@@ -1670,7 +1850,12 @@ impl Generator {
             None
         };
         let cells = if let Some(blender) = blender {
-            blender.blend_quart_biomes([pos.x, pos.z], min_section, &mut biomes, &self.registry);
+            blender.blend_quart_biomes(
+                [pos.x, pos.z],
+                self.dimension().min_section(),
+                &mut biomes,
+                &self.registry,
+            );
             let mut cells = self.sampler.shaped_chunk_with_blending(
                 [pos.x, pos.z],
                 &climate,
@@ -1680,11 +1865,23 @@ impl Generator {
             )?;
             self.sampler.carve(pos.x, pos.z, &climate, &mut cells)?;
             cells
-        } else if let Some(beard) = beard {
-            self.sampler
-                .carved_chunk_with_beardifier(pos.x, pos.z, &climate, &biomes, &beard)?
         } else {
-            self.sampler.carved_chunk(pos.x, pos.z, &climate, &biomes)?
+            let mut cells = self.sampler.shaped_chunk_with_biomes(
+                [pos.x, pos.z],
+                &biomes,
+                beard.as_deref().unwrap_or(&Beardifier::default()),
+                None,
+                sample,
+                climate.end_ids().is_some(),
+            )?;
+            self.sampler.carve_with_common_order(
+                pos.x,
+                pos.z,
+                &climate,
+                &mut cells,
+                self.common_carvers,
+            )?;
+            cells
         };
         Ok(CarvedVolume { cells, biomes })
     }

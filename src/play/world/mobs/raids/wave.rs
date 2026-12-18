@@ -194,6 +194,12 @@ impl Raid {
         self.total = mobs.iter().map(|m| m.health).sum();
         self.progress = if mobs.is_empty() { 0. } else { 1. };
         self.remaining = mobs.len() as i32;
+        if mobs.is_empty() {
+            // A wave that produced no raiders must not stall the raid: go
+            // straight to the intermission before the next group.
+            self.cooldown = 300;
+            self.spawn = None;
+        }
         {
             // Publish membership with the wave counter before invoking
             // RaidSpawnWaveEvent. Checkpoints take the exclusive guard.

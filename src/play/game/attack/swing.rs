@@ -1,6 +1,37 @@
 use super::*;
 use crate::commands::view::Swing;
 
+// Spear AttackRange: minimum and maximum reach, hitbox margin.
+const STAB_MIN_REACH: f64 = 2.;
+const STAB_MAX_REACH: f64 = 4.5;
+const STAB_MARGIN: f64 = 0.125;
+
+/// Distance along the ray at which it enters the inflated box, zero when
+/// the origin is already inside. None when the ray misses it.
+fn ray_entry(origin: [f64; 3], direction: [f64; 3], min: [f64; 3], max: [f64; 3]) -> Option<f64> {
+    let (mut near, mut far) = (0f64, f64::INFINITY);
+    for axis in 0..3 {
+        let low = min[axis] - STAB_MARGIN;
+        let high = max[axis] + STAB_MARGIN;
+        if direction[axis].abs() < 1.0e-9 {
+            if origin[axis] < low || origin[axis] > high {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = (
+            (low - origin[axis]) / direction[axis],
+            (high - origin[axis]) / direction[axis],
+        );
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+        if near > far {
+            return None;
+        }
+    }
+    Some(near)
+}
+
 impl Player {
     pub(in crate::play::game) fn held_swing(&self, offhand: bool) -> Swing {
         self.item_swing(offhand, true)
@@ -78,9 +109,47 @@ impl Player {
             .combat_settings()
             .restore_old_attack_delay_mechanics;
         if attack_scale(speed, self.attack.elapsed(tick), legacy, 5.) >= minimum {
+            let targets = self.stab_targets(session);
             self.swing_animation(session, self.held_swing(false), true, true)?;
+            // PiercingWeapon.attack hits every entity along the look ray.
+            for entity in targets {
+                if self.dead() || self.waiting || self.selected_spear().is_none() {
+                    break;
+                }
+                self.strike(session, entity, true)?;
+            }
         }
         Ok(())
+    }
+
+    fn selected_spear(&self) -> Option<&Item> {
+        self.inventory[self.selected]
+            .as_ref()
+            .filter(|item| item.id.ends_with("_spear"))
+    }
+
+    /// Living mobs whose margin-inflated bodies the look ray enters inside
+    /// the spear's reach window, nearest first.
+    fn stab_targets(&self, session: &Session<'_>) -> Vec<i32> {
+        let mut eye = self.pose.pos;
+        eye[1] += self.geometry().eye();
+        let direction = crate::targeting::view_vector(self.pose.rotation);
+        let mut found: Vec<(f64, i32)> = session
+            .world
+            .mob_snapshot(session.view.center)
+            .iter()
+            .flat_map(|group| group.iter())
+            .filter(|mob| mob.health > 0.)
+            .filter_map(|mob| {
+                let body = mob.body(mob.pose.pos);
+                let distance = ray_entry(eye, direction, body.min, body.max)?;
+                (STAB_MIN_REACH..=STAB_MAX_REACH)
+                    .contains(&distance)
+                    .then_some((distance, mob.id))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(_, id)| id).collect()
     }
 
     pub(in crate::play::game) fn swing_animation(

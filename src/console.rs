@@ -1,3 +1,29 @@
+// Console output is mirrored to logs/latest.log once it has been opened.
+// These shadow the std macros for this module and its children.
+macro_rules! println {
+    () => {{
+        rustolia::util_runtime::eventlog::log_line("");
+        std::println!()
+    }};
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        rustolia::util_runtime::eventlog::log_line(&line);
+        std::println!("{line}")
+    }};
+}
+
+macro_rules! eprintln {
+    () => {{
+        rustolia::util_runtime::eventlog::log_line("");
+        std::eprintln!()
+    }};
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        rustolia::util_runtime::eventlog::log_line(&line);
+        std::eprintln!("{line}")
+    }};
+}
+
 mod assets;
 mod host;
 
@@ -107,6 +133,14 @@ impl ConsoleOutput {
     }
 }
 
+/// Open `<root>/logs/latest.log`, archiving the previous run's log. A
+/// read-only or full disk only disables file logging.
+fn open_server_log(root: &Path) {
+    if let Err(error) = rustolia::util_runtime::eventlog::init_server_log(root) {
+        std::eprintln!("Could not open logs/latest.log: {error}");
+    }
+}
+
 pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     let properties = ServerProperties::load(path)?;
     let address = if properties.server_ip.is_empty() {
@@ -116,6 +150,7 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     };
     let listener = TcpListener::bind((address, properties.port()?))?;
     let root = path.parent().unwrap_or_else(|| Path::new("."));
+    open_server_log(root);
     let live_config = ConfigReloader::status_only(root, properties.clone()).load()?;
     let snapshot = live_config.snapshot();
     let config = &snapshot.config;
@@ -138,6 +173,7 @@ pub fn serve(path: &Path) -> Result<(), Box<dyn Error>> {
     );
     for line in io::stdin().lock().lines() {
         let line = line?;
+        rustolia::util_runtime::eventlog::log_line(&format!("Console command: {line}"));
         let command: Vec<_> = line
             .trim()
             .trim_start_matches('/')
@@ -519,6 +555,7 @@ pub fn server(args: &[OsString]) -> Result<(), Box<dyn Error>> {
             }
         }
     }
+    open_server_log(root);
     let registry = registry()?;
     let directory = world.directory();
     canvas.apply_dimension(directory)?;
@@ -708,7 +745,9 @@ fn play_console(
     while !server.shutdown_requested() {
         match input.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => {
-                if dispatch(server, &line?, configured, None, &mut output)? {
+                let line = line?;
+                rustolia::util_runtime::eventlog::log_line(&format!("Console command: {line}"));
+                if dispatch(server, &line, configured, None, &mut output)? {
                     break;
                 }
             }
@@ -874,7 +913,15 @@ fn dispatch(
             | "w"
             | "me"
             | "teammsg"
-            | "tm",
+            | "tm"
+            | "tps"
+            | "schedule"
+            | "return"
+            | "dialog"
+            | "fetchprofile"
+            | "debug"
+            | "perf"
+            | "test",
             ..,
         ] => match server.world_command(line) {
             Ok(message) if message.is_empty() => {}

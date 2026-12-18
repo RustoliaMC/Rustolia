@@ -149,10 +149,21 @@ impl Raid {
         let members = self.members(sim, live);
         self.remaining = members.len() as i32;
         if !members.is_empty() {
+            self.foreign_wait = 0;
             let health = members.iter().map(|(_, m, ..)| m.health).sum::<f32>();
             self.progress = (health / self.total.max(1.)).clamp(0., 1.);
             return Ok(());
         }
+        // A raider that crossed into a neighbouring owner's region is still
+        // part of the wave. Wait for it, but never longer than a minute so a
+        // stranded raider cannot hold the raid forever.
+        let foreign = self.foreign_alive(sim, live);
+        if foreign > 0 && self.foreign_wait < 1200 {
+            self.foreign_wait += 1;
+            self.remaining = foreign;
+            return Ok(());
+        }
+        self.foreign_wait = 0;
         if self.more_waves() {
             if self.cooldown == 0 && self.groups > 0 {
                 self.cooldown = 300;

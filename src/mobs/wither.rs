@@ -242,8 +242,12 @@ impl Mob {
                 });
                 if !targets.is_empty() {
                     let t = targets[random.next_bounded(targets.len() as i32) as usize];
-                    if filter(self, None, Some(t), TargetReason::ClosestEntity).is_some() {
-                        state.heads[side + 1] = t.id;
+                    // The outer None cancels the change and an inner None
+                    // clears it. Only a surviving target may fill the head.
+                    if let Some(Some(chosen)) =
+                        filter(self, None, Some(t), TargetReason::ClosestEntity)
+                    {
+                        state.heads[side + 1] = chosen.id;
                     }
                 }
             }

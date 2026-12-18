@@ -2,7 +2,7 @@
 //! Several skeleton types use custom effects on ordinary arrows. The scale
 //! is one, unlike Items.TIPPED_ARROW's POTION_DURATION_SCALE of 0.125.
 use crate::brewing::{Brewing, CONTENTS};
-use crate::consumption::drink::{Bottle, SCALE};
+use crate::consumption::drink::Bottle;
 use crate::effects::{Details, Kind, potion_color};
 use crate::player_data::Item;
 
@@ -20,14 +20,11 @@ pub(crate) fn valid(ammo: &Item, brewing: Option<&Brewing>) -> bool {
     if ammo.count == 0 || item_id(ammo).is_none() {
         return false;
     }
-    // Limit the projectile payload to its supported coating components.
+    // Customized ammunition (names, lore, custom data) keeps firing; every
+    // component must still be one the item codec understands, and any coating
+    // must resolve to effects the port can apply.
     !ammo.has_components()
-        || (matches!(ammo.id.as_str(), TIPPED | ARROW)
-            && ammo
-                .components()
-                .iter()
-                .all(|(key, _)| matches!(key.to_string_lossy().as_str(), CONTENTS | SCALE))
-            && crate::menu::supported(ammo)
+        || (crate::menu::supported(ammo)
             && Bottle::from_item(ammo)
                 .and_then(|b| b.raw_effects(brewing))
                 .is_some())

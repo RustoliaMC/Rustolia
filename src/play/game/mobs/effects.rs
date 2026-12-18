@@ -22,7 +22,7 @@ impl Appearance {
 
     pub(super) fn of(mob: &Mob, visuals: &Visuals, previous: Self) -> Self {
         let effects = &mob.effects;
-        let invisible = effects.get(Effect::Invisibility).is_some();
+        let invisible = mob.invisible_tag || effects.get(Effect::Invisibility).is_some();
         let glowing = mob.glowing_tag || effects.get(Effect::Glowing).is_some();
         let hide = (visuals.hide_flames_on_entities_with_invisibility && invisible)
             || (visuals.hide_flames_on_entities_with_fire_resistance

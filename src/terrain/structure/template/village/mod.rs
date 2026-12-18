@@ -152,7 +152,7 @@ impl StartCache {
         if let Some(slot) = self.entries.get(&key) {
             return Arc::clone(slot);
         }
-        if self.entries.len() == 1024 {
+        if self.entries.len() == 1024 / crate::generation::SHARDS {
             let oldest = self.order.pop_front().expect("full jigsaw cache");
             self.entries.remove(&oldest);
         }
@@ -168,7 +168,7 @@ pub struct VillageCatalog {
     camp_features: HashMap<String, crate::terrain::ore::CampFeature>,
     sculk: Option<Arc<Sculk>>,
     archaeology: Option<trail::Archaeology>,
-    cache: Mutex<StartCache>,
+    cache: [Mutex<StartCache>; crate::generation::SHARDS],
     pools: HashMap<String, Pool>,
     elements: Vec<Element>,
     shapes: HashMap<String, Shape>,
@@ -348,7 +348,8 @@ impl<'a> StructurePlan<'a> {
         } else {
             // Density shaping, decoration and locate share the natural layout.
             let key = (self.seed, self.dimension, source);
-            let slot = catalog.cache.lock().unwrap().slot(key);
+            let shard = crate::generation::chunk_cache_shard(source);
+            let slot = catalog.cache[shard].lock().unwrap().slot(key);
             slot.get_or_init(|| self.pool_graph(terrain, source, catalog, set))
                 .as_ref()
                 .map_err(|err| invalid(err.to_string()))?

@@ -17,9 +17,11 @@ mod hive;
 mod ignite;
 mod jukebox;
 mod lectern;
+mod placing;
 mod pot;
 mod shaped;
 mod signs;
+mod special;
 mod stairs;
 mod statue;
 mod strip;
@@ -106,7 +108,8 @@ impl Player {
             return Some(BlockState::new(world::flower_pot::EMPTY));
         }
         if (session.world.copied() && !session.world.in_place_java())
-            && (item.id == "minecraft:redstone"
+            && (placing::handles(&item.id)
+                || item.id == "minecraft:redstone"
                 || item.id == crate::chunk::HOPPER
                 || item.id == crate::chunk::LECTERN
                 || item.id == crate::chunk::SHELF
@@ -134,6 +137,9 @@ impl Player {
                 ))
         {
             return None;
+        }
+        if placing::handles(&item.id) {
+            return placing::placement(session, item, pos, face, self.pose.rotation);
         }
         // Item use, cooldown and stack limits stay on the held stack.
         // Only reject components that would require unsupported block data.
@@ -775,7 +781,9 @@ impl Player {
                         || crate::chunk::Campfire::block(&state)
                         || *state.name() == world::farming::DRIED_GHAST
                         || *state.name() == "minecraft:chest"
-                        || world::farming::gravity::powder(&state)))
+                        || world::farming::gravity::powder(&state)
+                        || (placing::handles(&item.id)
+                            && state.property("waterlogged").is_some_and(|v| *v == "true"))))
             {
                 return Ok(false);
             }
@@ -790,7 +798,10 @@ impl Player {
             self.send_slot(session.conn, session.registry, index)?;
             return Ok(false);
         }
-        let boxes = &session.registry.chunk_metadata(&state).unwrap().collision;
+        let Some(metadata) = session.registry.chunk_metadata(&state) else {
+            return Ok(false);
+        };
+        let boxes = &metadata.collision;
         let origin = if spike {
             crate::play::world::farming::pointed::origin(pos)
         } else {
@@ -1430,6 +1441,17 @@ impl Player {
                         // stale click to an adjacent block placement.
                         world::SwitchUse::Stale => true,
                     }
+                } else if self.abilities.mode != GameMode::Spectator
+                    && let Some(clicked) = target.as_ref()
+                    && self.use_special(
+                        session,
+                        against,
+                        clicked,
+                        hand,
+                        allowed && !decision.deny_item,
+                    )?
+                {
+                    true
                 } else if name == "minecraft:ender_chest" {
                     self.open_ender_chest(session, against)?
                 } else if matches!(name.as_str(), "minecraft:chest" | "minecraft:barrel")

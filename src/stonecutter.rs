@@ -175,6 +175,8 @@ impl Stonecutters {
             }
             match ingredient_names(&raw["ingredient"], overlay, registry).and_then(|names| {
                 let result = recipe_result(&raw["result"], registry)?;
+                // Reject results whose patch cannot be sent to clients.
+                menu::write_patch(&mut Vec::new(), registry, &result)?;
                 Ok((
                     names,
                     OptionDisplay {
@@ -219,7 +221,9 @@ impl Stonecutters {
                     .expect("validated result") as usize,
             );
             put_varint(&mut update, usize::from(option.result.count));
-            update.extend([0, 0]);
+            // ItemStackTemplate ends with its component patch.
+            menu::write_patch(&mut update, registry, &option.result)
+                .expect("validated result patch");
         }
         Self {
             inputs,

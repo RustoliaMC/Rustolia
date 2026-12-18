@@ -58,18 +58,22 @@ pub(super) struct Context<'a> {
     pub depth_above: i32,
     pub depth_below: i32,
     pub water: Option<i32>,
-    pub biome: u32,
 }
 
 impl Condition {
-    fn test(&self, c: &Context<'_>, owner: &SurfaceSampler) -> bool {
+    fn test(
+        &self,
+        c: &Context<'_>,
+        owner: &SurfaceSampler,
+        biome: &mut impl FnMut() -> u32,
+    ) -> bool {
         let [x, y, z] = c.pos;
         match self {
             Condition::Preliminary => y >= c.min_surface,
             Condition::Hole => c.surface <= 0,
             Condition::Steep => c.steep,
-            Condition::Not(condition) => !condition.test(c, owner),
-            Condition::Biome(biomes) => biomes.contains(&c.biome),
+            Condition::Not(condition) => !condition.test(c, owner, biome),
+            Condition::Biome(biomes) => biomes.contains(&biome()),
             Condition::Gradient { random, low, high } => {
                 if y <= *low {
                     return true;
@@ -132,12 +136,15 @@ impl Rule {
         c: &Context<'_>,
         owner: &SurfaceSampler,
         eval: &mut Evaluator<'_>,
+        biome: &mut impl FnMut() -> u32,
     ) -> Option<u32> {
         match self {
-            Rule::Sequence(sequence) => sequence.iter().find_map(|rule| rule.apply(c, owner, eval)),
+            Rule::Sequence(sequence) => sequence
+                .iter()
+                .find_map(|rule| rule.apply(c, owner, eval, biome)),
             Rule::When(condition, rule) => {
-                if condition.test(c, owner) {
-                    rule.apply(c, owner, eval)
+                if condition.test(c, owner, biome) {
+                    rule.apply(c, owner, eval, biome)
                 } else {
                     None
                 }

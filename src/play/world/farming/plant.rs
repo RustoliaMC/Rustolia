@@ -32,6 +32,7 @@ pub(super) fn needs_support(state: &BlockState) -> bool {
         || cake::block(&name)
         || nether::vegetation(&name)
         || aquatic::plant(&name)
+        || attached::applies(&name)
         || (name != garden::hanging::ID && garden::sound(&name).is_some())
 }
 
@@ -225,6 +226,7 @@ fn check(
             .block(below)
             .and_then(|s| patch.registry.chunk_metadata(&s))
             .is_none_or(|meta| meta.center_support_faces & 2 != 0)),
+        name if attached::applies(name) => Ok(attached::survives(patch, pos, state, unknown)),
         "minecraft:snow" => Ok(snow::survives(patch, pos)),
         garden::pitcher::ID => garden::pitcher::survives(patch, pos, state),
         "minecraft:melon_stem"

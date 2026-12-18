@@ -299,7 +299,11 @@ fn oozing_cramming_and_slime_checkpoint() -> io::Result<()> {
             assert!(loot.is_empty());
         }
         tag.insert("Size", Tag::Int(2));
-        assert!(Mob::load(3, &tag).is_err());
+        tag.insert("Health", Tag::Float(9f32.to_bits()));
+        let mid = Mob::load(3, &tag)?;
+        assert_eq!(mid.dimensions(), [f64::from(0.52f32 * 3.); 2]);
+        tag.insert("Size", Tag::Int(128));
+        assert!(Mob::load(4, &tag).is_err());
     }
     Ok(())
 }

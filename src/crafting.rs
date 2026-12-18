@@ -17,7 +17,7 @@ pub(crate) use place::arrange_cooking;
 mod datapack;
 pub(crate) mod pot;
 mod read;
-pub(crate) use datapack::{ingredient_names, recipe_result, recipe_retained};
+pub(crate) use datapack::{ingredient_names, merge_result_patch, recipe_result, recipe_retained};
 mod unlocks;
 pub use unlocks::RecipeUnlocks;
 pub(crate) use unlocks::Unlock;

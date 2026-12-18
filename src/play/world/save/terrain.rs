@@ -32,13 +32,30 @@ impl LoadCache {
         cache.ready.get(pos).cloned()
     }
 
+    pub(super) fn preload(
+        &self,
+        generator: &Generator,
+        positions: &[ChunkPos],
+        workers: usize,
+    ) -> io::Result<()> {
+        if workers <= 1 {
+            return Ok(());
+        }
+        let missing = positions
+            .iter()
+            .copied()
+            .filter(|&pos| self.ready(pos).is_none())
+            .collect::<Vec<_>>();
+        generator.preload_live_terrain(&missing, workers)
+    }
+
     pub(super) fn generate(
         &self,
         generator: &Generator,
         pos: ChunkPos,
     ) -> io::Result<Arc<ChunkData>> {
         self.get_or_generate(pos, || {
-            let mut chunk = generator.generate(pos)?;
+            let mut chunk = generator.generate_on_worker(pos)?;
             chunk
                 .prepare_preview(generator.stage())
                 .map_err(io::Error::other)?;

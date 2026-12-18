@@ -93,7 +93,7 @@ impl Player {
         {
             return Ok(false);
         }
-        let dig = Dig {
+        let mut dig = Dig {
             pos,
             state,
             started: session.slot.tick(),
@@ -121,6 +121,9 @@ impl Player {
                 .strike_note(&session.view, pos, &dig.state, session.slot.id)?
         {
             self.stats.custom(session, "minecraft:play_noteblock", 1);
+        }
+        if self.attack_block(session, pos, &mut dig.state)? {
+            return Ok(true);
         }
         let progress = self.progress(session, &dig)?;
         if progress >= 1.0 {

@@ -311,7 +311,7 @@ impl Simulation {
         if !self.allowed(kind) {
             return Err(invalid("hostile mob unavailable on peaceful difficulty"));
         }
-        if let Some(Tag::Int(size @ (0 | 1 | 3))) = fields.get("Size") {
+        if let Some(Tag::Int(size @ 0..=127)) = fields.get("Size") {
             let n = *size as u8 + 1;
             kind = match kind {
                 Kind::Slime(_) => Kind::Slime(n),

@@ -38,6 +38,8 @@ struct Raid {
     spawn: Option<Pos>,
     progress: f32,
     remaining: i32,
+    // Ticks spent waiting on raiders that are alive in another owner's region.
+    foreign_wait: i32,
 }
 
 #[derive(Clone)]
@@ -105,6 +107,7 @@ impl Raid {
             spawn: None,
             progress: 0.,
             remaining: 0,
+            foreign_wait: 0,
         }
     }
 
@@ -146,6 +149,25 @@ impl Raid {
             }
         }
         members
+    }
+
+    // Live raiders of this raid standing outside the chunks the current owner
+    // controls. They are only counted, never touched or reported to plugins.
+    fn foreign_alive(&self, sim: &Simulation, live: &TickWorld) -> i32 {
+        if !self.started {
+            return 0;
+        }
+        let origin = cell(self.center);
+        let state = sim.state.lock().unwrap();
+        state
+            .by_chunk
+            .iter()
+            .filter(|(key, _)| {
+                key.x.abs_diff(origin.x) <= 8 && key.z.abs_diff(origin.z) <= 8 && !live.owns(**key)
+            })
+            .flat_map(|(_, group)| group.iter())
+            .filter(|mob| mob.health > 0. && mob.brain.raid.is_some_and(|m| m.id == self.id))
+            .count() as i32
     }
 
     fn dispatch(

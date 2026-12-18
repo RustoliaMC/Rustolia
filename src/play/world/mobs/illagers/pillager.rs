@@ -9,6 +9,9 @@ impl Goals<'_> {
         chunks: &Chunks,
         prey: Option<Target>,
     ) -> io::Result<Steering> {
+        if let Some(steering) = self.avoid_creaking(mob, chunks)? {
+            return Ok(steering);
+        }
         let mut random = mob.brain.rng();
         let Some(p) = mob.pillager.as_deref_mut() else {
             return Ok(IDLE);
@@ -115,6 +118,45 @@ impl Goals<'_> {
         let steering = mob.steer(&self.sim.registry, self.block, &[], goal);
         mob.face_player(enemy, false);
         Ok(steering)
+    }
+
+    // AvoidEntityGoal(Creaking, 8.0, 1.0, 1.2): flee from the nearest creaking
+    // within eight blocks, sprinting once it closes inside seven.
+    fn avoid_creaking(&mut self, mob: &mut Mob, chunks: &Chunks) -> io::Result<Option<Steering>> {
+        if mob.pillager.is_none() {
+            return Ok(None);
+        }
+        let pos = mob.pose.pos;
+        let Some((near, threat)) = self
+            .nearby(mob.pose.chunk())
+            .filter(|m| m.kind == Kind::Creaking)
+            .map(|m| (distance(pos, m.pose.pos), m.pose.pos))
+            .filter(|(d, _)| *d < 64.)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        else {
+            return Ok(None);
+        };
+        let pace = if near < 49. { 1.2 } else { 1. };
+        if let Some(p) = mob.pillager.as_deref_mut() {
+            p.pace = pace;
+            p.charging = 0;
+        }
+        let goal = if mob.brain.path.is_empty() {
+            let away = [pos[0] - threat[0], pos[2] - threat[2]];
+            let length = (away[0] * away[0] + away[1] * away[1]).sqrt().max(1e-5);
+            let x = (pos[0] + away[0] / length * 8.).floor() as i32;
+            let z = (pos[2] + away[1] / length * 8.).floor() as i32;
+            self.height(chunks, x, z)?.map(|cell| {
+                let to = cell.map(f64::from);
+                (to, to)
+            })
+        } else {
+            None
+        };
+        mob.brain.pursuing = true;
+        let steering = mob.steer(&self.sim.registry, self.block, &[], goal);
+        mob.brain.pursuing = false;
+        Ok(Some(steering))
     }
 
     fn height(&self, chunks: &Chunks, x: i32, z: i32) -> io::Result<Option<[i32; 3]>> {

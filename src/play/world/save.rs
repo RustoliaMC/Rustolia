@@ -241,6 +241,7 @@ impl GenerationBudget {
         mut missing: &[ChunkPos],
         background: &Condvar,
         foreground: bool,
+        preload: Option<impl Fn(&[ChunkPos], usize) -> io::Result<()>>,
         build: impl Fn(ChunkPos) -> io::Result<Arc<ChunkData>> + Sync,
     ) -> io::Result<()> {
         if !missing.is_empty() && TickWorld::is_worker() {
@@ -260,16 +261,22 @@ impl GenerationBudget {
                 .collect::<io::Result<Vec<_>>>()
         };
         while !missing.is_empty() {
-            let slots = self.admit(
-                missing.len(),
-                background,
-                foreground,
-                streaming::terrain_workers(),
-            );
+            let limit = streaming::terrain_workers();
+            // A single requested chunk can use spare workers for its halo.
+            let requested = if preload.is_some() && missing.len() == 1 {
+                limit
+            } else {
+                missing.len()
+            };
+            let mut slots = self.admit(requested, background, foreground, limit);
             // Revisit admission after at most two columns per worker.
             // Capacity can become available while another caller builds.
             let (batch, remaining) = missing.split_at(missing.len().min(slots.workers * 2));
             missing = remaining;
+            if let Some(preload) = &preload {
+                preload(batch, slots.workers)?;
+            }
+            slots.keep(slots.workers.min(batch.len()));
             if slots.workers == 1 {
                 chunks.extend(generate(batch)?);
                 continue;
@@ -297,17 +304,28 @@ impl GenerationBudget {
     }
 }
 
-impl Drop for GenerationSlots<'_> {
-    fn drop(&mut self) {
+impl GenerationSlots<'_> {
+    fn keep(&mut self, remaining: usize) {
+        let released = self.workers - remaining;
+        if released == 0 {
+            return;
+        }
         {
             let mut active = self.budget.active.lock().unwrap();
-            active.workers -= self.workers;
+            active.workers -= released;
             if !self.foreground {
-                active.background_workers -= self.workers;
+                active.background_workers -= released;
             }
         }
+        self.workers = remaining;
         self.budget.foreground.notify_all();
         self.background.notify_all();
+    }
+}
+
+impl Drop for GenerationSlots<'_> {
+    fn drop(&mut self) {
+        self.keep(0);
     }
 }
 
@@ -815,6 +833,10 @@ impl Save {
         self.session.is_some() || self.java.is_some()
     }
 
+    pub(super) fn in_place_java(&self) -> bool {
+        self.java.is_some()
+    }
+
     pub(super) fn generator_handle(&self) -> Option<Arc<Generator>> {
         self.generator.clone()
     }
@@ -1168,10 +1190,20 @@ impl Save {
         foreground: bool,
     ) -> io::Result<()> {
         if let Some(generator) = self.generator.as_deref() {
-            self.foreground
-                .generate(chunks, missing, &self.background, foreground, |pos| {
-                    self.pristine.generate(generator, pos)
-                })?;
+            let preload =
+                generator
+                    .replays_decoration()
+                    .then_some(|batch: &[ChunkPos], workers| {
+                        self.pristine.preload(generator, batch, workers)
+                    });
+            self.foreground.generate(
+                chunks,
+                missing,
+                &self.background,
+                foreground,
+                preload,
+                |pos| self.pristine.generate(generator, pos),
+            )?;
         }
         Ok(())
     }
@@ -1384,13 +1416,20 @@ mod tests {
         let threads = Mutex::new(std::collections::HashSet::new());
         let mut chunks = Vec::new();
         budget
-            .generate(&mut chunks, &missing, &Condvar::new(), true, |pos| {
-                if pos.x == 0 {
-                    assert_eq!(budget.active.try_lock().unwrap().workers, workers);
-                }
-                threads.lock().unwrap().insert(std::thread::current().id());
-                Ok(Arc::new(storage::flat_chunk(pos)))
-            })
+            .generate(
+                &mut chunks,
+                &missing,
+                &Condvar::new(),
+                true,
+                Some(|_: &[ChunkPos], _| Ok(())),
+                |pos| {
+                    if pos.x == 0 {
+                        assert_eq!(budget.active.try_lock().unwrap().workers, workers);
+                    }
+                    threads.lock().unwrap().insert(std::thread::current().id());
+                    Ok(Arc::new(storage::flat_chunk(pos)))
+                },
+            )
             .unwrap();
         assert_eq!(threads.into_inner().unwrap().len(), workers);
         assert_eq!(
@@ -1401,6 +1440,33 @@ mod tests {
             missing
         );
         assert_eq!(budget.active.lock().unwrap().workers, 0);
+    }
+
+    #[test]
+    fn terrain_admission_releases_halo_slots_before_single_chunk_replay() {
+        let budget = GenerationBudget::default();
+        let pos = ChunkPos::new(0, 0);
+        let mut chunks = Vec::new();
+        budget
+            .generate(
+                &mut chunks,
+                &[pos],
+                &Condvar::new(),
+                true,
+                Some(|batch: &[ChunkPos], workers| {
+                    assert_eq!(batch, &[pos]);
+                    assert_eq!(workers, streaming::terrain_workers());
+                    assert_eq!(budget.active.try_lock().unwrap().workers, workers);
+                    Ok(())
+                }),
+                |pos| {
+                    assert_eq!(budget.active.try_lock().unwrap().workers, 1);
+                    Ok(Arc::new(storage::flat_chunk(pos)))
+                },
+            )
+            .unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(budget.active.into_inner().unwrap().workers, 0);
     }
 
     #[test]
@@ -1464,9 +1530,14 @@ mod tests {
         scheduler.load(pos).unwrap();
         scheduler.run_ticks_with(1, std::num::NonZeroUsize::MIN, |_, _| {
             assert!(TickWorld::is_worker());
-            let result = budget.generate(&mut Vec::new(), &[pos], &background, true, |_| {
-                panic!("a tick worker started terrain generation")
-            });
+            let result = budget.generate(
+                &mut Vec::new(),
+                &[pos],
+                &background,
+                true,
+                Some(|_: &[ChunkPos], _| panic!("a tick worker started carving a terrain halo")),
+                |_| panic!("a tick worker started terrain generation"),
+            );
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
             checked.store(true, Ordering::Relaxed);
         });

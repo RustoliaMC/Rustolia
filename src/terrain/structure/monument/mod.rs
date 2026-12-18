@@ -13,7 +13,7 @@ use crate::nbt::{Compound, Tag};
 use crate::random::XoroshiroRandomSource;
 use crate::registry::RegistrySnapshot;
 use rooms::{Layout, Room, Shape};
-use std::io;
+use std::{io, sync::Arc};
 
 const SET: &str = "minecraft:ocean_monuments";
 const ID: &str = "minecraft:monument";
@@ -69,7 +69,7 @@ impl StructurePlan<'_> {
         &self,
         terrain: &TerrainSampler,
         target: ChunkPos,
-    ) -> io::Result<Vec<Start>> {
+    ) -> io::Result<Vec<Arc<Start>>> {
         let mut starts = Vec::new();
         if self.monument_biomes.is_none() {
             return Ok(starts);
@@ -84,21 +84,38 @@ impl StructurePlan<'_> {
                 {
                     continue;
                 }
-                if let Some(entry) = self.monument_site(terrain, source)? {
-                    let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
-                    rng.set_large_feature_seed(self.seed, x, z);
-                    starts.push(Start {
-                        source,
-                        seed: self.seed,
-                        step: entry.step,
-                        index: entry.index,
-                        direction: rng.next_bounded(4),
-                        layout: Layout::new(&mut rng),
-                    });
-                }
+                let start = if let Some(cache) = self.replay_cache {
+                    cache
+                        .monuments
+                        .get_or_init(source, || self.monument_start(terrain, source))?
+                        .as_ref()
+                        .clone()
+                } else {
+                    self.monument_start(terrain, source)?
+                };
+                starts.extend(start);
             }
         }
         Ok(starts)
+    }
+
+    fn monument_start(
+        &self,
+        terrain: &TerrainSampler,
+        source: ChunkPos,
+    ) -> io::Result<Option<Arc<Start>>> {
+        Ok(self.monument_site(terrain, source)?.map(|entry| {
+            let mut rng = WorldgenRandom::new(LegacyRandomSource::new(0));
+            rng.set_large_feature_seed(self.seed, source.x, source.z);
+            Arc::new(Start {
+                source,
+                seed: self.seed,
+                step: entry.step,
+                index: entry.index,
+                direction: rng.next_bounded(4),
+                layout: Layout::new(&mut rng),
+            })
+        }))
     }
 }
 

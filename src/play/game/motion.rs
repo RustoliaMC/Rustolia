@@ -14,7 +14,7 @@ pub(super) fn obstacles(
     registry: &RegistrySnapshot,
     bounds: CollisionBox,
 ) -> io::Result<Vec<CollisionBox>> {
-    let mut boxes = block_obstacles(view, registry, bounds)?;
+    let mut boxes = block_obstacles(view, registry, bounds);
     view.lid_obstacles(bounds, &mut boxes);
     Ok(boxes)
 }
@@ -23,7 +23,7 @@ fn block_obstacles(
     view: &View,
     registry: &RegistrySnapshot,
     bounds: CollisionBox,
-) -> io::Result<Vec<CollisionBox>> {
+) -> Vec<CollisionBox> {
     // Account for blocks whose shape extends past their own cell. Keep the
     // immutable chunk snapshots alive for the whole query.
     let min = bounds.min.map(|c| c.floor() as i32 - 1);
@@ -31,18 +31,31 @@ fn block_obstacles(
     let mut boxes = Vec::new();
     for cz in min[2] >> 4..=max[2] >> 4 {
         for cx in min[0] >> 4..=max[0] >> 4 {
-            let chunk = view
-                .chunk(ChunkPos::new(cx, cz))
-                .ok_or_else(|| invalid("movement beyond the subscribed chunk set"))?;
+            let Some(chunk) = view.chunk(ChunkPos::new(cx, cz)) else {
+                let x = f64::from(cx) * 16.;
+                let z = f64::from(cz) * 16.;
+                let column = CollisionBox {
+                    min: [x, -64., z],
+                    max: [x + 16., 320., z + 16.],
+                };
+                // The padded block scan can reach chunks outside the query.
+                if column.intersects(&bounds) {
+                    boxes.push(CollisionBox {
+                        min: std::array::from_fn(|i| column.min[i].max(bounds.min[i])),
+                        max: std::array::from_fn(|i| column.max[i].min(bounds.max[i])),
+                    });
+                }
+                continue;
+            };
             for y in min[1].max(-64)..=max[1].min(319) {
                 for z in min[2].max(cz * 16)..=max[2].min(cz * 16 + 15) {
                     for x in min[0].max(cx * 16)..=max[0].min(cx * 16 + 15) {
                         let Some(state) = chunk.block(x, y, z) else {
                             continue;
                         };
-                        let metadata = registry
-                            .chunk_metadata(state)
-                            .ok_or_else(|| invalid("unknown block in collision check"))?;
+                        let Some(metadata) = registry.chunk_metadata(state) else {
+                            continue;
+                        };
                         for local in &*metadata.collision {
                             let target = local.translated([x as f64, y as f64, z as f64]);
                             if target.intersects(&bounds) {
@@ -54,7 +67,7 @@ fn block_obstacles(
             }
         }
     }
-    Ok(boxes)
+    boxes
 }
 
 impl Player {
@@ -118,7 +131,7 @@ impl Player {
             sweep.displace(body, self.pose.grounded, budget, |bounds, delta| {
                 let mut query = bounds.swept(delta);
                 query.max[1] += f64::from(step);
-                let mut shapes = block_obstacles(&session.view, session.registry, query)?;
+                let mut shapes = block_obstacles(&session.view, session.registry, query);
                 session
                     .view
                     .piston_lid_obstacles(query, &mut shapes, sweep.movement);
@@ -365,11 +378,11 @@ impl Player {
         session: &mut Session<'_>,
         mut data: &[u8],
     ) -> io::Result<()> {
-        let _id = varint(&mut data, 5)?;
+        let id = varint(&mut data, 5)? as i32;
         let action = varint(&mut data, 5)?;
         let value = varint(&mut data, 5)? as i32;
         end(data)?;
-        if !self.client_load.ready() {
+        if id != session.slot.id || !self.client_load.ready() {
             return Ok(());
         }
         match action {
@@ -510,6 +523,33 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn movement_stops_at_the_unsubscribed_chunk_edge() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let (view, _) = world.watch(ChunkPos::new(0, 0))?;
+        assert!(view.chunk(ChunkPos::new(2, 0)).is_some());
+        assert!(view.chunk(ChunkPos::new(3, 0)).is_none());
+
+        let body = CollisionBox::standing([47.5, 300., 8.]);
+        assert!(obstacles(&view, &registry, body)?.is_empty());
+
+        let movement = [1., 0., 0.];
+        let mut swept = body.swept(movement);
+        swept.max[1] += 0.6;
+        let boxes = obstacles(&view, &registry, swept)?;
+        assert_eq!(
+            move_with_step(body, movement, &boxes, true, 0.6),
+            [48. - body.max[0], 0., 0.]
+        );
+
+        drop(view);
+        executor.shutdown().expect("world executor panicked");
+        Ok(())
+    }
 
     #[test]
     fn posture_fits_under_ceilings_and_swimming_does_not_require_a_sneak_key() {

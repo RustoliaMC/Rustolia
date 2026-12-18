@@ -2,6 +2,7 @@
 //! heightmap and the order of the draws before the template is chosen.
 use super::*;
 use crate::terrain::warm_enough_to_rain;
+use std::sync::Arc;
 
 const SET: &str = "minecraft:ruined_portals";
 
@@ -41,6 +42,21 @@ pub(in crate::terrain) struct PortalStart<'a> {
     pub(super) mossiness: f32,
     pub(super) overgrown: bool,
     pub(super) vines: bool,
+}
+
+pub(in crate::terrain::structure) struct PortalLayout {
+    kind: TemplateKind,
+    step: i32,
+    index: i32,
+    name: String,
+    rotation: usize,
+    mirror: mansion::Mirror,
+    origin: Pos,
+    vertical: Vertical,
+    cold: bool,
+    mossiness: f32,
+    overgrown: bool,
+    vines: bool,
 }
 
 impl<'a> StructurePlan<'a> {
@@ -95,6 +111,43 @@ impl<'a> StructurePlan<'a> {
         if !self.uses(terrain) || !self.matches(set, source) {
             return Ok(None);
         }
+        let make = || self.portal_layout(terrain, source, set, catalog);
+        let layout = if let Some(cache) = self.replay_cache {
+            cache.portals.get_or_init(source, make)?
+        } else {
+            Arc::new(make()?)
+        };
+        Ok(layout.as_ref().as_ref().map(|layout| PortalStart {
+            source,
+            kind: layout.kind,
+            step: layout.step,
+            index: layout.index,
+            catalog,
+            seed: self.seed,
+            piece: Piece {
+                template: &catalog.templates[&layout.name],
+                rotation: layout.rotation,
+                mirror: layout.mirror,
+                origin: layout.origin,
+                base: None,
+                ruin: None,
+                city: None,
+            },
+            vertical: layout.vertical,
+            cold: layout.cold,
+            mossiness: layout.mossiness,
+            overgrown: layout.overgrown,
+            vines: layout.vines,
+        }))
+    }
+
+    fn portal_layout(
+        &self,
+        terrain: &TerrainSampler,
+        source: ChunkPos,
+        set: &StructureSet,
+        catalog: &TemplateCatalog,
+    ) -> io::Result<Option<PortalLayout>> {
         let min_y = terrain.settings().min_y;
         let highest = min_y + terrain.settings().height as i32 - 1;
         // Every variant shares the same origin column.
@@ -187,14 +240,14 @@ impl<'a> StructurePlan<'a> {
             let (temp, frozen) = catalog.temperatures[biome_id as usize];
             let cold = can_freeze && !warm_enough_to_rain(piece.origin, temp, frozen);
             let overgrown = id == "minecraft:ruined_portal_jungle";
-            return Ok(Some(PortalStart {
-                source,
+            return Ok(Some(PortalLayout {
                 kind: TemplateKind::RuinedPortal(id),
                 step: entry.step,
                 index: entry.index,
-                catalog,
-                seed: self.seed,
-                piece,
+                name,
+                rotation: piece.rotation,
+                mirror: piece.mirror,
+                origin: piece.origin,
                 vertical,
                 cold,
                 mossiness,

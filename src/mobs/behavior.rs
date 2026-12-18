@@ -311,9 +311,67 @@ impl<'a> Terrain<'a> {
         None
     }
 
+    // Drowned, frogs, turtles, axolotls and guardians path through water.
+    fn amphibious(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Drowned | Kind::Frog | Kind::Turtle | Kind::Axolotl
+        ) || self.kind.guardian()
+    }
+
+    fn swims(&self, pos: Cell) -> bool {
+        self.amphibious() && self.water(pos)
+    }
+
+    fn lava(&self, pos: Cell) -> bool {
+        self.cell(pos)
+            .is_some_and(|(name, _)| name == "minecraft:lava")
+    }
+
+    // Fire-immune mobs other than striders may wade through lava.
+    fn wades_lava(&self, pos: Cell) -> bool {
+        self.kind.fire_immune() && self.kind != Kind::Strider && self.lava(pos)
+    }
+
+    fn lit(&self, [x, y, z]: Cell) -> bool {
+        (self.block)(x, y, z)
+            .and_then(|id| self.registry.block_state(id))
+            .is_some_and(|state| state.pairs().any(|p| p == ("lit", "true")))
+    }
+
+    // Only burning blocks hurt. An unlit campfire is harmless.
+    fn hazard(&self, pos: Cell, name: &str) -> bool {
+        match name {
+            "minecraft:fire" | "minecraft:soul_fire" => true,
+            "minecraft:campfire" | "minecraft:soul_campfire" => self.lit(pos),
+            _ => false,
+        }
+    }
+
+    // Extra path cost of a node, mirroring the walk evaluator's malus table.
+    fn malus(&self, pos: Cell) -> f32 {
+        if self.wades_lava(pos) { 8. } else { 0. }
+    }
+
+    // Spiders climb any wall; ladders, vines and scaffolding also count.
+    fn climbable(&self, pos: Cell) -> bool {
+        self.cell(pos).is_some_and(|(name, meta)| {
+            meta.solid_render
+                || matches!(
+                    name,
+                    "minecraft:ladder" | "minecraft:vine" | "minecraft:scaffolding"
+                )
+        })
+    }
+
+    fn fall_limit(&self) -> i32 {
+        if self.kind == Kind::Goat { 10 } else { 3 }
+    }
+
     pub(super) fn support(&self, pos @ [x, y, z]: Cell) -> bool {
         self.lava_surface(pos)
-            || self.kind == Kind::Drowned && self.water(pos)
+            || self.swims(pos)
+            || self.wades_lava(pos)
             || self.cell([x, y - 1, z]).is_some_and(|(name, meta)| {
                 (meta.sturdy_faces & 2 != 0
                     || self.kind.camel() && self.post([x, y - 1, z])
@@ -321,7 +379,8 @@ impl<'a> Terrain<'a> {
                     || self.kind == Kind::Cat
                         && (name == "minecraft:chest" || name.ends_with("_bed")))
                     && !meta.has_fluid
-                    && !matches!(name, "minecraft:magma_block" | "minecraft:cactus")
+                    && !(name == "minecraft:magma_block" && !self.kind.fire_immune())
+                    && name != "minecraft:cactus"
             })
     }
 
@@ -363,16 +422,10 @@ impl<'a> Terrain<'a> {
                 }
                 (!meta.has_fluid
                     || (p[1] == y && self.lava_surface(p))
-                    || self.kind == Kind::Drowned && self.water(p))
+                    || self.swims(p)
+                    || self.wades_lava(p))
                     && !matches!(name, "minecraft:sweet_berry_bush" | "minecraft:powder_snow")
-                    && (matches!(self.kind, Kind::Blaze | Kind::WitherSkeleton)
-                        || !matches!(
-                            name,
-                            "minecraft:fire"
-                                | "minecraft:soul_fire"
-                                | "minecraft:campfire"
-                                | "minecraft:soul_campfire"
-                        ))
+                    && (self.kind.fire_immune() || !self.hazard(p, name))
                     && !meta
                         .collision
                         .iter()
@@ -403,7 +456,7 @@ impl<'a> Terrain<'a> {
         }
         while !self.support(next) {
             next[1] -= 1;
-            if height - next[1] > 3 || !self.clear(next) {
+            if height - next[1] > self.fall_limit() || !self.clear(next) {
                 return None;
             }
         }
@@ -440,7 +493,7 @@ impl<'a> Terrain<'a> {
                 break;
             }
             let mut visit = |next: Cell| {
-                let score = cost + distance(node, next);
+                let score = cost + distance(node, next) + self.malus(next);
                 if score >= range || best.get(&next).is_some_and(|(old, _)| *old <= score) {
                     return;
                 }
@@ -454,12 +507,22 @@ impl<'a> Terrain<'a> {
                 let priority = score + 1.5 * left;
                 queue.push(Reverse((priority.to_bits(), next, score.to_bits())));
             };
-            if self.kind == Kind::Drowned && self.water(node) {
+            if self.swims(node) {
                 for dy in [-1, 1] {
                     let at = [node[0], node[1] + dy, node[2]];
                     if self.water(at) && self.clear(at) {
                         visit(at);
                     }
+                }
+            }
+            // Spiders climb vertically along an adjacent wall.
+            if self.kind.spider() {
+                let up = [node[0], node[1] + 1, node[2]];
+                let walled = [(0, 1), (-1, 0), (0, -1), (1, 0)]
+                    .into_iter()
+                    .any(|(dx, dz)| self.climbable([node[0] + dx, up[1], node[2] + dz]));
+                if walled && self.clear(up) {
+                    visit(up);
                 }
             }
             // A column can be reached from as many as eight other nodes.

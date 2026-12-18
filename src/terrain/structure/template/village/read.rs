@@ -482,7 +482,7 @@ impl VillageCatalog {
         Ok(Self {
             family,
             camp_features,
-            cache: Mutex::default(),
+            cache: Default::default(),
             pools,
             elements,
             shapes,

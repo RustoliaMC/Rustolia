@@ -14,7 +14,7 @@ use crate::registry::RegistrySnapshot;
 use crate::worldgen_density::blending::Blender;
 use read::invalid;
 use rule::{Anchor, Condition, Context, Rule};
-use std::io;
+use std::{io, sync::Arc};
 
 const BIOMES: &str = "minecraft:worldgen/biome";
 
@@ -52,6 +52,7 @@ use super::weather::{Temperature, Weather};
 pub struct SurfaceSampler {
     sampler: TerrainSampler,
     catalog: Option<carve::Catalog>,
+    aquifer_surface: super::aquifer::SurfaceCache,
     world: Family,
     zoom: BiomeZoom,
     rule: Rule,
@@ -134,6 +135,35 @@ impl SurfaceSampler {
         beard: &super::structure::Beardifier,
         blending: Option<(&Blender, &RegistrySnapshot)>,
     ) -> io::Result<SurfaceChunk> {
+        self.shaped_chunk_with_biomes(
+            [cx, cz],
+            biomes,
+            beard,
+            blending.map(|(blender, _)| blender),
+            |x, z| {
+                let min_section = self.settings().min_y >> 4;
+                let mut nearby = vec![[0; 64]; biomes.len()];
+                climate
+                    .resolver()
+                    .fill_chunk(x, z, min_section, &mut nearby);
+                if let Some((blender, registry)) = blending {
+                    blender.blend_quart_biomes([x, z], min_section, &mut nearby, registry);
+                }
+                Arc::new(nearby)
+            },
+            climate.end_ids().is_some(),
+        )
+    }
+
+    pub(crate) fn shaped_chunk_with_biomes(
+        &self,
+        [cx, cz]: [i32; 2],
+        biomes: &[[u32; 64]],
+        beard: &super::structure::Beardifier,
+        blending: Option<&Blender>,
+        mut nearby: impl FnMut(i32, i32) -> Arc<Vec<[u32; 64]>>,
+        vanilla_end: bool,
+    ) -> io::Result<SurfaceChunk> {
         let settings = self.settings();
         let section_count = biomes.len();
         if !(settings.height / 16..=24).contains(&section_count) {
@@ -148,7 +178,7 @@ impl SurfaceSampler {
         }
         if blending.is_none()
             && self.sampler.islands.is_some()
-            && climate.end_ids().is_some()
+            && vanilla_end
             && matches!(self.rule,Rule::Block(id) if id==self.id(BaseBlock::EndStone))
             && biomes
                 .iter()
@@ -166,33 +196,21 @@ impl SurfaceSampler {
                 updates: vec![false; cells.len()],
             });
         }
-        let mut neighbors: [Vec<[u32; 64]>; 9] = Default::default();
+        let mut neighbors: [Option<Arc<Vec<[u32; 64]>>>; 9] = Default::default();
         let min_y = settings.min_y >> 2;
-        self.shaped_with_quarts(
-            cx,
-            cz,
-            beard,
-            blending.map(|(blender, _)| blender),
-            |[qx, qy, qz]| {
-                let (x, z) = (qx >> 2, qz >> 2);
-                let sections = if x == cx && z == cz {
-                    biomes
-                } else {
-                    let index = ((x - cx + 1) + (z - cz + 1) * 3) as usize;
-                    let entries = &mut neighbors[index];
-                    if entries.is_empty() {
-                        entries.resize(section_count, [0; 64]);
-                        climate.resolver().fill_chunk(x, z, min_y >> 2, entries);
-                        if let Some((blender, registry)) = blending {
-                            blender.blend_quart_biomes([x, z], min_y >> 2, entries, registry);
-                        }
-                    }
-                    entries
-                };
-                let y = (qy - min_y).clamp(0, section_count as i32 * 4 - 1) as usize;
-                sections[y >> 2][(y & 3) * 16 + (qz & 3) as usize * 4 + (qx & 3) as usize]
-            },
-        )
+        self.shaped_with_quarts(cx, cz, beard, blending, false, |[qx, qy, qz]| {
+            let (x, z) = (qx >> 2, qz >> 2);
+            let sections = if x == cx && z == cz {
+                biomes
+            } else {
+                let index = ((x - cx + 1) + (z - cz + 1) * 3) as usize;
+                neighbors[index]
+                    .get_or_insert_with(|| nearby(x, z))
+                    .as_slice()
+            };
+            let y = (qy - min_y).clamp(0, section_count as i32 * 4 - 1) as usize;
+            sections[y >> 2][(y & 3) * 16 + (qz & 3) as usize * 4 + (qx & 3) as usize]
+        })
     }
 
     fn height(&self, column: &[u32]) -> i32 {
@@ -231,6 +249,7 @@ impl SurfaceSampler {
             cz,
             &super::structure::Beardifier::default(),
             blender,
+            true,
             quart,
         )
     }
@@ -241,6 +260,7 @@ impl SurfaceSampler {
         cz: i32,
         beard: &super::structure::Beardifier,
         blender: Option<&Blender>,
+        eager_biomes: bool,
         mut quart: impl FnMut([i32; 3]) -> u32,
     ) -> io::Result<SurfaceChunk> {
         if cx.unsigned_abs() > crate::terrain::MAX_CARVED_CHUNK
@@ -257,9 +277,13 @@ impl SurfaceSampler {
             }
         };
         let TerrainSettings { min_y, height, .. } = self.settings();
-        let base = self
-            .sampler
-            .base_chunk_with_blending(cx, cz, beard, blender);
+        let base = self.sampler.base_chunk_with_surface_cache(
+            cx,
+            cz,
+            beard,
+            blender,
+            &self.aquifer_surface,
+        );
         let mut states = base
             .iter()
             .map(|cell| self.id(cell.block))
@@ -330,9 +354,18 @@ impl SurfaceSampler {
                             depth_above: above,
                             depth_below: (i - bottom + 1) as i32,
                             water,
-                            biome: biome(&mut quart, pos)?,
                         };
-                        if let Some(id) = self.rule.apply(&context, self, &mut ore.eval) {
+                        // Most underground blocks never reach a biome test.
+                        // External quart providers retain their eager checks.
+                        let mut cached = eager_biomes.then(|| quart(self.zoom.quart(pos)));
+                        let replacement =
+                            self.rule.apply(&context, self, &mut ore.eval, &mut || {
+                                *cached.get_or_insert_with(|| quart(self.zoom.quart(pos)))
+                            });
+                        if cached.is_some_and(|id| id as usize >= self.biomes.len()) {
+                            return Err(invalid("invalid surface biome"));
+                        }
+                        if let Some(id) = replacement {
                             column[i] = id;
                             flags[i] |= self.fluid(id);
                         }

@@ -272,6 +272,7 @@ impl SurfaceSampler {
             biomes.push(Weather::read(meta)?);
         }
         Ok(Self {
+            aquifer_surface: crate::generation::InputCache::with_capacity(2048),
             rule,
             world,
             blocks,
