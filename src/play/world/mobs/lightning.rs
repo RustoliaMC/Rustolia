@@ -315,6 +315,29 @@ impl Simulation {
                 pose: m.pose,
                 health: m.health,
             };
+            if mob.kind == Kind::Mooshroom {
+                if mob.mooshroom_lightning != Some(bolt.0) {
+                    mob.mooshroom_lightning = Some(bolt.0);
+                    mob.mooshroom_variant = mob.mooshroom_variant.flip();
+                    if !mob.silent {
+                        self.play_sound(
+                            "minecraft:entity.mooshroom.convert",
+                            6,
+                            mob.pose.pos,
+                            2.,
+                            1.,
+                        );
+                    }
+                    let sequence = mob.damage_sequence;
+                    impacts.push(Impact {
+                        pos,
+                        index,
+                        mob,
+                        sequence,
+                    });
+                }
+                continue;
+            }
             if mob.kind == Kind::Pig && self.difficulty() != Difficulty::Peaceful {
                 let mut piglin = self.spawn_at(Kind::ZombifiedPiglin, mob.pose, true)?;
                 piglin.fall_distance = mob.fall_distance;

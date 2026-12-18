@@ -31,7 +31,7 @@ impl Simulation {
             _ => parent.kind,
         };
         let mut child = self.spawn(kind, parent.pose.pos, false)?;
-        child.age = -24_000;
+        child.age = child.kind.baby_start_age();
         if kind == Kind::Nautilus && parent.horse.tamed {
             child.horse.tamed = true;
             child.horse.owner = parent.horse.owner;

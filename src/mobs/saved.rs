@@ -12,6 +12,7 @@ mod wolf;
 
 use super::{ChickenVariant, Kind, Mob, SpawnOrigin};
 use crate::auxiliary::EntityRecord;
+use crate::entity_animals_variants::cow::MushroomVariant;
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::io;
@@ -139,7 +140,7 @@ impl Mob {
         };
         // Golden dandelions restore the full juvenile interval without
         // clearing forced growth. Mature animals can retain that cooldown.
-        if !(-24000..=self.forced_age.max(6000)).contains(&self.age)
+        if !(self.kind.baby_start_age()..=self.forced_age.max(6000)).contains(&self.age)
             || self.forced_age < 0
             || self.in_love != 0 && self.age != 0
             || self.age_locked && !self.baby()
@@ -306,6 +307,10 @@ impl Mob {
             &["PlayerCreated"]
         } else if record.id == "minecraft:snow_golem" {
             &["Pumpkin"]
+        } else if record.id == "minecraft:mooshroom" {
+            &["Type"]
+        } else if record.id == "minecraft:sulfur_cube" {
+            &["fuse", "from_bucket"]
         } else if record.id == "minecraft:copper_golem" {
             &["weather_state", "next_weather_age"]
         } else if record.id == "minecraft:zombie_villager" {
@@ -404,6 +409,11 @@ impl Mob {
             ("minecraft:slime" | "minecraft:magma_cube", _, _) => {
                 return Err(invalid("invalid cube data"));
             }
+            (
+                "minecraft:sulfur_cube",
+                None | Some(Tag::Int(0..=126)),
+                None | Some(Tag::Byte(0 | 1)),
+            ) => Kind::SulfurCube,
             ("minecraft:stray", None, None) => Kind::Stray,
             ("minecraft:bogged", None, None) => Kind::Bogged,
             ("minecraft:parched", None, None) => Kind::Parched,
@@ -454,6 +464,7 @@ impl Mob {
         };
         let mut portal = false;
         let mut trial_spawned = false;
+        let mut opaque_spawn_origin = false;
         let spawn_origin = match tag.get(SPAWN_REASON) {
             Some(Tag::String(name))
                 if *name == "TRIAL_SPAWNER" && from_spawner && persistent && kind.hostile() =>
@@ -477,7 +488,9 @@ impl Mob {
                 Some(SpawnOrigin::DispenseEgg)
             }
             Some(Tag::String(name))
-                if *name == "BUCKET" && (kind.fish() || kind == Kind::Axolotl) && !from_spawner =>
+                if *name == "BUCKET"
+                    && (kind.fish() || matches!(kind, Kind::Axolotl | Kind::SulfurCube))
+                    && !from_spawner =>
             {
                 Some(SpawnOrigin::Bucket)
             }
@@ -591,6 +604,7 @@ impl Mob {
                                 | Kind::Parched
                                 | Kind::Witch
                                 | Kind::Slime(_)
+                                | Kind::SulfurCube
                                 | Kind::Blaze
                                 | Kind::Ghast
                                 | Kind::Guardian
@@ -603,6 +617,12 @@ impl Mob {
                         )) =>
             {
                 Some(SpawnOrigin::Natural)
+            }
+            Some(Tag::String(_))
+                if matches!(kind, Kind::Mooshroom | Kind::Sniffer | Kind::SulfurCube) =>
+            {
+                opaque_spawn_origin = true;
+                None
             }
             _ => return Err(invalid("unsupported natural spawn origin")),
         };
@@ -953,7 +973,7 @@ impl Mob {
             }
         } else if animal_fields > 0 {
             if !kind.farm_animal()
-                && !kind.ageable_water()
+                && !kind.ageable_nonbreeding()
                 && !matches!(kind, Kind::Villager | Kind::Parrot)
             {
                 return Err(invalid("unexpected farm animal fields"));
@@ -975,7 +995,7 @@ impl Mob {
             if kind == Kind::Frog && mob.age < 0 {
                 return Err(invalid("frogs cannot be babies"));
             }
-            if (kind == Kind::Villager || kind.ageable_water())
+            if (kind == Kind::Villager || kind.ageable_nonbreeding())
                 && ((kind == Kind::Villager && mob.age_locked)
                     || tag.get("InLove").is_some()
                     || tag.get("LoveCause").is_some())
@@ -1223,6 +1243,31 @@ impl Mob {
                 mob.land_variant = found;
             }
         }
+        if kind == Kind::Mooshroom {
+            mob.mooshroom_variant = match tag.get("Type") {
+                None => MushroomVariant::Red,
+                Some(Tag::String(name)) => {
+                    MushroomVariant::from_serialized_name(&name.to_string_lossy())
+                        .ok_or_else(|| invalid("invalid mooshroom type"))?
+                }
+                _ => return Err(invalid("invalid mooshroom type")),
+            };
+        }
+        if let Some(cube) = &mut mob.sulfur_cube {
+            if let Some(Tag::Int(size)) = tag.get("Size") {
+                cube.size = *size as u8 + 1;
+            }
+            cube.fuse = match tag.get("fuse") {
+                None => -1,
+                Some(&Tag::Int(fuse)) => fuse,
+                _ => return Err(invalid("invalid sulfur cube fuse")),
+            };
+            cube.from_bucket = match tag.get("from_bucket") {
+                None | Some(Tag::Byte(0)) => false,
+                Some(Tag::Byte(1)) => true,
+                _ => return Err(invalid("invalid sulfur cube bucket flag")),
+            };
+        }
         if let Some(jockey) = tag.get("IsChickenJockey") {
             mob.chicken_jockey = match (kind, jockey) {
                 (Kind::Chicken, Tag::Byte(value @ (0 | 1))) => *value != 0,
@@ -1341,6 +1386,9 @@ impl Mob {
             ..mob
         };
         let is_managed = |key: &crate::nbt::NbtString| {
+            if opaque_spawn_origin && *key == SPAWN_REASON {
+                return false;
+            }
             managed
                 .iter()
                 .chain(extra_keys)
@@ -1625,7 +1673,7 @@ impl Mob {
             tag.remove("LastRestock");
             tag.remove("RestocksToday");
         }
-        if self.kind == Kind::Villager || self.kind.ageable_water() {
+        if self.kind == Kind::Villager || self.kind.ageable_nonbreeding() {
             tag.insert("Age", Tag::Int(self.age));
             tag.insert("ForcedAge", Tag::Int(self.forced_age));
             tag.insert("AgeLocked", Tag::Byte(self.age_locked.into()));
@@ -1639,7 +1687,15 @@ impl Mob {
                 tag.insert("LoveCause", player_tag(uuid));
             }
         }
-        if let Some(size) = self.kind.cube_size() {
+        if let Some(cube) = self.sulfur_cube {
+            tag.insert("fuse", Tag::Int(cube.fuse));
+            tag.insert("from_bucket", Tag::Byte(cube.from_bucket.into()));
+        }
+        if let Some(size) = self
+            .kind
+            .cube_size()
+            .or(self.sulfur_cube.map(|cube| cube.size))
+        {
             tag.insert("Size", Tag::Int(i32::from(size) - 1));
             tag.insert("wasOnGround", Tag::Byte(self.brain.was_on_ground.into()));
         }
@@ -1710,6 +1766,12 @@ impl Mob {
         if matches!(self.kind, Kind::Cow | Kind::Pig) {
             tag.insert("variant", Tag::String(self.land_variant.id().into()));
         }
+        if self.kind == Kind::Mooshroom {
+            tag.insert(
+                "Type",
+                Tag::String(self.mooshroom_variant.serialized_name().into()),
+            );
+        }
         if self.kind == Kind::Sheep {
             tag.insert("Sheared", Tag::Byte(self.sheared.into()));
             tag.insert("Color", Tag::Byte(self.wool_color as i8));
@@ -1743,6 +1805,43 @@ impl Mob {
         self.save_protectors(&mut tag);
         tag
     }
+}
+
+#[test]
+fn final_living_entities_round_trip() -> io::Result<()> {
+    for (id, kind, data) in [
+        (
+            "minecraft:mooshroom",
+            Kind::Mooshroom,
+            r#"{Type:"red",Age:-20}"#,
+        ),
+        (
+            "minecraft:mooshroom",
+            Kind::Mooshroom,
+            r#"{Type:"brown",Age:-24000,AgeLocked:1b}"#,
+        ),
+        (
+            "minecraft:sniffer",
+            Kind::Sniffer,
+            "{Age:-48000,Brain:{memories:{}}}",
+        ),
+        (
+            "minecraft:sulfur_cube",
+            Kind::SulfurCube,
+            "{Age:-20,Size:1,wasOnGround:1b,from_bucket:1b,fuse:40,pickup_timer:17}",
+        ),
+    ] {
+        assert_eq!(Kind::from_id(id), Some(kind));
+        let mut fields = Mob::new(1, kind, Default::default(), false)?.save();
+        let data = crate::nbt::snbt::compound(data).map_err(io::Error::other)?;
+        for (key, value) in data.iter() {
+            fields.insert(key.clone(), value.clone());
+        }
+        let restored = Mob::load(2, &fields)?;
+        assert_eq!(restored.kind, kind);
+        assert_eq!(restored.save(), fields);
+    }
+    Ok(())
 }
 
 #[test]

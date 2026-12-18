@@ -19,6 +19,10 @@ impl Simulation {
         custom: Option<String>,
     ) -> io::Result<Mob> {
         let mut mob = self.spawn(kind, pos, false)?;
+        if let Some(cube) = &mut mob.sulfur_cube {
+            cube.size = 2;
+            mob.health = mob.max_health();
+        }
         if kind == Kind::Parrot {
             farming::precipitation::with_level_random(|level| {
                 mob.finalize_parrot(level);

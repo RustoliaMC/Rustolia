@@ -316,6 +316,7 @@ impl Simulation {
             kind = match kind {
                 Kind::Slime(_) => Kind::Slime(n),
                 Kind::MagmaCube(_) => Kind::MagmaCube(n),
+                Kind::SulfurCube => Kind::SulfurCube,
                 _ => return Err(invalid("unexpected cube size")),
             };
         }
@@ -328,6 +329,12 @@ impl Simulation {
             pose.motion = [0.; 3];
         }
         let mut mob = Mob::new(self.allocate()?, kind, pose, kind == Kind::ElderGuardian)?;
+        if let Some(cube) = &mut mob.sulfur_cube
+            && let Some(&Tag::Int(size @ 0..=126)) = fields.get("Size")
+        {
+            cube.size = size as u8 + 1;
+            mob.health = mob.max_health();
+        }
         if matches!(
             kind,
             Kind::Villager | Kind::ZombieVillager | Kind::WanderingTrader

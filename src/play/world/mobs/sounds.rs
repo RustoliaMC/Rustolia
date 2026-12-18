@@ -102,6 +102,7 @@ impl Simulation {
                 | Kind::Breeze
                 | Kind::Pufferfish
                 | Kind::Tadpole
+                | Kind::SulfurCube
         ) || mob.kind == Kind::Creaking && mob.brain.creaking.active
             || mob.kind == Kind::Villager && mob.villager.ai.sleeping.is_some()
             || mob.kind.cube_size().is_some()
@@ -255,6 +256,10 @@ impl Simulation {
                 "goat.screaming"
             }
             Kind::Pufferfish => "puffer_fish",
+            Kind::Mooshroom => "cow",
+            Kind::SulfurCube if mob.sulfur_cube.is_some_and(|cube| cube.size == 1) => {
+                "small_sulfur_cube"
+            }
             Kind::Wolf if mob.baby() => "baby_wolf",
             Kind::Cat if mob.baby() => "baby_cat",
             Kind::Nautilus if mob.baby() => "baby_nautilus",
@@ -267,7 +272,9 @@ impl Simulation {
             Kind::Horse if mob.baby() => "baby_horse",
             _ => mob.kind.id().trim_start_matches("minecraft:"),
         };
-        let key = if mob.kind == Kind::Allay && cue == "ambient" {
+        let key = if mob.kind == Kind::Sniffer && cue == "ambient" {
+            "minecraft:entity.sniffer.idle".to_owned()
+        } else if mob.kind == Kind::Allay && cue == "ambient" {
             if mob.allay.held.is_some() {
                 "minecraft:entity.allay.ambient_with_item".to_owned()
             } else {
@@ -320,7 +327,12 @@ impl Simulation {
                 pitch *= 1.8;
                 2.
             }
-            Kind::Bee | Kind::Wolf | Kind::Cow | Kind::Squid | Kind::GlowSquid => 0.4,
+            Kind::Bee
+            | Kind::Wolf
+            | Kind::Cow
+            | Kind::Mooshroom
+            | Kind::Squid
+            | Kind::GlowSquid => 0.4,
             kind if kind.horse_family() => 0.8,
             Kind::Slime(size) | Kind::MagmaCube(size) => 0.4 * f32::from(size),
             _ => 1.,
