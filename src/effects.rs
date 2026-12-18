@@ -670,6 +670,162 @@ impl ActiveEffects {
     }
 }
 
+/// Java's `MobEffect.getInterval` masks the right shift to five bits
+/// (`base >> amplifier`), so a large amplifier collapses the interval to `0`.
+#[must_use]
+pub const fn periodic_interval(base: i32, amplifier: u8) -> i32 {
+    base.wrapping_shr((amplifier as u32) & 31)
+}
+
+/// Whether a periodic effect (Regeneration, Poison, Wither) fires this tick.
+/// A zero interval applies on every tick, mirroring `applyEffectTick`'s
+/// `interval > 0` guard falling through to unconditional application.
+#[must_use]
+pub const fn periodic_due(base: i32, time: i32, amplifier: u8) -> bool {
+    let interval = periodic_interval(base, amplifier);
+    interval == 0 || time % interval == 0
+}
+
+/// `MobEffects.REGENERATION`: `50 >> amplifier`, healing one point.
+pub const REGENERATION_INTERVAL: i32 = 50;
+/// `MobEffects.POISON`: `25 >> amplifier`, damaging one point only above one
+/// point of health, so Poison never delivers the killing blow.
+pub const POISON_INTERVAL: i32 = 25;
+/// `MobEffects.WITHER`: `40 >> amplifier`, damaging one point and able to kill.
+pub const WITHER_INTERVAL: i32 = 40;
+
+/// `HealOrHarmMobEffect` heals `4 << amplifier` with a signed Java shift.
+#[must_use]
+pub const fn instant_heal_amount(amplifier: u8) -> i32 {
+    4i32.wrapping_shl((amplifier as u32) & 31)
+}
+
+/// `HealOrHarmMobEffect` harms `6 << amplifier`; undead invert the sign.
+#[must_use]
+pub const fn instant_damage_amount(amplifier: u8) -> i32 {
+    6i32.wrapping_shl((amplifier as u32) & 31)
+}
+
+/// Trial-chamber `wind_charged`: on death the mob emits a breeze wind burst.
+pub mod wind_charged {
+    /// Breeze wind-charge explosion radius.
+    pub const BLAST_RADIUS: f32 = 3.5;
+    /// Knockback the gust imparts to entities inside the burst.
+    pub const KNOCKBACK: f32 = 1.22;
+    /// `gustStrength = 3.0 + random * 2.0`.
+    #[must_use]
+    pub const fn gust_strength(roll: f32) -> f32 {
+        3.0 + roll * 2.0
+    }
+}
+
+/// Trial-chamber `weaving`: on death the mob spins up to two or three cobwebs
+/// into nearby replaceable air, and moves faster through existing cobwebs.
+pub mod weaving {
+    /// Base number of cobwebs placed.
+    pub const MIN_COBWEBS: u32 = 2;
+    /// Candidate positions sampled in a radius-one cube.
+    pub const SAMPLES: u32 = 15;
+    /// Movement speed inside a cobweb while `weaving` is active.
+    pub const COBWEB_SPEED: f32 = 0.5;
+    /// Movement speed inside a cobweb without the effect.
+    pub const BASE_COBWEB_SPEED: f32 = 0.25;
+
+    /// `random % 2 + 2`, i.e. two or three cobwebs.
+    #[must_use]
+    pub const fn cobweb_count(roll: u32) -> u32 {
+        roll % 2 + MIN_COBWEBS
+    }
+
+    /// Cobweb movement speed for a mob, boosted while the effect is active.
+    #[must_use]
+    pub const fn cobweb_speed(active: bool) -> f32 {
+        if active { COBWEB_SPEED } else { BASE_COBWEB_SPEED }
+    }
+
+    /// Cobwebs are blocks placed into the world, so a non-player mob only
+    /// weaves them while `mobGriefing` is enabled.
+    #[must_use]
+    pub const fn can_place_cobwebs(mob_griefing: bool, is_player: bool) -> bool {
+        is_player || mob_griefing
+    }
+}
+
+/// Trial-chamber `oozing`: on death a non-slime mob splits into two medium
+/// slimes, subject to `maxEntityCramming` (with slimes exempt).
+pub mod oozing {
+    /// Maximum number of slimes spawned on death.
+    pub const MAX_SLIMES: u32 = 2;
+    /// Size of each spawned slime (medium).
+    pub const SLIME_SIZE: u8 = 2;
+
+    /// Slimes already spawn by splitting, so the effect never targets them.
+    #[must_use]
+    pub const fn immune(is_slime: bool) -> bool {
+        is_slime
+    }
+
+    /// `maxEntityCramming` counts colliding entities but exempts slimes, so a
+    /// splitting slime is never blocked by the cramming limit.
+    #[must_use]
+    pub const fn respects_cramming(is_slime: bool) -> bool {
+        !is_slime
+    }
+}
+
+/// Trial-chamber `infested`: on hurt (not from a silverfish) a mob has a
+/// `10%` chance to summon one or two silverfish.
+pub mod infested {
+    /// Chance that a qualifying hit summons silverfish.
+    pub const CHANCE: f32 = 0.1;
+    /// Minimum number of silverfish summoned.
+    pub const MIN_SILVERFISH: i32 = 1;
+    /// Maximum number of silverfish summoned.
+    pub const MAX_SILVERFISH: i32 = 2;
+
+    /// A silverfish already summons reinforcements natively, so it is exempt.
+    #[must_use]
+    pub const fn immune(is_silverfish: bool) -> bool {
+        is_silverfish
+    }
+
+    /// Whether a hurt event from the given source can summon silverfish.
+    #[must_use]
+    pub const fn can_summon(damage_from_silverfish: bool) -> bool {
+        !damage_from_silverfish
+    }
+}
+
+/// Vanilla sun-burn eligibility (`Mob.isSunBurnTick` combined with the wet and
+/// open-sky guards), factored out so it can be reasoned about without a world.
+/// `brightness` is the light-level-dependent magic value and `roll` the mob's
+/// uniform `0..1` draw. Returns `true` when the mob should catch fire.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn should_burn_in_sunlight(
+    daytime: bool,
+    sky_exposed: bool,
+    sky_light: u8,
+    brightness: f32,
+    roll: f32,
+    in_water: bool,
+    in_powder_snow: bool,
+    raining: bool,
+) -> bool {
+    daytime
+        && sky_exposed
+        && brightness > 0.5
+        && roll * 30.0 < (brightness - 0.4) * 2.0
+        && sky_light >= 15
+        && !(in_water || in_powder_snow || raining)
+}
+
+/// Helmet wear applied on a sun-burn tick: `1 + roll % 2`, i.e. `1..=2`.
+#[must_use]
+pub const fn helmet_durability_damage(roll: u8) -> u8 {
+    1 + (roll % 2)
+}
+
 #[cfg(test)]
 mod timed {
     use super::*;
@@ -816,5 +972,138 @@ mod timed {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod parity {
+    use super::*;
+
+    #[test]
+    fn periodic_cadence_matches_java_shifts() {
+        // Base intervals before amplification.
+        assert_eq!(periodic_interval(REGENERATION_INTERVAL, 0), 50);
+        assert_eq!(periodic_interval(POISON_INTERVAL, 0), 25);
+        assert_eq!(periodic_interval(WITHER_INTERVAL, 0), 40);
+        // Amplifier shifts right, never below a one-tick interval.
+        assert_eq!(periodic_interval(REGENERATION_INTERVAL, 1), 25);
+        assert_eq!(periodic_interval(POISON_INTERVAL, 1), 12);
+        assert_eq!(periodic_interval(WITHER_INTERVAL, 1), 20);
+        assert_eq!(periodic_interval(REGENERATION_INTERVAL, 6), 0);
+        assert_eq!(periodic_interval(POISON_INTERVAL, 5), 0);
+        assert_eq!(periodic_interval(WITHER_INTERVAL, 6), 0);
+        // Every amplifier collapses to zero at a shift of six or more.
+        assert_eq!(periodic_interval(WITHER_INTERVAL, 6), 0);
+        assert_eq!(periodic_interval(WITHER_INTERVAL, 255), 0);
+    }
+
+    #[test]
+    fn periodic_due_fires_on_interval_boundaries() {
+        assert!(periodic_due(REGENERATION_INTERVAL, 50, 0));
+        assert!(periodic_due(REGENERATION_INTERVAL, 100, 0));
+        assert!(!periodic_due(REGENERATION_INTERVAL, 49, 0));
+        assert!(periodic_due(POISON_INTERVAL, 25, 0));
+        assert!(!periodic_due(POISON_INTERVAL, 26, 0));
+        assert!(periodic_due(WITHER_INTERVAL, 40, 0));
+        assert!(!periodic_due(WITHER_INTERVAL, 41, 0));
+        // A zero interval applies on every tick.
+        for time in [1, 2, 3, 7, 500] {
+            assert!(periodic_due(WITHER_INTERVAL, time, 6));
+            assert!(periodic_due(POISON_INTERVAL, time, 5));
+        }
+    }
+
+    #[test]
+    fn instant_effect_amounts_shift_like_java() {
+        assert_eq!(instant_heal_amount(0), 4);
+        assert_eq!(instant_heal_amount(1), 8);
+        assert_eq!(instant_damage_amount(0), 6);
+        assert_eq!(instant_damage_amount(1), 12);
+        // Big amplifiers wrap through the masked shift; healing clamps at the
+        // application site, so the raw shift may go negative or zero.
+        assert_eq!(instant_heal_amount(29), i32::MIN);
+        assert_eq!(instant_heal_amount(30), 0);
+        assert_eq!(instant_damage_amount(30), i32::MIN);
+    }
+
+    #[test]
+    fn trial_chamber_effect_rules() {
+        // wind_charged: burst geometry and gust strength.
+        assert_eq!(wind_charged::BLAST_RADIUS, 3.5);
+        assert_eq!(wind_charged::KNOCKBACK, 1.22);
+        assert_eq!(wind_charged::gust_strength(0.0), 3.0);
+        assert_eq!(wind_charged::gust_strength(1.0), 5.0);
+
+        // weaving: two or three cobwebs, mobGriefing gate, faster web speed.
+        assert_eq!(weaving::cobweb_count(0), 2);
+        assert_eq!(weaving::cobweb_count(1), 3);
+        assert_eq!(weaving::cobweb_count(2), 2);
+        assert_eq!(weaving::SAMPLES, 15);
+        assert!(weaving::can_place_cobwebs(true, false));
+        assert!(!weaving::can_place_cobwebs(false, false));
+        assert!(weaving::can_place_cobwebs(false, true));
+        assert_eq!(weaving::cobweb_speed(true), 0.5);
+        assert_eq!(weaving::cobweb_speed(false), 0.25);
+
+        // oozing: two medium slimes, immune when already a slime.
+        assert_eq!(oozing::MAX_SLIMES, 2);
+        assert_eq!(oozing::SLIME_SIZE, 2);
+        assert!(oozing::immune(true));
+        assert!(!oozing::immune(false));
+        assert!(!oozing::respects_cramming(true));
+        assert!(oozing::respects_cramming(false));
+
+        // infested: 10% chance, one or two silverfish, exempt silverfish.
+        assert_eq!(infested::CHANCE, 0.1);
+        assert!(infested::immune(true));
+        assert!(!infested::immune(false));
+        assert!(!infested::can_summon(true));
+        assert!(infested::can_summon(false));
+    }
+
+    #[test]
+    fn sun_burn_eligibility() {
+        let clear_day = |roll: f32| {
+            should_burn_in_sunlight(true, true, 15, 1.0, roll, false, false, false)
+        };
+        // Full sun burns on a low roll only: threshold 1.2 / 30 = 0.04.
+        assert!(clear_day(0.0));
+        assert!(clear_day(0.039));
+        assert!(!clear_day(0.041));
+        assert!(!clear_day(0.9));
+        // Dimmer sun burns less often.
+        assert!(should_burn_in_sunlight(
+            true, true, 15, 1.0, 0.03, false, false, false
+        ));
+        assert!(!should_burn_in_sunlight(
+            true, true, 15, 0.6, 0.03, false, false, false
+        ));
+        // Guarding conditions suppress burning even with a perfect roll.
+        let burning = |water, snow, rain| {
+            should_burn_in_sunlight(true, true, 15, 1.0, 0.0, water, snow, rain)
+        };
+        assert!(burning(false, false, false));
+        assert!(!burning(true, false, false));
+        assert!(!burning(false, true, false));
+        assert!(!burning(false, false, true));
+        assert!(!should_burn_in_sunlight(
+            false, true, 15, 1.0, 0.0, false, false, false
+        ));
+        assert!(!should_burn_in_sunlight(
+            true, false, 15, 1.0, 0.0, false, false, false
+        ));
+        // Shaded sky light never reaches the burn threshold.
+        assert!(!should_burn_in_sunlight(
+            true, true, 14, 1.0, 0.0, false, false, false
+        ));
+    }
+
+    #[test]
+    fn helmet_durability_wear_is_one_or_two() {
+        for roll in 0..=255u8 {
+            assert!((1..=2).contains(&helmet_durability_damage(roll)));
+        }
+        assert_eq!(helmet_durability_damage(0), 1);
+        assert_eq!(helmet_durability_damage(1), 2);
     }
 }

@@ -56,7 +56,7 @@ pub mod enchantments;
 pub mod entity;
 pub use rustolia_entity_models::{
     entity_ai_behaviors, entity_ai_core, entity_animals_variants, entity_combat_vehicles,
-    entity_core,
+    entity_core, living_combat,
 };
 pub mod environment_attributes;
 pub mod experience;

@@ -258,6 +258,57 @@ fn skeleton_freezing_countdown_reset_and_saved_fields() -> io::Result<()> {
 }
 
 #[test]
+fn zombie_drowning_countdown_matches_java_water_timer() -> io::Result<()> {
+    use crate::nbt::Tag;
+    // Zombie and Husk share the drowned timer: 600 ticks with the eyes
+    // submerged to begin, then a 300-tick conversion. `conversion_due`
+    // returns true once the countdown finishes a zero tick.
+    let mut mob = Mob::new(1, Kind::Zombie, EntityPose::default(), false)?;
+    assert_eq!(mob.kind.conversion().unwrap().threshold, 600);
+    assert_eq!((mob.affliction_time, mob.conversion_time), (0, None));
+    // Dry contact: the tracker resets because the mob is not afflicted.
+    assert!(!mob.conversion_due());
+    assert_eq!((mob.affliction_time, mob.conversion_time), (-1, None));
+    mob.brain.eyes_in_water = true;
+    for tick in 1..=901 {
+        assert!(!mob.conversion_due());
+        match tick {
+            1 => assert_eq!((mob.affliction_time, mob.conversion_time), (0, None)),
+            600 => assert_eq!((mob.affliction_time, mob.conversion_time), (599, None)),
+            601 => assert_eq!((mob.affliction_time, mob.conversion_time), (600, Some(300))),
+            900 => assert_eq!(mob.conversion_time, Some(1)),
+            901 => assert_eq!(mob.conversion_time, Some(0)),
+            _ => {}
+        }
+    }
+    // The countdown completes on the tick after it reaches zero; Paper
+    // restores the full countdown so a rejected conversion can retry.
+    assert!(mob.conversion_due());
+    assert_eq!(mob.conversion_time, Some(300));
+    // Leaving the water clears both counters on the next tracker tick.
+    mob.brain.eyes_in_water = false;
+    assert!(!mob.conversion_due());
+    assert_eq!((mob.affliction_time, mob.conversion_time), (-1, None));
+    // A Husk uses the identical timer and saved-field names.
+    let mut husk = Mob::new(2, Kind::Husk, EntityPose::default(), false)?;
+    husk.brain.eyes_in_water = true;
+    for _ in 1..=600 {
+        husk.conversion_due();
+    }
+    assert_eq!((husk.affliction_time, husk.conversion_time), (600, Some(300)));
+    let tag = husk.save();
+    assert_eq!(tag.get("InWaterTime"), Some(&Tag::Int(600)));
+    assert_eq!(tag.get("DrownedConversionTime"), Some(&Tag::Int(300)));
+    // A dead mob never advances the tracker.
+    let mut drowned = Mob::new(3, Kind::Zombie, EntityPose::default(), false)?;
+    drowned.brain.eyes_in_water = true;
+    drowned.health = 0.;
+    assert!(!drowned.conversion_due());
+    assert_eq!((drowned.affliction_time, drowned.conversion_time), (0, None));
+    Ok(())
+}
+
+#[test]
 fn converted_stray_uses_player_only_slowness_pool() -> io::Result<()> {
     let mut mob = Mob::new(1, Kind::Stray, EntityPose::default(), true)?;
     // Freeze conversion preserves the skeleton's equipment. Use an

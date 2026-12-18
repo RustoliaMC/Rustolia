@@ -1,5 +1,8 @@
 use super::*;
 use crate::effects::{ActiveEffects, Kind};
+use crate::living_combat::{
+    damage_after_armor_absorb, damage_after_magic_absorb, knockback_after_resistance,
+};
 use crate::player_data::{Exposure, FoodChange, Vitals};
 
 mod anchor;
@@ -1127,8 +1130,22 @@ impl Player {
             } else {
                 0.
             };
+            let mut stats = crate::armor::ArmorStats::default();
+            self.attributes.apply_armor(&mut stats, 0.);
+            let physical = if crate::armor::tags::bypasses_armor(cause) {
+                amount
+            } else {
+                damage_after_armor_absorb(amount, stats.armor as f32, stats.toughness)
+            };
+            let resistance = self
+                .life
+                .effects
+                .get(Kind::Resistance)
+                .filter(|_| !crate::armor::tags::bypasses_invulnerability(cause))
+                .map(|effect| effect.current().amplifier);
+            let bypasses_effects = matches!(cause, "starve" | "minecraft:starve");
             let damage =
-                crate::armor::resist(cause, amount, self.life.effects.level(Kind::Resistance));
+                damage_after_magic_absorb(physical, resistance, 0., false, bypasses_effects);
             let damage = damage - self.life.effects.absorb(damage);
             if damage > 0. && self.vulnerable() {
                 self.exhaust(session, "DAMAGED", exhaustion)?;
@@ -1474,8 +1491,10 @@ impl Player {
                     )?;
                     self.radial_push(session, hit.pose.pos, push)?;
                 } else if animate && hit.kind == crate::mobs::Kind::IronGolem {
-                    let lift = f64::from(0.4f32)
-                        * (1. - f64::from(self.life.armor.knockback_resistance)).max(0.);
+                    let lift = knockback_after_resistance(
+                        f64::from(0.4f32),
+                        f64::from(self.life.armor.knockback_resistance),
+                    );
                     self.radial_push(session, hit.pose.pos, [0., lift, 0.])?;
                 } else if (hit.trial_knockback || strength > 0.)
                     && !matches!(

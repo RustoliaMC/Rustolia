@@ -500,7 +500,10 @@ impl Player {
             return Ok(());
         }
         let can_damage = base > 0. || magic > 0.;
-        let smash = id == "minecraft:mace" && distance > 1.5 && can_damage && !self.gliding();
+        let smash = id == "minecraft:mace"
+            && can_damage
+            && !self.pose.grounded
+            && crate::living_combat::can_mace_smash(distance as f32, self.gliding());
         let wind_burst = if smash && !self.abilities.flying {
             wind_burst_multiplier(held.map_or(0, |item| item.enchantment("wind_burst")))
         } else {
@@ -516,14 +519,8 @@ impl Player {
             } else {
                 distance.min(combat.mace.fall_distance_limit)
             };
-            let bonus = if distance <= 3. {
-                4. * distance
-            } else if distance <= 8. {
-                12. + 2. * (distance - 3.)
-            } else {
-                22. + distance - 8.
-            };
-            base += (bonus + f64::from(level("density") * 0.5) * distance) as f32;
+            base += crate::living_combat::mace_smash_bonus_damage(distance as f32)
+                + level("density") * 0.5 * distance as f32;
         }
         let dragon = dragon::Target::select(session.world, entity);
         let boat = session.world.attackable_boat(&session.view, entity);
