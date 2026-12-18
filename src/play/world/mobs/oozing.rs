@@ -5,10 +5,9 @@ use crate::random::RandomSource;
 // MobEffects.OOZING requests two, regardless of amplifier. A disabled
 // cramming limit also skips the nearby entity query.
 fn requested(max: i32, nearby: impl FnOnce(usize) -> usize) -> usize {
-    if max < 1 {
+    let Some(limit) = crate::mobs::cramming_limit(max) else {
         return 2;
-    }
-    let limit = max as usize;
+    };
     limit.saturating_sub(nearby(limit)).min(2)
 }
 
@@ -114,12 +113,15 @@ impl Simulation {
                         let pos = mob.pose.chunk();
                         center.x.abs_diff(pos.x) <= 1
                             && center.z.abs_diff(pos.z) <= 1
-                            && local(chunks, live, pos)
+                            && live
+                                .tick_readiness(pos)
+                                .is_some_and(|ready| ready.status != FullChunkStatus::Inaccessible)
                     })
                 })
                 .flat_map(|group| group.iter())
                 .filter(|mob| {
                     matches!(mob.kind, Kind::Slime(_))
+                        && mob.health > 0.
                         && mob.id != victim.id
                         && area.intersects_entity(&mob.body(mob.pose.pos))
                 })
@@ -402,6 +404,13 @@ fn oozing_removal_respects_cramming_and_splits_on_owner() -> io::Result<()> {
     for id in ids {
         wait(id)?;
     }
+    // Keep the split children alive while checking their count and size.
+    world.time.as_ref().unwrap().edit_rules(
+        &world,
+        0,
+        vec![(Rule::MaxEntityCramming, Value::Int(0))],
+        true,
+    )?;
     let mobs = world.mobs.clone();
     let id = world.call(CENTER, move |_| {
         let mut state = mobs.get().unwrap().state.lock().unwrap();

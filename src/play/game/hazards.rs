@@ -26,12 +26,23 @@ impl Cooldown {
 
     /// Returns (health cost, broadcast hurt animation). A stronger hit
     /// within the first half of the cooldown charges only the difference.
+    pub fn apply_for(&mut self, amount: f32, cause: &str) -> Option<(f32, bool)> {
+        if crate::armor::tags::bypasses_cooldown(cause) {
+            self.last = amount;
+            self.remaining = 20;
+            Some((amount, true))
+        } else {
+            self.apply(amount)
+        }
+    }
+
     pub fn apply(&mut self, amount: f32) -> Option<(f32, bool)> {
-        if self.blocked(amount) {
+        let partial = self.remaining > 10;
+        if partial && self.blocked(amount) {
             return None;
         }
         let previous = std::mem::replace(&mut self.last, amount);
-        if self.remaining > 10 {
+        if partial {
             Some((amount - previous, false))
         } else {
             self.remaining = 20;
@@ -258,6 +269,20 @@ impl Player {
         }
         let portal = self.portal_entry(session, std::mem::take(&mut c.portals))?;
         self.apply_contacts(session, c)?;
+        if self.vulnerable()
+            && !self.dead()
+            && self.ride.is_none()
+            && let Some(limit) =
+                crate::mobs::cramming_limit(session.level_time.rules().max_entity_cramming)
+            && session.world.player_crammed(
+                session.slot.id,
+                self.pose.pos,
+                self.geometry().body(self.pose.pos),
+                limit,
+            )
+        {
+            self.hurt(session, "cramming", 6.)?;
+        }
         match portal {
             Some(PortalEntry::Gateway(entry)) => self.tick_gateway(session, entry)?,
             Some(PortalEntry::End(entry)) => self.tick_end(session, entry)?,
@@ -565,4 +590,16 @@ mod tests {
         executor.shutdown().unwrap();
         Ok(())
     }
+}
+
+#[test]
+fn generic_kill_takes_full_player_damage_during_cooldown() {
+    let mut cooldown = Cooldown::default();
+    assert_eq!(cooldown.apply_for(8., "generic"), Some((8., true)));
+    assert_eq!(cooldown.apply_for(2., "generic"), None);
+    assert_eq!(
+        cooldown.apply_for(2., "minecraft:generic_kill"),
+        Some((2., true))
+    );
+    assert_eq!(cooldown.apply_for(3., "generic"), Some((1., false)));
 }

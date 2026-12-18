@@ -939,7 +939,7 @@ impl Player {
         let ravager =
             matches!(strike, Some(Impact::Mob(hit, _)) if hit.kind == crate::mobs::Kind::Ravager);
         let mut cooldown = self.life.cooldown;
-        let Some((cost, animate)) = cooldown.apply(amount) else {
+        let Some((cost, animate)) = cooldown.apply_for(amount, cause) else {
             // Paper still wears and disables the shield during damage immunity.
             if let Some(block) = block.filter(|_| amount > 0.) {
                 let stopped = block.reduction(amount);

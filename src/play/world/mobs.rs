@@ -448,6 +448,7 @@ pub(super) struct Simulation {
     pub(super) fluids: Option<Arc<Fluids>>,
     pub(super) loot: Option<Arc<crate::loot::LootTables>>,
     pub(super) players: PlayerEntities,
+    natural_spawn_pass: Mutex<()>,
     spawn_limits: Arc<crate::play::limits::WorldLimits>,
     remove_red_death_animation: bool,
     collision_mode: crate::config::EntityCollisionMode,
@@ -681,6 +682,71 @@ impl Simulation {
                     })
             })
         })
+    }
+
+    fn cramming_contacts(
+        &self,
+        columns: &HashSet<ChunkPos>,
+        snapshot: &[Arc<Vec<Mob>>],
+        active: &HashMap<ChunkPos, Vec<Mob>>,
+        players: &[crate::mobs::Target],
+        include_mob: impl Fn(ChunkPos) -> bool,
+    ) -> HashMap<ChunkPos, Vec<(i32, crate::registry::CollisionBox)>> {
+        let exclude_spawners = self
+            .reload
+            .get(self.spawner.spawned_entities_have_no_collision, |s| {
+                s.spawner.spawned_entities_have_no_collision
+            });
+        let mut bodies = HashMap::<_, Vec<_>>::new();
+        let mut passenger_ids = HashSet::new();
+        for mob in snapshot
+            .iter()
+            .flat_map(|group| group.iter())
+            .chain(active.values().flatten())
+        {
+            let key = mob.pose.chunk();
+            if !columns.contains(&key) {
+                continue;
+            }
+            passenger_ids.extend(
+                [mob.brain.rider.upgrade(), mob.camel.rear.upgrade()]
+                    .into_iter()
+                    .flatten()
+                    .map(|seat| seat.player),
+            );
+            if include_mob(key)
+                && crate::mobs::cramming_candidate(mob)
+                && !(exclude_spawners && mob.from_spawner)
+            {
+                bodies
+                    .entry(key)
+                    .or_default()
+                    .push((mob.id, mob.body(mob.pose.pos)));
+            }
+        }
+        let vehicles = self.boats.lock().unwrap();
+        for key in columns {
+            if let Some(group) = vehicles.get(key) {
+                for boat in group {
+                    passenger_ids.extend(boat.driver_seats().map(|seat| seat.player));
+                    bodies.entry(*key).or_default().push((boat.id, boat.body()));
+                }
+            }
+        }
+        for player in players
+            .iter()
+            .filter(|p| p.vulnerable && !passenger_ids.contains(&p.id))
+        {
+            let [x, _, z] = player.pos.map(|coord| coord.floor() as i32);
+            let key = ChunkPos::new(x >> 4, z >> 4);
+            if columns.contains(&key) {
+                bodies
+                    .entry(key)
+                    .or_default()
+                    .push((player.id, player.body));
+            }
+        }
+        bodies
     }
 
     /// Retain immutable groups without copying every mob's navigation path
@@ -2432,23 +2498,65 @@ impl Simulation {
         if riding {
             ravager::position_riders(&mut next);
         }
+        let collision_mode = self
+            .reload
+            .get(self.collision_mode, |s| s.entity_collision_mode);
+        let max_cramming = self.clock.rules().max_entity_cramming;
+        let ticking = |pos| {
+            live.tick_readiness(pos)
+                .is_some_and(|state| state.status == FullChunkStatus::EntityTicking)
+        };
+        let contacts =
+            if max_cramming > 0 && collision_mode == crate::config::EntityCollisionMode::Vanilla {
+                let columns: HashSet<_> = next.keys().copied().flat_map(grid).collect();
+                let snapshot = {
+                    let state = self.state.lock().unwrap();
+                    let moved: HashSet<_> = groups.iter().map(|(key, _)| *key).collect();
+                    columns
+                        .iter()
+                        .filter(|pos| !moved.contains(pos))
+                        .filter_map(|pos| state.by_chunk.get(pos).cloned())
+                        .collect::<Vec<_>>()
+                };
+                self.cramming_contacts(&columns, &snapshot, &next, &players, |key| {
+                    !next.contains_key(&key) || !ticking(key)
+                })
+            } else {
+                HashMap::new()
+            };
         crate::mobs::push_groups(
             &mut next,
-            self.reload
-                .get(self.collision_mode, |s| s.entity_collision_mode),
+            collision_mode,
             self.reload
                 .get(self.spawner.spawned_entities_have_no_collision, |s| {
                     s.spawner.spawned_entities_have_no_collision
                 }),
-            |pos| {
-                live.tick_readiness(pos)
-                    .is_some_and(|state| state.status == FullChunkStatus::EntityTicking)
+            max_cramming,
+            ticking,
+            |key, bounds, limit| {
+                grid(key)
+                    .filter_map(|pos| contacts.get(&pos))
+                    .flatten()
+                    .filter(|(_, body)| bounds.intersects_entity(body))
+                    .take(limit)
+                    .count()
             },
-        );
+            |mob, previous| {
+                self.hurt_effects(chunks, mob, previous, &mut silverfish)?;
+                if mob.health <= 0. {
+                    deaths.push(mob.clone());
+                }
+                Ok(())
+            },
+        )?;
         village.queue_defense(&mut next, live);
         village.births(self, chunks, &mut next, &terrain, &block, live)?;
         let breeding = mates.finish(self, &mut next, &terrain, live)?;
-        let publication = if deaths.is_empty() && staged_drops.is_empty() && breeding.is_empty() {
+        let publication = if deaths.is_empty()
+            && staged_drops.is_empty()
+            && breeding.is_empty()
+            && departures.is_empty()
+        {
             None
         } else {
             let guard = self.rewards.read().unwrap();
@@ -2489,8 +2597,28 @@ impl Simulation {
                 state.by_chunk.insert(pos, Arc::new(members));
             }
         }
-        self.portals.depart(&mut state, departures);
+        let mut portal_drops = Vec::new();
+        self.portals.depart(
+            &mut state,
+            departures,
+            |tree| {
+                let mut drops = Vec::new();
+                for mob in tree.iter().filter(|mob| mob.leash.is_some()) {
+                    let lead = crate::player_data::Item::new("minecraft:lead", 1)?;
+                    drops.extend(ground.prepare(
+                        chunks,
+                        ground::Source::Mob(mob.pose.pos),
+                        vec![lead],
+                    )?);
+                }
+                Ok(drops)
+            },
+            &mut portal_drops,
+        );
         self.publish_silverfish(state, silverfish);
+        if !portal_drops.is_empty() {
+            ground.publish(portal_drops);
+        }
         drop(publication);
         // Publish movement before trampling so the lift sees every current
         // pose, including other mobs standing on the same block.
@@ -3047,6 +3175,7 @@ impl World {
         }
         let dimension = self.dimension();
         let mut sim = Simulation {
+            natural_spawn_pass: Mutex::new(()),
             spawn_limits: self.spawn_limits.clone().unwrap_or_else(|| {
                 Arc::new(crate::play::limits::WorldLimits::new(
                     players.limits.clone(),
@@ -3540,6 +3669,40 @@ impl World {
             }
         }
         groups
+    }
+
+    pub(in crate::play) fn player_crammed(
+        &self,
+        id: i32,
+        pos: [f64; 3],
+        body: crate::registry::CollisionBox,
+        limit: usize,
+    ) -> bool {
+        let Some(sim) = self.mobs.get() else {
+            return false;
+        };
+        if sim
+            .reload
+            .get(sim.collision_mode, |s| s.entity_collision_mode)
+            != crate::config::EntityCollisionMode::Vanilla
+        {
+            return false;
+        }
+        let [x, _, z] = pos.map(|coord| coord.floor() as i32);
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let contacts = sim.cramming_contacts(
+            &grid(key).collect(),
+            &sim.mob_snapshot(key),
+            &HashMap::new(),
+            &sim.players.mob_targets(),
+            |_| true,
+        );
+        contacts
+            .values()
+            .flatten()
+            .filter(|(other, bounds)| *other != id && body.intersects_entity(bounds))
+            .nth(limit - 1)
+            .is_some()
     }
 
     pub(in crate::play) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {

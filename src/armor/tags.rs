@@ -49,6 +49,29 @@ pub(crate) fn bypasses_invulnerability(cause: &str) -> bool {
     )
 }
 
+pub(crate) fn bypasses_cooldown(cause: &str) -> bool {
+    cause.strip_prefix("minecraft:").unwrap_or(cause) == "generic_kill"
+}
+
+pub(crate) fn bypasses_protection(cause: &str) -> bool {
+    bypasses_invulnerability(cause)
+        || cause.strip_prefix("minecraft:").unwrap_or(cause) == "sonic_boom"
+}
+
+pub(crate) fn is_projectile(cause: &str) -> bool {
+    matches!(
+        cause.strip_prefix("minecraft:").unwrap_or(cause),
+        "arrow"
+            | "trident"
+            | "mob_projectile"
+            | "fireball"
+            | "unattributed_fireball"
+            | "wither_skull"
+            | "thrown"
+            | "wind_charge"
+    )
+}
+
 pub(crate) fn no_knockback(cause: &str) -> bool {
     matches!(
         cause.strip_prefix("minecraft:").unwrap_or(cause),

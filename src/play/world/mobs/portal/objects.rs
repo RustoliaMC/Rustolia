@@ -24,6 +24,7 @@ pub(in crate::play::world::mobs) enum Object {
     Tnt(Primed),
     Falling(Falling),
     Vehicle(Boat),
+    VehicleTree(Boat, Arc<Vec<Mob>>),
     Stand(ArmorStand),
 }
 
@@ -108,11 +109,7 @@ impl Subject<'_> {
         match self {
             // Player seats are claimed by the connections in source order.
             Self::Vehicle(boat) => {
-                // A saved UUID/position may still be waiting for its holder.
-                // Give normal restoration its grace period before teleport.
-                if boat.mob_seats().count() > 1
-                    || boat.leash.is_some_and(|link| link.holder.is_none())
-                {
+                if boat.driver_seats().next().is_some() && boat.mob_seats().count() > 1 {
                     return false;
                 }
                 boat.occupant.is_none()
@@ -134,6 +131,15 @@ struct PendingObject {
     token: Weak<()>,
 }
 
+impl PendingObject {
+    fn riders(&self) -> impl Iterator<Item = &Mob> {
+        self.passenger
+            .as_deref()
+            .into_iter()
+            .chain(self.value.riders())
+    }
+}
+
 type Manifest = Arc<Mutex<HashMap<[u8; 16], PendingObject>>>;
 
 #[derive(Default)]
@@ -142,9 +148,13 @@ pub(super) struct Objects(Manifest);
 impl Objects {
     pub(super) fn snapshot_riders(&self, groups: &mut Vec<Arc<Vec<Mob>>>) {
         let pending = self.0.lock().unwrap();
-        for rider in pending.values().filter_map(|p| p.passenger.as_deref()) {
-            // Store::boats will fold the matched pair into Passengers.
-            groups.push(Arc::new(vec![rider.clone()]));
+        for record in pending.values() {
+            if let Object::VehicleTree(_, tree) = record.value.as_ref() {
+                groups.push(tree.clone());
+            }
+            if let Some(rider) = &record.passenger {
+                groups.push(Arc::new(vec![rider.as_ref().clone()]));
+            }
         }
     }
 
@@ -153,7 +163,7 @@ impl Objects {
         Some(
             pending
                 .values()
-                .any(|p| p.passenger.as_deref().is_some_and(|mob| incoming(mob.uuid))),
+                .any(|p| p.riders().any(|mob| incoming(mob.uuid))),
         )
     }
 }
@@ -166,12 +176,19 @@ pub(in crate::play::world) struct Delivery {
 }
 
 impl Object {
+    fn riders(&self) -> std::slice::Iter<'_, Mob> {
+        match self {
+            Self::VehicleTree(_, tree) => tree.iter(),
+            _ => [].iter(),
+        }
+    }
+
     fn subject(&self) -> Subject<'_> {
         match self {
             Self::Bullet(v) => v.subject(),
             Self::Tnt(v) => v.subject(),
             Self::Falling(v) => v.subject(),
-            Self::Vehicle(v) => v.subject(),
+            Self::Vehicle(v) | Self::VehicleTree(v, _) => v.subject(),
             Self::Stand(v) => v.subject(),
         }
     }
@@ -195,7 +212,7 @@ impl Object {
                 next.save()?;
                 Self::Falling(next)
             }
-            Self::Vehicle(v) => {
+            Self::Vehicle(v) | Self::VehicleTree(v, _) => {
                 let mut vehicle = v.in_level(id, pose);
                 if vehicle.is_cart() {
                     vehicle.portal_cooldown = cart_portal_cooldown(vehicle.portal_cooldown);
@@ -256,6 +273,24 @@ fn minecart_portal_handoff_keeps_cargo_and_uses_vehicle_cooldown() -> io::Result
     Ok(())
 }
 
+#[test]
+fn mob_only_boat_accepts_two_live_seats() -> io::Result<()> {
+    let pose = EntityPose::default();
+    let mut boat = Boat::new(1, [1; 16], "minecraft:oak_boat", pose);
+    let mut first = Mob::new(2, Kind::Cow, pose, false)?;
+    let mut rear = Mob::new(3, Kind::Villager, pose, false)?;
+    boat.link_java_rider(&mut first, 0);
+    boat.link_java_rider(&mut rear, 1);
+    assert!(boat.subject().allowed());
+    assert_eq!(
+        boat.mob_seats().map(|(id, _)| *id).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert_eq!(first.brain.cart, Some(1));
+    assert_eq!(rear.brain.cart, Some(1));
+    Ok(())
+}
+
 impl Routes {
     pub(in crate::play::world::mobs) fn checkpoint_objects(
         &self,
@@ -267,7 +302,7 @@ impl Routes {
                 Object::Bullet(v) => out.bullets.push(v.clone()),
                 Object::Tnt(v) => out.tnt.push(*v),
                 Object::Falling(v) => out.falls.push(Arc::new(vec![v.clone()])),
-                Object::Vehicle(v) => out.boats.push(v.clone()),
+                Object::Vehicle(v) | Object::VehicleTree(v, _) => out.boats.push(v.clone()),
                 Object::Stand(v) => out.stands.push(v.clone()),
             }
         }
@@ -301,8 +336,10 @@ impl Simulation {
         // links and follow the normal HOLDER_GONE path on their next tick.
         let mut staged = Vec::new();
         let accepted = self.detach(request, group, |value, passenger| {
-            let Object::Vehicle(boat) = value else {
-                return false;
+            let (boat, tree) = match value {
+                Object::Vehicle(boat) => (boat, None),
+                Object::VehicleTree(boat, tree) => (boat, Some(Arc::make_mut(tree))),
+                _ => return false,
             };
             let mut release = |pos| {
                 let Ok(item) = crate::player_data::Item::new("minecraft:lead", 1) else {
@@ -322,6 +359,13 @@ impl Simulation {
                 && !release(mob.pose.pos)
             {
                 return false;
+            }
+            if let Some(tree) = tree {
+                for mob in tree {
+                    if mob.leash.take().is_some() && !release(mob.pose.pos) {
+                        return false;
+                    }
+                }
             }
             true
         });
@@ -346,38 +390,48 @@ impl Simulation {
         let uuid = request.uuid;
         let mut riders = None;
         let mut passenger = None;
+        let mut value = group[index].object();
         if let Subject::Vehicle(cart) = group[index].subject()
-            && let Some((id, actor)) = cart.occupant.as_deref()
+            && cart.mob_seats().next().is_some()
         {
-            // Source publication already owns the cart list. Never wait
-            // on a lock that is normally acquired before that list.
+            // Source publication already holds the vehicle list.
             let Ok(state) = self.state.try_lock() else {
                 return false;
             };
-            let passenger_key = actor.pose.chunk();
-            if !self
-                .owner
-                .upgrade()
-                .is_some_and(|live| live.owns(passenger_key))
-            {
+            let Some(live) = self.owner.upgrade() else {
                 return false;
-            }
-            let Some(mob) = state.by_chunk.get(&passenger_key).and_then(|group| {
-                group.iter().find(|mob| {
+            };
+            let mut tree = Vec::new();
+            for (id, actor) in cart.mob_seats() {
+                let key = actor.pose.chunk();
+                if !live.owns(key) {
+                    return false;
+                }
+                let Some(group) = state.by_chunk.get(&key) else {
+                    return false;
+                };
+                let Some(mob) = group.iter().find(|mob| {
                     mob.id == *id
                         && mob.uuid == actor.uuid
                         && mob.pose == actor.pose
                         && mob.brain.mob_mount.is_none()
-                        && mob.mob_passenger().is_none()
-                        && transferable_with_cart(mob, Some(cart.id))
-                })
-            }) else {
-                return false;
-            };
-            passenger = Some(Arc::new(mob.clone()));
+                }) else {
+                    return false;
+                };
+                if !collect_mob_tree(mob, group, &mut tree, Some(cart.id)) {
+                    return false;
+                }
+            }
+            if cart.driver_seats().next().is_some() {
+                let [mob] = tree.as_slice() else {
+                    return false;
+                };
+                passenger = Some(Arc::new(mob.clone()));
+            } else {
+                value = Object::VehicleTree(cart.clone(), Arc::new(tree));
+            }
             riders = Some(state);
         }
-        let mut value = group[index].object();
         if !prepare(&mut value, &mut passenger) {
             return false;
         }
@@ -386,7 +440,12 @@ impl Simulation {
         if manifest.contains_key(&uuid) {
             return false;
         }
-        let rider = passenger.as_ref().map(|mob| (mob.pose.chunk(), mob.id));
+        let detached: Vec<_> = passenger
+            .as_deref()
+            .into_iter()
+            .chain(value.riders())
+            .map(|mob| (mob.pose.chunk(), mob.id))
+            .collect();
         let value = Arc::new(value);
         if let Object::Vehicle(boat) = value.as_ref()
             && boat.driver_seats().next().is_some()
@@ -422,11 +481,13 @@ impl Simulation {
                 return false;
             }
         }
-        if let (Some(mut state), Some((key, id))) = (riders, rider) {
-            let occupants = state.by_chunk.get_mut(&key).unwrap();
-            Arc::make_mut(occupants).retain(|mob| mob.id != id);
-            if occupants.is_empty() {
-                state.by_chunk.remove(&key);
+        if let Some(mut state) = riders {
+            for (key, id) in detached {
+                let occupants = state.by_chunk.get_mut(&key).unwrap();
+                Arc::make_mut(occupants).retain(|mob| mob.id != id);
+                if occupants.is_empty() {
+                    state.by_chunk.remove(&key);
+                }
             }
         }
         group.remove(index);
@@ -453,10 +514,7 @@ impl Simulation {
                 {
                     return false;
                 }
-                if p.passenger
-                    .as_ref()
-                    .is_some_and(|m| !live.owns(m.pose.chunk()))
-                {
+                if p.riders().any(|mob| !live.owns(mob.pose.chunk())) {
                     return false;
                 }
                 if p.driver.is_some() {
@@ -503,6 +561,14 @@ impl Simulation {
                         state.insert(Arc::unwrap_or_clone(mob));
                     }
                     boats.entry(key).or_default().push(v);
+                }
+                Object::VehicleTree(boat, tree) => {
+                    let mut state = self.state.lock().unwrap();
+                    let mut boats = self.boats.lock().unwrap();
+                    for rider in Arc::unwrap_or_clone(tree) {
+                        state.insert(rider);
+                    }
+                    boats.entry(key).or_default().push(boat);
                 }
                 Object::Falling(v) => {
                     Arc::make_mut(self.falls.lock().unwrap().entry(key).or_default()).push(v)
@@ -565,6 +631,50 @@ impl World {
         } else {
             None
         };
+        if let Object::VehicleTree(source_cart, originals) = value.as_ref() {
+            let Object::Vehicle(mut cart) = dest else {
+                return Ok(());
+            };
+            let paired = source_cart.mob_seats().count() == 2;
+            let (sin, cos) =
+                crate::physics::sin_cos_degrees(pose.rotation[0] - source_cart.pose.rotation[0]);
+            let (sin, cos) = (f64::from(sin), f64::from(cos));
+            let mut tree = Vec::with_capacity(originals.len());
+            for original in originals.iter() {
+                let mut rider = restore_mob(sim, original, &departure)?;
+                rotate_passenger(
+                    sim,
+                    &departure,
+                    &mut rider,
+                    source_cart.pose.rotation[0],
+                    pose.rotation[0],
+                );
+                if let Some(seat) = source_cart
+                    .mob_seats()
+                    .position(|(id, _)| *id == original.id)
+                {
+                    if paired {
+                        let [x, y, z] = original.pose.pos;
+                        let [old_x, old_y, old_z] = source_cart.pose.pos;
+                        let (dx, dz) = (x - old_x, z - old_z);
+                        rider.pose.pos = [
+                            pose.pos[0] + dx * cos - dz * sin,
+                            pose.pos[1] + y - old_y,
+                            pose.pos[2] + dx * sin + dz * cos,
+                        ];
+                        rider.pose.motion = [0.; 3];
+                        rider.pose.grounded = false;
+                        rider.fall_distance = 0.;
+                        cart.link_java_rider(&mut rider, seat);
+                    } else {
+                        cart.seat_mob(&mut rider);
+                    }
+                }
+                tree.push(rider);
+            }
+            restore_mob_seats(originals, &mut tree);
+            dest = Object::VehicleTree(cart, Arc::new(tree));
+        }
         let request = Arrival::Object(Box::new(Delivery {
             source,
             dest,
@@ -585,8 +695,12 @@ impl Delivery {
         let (_, uuid, pose) = self.dest.subject().identity();
         let key = pose.chunk();
         let mut residents = None;
-        if let Some(rider) = &self.passenger {
-            if !sim.owner.upgrade()?.owns(rider.pose.chunk()) || !game::allowed(rider.pose.pos) {
+        let riders = || self.passenger.iter().chain(self.dest.riders());
+        if riders().next().is_some() {
+            let live = sim.owner.upgrade()?;
+            if riders()
+                .any(|rider| !live.owns(rider.pose.chunk()) || !game::allowed(rider.pose.pos))
+            {
                 return None;
             }
             let Ok(state) = sim.state.try_lock() else {
@@ -595,22 +709,23 @@ impl Delivery {
             let Ok(away) = sim.portals.pending.try_lock() else {
                 return Some(false);
             };
+            let incoming = |id| riders().any(|rider| rider.uuid == id);
             if state
                 .by_chunk
                 .values()
-                .any(|g| g.iter().any(|m| m.uuid == rider.uuid))
+                .any(|g| g.iter().any(|m| incoming(m.uuid)))
                 || state
                     .parked
                     .values()
-                    .any(|m| m.contains(rider.uuid) || m.uuid() == uuid)
+                    .any(|m| riders().any(|rider| m.contains(rider.uuid)) || m.uuid() == uuid)
                 || away
                     .values()
-                    .any(|p| p.source.iter().any(|m| m.uuid == rider.uuid))
+                    .any(|p| p.source.iter().any(|m| incoming(m.uuid)))
             {
                 return None;
             }
             if !Arc::ptr_eq(&self.source, &sim.portals.objects.0) {
-                match sim.portals.objects.contains_rider(|id| id == rider.uuid) {
+                match sim.portals.objects.contains_rider(incoming) {
                     None => return Some(false),
                     Some(true) => return None,
                     Some(false) => {}
@@ -642,8 +757,10 @@ impl Delivery {
                 }
                 Some(checkpoints.try_transfer(|| {
                     ($push)(list.entry(key).or_default(), $v.clone());
-                    if let (Some(state), Some(mob)) = (&mut residents, &self.passenger) {
-                        state.insert(mob.clone());
+                    if let Some(state) = &mut residents {
+                        for mob in riders() {
+                            state.insert(mob.clone());
+                        }
                     }
                     source.remove(&uuid);
                 }))
@@ -653,7 +770,7 @@ impl Delivery {
             Object::Bullet(v) => place!(bullets, v, Vec::push),
             Object::Tnt(v) => place!(tnt, v, Vec::push),
             Object::Stand(v) => place!(stands, v, Vec::push),
-            Object::Vehicle(v) => place!(boats, v, Vec::push),
+            Object::Vehicle(v) | Object::VehicleTree(v, _) => place!(boats, v, Vec::push),
             Object::Falling(v) => place!(falls, v, |g: &mut Arc<Vec<Falling>>, v| Arc::make_mut(g)
                 .push(v)),
         }

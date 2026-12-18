@@ -1,4 +1,4 @@
-//! LivingEntity.hurtServer for unequipped mobs.
+//! LivingEntity.hurtServer for mobs.
 use super::{Kind, Mob};
 use crate::effects::Kind as Effect;
 use crate::random::RandomSource;
@@ -26,6 +26,60 @@ fn stronger_hits_charge_only_the_mob_damage_delta() -> std::io::Result<()> {
     assert!(mob.hurt(2., [0., 0.], None));
     assert_eq!(mob.health, initial_health - 5.);
     assert_eq!(mob.damage_cooldown, 20);
+    Ok(())
+}
+
+#[test]
+fn generic_kill_ignores_the_previous_mob_hit() -> std::io::Result<()> {
+    let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    assert!(mob.hurt(6., [0.; 2], None));
+    assert!(!mob.command_damage(4., "minecraft:generic", None, None));
+    assert!(mob.command_damage(4., "minecraft:generic_kill", None, None));
+    assert_eq!(mob.health, 0.);
+    assert_eq!(mob.damage_type, "minecraft:generic_kill");
+    Ok(())
+}
+
+#[test]
+fn equipped_mob_protection_applies_with_a_twenty_point_cap() -> std::io::Result<()> {
+    use crate::nbt::Tag;
+    use crate::player_data::Item;
+
+    let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    let mut helmet = Item::new("minecraft:diamond_helmet", 1)?;
+    helmet.set_exact_levels(
+        "minecraft:enchantments",
+        [("minecraft:protection", Tag::Int(4))]
+            .into_iter()
+            .collect(),
+    );
+    mob.plugin_equipment.get_or_insert_with(Default::default)[5] = Some(Some(helmet.clone()));
+    assert!(mob.hurt(5., [0.; 2], None));
+    assert!((mob.health - 5.8).abs() < 1e-5);
+
+    let mut horse = Mob::new(2, Kind::Horse, Default::default(), false)?;
+    let mut body = Item::new("minecraft:iron_horse_armor", 1)?;
+    body.set_exact_levels(
+        "minecraft:enchantments",
+        [("minecraft:protection", Tag::Int(4))]
+            .into_iter()
+            .collect(),
+    );
+    horse.horse.armor = Some(body);
+    assert!((horse.after_armor_protection("minecraft:generic", 5.) - 4.2).abs() < 1e-5);
+
+    helmet.set_exact_levels(
+        "minecraft:enchantments",
+        [("minecraft:protection", Tag::Int(30))]
+            .into_iter()
+            .collect(),
+    );
+    mob.plugin_equipment.as_mut().unwrap()[5] = Some(Some(helmet));
+    assert!((mob.after_armor_protection("minecraft:generic", 10.) - 2.).abs() < 1e-5);
+    assert_eq!(
+        mob.after_armor_protection("minecraft:generic_kill", 10.),
+        10.
+    );
     Ok(())
 }
 
@@ -572,7 +626,8 @@ impl Mob {
         };
         // Paper subtracts the previous raw hit before armor. A stronger hit
         // during the first half does not restart the timer or knock back again.
-        let partial = self.damage_cooldown > COOLDOWN / 2;
+        let partial =
+            self.damage_cooldown > COOLDOWN / 2 && !crate::armor::tags::bypasses_cooldown(cause);
         let mut cost = damage;
         if partial {
             if damage <= self.last_damage {
@@ -625,7 +680,7 @@ impl Mob {
         // LivingEntity applies Resistance before witch magic resistance,
         // then spends absorption. None of those reductions alter lastHurt.
         cost = crate::armor::resist(cause, cost, self.effects.level(Effect::Resistance));
-        cost = self.gear.after_trial_protection(cause, cost);
+        cost = self.after_armor_protection(cause, cost);
         if self.kind == Kind::Witch
             && matches!(
                 cause,

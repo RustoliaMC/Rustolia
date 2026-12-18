@@ -52,7 +52,12 @@ mod conduit;
 pub(crate) use conduit::CONDUIT;
 mod sign;
 mod spawner;
-mod spawns;
+mod spawns {
+    // Spawn checks use the scheduler status returned by ChunkData::stage.
+    use crate::holder::ChunkStatus;
+
+    include!("chunk/spawns.rs");
+}
 pub(crate) mod trial;
 pub(crate) mod vault;
 mod volume;
@@ -66,7 +71,7 @@ pub use section::{BlockState, ChunkSection};
 pub use sign::{HANGING_SIGN, SIGN, Sign, SignText};
 pub(crate) use spawner::Spawner;
 
-use crate::holder::ChunkStatus;
+use crate::holder::ChunkStatus as HolderChunkStatus;
 use crate::nbt::{Compound, NbtString, Tag};
 use crate::region::ChunkPos;
 use std::collections::BTreeMap;
@@ -156,6 +161,48 @@ fn field_int(fields: &Compound, name: &'static str) -> Result<i32, ChunkError> {
         Some(&Tag::Byte(value)) => Ok(i32::from(value)),
         Some(&Tag::Long(value)) => i32::try_from(value).map_err(|_| ChunkError::InvalidField(name)),
         _ => Err(ChunkError::InvalidField(name)),
+    }
+}
+
+/// Ordered stages represented by the chunk's persisted generation status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChunkStatus {
+    Empty,
+    StructureStarts,
+    StructureReferences,
+    Biomes,
+    Noise,
+    Surface,
+    Carvers,
+    Features,
+    InitializeLight,
+    Light,
+    Spawn,
+    Full,
+}
+
+impl ChunkStatus {
+    pub fn parse(status: &str) -> Option<Self> {
+        Some(match status.strip_prefix("minecraft:").unwrap_or(status) {
+            "empty" => Self::Empty,
+            "structure_starts" => Self::StructureStarts,
+            "structure_references" => Self::StructureReferences,
+            "biomes" => Self::Biomes,
+            "noise" => Self::Noise,
+            "surface" => Self::Surface,
+            // The merged terrain stage ends at the former carvers stage.
+            "carvers" | "terrain" => Self::Carvers,
+            "features" => Self::Features,
+            "initialize_light" => Self::InitializeLight,
+            "light" => Self::Light,
+            "spawn" => Self::Spawn,
+            "full" => Self::Full,
+            _ => return None,
+        })
+    }
+
+    pub fn is_at_least(self, min: Self) -> bool {
+        self >= min
     }
 }
 
@@ -312,8 +359,13 @@ impl ChunkData {
         &self.status
     }
 
-    pub fn stage(&self) -> Option<ChunkStatus> {
-        use ChunkStatus::*;
+    /// Return the generation status, treating unknown values as empty.
+    pub fn parsed_status(&self) -> ChunkStatus {
+        ChunkStatus::parse(&self.status.to_string_lossy()).unwrap_or(ChunkStatus::Empty)
+    }
+
+    pub fn stage(&self) -> Option<HolderChunkStatus> {
+        use HolderChunkStatus::*;
         let name = self.status.to_string_lossy();
         Some(match name.strip_prefix("minecraft:").unwrap_or(&name) {
             "empty" => Empty,
@@ -594,5 +646,58 @@ impl ChunkData {
         Ok(Some(
             i32::try_from(absolute).map_err(|_| ChunkError::InvalidHeight)?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_status_orders_generation_stages_and_preserves_raw_names() {
+        use ChunkStatus::*;
+        let stages = [
+            ("empty", Empty),
+            ("structure_starts", StructureStarts),
+            ("structure_references", StructureReferences),
+            ("biomes", Biomes),
+            ("noise", Noise),
+            ("surface", Surface),
+            ("carvers", Carvers),
+            ("features", Features),
+            ("initialize_light", InitializeLight),
+            ("light", Light),
+            ("spawn", Spawn),
+            ("full", Full),
+        ];
+        for (index, (name, status)) in stages.into_iter().enumerate() {
+            assert_eq!(ChunkStatus::parse(name), Some(status));
+            assert_eq!(
+                ChunkStatus::parse(&format!("minecraft:{name}")),
+                Some(status)
+            );
+            for (min_index, (_, min)) in stages.into_iter().enumerate() {
+                assert_eq!(status.is_at_least(min), index >= min_index);
+            }
+        }
+        assert_eq!(ChunkStatus::parse("mod:full"), None);
+        for (name, status) in [
+            ("mod:full", Empty),
+            ("terrain", Carvers),
+            ("carvers", Carvers),
+        ] {
+            let fields: Compound = [
+                ("DataVersion", Tag::Int(DATA_VERSION)),
+                ("xPos", Tag::Int(0)),
+                ("yPos", Tag::Int(0)),
+                ("zPos", Tag::Int(0)),
+                ("Status", Tag::String(name.into())),
+            ]
+            .into_iter()
+            .collect();
+            let chunk = ChunkData::from_nbt(fields.clone()).unwrap();
+            assert_eq!(chunk.parsed_status(), status);
+            assert_eq!(chunk.into_nbt(), fields);
+        }
     }
 }
