@@ -545,9 +545,9 @@ impl Simulation {
             hold: Hold::acquire(&world, origin)?,
             id: actor.id(),
             uuid: actor.uuid(),
-            rider: match actor {
-                Actor::Mob(mob) => mob.mob_passenger(),
-                Actor::Item(_) | Actor::Orb(_) | Actor::Projectile(..) | Actor::Object(..) => None,
+            riders: match actor {
+                Actor::Mob(mob) => mob_seats(mob),
+                _ => [None; 2],
             },
             pos: actor.pose().pos,
             entry,

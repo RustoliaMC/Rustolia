@@ -22,6 +22,12 @@ const VELOCITY_REQUIRED: &str = "This server requires you to connect with Veloci
 const BUNGEE_REQUIRED: &str =
     "If you wish to use IP forwarding, please enable it in your BungeeCord config as well!";
 const VELOCITY_SECRET_ENV: &str = "PAPER_VELOCITY_SECRET";
+const VELOCITY_SECRET_REQUIRED: &str = "Velocity forwarding is enabled but no secret is configured (proxies.velocity.secret or PAPER_VELOCITY_SECRET)";
+const BUNGEEGUARD_TOKEN: &str = "bungeeguard-token";
+
+fn missing_velocity_secret() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, VELOCITY_SECRET_REQUIRED)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum ProxyForwarding {
@@ -103,7 +109,7 @@ fn read_yaml<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
 
 impl ProxyForwarding {
     /// Load proxy settings without rewriting either configuration file.
-    /// A configured Velocity secret takes precedence over legacy forwarding.
+    /// Enabled Velocity forwarding takes precedence over legacy forwarding.
     pub fn load(server_root: &Path) -> io::Result<Self> {
         let environment_secret = std::env::var(VELOCITY_SECRET_ENV).ok();
         Self::load_with_secret(server_root, environment_secret)
@@ -119,12 +125,13 @@ impl ProxyForwarding {
             let secret = environment_secret
                 .filter(|secret| !secret.is_empty())
                 .unwrap_or(velocity.secret);
-            if !secret.is_empty() {
-                return Ok(Self::Velocity {
-                    secret,
-                    online_mode: velocity.online_mode,
-                });
+            if secret.is_empty() {
+                return Err(missing_velocity_secret());
             }
+            return Ok(Self::Velocity {
+                secret,
+                online_mode: velocity.online_mode,
+            });
         }
 
         let spigot: SpigotConfig = read_yaml(&server_root.join("spigot.yml"))?;
@@ -146,6 +153,7 @@ impl ProxyForwarding {
     ) -> io::Result<Option<ForwardedLogin>> {
         let result = match self {
             Self::None => return Ok(None),
+            Self::Velocity { secret, .. } if secret.is_empty() => Err(missing_velocity_secret()),
             Self::Velocity { secret, .. } => {
                 let mut id = [0; 4];
                 getrandom::fill(&mut id).map_err(io::Error::other)?;
@@ -326,10 +334,12 @@ pub fn parse_bungeecord(server_address: &str, login_name: &str) -> io::Result<Fo
     }
     let address = parse_ip(address).ok_or_else(|| invalid(BUNGEE_REQUIRED))?;
     let id = parse_undashed_uuid(uuid).ok_or_else(|| invalid(BUNGEE_REQUIRED))?;
-    let properties = match properties {
+    let mut properties: Vec<ProfileProperty> = match properties {
         Some(json) => serde_json::from_str(json).map_err(|_| invalid(BUNGEE_REQUIRED))?,
         None => Vec::new(),
     };
+    // Guard tokens belong to the forwarding handshake, never the player profile.
+    properties.retain(|property| property.name != BUNGEEGUARD_TOKEN);
     Ok(ForwardedLogin {
         address,
         profile: AuthenticatedProfile {
@@ -552,6 +562,20 @@ mod tests {
     }
 
     #[test]
+    fn bungeecord_strips_all_guard_tokens_from_forwarded_profiles() {
+        let json = r#"[{"name":"bungeeguard-token","value":"first"},
+                       {"name":"textures","value":"dGV4dHVyZQ==","signature":"c2lnbmF0dXJl"},
+                       {"name":"bungeeguard-token","value":"second","signature":"signed"}]"#;
+        let address = format!("{HOST}\x00192.0.2.10\x00{UUID}\x00{json}");
+        let mut connection = Connection::new(Cursor::new(Vec::new()));
+        let forwarded = ProxyForwarding::BungeeCord
+            .forward_login(&mut connection, &address, NAME)
+            .unwrap()
+            .unwrap();
+        assert_eq!(forwarded.profile.properties, vec![textures()]);
+    }
+
+    #[test]
     fn bungeecord_rejects_malformed_handshakes() {
         for address in [
             HOST.to_owned(),
@@ -596,16 +620,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert!(ProxyForwarding::load_with_secret(root, None).unwrap() == ProxyForwarding::None);
+        write_paper_config(root, "proxies: { velocity: { enabled: false } }\n");
         fs::write(root.join("spigot.yml"), "settings: { bungeecord: true }\n").unwrap();
         assert!(
             ProxyForwarding::load_with_secret(root, Some("ignored".into())).unwrap()
                 == ProxyForwarding::BungeeCord
         );
 
-        write_paper_config(root, "proxies: { velocity: { enabled: true } }\n");
-        assert!(
-            ProxyForwarding::load_with_secret(root, None).unwrap() == ProxyForwarding::BungeeCord
-        );
         write_paper_config(
             root,
             "proxies:\n  velocity:\n    enabled: true\n    online-mode: false\n    secret: 'file # secret'\n",
@@ -617,6 +638,41 @@ mod tests {
                     online_mode: false,
                 }
         );
+    }
+
+    #[test]
+    fn enabled_velocity_requires_a_secret_even_with_legacy_forwarding_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_paper_config(
+            root,
+            "proxies: { velocity: { enabled: true, secret: '' } }\n",
+        );
+        let spigot = root.join("spigot.yml");
+        fs::write(&spigot, "settings: { bungeecord: true }\n").unwrap();
+        for legacy in [true, false] {
+            if !legacy {
+                fs::remove_file(&spigot).unwrap();
+            }
+            for environment_secret in [None, Some(String::new())] {
+                let error = ProxyForwarding::load_with_secret(root, environment_secret)
+                    .err()
+                    .unwrap();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(error.to_string(), VELOCITY_SECRET_REQUIRED);
+            }
+        }
+        let mut connection = Connection::new(Cursor::new(Vec::new()));
+        let error = ProxyForwarding::Velocity {
+            secret: String::new(),
+            online_mode: true,
+        }
+        .forward_login(&mut connection, HOST, NAME)
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let mut stream = connection.into_inner();
+        stream.set_position(0);
+        assert_eq!(Connection::new(stream).receive().unwrap().id, 0);
     }
 
     #[test]

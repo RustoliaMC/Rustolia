@@ -178,39 +178,38 @@ impl Gear {
         self.trial = Some(TrialGear { hand, armor });
         Ok(())
     }
+}
 
-    /// All trial armor carries protection IV, fire protection IV and
-    /// projectile protection IV. Fireballs belong to both specialist tags.
-    pub(in crate::mobs) fn after_trial_protection(self, cause: &str, damage: f32) -> f32 {
-        let Some(gear) = self.trial else {
-            return damage;
-        };
-        if matches!(
-            cause,
-            "minecraft:out_of_world" | "minecraft:generic_kill" | "minecraft:sonic_boom"
-        ) {
+impl Mob {
+    pub(in crate::mobs) fn after_armor_protection(&self, cause: &str, damage: f32) -> f32 {
+        use crate::armor::tags;
+
+        if damage <= 0. || tags::bypasses_protection(cause) {
             return damage;
         }
-        let count = [2, 3]
-            .into_iter()
-            .filter(|&slot| gear.armor(slot) && self.pieces[slot].is_some())
-            .count();
-        let points = match cause {
-            "minecraft:unattributed_fireball" | "minecraft:fireball" => 20,
-            "minecraft:in_fire"
-            | "minecraft:campfire"
-            | "minecraft:on_fire"
-            | "minecraft:lava"
-            | "minecraft:hot_floor"
-            | "minecraft:sulfur_cube_hot"
-            | "minecraft:arrow"
-            | "minecraft:trident"
-            | "minecraft:mob_projectile"
-            | "minecraft:wither_skull"
-            | "minecraft:thrown"
-            | "minecraft:wind_charge" => 12,
-            _ => 4,
-        };
-        damage * (1. - (count * points).min(20) as f32 / 25.)
+        let modifiers = [
+            (tags::is_fire(cause), "minecraft:fire_protection", 2),
+            (tags::is_fall(cause), "minecraft:feather_falling", 3),
+            (tags::is_explosion(cause), "minecraft:blast_protection", 2),
+            (
+                tags::is_projectile(cause),
+                "minecraft:projectile_protection",
+                2,
+            ),
+        ];
+        let body = self.wolf.armor.as_ref().or(self.horse.armor.as_ref());
+        let points: i32 = (2..=5)
+            .filter_map(|slot| self.equipped_item(slot))
+            .chain(body.cloned())
+            .map(|item| {
+                i32::from(item.enchantment("minecraft:protection"))
+                    + modifiers
+                        .iter()
+                        .filter(|(applies, _, _)| *applies)
+                        .map(|(_, name, weight)| weight * i32::from(item.enchantment(name)))
+                        .sum::<i32>()
+            })
+            .sum();
+        damage * (1. - points.clamp(0, 20) as f32 / 25.)
     }
 }

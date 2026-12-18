@@ -2,6 +2,7 @@
 use super::{Kind, Mob};
 use crate::config::EntityCollisionMode;
 use crate::region::ChunkPos;
+use crate::registry::CollisionBox;
 use std::collections::HashMap;
 
 const LIMIT: i32 = 8; // Paper maxEntityCollisions
@@ -40,14 +41,31 @@ fn push(source: &mut Mob, other: &mut Mob) {
     }
 }
 
+pub(crate) fn cramming_limit(max: i32) -> Option<usize> {
+    usize::try_from(max).ok().filter(|&limit| limit > 0)
+}
+
+pub(crate) fn cramming_candidate(mob: &Mob) -> bool {
+    mob.health > 0.
+        && !mob.invulnerable
+        && mob.brain.cart.is_none()
+        && mob.brain.mob_mount.is_none()
+        && !mob.warden.as_ref().is_some_and(|w| w.buried())
+        && mob.kind != Kind::Shulker
+        && !mob.brain.climbing
+}
+
 pub(crate) fn push_groups(
     groups: &mut HashMap<ChunkPos, Vec<Mob>>,
     mode: EntityCollisionMode,
     spawned_entities_have_no_collision: bool,
+    max_cramming: i32,
     ticking: impl Fn(ChunkPos) -> bool,
-) {
+    other_overlaps: impl Fn(ChunkPos, CollisionBox, usize) -> usize,
+    mut crammed: impl FnMut(&mut Mob, u32) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     if mode != EntityCollisionMode::Vanilla {
-        return;
+        return Ok(());
     }
     let mut mobs: Vec<_> = groups
         .iter_mut()
@@ -63,19 +81,18 @@ pub(crate) fn push_groups(
                 && !(spawned_entities_have_no_collision && m.from_spawner)
         })
         .collect();
-    if mobs.len() < 2 {
-        return;
+    if mobs.is_empty() {
+        return Ok(());
     }
     mobs.sort_unstable_by_key(|m| m.id);
-    let max_radius = if mobs.iter().any(|m| m.kind == Kind::Giant) {
-        Kind::Giant.dimensions()[0] * 0.5
-    } else if mobs.iter().any(|m| m.kind == Kind::Ravager) {
-        Kind::Ravager.dimensions()[0] * 0.5
-    } else if mobs.iter().any(|m| m.kind == Kind::Spider) {
-        Kind::Spider.dimensions()[0] * 0.5
-    } else {
-        Kind::Cow.dimensions()[0] * 0.5
-    };
+    let max_radius = mobs
+        .iter()
+        .map(|mob| mob.dimensions()[0] * 0.5)
+        .fold(0., f64::max);
+    let max_height = mobs
+        .iter()
+        .map(|mob| mob.dimensions()[1])
+        .fold(0., f64::max);
     let mut bins = HashMap::<_, Vec<usize>>::new();
     let mut bounds = Vec::with_capacity(mobs.len());
     for (i, mob) in mobs.iter().enumerate() {
@@ -99,9 +116,10 @@ pub(crate) fn push_groups(
                 .push(i);
         }
     }
+    let limit = cramming_limit(max_cramming);
+    let pushable: Vec<_> = mobs.iter().map(|mob| !mob.invulnerable).collect();
     for i in 0..mobs.len() {
         let pos = mobs[i].pose.pos;
-        let [_, y, _] = cell(pos, 1.);
         let packed = dense
             .get(&cell(pos, subdivisions))
             .filter(|v| v.len() > LIMIT as usize);
@@ -110,8 +128,31 @@ pub(crate) fn push_groups(
             (bounds[i].min[axis] - max_radius).floor() as i32
                 ..=(bounds[i].max[axis] + max_radius).floor() as i32
         };
+        let y_min = ((bounds[i].min[1] - max_height) * 0.5).floor() as i32;
+        let y_max = (bounds[i].max[1] * 0.5).floor() as i32;
         let adjacent = span(2)
-            .flat_map(|cz| span(0).flat_map(move |cx| (y - 1..=y + 1).map(move |cy| [cx, cy, cz])));
+            .flat_map(|cz| span(0).flat_map(move |cx| (y_min..=y_max).map(move |cy| [cx, cy, cz])));
+        if let Some(limit) = limit
+            && pushable[i]
+        {
+            let overlaps = adjacent
+                .clone()
+                .filter_map(|key| bins.get(&key))
+                .flatten()
+                .filter(|&&j| i != j && pushable[j] && bounds[i].intersects_entity(&bounds[j]))
+                .take(limit)
+                .count();
+            if overlaps == limit
+                || other_overlaps(mobs[i].pose.chunk(), bounds[i], limit - overlaps)
+                    >= limit - overlaps
+            {
+                let mob = &mut mobs[i];
+                let previous = mob.damage_sequence;
+                if mob.hazard(6., "minecraft:cramming") {
+                    crammed(mob, previous)?;
+                }
+            }
+        }
         let nearby = adjacent.filter_map(|key| bins.get(&key));
         let candidates = packed
             .into_iter()
@@ -137,4 +178,39 @@ pub(crate) fn push_groups(
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn cramming_counts_overlaps_before_the_push_limit() -> std::io::Result<()> {
+    for (limit, neighbors, health) in [(24, 23, 10.), (24, 24, 4.), (24, 25, 4.), (0, 25, 10.)] {
+        let key = ChunkPos::new(0, 0);
+        let mut group: Vec<_> = (1..=neighbors + 1)
+            .map(|id| Mob::with_uuid(id, [id as u8; 16], Kind::Cow, Default::default(), false))
+            .collect();
+        let mut exempt = group[0].clone();
+        exempt.id = 100;
+        exempt.invulnerable = true;
+        let mut rider = group[0].clone();
+        rider.id = 101;
+        rider.brain.mob_mount = Some(100);
+        group.extend([exempt, rider]);
+        let mut groups = HashMap::from([(key, group)]);
+        push_groups(
+            &mut groups,
+            EntityCollisionMode::Vanilla,
+            false,
+            limit,
+            |_| true,
+            |_, _, _| 0,
+            |_, _| Ok(()),
+        )?;
+        for mob in &groups[&key] {
+            assert_eq!(mob.health, if mob.id >= 100 { 10. } else { health });
+            if mob.health == 4. {
+                assert_eq!(mob.damage_type, "minecraft:cramming");
+            }
+        }
+    }
+    Ok(())
 }

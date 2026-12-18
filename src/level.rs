@@ -257,3 +257,54 @@ impl Drop for TempFile {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::DATA_VERSION;
+    use crate::nbt::Tag;
+
+    #[test]
+    fn level_dat_round_trip_preserves_vanilla_fields_and_unknown_tags() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("level.dat");
+        let double = |value: f64| Tag::Double(value.to_bits());
+        let version = [("Id", Tag::Int(DATA_VERSION))].into_iter().collect();
+        let data = [
+            ("version", Tag::Int(ANVIL_VERSION)),
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Version", Tag::Compound(version)),
+            ("Time", Tag::Long(5_000_000_001)),
+            ("DayTime", Tag::Long(-25_001)),
+            ("raining", Tag::Byte(1)),
+            ("rainTime", Tag::Int(900)),
+            ("thundering", Tag::Byte(0)),
+            ("thunderTime", Tag::Int(125)),
+            ("GameType", Tag::Int(2)),
+            ("BorderCenterX", double(-0.0)),
+            ("BorderCenterZ", double(-322.75)),
+            ("BorderSize", double(820.125)),
+            ("BorderDamagePerBlock", double(0.3)),
+            ("BorderSafeZone", double(9.25)),
+            ("BorderWarningBlocks", double(11.0)),
+            ("BorderWarningTime", double(17.0)),
+            ("clearWeatherTime", Tag::Int(407)),
+            ("custom:data", Tag::Double(0x7ff8_0000_0000_0042)),
+        ]
+        .into_iter()
+        .collect();
+        let root: Compound = [
+            ("Data", Tag::Compound(data)),
+            ("custom:root", Tag::IntArray(vec![1, -2, 3])),
+        ]
+        .into_iter()
+        .collect();
+        let metadata = LevelMetadata::from_nbt(root.clone())?;
+        assert_eq!(metadata.game_time, 5_000_000_001);
+        assert_eq!(metadata.game_type, 2);
+        metadata.write_new(&path)?;
+        let reread = LevelSave::inspect(dir.path())?;
+        assert_eq!(reread.metadata.into_nbt(), root);
+        Ok(())
+    }
+}

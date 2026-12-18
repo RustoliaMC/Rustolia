@@ -32,8 +32,7 @@ pub(super) fn cart_portal_cooldown(ticks: i32) -> i32 {
 }
 
 struct Pending {
-    // Vehicle first, then its sole passenger. The normal mob checkpoint
-    // nests the same pair under Passengers by their mutually linked IDs.
+    // Parents precede their passengers. The checkpoint nests them by ID.
     source: Arc<Vec<Mob>>,
     token: Weak<()>,
     driver: Option<objects::driver::Offer>,
@@ -102,7 +101,7 @@ pub(in crate::play::world) struct Departure {
     hold: Hold,
     pub(in crate::play::world) id: i32,
     pub(in crate::play::world) uuid: [u8; 16],
-    rider: Option<i32>,
+    riders: [Option<i32>; 2],
     pos: [f64; 3],
     entry: Entry,
     scale_search: bool,
@@ -190,7 +189,13 @@ impl Routes {
         }
     }
 
-    pub(super) fn depart(&self, state: &mut State, departures: Vec<Departure>) {
+    pub(super) fn depart(
+        &self,
+        state: &mut State,
+        departures: Vec<Departure>,
+        stage_leads: impl Fn(&[Mob]) -> io::Result<Vec<GroundItem>>,
+        drops: &mut Vec<GroundItem>,
+    ) {
         let Some(queue) = self.queue.get() else {
             return;
         };
@@ -206,37 +211,29 @@ impl Routes {
                     && mob.uuid == request.uuid
                     && mob.pose.pos == request.pos
                     && mob.brain.mob_mount.is_none()
-                    && mob.mob_passenger() == request.rider
+                    && mob_seats(mob) == request.riders
                     && transferable(mob)
             }) else {
                 continue;
             };
-            let mut tree = vec![root.clone()];
-            if let Some(id) = request.rider {
-                let Some(rider) = group.iter().find(|m| {
-                    m.id == id
-                        && m.brain.mob_mount == Some(root.id)
-                        && m.mob_passenger().is_none()
-                        && transferable(m)
-                }) else {
-                    continue;
-                };
-                tree.push(rider.clone());
-            }
-            // The holder does not store a back-reference. Resolve both
-            // live and unloaded leads by UUID, as in the normal leash tick.
-            if has_leads(state, key, &tree) {
+            let mut tree = Vec::new();
+            if !collect_mob_tree(root, group, &mut tree, None) {
                 continue;
             }
+            let detached: HashSet<_> = tree.iter().map(|mob| mob.id).collect();
             let mut reservations = self.pending.lock().unwrap();
             let uuid = request.uuid;
             if reservations.contains_key(&uuid) {
                 continue;
             }
+            let Ok(leads) = stage_leads(&tree) else {
+                continue;
+            };
+            for mob in &mut tree {
+                mob.leash = None;
+            }
             let token = Arc::new(());
             let source = Arc::new(tree);
-            let vehicle = request.id;
-            let rider = request.rider;
             if source[0].passenger().is_some() {
                 let driver = objects::driver::Offer::new(
                     request,
@@ -273,53 +270,92 @@ impl Routes {
                 }
             }
             let group = state.by_chunk.get_mut(&key).unwrap();
-            Arc::make_mut(group).retain(|mob| mob.id != vehicle && Some(mob.id) != rider);
+            Arc::make_mut(group).retain(|mob| !detached.contains(&mob.id));
             if group.is_empty() {
                 state.by_chunk.remove(&key);
             }
+            drops.extend(leads);
         }
     }
 }
 
-fn has_leads(state: &State, key: ChunkPos, tree: &[Mob]) -> bool {
-    grid(key).any(|cell| {
-        state.by_chunk.get(&cell).is_some_and(|group| {
-            group.iter().any(|mob| {
-                mob.health > 0.
-                    && mob.leash.is_some_and(|link| {
-                        link.post.is_none() && tree.iter().any(|mob| mob.uuid == link.uuid)
-                    })
-            })
-        })
+fn mob_seats(mob: &Mob) -> [Option<i32>; 2] {
+    [mob.mob_passenger(), mob.camel.rear_mob]
+}
+
+fn collect_mob_tree(mob: &Mob, group: &[Mob], tree: &mut Vec<Mob>, cart: Option<i32>) -> bool {
+    if !transferable_with_cart(mob, cart)
+        || tree
+            .iter()
+            .any(|node| node.id == mob.id || node.uuid == mob.uuid)
+    {
+        return false;
+    }
+    tree.push(mob.clone());
+    mob_seats(mob).into_iter().flatten().all(|id| {
+        group
+            .iter()
+            .find(|node| node.id == id && node.brain.mob_mount == Some(mob.id))
+            .is_some_and(|rider| collect_mob_tree(rider, group, tree, None))
     })
 }
 
-// Player seats, POIs and raids have separate persistence owners.
+#[test]
+fn mob_portal_relinks_both_seats_and_a_nested_leashed_villager() -> io::Result<()> {
+    let mut camel = Mob::new(1, Kind::Camel, EntityPose::default(), false)?;
+    let mut front = Mob::new(2, Kind::Cow, EntityPose::default(), false)?;
+    let mut rear = Mob::new(3, Kind::Chicken, EntityPose::default(), false)?;
+    let mut villager = Mob::new(4, Kind::Villager, EntityPose::default(), false)?;
+    villager.villager.home = Some([1, 2, 3]);
+    villager.leash = Some(crate::mobs::Leash::new(front.uuid, Some(front.id)));
+    camel.link_java_rider(&mut front, 0);
+    camel.link_java_rider(&mut rear, 1);
+    rear.link_java_rider(&mut villager, 0);
+
+    let root = camel.clone();
+    let residents = [camel, front, rear, villager];
+    let mut source = Vec::new();
+    assert!(!collect_mob_tree(&root, &residents[..3], &mut source, None));
+    source.clear();
+    assert!(collect_mob_tree(&root, &residents, &mut source, None));
+    assert_eq!(
+        source.iter().map(|mob| mob.id).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+
+    let mut destination = source.clone();
+    for mob in &mut destination {
+        mob.id += 10;
+    }
+    destination[0].pose.pos = [8., 64., 8.];
+    restore_mob_seats(&source, &mut destination);
+    assert_eq!(mob_seats(&destination[0]), [Some(12), Some(13)]);
+    assert_eq!(destination[1].brain.mob_mount, Some(11));
+    assert_eq!(destination[2].brain.mob_mount, Some(11));
+    assert_eq!(destination[2].mob_passenger(), Some(14));
+    assert_eq!(destination[3].brain.mob_mount, Some(13));
+    assert_eq!(destination[3].pose.chunk(), destination[0].pose.chunk());
+    Ok(())
+}
+
 fn transferable(mob: &Mob) -> bool {
     transferable_with_cart(mob, None)
 }
 
 fn transferable_with_cart(mob: &Mob, cart: Option<i32>) -> bool {
-    let resident = &mob.villager;
     mob.kind != Kind::Wither
         && mob.health > 0.
         && mob.brain.cart == cart
-        && mob.camel.rear_mob.is_none()
         && (mob.passenger().is_none() && !mob.brain.controlled
             || cart.is_none()
                 && mob.brain.mob_mount.is_none()
-                && mob.mob_passenger().is_none()
+                && mob_seats(mob) == [None; 2]
                 && mounts::mountable(mob)
                 && (mob.kind.camel() || mob.sole_rider().is_some()))
-        && (mob.leash.is_none() || cart.is_some() && mob.leash_holder().is_some())
         && !mob.trial_spawned
         && mob.brain.raid.is_none()
-        && resident.ai.sleeping.is_none()
-        && resident.trades.customer.strong_count() == 0
-        && resident.home.is_none()
-        && resident.job.is_none()
-        && resident.potential_job.is_none()
-        && resident.meeting.is_none()
+        && mob.villager.ai.sleeping.is_none()
+        && mob.villager.trades.customer.strong_count() == 0
 }
 
 fn restore_mob(sim: &Simulation, original: &Mob, departure: &Departure) -> io::Result<Mob> {
@@ -327,10 +363,16 @@ fn restore_mob(sim: &Simulation, original: &Mob, departure: &Departure) -> io::R
     if departure.entry.from == sim.dimension {
         let mut same = original.clone();
         same.portal_cooldown = DELAY.into();
+        same.leash = None;
         return Ok(same);
     }
     let mut mob = Mob::load(sim.allocate()?, &original.save())?;
     mob.baby_speed = sim.baby_zombie_movement_modifier;
+    mob.leash = None;
+    mob.villager.home = None;
+    mob.villager.job = None;
+    mob.villager.potential_job = None;
+    mob.villager.meeting = None;
     mob.villager.set_dimension(sim.dimension)?;
     mob.portal_cooldown = DELAY.into();
     Ok(mob)
@@ -371,6 +413,24 @@ impl Simulation {
     }
 }
 
+fn restore_mob_seats(source: &[Mob], tree: &mut [Mob]) {
+    for (parent, original) in source.iter().enumerate() {
+        let (parents, children) = tree.split_at_mut(parent + 1);
+        let mount = &mut parents[parent];
+        mount.set_mob_passenger(None);
+        mount.camel.rear_mob = None;
+        for (seat, id) in mob_seats(original).into_iter().enumerate() {
+            if let Some(id) = id
+                && let Some(child) = source[parent + 1..].iter().position(|mob| mob.id == id)
+            {
+                let rider = &mut children[child];
+                mount.link_java_rider(rider, seat);
+                rider.ride_jockey(mount);
+            }
+        }
+    }
+}
+
 mod contact;
 mod flight;
 mod objects;
@@ -398,6 +458,14 @@ impl Party {
         let Ok(mut state) = sim.state.try_lock() else {
             return Some(false);
         };
+        let live = sim.owner.upgrade()?;
+        if self
+            .tree
+            .iter()
+            .any(|mob| !live.owns(mob.pose.chunk()) || !game::allowed(mob.pose.pos))
+        {
+            return None;
+        }
         let uuid = self.tree[0].uuid;
         let incoming = |id| self.tree.iter().any(|mob| mob.uuid == id);
         match sim.portals.objects.contains_rider(incoming) {
@@ -563,7 +631,7 @@ impl World {
         // Entity.transform is applied to each node with its own rotation.
         // The destination then uses positionRider to restore seat offsets.
         tree[0].pose = pose;
-        if let [mount, rider] = tree.as_mut_slice() {
+        for rider in &mut tree[1..] {
             rotate_passenger(
                 sim,
                 &departure,
@@ -571,10 +639,8 @@ impl World {
                 source[0].pose.rotation[0],
                 pose.rotation[0],
             );
-            if !mount.mount_jockey(rider) {
-                return Ok(());
-            }
         }
+        restore_mob_seats(&source, &mut tree);
         for mob in &mut tree {
             mob.brain.head_yaw = mob.pose.rotation[0];
             mob.brain.last_head_yaw = mob.brain.head_yaw;

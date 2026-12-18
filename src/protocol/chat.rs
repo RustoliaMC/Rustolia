@@ -1,6 +1,6 @@
 //! SignedMessageChain and the per-connection protocol 777 chat codec.
 mod last_seen;
-pub(crate) use last_seen::LastSeen;
+pub(crate) use last_seen::{Acknowledgment, LastSeen};
 
 use super::{invalid, online::SessionVerifier, put_string, put_varint, read_string, varint};
 use rsa::{
@@ -97,6 +97,9 @@ impl Decoder {
         if !data.is_empty() {
             return Err(invalid("trailing chat session data"));
         }
+        let Some(authority) = authority else {
+            return Ok(KeyUpdate::Ignore);
+        };
         let spki = SubjectPublicKeyInfoRef::try_from(der)
             .map_err(|_| invalid("invalid chat public key"))?;
         let public = PublicKey::try_from(spki).map_err(|_| invalid("invalid chat RSA key"))?;
@@ -123,9 +126,6 @@ impl Decoder {
                 ));
             }
         }
-        let Some(authority) = authority else {
-            return Ok(KeyUpdate::Ignore);
-        };
         let mut payload = sender.to_vec();
         payload.extend(expires.to_be_bytes());
         payload.extend_from_slice(der);
@@ -226,7 +226,7 @@ pub(crate) struct Envelope<'a> {
     pub timestamp: i64,
     pub salt: i64,
     pub signatures: Vec<(&'a str, Signature)>,
-    pub update: &'a [u8],
+    pub update: Acknowledgment,
 }
 
 impl<'a> Envelope<'a> {
@@ -252,7 +252,7 @@ impl<'a> Envelope<'a> {
             timestamp,
             salt,
             signatures,
-            update: data,
+            update: Acknowledgment::read(data)?,
         })
     }
 }

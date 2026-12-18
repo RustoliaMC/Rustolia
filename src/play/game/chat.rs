@@ -36,7 +36,11 @@ impl<'a> Chat<'a> {
         Self {
             disable_reporting: settings.disable_chat_reporting,
             disable_order: settings.disable_chat_verification_order,
-            authority: settings.verifier.as_deref(),
+            authority: if settings.disable_chat_reporting {
+                None
+            } else {
+                settings.verifier.as_deref()
+            },
             decoder: Decoder::default(),
             last_seen: LastSeen::default(),
             published: HashMap::new(),
@@ -54,6 +58,20 @@ impl<'a> Chat<'a> {
 }
 
 impl Chat<'_> {
+    fn read_packet<'p>(
+        &mut self,
+        data: &'p [u8],
+        command: bool,
+    ) -> io::Result<Option<(Envelope<'p>, Vec<wire::Signature>)>> {
+        let packet = Envelope::read(data, command)?;
+        let seen = if self.disable_reporting {
+            Some(Vec::new())
+        } else {
+            self.last_seen.acknowledge(&packet.update)
+        };
+        Ok(seen.map(|seen| (packet, seen)))
+    }
+
     pub(super) fn clear_command(&mut self) {
         self.signed_command = false;
         self.argument = None;
@@ -119,24 +137,6 @@ impl TickThrottler {
 
 fn allowed_text(message: &str) -> bool {
     message.chars().all(|c| c >= ' ' && c != '§' && c != '\x7f')
-}
-
-#[cfg(test)]
-fn decode(data: &[u8]) -> io::Result<(&str, bool)> {
-    let envelope = Envelope::read(data, false)?;
-    Ok((
-        envelope.text,
-        LastSeen::default().acknowledge(envelope.update)?.is_some(),
-    ))
-}
-
-#[cfg(test)]
-fn decode_command(data: &[u8]) -> io::Result<(&str, bool)> {
-    let envelope = Envelope::read(data, true)?;
-    Ok((
-        envelope.text,
-        LastSeen::default().acknowledge(envelope.update)?.is_some(),
-    ))
 }
 
 /// ChatType.Bound with a registry-backed type or a direct decoration for
@@ -273,7 +273,7 @@ impl Session<'_> {
     pub(super) fn chat_ack(&mut self, mut data: &[u8]) -> io::Result<()> {
         let offset = varint(&mut data, 5)?;
         end(data)?;
-        if !self.chat.last_seen.offset(offset) {
+        if !self.chat.disable_reporting && !self.chat.last_seen.offset(offset) {
             return self.chat_disconnect(BAD_ACK);
         }
         Ok(())
@@ -319,8 +319,7 @@ impl Session<'_> {
     }
 
     pub(super) fn player_chat(&mut self, data: &[u8]) -> io::Result<()> {
-        let packet = Envelope::read(data, false)?;
-        let Some(seen) = self.chat.last_seen.acknowledge(packet.update)? else {
+        let Some((packet, seen)) = self.chat.read_packet(data, false)? else {
             return self.chat_disconnect(BAD_ACK);
         };
         let text = packet.text;
@@ -389,8 +388,7 @@ impl Session<'_> {
 
     pub(super) fn signed_command<'p>(&mut self, data: &'p [u8]) -> io::Result<Option<&'p str>> {
         self.chat.clear_command();
-        let packet = Envelope::read(data, true)?;
-        let Some(seen) = self.chat.last_seen.acknowledge(packet.update)? else {
+        let Some((packet, seen)) = self.chat.read_packet(data, true)? else {
             return self.chat_disconnect(BAD_ACK);
         };
         if !self.validate_chat_text(packet.text)? {
@@ -494,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn no_report_command_validates_signature_limits_and_last_seen_before_dispatch() {
+    fn signed_command_checks_packet_bounds_in_both_reporting_modes() {
         let signed = |count: u8, name: &str| {
             let mut data = Vec::new();
             put_string(&mut data, "time query day");
@@ -507,20 +505,56 @@ mod tests {
             data.extend([0, 0, 0, 0, 1]);
             data
         };
+        let reporting = PlaySettings {
+            disable_chat_reporting: false,
+            ..Default::default()
+        };
+        let no_reporting = PlaySettings {
+            disable_chat_reporting: true,
+            ..Default::default()
+        };
         let name = "🪴".repeat(8);
         let mut data = signed(8, &name);
-        assert_eq!(decode_command(&data).unwrap(), ("time query day", true));
-        assert!(decode_command(&signed(9, "arg")).is_err());
-        assert!(decode_command(&signed(1, &(name + "x"))).is_err());
-        assert!(decode_command(&data[..data.len() - 6]).is_err());
-        *data.last_mut().unwrap() = 2;
-        assert!(!decode_command(&data).unwrap().1);
+        for settings in [&reporting, &no_reporting] {
+            let mut chat = Chat::new(settings);
+            let (packet, _) = chat.read_packet(&data, true).unwrap().unwrap();
+            assert_eq!(packet.text, "time query day");
+            assert!(chat.read_packet(&signed(9, "arg"), true).is_err());
+            assert!(
+                chat.read_packet(&signed(1, &format!("{name}x")), true)
+                    .is_err()
+            );
+            assert!(chat.read_packet(&data[..data.len() - 6], true).is_err());
+        }
+        *data.last_mut().unwrap() = 2; // Invalid checksum for the empty window.
+        assert!(
+            Chat::new(&reporting)
+                .read_packet(&data, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Chat::new(&no_reporting)
+                .read_packet(&data, true)
+                .unwrap()
+                .is_some()
+        );
         data.push(0);
-        assert!(decode_command(&data).is_err());
+        assert!(Chat::new(&no_reporting).read_packet(&data, true).is_err());
     }
 
     #[test]
     fn chat_packet_checks_utf16_bound_and_empty_last_seen_window() {
+        let settings = PlaySettings {
+            disable_chat_reporting: false,
+            ..Default::default()
+        };
+        let no_reporting = PlaySettings {
+            disable_chat_reporting: true,
+            ..Default::default()
+        };
+        let mut chat = Chat::new(&settings);
+        let mut unsigned = Chat::new(&no_reporting);
         assert!(allowed_text("  hello 🪴  "));
         for text in ["a\nb", "line\t", "§r", "bad\x7f"] {
             assert!(!allowed_text(text));
@@ -528,9 +562,13 @@ mod tests {
         for checksum in [0, 1] {
             let text = "🪴".repeat(128);
             let bytes = packet(&text, 0, [0; 3], checksum);
-            assert_eq!(decode(&bytes).unwrap(), (text.as_str(), true));
-            assert!(decode(&bytes[..bytes.len() - 1]).is_err());
-            assert!(decode(&packet(&(text + "a"), 0, [0; 3], checksum)).is_err());
+            let (parsed, _) = chat.read_packet(&bytes, false).unwrap().unwrap();
+            assert_eq!(parsed.text, text);
+            assert!(chat.read_packet(&bytes[..bytes.len() - 1], false).is_err());
+            assert!(
+                chat.read_packet(&packet(&(text + "a"), 0, [0; 3], checksum), false)
+                    .is_err()
+            );
         }
         for bytes in [
             packet("m", 1, [0; 3], 1),
@@ -538,8 +576,58 @@ mod tests {
             packet("m", 0, [0, 0, 128], 1),
             packet("m", 0, [0; 3], 2),
         ] {
-            assert_eq!(decode(&bytes).unwrap(), ("m", false));
+            assert!(chat.read_packet(&bytes, false).unwrap().is_none());
+            let (packet, seen) = unsigned.read_packet(&bytes, false).unwrap().unwrap();
+            assert_eq!(packet.text, "m");
+            assert!(seen.is_empty());
+            assert!(
+                unsigned
+                    .read_packet(&bytes[..bytes.len() - 1], false)
+                    .is_err()
+            );
         }
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn reporting_disabled_dispatches_unsigned_chat_with_unused_acknowledgments() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let settings = PlaySettings {
+            disable_chat_reporting: true,
+            ..Default::default()
+        };
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "Speaker".into(),
+            id: [7; 16],
+            properties: vec![],
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        slot.set_client_info(0, true);
+        let (view, _) = world.watch(world.spawn().chunk())?;
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+
+        // The session update is well framed but has no usable public key.
+        session.chat_session(&[0; 26])?;
+        session.chat_ack(&[20])?;
+        session.player_chat(&packet("hello", 20, [1, 0, 0], 73))?;
+        let delivery = slot.chat_inbox.try_recv().unwrap();
+        assert_eq!(delivery.message.text, "hello");
+        assert!(delivery.message.key.is_none());
+        session.deliver_chat(&delivery)?;
+        session.conn.flush_packets()?;
+        let transport::Transport::Memory(stream) = session.conn.stream() else {
+            unreachable!()
+        };
+        let mut client = Connection::new(io::Cursor::new(stream.get_ref().clone()));
+        assert_eq!(client.receive()?.id, 124);
+        assert_eq!(client.stream().position(), stream.get_ref().len() as u64);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

@@ -53,7 +53,7 @@ mod pillager;
 pub(crate) use pillager::Pillager;
 mod motion;
 mod push;
-pub(crate) use push::push_groups;
+pub(crate) use push::{cramming_candidate, cramming_limit, push_groups};
 mod ravager;
 mod warden;
 pub(crate) use ravager::{Ravager, roar_area};

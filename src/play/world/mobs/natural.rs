@@ -36,7 +36,7 @@ fn nearest(players: &[Target], [x, y, z]: [f64; 3]) -> Option<f64> {
 
 fn counts_toward_cap(mob: &Mob) -> bool {
     use crate::mobs::SpawnOrigin::{ChunkGen, Natural};
-    matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && !persistent(mob)
+    mob.health > 0. && matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && !persistent(mob)
 }
 
 fn persistent(mob: &Mob) -> bool {
@@ -155,10 +155,14 @@ struct Cap {
 
 impl Cap {
     fn debit(&mut self, category: Category, cell: ChunkPos, count: usize) {
-        if self.center.x.abs_diff(cell.x) <= 8 && self.center.z.abs_diff(cell.z) <= 8 {
+        if self.counts(cell) {
             let left = &mut self.remaining[category as usize];
             *left = left.saturating_sub(count);
         }
+    }
+
+    fn counts(&self, cell: ChunkPos) -> bool {
+        self.center.x.abs_diff(cell.x) <= 8 && self.center.z.abs_diff(cell.z) <= 8
     }
 
     // NaturalSpawner uses TICK_VIEW_DISTANCE when consulting the cap,
@@ -178,6 +182,49 @@ impl Cap {
             default_spawn_radius(range, self.view_radius),
         )
     }
+}
+
+fn count_column(caps: &[Cap], key: ChunkPos, accessible: impl FnOnce() -> bool) -> bool {
+    caps.iter().any(|cap| cap.counts(key)) && accessible()
+}
+
+#[test]
+fn caps_count_the_same_residents_across_an_owner_seam() {
+    let mut caps = [
+        Cap {
+            center: ChunkPos::new(7, 0),
+            view_radius: 8,
+            tick_radius: 8,
+            remaining: [3; CATEGORIES.len()],
+        },
+        Cap {
+            center: ChunkPos::new(8, 0),
+            view_radius: 8,
+            tick_radius: 8,
+            remaining: [3; CATEGORIES.len()],
+        },
+    ];
+    let west = ChunkPos::new(7, 0);
+    let east = ChunkPos::new(8, 0);
+    let dormant = ChunkPos::new(9, 0);
+    for key in [west, east, dormant] {
+        if count_column(&caps, key, || key != dormant) {
+            for cap in &mut caps {
+                cap.debit(Category::Monster, key, 1);
+            }
+        }
+    }
+    assert!(
+        caps.iter()
+            .all(|cap| cap.remaining[Category::Monster as usize] == 1)
+    );
+    for cap in &mut caps {
+        cap.debit(Category::Monster, east, 1);
+    }
+    assert!(
+        caps.iter()
+            .all(|cap| cap.remaining[Category::Monster as usize] == 0)
+    );
 }
 
 struct Pass<'a> {
@@ -241,15 +288,15 @@ impl Simulation {
         let mut caps: Vec<_> = players
             .iter()
             .zip(radii)
-            .filter_map(|(p, [view_radius, _, tick_radius, _])| {
+            .map(|(p, [view_radius, _, tick_radius, _])| {
                 let [x, _, z] = p.pos.map(|n| n.floor() as i32);
                 let center = ChunkPos::new(x >> 4, z >> 4);
-                live.owns(center).then_some(Cap {
+                Cap {
                     center,
                     view_radius,
                     tick_radius,
                     remaining: limits,
-                })
+                }
             })
             .collect();
         if caps.is_empty() {
@@ -285,7 +332,8 @@ impl Simulation {
         let mut ticking: Vec<_> = chunks
             .iter()
             .filter_map(|(&key, loaded)| {
-                if !loaded.editable
+                if !live.owns(key)
+                    || !loaded.editable
                     || loaded.copied
                     || loaded.writing.strong_count() != 0
                     || !inside(border.center_x, key.x)
@@ -309,16 +357,38 @@ impl Simulation {
         if keys.is_empty() {
             return Ok(());
         }
+        // Adjacent owners share these per-player limits. Keep the cap snapshot
+        // and the spawns it authorizes in one pass across the dimension.
+        let Ok(_pass) = self.natural_spawn_pass.try_lock() else {
+            return Ok(());
+        };
         let groups = {
             let state = self.state.lock().unwrap();
-            chunks
-                .keys()
-                .filter_map(|p| state.by_chunk.get(p).cloned())
+            state
+                .by_chunk
+                .iter()
+                .filter(|&(&pos, _)| {
+                    chunks.contains_key(&pos) || caps.iter().any(|cap| cap.counts(pos))
+                })
+                .map(|(&pos, group)| (pos, group.clone()))
                 .collect::<Vec<_>>()
         };
+        let groups: Vec<_> = groups
+            .into_iter()
+            .filter_map(|(pos, group)| {
+                let count = count_column(&caps, pos, || {
+                    live.tick_readiness(pos)
+                        .is_some_and(|ready| ready.status != FullChunkStatus::Inaccessible)
+                });
+                (count || chunks.contains_key(&pos)).then_some((count, group))
+            })
+            .collect();
         let mut bodies: Vec<_> = players.iter().map(|p| p.body).collect();
-        for mob in groups.iter().flat_map(|g| g.iter()) {
-            if counts_toward_cap(mob) {
+        for (count, mob) in groups
+            .iter()
+            .flat_map(|(count, g)| g.iter().map(|mob| (*count, mob)))
+        {
+            if count && counts_toward_cap(mob) {
                 let category = if mob.kind.hostile()
                     || matches!(
                         mob.kind,
@@ -366,7 +436,7 @@ impl Simulation {
         if self.dimension == BuiltinDimension::Nether {
             for mob in groups
                 .iter()
-                .flat_map(|g| g.iter())
+                .flat_map(|(_, g)| g.iter())
                 .filter(|m| counts_toward_cap(m))
             {
                 let point = mob.pose.pos.map(|n| n.floor() as i32);
