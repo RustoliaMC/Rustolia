@@ -5,6 +5,7 @@ use rustolia_plugin_api::{
     commands::CommandBuilder,
     events::{EventPriority, EventRegistry, PlayerJoinEvent},
     pdc::{NamespacedKey, PersistentDataContainer},
+    permissions::PermissionDefault,
     register_plugin,
     scheduler::{GlobalRegionScheduler, RegionScheduler, TaskHandle},
     text::{Component, NamedTextColor},
@@ -15,6 +16,9 @@ use rustolia_plugin_api::{
 pub struct HelloFolia {
     announcement: Option<TaskHandle>,
 }
+
+const TIP: &str = "<gray>Run <yellow>/hello</yellow> any time.</gray>";
+const GREET_PERMISSION: &str = "hello_folia.greet";
 
 fn greeting() -> Component {
     Component::text("Hello")
@@ -43,6 +47,10 @@ fn welcome(ctx: &PluginContext, event: &mut PlayerJoinEvent) -> Result {
         ctx,
         greeting().append(Component::text(format!(" Visit #{visits}"))),
     )?;
+    // Hosts may not support MiniMessage yet, so the tip is optional.
+    if let Ok(tip) = Component::from_mini_message(ctx, TIP) {
+        player.send_message(ctx, tip)?;
+    }
 
     // Snapshot coordinates before scheduling. The player may move meanwhile.
     let at = player.location;
@@ -79,6 +87,11 @@ impl RustoliaPlugin for HelloFolia {
     }
     fn on_load(&mut self, ctx: &PluginContext) -> Result {
         ctx.server().info("Loading HelloFolia");
+        // Declaring the node is best effort: older hosts treat it as unavailable.
+        if let Err(reason) = ctx.register_permission(GREET_PERMISSION, PermissionDefault::Everyone)
+        {
+            ctx.server().info(&reason);
+        }
         Ok(())
     }
     fn on_enable(&mut self, ctx: &PluginContext) -> Result {

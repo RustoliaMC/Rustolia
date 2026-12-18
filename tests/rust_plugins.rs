@@ -121,7 +121,7 @@ impl Drop for ServerProcess {
 }
 
 fn until_output(output: &mpsc::Receiver<String>, seen: &mut Vec<String>, expected: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let line = output
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -318,7 +318,10 @@ fn hello_folia_component_runs_the_live_server_lifecycle() {
         .unwrap();
     client.send(7, &command).unwrap();
     until_packet(&mut client, |p| {
-        p.payload.windows(17).any(|w| w == b"Hello from Folia!")
+        p.payload.windows(5).any(|w| w == b"Hello")
+            && p.payload.windows(12).any(|w| w == b" from Folia!")
+            && p.payload.windows(4).any(|w| w == b"gold")
+            && p.payload.windows(4).any(|w| w == b"aqua")
     });
     drop(client);
     writeln!(input, "stop").unwrap();

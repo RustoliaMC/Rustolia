@@ -3,6 +3,8 @@ interface boss-bar {
     use types.{uuid, error};
     use text.{text-component};
     update: func(id: string, title: text-component, progress: f32, color: string) -> result<_, error>;
+    update-styled: func(id: string, title: text-component, progress: f32, color: string, overlay: string) -> result<_, error>;
     show: func(id: string, player: uuid) -> result<_, error>;
     hide: func(id: string, player: uuid) -> result<_, error>;
+    remove: func(id: string) -> result<_, error>;
 }

@@ -5,6 +5,7 @@ use rustolia_plugin_api::{
     commands::{CommandContext, CommandSender},
     events::Event,
     pdc::Value,
+    permissions::PermissionDefault,
     player::Player,
     scheduler::{Owner, Schedule, Task},
     world::{BlockState, Location},
@@ -19,6 +20,7 @@ struct Mock {
     visits: Mutex<Option<Value>>,
     messages: Mutex<Vec<Component>>,
     blocks: Mutex<Vec<BlockPos>>,
+    permissions: Mutex<Vec<(String, PermissionDefault)>>,
 }
 impl HostBridge for Mock {
     fn schedule(&self, s: Schedule, job: Task, _: Option<Task>) -> Result<TaskHandle> {
@@ -45,6 +47,27 @@ impl HostBridge for Mock {
     }
     fn has_permission(&self, _: Uuid, _: &str) -> bool {
         false
+    }
+    fn register_permission(&self, node: &str, default: PermissionDefault) -> Result {
+        self.permissions
+            .lock()
+            .unwrap()
+            .push((node.into(), default));
+        Ok(())
+    }
+    fn from_mini_message(&self, input: &str) -> Result<Component> {
+        // Strip tags the way a minimal parser would, keeping the text.
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in input.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        Ok(Component::text(text))
     }
     fn get_block(&self, world: Uuid, pos: BlockPos) -> Result<BlockState> {
         assert_eq!(world, (3, 4));
@@ -121,7 +144,74 @@ fn hello_runs_on_owners_and_persists_across_joins() -> Result {
             z: -17
         }; 2]
     );
-    assert_eq!(bridge.messages.lock().unwrap().len(), 4);
+    // Command reply, global broadcast, then a greeting and a tip per join.
+    assert_eq!(bridge.messages.lock().unwrap().len(), 6);
     plugin.on_disable(&ctx);
+    Ok(())
+}
+
+#[test]
+fn load_registers_permission_and_join_tip_uses_mini_message() -> Result {
+    let bridge = Arc::new(Mock::default());
+    let ctx = PluginContext(bridge.clone());
+    let mut plugin = HelloFolia::default();
+    plugin.on_load(&ctx)?;
+    assert_eq!(
+        bridge.permissions.lock().unwrap().as_slice(),
+        [("hello_folia.greet".to_string(), PermissionDefault::Everyone)]
+    );
+    let tip = ctx.from_mini_message(TIP)?;
+    let plain: String = tip
+        .0
+        .iter()
+        .map(|span| match &span.value {
+            rustolia_plugin_api::text::Content::Plain(t) => t.as_str(),
+            rustolia_plugin_api::text::Content::Translatable(k, _) => k.as_str(),
+        })
+        .collect();
+    assert_eq!(plain, "Run /hello any time.");
+    Ok(())
+}
+
+#[test]
+fn unsupported_host_calls_are_non_fatal() -> Result {
+    #[derive(Default)]
+    struct Bare(Mock);
+    impl HostBridge for Bare {
+        fn schedule(&self, s: Schedule, j: Task, r: Option<Task>) -> Result<TaskHandle> {
+            self.0.schedule(s, j, r)
+        }
+        fn register_command(&self, c: CommandBuilder) -> Result {
+            self.0.register_command(c)
+        }
+        fn register_events(&self, e: EventRegistry) -> Result {
+            self.0.register_events(e)
+        }
+        fn log(&self, _: &str) {}
+        fn broadcast(&self, c: Component) {
+            self.0.broadcast(c)
+        }
+        fn send_message(&self, id: Uuid, c: Component) -> Result {
+            self.0.send_message(id, c)
+        }
+        fn has_permission(&self, _: Uuid, _: &str) -> bool {
+            false
+        }
+        fn get_block(&self, w: Uuid, p: BlockPos) -> Result<BlockState> {
+            self.0.get_block(w, p)
+        }
+        fn player_data(&self, p: Uuid, k: &NamespacedKey) -> Result<Option<Value>> {
+            self.0.player_data(p, k)
+        }
+        fn set_player_data(&self, p: Uuid, k: &NamespacedKey, v: Value) -> Result {
+            self.0.set_player_data(p, k, v)
+        }
+    }
+    let ctx = PluginContext(Arc::new(Bare::default()));
+    assert!(ctx.from_mini_message(TIP).is_err());
+    assert!(ctx.server_name().is_err());
+    let mut plugin = HelloFolia::default();
+    plugin.on_load(&ctx)?;
+    plugin.on_enable(&ctx)?;
     Ok(())
 }

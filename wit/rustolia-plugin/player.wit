@@ -1,17 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-only
 interface player {
-    use types.{uuid, location, game-mode, namespaced-key, error};
+    use types.{uuid, location, block-pos, game-mode, namespaced-key, error};
     use text.{text-component};
+    use block.{block-state};
     record snapshot {
         name: string, id: uuid, mode: game-mode, health: f32, food: u32, exp: f32,
         inventory: u64, ping: u32, permissions: list<string>,
+    }
+    record potion-effect {
+        kind: namespaced-key, duration-ticks: u32, amplifier: u8,
+        ambient: bool, particles: bool, icon: bool,
     }
     inspect: func(id: uuid) -> result<snapshot, error>;
     send-message: func(id: uuid, message: text-component) -> result<_, error>;
     send-action-bar: func(id: uuid, message: text-component) -> result<_, error>;
     send-title: func(id: uuid, title: text-component, subtitle: text-component) -> result<_, error>;
+    send-title-times: func(id: uuid, fade-in: u32, stay: u32, fade-out: u32) -> result<_, error>;
+    clear-title: func(id: uuid) -> result<_, error>;
     kick: func(id: uuid, reason: text-component) -> result<_, error>;
     perform-command: func(id: uuid, command: string) -> result<bool, error>;
     teleport-async: func(id: uuid, target: location, completion: u64) -> result<_, error>;
     play-sound: func(id: uuid, sound: namespaced-key, volume: f32, pitch: f32) -> result<_, error>;
+    play-sound-in: func(id: uuid, sound: namespaced-key, category: string, volume: f32, pitch: f32) -> result<_, error>;
+    stop-sound: func(id: uuid, sound: option<namespaced-key>, category: option<string>) -> result<_, error>;
+    set-game-mode: func(id: uuid, mode: game-mode) -> result<_, error>;
+    set-health: func(id: uuid, health: f32) -> result<_, error>;
+    set-food: func(id: uuid, food: u32, saturation: f32) -> result<_, error>;
+    set-exp: func(id: uuid, level: u32, progress: f32, total: u32) -> result<_, error>;
+    add-potion-effect: func(id: uuid, effect: potion-effect) -> result<_, error>;
+    remove-potion-effect: func(id: uuid, kind: namespaced-key) -> result<_, error>;
+    clear-potion-effects: func(id: uuid) -> result<_, error>;
+    set-allow-flight: func(id: uuid, allow: bool) -> result<_, error>;
+    set-flying: func(id: uuid, flying: bool) -> result<_, error>;
+    hide-player: func(viewer: uuid, target: uuid) -> result<_, error>;
+    show-player: func(viewer: uuid, target: uuid) -> result<_, error>;
+    get-item-cooldown: func(id: uuid, item: namespaced-key) -> result<u32, error>;
+    set-item-cooldown: func(id: uuid, item: namespaced-key, ticks: u32) -> result<_, error>;
+    set-compass-target: func(id: uuid, %world: uuid, pos: block-pos) -> result<_, error>;
+    damage: func(id: uuid, amount: f32, source: string) -> result<_, error>;
+    send-block-change: func(id: uuid, state: block-state) -> result<_, error>;
+    send-multi-block-change: func(id: uuid, states: list<block-state>) -> result<_, error>;
 }

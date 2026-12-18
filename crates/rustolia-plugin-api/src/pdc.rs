@@ -21,6 +21,16 @@ impl NamespacedKey {
         })
     }
 }
+/// Which persistent data container a `pdc_*` call addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdcTarget {
+    Player(crate::Uuid),
+    Entity(crate::Uuid),
+    /// A chunk by world and chunk coordinates.
+    Chunk(crate::Uuid, i32, i32),
+    /// An opaque container handle, such as `EntitySnapshot::pdc`.
+    Container(u64),
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompoundNbt(pub Vec<u8>);
 pub trait Data: Sized {
