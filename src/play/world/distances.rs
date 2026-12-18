@@ -83,6 +83,12 @@ impl Distances {
 }
 
 impl World {
+    // Donor copies can have holes that the loader cannot fill. A Java
+    // mount uses the same record protections but owns its terrain.
+    pub(super) fn supports_staged_loading(&self) -> bool {
+        !self.copied() || self.in_place_java()
+    }
+
     pub(in crate::play) fn configure_distances(
         &mut self,
         properties: Option<&ServerProperties>,
@@ -103,8 +109,11 @@ impl World {
             server: [view, simulation],
             overrides: Mutex::new(overrides),
             settings: Requested::new(load.clamp(2, 32) as i8, -1, tick.clamp(0, 32) as i8),
-            // Unfinished copied columns cannot be promoted or generated.
-            limit: if self.copied() { VIEW_RADIUS } else { 32 },
+            limit: if self.supports_staged_loading() {
+                32
+            } else {
+                VIEW_RADIUS
+            },
         }));
         Ok(())
     }
@@ -378,5 +387,36 @@ fn imported_canvas_distances_use_the_level_dat_codec() -> io::Result<()> {
     assert_eq!(loaded.view_distance, None);
     assert_eq!(loaded.simulation_distance, Some(6));
     assert_eq!(loaded.as_nbt(), &root);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn only_donor_copies_keep_the_core_simulation_limit() -> io::Result<()> {
+    let source = tempfile::tempdir()?;
+    let target = tempfile::tempdir()?;
+    let copy = target.path().join("copy");
+    let _region = super::tests::java_world(source.path());
+    crate::level::copy_world(source.path(), &copy)?;
+
+    for mounted in [false, true] {
+        let (mut world, executor) = if mounted {
+            let mount = crate::level::MountedJava::primary(source.path())?;
+            World::open_java(mount, &PlaySettings::default())?
+        } else {
+            World::open(&copy, TickRate::default())?
+        };
+        assert!(world.copied());
+        assert_eq!(world.in_place_java(), mounted);
+        world.configure_distances(None)?;
+        let world = Arc::new(world);
+        assert!(!world.staged_loading());
+        world.bind_simulation();
+        let limit = if mounted { 32 } else { VIEW_RADIUS };
+        assert_eq!(world.simulation_limit(), limit);
+        assert_eq!(world.player_distances([32; 3], None), [32, 32, limit]);
+        assert_eq!(world.staged_loading(), mounted);
+        executor.shutdown().unwrap();
+    }
     Ok(())
 }

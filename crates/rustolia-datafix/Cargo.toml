@@ -1,0 +1,13 @@
+[package]
+name = "rustolia-datafix"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+rustolia-nbt = { workspace = true }
+serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }

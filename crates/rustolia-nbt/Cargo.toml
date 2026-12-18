@@ -1,0 +1,17 @@
+[package]
+name = "rustolia-nbt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+flate2 = "1"
+
+[dev-dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "arbitrary_precision"] }
+tempfile = "3"

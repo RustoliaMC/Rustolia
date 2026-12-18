@@ -1,6 +1,11 @@
 //! Off-owner terrain for the outer part of a viewer's send distance.
 //! One bounded queue per level avoids tying up a region or creating a
 //! generation pool per login. The foreground view owns interactive chunks.
+//!
+//! 1. Dequeue live requests and serialize overlapping work per tile.
+//! 2. Reserve and install the halo, then prepare light without file guards.
+//! 3. Release the tile and encode snapshots outside the cache shard locks.
+//! 4. Deliver the result once, unless the connection cancelled the request.
 use super::*;
 use crate::chunk_wire::{ChunkAntiXray, LightPacket};
 use crate::generation::{SHARDS, chunk_cache_shard};
@@ -98,7 +103,54 @@ const QUEUE_CAPACITY: usize = 256;
 const TILE_PRUNE_THRESHOLD: usize = 1024;
 
 #[derive(Default)]
+struct ChunkPipelineMetrics {
+    active_workers: AtomicUsize,
+    completed_tiles: AtomicU64,
+    cancelled_tiles: AtomicU64,
+}
+
+struct ActiveWorker<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveWorker<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl ChunkPipelineMetrics {
+    fn enter(&self) -> ActiveWorker<'_> {
+        self.active_workers.fetch_add(1, Ordering::Relaxed);
+        ActiveWorker(&self.active_workers)
+    }
+
+    fn cancel(&self) {
+        self.cancelled_tiles.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl WorldAccess {
+    /// Active terrain workers, completed nonempty tile deliveries and cancelled
+    /// requests since this level's streaming pool started. Excludes plugin jobs.
+    pub fn chunk_pipeline_metrics(&self) -> (usize, u64, u64) {
+        let Some(world) = self.world.upgrade() else {
+            return (0, 0, 0);
+        };
+        let pool = world.stream_worker.lock().unwrap();
+        let Some(queue) = pool.as_ref().and_then(|worker| worker.queue.upgrade()) else {
+            return (0, 0, 0);
+        };
+        let metrics = &queue.metrics;
+        (
+            metrics.active_workers.load(Ordering::Relaxed),
+            metrics.completed_tiles.load(Ordering::Relaxed),
+            metrics.cancelled_tiles.load(Ordering::Relaxed),
+        )
+    }
+}
+
+#[derive(Default)]
 struct WorkQueue {
+    metrics: ChunkPipelineMetrics,
     state: Mutex<QueueState>,
     available: Condvar,
 }
@@ -106,12 +158,14 @@ struct WorkQueue {
 #[derive(Default)]
 struct QueueState {
     pending: VecDeque<Work>,
+    retries: VecDeque<(Instant, Request)>,
     closed: bool,
 }
 
 impl WorkQueue {
     fn len(&self) -> usize {
-        self.state.lock().unwrap().pending.len()
+        let state = self.state.lock().unwrap();
+        state.pending.len() + state.retries.len()
     }
 
     fn try_send(&self, work: Work) -> Result<(), mpsc::TrySendError<Work>> {
@@ -119,7 +173,7 @@ impl WorkQueue {
         if state.closed {
             return Err(mpsc::TrySendError::Disconnected(work));
         }
-        if state.pending.len() == QUEUE_CAPACITY {
+        if state.pending.len() + state.retries.len() >= QUEUE_CAPACITY {
             return Err(mpsc::TrySendError::Full(work));
         }
         state.pending.push_back(work);
@@ -129,13 +183,101 @@ impl WorkQueue {
     }
 
     fn recv(&self) -> Option<Work> {
-        let mut state = self
-            .available
-            .wait_while(self.state.lock().unwrap(), |state| {
-                state.pending.is_empty() && !state.closed
-            })
-            .unwrap();
-        state.pending.pop_front()
+        let mut state = self.state.lock().unwrap();
+        loop {
+            let work = if state
+                .retries
+                .front()
+                .is_some_and(|(at, _)| state.closed || *at <= Instant::now())
+            {
+                Work::Terrain(state.retries.pop_front().unwrap().1)
+            } else if let Some(work) = state.pending.pop_front() {
+                work
+            } else if state.closed {
+                return None;
+            } else {
+                state = if let Some(&(at, _)) = state.retries.front() {
+                    let delay = at.saturating_duration_since(Instant::now());
+                    self.available.wait_timeout(state, delay).unwrap().0
+                } else {
+                    self.available.wait(state).unwrap()
+                };
+                continue;
+            };
+            if let Work::Terrain(request) = &work
+                && (state.closed || request.cancelled.load(Ordering::Acquire))
+            {
+                self.metrics.cancel();
+                continue;
+            }
+            return Some(work);
+        }
+    }
+
+    // Keep the original reply channel across checkpoint contention. An idle
+    // worker can wait on the queue until new work arrives or the retry is due.
+    fn defer(&self, request: Request) {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || request.cancelled.load(Ordering::Acquire) {
+            self.metrics.cancel();
+            return;
+        }
+        // At most one additional retry per worker can return to a full queue.
+        // A fixed delay and insertion under the mutex keep deadlines ordered.
+        let delay = Duration::from_millis(10);
+        state.retries.push_back((Instant::now() + delay, request));
+        if state.pending.is_empty() && state.retries.len() == 1 {
+            // Keep an idle worker available for new arrivals. No file guard
+            // survives the failed reservation, even during this short wait.
+            let _wait = self
+                .available
+                .wait_timeout_while(state, delay, |s| {
+                    !s.closed && s.pending.is_empty() && s.retries.len() == 1
+                })
+                .unwrap();
+        }
+    }
+
+    fn process_tile(
+        &self,
+        world: &World,
+        request: Request,
+        stopped: &Arc<AtomicBool>,
+        encoded: &EncodedCache,
+    ) {
+        let cancelled =
+            || request.cancelled.load(Ordering::Acquire) || stopped.load(Ordering::Acquire);
+        if cancelled() {
+            self.metrics.cancel();
+            return;
+        }
+        let tile = request.tile.clone();
+        let guard = match tile.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => return self.defer(request),
+            Err(std::sync::TryLockError::Poisoned(error)) => panic!("{error}"),
+        };
+        if cancelled() {
+            self.metrics.cancel();
+            return;
+        }
+        let active = self.metrics.enter();
+        let prepared = world.prepare_terrain_columns(&request, stopped);
+        if matches!(&prepared, Err(error) if error.kind() == io::ErrorKind::WouldBlock) {
+            drop(active);
+            self.defer(request);
+            return;
+        }
+        drop(guard);
+        let result = prepared
+            .and_then(|terrain| world.encode_terrain(&request, terrain, encoded, cancelled));
+        drop(active);
+        let completed = result.as_ref().is_ok_and(|columns| !columns.is_empty());
+        if cancelled() || request.reply.send(result).is_err() {
+            self.metrics.cancel();
+        } else if completed {
+            self.metrics.completed_tiles.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn close(&self) {
@@ -176,9 +318,12 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn snapshot(&self) -> (usize, usize) {
-        let queued = self.queue.upgrade().map_or(0, |queue| queue.len());
-        let workers = self.joins.iter().filter(|join| !join.is_finished()).count();
-        (queued, workers)
+        self.queue.upgrade().map_or((0, 0), |queue| {
+            (
+                queue.len(),
+                queue.metrics.active_workers.load(Ordering::Relaxed),
+            )
+        })
     }
 
     fn start(level: Weak<World>) -> io::Result<Self> {
@@ -214,22 +359,11 @@ impl Worker {
                                 continue;
                             }
                         };
-                        let cancelled = || {
-                            request.cancelled.load(Ordering::Acquire)
-                                || stopped.load(Ordering::Acquire)
-                        };
-                        if cancelled() {
+                        let Some(world) = level.upgrade() else {
+                            queue.metrics.cancel();
                             continue;
-                        }
-                        let Some(world) = level.upgrade() else { break };
-                        // Viewers can request different subsets of the same tile.
-                        // Serialize those requests while allowing other tiles to run.
-                        let _tile = request.tile.lock().unwrap();
-                        if !cancelled() {
-                            let result =
-                                world.prepare_terrain_columns(&request, &stopped, &encoded);
-                            let _ = request.reply.send(result);
-                        }
+                        };
+                        queue.process_tile(&world, request, &stopped, &encoded);
                     }
                 }) {
                 Ok(join) => pool.joins.push(join),
@@ -283,6 +417,14 @@ struct Request {
     compression: Option<i32>,
     reply: mpsc::Sender<io::Result<Vec<Column>>>,
     cancelled: Arc<AtomicBool>,
+}
+
+struct PreparedTerrain<'a> {
+    registry: &'a RegistrySnapshot,
+    tile: Arc<simulation::Tile>,
+    chunks: Vec<Arc<ChunkData>>,
+    revisions: Vec<(TileRevision, u64)>,
+    packets_light: Vec<Option<LightPacket>>,
 }
 
 pub(in crate::play) struct Column {
@@ -340,6 +482,30 @@ struct EncodedCache {
 }
 
 impl EncodedCache {
+    fn encode(
+        &self,
+        source: &Arc<ChunkData>,
+        revisions: (TileRevision, u64),
+        light: &LightPacket,
+        compression: Option<i32>,
+        build: impl FnOnce() -> io::Result<EncodedPacket>,
+    ) -> ColumnPayload {
+        let hit = self
+            .shard(source.pos())
+            .get(source, revisions, light, compression);
+        if let Some(packet) = hit {
+            return ColumnPayload::Encoded(packet);
+        }
+        // Never serialize or compress a packet under the shard mutex.
+        let packet = match build() {
+            Ok(packet) => Arc::new(packet),
+            Err(error) => return ColumnPayload::Failed(error),
+        };
+        self.shard(source.pos())
+            .insert(source, revisions, light, compression, packet.clone());
+        ColumnPayload::Encoded(packet)
+    }
+
     fn shard(&self, pos: ChunkPos) -> std::sync::MutexGuard<'_, EncodedShard> {
         self.shards[chunk_cache_shard(pos)].lock().unwrap()
     }
@@ -1056,15 +1222,17 @@ impl World {
         stopped: &Arc<AtomicBool>,
         encoded: &Mutex<EncodedCache>,
     ) -> io::Result<Vec<Column>> {
-        self.prepare_terrain_columns(request, stopped, &encoded.lock().unwrap())
+        let terrain = self.prepare_terrain_columns(request, stopped)?;
+        self.encode_terrain(request, terrain, &encoded.lock().unwrap(), || {
+            request.cancelled.load(Ordering::Acquire) || stopped.load(Ordering::Acquire)
+        })
     }
 
     fn prepare_terrain_columns(
         &self,
         request: &Request,
         stopped: &Arc<AtomicBool>,
-        encoded: &EncodedCache,
-    ) -> io::Result<Vec<Column>> {
+    ) -> io::Result<Option<PreparedTerrain<'_>>> {
         let registry = self
             .registry
             .as_deref()
@@ -1079,10 +1247,10 @@ impl World {
             self.cached_tile(request.center)
         };
         let Some(tile) = tile else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         if cancelled() || !self.before_send(request, &tile, stopped)? || cancelled() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         // Capture revisions before reading the publications. A concurrent
         // block edit dirties this packet even if it only affects lighting
@@ -1112,7 +1280,7 @@ impl World {
                 dim.skylight(),
             )?;
             if cancelled() {
-                return Ok(Vec::new());
+                return Ok(None);
             }
             if let Err(error) = self.persist_stream_light(request.center, &mut chunks, &lights) {
                 // Persisting newly computed light is an optimization; a transient
@@ -1134,8 +1302,34 @@ impl World {
             }
         }
         if cancelled() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
+        Ok(Some(PreparedTerrain {
+            registry,
+            tile,
+            chunks,
+            revisions,
+            packets_light,
+        }))
+    }
+
+    fn encode_terrain(
+        &self,
+        request: &Request,
+        terrain: Option<PreparedTerrain<'_>>,
+        encoded: &EncodedCache,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Vec<Column>> {
+        let Some(PreparedTerrain {
+            registry,
+            tile,
+            chunks,
+            revisions,
+            packets_light,
+        }) = terrain
+        else {
+            return Ok(Vec::new());
+        };
         let snapshots = self
             .anti_xray
             .as_ref()
@@ -1149,6 +1343,9 @@ impl World {
         for ((pos, (revision, biome_revision)), light) in
             request.wanted.iter().zip(revisions).zip(packets_light)
         {
+            if cancelled() {
+                return Ok(Vec::new());
+            }
             let i = chunks
                 .iter()
                 .position(|c| c.pos() == *pos)
@@ -1173,39 +1370,20 @@ impl World {
                         index: i,
                     }
                 } else {
-                    let source = &chunks[i];
-                    // Tiles already encode on the bounded terrain pool.
-                    // Release the cache lock before doing any wire work.
-                    let revisions = (revision, biome_revision);
-                    let hit =
-                        encoded
-                            .shard(*pos)
-                            .get(source, revisions, &light, request.compression);
-                    if let Some(packet) = hit {
-                        ColumnPayload::Encoded(packet)
-                    } else {
-                        let packet = (|| -> io::Result<_> {
-                            let payload = light.chunk(source, registry)?;
+                    encoded.encode(
+                        &chunks[i],
+                        (revision, biome_revision),
+                        &light,
+                        request.compression,
+                        || {
+                            let payload = light.chunk(&chunks[i], registry)?;
                             let frame = framer
                                 .as_ref()
                                 .map(|conn| conn.prepare(46, &payload).map(Arc::new))
                                 .transpose()?;
-                            Ok(Arc::new(EncodedPacket { payload, frame }))
-                        })();
-                        match packet {
-                            Ok(packet) => {
-                                encoded.shard(*pos).insert(
-                                    source,
-                                    revisions,
-                                    &light,
-                                    request.compression,
-                                    packet.clone(),
-                                );
-                                ColumnPayload::Encoded(packet)
-                            }
-                            Err(error) => ColumnPayload::Failed(error),
-                        }
-                    }
+                            Ok(EncodedPacket { payload, frame })
+                        },
+                    )
                 },
             });
         }
@@ -1225,6 +1403,91 @@ pub(in crate::play) use tests::{outer_stamp, test_column};
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    fn terrain_request(center: ChunkPos, tile: Arc<Mutex<()>>) -> (Job, Request) {
+        let (job, reply) = Job::test_channel(center, vec![center]);
+        let request = Request {
+            center,
+            wanted: job.wanted.clone(),
+            tile,
+            generate: true,
+            light_only: false,
+            compression: None,
+            reply,
+            cancelled: job.cancelled.clone(),
+        };
+        (job, request)
+    }
+
+    #[test]
+    fn cancelled_work_is_discarded_before_tile_lock_and_preparation() {
+        let center = ChunkPos::new(10, 10);
+        let queue = WorkQueue::default();
+        let tile = Arc::new(Mutex::new(()));
+        let _held = tile.lock().unwrap();
+        let (job, request) = terrain_request(center, tile.clone());
+        queue.try_send(Work::Terrain(request)).unwrap();
+        queue.try_send(Work::Plugin(Box::new(|_| {}))).unwrap();
+        drop(job);
+
+        // The worker must receive the next live item without touching the
+        // held tile or passing the cancelled request to terrain preparation.
+        assert!(matches!(queue.recv(), Some(Work::Plugin(_))));
+        assert_eq!(queue.len(), 0);
+        assert_eq!(Arc::strong_count(&tile), 1);
+        assert_eq!(queue.metrics.cancelled_tiles.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.metrics.active_workers.load(Ordering::Relaxed), 0);
+        assert_eq!(queue.metrics.completed_tiles.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn checkpoint_retry_preserves_the_job_and_counts_one_delivery() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+        world.registry = Some(Arc::new(crate::registry::terrain_registry(&[])));
+        let center = ChunkPos::new(10, 10);
+        let dim = world.dimension();
+        let chunks = grid(center)
+            .map(|pos| {
+                ChunkData::new_flat(
+                    pos,
+                    dim.min_section(),
+                    dim.sections(),
+                    &[],
+                    "minecraft:plains",
+                )
+                .map_err(io::Error::other)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        world.save.write_group(&chunks.iter().collect::<Vec<_>>())?;
+
+        let queue = WorkQueue::default();
+        let stopped = Arc::default();
+        let encoded = EncodedCache::default();
+        let (job, request) = terrain_request(center, Arc::default());
+        let writer = world.files[stripe(center)].lock().unwrap();
+        queue.process_tile(&world, request, &stopped, &encoded);
+        assert!(job.poll()?.is_none());
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.metrics.active_workers.load(Ordering::Relaxed), 0);
+        assert_eq!(queue.metrics.completed_tiles.load(Ordering::Relaxed), 0);
+        drop(writer);
+
+        let Some(Work::Terrain(retry)) = queue.recv() else {
+            panic!("missing checkpoint retry");
+        };
+        queue.process_tile(&world, retry, &stopped, &encoded);
+        let columns = job.poll()?.expect("missing tile delivery");
+        assert_eq!(columns.len(), 1);
+        assert_eq!(columns[0].pos, center);
+        assert!(columns[0].encoding_error().is_none());
+        assert_eq!(queue.metrics.active_workers.load(Ordering::Relaxed), 0);
+        assert_eq!(queue.metrics.completed_tiles.load(Ordering::Relaxed), 1);
+        assert_eq!(queue.metrics.cancelled_tiles.load(Ordering::Relaxed), 0);
+        drop(columns);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     type TestColumn = (Arc<ChunkData>, LightPacket, Arc<EncodedPacket>);
 

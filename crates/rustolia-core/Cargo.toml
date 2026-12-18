@@ -1,0 +1,12 @@
+[package]
+name = "rustolia-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+md5 = "0.8"

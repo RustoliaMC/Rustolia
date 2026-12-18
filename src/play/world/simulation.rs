@@ -160,7 +160,9 @@ impl World {
     }
 
     pub(in crate::play) fn staged_loading(&self) -> bool {
-        self.distances.is_some() && !self.copied() && self.simulation_loader.level.get().is_some()
+        self.distances.is_some()
+            && self.supports_staged_loading()
+            && self.simulation_loader.level.get().is_some()
     }
 
     pub(super) fn expand_simulation(
@@ -534,6 +536,8 @@ fn reservation_worker(
             return;
         };
         let Some(world) = level.upgrade() else { return };
+        // Only this pool admits staged loads. A busy checkpoint returns
+        // WouldBlock to the coordinator without publishing a partial halo.
         let permit = request.budget.permit(center, request.area.load);
         let tile = world.full_tile(center, request.area.generate, Some(&permit), || {
             state.cancelled(center, &request)
@@ -764,6 +768,39 @@ fn parallel_reservations_share_centers_and_promote_only_complete_halos() -> io::
     );
     drop((duplicate, independent));
     world.stop_simulation()?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mounted_java_reservation_retries_and_reads_the_saved_column() -> io::Result<()> {
+    let source = tempfile::tempdir()?;
+    let _region = super::tests::java_world(source.path());
+    let mount = crate::level::MountedJava::primary(source.path())?;
+    let (mut world, executor) = World::open_java(mount, &PlaySettings::default())?;
+    world.configure_distances(None)?;
+    let world = Arc::new(world);
+    world.bind_simulation();
+    assert!(world.staged_loading());
+
+    let center = ChunkPos::new(-1, 0);
+    let budget = streaming::Budget::new(crate::config::ChunkDelivery::default());
+    let permit = budget.permit(center, 32);
+    let writer = world.files[stripe(center)].lock().unwrap();
+    let blocked = world.full_tile(center, true, Some(&permit), || false);
+    assert!(matches!(blocked, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    assert!(!permit.limited.get());
+    drop(writer);
+
+    let tile = world
+        .full_tile(center, true, Some(&permit), || false)?
+        .unwrap();
+    assert_eq!(
+        tile.visible[&center].read().unwrap().block(-6, 63, 8),
+        Some(&BlockState::new("minecraft:gold_block"))
+    );
+    drop(tile);
     executor.shutdown().unwrap();
     Ok(())
 }
