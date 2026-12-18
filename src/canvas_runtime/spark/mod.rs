@@ -5,7 +5,10 @@ pub mod provider;
 
 use super::threadedregions::profiler::RegionThreadDumper;
 use super::threadedregions::scheduler::SchedulerCallbacks;
-use plugin::{FoliaTickHook, FoliaTickReporter};
+use crate::config::CanvasConfig;
+use crate::scheduler::TickWorld;
+use crate::scheduler::profiler::{RegionProfiler, SparkTickScope};
+use plugin::{FoliaTickHook, FoliaTickReporter, FoliaTickStatistics, TpsWindow, is_profiling_tick};
 use provider::{
     FoliaClassSourceLookup, FoliaPlayerPingProvider, FoliaServerConfigProvider,
     FoliaWorldInfoProvider, PlayerPingHost, WorldInfoHost,
@@ -13,6 +16,7 @@ use provider::{
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlatformType {
@@ -176,6 +180,10 @@ pub trait SparkPlatform {
         None
     }
 
+    fn canvas_config(&self) -> Option<&CanvasConfig> {
+        None
+    }
+
     fn online_player_pings(&self) -> Vec<(String, i32)> {
         Vec::new()
     }
@@ -300,6 +308,30 @@ impl<P: SparkPlatform> FoliaSparkPlugin<P> {
             );
         }
     }
+
+    /// Bracket a tick on its owning runner. A tick that starts on the
+    /// profiling runner still reports its end if the profiling link changes.
+    pub fn with_server_tick<T>(&self, tick: impl FnOnce() -> T) -> T {
+        let monitored =
+            self.platform
+                .tick_callback_context()
+                .is_some_and(|(callbacks, thread_id)| {
+                    is_profiling_tick(
+                        callbacks,
+                        thread_id,
+                        std::thread::current().name().unwrap_or_default(),
+                    )
+                });
+        if !monitored {
+            return tick();
+        }
+        self.tick_hook.notify();
+        let start = Instant::now();
+        let result = tick();
+        self.tick_reporter
+            .notify(start.elapsed().as_secs_f64() * 1000.0);
+        result
+    }
     pub fn tick_hook(&self) -> &FoliaTickHook {
         &self.tick_hook
     }
@@ -323,8 +355,13 @@ impl<P: SparkPlatform> FoliaSparkPlugin<P> {
     pub fn create_tick_statistics(&self) -> P::TickStatistics {
         self.platform.tick_statistics()
     }
-    pub fn create_tick_statistics_with_metrics<M>(&self, _metrics: &M) -> P::TickStatistics {
-        self.create_tick_statistics()
+    pub fn create_tick_statistics_with_metrics(
+        &self,
+        world: &TickWorld,
+        scope: SparkTickScope,
+        global: impl FnMut(TpsWindow) -> Option<f64>,
+    ) -> FoliaTickStatistics {
+        RegionProfiler::default().tick_statistics(world, scope, global)
     }
 
     pub fn create_class_source_lookup(&self) -> FoliaClassSourceLookup {
@@ -335,6 +372,15 @@ impl<P: SparkPlatform> FoliaSparkPlugin<P> {
     }
     pub fn create_server_config_provider(&self) -> FoliaServerConfigProvider {
         FoliaServerConfigProvider::default()
+    }
+    pub fn effective_canvas_server_config(&self) -> std::io::Result<Option<serde_json::Value>> {
+        self.platform
+            .canvas_config()
+            .map(|config| {
+                self.create_server_config_provider()
+                    .effective_canvas_server(config)
+            })
+            .transpose()
     }
     pub fn create_world_info_provider(
         &self,
@@ -454,7 +500,6 @@ mod platform_info_tests {
 #[cfg(test)]
 mod wiring_tests {
     use super::*;
-    use crate::canvas_runtime::spark::plugin::FoliaTickStatistics;
     use std::cell::{Cell, RefCell};
     use std::sync::Mutex;
 
@@ -724,6 +769,33 @@ mod wiring_tests {
             ["start:0", "end:2.5", "start:1", "end:2.5"]
         );
         assert_eq!(plugin.tick_hook().current_tick(), 2);
+    }
+
+    #[test]
+    fn scoped_tick_reports_the_end_after_a_profiling_link_change() {
+        let plugin = plugin();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let starts = events.clone();
+        let ends = events.clone();
+        plugin
+            .tick_hook()
+            .add_callback(Arc::new(move |_| starts.lock().unwrap().push("start")));
+        plugin.tick_reporter().add_callback(Arc::new(move |ms| {
+            assert!(ms.is_finite() && ms >= 0.0);
+            ends.lock().unwrap().push("end");
+        }));
+        plugin.platform.owner.set(8);
+        let result = plugin.with_server_tick(|| {
+            events.lock().unwrap().push("tick");
+            plugin.platform.owner.set(7);
+            42
+        });
+        plugin.with_server_tick(|| events.lock().unwrap().push("other tick"));
+        assert_eq!(result, 42);
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["start", "tick", "end", "other tick"]
+        );
     }
 
     #[test]

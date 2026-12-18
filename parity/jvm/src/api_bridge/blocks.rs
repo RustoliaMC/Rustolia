@@ -13,6 +13,22 @@ use rustolia::{
     registry::{BlockState, RegistrySnapshot},
 };
 
+pub use super::world::CraftWorld;
+
+fn block_id_or_air(
+    in_height: bool,
+    read: impl FnOnce() -> i32,
+    air: impl FnOnce() -> Option<u32>,
+) -> Option<u32> {
+    if !in_height {
+        return air();
+    }
+    match read() {
+        -1 => air(),
+        result => u32::try_from(result).ok(),
+    }
+}
+
 static SCHEMAS: LazyLock<BTreeMap<&'static str, &'static BlockSchema>> = LazyLock::new(|| {
     craft::CLASSES
         .iter()
@@ -134,10 +150,12 @@ pub fn live_block(block: CraftBlock) -> Option<BlockProjection> {
     let live = crate::plugins::live_access()?;
     let dimension = i32::try_from(block.world).ok()?;
     let [x, y, z] = block.position;
-    let id = u32::try_from(crate::live::rustolia_live_world_block_get(
-        dimension, x, y, z,
-    ))
-    .ok()?;
+    let world = live.dimension(dimension)?;
+    let id = block_id_or_air(
+        world.dimension().build_range().contains(&y),
+        || crate::live::rustolia_live_world_block_get(dimension, x, y, z),
+        || live.registry.default_block_state("minecraft:air"),
+    )?;
     describe_state(id, live.registry.block_state(id)?)
 }
 
@@ -153,5 +171,34 @@ pub fn set_live_block(
     if crate::live::in_event_frame() && world.scheduler().owns(ChunkPos::new(x >> 4, z >> 4)) {
         return Err(PluginBlockError::Unavailable);
     }
+    if world.scheduler().owns(ChunkPos::new(x >> 4, z >> 4))
+        && (!world.dimension().build_range().contains(&pos[1])
+            || !world.is_chunk_loaded(x >> 4, z >> 4))
+    {
+        return Ok(false);
+    }
     world.plugin_set_block(pos, state_id)
+}
+
+#[test]
+fn missing_blocks_use_registry_air_without_hiding_owner_failures() {
+    let air = || Some(7);
+    for dimension in [
+        rustolia::level::BuiltinDimension::Overworld,
+        rustolia::level::BuiltinDimension::Nether,
+        rustolia::level::BuiltinDimension::End,
+    ] {
+        let range = dimension.build_range();
+        for y in [range.start - 1, range.end] {
+            assert_eq!(
+                block_id_or_air(range.contains(&y), || panic!("outside height"), air),
+                Some(7)
+            );
+        }
+        for y in [range.start, range.end - 1] {
+            assert_eq!(block_id_or_air(range.contains(&y), || 42, air), Some(42));
+        }
+    }
+    assert_eq!(block_id_or_air(true, || -1, air), Some(7));
+    assert_eq!(block_id_or_air(true, || -2, air), None);
 }

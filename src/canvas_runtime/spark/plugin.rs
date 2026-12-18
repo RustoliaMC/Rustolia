@@ -138,7 +138,7 @@ impl<T> TickCallbacks<T> {
     }
 }
 
-fn is_profiling_tick(
+pub(super) fn is_profiling_tick(
     callbacks: &dyn SchedulerCallbacks,
     thread_id: u64,
     thread_name: &str,
@@ -171,11 +171,16 @@ impl FoliaTickHook {
 
     pub fn on_tick(&self, callbacks: &dyn SchedulerCallbacks, thread_id: u64, thread_name: &str) {
         if is_profiling_tick(callbacks, thread_id, thread_name) {
-            for callback in self.callbacks.snapshot().iter() {
-                callback(self.current_tick());
-            }
-            self.tick.fetch_add(1, Ordering::Relaxed);
+            self.notify();
         }
+    }
+
+    pub(super) fn notify(&self) {
+        let tick = self.current_tick();
+        for callback in self.callbacks.snapshot().iter() {
+            callback(tick);
+        }
+        self.tick.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -206,9 +211,13 @@ impl FoliaTickReporter {
         duration_ms: f64,
     ) {
         if is_profiling_tick(callbacks, thread_id, thread_name) {
-            for callback in self.callbacks.snapshot().iter() {
-                callback(duration_ms);
-            }
+            self.notify(duration_ms);
+        }
+    }
+
+    pub(super) fn notify(&self, duration_ms: f64) {
+        for callback in self.callbacks.snapshot().iter() {
+            callback(duration_ms);
         }
     }
 
@@ -238,7 +247,7 @@ pub enum TpsWindow {
 }
 
 impl TpsWindow {
-    const ALL: [Self; 5] = [
+    pub const ALL: [Self; 5] = [
         Self::FiveSeconds,
         Self::TenSeconds,
         Self::OneMinute,
@@ -255,35 +264,79 @@ impl TpsWindow {
             Self::FifteenMinutes => 900,
         }
     }
+
+    pub const fn nanos(self) -> i64 {
+        self.history_seconds() as i64 * 1_000_000_000
+    }
 }
 
-/// Canvas exposes the same empty average for each unsupported duration window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct DoubleAverageInfo;
+/// Summary of the completed tick durations in one window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DoubleAverageInfo {
+    count: usize,
+    mean: f64,
+    min: f64,
+    median: f64,
+    p95: f64,
+    max: f64,
+}
 
 impl DoubleAverageInfo {
+    fn from_nanos(mut samples: Vec<i64>) -> Self {
+        let count = samples.len();
+        if count == 0 {
+            return Self::default();
+        }
+        let mean = samples.iter().map(|&sample| sample as f64).sum::<f64>() / count as f64 / 1e6;
+        samples.sort_unstable();
+        Self {
+            count,
+            mean,
+            min: samples[0] as f64 / 1e6,
+            median: (samples[(count - 1) / 2] as f64 + samples[count / 2] as f64) / 2e6,
+            p95: samples[count - count / 20 - 1] as f64 / 1e6,
+            max: samples[count - 1] as f64 / 1e6,
+        }
+    }
+
+    pub fn sample_count(self) -> usize {
+        self.count
+    }
+
     pub fn mean(self) -> f64 {
-        0.0
+        self.mean
     }
 
     pub fn max(self) -> f64 {
-        0.0
+        self.max
     }
 
     pub fn min(self) -> f64 {
-        0.0
+        self.min
     }
 
     pub fn median(self) -> f64 {
-        self.percentile(0.5)
+        self.median
     }
 
     pub fn percentile95th(self) -> f64 {
-        self.percentile(0.95)
+        self.p95
     }
 
-    pub fn percentile(self, _fraction: f64) -> f64 {
-        0.0
+    /// Intermediate percentiles are estimates between the recorded quantiles.
+    pub fn percentile(self, fraction: f64) -> f64 {
+        if fraction.is_nan() {
+            return 0.0;
+        }
+        let fraction = fraction.clamp(0.0, 1.0);
+        let (from, to, progress) = if fraction <= 0.5 {
+            (self.min, self.median, fraction / 0.5)
+        } else if fraction <= 0.95 {
+            (self.median, self.p95, (fraction - 0.5) / (0.95 - 0.5))
+        } else {
+            (self.p95, self.max, (fraction - 0.95) / (1.0 - 0.95))
+        };
+        from * (1.0 - progress) + to * progress
     }
 }
 
@@ -291,6 +344,7 @@ impl DoubleAverageInfo {
 pub struct FoliaTickStatistics {
     target_tps: f32,
     tps: [f64; 5],
+    durations: Option<[DoubleAverageInfo; 5]>,
 }
 
 impl FoliaTickStatistics {
@@ -299,7 +353,27 @@ impl FoliaTickStatistics {
         Self {
             target_tps,
             tps: TpsWindow::ALL.map(|window| average(window).unwrap_or(f64::from(target_tps))),
+            durations: None,
         }
+    }
+
+    pub(crate) fn for_completed_ticks(
+        target_tps: f32,
+        tps: [Option<f64>; 5],
+        mut samples: impl FnMut(TpsWindow) -> Vec<i64>,
+    ) -> Self {
+        Self {
+            target_tps,
+            tps: tps.map(|value| value.unwrap_or(f64::from(target_tps))),
+            durations: Some(
+                TpsWindow::ALL.map(|window| DoubleAverageInfo::from_nanos(samples(window))),
+            ),
+        }
+    }
+
+    pub(crate) fn with_duration_samples(mut self, samples: [Vec<i64>; 5]) -> Self {
+        self.durations = Some(samples.map(DoubleAverageInfo::from_nanos));
+        self
     }
 
     /// Each scheduling handle, including the global tick, contributes one value per window.
@@ -324,6 +398,7 @@ impl FoliaTickStatistics {
         }
         Self {
             target_tps,
+            durations: None,
             tps: totals.map(|(sum, compensation, simple)| {
                 let sum = sum - compensation;
                 let total = if sum.is_nan() && simple.is_infinite() {
@@ -336,48 +411,53 @@ impl FoliaTickStatistics {
         }
     }
 
-    pub fn game_target_tps(self) -> i32 {
+    pub fn game_target_tps(&self) -> i32 {
         self.target_tps.round() as i32
     }
 
-    pub fn tps(self, window: TpsWindow) -> f64 {
+    pub fn tps(&self, window: TpsWindow) -> f64 {
         self.tps[window as usize]
     }
 
-    pub fn tps5_sec(self) -> f64 {
+    pub fn tps5_sec(&self) -> f64 {
         self.tps(TpsWindow::FiveSeconds)
     }
 
-    pub fn tps10_sec(self) -> f64 {
+    pub fn tps10_sec(&self) -> f64 {
         self.tps(TpsWindow::TenSeconds)
     }
 
-    pub fn tps1_min(self) -> f64 {
+    pub fn tps1_min(&self) -> f64 {
         self.tps(TpsWindow::OneMinute)
     }
 
-    pub fn tps5_min(self) -> f64 {
+    pub fn tps5_min(&self) -> f64 {
         self.tps(TpsWindow::FiveMinutes)
     }
 
-    pub fn tps15_min(self) -> f64 {
+    pub fn tps15_min(&self) -> f64 {
         self.tps(TpsWindow::FifteenMinutes)
     }
 
-    pub fn is_duration_supported(self) -> bool {
-        false
+    pub fn is_duration_supported(&self) -> bool {
+        self.durations.is_some()
     }
 
-    pub fn duration10_sec(self) -> DoubleAverageInfo {
-        DoubleAverageInfo
+    pub fn duration(&self, window: TpsWindow) -> DoubleAverageInfo {
+        self.durations
+            .map_or_else(DoubleAverageInfo::default, |values| values[window as usize])
     }
 
-    pub fn duration1_min(self) -> DoubleAverageInfo {
-        DoubleAverageInfo
+    pub fn duration10_sec(&self) -> DoubleAverageInfo {
+        self.duration(TpsWindow::TenSeconds)
     }
 
-    pub fn duration5_min(self) -> DoubleAverageInfo {
-        DoubleAverageInfo
+    pub fn duration1_min(&self) -> DoubleAverageInfo {
+        self.duration(TpsWindow::OneMinute)
+    }
+
+    pub fn duration5_min(&self) -> DoubleAverageInfo {
+        self.duration(TpsWindow::FiveMinutes)
     }
 }
 

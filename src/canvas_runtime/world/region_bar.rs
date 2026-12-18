@@ -4,10 +4,12 @@ use crate::chat::{Component, ComponentContents, TextColor};
 use crate::config::RegionBars;
 use crate::paper_components_moonrise::adventure::MiniMessage;
 use crate::player_data::{BarPlacement, RegionBar};
+use crate::scheduler::RegionMetrics;
 use crate::tick::TickRate;
 
 pub const SPRINTING_COLOR: u32 = 0xff55ff;
 pub const TPS_KEYS: &[&str] = &["tps", "mspt", "util", "players"];
+const REGION_TPS_KEYS: &[&str] = &["tps", "mspt", "util", "players", "chunks", "entities"];
 pub const RAM_KEYS: &[&str] = &["used", "xmx", "percent"];
 pub(crate) const UPDATE_INTERVAL_NS: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
@@ -291,9 +293,17 @@ pub struct TpsSample {
     pub rate: TickRate,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RegionBarSample {
+    pub metrics: RegionMetrics,
+    pub chunks: usize,
+    pub tracked_entities: usize,
+}
+
 pub struct RegionizedTpsBar {
     resource: RegionResourceBar,
     format: FormatCache,
+    region_format: FormatCache,
 }
 
 impl RegionizedTpsBar {
@@ -301,6 +311,7 @@ impl RegionizedTpsBar {
         Self {
             resource: RegionResourceBar::new(now_ns),
             format: FormatCache::default(),
+            region_format: FormatCache::default(),
         }
     }
 
@@ -313,16 +324,43 @@ impl RegionizedTpsBar {
         self.resource.tick(BarKind::Tps, world, nano_time, |world| {
             let sample = sample(world);
             let raw = &world.region_bar_config().tps_bar_format;
-            build_tps(&mut self.format, Some(raw), sample)
+            build_tps(&mut self.format, Some(raw), sample, None)
         })
     }
 
     pub fn build_component(&mut self, raw: Option<&str>, sample: TpsSample) -> BarFrame {
-        build_tps(&mut self.format, raw, sample)
+        build_tps(&mut self.format, raw, sample, None)
+    }
+
+    /// Render a scheduler snapshot without locking or scheduling work on the region.
+    pub fn build_region_component(
+        &mut self,
+        raw: Option<&str>,
+        region: RegionBarSample,
+    ) -> BarFrame {
+        let metrics = region.metrics;
+        build_tps(
+            &mut self.region_format,
+            raw,
+            TpsSample {
+                tps: metrics.tps,
+                average_tick_ns: metrics.average_tick_ns,
+                utilisation: metrics.utilisation,
+                players: i32::try_from(metrics.players).unwrap_or(i32::MAX),
+                sprinting: metrics.sprinting,
+                rate: metrics.tick_rate,
+            },
+            Some((region.chunks, region.tracked_entities)),
+        )
     }
 }
 
-fn build_tps(cache: &mut FormatCache, raw: Option<&str>, sample: TpsSample) -> BarFrame {
+fn build_tps(
+    cache: &mut FormatCache,
+    raw: Option<&str>,
+    sample: TpsSample,
+    population: Option<(usize, usize)>,
+) -> BarFrame {
     let TpsSample {
         tps,
         average_tick_ns,
@@ -347,13 +385,24 @@ fn build_tps(cache: &mut FormatCache, raw: Option<&str>, sample: TpsSample) -> B
     };
     let mut util = number(percent, 1, load_color);
     util.append(Component::literal("%").with_color(load_color));
-    let values = [
+    let mut values = [
         ("tps", number(tps, 2, speed_color)),
         ("mspt", number(mspt, 2, time_color)),
         ("util", util),
         ("players", number(f64::from(players), 0, player_color)),
+        ("chunks", Component::empty()),
+        ("entities", Component::empty()),
     ];
-    let entry = cache.get(raw, || RegionBars::default().tps_bar_format, TPS_KEYS);
+    if let Some((chunks, entities)) = population {
+        values[4].1 = number(chunks as f64, 0, player_color);
+        values[5].1 = number(entities as f64, 0, player_color);
+    }
+    let keys = if population.is_some() {
+        REGION_TPS_KEYS
+    } else {
+        TPS_KEYS
+    };
+    let entry = cache.get(raw, || RegionBars::default().tps_bar_format, keys);
     (entry.render(&values), percent as f32 / 100.0)
 }
 
@@ -833,6 +882,49 @@ mod tests {
             "<red> literal </b> <unknown>"
         );
         assert_eq!(runs(&parse_static("<red>end"))[0].1, Some(0xff5555));
+    }
+
+    #[test]
+    fn tps_bar_formats_healthy_and_overloaded_region_snapshots() {
+        let mut cache = FormatCache::default();
+        let raw = Some("<tps> TPS | %mspt% MSPT | <chunks> chunks | <entities> entities");
+        let healthy = TpsSample {
+            tps: 20.0,
+            average_tick_ns: 12_500_000.0,
+            utilisation: 0.25,
+            ..sample()
+        };
+        let (title, progress) = build_tps(&mut cache, raw, healthy, Some((1_024, 58)));
+        assert_eq!(
+            title.get_string(),
+            "20.00 TPS | 12.50 MSPT | 1,024 chunks | 58 entities"
+        );
+        assert_eq!(progress, 0.25);
+        assert_eq!(runs(&title)[0].1, Some(0x1ecc58));
+
+        let overloaded = TpsSample {
+            tps: 12.5,
+            average_tick_ns: 70_000_000.0,
+            utilisation: 0.875,
+            ..healthy
+        };
+        let (title, progress) = build_tps(&mut cache, raw, overloaded, Some((96, 0)));
+        assert_eq!(
+            title.get_string(),
+            "12.50 TPS | 70.00 MSPT | 96 chunks | 0 entities"
+        );
+        assert_eq!(progress, 0.875);
+        let styled = runs(&title);
+        assert_eq!(styled[0].1, Some(tps_color(12.5, overloaded.rate).rgb()));
+        assert_ne!(styled[0].1, Some(0x1ecc58));
+        assert_eq!(
+            styled
+                .iter()
+                .find(|(text, _, _)| text == "70.00")
+                .unwrap()
+                .1,
+            Some(mspt_color(70.0, overloaded.rate).rgb())
+        );
     }
 
     #[test]

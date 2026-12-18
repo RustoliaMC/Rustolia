@@ -119,3 +119,166 @@ fn spawner_minecart_ticks_with_nearby_player_and_spawns_configured_mob() -> io::
     drop(slot);
     host.shutdown()
 }
+
+use crate::entity_combat_vehicles::{
+    BlockPos, Vec3,
+    vehicle::minecart::{Minecart, MinecartInterpolation, MinecartWorld, Rail, RailKind},
+};
+use crate::redstone::rail::Shape;
+
+struct TestRails {
+    rails: HashMap<BlockPos, Rail>,
+    visited: Vec<BlockPos>,
+    travel: cart::Travel,
+}
+
+impl TestRails {
+    fn new(limit: f64) -> Self {
+        Self {
+            rails: HashMap::new(),
+            visited: Vec::new(),
+            travel: cart::Travel::new(limit),
+        }
+    }
+
+    fn add(&mut self, [x, y, z]: [i32; 3], shape: Shape) {
+        self.rails.insert(
+            BlockPos(x, y, z),
+            cart::Track::plain([x, y, z], shape).model(),
+        );
+    }
+}
+
+impl MinecartWorld for TestRails {
+    fn rail_at(&self, pos: BlockPos) -> Option<Rail> {
+        self.rails.get(&pos).copied()
+    }
+
+    fn move_cart(&mut self, cart: &mut Minecart, delta: Vec3) {
+        self.visited.push(BlockPos::containing(cart.position));
+        cart.position = cart.position + self.travel.take(delta);
+    }
+
+    fn apply_block_effects(&mut self, cart: &mut Minecart) {
+        cart.velocity = self.travel.clamp(cart.velocity);
+    }
+}
+
+fn test_cart(speed: f64) -> Boat {
+    Boat::new(
+        1,
+        [1; 16],
+        Boat::CART,
+        EntityPose {
+            pos: [0.25, 0.1, 0.5],
+            motion: [speed, 0., 0.],
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn experiment_visits_every_rail_while_legacy_limits_displacement() {
+    let mut legacy = test_cart(60.);
+    let track = cart::Track::plain([0; 3], Shape::EastWest);
+    assert_eq!(legacy.along_track(&track, false, 0.4), [0.4, 0., 0.]);
+    let mut behavior = test_cart(60.).improved(false, 1000);
+    let mut rails = TestRails::new(behavior.max_speed());
+    for x in 0..=50 {
+        rails.add([x, 0, 0], Shape::EastWest);
+    }
+    behavior.tick_server(&mut rails);
+    assert_eq!(
+        rails.visited,
+        (0..=50).map(|x| BlockPos(x, 0, 0)).collect::<Vec<_>>()
+    );
+    assert!((behavior.cart.position.x - 50.25).abs() < 1e-6);
+}
+
+#[test]
+fn curve_preserves_speed_and_interpolates_the_turn() {
+    let mut behavior = test_cart(2.).improved(false, 60);
+    let mut rails = TestRails::new(behavior.max_speed());
+    rails.add([0; 3], Shape::EastWest);
+    rails.add([1, 0, 0], Shape::SouthWest);
+    rails.add([1, 0, 1], Shape::NorthSouth);
+    let start = behavior.cart.step(0.);
+    behavior.tick_server(&mut rails);
+    assert_eq!(rails.visited.len(), 3);
+    assert!((behavior.cart.velocity.horizontal().length() - 1.95).abs() < 1e-8);
+    assert!(behavior.cart.velocity.z > 1.94);
+    let mut lerp = MinecartInterpolation::default();
+    lerp.enqueue(behavior.lerp_steps);
+    let first = lerp.tick(start).unwrap();
+    let turn = lerp.tick(first).unwrap();
+    let end = lerp.tick(turn).unwrap();
+    assert!(first.position.x < 1. && turn.position.x > 1.);
+    assert!(turn.position.z > 0.5 && turn.position.z < 1.);
+    assert!(turn.yaw.abs() > 1. && turn.yaw.abs() < 90.);
+    assert!((end.position - behavior.cart.position).length() < 1e-5);
+}
+
+#[test]
+fn boost_respects_dry_and_underwater_rule_limits() {
+    for (rule, wet, limit) in [
+        (0, false, 0.05),
+        (8, false, 0.4),
+        (8, true, 0.2),
+        (1001, true, 25.),
+    ] {
+        let mut behavior = test_cart(60.).improved(wet, rule);
+        assert_eq!(behavior.max_speed(), limit);
+        let mut rails = TestRails::new(limit);
+        for x in 0..=25 {
+            rails.add([x, 0, 0], Shape::EastWest);
+        }
+        rails.rails.get_mut(&BlockPos(0, 0, 0)).unwrap().kind = RailKind::Powered { powered: true };
+        behavior.tick_server(&mut rails);
+        assert!((behavior.cart.velocity.x - limit).abs() < 1e-8);
+        assert!((behavior.cart.position.x - 0.25 - limit).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn slopes_change_momentum_and_interpolate_pitch() {
+    for (shape, direction) in [(Shape::AscendingEast, 1.), (Shape::AscendingWest, -1.)] {
+        let mut behavior = test_cart(0.4).improved(false, 20);
+        behavior.cart.position.y = if direction > 0. { 0.35 } else { 0.85 };
+        behavior.cart.first_tick = false;
+        behavior.cart.on_rails = true;
+        let start = behavior.cart.step(0.);
+        let mut rails = TestRails::new(behavior.max_speed());
+        rails.add([0; 3], shape);
+        behavior.tick_server(&mut rails);
+        assert!((behavior.cart.velocity.x - (0.4 - direction * 0.008) * 0.975).abs() < 1e-8);
+        let mut lerp = MinecartInterpolation::default();
+        lerp.enqueue(behavior.lerp_steps);
+        let sample = lerp.tick(start).unwrap();
+        assert!((sample.position.y - start.position.y) * direction > 0.);
+        assert!((sample.pitch.abs() - 15.).abs() < 0.01);
+    }
+}
+
+#[test]
+fn fast_run_climbs_and_descends_without_missing_the_crest() {
+    let mut behavior = test_cart(5.).improved(false, 120);
+    let mut rails = TestRails::new(behavior.max_speed());
+    for (x, y, shape) in [
+        (0, 0, Shape::EastWest),
+        (1, 0, Shape::AscendingEast),
+        (2, 1, Shape::EastWest),
+        (3, 0, Shape::AscendingWest),
+        (4, 0, Shape::EastWest),
+        (5, 0, Shape::EastWest),
+    ] {
+        rails.add([x, y, 0], shape);
+    }
+    behavior.tick_server(&mut rails);
+    assert_eq!(
+        rails.visited.iter().map(|p| p.0).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5]
+    );
+    assert!(behavior.cart.on_rails);
+    assert!((behavior.cart.position.y - 0.1).abs() < 1e-5);
+    assert!(behavior.lerp_steps.iter().any(|step| step.position.y > 1.));
+}

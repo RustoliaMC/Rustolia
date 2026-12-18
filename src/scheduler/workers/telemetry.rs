@@ -1,89 +1,213 @@
 use super::*;
-use crate::canvas_runtime::spark::plugin::{AbstractFoliaChunkInfo, ChunkRegionCenter};
+use crate::canvas_runtime::spark::plugin::{
+    AbstractFoliaChunkInfo, ChunkRegionCenter, FoliaTickStatistics,
+};
+use crate::canvas_runtime::world::region_bar::RegionBarSample;
+use crate::scheduler::chunks::ENTITY_HOLD;
+use crate::scheduler::metrics::CompletedTicks;
 use crate::scheduler::profiler::{
     RegionProfiler, SparkRegionSnapshot, SparkSnapshot, SparkWorldSnapshot,
 };
 
+struct RegionSource {
+    id: RegionId,
+    deadline_ns: i64,
+    timings: Timings,
+    players: usize,
+    sprinting: bool,
+}
+
+impl RegionSource {
+    fn read(world: &Scheduler, id: RegionId) -> Option<Self> {
+        let (deadline_ns, timings, players, sprinting) =
+            if let Some(active) = world.in_flight.get(&id) {
+                (
+                    active.deadline,
+                    active.timings.clone(),
+                    active.players + active.entities.players,
+                    active.control.is_sprinting(),
+                )
+            } else {
+                let handle = world.handles.get(&id)?;
+                (
+                    handle.schedule.next,
+                    handle.timings.clone(),
+                    handle.entities.players,
+                    handle.state.is_sprinting(),
+                )
+            };
+        Some(Self {
+            id,
+            deadline_ns,
+            timings,
+            players,
+            sprinting,
+        })
+    }
+}
+
+struct RegionTopology {
+    state: RegionState,
+    chunks: Vec<ChunkPos>,
+    tracked_entities: usize,
+}
+
+impl RegionTopology {
+    fn read(world: &Scheduler, id: RegionId) -> Self {
+        let chunks: Vec<_> = world.regions.chunks(id).collect();
+        // Each registered entity holds its current chunk, even during a claim.
+        let tracked_entities = chunks
+            .iter()
+            .filter_map(|&chunk| world.holds.get(&(chunk, ENTITY_HOLD)))
+            .sum();
+        Self {
+            state: world.regions.state(id),
+            chunks,
+            tracked_entities,
+        }
+    }
+
+    fn center(&self, id: RegionId) -> ChunkRegionCenter {
+        if self.chunks.is_empty() {
+            return ChunkRegionCenter::UNKNOWN;
+        }
+        // Use the Regionizer's upper median in Z, then X, outside the topology lock.
+        let mut chunks = self.chunks.clone();
+        let middle = chunks.len() / 2;
+        let (_, center, _) = chunks.select_nth_unstable_by_key(middle, |chunk| (chunk.z, chunk.x));
+        ChunkRegionCenter::from_chunk(id as i64, center.x, center.z)
+    }
+}
+
+fn region_sources(world: &Scheduler) -> Vec<(RegionSource, RegionTopology)> {
+    world
+        .regions
+        .region_ids()
+        .filter_map(|id| {
+            Some((
+                RegionSource::read(world, id)?,
+                RegionTopology::read(world, id),
+            ))
+        })
+        .collect()
+}
+
+fn world_snapshot(
+    sources: Vec<(RegionSource, RegionTopology)>,
+    epoch: Instant,
+    rate: TickRate,
+) -> SparkWorldSnapshot {
+    SparkWorldSnapshot::from_regions(
+        sources
+            .into_iter()
+            .map(|(source, topology)| {
+                // Keep percentile sorting and chunk formatting outside both scheduler locks.
+                let (metrics, completed) =
+                    source.timings.lock().ok().map_or((None, None), |times| {
+                        let now = nanos(epoch);
+                        (
+                            times.report(now, rate, source.players, source.sprinting),
+                            Some(times.completed_ticks(now, rate)),
+                        )
+                    });
+                let center = topology.center(source.id);
+                SparkRegionSnapshot {
+                    id: source.id,
+                    state: topology.state,
+                    deadline_ns: source.deadline_ns,
+                    center,
+                    chunks: topology
+                        .chunks
+                        .into_iter()
+                        .map(|chunk| AbstractFoliaChunkInfo::new(chunk.x, chunk.z, center))
+                        .collect(),
+                    players: source.players,
+                    tracked_entities: topology.tracked_entities,
+                    metrics,
+                    tick_statistics: completed.map_or_else(
+                        || FoliaTickStatistics::for_handle(rate.tps(), |_| None),
+                        |completed| completed.statistics(rate.tps()),
+                    ),
+                }
+            })
+            .collect(),
+    )
+}
+
 impl TickWorld {
+    /// Take an opportunistic bar sample without waiting for the scheduler or Spark.
+    pub fn region_bar_snapshot(&self, id: RegionId) -> Option<RegionBarSample> {
+        let (source, rate, chunks, tracked_entities) = {
+            let batch = self.batch.try_lock().ok()?;
+            if batch.stopped {
+                return None;
+            }
+            let world = &batch.world;
+            let source = RegionSource::read(world, id)?;
+            let mut chunks = 0;
+            let mut tracked_entities = 0;
+            for chunk in world.regions.chunks(id) {
+                chunks += 1;
+                tracked_entities += world.holds.get(&(chunk, ENTITY_HOLD)).copied().unwrap_or(0);
+            }
+            (source, world.rate, chunks, tracked_entities)
+        };
+        let metrics = source.timings.try_lock().ok()?.report(
+            nanos(self.epoch),
+            rate,
+            source.players,
+            source.sprinting,
+        )?;
+        Some(RegionBarSample {
+            metrics,
+            chunks,
+            tracked_entities,
+        })
+    }
+
+    pub(in crate::scheduler) fn completed_region_ticks(
+        &self,
+        id: RegionId,
+    ) -> Option<CompletedTicks> {
+        let (source, rate) = {
+            let batch = self.batch.lock().ok()?;
+            (RegionSource::read(&batch.world, id)?, batch.world.rate)
+        };
+        let times = source.timings.lock().ok()?;
+        Some(times.completed_ticks(nanos(self.epoch), rate))
+    }
+
+    /// Read topology and timing snapshots without entering a region or queuing a task.
+    pub fn spark_world_snapshot(&self) -> Option<SparkWorldSnapshot> {
+        self.enable_region_reports();
+        let (sources, rate) = {
+            let batch = self.batch.lock().ok()?;
+            if batch.stopped {
+                return None;
+            }
+            (region_sources(&batch.world), batch.world.rate)
+        };
+        Some(world_snapshot(sources, self.epoch, rate))
+    }
+
     pub(in crate::scheduler) fn profile_snapshot(
         &self,
         profiler: &RegionProfiler,
     ) -> Option<SparkSnapshot> {
         let (global_queue, global_control) = self.global.as_ref()?;
-        let (runtime, sources, worker_names) = {
+        let (runtime, sources, rate, worker_names) = {
             // Use the resize lock order for a consistent slot count and names.
             let pool = self.pool.as_ref()?.lock().ok()?;
             let batch = self.batch.lock().ok()?;
             let world = &batch.world;
             let runtime = batch.runtime_snapshot(nanos(self.epoch), global_control);
-            let mut sources = Vec::with_capacity(runtime.regions);
-            for id in world.regions.region_ids() {
-                let (deadline_ns, timings, players, sprinting) =
-                    if let Some(active) = world.in_flight.get(&id) {
-                        (
-                            active.deadline,
-                            active.timings.clone(),
-                            active.players + active.entities.players,
-                            active.control.is_sprinting(),
-                        )
-                    } else if let Some(handle) = world.handles.get(&id) {
-                        (
-                            handle.schedule.next,
-                            handle.timings.clone(),
-                            handle.entities.players,
-                            handle.state.is_sprinting(),
-                        )
-                    } else {
-                        // A stopped plugin host can retain topology without handles.
-                        continue;
-                    };
-                let center = world
-                    .regions
-                    .center_chunk(id)
-                    .map_or(ChunkRegionCenter::UNKNOWN, |chunk| {
-                        ChunkRegionCenter::from_chunk(id as i64, chunk.x, chunk.z)
-                    });
-                let chunks = world
-                    .regions
-                    .chunks(id)
-                    .map(|chunk| AbstractFoliaChunkInfo::new(chunk.x, chunk.z, center))
-                    .collect::<Vec<_>>();
-                sources.push((
-                    SparkRegionSnapshot {
-                        id,
-                        state: world.regions.state(id),
-                        deadline_ns,
-                        center,
-                        chunks,
-                        metrics: None,
-                    },
-                    timings,
-                    players,
-                    sprinting,
-                    world.rate,
-                ));
-            }
             let names = pool
                 .active
                 .iter()
                 .filter_map(|worker| worker.thread.thread().name().map(str::to_owned))
                 .collect();
-            (runtime, sources, names)
+            (runtime, region_sources(world), world.rate, names)
         };
-        let mut world = SparkWorldSnapshot {
-            players: 0,
-            chunks: 0,
-            regions: Vec::with_capacity(sources.len()),
-        };
-        for (mut region, timings, players, sprinting, rate) in sources {
-            region.metrics = timings
-                .lock()
-                .ok()
-                .and_then(|times| times.report(nanos(self.epoch), rate, players, sprinting));
-            world.players += players;
-            world.chunks += region.chunks.len();
-            world.regions.push(region);
-        }
 
         Some(SparkSnapshot {
             stats: runtime.stats,
@@ -96,7 +220,7 @@ impl TickWorld {
             global_sprinting: runtime.global_sprinting,
             stopped: runtime.stopped,
             workers: profiler.workers(worker_names),
-            world,
+            world: world_snapshot(sources, self.epoch, rate),
         })
     }
 }

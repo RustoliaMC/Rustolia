@@ -1,13 +1,55 @@
 //! DragonStrafePlayerPhase launches from the head before steering. A
 //! projectile splash and a perched flame use distinct clouds and lifetimes.
 use super::*;
+use crate::auxiliary::{EntityPose, EntityRecord};
 use crate::chunk_wire::ChunkIds;
 use crate::mobs::Target;
+use crate::nbt::{Compound, Tag};
 use crate::play::world::Dragon;
 use crate::thrown::Hit;
 use std::sync::LazyLock;
 
 type Point = [f64; 3];
+
+const HOVERING: i32 = 10;
+
+impl EntityPose {
+    /// The position on entering hover is the anchor. Skip steering while
+    /// this returns true, but continue updating multipart hitboxes.
+    pub fn hold_dragon_hover(&mut self, phase: i32) -> bool {
+        if phase != HOVERING {
+            return false;
+        }
+        self.motion = [0.; 3];
+        self.grounded = false;
+        let [yaw, pitch] = self.rotation;
+        self.rotation = [
+            if yaw.is_finite() { yaw % 360. } else { 0. },
+            if pitch.is_finite() {
+                pitch.clamp(-90., 90.)
+            } else {
+                0.
+            },
+        ];
+        true
+    }
+}
+
+impl EntityRecord {
+    /// Decode the phase together with the pose so saved momentum cannot
+    /// displace a hovering dragon on the first tick after loading.
+    pub fn read_dragon(fields: &Compound) -> io::Result<(Self, i32)> {
+        let Some(&Tag::Int(phase @ 0..=HOVERING)) = fields.get("DragonPhase") else {
+            return Err(invalid("invalid dragon phase"));
+        };
+        let mut record = Self::read(fields)?;
+        if record.id != "minecraft:ender_dragon" {
+            return Err(invalid("expected dragon"));
+        }
+        record.pose.hold_dragon_hover(phase);
+        Ok((record, phase))
+    }
+}
 
 pub(super) fn damage(breath: Breath) -> &'static [Effect] {
     static DAMAGE: LazyLock<[Effect; 2]> = LazyLock::new(|| {
@@ -163,6 +205,9 @@ impl Simulation {
         dragon: &Dragon,
         target: Point,
     ) -> io::Result<()> {
+        if dragon.phase == HOVERING {
+            return Ok(());
+        }
         let view = crate::targeting::view_vector(dragon.pose.rotation);
         let [x, y, z] = dragon.parts[0];
         let pos = [x - view[0], y + 1., z - view[2]];
@@ -202,6 +247,9 @@ impl Simulation {
         live: &TickWorld,
         dragon: &Dragon,
     ) -> io::Result<()> {
+        if dragon.phase == HOVERING {
+            return Ok(());
+        }
         let [hx, hy, hz] = dragon.parts[0];
         let [dx, _, dz] = normalized([hx - dragon.pose.pos[0], 0., hz - dragon.pose.pos[2]]);
         let x = hx + dx * 5. / 2.;
@@ -271,5 +319,61 @@ impl Simulation {
             .effects
             .level_event_data(point.map(|v| v.floor() as i32), 2006, 1);
         self.breath(found.unwrap_or(point), shooter, Breath::Fireball)
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::*;
+
+    #[test]
+    fn hover_holds_anchor_until_phase_changes() {
+        let mut pose = EntityPose {
+            pos: [0.5, 88., 0.5],
+            motion: [1., -2., 3.],
+            rotation: [405., 15.],
+            grounded: true,
+        };
+        let anchor = pose.pos;
+        for _ in 0..200 {
+            assert!(pose.hold_dragon_hover(10));
+            assert_eq!(pose.pos, anchor);
+            assert_eq!(pose.motion, [0.; 3]);
+            assert_eq!(pose.rotation, [45., 15.]);
+            assert!(!pose.grounded);
+        }
+        pose.motion = [1., 0., 0.];
+        assert!(!pose.hold_dragon_hover(0));
+        assert_eq!(pose.motion, [1., 0., 0.]);
+        pose.rotation = [f32::NAN, 125.];
+        assert!(pose.hold_dragon_hover(10));
+        assert_eq!(pose.rotation, [0., 90.]);
+    }
+
+    #[test]
+    fn hovering_dragon_record_round_trip() {
+        let pose = EntityPose {
+            pos: [0.5, 88., 0.5],
+            motion: [2., 3., 4.],
+            rotation: [-40., 10.],
+            ..Default::default()
+        };
+        let mut fields = EntityRecord::create("minecraft:ender_dragon", [1; 16], pose).unwrap();
+        fields.insert("DragonPhase", Tag::Int(10));
+        for _ in 0..2 {
+            let bytes = crate::nbt::write_file(&fields).unwrap();
+            let saved = crate::nbt::read_file(&bytes, crate::nbt::Limits::default()).unwrap();
+            let (record, phase) = EntityRecord::read_dragon(&saved).unwrap();
+            assert_eq!(phase, 10);
+            assert_eq!(record.pose.pos, pose.pos);
+            assert_eq!(record.pose.rotation, pose.rotation);
+            assert_eq!(record.pose.motion, [0.; 3]);
+            fields = EntityRecord::create(&record.id, record.uuid, record.pose).unwrap();
+            fields.insert("DragonPhase", Tag::Int(phase));
+        }
+        for invalid in [Tag::Int(-1), Tag::Int(11), Tag::Byte(10)] {
+            fields.insert("DragonPhase", invalid);
+            assert!(EntityRecord::read_dragon(&fields).is_err());
+        }
     }
 }

@@ -35,11 +35,10 @@ pub fn set_velocity(id: i32, velocity: [f64; 3]) -> Option<i32> {
 }
 
 pub fn health(id: i32) -> Option<f64> {
-    Some(f64::from(
-        crate::plugins::live_access()?
-            .players
-            .plugin_player_health(id)?,
-    ))
+    let live = crate::plugins::live_access()?;
+    let current = live.players.plugin_player_health(id)?;
+    let max = live.players.details(id)?.max_health;
+    Some(f64::from(super::entities::bounded_health(current, max)))
 }
 
 pub fn damage(id: i32, amount: f64, source: i32) -> Option<i32> {
@@ -60,6 +59,15 @@ pub fn swing(id: i32, hand: i32) -> Option<i32> {
     owner_action(|players| players.plugin_swing_player(id, offhand))
 }
 
+pub(super) fn exposure(field: i32, value: i32) -> i32 {
+    match field {
+        // Negative fire ticks are the ignition cooldown. Fire is a signed NBT short.
+        2 => value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)),
+        7 => value.clamp(0, 140),
+        _ => value,
+    }
+}
+
 pub fn state(id: i32, field: i32) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     if field == 12 {
@@ -73,12 +81,17 @@ pub fn state(id: i32, field: i32) -> Option<i32> {
             state.stance,
         ]));
     }
-    live.players.plugin_player_state(id, field)
+    live.players
+        .plugin_player_state(id, field)
+        .map(|value| exposure(field, value))
 }
 
 pub fn edit_state(id: i32, field: i32, value: i32) -> Option<i32> {
     let live = crate::plugins::live_access()?;
-    match live.players.plugin_edit_player_state(id, field, value) {
+    match live
+        .players
+        .plugin_edit_player_state(id, field, exposure(field, value))
+    {
         Ok(true) => Some(1),
         Ok(false) => Some(-3),
         Err(WrongOwner) => Some(-2),
@@ -122,4 +135,15 @@ pub(crate) fn cooldown(
         },
         _ => None,
     }
+}
+
+#[test]
+fn exposure_preserves_cooldown_and_unrelated_control_fields() {
+    assert_eq!(exposure(2, -2), -2);
+    assert_eq!(exposure(2, i32::MIN), -32768);
+    assert_eq!(exposure(2, i32::MAX), 32767);
+    assert_eq!(exposure(7, -1), 0);
+    assert_eq!(exposure(7, 70), 70);
+    assert_eq!(exposure(7, i32::MAX), 140);
+    assert_eq!(exposure(3, i32::MIN), i32::MIN);
 }

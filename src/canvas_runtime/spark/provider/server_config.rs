@@ -1,6 +1,7 @@
 use super::super::super::configuration::{YamlEntry, YamlMapping, YamlValue};
 use crate::bukkit_api_systems::configuration::file::{FileConfiguration, YamlConfiguration};
 use crate::bukkit_api_systems::configuration::{ConfigurationSection, Value, ValueMap};
+use crate::config::CanvasConfig;
 use serde_json::{Map, Value as JsonValue};
 use std::collections::BTreeMap;
 use std::io;
@@ -101,6 +102,13 @@ impl FoliaServerConfigProvider {
         &self.files
     }
 
+    /// Publish the effective settings from the active configuration, with defaults.
+    pub fn effective_canvas_server(&self, config: &CanvasConfig) -> io::Result<JsonValue> {
+        let mut mapping = parse_yaml(&config.effective_server_yaml()?)?;
+        self.filter_for_export(&mut mapping);
+        Ok(mapping_to_json(mapping))
+    }
+
     /// Reads the working directory layout and returns Spark's redacted JSON metadata.
     pub fn get(
         &self,
@@ -165,7 +173,7 @@ impl FoliaServerConfigProvider {
     ) -> io::Result<Option<ServerConfigValue>> {
         if matches!(parser, ConfigParser::Yaml | ConfigParser::Properties) {
             return Ok(parse(&root.join(name), parser)?.map(|mut mapping| {
-                self.filter(&mut mapping);
+                self.filter_for_export(&mut mapping);
                 ServerConfigValue::File(mapping)
             }));
         }
@@ -206,7 +214,7 @@ impl FoliaServerConfigProvider {
         let mut nested = BTreeMap::new();
         for (key, path) in paths {
             if let Some(mut mapping) = parse(&path, ConfigParser::Yaml)? {
-                self.filter(&mut mapping);
+                self.filter_for_export(&mut mapping);
                 nested.insert(key, mapping);
             }
         }
@@ -221,6 +229,58 @@ impl FoliaServerConfigProvider {
                 .collect();
             exclude(mapping, &pattern);
         }
+    }
+
+    fn filter_for_export(&self, mapping: &mut YamlMapping) {
+        self.filter(mapping);
+        exclude_credentials(mapping);
+    }
+}
+
+fn exclude_credentials(mapping: &mut YamlMapping) {
+    mapping.0.retain_mut(|entry| {
+        let key = entry.key.to_ascii_lowercase();
+        if key
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .any(|part| {
+                [
+                    "password",
+                    "passwords",
+                    "passwd",
+                    "secret",
+                    "secrets",
+                    "token",
+                    "tokens",
+                    "credential",
+                    "credentials",
+                    "apikey",
+                ]
+                .into_iter()
+                .any(|suffix| part.ends_with(suffix))
+            })
+            || [
+                "api-key",
+                "api_key",
+                "api.key",
+                "private-key",
+                "private_key",
+                "private.key",
+            ]
+            .into_iter()
+            .any(|part| key.contains(part))
+        {
+            return false;
+        }
+        exclude_nested_credentials(&mut entry.value);
+        true
+    });
+}
+
+fn exclude_nested_credentials(value: &mut YamlValue) {
+    match value {
+        YamlValue::Mapping(mapping) => exclude_credentials(mapping),
+        YamlValue::Sequence(items) => items.iter_mut().for_each(exclude_nested_credentials),
+        _ => {}
     }
 }
 
@@ -262,17 +322,17 @@ fn parse_config(path: &Path, parser: ConfigParser) -> io::Result<Option<YamlMapp
     let text = std::fs::read_to_string(path)?;
     let mapping = match parser {
         ConfigParser::Properties => parse_properties(&text)?,
-        _ => {
-            let mut yaml = YamlConfiguration::default();
-            // Bukkit returns the empty configuration for an invalid YAML document.
-            if yaml.load_from_string(&text).is_ok() {
-                bukkit_mapping(&yaml.values(false))
-            } else {
-                YamlMapping::default()
-            }
-        }
+        // Bukkit returns the empty configuration for an invalid YAML document.
+        _ => parse_yaml(&text).unwrap_or_default(),
     };
     Ok(Some(mapping))
+}
+
+fn parse_yaml(text: &str) -> io::Result<YamlMapping> {
+    let mut yaml = YamlConfiguration::default();
+    yaml.load_from_string(text)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
+    Ok(bukkit_mapping(&yaml.values(false)))
 }
 
 fn bukkit_mapping(values: &ValueMap) -> YamlMapping {
@@ -417,4 +477,49 @@ fn decode_property(text: &str) -> io::Result<String> {
         units.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
     }
     String::from_utf16(&units).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn canvas_metadata_exports_loaded_defaults_and_filters_credentials_recursively() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
+        std::fs::create_dir(&dir).unwrap();
+        let source = r#"
+chunk-system: {optimize-treasure-map-locating: true}
+networking: {player-info-send-interval: 120}
+logs: {strip-ansi: true}
+custom:
+  secret: hidden
+  Password: hidden
+  authToken: hidden
+  options: [{api-key: hidden, mode: local}, [{TOKEN: hidden, enabled: true}]]
+"#;
+        std::fs::write(dir.join("canvas-server.yml"), source).unwrap();
+        let config = CanvasConfig::load(root.path()).unwrap();
+        let provider = FoliaServerConfigProvider::default();
+        let files = provider.get(root.path(), &[], |_, error| panic!("{error}"));
+        let raw = &files["canvas/"]["canvas-server.yml"];
+        assert_eq!(
+            raw["custom"],
+            json!({"options": [{"mode": "local"}, [{"enabled": true}]]})
+        );
+        let loaded = provider.effective_canvas_server(&config).unwrap();
+        assert_eq!(loaded["region-scheduler"]["default-tick-rate"], json!(20.0));
+        assert_eq!(
+            loaded["networking"]["player-info-send-interval"],
+            json!(120)
+        );
+        assert_eq!(
+            loaded["chunk-system"]["optimize-treasure-map-locating"],
+            json!(true)
+        );
+        assert_eq!(loaded["logs"]["strip-ansi"], json!(true));
+        assert!(loaded.get("custom").is_none());
+        assert_eq!(config.server.original_yaml(), source);
+    }
 }
