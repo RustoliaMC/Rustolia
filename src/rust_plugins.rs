@@ -336,6 +336,12 @@ impl PendingPlugins {
         };
         let plugins =
             Arc::new(WasmPluginManager::boot(&self.root, live).map_err(io::Error::other)?);
+        let manager = Arc::downgrade(&plugins);
+        plugins.menus.set_dispatcher(Arc::new(move |kind, payload| {
+            manager
+                .upgrade()
+                .is_some_and(|manager| manager.event(kind, payload, None).cancelled)
+        }));
         let _ = plugins.live.manager.set(Arc::downgrade(&plugins));
         let _ = self.manager.set(plugins.clone());
         Ok(plugins)
@@ -580,7 +586,11 @@ impl WasmPluginManager {
     }
 
     fn event(&self, kind: EventKind, data: Payload, join: Option<(Uuid, i32, Location)>) -> Event {
-        self.dispatch_event(kind, data, join, false)
+        // Menu callbacks can run on a region owner. Nested dispatch can also
+        // contend with another store whose callback is waiting on this one.
+        let bounded = matches!(kind, EventKind::InventoryClick | EventKind::InventoryClose)
+            || ACTIVE_STORES.with(|active| !active.borrow().is_empty());
+        self.dispatch_event(kind, data, join, bounded)
     }
 
     fn dispatch_event(
@@ -590,6 +600,24 @@ impl WasmPluginManager {
         join: Option<(Uuid, i32, Location)>,
         gameplay: bool,
     ) -> Event {
+        // These callbacks can run with terrain or mob simulation locks held.
+        let terrain_event = matches!(
+            kind,
+            EventKind::BlockBreak
+                | EventKind::BlockPlace
+                | EventKind::PlayerInteract
+                | EventKind::ProjectileHit
+                | EventKind::EntityExplode
+                | EventKind::BlockExplode
+                | EventKind::BlockFromTo
+                | EventKind::PlayerBucketEmpty
+                | EventKind::PlayerBucketFill
+                | EventKind::BlockPistonExtend
+                | EventKind::BlockPistonRetract
+                | EventKind::ChunkLoad
+                | EventKind::ChunkUnload
+        ) || matches!(&data, Payload::EntityDamage(data) if !data.is_player)
+            || matches!(&data, Payload::EntityDeath(data) if !data.is_player);
         let mut input = Event {
             data,
             cancelled: false,
@@ -643,19 +671,7 @@ impl WasmPluginManager {
                 && plugin.enabled.load(Ordering::Acquire)
             {
                 store.backend_mut().visible_player = join;
-                store.backend_mut().terrain_event = matches!(
-                    kind,
-                    EventKind::BlockBreak
-                        | EventKind::BlockPlace
-                        | EventKind::PlayerInteract
-                        | EventKind::ProjectileHit
-                        | EventKind::EntityExplode
-                        | EventKind::BlockExplode
-                        | EventKind::PlayerBucketEmpty
-                        | EventKind::PlayerBucketFill
-                        | EventKind::BlockPistonExtend
-                        | EventKind::BlockPistonRetract
-                );
+                store.backend_mut().terrain_event = terrain_event;
                 let result = store.event(&listener, &mut input);
                 store.backend_mut().visible_player = None;
                 store.backend_mut().terrain_event = false;
@@ -1250,6 +1266,24 @@ fn block_error(error: PluginBlockError) -> Error {
     }
 }
 
+fn resolve_block_state(
+    registry: &crate::registry::RegistrySnapshot,
+    state: abi::block::BlockState,
+) -> Result<u32, Error> {
+    let name = live_imports::identifier(state.material)?;
+    let properties: Vec<_> = state
+        .properties
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    if properties.is_empty() {
+        registry.default_block_state(&name)
+    } else {
+        registry.block_state_id(&name, &properties)
+    }
+    .ok_or_else(|| invalid("unknown block state or invalid properties"))
+}
+
 fn text(spans: abi::text::TextComponent) -> String {
     text::to_plain(&spans)
 }
@@ -1396,9 +1430,6 @@ impl abi::events::Host for Backend {
         ignore_cancelled: bool,
         handler: u64,
     ) -> Result<(), Error> {
-        if matches!(kind, EventKind::ChunkLoad | EventKind::ChunkUnload) {
-            return Err(unavailable());
-        }
         let mut registrations = self.registrations.lock().unwrap();
         if registrations.listeners.len() >= MAX_REGISTRATIONS {
             return Err(unavailable());
@@ -1599,7 +1630,19 @@ impl abi::world::Host for Backend {
         state: abi::block::BlockState,
         physics: bool,
     ) -> Result<(), Error> {
-        self.live.set_block(id, state, physics)
+        if !physics {
+            return self.live.set_block(id, state, false);
+        }
+        let world = &self.live.world(id)?.access;
+        let abi::types::BlockPos { x, y, z } = state.pos;
+        if !world.scheduler().owns(ChunkPos::new(x >> 4, z >> 4)) {
+            return Err(Error::WrongRegion);
+        }
+        let state_id = resolve_block_state(&self.live.registry, state)?;
+        world
+            .plugin_set_block_with_physics([x, y, z], state_id, physics)
+            .map_err(block_error)?;
+        Ok(())
     }
     fn set_blocks(
         &mut self,
@@ -1618,13 +1661,6 @@ impl abi::world::Host for Backend {
         {
             return Err(Error::WrongRegion);
         }
-        // WorldAccess only publishes the edited cells and manages their block entities.
-        if physics {
-            return Err(Error::Unavailable(
-                "block physics updates are unavailable".into(),
-            ));
-        }
-
         let mut edits = Vec::with_capacity(states.len());
         for state in states {
             let abi::types::BlockPos { x, y, z } = state.pos;
@@ -1638,25 +1674,13 @@ impl abi::world::Host for Backend {
                 .owned_chunk(ChunkPos::new(x >> 4, z >> 4))
                 .ok_or_else(unavailable)?;
             chunk.block(x, y, z).ok_or_else(unavailable)?;
-            let name = live_imports::identifier(state.material)?;
-            let properties: Vec<_> = state
-                .properties
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_str()))
-                .collect();
-            let registry = &self.live.registry;
-            let state_id = if properties.is_empty() {
-                registry.default_block_state(&name)
-            } else {
-                registry.block_state_id(&name, &properties)
-            }
-            .ok_or_else(|| invalid("unknown block state or invalid properties"))?;
+            let state_id = resolve_block_state(&self.live.registry, state)?;
             edits.push(([x, y, z], state_id));
         }
 
         let mut applied = 0;
         for (pos, state) in edits {
-            match world.plugin_set_block(pos, state) {
+            match world.plugin_set_block_with_physics(pos, state, physics) {
                 Ok(true) => applied += 1,
                 Ok(false) => {}
                 Err(PluginBlockError::Unavailable) if applied > 0 => return Ok(applied),

@@ -22,6 +22,7 @@ struct SharedMenu {
 
 pub(super) struct Containers {
     pub(super) active: Menu,
+    event_title: Option<String>,
     // InventoryMenu keeps its own state ID while a different container is
     // active. Its grid and cursor have already been returned on open.
     inventory_state: u16,
@@ -101,6 +102,7 @@ impl Default for Containers {
     fn default() -> Self {
         Self {
             active: Menu::inventory(),
+            event_title: None,
             inventory_state: 0,
             equipment_before: None,
             shared: None,
@@ -317,6 +319,32 @@ impl Player {
         Ok(())
     }
 
+    fn prepare_inventory_open(
+        &mut self,
+        session: &mut Session<'_>,
+        id: u8,
+        title: &str,
+    ) -> io::Result<bool> {
+        let event_title = if session.controls.is_some() {
+            if session
+                .control(PlayerControl::InventoryOpen {
+                    id: u64::from(id),
+                    title: title.to_owned(),
+                })?
+                .cancelled
+            {
+                return Ok(false);
+            }
+            Some(title.to_owned())
+        } else {
+            None
+        };
+        self.close_screen(session, true)?;
+        self.menus.event_title = event_title;
+        self.menus.next_id = 1 + id % 100;
+        Ok(true)
+    }
+
     fn close_screen(&mut self, session: &mut Session<'_>, server: bool) -> io::Result<()> {
         // Inventory.placeItemBackInInventory sends one update per successful
         // insertion, cursor first and then the inputs in container order.
@@ -349,6 +377,8 @@ impl Player {
                 .send(menu::CLOSE_SCREEN, &self.menus.active.close_packet())?;
         }
         self.release_menu_viewers(session)?;
+        let id = self.menus.active.id();
+        let title = self.menus.event_title.take();
         self.menus.return_to_inventory();
         let lectern = self.menus.lectern.take();
         self.menus.shared = None;
@@ -364,6 +394,14 @@ impl Player {
         self.flush_close_overflow(session);
         if let Some(screen) = lectern {
             self.restore_lectern_inventory(session, screen)?;
+        }
+        if id != 0
+            && let Some(title) = title
+        {
+            session.control(PlayerControl::InventoryClose {
+                id: u64::from(id),
+                title,
+            })?;
         }
         for (index, item) in updates {
             self.send_slot_value(session.conn, session.registry, index, Some(&item))?;
@@ -447,17 +485,17 @@ impl Player {
         {
             return Ok(false);
         }
-        self.close_screen(session, true)?;
         let id = self.menus.next_id;
-        self.menus.next_id = 1 + id % 100;
         let mut menu = Menu::workbench(id)?;
         if let Some(maps) = &session.world.maps {
             menu.set_maps(maps.clone());
         }
-        session.conn.send(
-            menu::OPEN_SCREEN,
-            &menu.open_packet("Crafting", session.registry)?,
-        )?;
+        let title = "Crafting";
+        let packet = menu.open_packet(title, session.registry)?;
+        if !self.prepare_inventory_open(session, id, title)? {
+            return Ok(true);
+        }
+        session.conn.send(menu::OPEN_SCREEN, &packet)?;
         self.menus.station = Some(pos);
         self.menus.active = menu;
         self.sync_contents(session)?;
@@ -490,14 +528,14 @@ impl Player {
         let id = self.menus.next_id;
         let world = session.world;
         let r = session.registry;
-        let (menu, screen, data) = match block {
+        let (menu, screen, data, title) = match block {
             "minecraft:cartography_table" => {
                 let Some(maps) = &world.maps else {
                     return Ok(false);
                 };
                 let menu = Menu::cartography(id, maps.clone())?;
                 let screen = menu.open_cartography_packet(r)?;
-                (menu, screen, None)
+                (menu, screen, None, "Cartography Table")
             }
             "minecraft:loom" => {
                 let Some(patterns) = &world.loom else {
@@ -506,7 +544,7 @@ impl Player {
                 let menu = Menu::loom(id, patterns.clone())?;
                 let screen = menu.open_loom_packet(r)?;
                 let data = menu.loom_data_packet()?;
-                (menu, screen, Some(data))
+                (menu, screen, Some(data), "Loom")
             }
             "minecraft:stonecutter" => {
                 let Some(tables) = &world.stonecutters else {
@@ -515,7 +553,7 @@ impl Player {
                 let menu = Menu::stonecutter(id, tables.clone())?;
                 let screen = menu.open_stonecutter_packet(r)?;
                 let data = menu.stonecutter_data_packet()?;
-                (menu, screen, Some(data))
+                (menu, screen, Some(data), "Stonecutter")
             }
             "minecraft:smithing_table" => {
                 let Some(tables) = &world.smithing else {
@@ -524,7 +562,7 @@ impl Player {
                 let menu = Menu::smithing(id, tables.clone())?;
                 let screen = menu.open_smithing_packet(r)?;
                 let data = menu.smithing_error_packet()?;
-                (menu, screen, Some(data))
+                (menu, screen, Some(data), "Smithing Table")
             }
             "minecraft:grindstone" => {
                 let Some(tables) = &world.grindstones else {
@@ -532,7 +570,7 @@ impl Player {
                 };
                 let menu = Menu::grindstone(id, tables.clone())?;
                 let screen = menu.open_grindstone_packet(r)?;
-                (menu, screen, None)
+                (menu, screen, None, "Grindstone")
             }
             name if crate::anvil::is_anvil(name) => {
                 let Some(tables) = &world.anvils else {
@@ -541,12 +579,13 @@ impl Player {
                 let menu = Menu::anvil(id, tables.clone())?;
                 let screen = menu.open_anvil_packet(r)?;
                 let data = menu.anvil_cost_packet()?;
-                (menu, screen, Some(data))
+                (menu, screen, Some(data), "Anvil")
             }
             _ => return Ok(false),
         };
-        self.close_screen(session, true)?;
-        self.menus.next_id = 1 + id % 100;
+        if !self.prepare_inventory_open(session, id, title)? {
+            return Ok(true);
+        }
         session.conn.send(menu::OPEN_SCREEN, &screen)?;
         self.menus.station = Some(pos);
         self.menus.last_station_sound = 0;
@@ -623,19 +662,20 @@ impl Player {
         {
             return Ok(false);
         }
-        self.close_screen(session, true)?;
         let id = self.menus.next_id;
-        self.menus.next_id = 1 + id % 100;
         let menu = Menu::enchanting(
             id,
             tables.clone(),
             self.experience.seed,
             Self::bookshelves(session, pos),
         )?;
-        let open = match label {
-            Some(name) => menu.open_packet(&name, session.registry)?,
+        let open = match label.as_deref() {
+            Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_enchanting_packet(session.registry)?,
         };
+        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or("Enchanting"))? {
+            return Ok(true);
+        }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
         self.menus.station = Some(pos);
         self.menus.active = menu;
@@ -904,9 +944,39 @@ impl Player {
         ) else {
             return Ok(false);
         };
-        self.close_screen(session, true)?;
         let id = self.menus.next_id;
-        self.menus.next_id = 1 + id % 100;
+        let (rows, title) = if double.is_some() {
+            (6, "Large Chest")
+        } else if grid.is_barrel() {
+            (grid.rows(), "Barrel")
+        } else if grid.is_shulker() {
+            (grid.rows(), "Shulker Box")
+        } else if grid == StorageGrid::DISPENSER {
+            (grid.rows(), "Dispenser")
+        } else if grid == StorageGrid::DROPPER {
+            (grid.rows(), "Dropper")
+        } else {
+            (grid.rows(), "Chest")
+        };
+        let menu = if grid.is_shulker() {
+            Menu::shulker_box(id, items)?
+        } else {
+            Menu::chest(id, rows, items)?
+        };
+        let packet = if grid.is_dispenser_menu() {
+            menu.open_dispenser_packet(
+                grid == StorageGrid::DROPPER,
+                label.as_deref(),
+                session.registry,
+            )?
+        } else if grid.is_shulker() && label.is_none() {
+            menu.open_shulker_packet(session.registry)?
+        } else {
+            menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?
+        };
+        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or(title))? {
+            return Ok(true);
+        }
         let barrel = if grid.is_barrel() && self.abilities.mode != GameMode::Spectator {
             let Some(viewer) = session
                 .world
@@ -944,29 +1014,6 @@ impl Player {
             self.menus.lid = Some(viewer);
         }
         session.flush_effects(true)?;
-        let (rows, title) = if double.is_some() {
-            (6, "Large Chest")
-        } else if grid.is_barrel() {
-            (grid.rows(), "Barrel")
-        } else {
-            (grid.rows(), "Chest")
-        };
-        let menu = if grid.is_shulker() {
-            Menu::shulker_box(id, items)?
-        } else {
-            Menu::chest(id, rows, items)?
-        };
-        let packet = if grid.is_dispenser_menu() {
-            menu.open_dispenser_packet(
-                grid == StorageGrid::DROPPER,
-                label.as_deref(),
-                session.registry,
-            )?
-        } else if grid.is_shulker() && label.is_none() {
-            menu.open_shulker_packet(session.registry)?
-        } else {
-            menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?
-        };
         session.conn.send(menu::OPEN_SCREEN, &packet)?;
         self.menus.double = double;
         self.menus.shared = (!grid.is_half()).then_some(SharedMenu {
@@ -1017,12 +1064,13 @@ impl Player {
         };
         let id = self.menus.next_id;
         let menu = Menu::hopper(id, hopper.slots.into())?;
-        self.close_screen(session, true)?;
-        self.menus.next_id = 1 + id % 100;
-        let open = match label {
-            Some(name) => menu.open_packet(&name, session.registry)?,
+        let open = match label.as_deref() {
+            Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_hopper_packet(session.registry)?,
         };
+        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or("Hopper"))? {
+            return Ok(true);
+        }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
         self.menus.shared = Some(SharedMenu {
             barrel: None,
@@ -1057,14 +1105,15 @@ impl Player {
         let Ok(label) = snapshot.machine_name(pos) else {
             return Ok(false);
         };
-        self.close_screen(session, true)?;
         let id = self.menus.next_id;
-        self.menus.next_id = 1 + id % 100;
         let menu = Menu::brewing(id, &stand, tables.clone())?;
-        let open = match label {
-            Some(name) => menu.open_packet(&name, session.registry)?,
+        let open = match label.as_deref() {
+            Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_brewing_packet(session.registry)?,
         };
+        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or("Brewing Stand"))? {
+            return Ok(true);
+        }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
         self.menus.shared = Some(SharedMenu {
             barrel: None,
@@ -1102,19 +1151,19 @@ impl Player {
         let Ok(label) = snapshot.machine_name(pos) else {
             return Ok(false);
         };
-        self.close_screen(session, true)?;
         let id = self.menus.next_id;
-        self.menus.next_id = 1 + id % 100;
         let menu = Menu::furnace(id, &furnace, tables.clone())?;
         let title = match furnace.kind() {
             FurnaceKind::Furnace => "Furnace",
             FurnaceKind::BlastFurnace => "Blast Furnace",
             FurnaceKind::Smoker => "Smoker",
         };
-        session.conn.send(
-            menu::OPEN_SCREEN,
-            &menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?,
-        )?;
+        let title = label.as_deref().unwrap_or(title);
+        let packet = menu.open_packet(title, session.registry)?;
+        if !self.prepare_inventory_open(session, id, title)? {
+            return Ok(true);
+        }
+        session.conn.send(menu::OPEN_SCREEN, &packet)?;
         self.menus.shared = Some(SharedMenu {
             barrel: None,
             pos,
@@ -1514,6 +1563,28 @@ impl Player {
         self.poll_menu(session)?;
         if self.menus.active.id() != click.container_id {
             return Ok(());
+        }
+        if session.controls.is_some() && self.menus.plugin.is_none() {
+            let active = &self.menus.active;
+            let clicked = usize::try_from(click.slot)
+                .ok()
+                .and_then(|slot| active.slot(slot, &self.inventory))
+                .cloned()
+                .flatten();
+            if session
+                .control(PlayerControl::InventoryClick {
+                    id: u64::from(active.id()),
+                    slot: i32::from(click.slot),
+                    button: click.button as u8,
+                    mode: click.input as u8,
+                    clicked,
+                    cursor: active.cursor().cloned(),
+                })?
+                .cancelled
+            {
+                self.menus.active.reset_drag();
+                return self.resync_click(session, &click);
+            }
         }
         let creative = self.abilities.mode == GameMode::Creative;
         if self.menus.plugin.is_some() {

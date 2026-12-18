@@ -89,6 +89,35 @@ impl Player {
         Ok(per_tick * elapsed.wrapping_add(1) as f32)
     }
 
+    pub(super) fn left_click_block_target(
+        &self,
+        session: &Session<'_>,
+    ) -> Option<crate::targeting::Hit> {
+        let [x, y, z] = self.pose.pos;
+        session.targeting?.cast(
+            [x, y + self.geometry().eye(), z],
+            self.pose.rotation,
+            self.block_range(),
+            false,
+            |pos| session.registry.block_id(&session.view.block(pos)?),
+        )
+    }
+
+    fn left_click_face(&self, session: &Session<'_>, pos: [i32; 3]) -> usize {
+        if let Some(hit) = self
+            .left_click_block_target(session)
+            .filter(|hit| hit.pos == pos)
+        {
+            return hit.face as usize;
+        }
+        let [x, y, z] = crate::targeting::view_vector(self.pose.rotation);
+        [-y, y, -z, z, -x, x]
+            .into_iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(1, |(face, _)| face)
+    }
+
     pub(super) fn start_mining(
         &mut self,
         session: &mut Session<'_>,
@@ -110,6 +139,19 @@ impl Player {
                 "minecraft:water" | "minecraft:lava"
             )
         {
+            return Ok(false);
+        }
+        if session.controls.is_some()
+            && session
+                .control(PlayerControl::LeftClickBlock {
+                    pos,
+                    face: self.left_click_face(session, pos),
+                    sneaking: self.motion.shift,
+                    item: self.inventory[self.selected].clone(),
+                })?
+                .cancelled
+        {
+            // The action handler corrects the block and acknowledges the sequence.
             return Ok(false);
         }
         let mut dig = Dig {

@@ -200,30 +200,17 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
     }
     let mut item =
         Item::new(&name, stack.count as u8).map_err(|_| invalid("invalid item stack"))?;
-    let rich_name = if let Some(name) = stack.display_name {
-        match component_tag(&name)? {
-            Tag::String(name) => {
-                item.set_custom_name(Some(&name.to_string_lossy()))
-                    .map_err(|_| invalid("invalid item name"))?;
-                None
-            }
-            name => Some(name),
-        }
-    } else {
-        None
-    };
+    if let Some(name) = stack.display_name {
+        item.add_text_name(crate::anvil::CUSTOM_NAME, component_tag(&name)?)
+            .map_err(|_| invalid("invalid item name"))?;
+    }
     let lore = stack
         .lore
         .iter()
         .map(component_tag)
         .collect::<Result<Vec<_>, _>>()?;
-    let rich_lore = if lore.iter().all(|line| matches!(line, Tag::String(_))) {
-        item.add_lore(lore, false)
-            .map_err(|_| invalid("invalid item lore"))?;
-        None
-    } else {
-        Some(lore)
-    };
+    item.add_lore(lore, false)
+        .map_err(|_| invalid("invalid item lore"))?;
     for (key, level) in stack.enchantments {
         let key = identifier(key)?;
         let level = u8::try_from(level)
@@ -270,38 +257,13 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
         }
         item = item_with_components(&item, components)?;
     }
-    // The connection codec supports literal item text. Validate the wire-ready
-    // portion of the stack before adding the rich components to the template.
     let mut encoded = Vec::new();
     crate::menu::write_stack(&mut encoded, registry, Some(&item))
         .map_err(|_| invalid("item components cannot be sent to a player"))?;
     if encoded.len() > 256 * 1024 {
         return Err(invalid("item component data is too large"));
     }
-    if rich_name.is_none() && rich_lore.is_none() {
-        return Ok(item);
-    }
-    let mut component_bytes = encoded.len();
-    let mut components = item.components().clone();
-    if let Some(name) = rich_name {
-        component_bytes += encode_component(&name)?.len();
-        components.insert(crate::anvil::CUSTOM_NAME, name);
-    }
-    if let Some(lore) = rich_lore {
-        let mut lore_bytes = 0;
-        for line in &lore {
-            lore_bytes += encode_component(line)?.len();
-            if lore_bytes > 16 * 1024 {
-                return Err(invalid("item lore is too large"));
-            }
-        }
-        component_bytes += lore_bytes;
-        components.insert(Item::LORE, Tag::List(lore));
-    }
-    if component_bytes > 256 * 1024 {
-        return Err(invalid("item component data is too large"));
-    }
-    item_with_components(&item, components)
+    Ok(item)
 }
 
 fn item_with_components(item: &Item, components: Compound) -> Result<Item, Error> {
@@ -705,6 +667,8 @@ impl abi::entity::Host for Backend {
                 "player custom names are unavailable".into(),
             ));
         }
+        // Mob::custom_name and its metadata store literal strings. JSON here
+        // would display the markup itself. Keep the visible text of each span.
         let name = name.as_deref().map(rich_text::to_plain);
         if name.as_ref().is_some_and(|name| name.len() > 256) {
             return Err(invalid("entity name too long"));
@@ -953,10 +917,21 @@ impl abi::player::Host for Backend {
         if !health.is_finite() || health < 0. {
             return Err(invalid("invalid health"));
         }
+        let player = self.owned_player(id)?;
+        if health == 0.0 {
+            // Generic damage is owner-queued. Damage::health_after currently
+            // clamps lethal hits to a positive floor in the mailbox.
+            return accepted(
+                self.live
+                    .players
+                    .plugin_damage_player(player, f64::from(f32::MAX), 0)
+                    .map_err(block_error)?,
+            );
+        }
         player_reply(
             self.live
                 .players
-                .plugin_set_vital(self.owned_player(id)?, PluginVital::Health(health)),
+                .plugin_set_vital(player, PluginVital::Health(health)),
         )
     }
 
@@ -1216,4 +1191,73 @@ impl abi::inventory::Host for Backend {
         }
         player_reply(self.live.players.plugin_set_item(id, slot as usize, item))
     }
+}
+
+#[test]
+fn styled_item_spans_round_trip_through_inventory_and_drop_codecs() {
+    let registry = RegistrySnapshot::load(crate::assets_path::resolve(
+        crate::registry::VANILLA_SNAPSHOT,
+    ))
+    .unwrap();
+    let name = rich_text::from_mini_message("<gold><bold>Gold<reset><italic> stone").unwrap();
+    let line = rich_text::from_mini_message("<color:#123456>Blue<reset> plain").unwrap();
+    let expected_name = rich_text::to_json(&name);
+    let expected_line = rich_text::to_json(&line);
+    let item = item_from_abi(
+        &registry,
+        ItemStack {
+            material: namespaced("minecraft:stone"),
+            count: 1,
+            display_name: Some(name),
+            lore: vec![plain("First".into()), line],
+            custom_model_data: None,
+            enchantments: Vec::new(),
+            pdc: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert!(crate::drops::stack_limit(&item, &registry).is_ok());
+
+    // Server values are bare. Creative edits delimit each value separately.
+    use crate::protocol::{put_varint, varint};
+    let mut bytes = Vec::new();
+    crate::menu::write_stack(&mut bytes, &registry, Some(&item)).unwrap();
+    let mut body = bytes.as_slice();
+    assert_eq!(varint(&mut body, 5).unwrap(), 1);
+    assert_eq!(
+        varint(&mut body, 5).unwrap(),
+        registry.id("minecraft:item", &item.id).unwrap()
+    );
+    assert_eq!(varint(&mut body, 5).unwrap(), 2);
+    assert_eq!(varint(&mut body, 5).unwrap(), 0);
+    let mut patch = vec![2, 0];
+    for _ in 0..2 {
+        let id = varint(&mut body, 5).unwrap();
+        let start = body;
+        let count = match registry.name("minecraft:data_component_type", id) {
+            Some(crate::anvil::CUSTOM_NAME) => 1,
+            Some(Item::LORE) => varint(&mut body, 5).unwrap(),
+            _ => panic!("unexpected item component"),
+        };
+        for _ in 0..count {
+            let (_, size) = nbt::read_network_prefix(body, nbt::Limits::default()).unwrap();
+            body = &body[size..];
+        }
+        let size = start.len() - body.len();
+        put_varint(&mut patch, id as usize);
+        put_varint(&mut patch, size);
+        patch.extend_from_slice(&start[..size]);
+    }
+    assert!(body.is_empty());
+    let mut decoded = Item::new("stone", 1).unwrap();
+    assert!(crate::menu::read_patch(&patch, &registry, &mut decoded).unwrap());
+    assert_eq!(decoded, item);
+    let snapshot = item_snapshot(&decoded);
+    assert_eq!(
+        rich_text::to_json(&snapshot.display_name.unwrap()),
+        expected_name
+    );
+    assert_eq!(snapshot.lore.len(), 2);
+    assert_eq!(rich_text::to_plain(&snapshot.lore[0]), "First");
+    assert_eq!(rich_text::to_json(&snapshot.lore[1]), expected_line);
 }

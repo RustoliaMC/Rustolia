@@ -1,4 +1,4 @@
-//! Synchronous host callbacks run on the player or block's region owner.
+//! Gameplay callbacks run on the region owner. Status callbacks run on handshake workers.
 //! Block edits supply the pre-event snapshot. An adapter can overlay the
 //! proposed state while dispatching placement events.
 use super::*;
@@ -6,6 +6,51 @@ use crate::chunk::{BlockState, ChunkData};
 use crate::drops::GroundItem;
 use crate::player_data::Item;
 use crate::scheduler::TickWorld;
+
+#[derive(Clone, Debug)]
+pub struct BlockFromToEvent {
+    pub world: crate::level::BuiltinDimension,
+    pub from: [i32; 3],
+    pub to: [i32; 3],
+    pub block: BlockState,
+}
+
+/// False cancels only the proposed destination.
+pub type BlockFromToEvents = Arc<dyn Fn(BlockFromToEvent) -> bool + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct MobDamageEvent {
+    pub world: crate::level::BuiltinDimension,
+    pub entity: [u8; 16],
+    pub amount: f32,
+    pub cause: String,
+    pub attacker: Option<[u8; 16]>,
+    pub projectile: Option<[u8; 16]>,
+    pub projectile_kind: Option<String>,
+}
+
+/// None or an invalid amount cancels the hit before any effects.
+pub type MobDamageEvents = Arc<dyn Fn(MobDamageEvent) -> Option<f32> + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct ServerListPingEvent {
+    pub motd: String,
+    pub max_players: u32,
+    pub online_players: u32,
+}
+
+/// None preserves the live description and capacity.
+pub type ServerListPingEvents =
+    Arc<dyn Fn(ServerListPingEvent) -> Option<(String, u32)> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ChunkLifecycleEvent {
+    pub world: crate::level::BuiltinDimension,
+    pub chunk: ChunkPos,
+    pub loaded: bool,
+}
+
+pub type ChunkLifecycleEvents = Arc<dyn Fn(ChunkLifecycleEvent) + Send + Sync>;
 
 mod raid;
 pub use raid::{RaidAction, RaidEvent, RaidEvents, RaidStatus};

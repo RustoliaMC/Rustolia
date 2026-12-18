@@ -1779,18 +1779,25 @@ impl Player {
                 ..self.details()
             });
         }
-        let spawn = session.respawn_destination(destination, original, source, alive)?;
+        let anchor_world = destination;
+        let (dimension, spawn) = session.respawn_target(destination, original, source, alive)?;
+        if dimension != destination.dimension() {
+            destination = session
+                .resolve_world(dimension.id())
+                .ok_or_else(|| invalid("respawn dimension unavailable"))?;
+        }
         let center = spawn.chunk();
-        let (view, mut chunks) = if center == original.chunk() {
-            initial
-        } else {
-            drop(initial);
-            let same = std::ptr::eq(origin, destination);
-            if same && original.chunk() == old {
-                origin.save_chunks()?;
-            }
-            destination.watch_player(session.slot, center, same.then_some(&session.view))?
-        };
+        let (view, mut chunks) =
+            if std::ptr::eq(destination, anchor_world) && center == original.chunk() {
+                initial
+            } else {
+                drop(initial);
+                let same = std::ptr::eq(origin, destination);
+                if std::ptr::eq(origin, anchor_world) && original.chunk() == old {
+                    origin.save_chunks()?;
+                }
+                destination.watch_player(session.slot, center, same.then_some(&session.view))?
+            };
         session.place_player(&detached, destination, spawn, view)?;
 
         self.client_load = Default::default();
@@ -1847,15 +1854,15 @@ impl Player {
         // its first packet batch. Debit the source world, never a listener's
         // redirected destination. Send the current terrain after the debit.
         if let Some(charge) = consume_anchor {
-            match destination.deplete_anchor(charge) {
-                Ok(true) => {
+            match anchor_world.deplete_anchor(charge) {
+                Ok(true) if std::ptr::eq(anchor_world, destination) => {
                     for chunk in &mut chunks {
                         if let Some(fresh) = session.view.chunk(chunk.pos()) {
                             *chunk = fresh;
                         }
                     }
                 }
-                Ok(false) => {}
+                Ok(_) => {}
                 Err(error) => eprintln!("Respawn anchor depletion failed after placement: {error}"),
             }
         }

@@ -13,7 +13,7 @@ mod patrol;
 mod profile;
 mod resistance;
 use super::{COMPONENTS, StackView, finish};
-use crate::anvil::{CUSTOM_NAME, valid_name};
+use crate::anvil::CUSTOM_NAME;
 use crate::books::{WRITABLE_CONTENT, WRITTEN_CONTENT};
 use crate::brewing::{CONTENTS, POTIONS, potion_name};
 use crate::consumption::custom::{
@@ -233,14 +233,10 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::BLOCK_STATE, Tag::Compound(_)) => {
                 item.is_hive() && item.honey_level().is_ok() || item.statue_pose().is_ok()
             }
-            (Item::PATROL_NAME, tag) if item.id == "minecraft:abandoned_camp_map" => {
-                Item::camp_name(tag).is_some()
+            (Item::PATROL_NAME, tag) => lore::valid_name(tag, false),
+            (key @ (Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::RARITY), _) => {
+                item.patrol_component(key).as_ref() == Some(value)
             }
-            (
-                key
-                @ (Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::PATROL_NAME | Item::RARITY),
-                _,
-            ) => item.patrol_component(key).as_ref() == Some(value),
             (BANNER_PATTERNS, Tag::List(_)) => banner::valid(item, registry),
             (Item::BUNDLE_CONTENTS, Tag::List(_)) => item.is_bundle(),
             (Item::CONTAINER, Tag::List(_)) => item.container_capacity().is_some(),
@@ -272,7 +268,7 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
                     && StewEffect::parse_all(tag, registry).is_some()
             }
             (TRIM, Tag::Compound(fields)) => ArmorTrim::parse(fields, registry).is_some(),
-            (CUSTOM_NAME, Tag::String(text)) => valid_name(text),
+            (CUSTOM_NAME, tag) => lore::valid_name(tag, true),
             (Item::LORE, Tag::List(lines)) => lore::valid(lines),
             (ACTIVE | STORED, Tag::Compound(levels)) => {
                 (name != STORED || item.id == "minecraft:enchanted_book")
@@ -542,19 +538,7 @@ fn read_values(
                     return Ok(false);
                 }
             }
-            Item::PATROL_NAME if proposal.id == "minecraft:abandoned_camp_map" => {
-                let Ok((tag, size)) =
-                    nbt::read_network_prefix(&body[..body.len().min(96)], nbt::Limits::default())
-                else {
-                    return Ok(false);
-                };
-                let Some(name) = Item::camp_name(&tag) else {
-                    return Ok(false);
-                };
-                proposal.set_camp_name(name)?;
-                body = &body[size..];
-            }
-            Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::PATROL_NAME | Item::RARITY => {
+            Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::RARITY => {
                 if !patrol::read(&mut body, registry, proposal, name)? {
                     return Ok(false);
                 }
@@ -760,23 +744,21 @@ fn read_values(
                 };
                 proposal.add_lore(lines, !delimited)?;
             }
-            CUSTOM_NAME => {
-                // A literal text component is a single network NBT string.
-                // Reject rich, malformed and overlong names without decoding
-                // arbitrary nested data from a creative inventory packet.
-                if body.first() != Some(&8) {
-                    return Ok(false);
-                }
-                let Ok((Tag::String(text), size)) =
-                    nbt::read_network_prefix(&body[..body.len().min(153)], nbt::Limits::default())
-                else {
+            CUSTOM_NAME | Item::PATROL_NAME => {
+                let Some(tag) = lore::read_name(&mut body, name == CUSTOM_NAME) else {
                     return Ok(false);
                 };
-                if !valid_name(&text) || (delimited && size != body.len()) {
+                if delimited && !body.is_empty() {
                     return Ok(false);
                 }
-                proposal.set_custom_name(Some(&text.to_string_lossy()))?;
-                body = &body[size..];
+                if name == Item::PATROL_NAME
+                    && proposal.id == "minecraft:abandoned_camp_map"
+                    && let Some(label) = Item::camp_name(&tag)
+                {
+                    proposal.set_camp_name(label)?;
+                } else {
+                    proposal.add_text_name(name, tag)?;
+                }
             }
             Item::RECIPES => {
                 // DataComponents.RECIPES uses fromCodecWithRegistries; the
@@ -896,7 +878,7 @@ pub(super) fn write_patch_view(
         put_varint(bytes, id as usize);
         if matches!(
             key.as_str(),
-            Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::PATROL_NAME | Item::RARITY
+            Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::RARITY
         ) {
             patrol::write(bytes, registry, &key, tag)?;
         } else if fish::component(&key) {
@@ -1035,15 +1017,12 @@ fn write_value(
         Tag::String(name) if component == BASE_COLOR => {
             banner::write_color(bytes, &name.to_string_lossy())?;
         }
-        Tag::String(_) => {
+        Tag::String(_) | Tag::Compound(_)
+            if matches!(component, CUSTOM_NAME | Item::PATROL_NAME) =>
+        {
             bytes.extend(nbt::write_network(value).map_err(|_| invalid("invalid item name"))?)
         }
-        Tag::List(lines) if component == Item::LORE => {
-            put_varint(bytes, lines.len());
-            for line in lines {
-                bytes.extend(nbt::write_network(line).map_err(|_| invalid("invalid lore line"))?);
-            }
-        }
+        Tag::List(lines) if component == Item::LORE => lore::write(bytes, lines)?,
         Tag::List(_) if component == Item::RECIPES => {
             bytes.extend(nbt::write_network(value).map_err(|_| invalid("invalid recipe keys"))?);
         }
@@ -1212,7 +1191,12 @@ fn hash(value: &Tag, raw: bool) -> Option<u32> {
                         crc32c([6, *n as u8])
                     }
                     Tag::Byte(n)
-                        if *name == "has_trail"
+                        if *name == "bold"
+                            || *name == "italic"
+                            || *name == "underlined"
+                            || *name == "strikethrough"
+                            || *name == "obfuscated"
+                            || *name == "has_trail"
                             || *name == "has_twinkle"
                             || *name == "resolved"
                             || *name == "can_always_eat"

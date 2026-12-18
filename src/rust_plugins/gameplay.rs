@@ -3,8 +3,9 @@ use super::*;
 use crate::{
     auxiliary::EntityPose,
     play::{
-        ArrowSource, BlockClick, BlockUse, BucketReply, ControlReply, FireballHit, LifeChange,
-        PlayerControl, PlayerDeath, PlayerHands, PlayerLocation, PotionHit, RespawnSource,
+        ArrowSource, BlockClick, BlockFromToEvent, BlockUse, BucketReply, ChunkLifecycleEvent,
+        ControlReply, FireballHit, LifeChange, MobDamageEvent, MobDeathDecision, PlayerControl,
+        PlayerDeath, PlayerHands, PlayerLocation, PotionHit, RespawnSource, ServerListPingEvent,
         WindContact,
     },
     player_data::Item,
@@ -45,6 +46,8 @@ pub(super) fn install(
                 | PlayerControl::Death(_)
                 | PlayerControl::Respawn { .. }
                 | PlayerControl::RightClickAir { .. }
+                | PlayerControl::LeftClickBlock { .. }
+                | PlayerControl::LeftClickAir { .. }
                 | PlayerControl::Launch { .. }
                 | PlayerControl::Bow { .. }
                 | PlayerControl::TridentLaunch { .. }
@@ -56,6 +59,9 @@ pub(super) fn install(
                 | PlayerControl::HeldSlot { .. }
                 | PlayerControl::ToggleSneak(_)
                 | PlayerControl::Food { .. }
+                | PlayerControl::InventoryOpen { .. }
+                | PlayerControl::InventoryClose { .. }
+                | PlayerControl::InventoryClick { .. }
                 | PlayerControl::InventorySlotChange { .. }
         ) {
             return prior
@@ -120,6 +126,93 @@ pub(super) fn install(
 
     install_projectiles(settings, manager);
     install_world_protection(settings, manager);
+    install_live_events(settings, manager);
+}
+
+fn install_live_events(
+    settings: &mut PlaySettings,
+    manager: &Arc<OnceLock<Arc<WasmPluginManager>>>,
+) {
+    let plugins = manager.clone();
+    let prior = settings.block_from_to_events.take();
+    settings.block_from_to_events = Some(Arc::new(move |event| {
+        let allowed = plugins.get().is_none_or(|plugins| {
+            plugins.dimension_world_id(event.world).is_none_or(|world| {
+                block_from_to(world, &event, |kind, payload| {
+                    plugins.gameplay(kind, payload)
+                })
+            })
+        });
+        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.mob_damage_events.take();
+    settings.mob_damage_events = Some(Arc::new(move |mut event| {
+        if let Some(prior) = &prior {
+            event.amount = prior(event.clone())?;
+        }
+        if !event.amount.is_finite() || event.amount < 0. {
+            return None;
+        }
+        match plugins.get() {
+            Some(plugins) => mob_damage(event, |kind, payload| plugins.gameplay(kind, payload)),
+            None => Some(event.amount),
+        }
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.mob_death_events.take();
+    settings.mob_death_events = Some(Arc::new(move |event| {
+        let (entity, attacker, drops, experience) = (
+            uuid(event.uuid),
+            event.attacker,
+            event.drops,
+            event.experience,
+        );
+        let decision = prior.as_ref().and_then(|prior| prior(event));
+        let Some(plugins) = plugins.get() else {
+            return decision;
+        };
+        let killer = attacker
+            .and_then(|id| plugins.live.players.plugin_player_uuid(id))
+            .map(uuid);
+        mob_death(
+            entity,
+            killer,
+            drops,
+            experience,
+            decision,
+            |kind, payload| plugins.gameplay(kind, payload),
+        )
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.server_list_ping_events.take();
+    settings.server_list_ping_events = Some(Arc::new(move |event| {
+        let decision = prior.as_ref().and_then(|prior| prior(event.clone()));
+        let Some(plugins) = plugins.get() else {
+            return decision;
+        };
+        server_list_ping(event, decision, |kind, payload| {
+            plugins.gameplay(kind, payload)
+        })
+    }));
+
+    let plugins = manager.clone();
+    let prior = settings.chunk_lifecycle_events.take();
+    settings.chunk_lifecycle_events = Some(Arc::new(move |event| {
+        if let Some(prior) = &prior {
+            prior(event);
+        }
+        if let Some(plugins) = plugins.get()
+            && let Some(world) = plugins.dimension_world_id(event.world)
+        {
+            chunk_lifecycle(world, event, |kind, payload| {
+                plugins.gameplay(kind, payload)
+            });
+        }
+    }));
 }
 
 fn install_projectiles(
@@ -383,6 +476,204 @@ fn interaction(
     }
 }
 
+fn inventory_view(
+    player: Uuid,
+    inventory: u64,
+    title: String,
+    opening: bool,
+) -> (EventKind, Payload) {
+    let view = InventoryViewData {
+        player,
+        inventory,
+        title: plain(title),
+    };
+    if opening {
+        (EventKind::InventoryOpen, Payload::InventoryOpen(view))
+    } else {
+        (EventKind::InventoryClose, Payload::InventoryClose(view))
+    }
+}
+
+fn inventory_click(
+    player: Uuid,
+    inventory: u64,
+    slot: i32,
+    mode: u8,
+    button: u8,
+    clicked: Option<&Item>,
+    cursor: Option<&Item>,
+) -> (EventKind, Payload) {
+    let click = match (mode, button) {
+        (0 | 1, 0) => "left",
+        (0 | 1, 1) => "right",
+        (2, 0..=8) => "number-key",
+        (2, 40) => "swap-offhand",
+        (3, 2) => "middle",
+        (4, 0) => "drop",
+        (4, 1) => "control-drop",
+        (5, 0..=2) => "left-drag",
+        (5, 4..=6) => "right-drag",
+        (5, 8..=10) => "middle-drag",
+        (6, _) => "double-click",
+        _ => "unknown",
+    };
+    let data = InventoryClickData {
+        player,
+        inventory,
+        slot,
+        click: click.into(),
+        shift: mode == 1,
+        clicked: clicked.map(live_imports::item_snapshot),
+        cursor: cursor.map(live_imports::item_snapshot),
+    };
+    (EventKind::InventoryClick, Payload::InventoryClick(data))
+}
+
+fn left_interaction(
+    player: Uuid,
+    world: Uuid,
+    pos: [i32; 3],
+    face: usize,
+    offhand: bool,
+    sneaking: bool,
+    item: Option<&Item>,
+) -> (EventKind, Payload) {
+    let mut data = interaction(player, world, pos, face, offhand, sneaking, item);
+    if face == BlockClick::AIR_FACE {
+        data.action = "left_click_air".into();
+        data.face = "none".into();
+    } else {
+        data.action = "left_click_block".into();
+    }
+    (EventKind::PlayerInteract, Payload::PlayerInteract(data))
+}
+
+fn block_from_to(
+    world: Uuid,
+    event: &BlockFromToEvent,
+    dispatch: impl FnOnce(EventKind, Payload) -> Event,
+) -> bool {
+    !dispatch(
+        EventKind::BlockFromTo,
+        Payload::BlockFromTo(BlockFromToData {
+            world,
+            from: block_pos(event.from),
+            to: block_pos(event.to),
+            block: live_imports::block_state(event.to, &event.block),
+        }),
+    )
+    .cancelled
+}
+
+fn mob_damage(
+    event: MobDamageEvent,
+    dispatch: impl FnOnce(EventKind, Payload) -> Event,
+) -> Option<f32> {
+    let entity = uuid(event.entity);
+    let result = dispatch(
+        EventKind::EntityDamage,
+        Payload::EntityDamage(DamageData {
+            entity,
+            amount: event.amount,
+            cause: event.cause,
+            attacker: event.attacker.and_then(present_uuid),
+            projectile: event.projectile.and_then(present_uuid),
+            projectile_kind: event.projectile_kind.as_deref().map(namespaced),
+            is_player: false,
+        }),
+    );
+    if result.cancelled {
+        return None;
+    }
+    match result.data {
+        Payload::EntityDamage(data) if data.entity == entity && !data.is_player => {
+            (data.amount.is_finite() && data.amount >= 0.).then_some(data.amount)
+        }
+        _ => Some(event.amount),
+    }
+}
+
+fn mob_death(
+    entity: Uuid,
+    killer: Option<Uuid>,
+    drops: &[Item],
+    experience: i32,
+    prior: Option<MobDeathDecision>,
+    dispatch: impl FnOnce(EventKind, Payload) -> Event,
+) -> Option<MobDeathDecision> {
+    let (drops, experience) = match &prior {
+        Some(MobDeathDecision::Drop { items, experience }) => (items.as_slice(), *experience),
+        _ => (drops, experience),
+    };
+    let drop_exp = experience.max(0) as u32;
+    let result = dispatch(
+        EventKind::EntityDeath,
+        Payload::EntityDeath(DeathData {
+            entity,
+            is_player: false,
+            killer,
+            keep_inventory: false,
+            drop_exp,
+            message: None,
+        }),
+    );
+    if !matches!(prior, Some(MobDeathDecision::Revive(_)))
+        && let Payload::EntityDeath(data) = result.data
+        && data.entity == entity
+        && !data.is_player
+        && data.drop_exp != drop_exp
+        && let Ok(experience) = i32::try_from(data.drop_exp)
+    {
+        return Some(MobDeathDecision::Drop {
+            items: drops.to_vec(),
+            experience,
+        });
+    }
+    prior
+}
+
+fn server_list_ping(
+    event: ServerListPingEvent,
+    prior: Option<(String, u32)>,
+    dispatch: impl FnOnce(EventKind, Payload) -> Event,
+) -> Option<(String, u32)> {
+    let (motd, max) = prior
+        .as_ref()
+        .map_or((event.motd.as_str(), event.max_players), |(motd, max)| {
+            (motd.as_str(), *max)
+        });
+    let result = dispatch(
+        EventKind::ServerListPing,
+        Payload::ServerListPing((plain(motd.into()), max)),
+    );
+    if !result.cancelled
+        && let Payload::ServerListPing((edited_motd, edited_max)) = result.data
+    {
+        let edited_motd = text(edited_motd);
+        if edited_motd != motd || edited_max != max {
+            return Some((edited_motd, edited_max));
+        }
+    }
+    prior
+}
+
+fn chunk_lifecycle(
+    world: Uuid,
+    event: ChunkLifecycleEvent,
+    dispatch: impl FnOnce(EventKind, Payload) -> Event,
+) {
+    let chunk = abi::types::ChunkPos {
+        x: event.chunk.x,
+        z: event.chunk.z,
+    };
+    let (kind, payload) = if event.loaded {
+        (EventKind::ChunkLoad, Payload::ChunkLoad((world, chunk)))
+    } else {
+        (EventKind::ChunkUnload, Payload::ChunkUnload((world, chunk)))
+    };
+    dispatch(kind, payload);
+}
+
 fn sneak_event(player: Uuid, sneaking: bool) -> (EventKind, Payload) {
     (
         EventKind::PlayerToggleSneak,
@@ -541,10 +832,10 @@ fn apply_respawn(
     original: PlayerLocation,
     event: Event,
     reply: &mut ControlReply,
+    resolve_dimension: impl FnOnce(Uuid) -> Option<BuiltinDimension>,
 ) {
     if let Payload::PlayerRespawn(data) = event.data
         && data.player == player
-        && data.destination.world == world
     {
         let Location {
             position: Vector3 { x, y, z },
@@ -562,7 +853,12 @@ fn apply_respawn(
                 pos: [x, y, z],
                 rotation: [yaw, pitch],
             };
-            if edited != original {
+            if data.destination.world != world {
+                if let Some(target) = resolve_dimension(data.destination.world) {
+                    reply.respawn_dimension = Some(target);
+                    reply.destination = Some(edited);
+                }
+            } else if edited != original {
                 reply.destination = Some(edited);
             }
         }
@@ -577,6 +873,17 @@ pub(super) fn valid_command(body: &str) -> bool {
 
 fn apply_veto(event: Event, reply: &mut ControlReply) {
     reply.cancelled |= event.cancelled;
+}
+
+fn dispatch_control_event(
+    (kind, payload): (EventKind, Payload),
+    reply: &mut ControlReply,
+    dispatch: impl FnOnce(EventKind, Payload) -> Event,
+) {
+    let event = dispatch(kind, payload);
+    if kind != EventKind::InventoryClose {
+        apply_veto(event, reply);
+    }
 }
 
 fn apply_command(player: Uuid, result: Event, reply: &mut ControlReply) {
@@ -595,6 +902,12 @@ type ChatCallback = dyn Fn(i32, &str) -> Vec<(i32, String)> + Send + Sync;
 impl WasmPluginManager {
     fn gameplay(&self, kind: EventKind, payload: Payload) -> Event {
         self.dispatch_event(kind, payload, None, true)
+    }
+
+    fn dimension_world_id(&self, dimension: BuiltinDimension) -> Option<Uuid> {
+        self.live.worlds.iter().find_map(|world| {
+            (world.access.dimension() == dimension).then(|| LiveServer::world_id(&world.access))
+        })
     }
 
     fn chat(&self, id: i32, message: &str, prior: Option<&ChatCallback>) -> Vec<(i32, String)> {
@@ -633,7 +946,12 @@ impl WasmPluginManager {
     }
 
     fn control(&self, id: i32, input: PlayerControl, reply: &mut ControlReply) {
-        if reply.cancelled && !matches!(input, PlayerControl::Respawn { .. }) {
+        if reply.cancelled
+            && !matches!(
+                input,
+                PlayerControl::Respawn { .. } | PlayerControl::InventoryClose { .. }
+            )
+        {
             return;
         }
         let Some(player) = self.live.players.plugin_player_uuid(id).map(uuid) else {
@@ -789,11 +1107,15 @@ impl WasmPluginManager {
                 source,
                 ..
             } => {
-                let Some(world) = self
-                    .live
-                    .worlds
-                    .iter()
-                    .find(|world| world.access.dimension() == dimension)
+                let mounted_world = |dimension| {
+                    self.live.worlds.iter().find(|world| {
+                        world.access.dimension() == dimension && world.access.is_mounted()
+                    })
+                };
+                let Some(world) = reply
+                    .respawn_dimension
+                    .and_then(mounted_world)
+                    .or_else(|| mounted_world(dimension))
                 else {
                     return;
                 };
@@ -808,8 +1130,50 @@ impl WasmPluginManager {
                         is_anchor: source == RespawnSource::Anchor,
                     }),
                 );
-                apply_respawn(player, world, destination, event, reply);
+                apply_respawn(player, world, destination, event, reply, |target| {
+                    self.live
+                        .world(target)
+                        .ok()
+                        .map(|target| target.access.dimension())
+                });
                 return;
+            }
+            PlayerControl::LeftClickBlock {
+                pos,
+                face,
+                sneaking,
+                item,
+            } => {
+                let Some(world) = world() else {
+                    return;
+                };
+                left_interaction(
+                    player,
+                    LiveServer::world_id(&world.access),
+                    pos,
+                    face,
+                    false,
+                    sneaking,
+                    item.as_ref(),
+                )
+            }
+            PlayerControl::LeftClickAir {
+                offhand,
+                sneaking,
+                item,
+            } => {
+                let (Some(state), Some(world)) = (self.live.players.state(id), world()) else {
+                    return;
+                };
+                left_interaction(
+                    player,
+                    LiveServer::world_id(&world.access),
+                    state.location.pos.map(|coord| coord.floor() as i32),
+                    BlockClick::AIR_FACE,
+                    offhand,
+                    sneaking,
+                    item.as_ref(),
+                )
             }
             PlayerControl::RightClickAir { offhand, item } => {
                 let Some(state) = self.live.players.state(id) else {
@@ -963,6 +1327,24 @@ impl WasmPluginManager {
                     }),
                 )
             }
+            PlayerControl::InventoryOpen { id, title } => inventory_view(player, id, title, true),
+            PlayerControl::InventoryClose { id, title } => inventory_view(player, id, title, false),
+            PlayerControl::InventoryClick {
+                id,
+                slot,
+                button,
+                mode,
+                clicked,
+                cursor,
+            } => inventory_click(
+                player,
+                id,
+                slot,
+                mode,
+                button,
+                clicked.as_ref(),
+                cursor.as_ref(),
+            ),
             // The slot has already committed. A veto suppresses its advancement checks.
             PlayerControl::InventorySlotChange { slot, old, .. } => (
                 EventKind::InventoryClick,
@@ -978,7 +1360,9 @@ impl WasmPluginManager {
             ),
             _ => return,
         };
-        apply_veto(self.gameplay(kind, payload), reply);
+        dispatch_control_event((kind, payload), reply, |kind, payload| {
+            self.gameplay(kind, payload)
+        });
     }
 
     fn projectile_launch(
@@ -1353,8 +1737,10 @@ mod tests {
     }
 
     #[test]
-    fn respawn_applies_only_valid_same_world_overrides() {
+    fn respawn_resolves_mounted_worlds_and_validates_locations() {
         let (player, world) = ((1, 2), (3, 4));
+        let nether = (5, 6);
+        let resolve = |id| (id == nether).then_some(BuiltinDimension::Nether);
         let original = PlayerLocation {
             pos: [0., 64., 0.],
             rotation: [0.; 2],
@@ -1373,24 +1759,334 @@ mod tests {
             cancelled: false,
         };
         let mut reply = ControlReply::default();
-        apply_respawn(player, world, original, output(world, original), &mut reply);
-        apply_respawn(player, world, original, output((4, 5), changed), &mut reply);
+        apply_respawn(
+            player,
+            world,
+            original,
+            output(world, original),
+            &mut reply,
+            resolve,
+        );
+        apply_respawn(
+            player,
+            world,
+            original,
+            output((4, 5), changed),
+            &mut reply,
+            resolve,
+        );
         apply_respawn(
             player,
             world,
             original,
             output(
-                world,
+                nether,
                 PlayerLocation {
                     pos: [f64::NAN, 64., 0.],
                     ..original
                 },
             ),
             &mut reply,
+            resolve,
         );
         assert_eq!(reply.destination, None);
-        apply_respawn(player, world, original, output(world, changed), &mut reply);
+        assert_eq!(reply.respawn_dimension, None);
+        apply_respawn(
+            player,
+            world,
+            original,
+            output(world, changed),
+            &mut reply,
+            resolve,
+        );
         assert_eq!(reply.destination, Some(changed));
+        assert_eq!(reply.respawn_dimension, None);
+
+        let mut reply = ControlReply::default();
+        apply_respawn(
+            player,
+            world,
+            original,
+            output(nether, original),
+            &mut reply,
+            resolve,
+        );
+        assert_eq!(reply.destination, Some(original));
+        assert_eq!(reply.respawn_dimension, Some(BuiltinDimension::Nether));
+    }
+
+    #[test]
+    fn inventory_open_can_be_vetoed_and_close_is_observational() {
+        let player = (1, 2);
+        for opening in [true, false] {
+            let mut reply = ControlReply::default();
+            dispatch_control_event(
+                inventory_view(player, 7, "Chest".into(), opening),
+                &mut reply,
+                |kind, data| {
+                    let view = match (opening, kind, &data) {
+                        (true, EventKind::InventoryOpen, Payload::InventoryOpen(view))
+                        | (false, EventKind::InventoryClose, Payload::InventoryClose(view)) => view,
+                        _ => panic!("unexpected inventory event"),
+                    };
+                    assert_eq!((view.player, view.inventory), (player, 7));
+                    assert_eq!(text(view.title.clone()), "Chest");
+                    Event {
+                        data,
+                        cancelled: true,
+                    }
+                },
+            );
+            assert_eq!(reply.cancelled, opening);
+        }
+    }
+
+    #[test]
+    fn inventory_click_snapshots_the_proposal_and_supports_a_pre_commit_veto() {
+        let player = (1, 2);
+        let clicked = Item::new("minecraft:stick", 2).unwrap();
+        let cursor = Item::new("minecraft:torch", 3).unwrap();
+        let mut reply = ControlReply::default();
+        dispatch_control_event(
+            inventory_click(player, 7, 10, 1, 1, Some(&clicked), Some(&cursor)),
+            &mut reply,
+            |kind, data| {
+                assert_eq!(kind, EventKind::InventoryClick);
+                let Payload::InventoryClick(click) = &data else {
+                    panic!("expected inventory click")
+                };
+                assert_eq!((click.player, click.inventory, click.slot), (player, 7, 10));
+                assert_eq!(click.click, "right");
+                assert!(click.shift);
+                assert_eq!(click.clicked.as_ref().unwrap().material.key, "stick");
+                assert_eq!(click.cursor.as_ref().unwrap().count, 3);
+                Event {
+                    data,
+                    cancelled: true,
+                }
+            },
+        );
+        assert!(reply.cancelled);
+    }
+
+    #[test]
+    fn left_click_block_can_be_vetoed_and_left_click_air_is_delivered() {
+        let (player, world) = ((1, 2), (3, 4));
+        let item = Item::new("minecraft:stick", 1).unwrap();
+        for (face, hand, action, name, cancelled) in [
+            (4, "main_hand", "left_click_block", "west", true),
+            (
+                BlockClick::AIR_FACE,
+                "off_hand",
+                "left_click_air",
+                "none",
+                false,
+            ),
+        ] {
+            let mut reply = ControlReply::default();
+            dispatch_control_event(
+                left_interaction(
+                    player,
+                    world,
+                    [-2, 64, 7],
+                    face,
+                    hand == "off_hand",
+                    true,
+                    Some(&item),
+                ),
+                &mut reply,
+                |kind, data| {
+                    assert_eq!(kind, EventKind::PlayerInteract);
+                    let Payload::PlayerInteract(click) = &data else {
+                        panic!("expected interaction")
+                    };
+                    assert_eq!((click.player, click.world), (player, world));
+                    assert_eq!((click.pos.x, click.pos.y, click.pos.z), (-2, 64, 7));
+                    assert_eq!(click.action, action);
+                    assert_eq!(click.face, name);
+                    assert_eq!(click.hand, hand);
+                    assert!(click.sneaking);
+                    assert_eq!(click.item.as_ref().unwrap().material.key, "stick");
+                    Event { data, cancelled }
+                },
+            );
+            assert_eq!(reply.cancelled, cancelled);
+        }
+    }
+
+    #[test]
+    fn block_from_to_can_be_vetoed() {
+        let world = (3, 4);
+        let event = BlockFromToEvent {
+            world: BuiltinDimension::Overworld,
+            from: [1, 64, 3],
+            to: [2, 64, 3],
+            block: crate::chunk::BlockState::new("minecraft:water"),
+        };
+        let allowed = block_from_to(world, &event, |kind, data| {
+            assert_eq!(kind, EventKind::BlockFromTo);
+            let Payload::BlockFromTo(flow) = &data else {
+                panic!("expected fluid spread")
+            };
+            assert_eq!((flow.world, flow.from.x, flow.to.x), (world, 1, 2));
+            assert_eq!(flow.block.pos.x, 2);
+            assert_eq!(flow.block.material.key, "water");
+            Event {
+                data,
+                cancelled: true,
+            }
+        });
+        assert!(!allowed);
+    }
+
+    #[test]
+    fn mob_damage_can_be_vetoed_or_set_to_a_finite_nonnegative_amount() {
+        let event = MobDamageEvent {
+            world: BuiltinDimension::Overworld,
+            entity: [1; 16],
+            amount: 6.,
+            cause: "minecraft:arrow".into(),
+            attacker: Some([2; 16]),
+            projectile: Some([3; 16]),
+            projectile_kind: Some("minecraft:arrow".into()),
+        };
+        for (amount, cancelled, expected) in [
+            (6., true, None),
+            (2.5, false, Some(2.5)),
+            (0., false, Some(0.)),
+            (-1., false, None),
+            (f32::NAN, false, None),
+            (f32::INFINITY, false, None),
+        ] {
+            let applied = mob_damage(event.clone(), |kind, data| {
+                assert_eq!(kind, EventKind::EntityDamage);
+                let Payload::EntityDamage(mut damage) = data else {
+                    panic!("expected mob damage")
+                };
+                assert!(!damage.is_player);
+                assert_eq!(damage.entity, uuid(event.entity));
+                assert_eq!(damage.amount, 6.);
+                assert_eq!(damage.cause, "minecraft:arrow");
+                assert_eq!(damage.attacker, event.attacker.map(uuid));
+                assert_eq!(damage.projectile, event.projectile.map(uuid));
+                assert_eq!(damage.projectile_kind.as_ref().unwrap().key, "arrow");
+                damage.amount = amount;
+                Event {
+                    data: Payload::EntityDamage(damage),
+                    cancelled,
+                }
+            });
+            assert_eq!(applied, expected);
+        }
+    }
+
+    #[test]
+    fn mob_death_edits_experience_and_preserves_prior_drops_and_revives() {
+        let (entity, killer) = ((1, 2), Some((3, 4)));
+        let item = Item::new("minecraft:stick", 3).unwrap();
+        let result = mob_death(
+            entity,
+            killer,
+            &[],
+            5,
+            Some(MobDeathDecision::Drop {
+                items: vec![item],
+                experience: 7,
+            }),
+            |kind, data| {
+                assert_eq!(kind, EventKind::EntityDeath);
+                let Payload::EntityDeath(mut death) = data else {
+                    panic!("expected mob death")
+                };
+                assert_eq!(
+                    (death.entity, death.killer, death.drop_exp),
+                    (entity, killer, 7)
+                );
+                assert!(!death.is_player);
+                death.drop_exp = 11;
+                Event {
+                    data: Payload::EntityDeath(death),
+                    cancelled: false,
+                }
+            },
+        );
+        let Some(MobDeathDecision::Drop { items, experience }) = result else {
+            panic!("expected drops")
+        };
+        assert_eq!(experience, 11);
+        assert_eq!(items[0].id, "minecraft:stick");
+
+        let revived = mob_death(
+            entity,
+            killer,
+            &[],
+            5,
+            Some(MobDeathDecision::Revive(4.)),
+            |_, data| {
+                let Payload::EntityDeath(mut death) = data else {
+                    panic!("expected mob death")
+                };
+                death.drop_exp = 11;
+                Event {
+                    data: Payload::EntityDeath(death),
+                    cancelled: false,
+                }
+            },
+        );
+        assert!(matches!(revived, Some(MobDeathDecision::Revive(health)) if health == 4.));
+    }
+
+    #[test]
+    fn server_list_ping_can_override_the_prior_motd_and_capacity() {
+        let event = ServerListPingEvent {
+            motd: "Original".into(),
+            max_players: 12,
+            online_players: 2,
+        };
+        let prior = Some(("Prior".into(), 24));
+        let result = server_list_ping(event.clone(), prior.clone(), |kind, data| {
+            assert_eq!(kind, EventKind::ServerListPing);
+            let Payload::ServerListPing((motd, max)) = data else {
+                panic!("expected status ping")
+            };
+            assert_eq!((text(motd).as_str(), max), ("Prior", 24));
+            Event {
+                data: Payload::ServerListPing((plain("Welcome".into()), 42)),
+                cancelled: false,
+            }
+        });
+        assert_eq!(result, Some(("Welcome".into(), 42)));
+        assert_eq!(
+            server_list_ping(event, prior.clone(), |_, data| Event {
+                data,
+                cancelled: false
+            }),
+            prior
+        );
+    }
+
+    #[test]
+    fn chunk_lifecycle_delivers_load_and_unload_with_the_world_and_chunk() {
+        let world = (3, 4);
+        for loaded in [true, false] {
+            let event = ChunkLifecycleEvent {
+                world: BuiltinDimension::Overworld,
+                chunk: super::super::ChunkPos::new(-3, 8),
+                loaded,
+            };
+            chunk_lifecycle(world, event, |kind, data| {
+                let (id, pos) = match (loaded, kind, &data) {
+                    (true, EventKind::ChunkLoad, Payload::ChunkLoad((id, pos)))
+                    | (false, EventKind::ChunkUnload, Payload::ChunkUnload((id, pos))) => (id, pos),
+                    _ => panic!("unexpected chunk lifecycle event"),
+                };
+                assert_eq!((*id, pos.x, pos.z), (world, -3, 8));
+                Event {
+                    data,
+                    cancelled: true,
+                }
+            });
+        }
     }
 
     #[test]

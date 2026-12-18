@@ -4,6 +4,7 @@
 
 mod icon;
 mod service;
+use crate::play::{ServerListPingEvent, ServerListPingEvents};
 use crate::properties::ServerProperties;
 use crate::protocol::{VERSION, frame, invalid, put_varint, varint};
 use crate::protocol_game::{ServerboundPingRequestPacket, WireCodec};
@@ -90,12 +91,13 @@ pub(crate) struct StatusPlayers {
     pub sample: Vec<ListedPlayer>,
 }
 
-/// Configuration reloads replace the whole snapshot. Only the live player
-/// count and sample can change between accepting a connection and its ping.
+type LiveStatus = Arc<dyn Fn(Option<&ServerListPingEvents>) -> String + Send + Sync>;
+
+/// Configuration reloads replace the snapshot. Each ping uses the live population.
 #[derive(Clone)]
 pub struct StatusResponse {
     json: Option<String>,
-    live: Option<Arc<dyn Fn() -> String + Send + Sync>>,
+    live: Option<LiveStatus>,
 }
 
 impl Default for StatusResponse {
@@ -127,30 +129,33 @@ impl StatusResponse {
         }
         let max = properties.max_players;
         let motd = properties.motd.clone();
-        let encode =
-            move |online: usize, max: i64, sample: &[ListedPlayer], favicon: Option<&str>| {
-                let mut json = serde_json::json!({
-                    "version": {"name": "Rustolia 26.3", "protocol": VERSION},
-                    "players": {"max": max, "online": online},
-                    "description": {"text": &motd},
-                    // The prototype has no profile key validation service.
-                    "enforcesSecureChat": false
-                });
-                // Canvas ByteBufCodecs adds this field only to a server status
-                // object. Include it before budgeting icon and player samples.
-                if disable_chat_reporting {
-                    json["preventsChatReports"] = true.into();
-                }
-                if !sample.is_empty() {
-                    json["players"]["sample"] = serde_json::json!(sample);
-                }
-                if let Some(uri) = favicon {
-                    json["favicon"] = uri.into();
-                }
-                json.to_string()
-            };
+        let encode = move |motd: &str,
+                           online: usize,
+                           max: i64,
+                           sample: &[ListedPlayer],
+                           favicon: Option<&str>| {
+            let mut json = serde_json::json!({
+                "version": {"name": "Rustolia 26.3", "protocol": VERSION},
+                "players": {"max": max, "online": online},
+                "description": {"text": motd},
+                // The prototype has no profile key validation service.
+                "enforcesSecureChat": false
+            });
+            // Canvas ByteBufCodecs adds this field only to a server status
+            // object. Include it before budgeting icon and player samples.
+            if disable_chat_reporting {
+                json["preventsChatReports"] = true.into();
+            }
+            if !sample.is_empty() {
+                json["players"]["sample"] = serde_json::json!(sample);
+            }
+            if let Some(uri) = favicon {
+                json["favicon"] = uri.into();
+            }
+            json.to_string()
+        };
         // Validate the longest count without allocating one response per slot.
-        if encode(slots, i64::from(max), &[], None)
+        if encode(&motd, slots, i64::from(max), &[], None)
             .encode_utf16()
             .count()
             > STATUS_LIMIT
@@ -158,7 +163,7 @@ impl StatusResponse {
             return Err(invalid("server list response exceeds the protocol limit"));
         }
         let favicon = root.and_then(icon::load).filter(|uri| {
-            let fits = encode(slots, i64::from(max), &[], Some(uri))
+            let fits = encode(&motd, slots, i64::from(max), &[], Some(uri))
                 .encode_utf16()
                 .count()
                 <= STATUS_LIMIT;
@@ -169,11 +174,11 @@ impl StatusResponse {
             }
             fits
         });
-        let render = move |online, max, sample: &[ListedPlayer]| {
-            encode(online, max, sample, favicon.as_deref())
+        let render = move |motd: &str, online, max, sample: &[ListedPlayer]| {
+            encode(motd, online, max, sample, favicon.as_deref())
         };
         let mut snapshot = Self {
-            json: Some(render(0, i64::from(max), &[])),
+            json: Some(render(&motd, 0, i64::from(max), &[])),
             live: None,
         };
         if let Some(players) = population {
@@ -182,19 +187,34 @@ impl StatusResponse {
             } else {
                 SAMPLE_LIMIT
             };
-            snapshot.live = Some(Arc::new(move || {
+            snapshot.live = Some(Arc::new(move |ping| {
                 let StatusPlayers {
                     online,
                     maximum,
                     mut sample,
                 } = players(limit);
                 sample.truncate(limit.min(online));
-                let json = render(online, maximum as i64, &sample);
-                // A near-limit MOTD can leave no room for the optional sample.
-                if !sample.is_empty() && json.encode_utf16().count() > STATUS_LIMIT {
-                    return render(online, maximum as i64, &[]);
+                let response = |text: &str, max| {
+                    let json = render(text, online, max, &sample);
+                    if !sample.is_empty() && json.encode_utf16().count() > STATUS_LIMIT {
+                        return render(text, online, max, &[]);
+                    }
+                    json
+                };
+                if let Some(handler) = ping
+                    && let Some((text, max)) = handler(ServerListPingEvent {
+                        motd: motd.clone(),
+                        max_players: u32::try_from(maximum).unwrap_or(u32::MAX),
+                        online_players: u32::try_from(online).unwrap_or(u32::MAX),
+                    })
+                    && text.len() <= STATUS_LIMIT * 3
+                {
+                    let json = response(&text, i64::from(max));
+                    if json.encode_utf16().count() <= STATUS_LIMIT {
+                        return json;
+                    }
                 }
-                json
+                response(&motd, maximum as i64)
             }));
         }
         Ok(snapshot)
@@ -212,7 +232,7 @@ pub fn serve_connection(stream: TcpStream) -> io::Result<()> {
 }
 
 pub fn serve_with_status(stream: TcpStream, status: &StatusResponse) -> io::Result<()> {
-    serve(stream, status, None, false)
+    serve(stream, status, None, false, None)
 }
 
 pub type Login = dyn Fn(TcpStream) -> io::Result<()> + Send + Sync;
@@ -224,6 +244,7 @@ fn serve(
     status: &StatusResponse,
     login: Option<&Incoming>,
     accepts_transfers: bool,
+    ping: Option<&ServerListPingEvents>,
 ) -> io::Result<()> {
     let timeout = Some(Duration::from_secs(3));
     stream.set_read_timeout(timeout)?;
@@ -276,7 +297,7 @@ fn serve(
         let mut payload = bytes.as_slice();
         match varint(&mut payload, VARINT_BYTES)? {
             0 if payload.is_empty() && !replied => {
-                let current = status.live.as_ref().map(|render| render());
+                let current = status.live.as_ref().map(|render| render(ping));
                 let json = current
                     .as_deref()
                     .or(status.json())
@@ -296,4 +317,32 @@ fn serve(
             _ => return Err(invalid("unexpected status packet")),
         }
     }
+}
+
+#[test]
+fn ping_override_uses_live_counts_and_is_request_local() -> io::Result<()> {
+    let properties = ServerProperties::from_bytes(b"motd=Original\n")?;
+    let status = StatusResponse::for_population(
+        &properties,
+        20,
+        Some(Arc::new(|_| StatusPlayers {
+            maximum: 18,
+            online: 3,
+            sample: Vec::new(),
+        })),
+        None,
+        false,
+    )?;
+    let render = status.live.unwrap();
+    let hook: ServerListPingEvents = Arc::new(|event| {
+        assert_eq!(event.motd, "Original");
+        assert_eq!((event.max_players, event.online_players), (18, 3));
+        Some(("Welcome \"all\"".into(), 42))
+    });
+    let json: serde_json::Value = serde_json::from_str(&render(Some(&hook)))?;
+    assert_eq!(json["description"]["text"], "Welcome \"all\"");
+    assert_eq!(json["players"], serde_json::json!({"max":42,"online":3}));
+    let unchanged: ServerListPingEvents = Arc::new(|_| None);
+    assert_eq!(render(Some(&unchanged)), render(None));
+    Ok(())
 }

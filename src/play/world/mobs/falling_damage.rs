@@ -6,6 +6,34 @@ use super::*;
 #[path = "../../game/attack/mob_hits.rs"]
 mod mob_hits;
 
+impl Loaded {
+    pub(super) fn mob_damage(
+        &self,
+        entity: [u8; 16],
+        amount: f32,
+        cause: &str,
+        attacker: Option<[u8; 16]>,
+        projectile: Option<([u8; 16], &str)>,
+    ) -> Option<f32> {
+        let Some(events) = &self.events else {
+            return Some(amount);
+        };
+        let Some(handler) = &events.damage else {
+            return Some(amount);
+        };
+        handler(MobDamageEvent {
+            world: events.world,
+            entity,
+            amount,
+            cause: cause.to_owned(),
+            attacker,
+            projectile: projectile.map(|(id, _)| id),
+            projectile_kind: projectile.map(|(_, kind)| kind.to_owned()),
+        })
+        .filter(|value| value.is_finite() && *value >= 0.)
+    }
+}
+
 impl World {
     pub(in crate::play) fn falling_damage_type(block: &str) -> &'static str {
         match block {
@@ -48,6 +76,15 @@ impl Simulation {
             if !bounds.intersects_entity(&source.body(source.pose.pos)) {
                 return;
             }
+            let Some(damage) = chunks[&pos].mob_damage(
+                source.uuid,
+                damage,
+                cause,
+                None,
+                Some((falling.uuid, "minecraft:falling_block")),
+            ) else {
+                return;
+            };
             let mut mob = source.clone();
             let [x, _, z] = mob.pose.pos;
             let away = [x - falling.pose.pos[0], z - falling.pose.pos[2]];
@@ -83,4 +120,45 @@ fn falling_damage_uses_the_block_type() {
     ] {
         assert_eq!(World::falling_damage_type(name), expected);
     }
+}
+
+#[test]
+fn owner_validates_damage_edits_and_falling_source() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let settings = PlaySettings {
+        mob_damage_events: Some(Arc::new(|event| {
+            assert_eq!(event.entity, [1; 16]);
+            assert_eq!(event.projectile, Some([2; 16]));
+            assert_eq!(
+                event.projectile_kind.as_deref(),
+                Some("minecraft:falling_block")
+            );
+            assert!(event.attacker.is_none());
+            match event.amount as u32 {
+                1 => None,
+                2 => Some(f32::INFINITY),
+                3 => Some(-1.),
+                4 => Some(0.),
+                _ => Some(event.amount / 2.),
+            }
+        })),
+        ..PlaySettings::default()
+    };
+    let (world, executor) = World::configured(root.path(), &settings)?;
+    let (view, _) = world.watch(CENTER)?;
+    let amounts = world.call(CENTER, |chunks| {
+        [1., 2., 3., 4., 5.].map(|damage| {
+            chunks[&CENTER].mob_damage(
+                [1; 16],
+                damage,
+                "minecraft:falling_anvil",
+                None,
+                Some(([2; 16], "minecraft:falling_block")),
+            )
+        })
+    })?;
+    assert_eq!(amounts, [None, None, None, Some(0.), Some(2.5)]);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }

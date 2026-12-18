@@ -295,6 +295,25 @@ pub enum PlayerControl {
         recipe: String,
         notify: bool,
     },
+    /// Vetoes opening a vanilla container.
+    InventoryOpen {
+        id: u64,
+        title: String,
+    },
+    /// Observes a closed vanilla container.
+    InventoryClose {
+        id: u64,
+        title: String,
+    },
+    /// Vetoes a click before its slot or cursor changes are committed.
+    InventoryClick {
+        id: u64,
+        slot: i32,
+        button: u8,
+        mode: u8,
+        clicked: Option<Item>,
+        cursor: Option<Item>,
+    },
     /// Observes a committed player slot. Suppression affects advancement checks only.
     InventorySlotChange {
         slot: i32,
@@ -568,6 +587,17 @@ pub enum PlayerControl {
         level: i32,
         item: Option<Item>,
     },
+    LeftClickBlock {
+        pos: [i32; 3],
+        face: usize,
+        sneaking: bool,
+        item: Option<Item>,
+    },
+    LeftClickAir {
+        offhand: bool,
+        sneaking: bool,
+        item: Option<Item>,
+    },
     RightClickAir {
         offhand: bool,
         item: Item,
@@ -683,6 +713,8 @@ pub struct ControlReply {
     pub hands: Option<PlayerHands>,
     /// An override for a move, teleport or respawn.
     pub destination: Option<PlayerLocation>,
+    /// A mounted dimension to use for the pre-respawn destination.
+    pub respawn_dimension: Option<BuiltinDimension>,
     /// Only a pre-transfer or movement listener may replace the requested world.
     pub portal_destination: Option<BuiltinDimension>,
     pub show_credits: Option<bool>,
@@ -818,18 +850,18 @@ impl Session<'_> {
         ))
     }
 
-    pub(super) fn respawn_destination(
+    pub(super) fn respawn_target(
         &self,
         destination: &World,
         original: Pose,
         source: RespawnSource,
         alive: bool,
-    ) -> io::Result<Pose> {
+    ) -> io::Result<(BuiltinDimension, Pose)> {
+        let dimension = destination.dimension();
         let Some(provider) = self.controls.cloned() else {
-            return Ok(original);
+            return Ok((dimension, original));
         };
         let id = self.slot.id;
-        let dimension = destination.dimension();
         let reply = Slot::on_region(&destination.live, original.chunk(), move || {
             provider(
                 id,
@@ -843,14 +875,22 @@ impl Session<'_> {
         })?;
         // The event has no cancellation contract. A malformed or unsupported
         // plugin location cannot replace an already valid spawn.
-        Ok(match reply.destination.filter(|target| target.valid()) {
-            Some(target) => Pose {
-                pos: target.pos,
-                rotation: target.rotation,
-                grounded: false,
-            },
-            None => original,
-        })
+        let target_dimension = reply.respawn_dimension.unwrap_or(dimension);
+        if target_dimension != dimension && self.resolve_world(target_dimension.id()).is_none() {
+            return Ok((dimension, original));
+        }
+        match reply.destination {
+            Some(target) if target.valid() => Ok((
+                target_dimension,
+                Pose {
+                    pos: target.pos,
+                    rotation: target.rotation,
+                    grounded: false,
+                },
+            )),
+            None => Ok((target_dimension, original)),
+            Some(_) => Ok((dimension, original)),
+        }
     }
 
     pub(super) fn control(&mut self, action: PlayerControl) -> io::Result<ControlReply> {

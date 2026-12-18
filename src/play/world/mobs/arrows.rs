@@ -507,21 +507,39 @@ impl Simulation {
             shot.arrow_drag();
             return Ok(None);
         }
-        hit.damage = hit.impact_damage(&self.registry, mob.kind.id());
+        if hit.player && mob.likes(shooter) {
+            self.resolve_arrow(shot, false);
+            return Ok(None);
+        }
+        let trident = hit.ammo.id == "minecraft:trident";
+        let cause = if trident {
+            "minecraft:trident"
+        } else {
+            "minecraft:arrow"
+        };
+        let Some(damage) = chunks[&pos].mob_damage(
+            mob.uuid,
+            hit.impact_damage(&self.registry, mob.kind.id()),
+            cause,
+            (shooter != [0; 16]).then_some(shooter),
+            Some((shot.uuid, shot.kind.id())),
+        ) else {
+            self.resolve_arrow(shot, false);
+            return Ok(None);
+        };
         let [x, _, z] = shot.pose.motion;
         let creative = mob.invulnerable && hit.player && self.creative_damage(hit.owner);
-        let accepted = !(hit.player && mob.likes(shooter))
-            && mob.hurt_arrow(
-                hit.damage,
-                (hit.owner > 0).then_some(hit.owner),
-                shot.id,
-                hit.ammo.id == "minecraft:trident",
-                creative,
-                |mob| sweep::push(mob, [x, z]),
-            );
+        let accepted = mob.hurt_arrow(
+            damage,
+            (hit.owner > 0).then_some(hit.owner),
+            shot.id,
+            trident,
+            creative,
+            |mob| sweep::push(mob, [x, z]),
+        );
         if accepted {
             let strike_at = mob.pose.pos;
-            if hit.burning && hit.ammo.id != "minecraft:trident" {
+            if hit.burning && !trident {
                 mob.ignite(100);
             }
             if hit.knockback > 0 {

@@ -1,6 +1,7 @@
 //! Bounded status workers. A partial handshake only occupies one worker.
 //! Shutdown interrupts active reads and wakes every idle worker.
 use super::{Handshake, Incoming, Login, StatusResponse, serve};
+use crate::play::ServerListPingEvents;
 use mio::{Events, Interest, Poll, Token, Waker};
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -123,7 +124,7 @@ impl StatusService {
         let login = login.map(|callback| {
             Arc::new(move |stream: TcpStream, _: Handshake| callback(stream)) as Arc<Incoming>
         });
-        Self::bind(listener, response, workers, login, None, false)
+        Self::bind(listener, response, workers, login, None, false, None)
     }
 
     pub(crate) fn with_incoming(
@@ -131,8 +132,9 @@ impl StatusService {
         response: StatusResponse,
         workers: NonZeroUsize,
         login: Arc<Incoming>,
+        ping: Option<ServerListPingEvents>,
     ) -> io::Result<Self> {
-        Self::bind(listener, response, workers, Some(login), None, false)
+        Self::bind(listener, response, workers, Some(login), None, false, ping)
     }
 
     /// A dedicated server keeps handshakes independent of long-lived play
@@ -144,6 +146,7 @@ impl StatusService {
         max_players: Arc<dyn Fn() -> usize + Send + Sync>,
         login: Arc<Incoming>,
         accepts_transfers: bool,
+        ping: Option<ServerListPingEvents>,
     ) -> io::Result<Self> {
         const HANDSHAKES: usize = 3;
         Self::bind(
@@ -153,6 +156,7 @@ impl StatusService {
             Some(login),
             Some(Arc::new(move || max_players().saturating_add(HANDSHAKES))),
             accepts_transfers,
+            ping,
         )
     }
 
@@ -163,6 +167,7 @@ impl StatusService {
         login: Option<Arc<Incoming>>,
         session_limit: Option<Arc<dyn Fn() -> usize + Send + Sync>>,
         accepts_transfers: bool,
+        ping: Option<ServerListPingEvents>,
     ) -> io::Result<Self> {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
@@ -198,6 +203,7 @@ impl StatusService {
         for i in 0..workers.get() {
             let state = service.state.clone();
             let login = login.clone();
+            let ping = ping.clone();
             let socket = acceptor.clone();
             let active = Arc::new(Mutex::new(None));
             let slot = active.clone();
@@ -220,7 +226,13 @@ impl StatusService {
                         let snapshot = state.response.read().unwrap().clone();
                         // One invalid or timed-out connection must not terminate a
                         // listener worker or make it log remote-controlled text.
-                        let _ = serve(stream, &snapshot, login.as_deref(), accepts_transfers);
+                        let _ = serve(
+                            stream,
+                            &snapshot,
+                            login.as_deref(),
+                            accepts_transfers,
+                            ping.as_ref(),
+                        );
                     }
                     Ok(())
                 })?;
