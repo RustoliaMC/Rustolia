@@ -85,6 +85,8 @@ pub mod network_core;
 pub mod packs;
 pub mod paper_components_moonrise;
 pub mod paper_server_runtime;
+#[cfg(test)]
+mod parity_harness;
 pub mod phys;
 pub mod physics;
 pub mod play;
