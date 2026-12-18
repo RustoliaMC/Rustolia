@@ -122,7 +122,11 @@ impl Runtime {
         }
     }
 
-    pub(super) fn schedule(&self, library: &functions::Library, request: Schedule) -> team::Reply {
+    pub(in crate::play) fn schedule(
+        &self,
+        library: &functions::Library,
+        request: Schedule,
+    ) -> team::Reply {
         match request {
             Schedule::Function {
                 call,

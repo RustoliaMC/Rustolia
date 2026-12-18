@@ -20,6 +20,8 @@ pub enum Context {
     Anchored(Anchor),
     Facing(Facing),
     On(Relation),
+    PositionedOver(Heightmap),
+    Summon(String),
     Check { unless: bool, condition: Condition },
 }
 
@@ -189,6 +191,62 @@ pub enum Condition {
     Dimension(String),
     Score(Score, ScoreCheck),
     Block(BlockPosition, BlockTest),
+    Loaded(BlockPosition),
+    Biome(BlockPosition, BiomeTest),
+    Predicate(String),
+    Items(ItemsTest),
+}
+
+/// Heightmaps accepted by `positioned over`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heightmap {
+    WorldSurface,
+    MotionBlocking,
+    MotionBlockingNoLeaves,
+    OceanFloor,
+}
+
+impl Heightmap {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::WorldSurface => "WORLD_SURFACE",
+            Self::MotionBlocking => "MOTION_BLOCKING",
+            Self::MotionBlockingNoLeaves => "MOTION_BLOCKING_NO_LEAVES",
+            Self::OceanFloor => "OCEAN_FLOOR",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self, CommandError> {
+        Ok(match raw {
+            "world_surface" => Self::WorldSurface,
+            "motion_blocking" => Self::MotionBlocking,
+            "motion_blocking_no_leaves" => Self::MotionBlockingNoLeaves,
+            "ocean_floor" => Self::OceanFloor,
+            _ => return Err(UNKNOWN),
+        })
+    }
+}
+
+/// A biome ID, or the resolved members of a biome tag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BiomeTest {
+    pub(crate) name: Option<String>,
+    pub(crate) ids: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ItemsTarget {
+    Entity(String),
+    Block(BlockPosition),
+}
+
+/// `if items`: any selected slot holding a stack that matches `item`. `None`
+/// is the `*` wildcard and a leading `#` names an item tag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ItemsTest {
+    pub(crate) target: ItemsTarget,
+    pub(crate) slots: super::item::Slots,
+    pub(crate) item: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,8 +392,67 @@ fn condition(
                 },
             )
         }
+        "loaded" => Condition::Loaded(block_position(args)?),
+        "biome" => {
+            let position = block_position(args)?;
+            let raw = word(args);
+            if raw.is_empty() || !args.is_empty() {
+                return Err(UNKNOWN);
+            }
+            let test = if let Some(tag) = raw.strip_prefix('#') {
+                BiomeTest {
+                    name: None,
+                    ids: registry
+                        .tag_ids(super::locate::BIOME, &block::qualified(tag))
+                        .ok()
+                        .flatten()
+                        .ok_or(CommandError("Unknown biome tag"))?,
+                }
+            } else {
+                let name = block::qualified(raw);
+                registry
+                    .id(super::locate::BIOME, &name)
+                    .ok_or(CommandError("Unknown biome"))?;
+                BiomeTest {
+                    name: Some(name),
+                    ids: Vec::new(),
+                }
+            };
+            Condition::Biome(position, test)
+        }
+        "predicate" => {
+            let raw = word(args);
+            if raw.is_empty() {
+                return Err(UNKNOWN);
+            }
+            let id = stopwatch_id(raw).ok_or(UNKNOWN)?;
+            Condition::Predicate(id)
+        }
+        "items" => {
+            let target = match word(args) {
+                "entity" => ItemsTarget::Entity(target(args, true)?),
+                "block" => ItemsTarget::Block(block_position(args)?),
+                _ => return Err(UNKNOWN),
+            };
+            let slots = super::item::Slots::parse(word(args))?;
+            let raw = word(args);
+            if raw.is_empty() || !args.is_empty() || raw.contains('[') {
+                return Err(UNKNOWN);
+            }
+            Condition::Items(ItemsTest {
+                target,
+                slots,
+                item: super::clear::predicate(raw, registry)?,
+            })
+        }
         _ => return Err(UNKNOWN),
     })
+}
+
+fn block_position(args: &mut &str) -> Result<BlockPosition, CommandError> {
+    let (position, tail) = BlockPosition::parse(args)?;
+    *args = tail.trim_start_matches(' ');
+    Ok(position)
 }
 
 pub(super) fn parse<'a>(
@@ -383,6 +500,9 @@ pub(super) fn context_prefix(
             if let Some(rest) = args.strip_prefix("as ") {
                 *args = rest;
                 Context::PositionedAs(target(args, true)?)
+            } else if let Some(rest) = args.strip_prefix("over ") {
+                *args = rest;
+                Context::PositionedOver(Heightmap::parse(word(args))?)
             } else {
                 Context::Positioned(positioned(args)?)
             }
@@ -410,6 +530,7 @@ pub(super) fn context_prefix(
             }
             Context::Align(axes)
         }
+        "summon" => Context::Summon(super::summon_entity(word(args), registry).ok_or(UNKNOWN)?),
         "anchored" => Context::Anchored(anchor(word(args))?),
         "facing" => Context::Facing(facing(args, false)?),
         "on" => {
@@ -689,6 +810,135 @@ mod tests {
         assert_eq!(long.len(), 32_500);
         assert!(commands.parse(&long, [0.; 3], &registry).is_ok());
         assert!(commands.parse(&(long + "x"), [0.; 3], &registry).is_err());
+    }
+
+    fn parse_execute(input: &str) -> Result<Execute, String> {
+        let registry = crate::registry::terrain_registry(&[]);
+        match CommandSet::all().parse(input, [0.; 3], &registry) {
+            Ok(Command::Execute(command)) => Ok(command),
+            Ok(other) => Err(format!("not an execute command: {other:?}")),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    #[test]
+    fn parses_loaded_and_predicate_conditions() {
+        for (word, unless) in [("if", false), ("unless", true)] {
+            let command = parse_execute(&format!("execute {word} loaded ~ ~ ~")).unwrap();
+            assert!(matches!(
+                command.contexts.as_slice(),
+                [Context::Check { unless: u, condition: Condition::Loaded(_) }] if *u == unless
+            ));
+            assert_eq!(command.run, Run::Test);
+            let command =
+                parse_execute(&format!("execute {word} predicate demo:night run say hi")).unwrap();
+            assert!(matches!(
+                command.contexts.as_slice(),
+                [Context::Check { condition: Condition::Predicate(id), .. }]
+                    if id == "demo:night"
+            ));
+            assert!(matches!(command.run, Run::Command { .. }));
+        }
+        let command = parse_execute("execute if predicate night").unwrap();
+        assert!(matches!(
+            command.contexts.as_slice(),
+            [Context::Check { condition: Condition::Predicate(id), .. }]
+                if id == "minecraft:night"
+        ));
+        for input in [
+            "execute if loaded",
+            "execute if loaded ~ ~",
+            "execute if predicate",
+            "execute if predicate Bad:Id",
+            "execute if predicate demo:night extra",
+        ] {
+            assert!(parse_execute(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_biomes_and_summon_entities() {
+        for input in [
+            "execute if biome ~ ~ ~ minecraft:not_a_biome",
+            "execute unless biome ~ ~ ~ #minecraft:not_a_tag",
+            "execute if biome ~ ~ ~",
+            "execute summon minecraft:not_an_entity run say hi",
+            "execute summon",
+        ] {
+            assert!(parse_execute(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn parses_item_slot_checks() {
+        let command = parse_execute("execute if items entity @s container.0 *").unwrap();
+        let [
+            Context::Check {
+                unless: false,
+                condition: Condition::Items(test),
+            },
+        ] = command.contexts.as_slice()
+        else {
+            panic!("expected an items check")
+        };
+        assert_eq!(test.target, ItemsTarget::Entity("@s".into()));
+        assert_eq!(test.slots.ids, [0]);
+        assert_eq!(test.item, None);
+        let command = parse_execute("execute unless items block 1 2 3 container.* *").unwrap();
+        let [
+            Context::Check {
+                unless: true,
+                condition: Condition::Items(test),
+            },
+        ] = command.contexts.as_slice()
+        else {
+            panic!("expected an items check")
+        };
+        assert!(matches!(test.target, ItemsTarget::Block(_)));
+        assert_eq!(test.slots.ids.len(), 54);
+        for input in [
+            "execute if items",
+            "execute if items entity @s",
+            "execute if items entity @s container.0",
+            "execute if items block ~ ~ ~ container.0",
+            "execute if items entity @s not.a.slot *",
+            "execute if items entity @s container.0 * extra",
+            "execute if items world @s container.0 *",
+        ] {
+            assert!(parse_execute(input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn parses_positioned_over_heightmaps() {
+        for (name, map) in [
+            ("world_surface", Heightmap::WorldSurface),
+            ("motion_blocking", Heightmap::MotionBlocking),
+            (
+                "motion_blocking_no_leaves",
+                Heightmap::MotionBlockingNoLeaves,
+            ),
+            ("ocean_floor", Heightmap::OceanFloor),
+        ] {
+            let command =
+                parse_execute(&format!("execute positioned over {name} run say hi")).unwrap();
+            assert_eq!(command.contexts, [Context::PositionedOver(map)]);
+        }
+        assert_eq!(Heightmap::MotionBlocking.name(), "MOTION_BLOCKING");
+        assert_eq!(Heightmap::OceanFloor.name(), "OCEAN_FLOOR");
+        for input in [
+            "execute positioned over run say hi",
+            "execute positioned over world_surface_wg run say hi",
+            "execute positioned over bogus run say hi",
+        ] {
+            assert!(parse_execute(input).is_err(), "{input}");
+        }
+        // Plain coordinates still parse alongside the `over` form.
+        let command = parse_execute("execute positioned 1 2 3 run say hi").unwrap();
+        assert!(matches!(
+            command.contexts.as_slice(),
+            [Context::Positioned(_)]
+        ));
     }
 
     #[test]

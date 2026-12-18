@@ -122,6 +122,59 @@ impl DataPackLoad {
     }
 }
 
+impl DataPackLoad {
+    /// Fails when any pack was rejected, so a reload can keep the previous
+    /// working data instead of applying a partial result.
+    pub(crate) fn ensure_atomic(&self) -> io::Result<()> {
+        let Some(first) = self.diagnostics.first() else {
+            return Ok(());
+        };
+        let resource = first.resource.as_deref().unwrap_or("pack");
+        Err(io::Error::other(format!(
+            "Data pack {:?} is invalid ({resource}): {}; {} problem(s) found, keeping the previous data packs",
+            first.pack_id,
+            first.error,
+            self.diagnostics.len()
+        )))
+    }
+}
+
+/// Where a newly enabled pack goes in the low-to-high priority list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Placement<'a> {
+    First,
+    Last,
+    Before(&'a str),
+    After(&'a str),
+}
+
+/// Insert `id` into `enabled` at `placement`. Rejects duplicates and unknown anchors.
+pub(crate) fn place_pack(
+    enabled: &mut Vec<String>,
+    id: &str,
+    placement: Placement<'_>,
+) -> io::Result<()> {
+    if enabled.iter().any(|pack| pack == id) {
+        return Err(io::Error::other(format!(
+            "Data pack {id:?} is already enabled"
+        )));
+    }
+    let index = match placement {
+        Placement::First => 0,
+        Placement::Last => enabled.len(),
+        Placement::Before(anchor) | Placement::After(anchor) => {
+            let anchor = pack_id(anchor);
+            let at = enabled
+                .iter()
+                .position(|pack| *pack == anchor)
+                .ok_or_else(|| io::Error::other(format!("Data pack {anchor:?} is not enabled")))?;
+            at + usize::from(matches!(placement, Placement::After(_)))
+        }
+    };
+    enabled.insert(index, id.to_owned());
+    Ok(())
+}
+
 pub(crate) fn pack_list(label: &str, packs: &[String]) -> String {
     format!("{label} data packs ({}): {}", packs.len(), packs.join(", "))
 }
@@ -552,6 +605,87 @@ pub(crate) mod tests {
             load.overlay.resolve_tag("item", "demo:shared")?.unwrap(),
             [crate::data_core::Identifier::parse("minecraft:dirt")?]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn placement_orders_packs_first_last_before_and_after() -> io::Result<()> {
+        let base = || {
+            vec![
+                "vanilla".to_owned(),
+                "file/a".to_owned(),
+                "file/b".to_owned(),
+            ]
+        };
+        let place = |id: &str, placement| {
+            let mut enabled = base();
+            place_pack(&mut enabled, id, placement).map(|()| enabled)
+        };
+        assert_eq!(
+            place("file/n", Placement::First)?,
+            ["file/n", "vanilla", "file/a", "file/b"]
+        );
+        assert_eq!(
+            place("file/n", Placement::Last)?,
+            ["vanilla", "file/a", "file/b", "file/n"]
+        );
+        assert_eq!(
+            place("file/n", Placement::Before("a"))?,
+            ["vanilla", "file/n", "file/a", "file/b"]
+        );
+        assert_eq!(
+            place("file/n", Placement::After("file/a"))?,
+            ["vanilla", "file/a", "file/n", "file/b"]
+        );
+        assert!(place("file/a", Placement::Last).is_err());
+        assert!(place("file/n", Placement::After("file/zzz")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn placement_order_sets_overlay_priority() -> io::Result<()> {
+        let world = tempfile::tempdir()?;
+        for (id, value) in [("low", "stone"), ("high", "dirt")] {
+            write_pack(
+                world.path(),
+                id,
+                None,
+                &[(
+                    "demo/tags/item/shared.json",
+                    &format!(r#"{{"replace":true,"values":["minecraft:{value}"]}}"#),
+                )],
+            )?;
+        }
+        let tag = |order: &[&str]| -> io::Result<_> {
+            let enabled: Vec<String> = order.iter().map(|id| (*id).to_owned()).collect();
+            let load = DataPackOverlay::discover(world.path(), &enabled, &[])?;
+            Ok(load.overlay.resolve_tag("item", "demo:shared")?.unwrap())
+        };
+        let dirt = crate::data_core::Identifier::parse("minecraft:dirt")?;
+        let stone = crate::data_core::Identifier::parse("minecraft:stone")?;
+        assert_eq!(tag(&["vanilla", "file/low", "file/high"])?, [dirt]);
+        assert_eq!(tag(&["vanilla", "file/high", "file/low"])?, [stone]);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_pack_fails_atomic_reload_check() -> io::Result<()> {
+        let world = tempfile::tempdir()?;
+        write_pack(world.path(), "good", None, &[("demo/recipe/ok.json", "{}")])?;
+        let enabled = ["file/good".to_owned()];
+        let load = DataPackOverlay::discover(world.path(), &enabled, &[])?;
+        load.ensure_atomic()?;
+        write_pack(
+            world.path(),
+            "broken",
+            None,
+            &[("demo/tags/item/bad.json", "{not json")],
+        )?;
+        let enabled = ["file/good".to_owned(), "file/broken".to_owned()];
+        let load = DataPackOverlay::discover(world.path(), &enabled, &[])?;
+        let error = load.ensure_atomic().unwrap_err().to_string();
+        assert!(error.contains("file/broken"), "{error}");
+        assert!(error.contains("keeping the previous"), "{error}");
         Ok(())
     }
 }

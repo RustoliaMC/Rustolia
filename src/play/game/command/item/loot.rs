@@ -93,6 +93,18 @@ fn report<'a>(
     }
 }
 
+/// Entity slot ids past the last horse slot do not exist. A very large
+/// count must not allocate or loop over the gap.
+fn entity_replace_slots(start: u16, count: usize) -> Vec<u16> {
+    (start..515).take(count).collect()
+}
+
+/// The container slots `loot replace block` writes: `count` slots from
+/// `start`, never past the end of the container.
+fn block_replace_range(start: usize, count: usize, len: usize) -> std::ops::Range<usize> {
+    start..len.min(start.saturating_add(count))
+}
+
 pub(super) struct Assignment {
     table: Option<String>,
     action: Action,
@@ -224,7 +236,7 @@ impl Assignment {
             if start >= slots.len() {
                 return Err(unknown(&edit.slots, false));
             }
-            for i in start..slots.len().min(start + n) {
+            for i in block_replace_range(start, n, slots.len()) {
                 let item = edit.items.get(i - start).and_then(Option::as_ref);
                 if can_place(slots, i, item)? {
                     slots[i].1 = item.cloned();
@@ -424,7 +436,7 @@ impl Context<'_> {
                 } else {
                     // SlotAccess is absent past the last horse slot. A very
                     // large count must not allocate or loop over the gap.
-                    slots.ids = (start..515).take(n).collect();
+                    slots.ids = entity_replace_slots(start, n);
                     Action::Entity
                 };
                 (self.holders(&target)?, action)
@@ -491,4 +503,27 @@ pub(in crate::play) fn console(
     let (mut results, jobs) = context.assign(request, None)?;
     mailbox::console_items(roster, jobs, |r| results.track(r));
     results.finish().console()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entity_replace_is_clamped_to_existing_slots() {
+        assert_eq!(entity_replace_slots(0, 0), Vec::<u16>::new());
+        assert_eq!(entity_replace_slots(98, 2), [98, 99]);
+        assert_eq!(entity_replace_slots(510, 100), [510, 511, 512, 513, 514]);
+        assert_eq!(entity_replace_slots(515, 4), Vec::<u16>::new());
+        assert_eq!(entity_replace_slots(0, usize::MAX).len(), 515);
+    }
+
+    #[test]
+    fn block_replace_never_leaves_the_container() {
+        assert_eq!(block_replace_range(0, 3, 27), 0..3);
+        assert_eq!(block_replace_range(25, 10, 27), 25..27);
+        assert_eq!(block_replace_range(2, usize::MAX, 27), 2..27);
+        assert!(block_replace_range(30, 1, 27).is_empty());
+        assert!(block_replace_range(5, 0, 27).is_empty());
+    }
 }

@@ -378,10 +378,7 @@ pub(super) fn broadcast(
     message: &Component,
     visible: impl Fn(&str) -> bool,
 ) -> io::Result<()> {
-    let mut packet = Vec::new();
-    put_varint(&mut packet, 124);
-    packet.extend(ComponentSerialization::write_network(message)?);
-    packet.push(0);
+    let packet = system_message(message)?;
 
     // Ask the system-chat audience to select names, then enqueue components
     // after it releases the roster lock.
@@ -400,6 +397,82 @@ pub(super) fn broadcast(
         }
     }
     Ok(())
+}
+
+fn system_message(message: &Component) -> io::Result<Vec<u8>> {
+    let mut packet = Vec::new();
+    put_varint(&mut packet, 124);
+    packet.extend(ComponentSerialization::write_network(message)?);
+    packet.push(0);
+    Ok(packet)
+}
+
+fn pet_message(
+    pet: &crate::mobs::Mob,
+    attacker: Option<(Component, Option<Component>)>,
+) -> Component {
+    let victim = pet.custom_name.as_ref().map_or_else(
+        || entity_name(pet.kind.id()),
+        |name| {
+            pet.custom_name_component
+                .as_ref()
+                .filter(|(plain, _)| plain == name)
+                .and_then(|(_, tag)| ComponentSerialization::from_nbt(tag).ok())
+                .unwrap_or_else(|| Component::literal(name))
+        },
+    );
+    let cause = pet.damage_type.trim_start_matches("minecraft:");
+    if cause == "fall" {
+        translated(
+            "death.fell.accident.generic",
+            "%s fell from a high place",
+            [victim],
+        )
+    } else {
+        damage_message(cause, victim, attacker, None)
+    }
+}
+
+impl crate::play::PlayerEntities {
+    pub(in crate::play) fn notify_pet_death(
+        &self,
+        pet: &crate::mobs::Mob,
+        rules: &GameRules,
+        mob_attacker: Option<&crate::mobs::Mob>,
+    ) {
+        if !rules.show_death_messages || pet.health > 0. {
+            return;
+        }
+        let Some(owner) = pet.pet_owner() else { return };
+        let Some(id) = self
+            .current_id(owner)
+            .or_else(|| self.pearl_owners().get(&owner).copied())
+        else {
+            return;
+        };
+        let attacker = pet.attacker.and_then(|id| {
+            if let Some(mob) = mob_attacker.filter(|mob| mob.id == id) {
+                let name = mob
+                    .custom_name
+                    .as_ref()
+                    .map_or_else(|| entity_name(mob.kind.id()), Component::literal);
+                let weapon = mob
+                    .equipped_item(0)
+                    .as_ref()
+                    .and_then(attack::weapon::custom_name);
+                return Some((name, weapon));
+            }
+            let uuid = self.plugin_player_uuid(id)?;
+            let name = self.operator_name(id, uuid)?;
+            let weapon = self.details(id).and_then(|details| {
+                attack::weapon::custom_name(details.inventory.get(details.selected)?.as_ref()?)
+            });
+            Some((Component::literal(name), weapon))
+        });
+        if let Ok(packet) = system_message(&pet_message(pet, attacker)) {
+            self.send_virtual_packet(id, &packet);
+        }
+    }
 }
 
 // Consume exactly one equal stack per retained slot. The list is independent
@@ -733,6 +806,78 @@ mod tests {
             assert_eq!(names.map(recipients(&teams, "Pat")), expected);
             assert_eq!(names.map(recipients(&teams, "Solo")), [true; 4]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn pet_death_uses_the_custom_name_or_translated_species() -> io::Result<()> {
+        use crate::mobs::{Kind, Mob};
+        let mut pet = Mob::new(1, Kind::Wolf, Default::default(), false)?;
+        pet.damage_type = "minecraft:trident";
+        let killer = Some((Component::literal("Alex"), None));
+        let json = ComponentSerialization::to_json(&pet_message(&pet, killer)).unwrap();
+        assert_eq!(json["translate"], "death.attack.trident");
+        assert_eq!(json["with"][0]["translate"], "entity.minecraft.wolf");
+        assert_eq!(pet.pet_owner(), None);
+        pet.custom_name = Some("Rex".into());
+        pet.damage_type = "minecraft:fall";
+        let message = pet_message(&pet, None);
+        assert_eq!(
+            ComponentSerialization::to_json(&message).unwrap()["translate"],
+            "death.fell.accident.generic"
+        );
+        assert_eq!(message.get_string(), "Rex fell from a high place");
+        Ok(())
+    }
+
+    #[test]
+    fn pet_death_routes_to_the_online_owner_only() -> io::Result<()> {
+        use crate::mobs::{Kind, Mob};
+        use crate::play::roster::Roster;
+        use crate::protocol::online::AuthenticatedProfile;
+        let directory = tempfile::tempdir()?;
+        let (world, executor) =
+            World::open(directory.path(), crate::tick::TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let login = |id, name: &str| -> io::Result<_> {
+            Ok(roster
+                .reserve(
+                    &world,
+                    &AuthenticatedProfile {
+                        id,
+                        name: name.into(),
+                        properties: Vec::new(),
+                    },
+                )?
+                .unwrap())
+        };
+        let owner = login([1; 16], "Owner")?;
+        let bystander = login([2; 16], "Bystander")?;
+        let players = roster.entities();
+        let mut pet = Mob::new(1, Kind::Llama, Default::default(), false)?;
+        pet.health = 0.;
+        pet.damage_type = "minecraft:drown";
+        pet.horse.tamed = true;
+        pet.horse.owner = Some(owner.profile_id);
+
+        let mut rules = GameRules {
+            show_death_messages: false,
+            ..Default::default()
+        };
+        players.notify_pet_death(&pet, &rules, None);
+        assert!(owner.take_channel_packets().is_empty());
+        rules.show_death_messages = true;
+        players.notify_pet_death(&pet, &rules, None);
+        let messages = owner.take_channel_packets();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].0.id, 124);
+        assert!(bystander.take_channel_packets().is_empty());
+
+        drop(owner);
+        players.notify_pet_death(&pet, &rules, None);
+        assert!(bystander.take_channel_packets().is_empty());
+        drop(bystander);
+        executor.shutdown().unwrap();
         Ok(())
     }
 

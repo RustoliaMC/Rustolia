@@ -5,6 +5,31 @@ use super::*;
 use crate::mobs::Target;
 use crate::random::RandomSource;
 
+pub(super) fn consume_crossbow_rocket(mob: &mut Mob) {
+    let offhand = if let Some(slot) = mob
+        .plugin_equipment
+        .as_mut()
+        .and_then(|slots| slots[1].as_mut())
+    {
+        slot
+    } else if let Some(hands) = mob.protectors.as_mut().filter(|hands| hands[1].is_some()) {
+        &mut hands[1]
+    } else if let Some(state) = &mut mob.nether {
+        &mut state.offhand
+    } else {
+        return;
+    };
+    if let Some(rocket) = offhand
+        .as_mut()
+        .filter(|item| item.id == crate::crafting::fireworks::ROCKET)
+    {
+        rocket.count = rocket.count.saturating_sub(1);
+        if rocket.count == 0 {
+            *offhand = None;
+        }
+    }
+}
+
 pub(super) fn target(mob: &mut Mob, id: i32) {
     let brain = &mut mob.brain;
     if brain.prey.is_none() {

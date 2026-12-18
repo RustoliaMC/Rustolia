@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     commands::{DataPackCommand, PackPosition},
-    datapack::{pack_id, pack_list},
+    datapack::{Placement, pack_id, pack_list, place_pack},
     nbt::{Compound, Tag},
 };
 use std::io;
@@ -38,22 +38,13 @@ pub(in crate::play) fn run(world: &World, command: DataPackCommand) -> Reply {
                 if !packs.available.contains(&id) {
                     return Err(unknown(&id));
                 }
-                let index = match &position {
-                    PackPosition::First => 0,
-                    PackPosition::Last => packs.enabled.len(),
-                    PackPosition::Before(anchor) | PackPosition::After(anchor) => {
-                        let anchor = pack_id(anchor);
-                        packs
-                            .enabled
-                            .iter()
-                            .position(|id| id == &anchor)
-                            .ok_or_else(|| {
-                                io::Error::other(format!("Data pack {anchor:?} is not enabled"))
-                            })?
-                            + usize::from(matches!(position, PackPosition::After(_)))
-                    }
+                let placement = match &position {
+                    PackPosition::First => Placement::First,
+                    PackPosition::Last => Placement::Last,
+                    PackPosition::Before(anchor) => Placement::Before(anchor),
+                    PackPosition::After(anchor) => Placement::After(anchor),
                 };
-                packs.enabled.insert(index, id.clone());
+                place_pack(&mut packs.enabled, &id, placement)?;
                 packs.disabled.retain(|pack| pack != &id);
                 Ok(Some(id.clone()))
             });

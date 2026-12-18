@@ -460,6 +460,23 @@ impl Player {
             return Ok(());
         }
         self.step_sounds(session, [dx, dy, dz], contact.water);
+        if self.pose.grounded
+            && self.abilities.mode != GameMode::Spectator
+            && let Some(velocity) = slime_step([dx, dy, dz], self.motion.shift)
+        {
+            let [x, y, z] = self.pose.pos;
+            let below = [x.floor() as i32, (y - 0.2).floor() as i32, z.floor() as i32];
+            if session
+                .view
+                .block(below)
+                .is_some_and(|s| *s.name() == "minecraft:slime_block")
+            {
+                // The client also runs stepOn. A fresh landing's vertical
+                // reflection is handled separately by fall_on.
+                self.set_flight_motion(velocity);
+                session.tracked_motion(velocity, false)?;
+            }
+        }
         let (distance, scale, reason) = if contact.underwater || self.motion.swimming {
             (
                 dx * dx + dy * dy + dz * dz,
@@ -520,6 +537,14 @@ impl Player {
     }
 }
 
+fn slime_step([x, y, z]: [f64; 3], careful: bool) -> Option<[f64; 3]> {
+    if careful || y.abs() >= 0.1 || (x == 0. && z == 0.) {
+        return None;
+    }
+    let factor = 0.4 + y.abs() * 0.2;
+    Some([x * factor, y, z * factor])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,5 +593,15 @@ mod tests {
         input.sprint = true;
         assert_eq!(input.choose(false, free(2.)), Swimming);
         assert_eq!(input.flags(true), 27);
+    }
+    #[test]
+    fn slime_step_preserves_vertical_motion_and_respects_crouch() {
+        assert_eq!(slime_step([1., 0., -2.], false), Some([0.4, 0., -0.8]));
+        for y in [-0.05, 0.05] {
+            let [x, vy, z] = slime_step([1., y, -1.], false).unwrap();
+            assert!((x - 0.41).abs() < 1e-12 && z == -x && vy == y);
+        }
+        assert!(slime_step([1., -0.1, 0.], false).is_none());
+        assert!(slime_step([1., 0., 0.], true).is_none());
     }
 }

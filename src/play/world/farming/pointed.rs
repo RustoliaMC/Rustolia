@@ -316,3 +316,138 @@ fn pointed_hanging_chain_merges_and_releases_water_on_delayed_break() -> io::Res
         Ok(())
     })
 }
+
+fn fast_trident(motion: [f64; 3]) -> bool {
+    motion.into_iter().map(|v| v * v).sum::<f64>() > 0.6 * 0.6
+}
+
+// Embedding clears the incoming velocity. Retain only the ray for the
+// next flight step, never an entity or a writable chunk reference.
+struct Ray {
+    ticks: i32,
+    pose: EntityPose,
+    seen: i64,
+}
+
+#[derive(Default)]
+pub(in crate::play::world) struct Rays {
+    incoming: Mutex<HashMap<[u8; 16], Ray>>,
+    cleaned: std::sync::atomic::AtomicI64,
+}
+
+pub(in crate::play::world) fn impact(
+    sim: &mobs::Simulation,
+    chunks: &Chunks,
+    shot: &crate::thrown::Thrown,
+) -> Option<crate::targeting::Hit> {
+    let crate::thrown::Kind::Arrow(arrow) = shot.kind else {
+        return None;
+    };
+    let tracker = &chunks.get(&shot.pose.chunk())?.effects.pistons.tridents;
+    let now = sim.clock.global_tick();
+    let mut rays = tracker.incoming.lock().unwrap();
+    if tracker.cleaned.swap(now, Ordering::Relaxed) != now {
+        rays.retain(|_, r| now.saturating_sub(r.seen) < 100);
+    }
+    if !arrow.embedded {
+        if fast_trident(shot.pose.motion) && !arrow.returning {
+            rays.insert(
+                shot.uuid,
+                Ray {
+                    ticks: shot.ticks,
+                    pose: shot.pose,
+                    seen: now,
+                },
+            );
+        } else {
+            rays.remove(&shot.uuid);
+        }
+        return None;
+    }
+    let ray = rays.remove(&shot.uuid)?;
+    drop(rays);
+    if ray.ticks.checked_add(1) != Some(shot.ticks)
+        || arrow.shake != 7
+        || !shot.last_state.as_ref().is_some_and(|s| *s.name() == ID)
+    {
+        return None;
+    }
+    let owner = sim.owner.upgrade()?;
+    let end = std::array::from_fn(|i| ray.pose.pos[i] + ray.pose.motion[i]);
+    let hit = crate::targeting::clip_path(&sim.registry, ray.pose.pos, end, |pos @ [x, y, z]| {
+        let key = cell(pos);
+        if !owner.owns(key) {
+            return None;
+        }
+        sim.registry
+            .block_id(chunks.get(&key)?.chunk.read().unwrap().block(x, y, z)?)
+    })??;
+    // The embedded pose is backed off by 0.05 along each moving axis.
+    (sim.registry.block_state(hit.state)?.name == ID
+        && (0..3).all(|i| (hit.location[i] - shot.pose.pos[i]).abs() <= 0.051))
+    .then_some(hit)
+}
+
+pub(in crate::play::world) fn shatter(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    ground: &ground::Ground,
+    power: &circuit::Simulation,
+    pos: Pos,
+    source: Option<crate::play::EntityChangeSource>,
+) -> io::Result<()> {
+    let key = cell(pos);
+    let Some(owner) = sim.owner.upgrade().filter(|o| o.owns(key)) else {
+        return Ok(());
+    };
+    let mut patch = Patch::new(sim, chunks, ground);
+    if patch.writing.contains(&key) {
+        return Ok(());
+    }
+    let Some(old) = patch.block(pos).filter(|s| *s.name() == ID) else {
+        return Ok(());
+    };
+    let new = if old.property("waterlogged").is_some_and(|v| *v == "true") {
+        BlockState::new("minecraft:water").with_property("level", "0")
+    } else {
+        BlockState::new("minecraft:air")
+    };
+    if let Some(handler) = &sim.entity_change_block_events {
+        let Some(source) = source else { return Ok(()) };
+        if !handler(crate::play::EntityChangeBlockEvent {
+            source,
+            default_cancelled: false,
+            pos,
+            old: old.clone(),
+            new: new.clone(),
+            chunk: patch.terrain[&key].clone(),
+            owner,
+        }) {
+            return Ok(());
+        }
+    }
+    // Level event 2001 carries the original state's break sound and debris.
+    if !patch.set(pos, new)? {
+        return Ok(());
+    }
+    if let Some(id) = patch.registry.block_id(&old) {
+        patch.batch.events.push((pos, 2001, id));
+    }
+    patch
+        .drops
+        .push((ground::Source::Block(pos), Item::new(ID, 1)?));
+    patch.finish(chunks)?.publish(
+        sim,
+        chunks,
+        ground,
+        power.collision_flow().as_ref().and_then(|f| f.get()),
+        Some(power),
+    )
+}
+
+#[test]
+fn trident_threshold_is_strict_and_uses_every_axis() {
+    assert!(!fast_trident([0., -0.6, 0.]));
+    assert!(!fast_trident([0.3, 0.3, 0.3]));
+    assert!(fast_trident([-0.5, 0., 0.4]));
+}

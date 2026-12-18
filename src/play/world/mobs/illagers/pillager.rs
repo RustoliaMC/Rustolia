@@ -12,6 +12,16 @@ impl Goals<'_> {
         if let Some(steering) = self.avoid_creaking(mob, chunks)? {
             return Ok(steering);
         }
+        let equipped = mob
+            .plugin_equipment_slot(0)
+            .map_or_else(|| mob.hand_item(0), Option::as_ref)
+            .filter(|item| item.id == "minecraft:crossbow");
+        let quick_charge = equipped.map_or(mob.brain.raid_enchant, |item| {
+            item.enchantment("quick_charge").min(3)
+        });
+        let preloaded = equipped.is_some_and(|item| {
+            crate::item_behaviors_inventory::charged::read(item).is_ok_and(|ammo| !ammo.is_empty())
+        });
         let mut random = mob.brain.rng();
         let Some(p) = mob.pillager.as_deref_mut() else {
             return Ok(IDLE);
@@ -54,6 +64,10 @@ impl Goals<'_> {
             None
         };
         let mut shoot = false;
+        if preloaded {
+            p.loaded = true;
+            p.charging = 0;
+        }
         if p.loaded {
             if p.delay > 0 {
                 p.delay -= 1;
@@ -69,12 +83,13 @@ impl Goals<'_> {
             // The first use tick is elapsed time zero.
             let elapsed = p.charging;
             p.charging += 1;
-            let duration = 25 - mob.brain.raid_enchant * 5;
+            let duration = 25 - quick_charge * 5;
             match elapsed {
                 t if t == duration / 5 => self.sim.play_sound(
-                    match mob.brain.raid_enchant {
+                    match quick_charge {
                         1 => "minecraft:item.crossbow.quick_charge_1",
                         2 => "minecraft:item.crossbow.quick_charge_2",
+                        3 => "minecraft:item.crossbow.quick_charge_3",
                         _ => "minecraft:item.crossbow.loading_start",
                     },
                     7,
@@ -82,7 +97,7 @@ impl Goals<'_> {
                     0.5,
                     1.,
                 ),
-                13 if mob.brain.raid_enchant == 0 => self.sim.play_sound(
+                13 if quick_charge == 0 => self.sim.play_sound(
                     "minecraft:item.crossbow.loading_middle",
                     7,
                     mob.pose.pos,

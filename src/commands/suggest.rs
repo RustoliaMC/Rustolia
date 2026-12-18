@@ -1004,6 +1004,7 @@ impl CommandSet {
             "anchored",
             "facing",
             "on",
+            "summon",
             "if",
             "unless",
         ];
@@ -1068,17 +1069,41 @@ impl CommandSet {
                 "positioned" | "rotated" if rest.starts_with("as ") => {
                     suggest_targets(input, &rest[3..], players)
                 }
+                "positioned" if rest.starts_with("over ") => Candidates::prefix(
+                    input,
+                    &rest[5..],
+                    [
+                        "motion_blocking",
+                        "motion_blocking_no_leaves",
+                        "ocean_floor",
+                        "world_surface",
+                    ],
+                ),
                 "positioned" | "facing" if rest.is_empty() => {
-                    let literal = if step == "positioned" { "as" } else { "entity" };
-                    Candidates::prefix(input, rest, [literal, "~ ~ ~", "^ ^ ^"])
+                    if step == "positioned" {
+                        Candidates::prefix(input, rest, ["as", "over", "~ ~ ~", "^ ^ ^"])
+                    } else {
+                        Candidates::prefix(input, rest, ["entity", "~ ~ ~", "^ ^ ^"])
+                    }
                 }
                 "positioned" => suggest_position(input, rest, false),
                 "rotated" => Candidates::prefix(input, rest, ["as", "~", "~ ~"]),
                 "facing" => suggest_facing(input, rest, players),
                 "if" | "unless" => match rest.split_once(' ') {
-                    None => {
-                        Candidates::prefix(input, rest, ["block", "dimension", "entity", "score"])
-                    }
+                    None => Candidates::prefix(
+                        input,
+                        rest,
+                        [
+                            "biome",
+                            "block",
+                            "dimension",
+                            "entity",
+                            "items",
+                            "loaded",
+                            "predicate",
+                            "score",
+                        ],
+                    ),
                     Some(("entity", target)) => suggest_targets(input, target, players),
                     Some(("dimension", dimension)) => Candidates::resources(
                         input,

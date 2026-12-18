@@ -77,6 +77,18 @@ impl Terrain<'_> {
 }
 
 impl Mob {
+    pub(crate) fn drowned_trident(&self) -> Option<crate::player_data::Item> {
+        if self.kind != Kind::Drowned {
+            return None;
+        }
+        let mut trident = self.equipped_item(0)?;
+        if trident.id != "minecraft:trident" {
+            return None;
+        }
+        trident.count = 1;
+        Some(trident)
+    }
+
     // RangedAttackGoal, fixed 40-tick interval. Ten blocks is the
     // navigation stop distance, not an extra projectile range check.
     pub(super) fn trident_goal(

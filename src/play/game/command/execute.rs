@@ -2,12 +2,15 @@
 //! never transfer the source player's permissions to a named player.
 use super::{Player, PlayerLocation, Roster, Session, World, allowed, mailbox, targets, team};
 use crate::commands::execute::{
-    Anchor, Condition, Facing, Relation, Score, ScoreCheck, Teleport, TeleportDestination,
+    Anchor, Condition, Facing, ItemsTarget, ItemsTest, Relation, Score, ScoreCheck, Teleport,
+    TeleportDestination,
 };
 use crate::commands::execute::{Context, Destination, Execute, Run};
 use crate::commands::{Command, CommandSet, data::Selector};
 use crate::level::BuiltinDimension;
+use crate::nbt::Tag;
 use mailbox::Action;
+use std::sync::Arc;
 use team::{Reply, argument_error, string};
 
 #[derive(Clone)]
@@ -437,6 +440,33 @@ impl Source {
                     }
                 }
             }
+            Condition::Loaded(position) => {
+                let (world, pos) = self.located(session, position)?;
+                world.access().is_chunk_loaded(pos[0] >> 4, pos[2] >> 4)
+            }
+            Condition::Biome(position, test) => {
+                let (world, pos) = self.located(session, position)?;
+                let chunk = loaded_chunk(world, pos)?;
+                let Some(biome) = chunk.biome(pos[0], pos[1], pos[2]) else {
+                    return Ok(false);
+                };
+                let name = biome.to_string_lossy();
+                test.name.as_ref().map_or_else(
+                    || {
+                        session
+                            .registry
+                            .id(crate::commands::locate::BIOME, &name)
+                            .is_some_and(|id| test.ids.contains(&id))
+                    },
+                    |expected| expected == &name,
+                )
+            }
+            Condition::Predicate(id) => {
+                return Err(team::failure(format!(
+                    "Predicate {id} cannot be evaluated for this source"
+                )));
+            }
+            Condition::Items(test) => self.items(session, test)?,
             Condition::Block(position, test) => {
                 let world = self
                     .world(session)
@@ -477,6 +507,71 @@ impl Source {
         })
     }
 
+    /// The world of this source and the block position it addresses.
+    fn located<'a>(
+        &self,
+        session: &Session<'a>,
+        position: &crate::commands::execute::BlockPosition,
+    ) -> Result<(&'a World, [i32; 3]), Reply> {
+        let world = self
+            .world(session)
+            .ok_or_else(|| invalid_dimension(self.level.id()))?;
+        let pos = position
+            .clone()
+            .resolve(self.pos)
+            .map_err(|error| team::failure(error.to_string()))?;
+        Ok((world, pos))
+    }
+
+    fn items(&self, session: &Session<'_>, test: &ItemsTest) -> Result<bool, Reply> {
+        let ItemsTarget::Block(position) = &test.target else {
+            return Err(team::failure(
+                "Item slot checks on entities are unavailable for this source",
+            ));
+        };
+        let (world, pos) = self.located(session, position)?;
+        let stacks = world
+            .block_data(pos, |data| Ok(data.get("Items").cloned()))
+            .map_err(|error| team::failure(error.to_string()))?;
+        let Some(Tag::List(stacks)) = stacks else {
+            return Ok(false);
+        };
+        let allowed = match test.item.as_deref() {
+            Some(tag) if tag.starts_with('#') => Some(
+                session
+                    .registry
+                    .tag_ids(ITEM_REGISTRY, &tag[1..])
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+            ),
+            _ => None,
+        };
+        Ok(stacks.iter().any(|stack| {
+            let Tag::Compound(stack) = stack else {
+                return false;
+            };
+            let slot = match stack.get("Slot") {
+                None => 0,
+                Some(Tag::Byte(slot)) => u16::from(*slot as u8),
+                Some(_) => return false,
+            };
+            let Some(Tag::String(id)) = stack.get("id") else {
+                return false;
+            };
+            let id = id.to_string_lossy();
+            test.slots.ids.contains(&slot)
+                && match (&test.item, &allowed) {
+                    (None, _) => true,
+                    (Some(_), Some(ids)) => session
+                        .registry
+                        .id(ITEM_REGISTRY, &id)
+                        .is_some_and(|id| ids.contains(&id)),
+                    (Some(name), None) => *name == id,
+                }
+        }))
+    }
+
     fn score(&self, session: &Session<'_>, score: &Score) -> Option<i32> {
         let board = session.time.objectives();
         if score.holder.starts_with('@') {
@@ -489,6 +584,24 @@ impl Source {
             board.score(&score.holder, &score.objective)
         }
     }
+}
+
+const ITEM_REGISTRY: &str = "minecraft:item";
+
+fn unloaded() -> Reply {
+    argument_error(
+        "argument.pos.unloaded",
+        vec![],
+        "That position is not loaded".into(),
+    )
+}
+
+fn loaded_chunk(world: &World, [x, _, z]: [i32; 3]) -> Result<Arc<crate::chunk::ChunkData>, Reply> {
+    let key = crate::region::ChunkPos::new(x >> 4, z >> 4);
+    if !world.access().is_chunk_loaded(key.x, key.z) {
+        return Err(unloaded());
+    }
+    world.spread_chunk(key).ok().flatten().ok_or_else(unloaded)
 }
 
 fn invalid_dimension(id: &str) -> Reply {
@@ -767,6 +880,26 @@ pub(super) fn sources(
                     }
                 }
                 Context::Anchored(anchor) => source.anchor = *anchor,
+                Context::PositionedOver(map) => {
+                    let world = source
+                        .world(session)
+                        .ok_or_else(|| invalid_dimension(source.level.id()))?;
+                    let [x, z] = [source.pos[0], source.pos[2]].map(|value| value.floor() as i32);
+                    let chunk = loaded_chunk(world, [x, 0, z])?;
+                    let height = world.dimension().build_range().len() as u32;
+                    let top = chunk
+                        .heightmap(map.name(), x, z, height)
+                        .ok()
+                        .flatten()
+                        .ok_or_else(|| team::failure("That heightmap is unavailable"))?;
+                    source.pos[1] = f64::from(top);
+                    source.anchor = Anchor::Feet;
+                }
+                Context::Summon(_) => {
+                    return Err(team::failure(
+                        "Execute summon is unavailable for this source",
+                    ));
+                }
                 Context::Facing(Facing::Position(position)) => {
                     let point =
                         position.resolve(source.pos, source.rotation, source.eye_offset(session));

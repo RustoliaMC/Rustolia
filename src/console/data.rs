@@ -33,6 +33,21 @@ fn merge(target: &mut Compound, patch: &Compound) -> bool {
     changed
 }
 
+/// Entity merges keep arbitrary custom fields, but an entity keeps its
+/// identity: its `id` never appears in the editable record and its `UUID`
+/// can only be restated, not replaced.
+fn reject_identity_change(target: &Compound, patch: &Compound) -> io::Result<()> {
+    if patch.get("id").is_some() {
+        return Err(invalid("Cannot change the id of an entity"));
+    }
+    if let Some(uuid) = patch.get("UUID")
+        && target.get("UUID") != Some(uuid)
+    {
+        return Err(invalid("Cannot change the UUID of an entity"));
+    }
+    Ok(())
+}
+
 fn scale(raw: &str) -> Option<f64> {
     if !raw
         .bytes()
@@ -330,7 +345,12 @@ impl Request {
     pub(crate) fn apply(self, target: &mut Compound, source: Compound) -> io::Result<Feedback> {
         let changed = match self.action {
             Action::Get(tail) => return query(target, &tail),
-            Action::Merge(patch) => merge(target, &patch),
+            Action::Merge(patch) => {
+                if matches!(self.target, Accessor::Entity(_)) {
+                    reject_identity_change(target, &patch)?;
+                }
+                merge(target, &patch)
+            }
             Action::Remove(raw) => path(&raw)?.remove(target),
             Action::Modify(raw, op, source_type, slice) => {
                 let mut values = match source_type {
@@ -417,6 +437,45 @@ mod tests {
         ] {
             assert!(get("test:x", data.clone(), bad).is_err(), "{bad}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn entity_merge_keeps_custom_fields_and_rejects_identity_changes() -> io::Result<()> {
+        let uuid = "[I;1,2,3,4]";
+        let entity = || {
+            snbt::compound(&format!(
+                "{{UUID:{uuid},CustomName:Alice,Rustolia:{{a:1b,b:2b}}}}"
+            ))
+        };
+        let apply = |patch: &str| {
+            let mut data = entity()?;
+            let request = parse(&format!("merge entity @s {patch}"))?;
+            request.apply(&mut data, Compound::new()).map(|_| data)
+        };
+        let path = |input| Path::parse(input).unwrap().0;
+        let data = apply("{Rustolia:{b:3b,c:4b},Extra:{deep:[1,2]}}")?;
+        assert_eq!(path("Rustolia.a").get(&data)?, Tag::Byte(1));
+        assert_eq!(path("Rustolia.b").get(&data)?, Tag::Byte(3));
+        assert_eq!(path("Rustolia.c").get(&data)?, Tag::Byte(4));
+        assert_eq!(path("Extra.deep[1]").get(&data)?, Tag::Int(2));
+        assert!(data.get("CustomName").is_some());
+        // Restating the current UUID is allowed next to a real change.
+        assert!(apply(&format!("{{UUID:{uuid},Extra:1b}}")).is_ok());
+        // A restated UUID alone changes nothing.
+        assert!(apply(&format!("{{UUID:{uuid}}}")).is_err());
+        for bad in [
+            "{UUID:[I;9,9,9,9]}",
+            "{id:\"minecraft:pig\"}",
+            "{id:\"minecraft:pig\",Extra:1b}",
+        ] {
+            let error = apply(bad).unwrap_err().to_string();
+            assert!(error.starts_with("Cannot change the"), "{bad}: {error}");
+        }
+        // Storage targets are not entities and merge any key.
+        let mut storage = Compound::new();
+        parse("merge storage test:x {id:\"kept\"}")?.apply(&mut storage, Compound::new())?;
+        assert!(storage.get("id").is_some());
         Ok(())
     }
 }

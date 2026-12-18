@@ -7,7 +7,13 @@ use crate::random::RandomSource;
 #[derive(Default)]
 pub(super) struct Batch {
     roars: Vec<Strike>,
-    collisions: Vec<(i32, crate::play::HitMob, crate::registry::CollisionBox)>,
+    ore_steps: Vec<(i32, crate::play::HitMob)>,
+    collisions: Vec<(
+        i32,
+        crate::play::HitMob,
+        crate::registry::CollisionBox,
+        bool,
+    )>,
 }
 
 impl Batch {
@@ -59,22 +65,15 @@ impl Batch {
                 sim.play_sound("minecraft:entity.ravager.roar", 5, mob.pose.pos, 1., 1.);
             }
         }
-        if std::mem::take(&mut r.collided) && sim.clock.rules().mob_griefing {
-            self.collisions.push((
-                mob.id,
-                crate::play::HitMob {
-                    uuid: mob.uuid,
-                    kind: mob.kind.id(),
-                    pose: mob.pose,
-                    health: mob.health,
-                },
-                mob.body(mob.pose.pos),
-            ));
+        let collided = std::mem::take(&mut r.collided);
+        if sim.clock.rules().mob_griefing && travels(collided, mob.pose.motion) {
+            self.collisions
+                .push((mob.id, actor(mob), mob.body(mob.pose.pos), collided));
         }
     }
 
     pub(super) fn roar(
-        &self,
+        &mut self,
         chunks: &Chunks,
         sim: &Simulation,
         next: &mut HashMap<ChunkPos, Vec<Mob>>,
@@ -118,6 +117,42 @@ impl Batch {
                 }
             }
         }
+        // The previous poses are still live here. Capture genuine steps,
+        // then defer block callbacks until the movement batch is published.
+        for (key, group) in next.iter() {
+            let Some(loaded) = chunks
+                .get(key)
+                .filter(|c| sim.gameplay_editable(c) && c.writing.strong_count() == 0)
+            else {
+                continue;
+            };
+            let terrain = loaded.chunk.read().unwrap().clone();
+            for mob in group.iter().filter(|m| m.health > 0. && m.pose.grounded) {
+                let [x, y, z] = mob.pose.pos;
+                let Some(block) =
+                    terrain.block(x.floor() as i32, (y - 0.2).floor() as i32, z.floor() as i32)
+                else {
+                    continue;
+                };
+                if (*block.name() == "minecraft:redstone_ore"
+                    || *block.name() == "minecraft:deepslate_redstone_ore")
+                    && farming::light_ore(block).is_some()
+                    && !sim
+                        .state
+                        .lock()
+                        .unwrap()
+                        .by_chunk
+                        .get(key)
+                        .is_some_and(|old| {
+                            old.iter().any(|m| {
+                                m.id == mob.id && m.pose.grounded && m.pose.pos == mob.pose.pos
+                            })
+                        })
+                {
+                    self.ore_steps.push((mob.id, actor(mob)));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -150,13 +185,27 @@ impl Batch {
                 }
             }
         }
-        for (id, source, body) in self.collisions {
+        if !self.ore_steps.is_empty() {
+            let mut steps = self.ore_steps;
+            steps.sort_unstable_by_key(|(id, _)| *id);
+            sim.ore_steps(chunks, ground, flow, steps)?;
+        }
+        // Sample launches before the projectile pass, including flights
+        // that can reach the target in their first tick.
+        if let Some(circuit) = sim.circuit.upgrade()
+            && let Some(power) = circuit.get()
+        {
+            sim.trident_contacts(chunks, live, ground, power)?;
+        }
+        for (id, source, body, collided) in self.collisions {
             let pos = source.pose.chunk();
             if !live.owns(pos) || !sim.clock.rules().mob_griefing {
                 continue;
             }
             let uuid = source.uuid;
-            if !farming::ravager_leaves(sim, chunks, ground, flow, id, source, body)? {
+            let crops = sim.trample_crops(chunks, ground, flow, (id, &source), body)?;
+            let leaves = farming::ravager_leaves(sim, chunks, ground, flow, id, source, body)?;
+            if collided && !leaves && !crops {
                 let mut state = sim.state.lock().unwrap();
                 if let Some(group) = state.by_chunk.get_mut(&pos)
                     && let Some(i) = group.iter().position(|m| {
@@ -327,4 +376,162 @@ fn place_riders(
         place_riders(&mut rider, remaining, positioned);
         positioned.push(rider);
     }
+}
+
+fn actor(mob: &Mob) -> crate::play::HitMob {
+    crate::play::HitMob {
+        uuid: mob.uuid,
+        kind: mob.kind.id(),
+        pose: mob.pose,
+        health: mob.health,
+    }
+}
+
+fn travels(collided: bool, [x, _, z]: [f64; 3]) -> bool {
+    collided || x != 0. || z != 0.
+}
+
+#[test]
+fn horizontal_travel_includes_blocked_attempts_but_not_vertical_falls() {
+    assert!(travels(true, [0.; 3]));
+    assert!(travels(false, [0., 0., -0.1]));
+    assert!(!travels(false, [0., -1., 0.]));
+    assert!(farming::leaf_name("minecraft:flowering_azalea_leaves"));
+    assert!(!farming::leaf_name("minecraft:oak_log"));
+}
+
+impl Simulation {
+    pub(in crate::play::world) fn ravager_crop(state: &BlockState) -> bool {
+        matches!(
+            state.name().to_string_lossy().as_str(),
+            "minecraft:wheat"
+                | "minecraft:carrots"
+                | "minecraft:potatoes"
+                | "minecraft:beetroots"
+                | "minecraft:torchflower_crop"
+                | "minecraft:pitcher_crop"
+                | "minecraft:melon_stem"
+                | "minecraft:pumpkin_stem"
+                | "minecraft:nether_wart"
+        )
+    }
+
+    pub(in crate::play::world) fn snifflet(
+        &self,
+        [x, y, z]: [i32; 3],
+        chunk: &Arc<ChunkData>,
+    ) -> io::Result<Option<Mob>> {
+        let mut baby = self.spawn(
+            Kind::Sniffer,
+            [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
+            true,
+        )?;
+        baby.age = -48_000;
+        baby.spawn_origin = Some(crate::mobs::SpawnOrigin::Egg);
+        Ok(self
+            .approve_creature(&baby, crate::play::CreatureSpawnReason::Egg, || {
+                chunk.clone()
+            })
+            .then_some(baby))
+    }
+
+    pub(in crate::play::world) fn frogspawn_contacts(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+    ) -> Vec<crate::registry::CollisionBox> {
+        let active = |key| {
+            live.owns(key)
+                && live
+                    .tick_readiness(key)
+                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+        };
+        let mut bodies = Vec::new();
+        {
+            let falls = self.falls.lock().unwrap();
+            if !falls.is_empty() {
+                for group in chunks
+                    .keys()
+                    .filter(|&&key| active(key))
+                    .filter_map(|key| falls.get(key))
+                {
+                    for fall in group.iter() {
+                        let mut body = fall.body();
+                        // The falling pass has already applied drag. Include
+                        // cells crossed between samples on fast descents.
+                        if fall.ticks > 0 && !fall.pose.grounded && fall.pose.motion[1] < 0. {
+                            body.max[1] -= (fall.pose.motion[1] / f64::from(0.98f32)).max(-4.);
+                        }
+                        bodies.push(body);
+                    }
+                }
+            }
+        }
+        let boats = self.boats.lock().unwrap();
+        if !boats.is_empty() {
+            for boat in chunks
+                .keys()
+                .filter(|&&key| active(key))
+                .filter_map(|key| boats.get(key))
+                .flatten()
+            {
+                if !boat.is_cart() {
+                    bodies.push(boat.body());
+                }
+            }
+        }
+        bodies
+    }
+
+    pub(in crate::play::world) fn trident_contacts(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        power: &circuit::Simulation,
+    ) -> io::Result<()> {
+        let groups = {
+            let shots = self.shots.lock().unwrap();
+            if shots.is_empty() {
+                return Ok(());
+            }
+            chunks
+                .keys()
+                .filter(|&&key| live.owns(key))
+                .filter_map(|k| shots.get(k).cloned())
+                .collect::<Vec<_>>()
+        };
+        for group in groups {
+            for flight in group.iter() {
+                let shot = &flight.shot;
+                if flight.pending_launch
+                    || !matches!(shot.kind, crate::thrown::Kind::Arrow(a) if a.trident)
+                {
+                    continue;
+                }
+                let Some(hit) = farming::pointed::impact(self, chunks, shot) else {
+                    continue;
+                };
+                let source = if self.entity_change_block_events.is_some() {
+                    let contact = crate::thrown::Hit::Block(hit.pos, hit.face as usize);
+                    self.projectile_snapshot(chunks, shot, flight.shooter, contact)
+                        .map(|event| crate::play::EntityChangeSource::Projectile(Box::new(event)))
+                } else {
+                    None
+                };
+                farming::pointed::shatter(self, chunks, ground, power, hit.pos, source)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn ravager_crops_include_mature_plants_and_exclude_soil() {
+    assert!(Simulation::ravager_crop(
+        &BlockState::new("minecraft:wheat").with_property("age", "7")
+    ));
+    assert!(!Simulation::ravager_crop(&BlockState::new(
+        "minecraft:farmland"
+    )));
 }

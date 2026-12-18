@@ -160,6 +160,9 @@ impl LocalServer {
             time,
             cart: None,
         };
+        if let Some(runtime) = library.worker() {
+            worlds.primary().bind_schedule_runtime(runtime);
+        }
         let id = tag.parse().expect("built-in function tag");
         if library.tag(&id).is_empty() {
             return;
@@ -185,8 +188,10 @@ impl LocalServer {
                 ));
             }
             "tps" => {
-                return Ok(crate::play::game::command::tps_line(
-                    self.world.live.tick_rate(),
+                let summary = crate::play::game::command::tps_line(self.world.live.tick_rate());
+                return Ok(format_region_tps(
+                    &summary,
+                    &region_tps_rows(&self.world.live),
                 ));
             }
             _ => {}
@@ -436,8 +441,16 @@ impl ConsoleSource<'_> {
                     self.command(input, run).map(|_| ())
                 })
             }
-            command @ (Command::Schedule(_)
-            | Command::Dialog(_)
+            Command::Schedule(request) => {
+                let primary = self.worlds.primary();
+                let Some(runtime) = primary.schedule_runtime() else {
+                    return Err(io::Error::other("Server command runtime is unavailable"));
+                };
+                runtime
+                    .schedule(&primary.function_library(), request)
+                    .console()
+            }
+            command @ (Command::Dialog(_)
             | Command::FetchProfile(_)
             | Command::Debug(_)
             | Command::Perf(_)
@@ -923,5 +936,99 @@ impl ConsoleSource<'_> {
                 "unknown world command",
             )),
         }
+    }
+}
+
+/// One region's row in the `/tps` breakdown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RegionTpsRow {
+    chunks: usize,
+    players: usize,
+    tps: f64,
+    mspt: f64,
+}
+
+/// Reads each live region's five-second report without waiting on a tick.
+/// Regions without a completed report yet are skipped.
+fn region_tps_rows(live: &crate::scheduler::TickWorld) -> Vec<RegionTpsRow> {
+    let mut rows: Vec<(crate::region::ChunkPos, RegionTpsRow)> = live
+        .region_ids()
+        .into_iter()
+        .filter_map(|id| {
+            let chunks = live.region_chunks(id);
+            let anchor = chunks
+                .iter()
+                .copied()
+                .min_by_key(|chunk| (chunk.x, chunk.z))?;
+            let metrics = live.region_metrics(anchor)?;
+            Some((
+                anchor,
+                RegionTpsRow {
+                    chunks: chunks.len(),
+                    players: metrics.players,
+                    tps: metrics.tps,
+                    mspt: metrics.mspt,
+                },
+            ))
+        })
+        .collect();
+    rows.sort_by_key(|(anchor, _)| (anchor.x, anchor.z));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Overall summary followed by one line per region, in a stable order.
+fn format_region_tps(summary: &str, rows: &[RegionTpsRow]) -> String {
+    let mut text = summary.to_owned();
+    if rows.is_empty() {
+        return text;
+    }
+    text.push_str(&format!("\nRegions ({}):", rows.len()));
+    for (index, row) in rows.iter().enumerate() {
+        text.push_str(&format!(
+            "\n  #{}: TPS: {:.2}, MSPT: {:.2}, chunks: {}, players: {}",
+            index + 1,
+            row.tps,
+            row.mspt,
+            row.chunks,
+            row.players
+        ));
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tps_without_regions_is_the_plain_summary() {
+        assert_eq!(
+            format_region_tps("TPS: 20.00, MSPT: 50.00", &[]),
+            "TPS: 20.00, MSPT: 50.00"
+        );
+    }
+
+    #[test]
+    fn tps_lists_every_region_after_the_summary() {
+        let rows = [
+            RegionTpsRow {
+                chunks: 12,
+                players: 2,
+                tps: 20.0,
+                mspt: 3.456,
+            },
+            RegionTpsRow {
+                chunks: 1,
+                players: 0,
+                tps: 19.5,
+                mspt: 51.0,
+            },
+        ];
+        assert_eq!(
+            format_region_tps("TPS: 20.00, MSPT: 50.00", &rows),
+            "TPS: 20.00, MSPT: 50.00\nRegions (2):\
+             \n  #1: TPS: 20.00, MSPT: 3.46, chunks: 12, players: 2\
+             \n  #2: TPS: 19.50, MSPT: 51.00, chunks: 1, players: 0"
+        );
     }
 }

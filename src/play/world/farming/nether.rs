@@ -20,8 +20,13 @@ pub(super) fn vegetation(id: &str) -> bool {
     )
 }
 
+// Roots, fungi and sprouts share this substrate set. Wart and the two
+// directional vine families have independent placement and survival checks.
 pub(super) fn supports(base: &str) -> bool {
-    plant::supports_vegetation(base) || matches!(base, RED | BLUE | "minecraft:soul_soil")
+    matches!(
+        base,
+        RED | BLUE | "minecraft:soul_soil" | "minecraft:farmland"
+    ) || plant::substrate_overworld(base)
 }
 
 pub(super) fn patch_target(state: &BlockState) -> bool {
@@ -139,11 +144,9 @@ fn scatter(
                 _ => WARPED,
             }
         };
-        if patch
-            .block(offset(at, 0))
-            .is_some_and(|s| supports(&s.name().to_string_lossy()))
-        {
-            patch.set(at, BlockState::new(id))?;
+        let plant = BlockState::new(id);
+        if plant::survives(patch, at, &plant)? {
+            patch.set(at, plant)?;
         }
     }
     Ok(())
@@ -178,4 +181,63 @@ pub(super) fn bonemeal(
         }
     }
     Ok(true)
+}
+
+#[test]
+fn nether_ground_cover_excludes_wart_and_vines() {
+    for name in [CRIMSON_ROOTS, WARPED_ROOTS, CRIMSON, WARPED, SPROUTS] {
+        assert!(vegetation(name));
+    }
+    for name in [
+        "minecraft:nether_wart",
+        "minecraft:twisting_vines",
+        "minecraft:weeping_vines",
+    ] {
+        assert!(!vegetation(name));
+    }
+    for base in [
+        RED,
+        BLUE,
+        "minecraft:soul_soil",
+        "minecraft:dirt",
+        "minecraft:farmland",
+    ] {
+        assert!(supports(base));
+    }
+    for base in [ROCK, "minecraft:soul_sand", "minecraft:stone"] {
+        assert!(!supports(base));
+    }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn wart_and_vines_use_their_own_support_faces() -> io::Result<()> {
+    crops::with_owner(Default::default(), |patch| {
+        let pos = [40, 64, 40];
+        let wart = BlockState::new("minecraft:nether_wart").with_property("age", "0");
+        for (base, ok) in [
+            ("minecraft:soul_sand", true),
+            ("minecraft:soul_soil", false),
+            (RED, false),
+        ] {
+            patch.set(offset(pos, 0), BlockState::new(base))?;
+            assert_eq!(plant::survives(patch, pos, &wart)?, ok);
+        }
+        for (id, face) in [
+            ("minecraft:twisting_vines", 0),
+            ("minecraft:weeping_vines", 1),
+        ] {
+            let vine = vines::item(id).unwrap();
+            patch.set(offset(pos, face ^ 1), BlockState::new("minecraft:stone"))?;
+            for (base, ok) in [
+                ("minecraft:air", false),
+                ("minecraft:stone", true),
+                (id, true),
+            ] {
+                patch.set(offset(pos, face), BlockState::new(base))?;
+                assert_eq!(vine.placement(patch, pos)?.is_some(), ok);
+            }
+        }
+        Ok(())
+    })
 }

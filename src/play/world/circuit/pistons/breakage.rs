@@ -226,3 +226,39 @@ impl Broken {
         Ok(Some(self.drops))
     }
 }
+
+impl Simulation {
+    // A broken moving head only releases its own matching extended base.
+    // The motion pass has checked the owner's access to both halves.
+    pub(super) fn break_extended_base(
+        &self,
+        chunks: &mut Chunks,
+        ground: &ground::Ground,
+        pos @ [x, y, z]: Pos,
+    ) -> io::Result<()> {
+        let Some(before) = self.read(chunks, pos) else {
+            return Ok(());
+        };
+        let loaded = chunks.get_mut(&chunk(pos)).unwrap();
+        let air = BlockState::new("minecraft:air");
+        let old = {
+            let mut data = loaded.chunk.write().unwrap();
+            if !data.bed_space(pos) {
+                return Ok(());
+            }
+            Arc::make_mut(&mut data)
+                .set_block(x, y, z, air.clone())
+                .map_err(io::Error::other)?
+        };
+        loaded.publish(pos, &old, &air);
+        loaded.effects.level_event_data(pos, 2001, before);
+        self.dirty.mark(chunk(pos), loaded);
+        self.notify(chunks, ground, pos, Some(before))?;
+        if let Some(flow) = self.liquid.upgrade()
+            && let Some(flow) = flow.get()
+        {
+            flow.notify(chunks, ground, pos)?;
+        }
+        Ok(())
+    }
+}

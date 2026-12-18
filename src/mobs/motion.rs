@@ -399,6 +399,32 @@ fn move_body(
     move_with_lids(view, bounds, pose, gravity, mob, &[])
 }
 
+fn cobweb_drag(weaving: bool) -> [f32; 3] {
+    if weaving {
+        [0.5, 0.25, 0.5]
+    } else {
+        [0.25, 0.05, 0.25]
+    }
+}
+
+fn touches_cobweb(view: &mut View<'_>, bounds: CollisionBox) -> io::Result<bool> {
+    let [x0, y0, z0] = bounds.min.map(|v| (v + 1e-5).floor() as i32);
+    let [x1, y1, z1] = bounds.max.map(|v| (v - 1e-5).floor() as i32);
+    for y in y0..=y1 {
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                if view
+                    .at([x, y, z])?
+                    .is_some_and(|(state, _)| state.name == "minecraft:cobweb")
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn move_with_lids(
     view: &mut View<'_>,
     bounds: CollisionBox,
@@ -433,8 +459,18 @@ fn move_with_lids(
     }
     // Entity.move consumes a previous tick's makeStuckInBlock exactly
     // once. The displacement is scaled, but no old impulse survives.
-    if mob.brain.powder_drag {
-        for (component, scale) in delta.iter_mut().zip([0.9f32, 1.5, 0.9]) {
+    let drag = if mob.brain.powder_drag {
+        Some([0.9f32, 1.5, 0.9])
+    } else if !mob.kind.spider()
+        && !matches!(mob.kind, Kind::Shulker | Kind::Vex)
+        && touches_cobweb(view, bounds)?
+    {
+        Some(cobweb_drag(mob.effects.get(Effect::Weaving).is_some()))
+    } else {
+        None
+    };
+    if let Some(drag) = drag {
+        for (component, scale) in delta.iter_mut().zip(drag) {
             *component *= f64::from(scale);
         }
         pose.motion = [0.; 3];
@@ -1372,6 +1408,49 @@ mod potion_tests {
             icon: true,
             instant: false,
         }
+    }
+
+    #[test]
+    fn cobweb_drag_factors_match_weaving() {
+        assert_eq!(cobweb_drag(false), [0.25, 0.05, 0.25]);
+        assert_eq!(cobweb_drag(true), [0.5, 0.25, 0.5]);
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn weaving_changes_cobweb_displacement_for_susceptible_mobs() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let web = registry.default_block_state("minecraft:cobweb").unwrap();
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let terrain = |x, y, z| Some(if (x, y, z) == (0, 64, 0) { web } else { air });
+        let mut view = Blocks {
+            registry: &registry,
+            block: &terrain as &dyn Fn(i32, i32, i32) -> Option<u32>,
+        };
+        let start = EntityPose {
+            pos: [0.5, 64.5, 0.5],
+            motion: [0.5, -0.25, 0.5],
+            ..Default::default()
+        };
+        for (kind, weaving, drag) in [
+            (Kind::Zombie, false, [0.25f32, 0.05, 0.25]),
+            (Kind::Zombie, true, [0.5f32, 0.25, 0.5]),
+            (Kind::Spider, true, [1.; 3]),
+            (Kind::Shulker, false, [1.; 3]),
+            (Kind::Vex, false, [1.; 3]),
+        ] {
+            let mut mob = Mob::with_uuid(1, [1; 16], kind, start, false);
+            if weaving {
+                mob.effects.drink(&[effect(Effect::Weaving, 0)])?;
+            }
+            let mut pose = start;
+            move_body(&mut view, mob.body(start.pos), &mut pose, GRAVITY, &mob)?;
+            let expected = std::array::from_fn(|axis| {
+                start.pos[axis] + start.motion[axis] * f64::from(drag[axis])
+            });
+            assert_eq!(pose.pos, expected);
+        }
+        Ok(())
     }
 
     #[test]

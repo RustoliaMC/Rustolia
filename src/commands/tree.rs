@@ -934,12 +934,18 @@ fn execute_branch(nodes: &mut Vec<Node<'_>>, root: usize) {
             let as_ = add(nodes, step, "as", 0, None);
             redirect(nodes, as_, "targets", Some(6), 0);
         }
+        if name == "positioned" {
+            let over = add(nodes, step, "over", 0, None);
+            redirect(nodes, over, "heightmap", Some(51), 0);
+        }
         if name == "facing" {
             let entity = add(nodes, step, "entity", 0, None);
             let target = add(nodes, entity, "targets", 0, Some(6));
             redirect(nodes, target, "anchor", Some(38), 0);
         }
     }
+    let summon = add(nodes, root, "summon", 0, None);
+    redirect(nodes, summon, "entity", Some(46), 0);
     let on = add(nodes, root, "on", 0, None);
     for &(name, _) in super::execute::RELATIONS {
         redirect(nodes, on, name, None, 0);
@@ -949,6 +955,22 @@ fn execute_branch(nodes: &mut Vec<Node<'_>>, root: usize) {
         let block = add(nodes, condition, "block", 0, None);
         let pos = add(nodes, block, "pos", 0, Some(8));
         redirect(nodes, pos, "block", Some(13), EXEC);
+        let loaded = add(nodes, condition, "loaded", 0, None);
+        redirect(nodes, loaded, "pos", Some(8), EXEC);
+        let biome = add(nodes, condition, "biome", 0, None);
+        let biome_pos = add(nodes, biome, "pos", 0, Some(8));
+        redirect(nodes, biome_pos, "biome", Some(44), EXEC);
+        let predicate = add(nodes, condition, "predicate", 0, None);
+        redirect(nodes, predicate, "predicate", Some(53), EXEC);
+        let items = add(nodes, condition, "items", 0, None);
+        let items_entity = add(nodes, items, "entity", 0, None);
+        let holders = add(nodes, items_entity, "entities", 0, Some(6));
+        let items_block = add(nodes, items, "block", 0, None);
+        let holder_pos = add(nodes, items_block, "pos", 0, Some(8));
+        for holder in [holders, holder_pos] {
+            let slots = add(nodes, holder, "slots", 0, Some(35));
+            redirect(nodes, slots, "item_predicate", Some(15), EXEC);
+        }
         let entity = add(nodes, condition, "entity", 0, None);
         redirect(nodes, entity, "entities", Some(6), EXEC);
         let dimension = add(nodes, condition, "dimension", 0, None);
@@ -2227,6 +2249,13 @@ fn expanded_command_branches_keep_the_existing_default_roots() {
         "keep",
         "strict",
         "minecraft:point_of_interest_type",
+        "loaded",
+        "predicate",
+        "items",
+        "over",
+        "heightmap",
+        "item_predicate",
+        "summon",
     ] {
         assert!(
             tree.windows(node.len())
