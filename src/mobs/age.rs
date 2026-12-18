@@ -2,10 +2,24 @@
 use super::{Kind, Mob};
 
 impl Kind {
+    pub(crate) fn baby_start_age(self) -> i32 {
+        if self == Self::Sniffer {
+            crate::entity_animals_variants::sniffer::Sniffer::BABY_START_AGE
+        } else {
+            -24_000
+        }
+    }
+
+    pub(super) fn ageable_nonbreeding(self) -> bool {
+        self.ageable_water() || self == Self::SulfurCube
+    }
+
     pub fn farm_animal(self) -> bool {
         matches!(
             self,
             Self::Cow
+                | Self::Mooshroom
+                | Self::Sniffer
                 | Self::Sheep
                 | Self::Pig
                 | Self::Chicken
@@ -127,7 +141,8 @@ impl Kind {
             ),
             Self::Wolf => Self::wolf_nutrition(id).is_some(),
             Self::Cat | Self::Ocelot => matches!(item, "cod" | "salmon"),
-            Self::Cow | Self::Sheep => item == "wheat",
+            Self::Cow | Self::Mooshroom | Self::Sheep => item == "wheat",
+            Self::Sniffer => item == "torchflower_seeds",
             // Warped fungus on a stick tempts but cannot be fed.
             Self::Strider => item == "warped_fungus",
             Self::Hoglin => item == "crimson_fungus",
@@ -152,7 +167,7 @@ impl Mob {
             || self.nether.as_ref().is_some_and(|state| state.baby)
             || (self.age < 0
                 && (self.kind.farm_animal()
-                    || self.kind.ageable_water()
+                    || self.kind.ageable_nonbreeding()
                     || self.kind == Kind::Villager))
     }
 
@@ -162,7 +177,7 @@ impl Mob {
         }
         // All supported farm species allow golden dandelions.
         self.health > 0.
-            && (self.kind.farm_animal() || self.kind.ageable_water())
+            && (self.kind.farm_animal() || self.kind.ageable_nonbreeding())
             && self.baby()
             && self.brain.age_lock_timer == 0
     }
@@ -177,7 +192,7 @@ impl Mob {
         self.age = if self.kind == Kind::Tadpole {
             0
         } else {
-            -24000
+            self.kind.baby_start_age()
         };
         self.brain.age_lock_timer = 40;
         self.persistent |= self.age_locked;
@@ -228,6 +243,12 @@ impl Mob {
         if self.kind.camel() {
             return self.camel.dimensions(self.baby());
         }
+        if let Some(cube) = self.sulfur_cube {
+            return self
+                .kind
+                .dimensions()
+                .map(|value| value * f64::from(cube.size));
+        }
         if matches!(self.kind, Kind::Salmon | Kind::Pufferfish) {
             let scale = self.fish.scale(self.kind);
             return self.kind.dimensions().map(|v| f64::from(v as f32 * scale));
@@ -259,7 +280,8 @@ impl Mob {
             Kind::Nautilus => [0.4375, 0.475],
             Kind::Cat => [0.3, 0.35],
             Kind::Wolf => [0.3, 0.425],
-            Kind::Cow => [0.45, 0.7],
+            Kind::Cow | Kind::Mooshroom => [0.45, 0.7],
+            Kind::Sniffer => [1.9 * 0.5, 1.75 * 0.5],
             Kind::Sheep => [0.45, 0.65],
             Kind::Pig => [0.45, 0.45],
             Kind::Chicken => [0.3, 0.4],
@@ -286,7 +308,7 @@ impl Mob {
             self.villager.unhappy_ticks = (self.villager.unhappy_ticks - 1).max(0);
             return;
         }
-        if !(self.kind.farm_animal() || self.kind.ageable_water()) || self.health <= 0. {
+        if !(self.kind.farm_animal() || self.kind.ageable_nonbreeding()) || self.health <= 0. {
             return;
         }
         self.brain.forced_age_timer = self.brain.forced_age_timer.saturating_sub(1);

@@ -62,6 +62,11 @@ impl ListEntry {
 }
 
 impl ExtraNbt {
+    pub(crate) fn remove(&mut self, key: &str) {
+        self.fields.remove(key);
+        self.nested.retain(|(name, _)| *name != key);
+    }
+
     pub(super) fn read(
         original: &Compound,
         canonical: &Compound,

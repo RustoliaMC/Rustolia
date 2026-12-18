@@ -146,6 +146,10 @@ impl Sniffer {
     pub fn state(&self) -> State {
         self.state
     }
+
+    pub(crate) fn seed_drop_tick(&self) -> i32 {
+        self.drop_seed_at.unwrap_or(0) as i32
+    }
     pub fn is_searching(&self) -> bool {
         self.state == State::Searching
     }

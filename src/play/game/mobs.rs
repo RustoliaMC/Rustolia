@@ -266,9 +266,11 @@ impl Tracker {
         // Re-pair even overlapping chunks when the client reloads its view.
         for (id, mut seen) in self.known.extract_if(.., |id, seen| {
             respawn
-                || snapshot
-                    .get(id)
-                    .is_none_or(|mob| mob.uuid != seen.uuid || !in_range(mob.kind, mob.pose.pos))
+                || snapshot.get(id).is_none_or(|mob| {
+                    mob.uuid != seen.uuid
+                        || mob.kind.id() != seen.kind.id()
+                        || !in_range(mob.kind, mob.pose.pos)
+                })
         }) {
             if !respawn
                 && !hidden.contains(&seen.uuid)
@@ -573,6 +575,9 @@ struct Metadata {
     pumpkin: bool,
     copper: [u8; 2],
     slime_size: u8,
+    mooshroom_variant: Option<u8>,
+    sniffer: Option<(u8, i32)>,
+    sulfur_cube: Option<(u8, i32, bool)>,
     phantom_size: u8,
     charging: bool,
     drawing_bow: bool,
@@ -658,6 +663,9 @@ impl Metadata {
         pumpkin: true,
         copper: [0; 2],
         slime_size: 1,
+        mooshroom_variant: None,
+        sniffer: None,
+        sulfur_cube: None,
         phantom_size: 0,
         charging: false,
         drawing_bow: false,
@@ -922,6 +930,14 @@ impl Metadata {
             creaking_home: mob.creaking_home,
             peek: mob.brain.peek,
             slime_size: mob.kind.cube_size().unwrap_or(1),
+            mooshroom_variant: (mob.kind == Kind::Mooshroom).then_some(mob.mooshroom_variant.id()),
+            sniffer: mob
+                .sniffer
+                .as_ref()
+                .map(|sniffer| (sniffer.state().id(), sniffer.seed_drop_tick())),
+            sulfur_cube: mob
+                .sulfur_cube
+                .map(|cube| (cube.size, cube.fuse, cube.from_bucket)),
             phantom_size: if let Kind::Phantom(size) = mob.kind {
                 size
             } else {
@@ -1292,6 +1308,32 @@ impl Metadata {
         }
         if self.slime_size != previous.slime_size {
             data.extend([18, 1, self.slime_size]); // AbstractCubeMob.ID_SIZE, INT
+        }
+        if let Some(variant) = self.mooshroom_variant
+            && Some(variant) != previous.mooshroom_variant
+        {
+            data.extend([18, 1, variant]); // MushroomCow.DATA_TYPE, INT
+        }
+        if let Some((state, drop_tick)) = self.sniffer {
+            if previous.sniffer.is_none_or(|old| old.0 != state) {
+                data.extend([18, 35, state]); // Sniffer.DATA_STATE, SNIFFER_STATE
+            }
+            if previous.sniffer.is_none_or(|old| old.1 != drop_tick) {
+                data.extend([19, 1]); // Sniffer.DATA_DROP_SEED_AT_TICK, INT
+                put_varint(&mut data, drop_tick as u32 as usize);
+            }
+        }
+        if let Some((size, fuse, from_bucket)) = self.sulfur_cube {
+            if previous.sulfur_cube.is_none_or(|old| old.0 != size) {
+                data.extend([18, 1, size]); // AbstractCubeMob.ID_SIZE, INT
+            }
+            if previous.sulfur_cube.is_none_or(|old| old.1 != fuse) {
+                data.extend([19, 1]); // SulfurCube.MAX_FUSE, INT
+                put_varint(&mut data, fuse as u32 as usize);
+            }
+            if previous.sulfur_cube.is_none_or(|old| old.2 != from_bucket) {
+                data.extend([20, 8, u8::from(from_bucket)]); // SulfurCube.FROM_BUCKET, BOOLEAN
+            }
         }
         if self.phantom_size != previous.phantom_size {
             data.extend([16, 1, self.phantom_size]); // Phantom.ID_SIZE, 0..64
@@ -1951,6 +1993,47 @@ mod tests {
             unreachable!();
         };
         Connection::new(io::Cursor::new(bytes.get_ref().clone())).receive()
+    }
+
+    #[test]
+    fn final_living_entities_protocol_777_metadata() -> io::Result<()> {
+        use crate::entity_animals_variants::cow::MushroomVariant;
+
+        let registry = crate::registry::terrain_registry(&[]);
+        let visuals = crate::config::Visuals::default();
+        let mut mooshroom = Mob::new(5, Kind::Mooshroom, EntityPose::default(), false)?;
+        let previous = Metadata::of(&mooshroom, &visuals, Metadata::INITIAL, &registry);
+        mooshroom.mooshroom_variant = MushroomVariant::Brown;
+        assert_eq!(
+            metadata_packet(&mooshroom, previous, &registry)?.payload,
+            [5, 18, 1, 1, 255]
+        );
+        let previous = Metadata::of(&mooshroom, &visuals, previous, &registry);
+        mooshroom.mooshroom_variant = MushroomVariant::Red;
+        assert_eq!(
+            metadata_packet(&mooshroom, previous, &registry)?.payload,
+            [5, 18, 1, 0, 255]
+        );
+
+        for (kind, expected) in [
+            (Kind::Sniffer, &[18, 35, 0, 19, 1, 0, 255][..]),
+            (Kind::SulfurCube, &[18, 1, 2, 19, 1, 40, 20, 8, 1, 255][..]),
+        ] {
+            let mut mob = Mob::new(5, kind, EntityPose::default(), false)?;
+            let mut previous = Metadata::of(&mob, &visuals, Metadata::INITIAL, &registry);
+            previous.sniffer = None;
+            previous.sulfur_cube = None;
+            if let Some(cube) = &mut mob.sulfur_cube {
+                cube.size = 2;
+                cube.fuse = 40;
+                cube.from_bucket = true;
+            }
+            let packet = metadata_packet(&mob, previous, &registry)?;
+            assert_eq!(packet.id, wire::SET_ENTITY_DATA);
+            assert_eq!(packet.payload[0], 5);
+            assert_eq!(&packet.payload[1..], expected);
+        }
+        Ok(())
     }
 
     #[test]

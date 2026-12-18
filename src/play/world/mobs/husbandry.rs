@@ -130,6 +130,12 @@ impl Simulation {
                 vec![Item::new("minecraft:carved_pumpkin", 1)?],
                 "minecraft:entity.snow_golem.shear",
             )
+        } else if mob.kind == Kind::Mooshroom {
+            pos[1] += mob.dimensions()[1];
+            (
+                vec![Item::new(mob.mooshroom_variant.mushroom(), 1)?; 5],
+                "minecraft:entity.mooshroom.shear",
+            )
         } else {
             pos[1] += 1.;
             let count = reward_random()?.next_bounded(3) + 1;
@@ -175,7 +181,6 @@ impl Simulation {
             stacks
         };
         let mut drops = ground.prepare(chunks, ground::Source::Mob(pos), stacks)?;
-        mob.sheared = true;
         self.interaction_sound(cue, mob.pose.pos, None);
         drops.retain(|item| self.carrier_event(chunks, mob, item, true, 0));
         if mob.kind == Kind::Sheep {
@@ -184,6 +189,16 @@ impl Simulation {
                 item.scatter_wool(&mut rng);
             }
             mob.brain.random = rng.state().seed;
+        }
+        if mob.kind == Kind::Mooshroom {
+            mob.kind = Kind::Cow;
+            if let Some(extra) = &mut mob.extra_nbt {
+                let extra = Arc::make_mut(extra);
+                extra.remove("stew_effects");
+                extra.remove("Paper.SpawnReason");
+            }
+        } else {
+            mob.sheared = true;
         }
         ground.publish(drops);
         Ok(true)
@@ -696,9 +711,10 @@ impl World {
                     mob.brain.rider = Default::default();
                     sim.saddle_sound(&mut mob, false);
                 }
-                (Kind::Sheep | Kind::Bogged | Kind::SnowGolem, AnimalAction::Shear(_))
-                    if !mob.sheared && !mob.baby() =>
-                {
+                (
+                    Kind::Sheep | Kind::Bogged | Kind::SnowGolem | Kind::Mooshroom,
+                    AnimalAction::Shear(_),
+                ) if !mob.sheared && !mob.baby() => {
                     predicted = mob.kind == Kind::SnowGolem;
                     // As with death drops, keep a checkpoint from saving both
                     // the old coat and its new items.
@@ -730,8 +746,7 @@ impl World {
             let mut state = sim.state.lock().unwrap();
             let group = Arc::make_mut(state.by_chunk.get_mut(&pos).unwrap());
             let source = mob.pose.pos;
-            let shear = matches!(request.action, AnimalAction::Shear(_))
-                && matches!(mob.kind, Kind::SnowGolem | Kind::Sheep | Kind::Bogged);
+            let shear = matches!(request.action, AnimalAction::Shear(_));
             let interact = matches!(
                 request.action,
                 AnimalAction::SpawnEgg(_) | AnimalAction::Brush

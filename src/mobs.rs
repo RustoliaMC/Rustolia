@@ -81,6 +81,7 @@ mod villager;
 pub(crate) use villager::Villager;
 
 use crate::auxiliary::EntityPose;
+use crate::entity_animals_variants::{cow::MushroomVariant, sniffer::Sniffer};
 use crate::entity_combat_vehicles::monster::{Giant, illager::Illusioner};
 use crate::entity_core::EntityTypeIds;
 use crate::protocol::invalid;
@@ -147,6 +148,9 @@ impl ChickenVariant {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
     Cow,
+    Mooshroom,
+    Sniffer,
+    SulfurCube,
     Cod,
     Salmon,
     TropicalFish,
@@ -246,6 +250,9 @@ impl Kind {
     fn from_entity_type(entity_type: EntityTypeIds) -> Option<Self> {
         Some(match entity_type {
             EntityTypeIds::COW => Self::Cow,
+            EntityTypeIds::MOOSHROOM => Self::Mooshroom,
+            EntityTypeIds::SNIFFER => Self::Sniffer,
+            EntityTypeIds::SULFUR_CUBE => Self::SulfurCube,
             EntityTypeIds::COD => Self::Cod,
             EntityTypeIds::SALMON => Self::Salmon,
             EntityTypeIds::TROPICAL_FISH => Self::TropicalFish,
@@ -339,6 +346,9 @@ impl Kind {
     pub fn id(self) -> &'static str {
         match self {
             Self::Cow => "minecraft:cow",
+            Self::Mooshroom => "minecraft:mooshroom",
+            Self::Sniffer => "minecraft:sniffer",
+            Self::SulfurCube => "minecraft:sulfur_cube",
             Self::Cod => "minecraft:cod",
             Self::Salmon => "minecraft:salmon",
             Self::TropicalFish => "minecraft:tropical_fish",
@@ -568,6 +578,9 @@ impl Kind {
                 let adult = crate::entity_animals_variants::cow::AbstractCow::ADULT_DIMENSIONS;
                 [adult.width, adult.height]
             }
+            Self::Mooshroom => [0.9, 1.4],
+            Self::Sniffer => [1.9, 1.75],
+            Self::SulfurCube => [0.49, 0.49],
             Self::Cod => [0.5, 0.3],
             Self::Salmon => [0.7, 0.4],
             Self::TropicalFish => [0.5, 0.4],
@@ -646,7 +659,9 @@ impl Kind {
 
     pub fn max_health(self) -> f32 {
         match self {
-            Self::Bee | Self::Cow | Self::Pig | Self::Cat => 10.,
+            Self::Bee | Self::Cow | Self::Mooshroom | Self::Pig | Self::Cat => 10.,
+            Self::SulfurCube => 4.,
+            Self::Sniffer => 14.,
             Self::Horse | Self::Donkey | Self::Mule | Self::TraderLlama | Self::Llama => 30.,
             Self::SkeletonHorse => 15.,
             Self::ZombieHorse => 25.,
@@ -712,7 +727,9 @@ impl Kind {
     /// Base MOVEMENT_SPEED from each mob's createAttributes.
     pub fn speed(self) -> f64 {
         match self {
-            Self::Cow => 0.2f32.into(),
+            Self::Cow | Self::Mooshroom => 0.2f32.into(),
+            Self::Sniffer => 0.1f32.into(),
+            Self::SulfurCube => 0.3f32.into(),
             Self::Strider | Self::Donkey | Self::Mule | Self::TraderLlama | Self::Llama => {
                 0.175f32.into()
             }
@@ -1193,6 +1210,23 @@ impl Leash {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SulfurCube {
+    pub size: u8,
+    pub fuse: i32,
+    pub from_bucket: bool,
+}
+
+impl Default for SulfurCube {
+    fn default() -> Self {
+        Self {
+            size: 1,
+            fuse: -1,
+            from_bucket: false,
+        }
+    }
+}
+
 impl Mob {
     pub fn has_leash(&self) -> bool {
         self.leash_holder().is_some()
@@ -1237,6 +1271,10 @@ pub(crate) struct Mob {
     pub chicken_variant: ChickenVariant,
     /// Cow and pig temperature variant. Chickens use `chicken_variant`.
     pub land_variant: ChickenVariant,
+    pub mooshroom_variant: MushroomVariant,
+    pub mooshroom_lightning: Option<i32>,
+    pub sniffer: Option<Box<Sniffer>>,
+    pub sulfur_cube: Option<SulfurCube>,
     pub age: i32,
     pub forced_age: i32,
     pub age_locked: bool,
@@ -1498,6 +1536,10 @@ impl Mob {
             portal_cooldown: 0,
             chicken_variant: ChickenVariant::Temperate,
             land_variant: ChickenVariant::Temperate,
+            mooshroom_variant: MushroomVariant::Red,
+            mooshroom_lightning: None,
+            sniffer: (kind == Kind::Sniffer).then(Box::default),
+            sulfur_cube: (kind == Kind::SulfurCube).then(SulfurCube::default),
             age: 0,
             forced_age: 0,
             age_locked: false,

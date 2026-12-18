@@ -1,4 +1,5 @@
 //! Displays are non-colliding decorations with an independent Anvil record.
+//! Interaction and marker entities share the same lossless record storage.
 use super::*;
 use crate::auxiliary::EntityRecord;
 use crate::core_math::transform::{TransformComponents, Transformation};
@@ -12,6 +13,8 @@ pub(in crate::play) enum DisplayKind {
     Block,
     Item,
     Text,
+    Interaction,
+    Marker,
 }
 
 impl DisplayKind {
@@ -20,6 +23,8 @@ impl DisplayKind {
             "minecraft:block_display" => Some(Self::Block),
             "minecraft:item_display" => Some(Self::Item),
             "minecraft:text_display" => Some(Self::Text),
+            "minecraft:interaction" => Some(Self::Interaction),
+            "minecraft:marker" => Some(Self::Marker),
             _ => None,
         }
     }
@@ -29,7 +34,14 @@ impl DisplayKind {
             Self::Block => "minecraft:block_display",
             Self::Item => "minecraft:item_display",
             Self::Text => "minecraft:text_display",
+            Self::Interaction => "minecraft:interaction",
+            Self::Marker => "minecraft:marker",
         }
+    }
+
+    /// A marker lives only on the server and is never sent to a client.
+    pub(in crate::play) fn tracked(self) -> bool {
+        self != Self::Marker
     }
 }
 
@@ -211,64 +223,47 @@ impl Display {
         let num = |key, default| integer(&fields, key, default);
         let flag = |key| num(key, 0).map(|n| n != 0);
         let mut metadata = Vec::new();
-        let flags = u8::from(record.state.fire_ticks > 0)
-            | u8::from(record.state.persistent_invisibility) << 5
-            | u8::from(record.state.glowing) << 6;
-        byte_data(&mut metadata, 0, flags, 0);
-        if let Some(custom_name) = fields.get("CustomName") {
-            metadata.extend([2, 6, 1]);
-            metadata.extend(component(custom_name)?);
+        if kind.tracked() {
+            let flags = u8::from(record.state.fire_ticks > 0)
+                | u8::from(record.state.persistent_invisibility) << 5
+                | u8::from(record.state.glowing) << 6;
+            byte_data(&mut metadata, 0, flags, 0);
+            if let Some(custom_name) = fields.get("CustomName") {
+                metadata.extend([2, 6, 1]);
+                metadata.extend(component(custom_name)?);
+            }
+            for (id, flag) in [
+                (3, record.state.custom_name_visible),
+                (4, record.state.silent),
+                (5, record.state.no_gravity),
+            ] {
+                if flag {
+                    metadata.extend([id, 8, 1]);
+                }
+            }
+            int_data(&mut metadata, 7, record.state.ticks_frozen, 0);
         }
-        for (id, flag) in [
-            (3, record.state.custom_name_visible),
-            (4, record.state.silent),
-            (5, record.state.no_gravity),
-        ] {
-            if flag {
-                metadata.extend([id, 8, 1]);
+        if kind == DisplayKind::Interaction {
+            // Interaction.DATA_WIDTH_ID, DATA_HEIGHT_ID and DATA_RESPONSE_ID.
+            for (id, key) in [(8, "width"), (9, "height")] {
+                let value = fields.get(key).map(float).transpose()?.unwrap_or(1.);
+                float_data(&mut metadata, id, 3, [value], [1.]);
+            }
+            if flag("response")? {
+                metadata.extend([10, 8, 1]);
             }
         }
-        int_data(&mut metadata, 7, record.state.ticks_frozen, 0);
-        int_data(&mut metadata, 8, num("start_interpolation", 0)?, 0);
-        int_data(&mut metadata, 9, num("interpolation_duration", 0)?, 0);
-        int_data(
-            &mut metadata,
-            10,
-            num("teleport_duration", 0)?.clamp(0, 59),
-            0,
+        let shown = matches!(
+            kind,
+            DisplayKind::Block | DisplayKind::Item | DisplayKind::Text
         );
-        let transform = transformation(&fields)?;
-        float_data(&mut metadata, 11, 39, transform.translation, [0.; 3]);
-        float_data(&mut metadata, 12, 39, transform.scale, [1.; 3]);
-        let identity = [0., 0., 0., 1.];
-        float_data(&mut metadata, 13, 40, transform.left_rotation.0, identity);
-        float_data(&mut metadata, 14, 40, transform.right_rotation.0, identity);
-        let billboard = BillboardConstraints::by_name(&name(&fields, "billboard", "fixed")?)
-            .ok_or_else(|| invalid("invalid display billboard"))?;
-        byte_data(&mut metadata, 15, billboard.id(), 0);
-        if let Some(brightness) = fields.get("brightness") {
-            let Tag::Compound(brightness) = brightness else {
-                return Err(invalid("invalid display brightness"));
-            };
-            let level = |key| u8::try_from(integer(brightness, key, -1)?).map_err(io::Error::other);
-            let value = Brightness::new(level("block")?, level("sky")?)
-                .ok_or_else(|| invalid("invalid display brightness"))?;
-            int_data(&mut metadata, 16, value.pack(), -1);
+        if shown {
+            Self::display_fields(&mut metadata, &fields)?;
         }
-        for (id, key, default) in [
-            (17, "view_range", 1.),
-            (18, "shadow_radius", 0.),
-            (19, "shadow_strength", 1.),
-            (20, "width", 0.),
-            (21, "height", 0.),
-        ] {
-            let value = fields.get(key).map(float).transpose()?.unwrap_or(default);
-            float_data(&mut metadata, id, 3, [value], [default]);
-        }
-        int_data(&mut metadata, 22, num("glow_color_override", -1)?, -1);
         let mut item = None;
         let mut item_transform = 0;
         match kind {
+            DisplayKind::Interaction | DisplayKind::Marker => {}
             DisplayKind::Block => {
                 if let Some(state) = fields.get("block_state") {
                     let (_, state) = block_state(state, registry)?;
@@ -330,6 +325,58 @@ impl Display {
         })
     }
 
+    /// Fields shared by the block, item and text displays.
+    fn display_fields(metadata: &mut Vec<u8>, fields: &Compound) -> io::Result<()> {
+        int_data(metadata, 8, integer(fields, "start_interpolation", 0)?, 0);
+        int_data(
+            metadata,
+            9,
+            integer(fields, "interpolation_duration", 0)?,
+            0,
+        );
+        int_data(
+            metadata,
+            10,
+            integer(fields, "teleport_duration", 0)?.clamp(0, 59),
+            0,
+        );
+        let transform = transformation(fields)?;
+        float_data(metadata, 11, 39, transform.translation, [0.; 3]);
+        float_data(metadata, 12, 39, transform.scale, [1.; 3]);
+        let identity = [0., 0., 0., 1.];
+        float_data(metadata, 13, 40, transform.left_rotation.0, identity);
+        float_data(metadata, 14, 40, transform.right_rotation.0, identity);
+        let billboard = BillboardConstraints::by_name(&name(fields, "billboard", "fixed")?)
+            .ok_or_else(|| invalid("invalid display billboard"))?;
+        byte_data(metadata, 15, billboard.id(), 0);
+        if let Some(brightness) = fields.get("brightness") {
+            let Tag::Compound(brightness) = brightness else {
+                return Err(invalid("invalid display brightness"));
+            };
+            let level = |key| u8::try_from(integer(brightness, key, -1)?).map_err(io::Error::other);
+            let value = Brightness::new(level("block")?, level("sky")?)
+                .ok_or_else(|| invalid("invalid display brightness"))?;
+            int_data(metadata, 16, value.pack(), -1);
+        }
+        for (id, key, default) in [
+            (17, "view_range", 1.),
+            (18, "shadow_radius", 0.),
+            (19, "shadow_strength", 1.),
+            (20, "width", 0.),
+            (21, "height", 0.),
+        ] {
+            let value = fields.get(key).map(float).transpose()?.unwrap_or(default);
+            float_data(metadata, id, 3, [value], [default]);
+        }
+        int_data(
+            metadata,
+            22,
+            integer(fields, "glow_color_override", -1)?,
+            -1,
+        );
+        Ok(())
+    }
+
     pub(super) fn save(&self) -> Compound {
         (*self.fields).clone()
     }
@@ -347,6 +394,7 @@ impl World {
         view.grid()
             .filter_map(|key| displays.get(&key))
             .flatten()
+            .filter(|display| display.kind.tracked())
             .cloned()
             .collect()
     }
@@ -379,6 +427,9 @@ impl Display {
         registry: &crate::registry::RegistrySnapshot,
         strip_lore: bool,
     ) -> io::Result<Option<Vec<u8>>> {
+        if !self.kind.tracked() {
+            return Ok(None);
+        }
         let mut data = crate::drops::wire::header(self.id);
         let start = data.len();
         data.extend_from_slice(&self.metadata);
@@ -426,6 +477,45 @@ mod tests {
             panic!("expected summon")
         };
         (entity, pos)
+    }
+
+    #[test]
+    fn interaction_and_marker_round_trip_and_tracking() -> io::Result<()> {
+        let registry = crate::registry::terrain_registry(&[]);
+        let uuid = [0, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 1];
+        for (kind, data) in [
+            (
+                DisplayKind::Interaction,
+                "{width:2.5f,height:0.5f,response:1b,ExtraNbt:{test:1}}",
+            ),
+            (
+                DisplayKind::Marker,
+                r#"{data:{test:[I;1,2,3]},ExtraNbt:{test:2},Glowing:1b}"#,
+            ),
+        ] {
+            let mut record = EntityRecord::create(kind.id(), uuid, EntityPose::default())?;
+            let data = crate::nbt::snbt::compound(data).map_err(io::Error::other)?;
+            for (key, value) in data.iter() {
+                record.insert(key.clone(), value.clone());
+            }
+            let actor = Display::load(42, record.clone(), &registry)?;
+            assert_eq!(actor.kind, kind);
+            assert_eq!(actor.save(), record);
+            assert_eq!(actor.kind.tracked(), kind == DisplayKind::Interaction);
+
+            let packet = actor.packet(&registry, false)?;
+            if kind == DisplayKind::Interaction {
+                let mut expected = vec![42, 8, 3];
+                expected.extend(2.5f32.to_be_bytes());
+                expected.extend([9, 3]);
+                expected.extend(0.5f32.to_be_bytes());
+                expected.extend([10, 8, 1, 255]);
+                assert_eq!(packet, Some(expected));
+            } else {
+                assert_eq!(packet, None);
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -498,6 +588,7 @@ mod tests {
                     expected.extend(b"Hello");
                     expected.extend([24, 1, 100, 25, 1, 0, 26, 0, 80, 27, 0, 23]);
                 }
+                DisplayKind::Interaction | DisplayKind::Marker => unreachable!(),
             }
             expected.push(255);
             assert_eq!(
@@ -558,6 +649,11 @@ mod tests {
             world.summon_command(&view, &entity, pos)?;
         }
         for input in [
+            r#"/summon mooshroom ~ ~ ~ {Type:"brown",CustomName:"Maple","Paper.SpawnReason":"COMMAND"}"#,
+            r#"/summon sniffer ~ ~ ~ {Age:-48000,AgeLocked:1b}"#,
+            r#"/summon sulfur_cube ~ ~ ~ {Size:1,from_bucket:1b,fuse:40}"#,
+            r#"/summon interaction ~ ~ ~ {width:2.5f,height:0.5f,response:1b}"#,
+            r#"/summon marker ~ ~ ~ {data:{key:"value"}}"#,
             r#"/summon command_block_minecart ~ ~ ~ {Command:"say test",SuccessCount:3,LastOutput:{text:"done",color:"green"},TrackOutput:1b,CustomName:{text:"runner",bold:1b},DisplayState:"minecraft:diamond_block",DisplayOffset:12}"#,
             r#"/summon spawner_minecart ~ ~ ~ {SpawnData:{entity:{id:"minecraft:pig",Age:-10}},SpawnPotentials:[{weight:3,data:{entity:{id:"minecraft:cow"}}},{weight:2,data:{entity:{id:"minecraft:pig"}}}],Delay:18s,MinSpawnDelay:25s,MaxSpawnDelay:50s,SpawnCount:2s,MaxNearbyEntities:3s,RequiredPlayerRange:8s,SpawnRange:2s}"#,
         ] {
@@ -585,9 +681,20 @@ mod tests {
             )
         };
         let before = disk()?;
-        assert_eq!(before.entities().len(), 5);
+        assert_eq!(before.entities().len(), 10);
         let (world, executor, _view) = open()?;
-        assert_eq!(world.displays(key.into()).len(), 3);
+        let tracked = world.displays(key.into());
+        assert_eq!(tracked.len(), 4);
+        assert!(
+            tracked
+                .iter()
+                .any(|actor| actor.kind == DisplayKind::Interaction)
+        );
+        assert!(
+            tracked
+                .iter()
+                .all(|actor| actor.kind != DisplayKind::Marker)
+        );
         assert_eq!(world.boat_snapshot(key).len(), 2);
         world.save_ground_and_chunks(PearlSave::All)?;
         let after = disk()?;

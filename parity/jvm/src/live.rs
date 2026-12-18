@@ -988,13 +988,27 @@ pub extern "C" fn rustolia_live_run_debug(
         let permissions = settings.player_permissions.clone();
         let is_dedicated = dedicated_world.is_some();
         if is_dedicated {
+            if let Some(root) = settings.config_root.as_deref() {
+                if let Err(err) = rustolia::util_runtime::eventlog::init_server_log(root) {
+                    eprintln!("Server log initialization failed: {err}");
+                }
+                rustolia::util_runtime::eventlog::log_line(
+                    "Starting Rustolia server (plugin host mode)",
+                );
+            }
             match &settings.proxy_forwarding {
                 rustolia::protocol::proxy::ProxyForwarding::None => {}
                 rustolia::protocol::proxy::ProxyForwarding::Velocity { .. } => {
                     println!("Proxy forwarding: Velocity (modern)");
+                    rustolia::util_runtime::eventlog::log_line(
+                        "Proxy forwarding: Velocity (modern)",
+                    );
                 }
                 rustolia::protocol::proxy::ProxyForwarding::BungeeCord => {
                     println!("Proxy forwarding: BungeeCord (legacy)");
+                    rustolia::util_runtime::eventlog::log_line(
+                        "Proxy forwarding: BungeeCord (legacy)",
+                    );
                     eprintln!("Warning: Restrict backend access to the trusted BungeeCord proxy");
                 }
             }
@@ -1020,6 +1034,9 @@ pub extern "C" fn rustolia_live_run_debug(
             permissions,
         );
         let address = server.address();
+        if is_dedicated {
+            rustolia::util_runtime::eventlog::log_line(&format!("RUSTOLIA READY {address}"));
+        }
         let status = if registration.is_some() && (is_dedicated || address.ip().is_loopback()) {
             client(i32::from(address.port()))
         } else {

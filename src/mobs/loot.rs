@@ -303,7 +303,7 @@ impl Mob {
                     count -= 64;
                 }
             }
-            Kind::Cow => {
+            Kind::Cow | Kind::Mooshroom => {
                 add("minecraft:leather", rng.next_int_inclusive(0, 2))?;
                 add(
                     food("minecraft:beef", "minecraft:cooked_beef"),
@@ -396,7 +396,7 @@ impl Mob {
                 }
             }
             Kind::Cat => add("minecraft:string", rng.next_int_inclusive(0, 2))?,
-            Kind::Ocelot | Kind::Armadillo | Kind::Goat => {}
+            Kind::Ocelot | Kind::Armadillo | Kind::Goat | Kind::Sniffer => {}
             Kind::PolarBear => {
                 let id = if rng.next_bounded(4) < 3 {
                     food("minecraft:cod", "minecraft:cooked_cod")
@@ -562,7 +562,11 @@ impl Mob {
                 add("minecraft:slime_ball", 1)?
             }
             Kind::Slime(1) => add("minecraft:slime_ball", rng.next_int_inclusive(0, 2))?,
-            Kind::Creaking | Kind::Endermite | Kind::Silverfish | Kind::Slime(_) => {}
+            Kind::Creaking
+            | Kind::Endermite
+            | Kind::Silverfish
+            | Kind::Slime(_)
+            | Kind::SulfurCube => {}
             Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched => {
                 let mut amount = |max| {
                     let mut count = rng.next_int_inclusive(0, max);
@@ -802,6 +806,7 @@ impl Mob {
             Kind::Endermite => 3,
             Kind::Vex => 3 + 1 + rng.next_bounded(3),
             Kind::Slime(size) | Kind::MagmaCube(size) => i32::from(size),
+            Kind::SulfurCube => 1,
             Kind::Horse
             | Kind::ZombieHorse
             | Kind::SkeletonHorse
@@ -821,6 +826,8 @@ impl Mob {
             | Kind::Mule
             | Kind::Donkey
             | Kind::Cow
+            | Kind::Mooshroom
+            | Kind::Sniffer
             | Kind::Pig
             | Kind::Sheep
             | Kind::Chicken

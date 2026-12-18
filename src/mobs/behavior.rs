@@ -829,7 +829,7 @@ impl Mob {
             }
             (Kind::Warden, _) => 0.5,
             (Kind::Ravager, _) if !self.brain.pursuing => 0.4,
-            (Kind::Cow, true) => 2.,
+            (Kind::Cow | Kind::Mooshroom, true) => 2.,
             (Kind::CopperGolem, true) => 1.5,
             (Kind::Strider, true) => 1.65,
             (Kind::Pig | Kind::Sheep, true) => 1.25,
@@ -880,7 +880,9 @@ impl Mob {
             (Kind::Evoker, _) => 0.6,
             (Kind::Creeper, _) if self.brain.avoiding_cat => 1.2,
             (Kind::Creeper, _) if !self.brain.pursuing => 0.8,
-            (Kind::Cow, false) if self.brain.parent.is_some() || self.brain.tempted.is_some() => {
+            (Kind::Cow | Kind::Mooshroom, false)
+                if self.brain.parent.is_some() || self.brain.tempted.is_some() =>
+            {
                 1.25
             }
             (Kind::Sheep, false) if self.brain.tempted.is_some() => 1.1,
@@ -928,7 +930,7 @@ impl Mob {
             Kind::Zombie | Kind::Drowned if self.baby_zombie => f64::from(0.775f32),
             Kind::Husk if self.baby_zombie => f64::from(0.825f32),
             Kind::ZombifiedPiglin if self.baby_zombie => f64::from(0.78f32),
-            Kind::Cow if self.baby() => f64::from(0.69f32),
+            Kind::Cow | Kind::Mooshroom if self.baby() => f64::from(0.69f32),
             Kind::Pig if self.baby() => 0.40625,
             Kind::Sheep if self.baby() => 0.65625,
             Kind::Chicken if self.baby() => 0.28125,
@@ -950,7 +952,11 @@ impl Mob {
             }
             Kind::Donkey => f64::from(1.425f32 * if self.baby() { 0.5 } else { 1. }),
             Kind::Mule => f64::from(1.52f32 * if self.baby() { 0.5 } else { 1. }),
-            Kind::Cow => f64::from(1.3f32),
+            Kind::Cow | Kind::Mooshroom => f64::from(1.3f32),
+            Kind::Sniffer => f64::from(1.05f32 * if self.baby() { 0.5 } else { 1. }),
+            Kind::SulfurCube => {
+                f64::from(0.175f32 * f32::from(self.sulfur_cube.unwrap_or_default().size))
+            }
             Kind::Pig => f64::from(0.9f32 * 0.85),
             Kind::Sheep => f64::from(1.235f32),
             Kind::Strider | Kind::Creeper => f64::from(1.7f32 * 0.85),

@@ -144,6 +144,8 @@ impl Mob {
             self.horse.max_health
         } else if self.kind == Kind::Wolf && self.wolf.owner.is_some() {
             40.
+        } else if let Some(cube) = self.sulfur_cube {
+            Kind::SulfurCube.max_health() * f32::from(cube.size)
         } else {
             self.kind.max_health()
         }
