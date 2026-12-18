@@ -124,6 +124,9 @@ pub(crate) enum Modifier {
     Lore(Vec<Tag>, Option<usize>, Option<usize>),
     Damage(f32, bool),
     Components(Compound),
+    /// A loaded item modifier, resolved by the executor against the active
+    /// data packs before the stack is edited.
+    Reference(String),
 }
 
 fn modifier(value: Tag) -> Result<Modifier, CommandError> {
@@ -306,7 +309,65 @@ pub(super) fn decode_modifiers(value: Tag) -> Result<Vec<Modifier>, CommandError
 }
 
 fn modifiers(raw: &str) -> Result<Vec<Modifier>, CommandError> {
+    let raw = raw.trim_start();
+    if !raw.starts_with(['{', '[']) {
+        // A bare resource location names a loaded item modifier.
+        let id = super::stopwatch_id(raw)
+            .filter(|id| !id.ends_with(':') && !raw.contains(' '))
+            .ok_or(MODIFIER)?;
+        return Ok(vec![Modifier::Reference(id)]);
+    }
     decode_modifiers(snbt::value(raw).map_err(|_| MODIFIER)?)
+}
+
+/// Convert a data pack JSON item modifier to the tag form the inline decoder
+/// accepts. Whole numbers become ints and other numbers become doubles.
+pub(crate) fn modifier_tag(value: &serde_json::Value) -> Option<Tag> {
+    use serde_json::Value;
+    Some(match value {
+        Value::Bool(flag) => Tag::Byte(i8::from(*flag)),
+        Value::Number(number) => match number.as_i64().map(i32::try_from) {
+            Some(Ok(whole)) => Tag::Int(whole),
+            Some(Err(_)) => return None,
+            None => Tag::Double(number.as_f64()?.to_bits()),
+        },
+        Value::String(text) => Tag::String(text.clone().into()),
+        Value::Array(values) => Tag::List(
+            values
+                .iter()
+                .map(modifier_tag)
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        Value::Object(fields) => {
+            let mut compound = Compound::new();
+            for (key, value) in fields {
+                compound.insert(key.as_str(), modifier_tag(value)?);
+            }
+            Tag::Compound(compound)
+        }
+        Value::Null => return None,
+    })
+}
+
+/// Replace every [`Modifier::Reference`] with the modifiers of the loaded
+/// definition. `lookup` returns the definition as a tag.
+pub(crate) fn resolve_references(
+    modifiers: Vec<Modifier>,
+    lookup: impl Fn(&str) -> Option<Tag>,
+) -> Result<Vec<Modifier>, CommandError> {
+    let mut resolved = Vec::with_capacity(modifiers.len());
+    for modifier in modifiers {
+        let Modifier::Reference(id) = modifier else {
+            resolved.push(modifier);
+            continue;
+        };
+        let definition = lookup(&id).ok_or(CommandError("Unknown item modifier"))?;
+        resolved.extend(decode_modifiers(definition)?);
+        if resolved.len() > 32 {
+            return Err(MODIFIER);
+        }
+    }
+    Ok(resolved)
 }
 
 pub(crate) fn apply(
@@ -408,6 +469,9 @@ pub(super) fn apply_roll<'a>(
                 item.set_damage(((1. - (*amount + base).clamp(0., 1.)) * max).floor() as u32)?;
             }
             Modifier::Damage(..) => {}
+            Modifier::Reference(id) => {
+                return Err(io::Error::other(format!("Unresolved item modifier {id}")));
+            }
             Modifier::Components(patch) => {
                 let Tag::Compound(mut data) = item.compound(None) else {
                     return Err(invalid("Invalid stack"));
@@ -507,4 +571,110 @@ pub(super) fn parse(
         mode,
         source,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse_item(input: &str) -> Result<Request, CommandError> {
+        let registry = crate::registry::terrain_registry(&[]);
+        match parse(input, [0.; 3], &registry)? {
+            Command::Item(request) => Ok(*request),
+            other => panic!("expected an item command: {other:?}"),
+        }
+    }
+
+    fn pack_definition(id: &str) -> Option<Tag> {
+        let json = match id {
+            "demo:grow" => json!({"function": "minecraft:set_count", "count": 3, "add": true}),
+            "demo:chain" => json!([
+                {"function": "minecraft:set_count", "count": 2},
+                {"function": "minecraft:limit_count", "limit": {"max": 5}},
+            ]),
+            "demo:damage" => json!({"function": "minecraft:set_damage", "damage": 0.25}),
+            _ => return None,
+        };
+        modifier_tag(&json)
+    }
+
+    #[test]
+    fn modify_accepts_inline_modifiers_and_named_references() {
+        let request = parse_item(
+            "modify entity @s weapon.mainhand {function:\"minecraft:set_count\",count:4}",
+        )
+        .unwrap();
+        assert_eq!(request.mode, Mode::Modify);
+        assert_eq!(
+            request.source,
+            Source::Modify(vec![Modifier::Count(4, false)])
+        );
+        let request = parse_item("modify block 1 2 3 container.0 demo:grow").unwrap();
+        assert_eq!(
+            request.source,
+            Source::Modify(vec![Modifier::Reference("demo:grow".into())])
+        );
+        let request =
+            parse_item("replace entity @s container.1 from entity @s container.0 grow").unwrap();
+        assert!(matches!(
+            request.source,
+            Source::From(_, _, modifiers)
+                if modifiers == [Modifier::Reference("minecraft:grow".into())]
+        ));
+        for bad in [
+            "modify entity @s weapon",
+            "modify entity @s weapon.mainhand two words",
+            "modify entity @s weapon.mainhand Bad:Id",
+            "modify entity @s weapon.mainhand demo:",
+            "modify entity @s weapon.mainhand {function:\"minecraft:nope\"}",
+        ] {
+            assert!(parse_item(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn loaded_modifiers_resolve_in_order_and_unknown_ones_fail() {
+        let resolved = resolve_references(
+            vec![
+                Modifier::Limit(1, 9),
+                Modifier::Reference("demo:chain".into()),
+                Modifier::Reference("demo:grow".into()),
+                Modifier::Reference("demo:damage".into()),
+            ],
+            pack_definition,
+        )
+        .unwrap();
+        assert_eq!(
+            resolved,
+            [
+                Modifier::Limit(1, 9),
+                Modifier::Count(2, false),
+                Modifier::Limit(i32::MIN, 5),
+                Modifier::Count(3, true),
+                Modifier::Damage(0.25, false),
+            ]
+        );
+        let error = resolve_references(
+            vec![Modifier::Reference("demo:missing".into())],
+            pack_definition,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Unknown item modifier");
+        // Nothing is left unresolved for the stack editor.
+        assert!(!resolved.iter().any(|m| matches!(m, Modifier::Reference(_))));
+    }
+
+    #[test]
+    fn json_definitions_convert_to_modifier_tags() {
+        assert_eq!(modifier_tag(&json!(true)), Some(Tag::Byte(1)));
+        assert_eq!(modifier_tag(&json!(7)), Some(Tag::Int(7)));
+        assert_eq!(
+            modifier_tag(&json!(0.5)),
+            Some(Tag::Double(0.5f64.to_bits()))
+        );
+        assert_eq!(modifier_tag(&json!(null)), None);
+        assert_eq!(modifier_tag(&json!(i64::MAX)), None);
+        assert_eq!(modifier_tag(&json!([1, null])), None);
+    }
 }

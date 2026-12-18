@@ -104,6 +104,10 @@ impl Library {
         }
     }
 
+    pub(in crate::play) fn worker(&self) -> Option<&Arc<super::vanilla::Runtime>> {
+        self.worker.as_ref()
+    }
+
     // The server function worker uses the same console source for tags and
     // scheduled functions. Present a single function as a one-entry tag.
     pub(in crate::play) fn single_as_tag(&self, id: ResourceId) -> Self {

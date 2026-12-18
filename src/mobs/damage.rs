@@ -4,9 +4,62 @@ use crate::effects::Kind as Effect;
 use crate::living_combat::{
     damage_after_armor_absorb, damage_after_magic_absorb, knockback_after_resistance,
 };
+use crate::player_data::Item;
 use crate::random::RandomSource;
+use crate::registry::RegistrySnapshot;
 
 const COOLDOWN: u8 = 20;
+
+/// Default contents of minecraft:sensitive_to_impaling when no tag was synced.
+fn vanilla_impaling_target(entity: &str) -> bool {
+    matches!(
+        entity,
+        "minecraft:axolotl"
+            | "minecraft:cod"
+            | "minecraft:dolphin"
+            | "minecraft:elder_guardian"
+            | "minecraft:glow_squid"
+            | "minecraft:guardian"
+            | "minecraft:nautilus"
+            | "minecraft:pufferfish"
+            | "minecraft:salmon"
+            | "minecraft:squid"
+            | "minecraft:tadpole"
+            | "minecraft:tropical_fish"
+            | "minecraft:turtle"
+            | "minecraft:zombie_nautilus"
+    )
+}
+
+impl Mob {
+    pub(crate) fn pet_owner(&self) -> Option<[u8; 16]> {
+        match self.kind {
+            Kind::Wolf | Kind::Cat | Kind::Parrot => self.wolf.owner,
+            kind if kind.horse_family() && self.horse.tamed => self.horse.owner,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn impaling_bonus(registry: &RegistrySnapshot, weapon: &Item, entity: &str) -> f32 {
+        let level = weapon.enchantment("impaling");
+        if level == 0 {
+            return 0.;
+        }
+        let tagged = registry
+            .tag_ids("minecraft:entity_type", "minecraft:sensitive_to_impaling")
+            .ok()
+            .flatten()
+            .map_or_else(
+                || vanilla_impaling_target(entity),
+                |ids| {
+                    registry
+                        .id("minecraft:entity_type", entity)
+                        .is_some_and(|id| ids.contains(&id))
+                },
+            );
+        if tagged { 2.5 * f32::from(level) } else { 0. }
+    }
+}
 
 #[test]
 fn stronger_hits_charge_only_the_mob_damage_delta() -> std::io::Result<()> {

@@ -2,7 +2,10 @@
 //! projectile identities. Damage to a player is resolved by its owning loop.
 mod pickup;
 use super::*;
-use crate::play::{ArrowEvent, HitMob};
+use crate::crafting::fireworks::{FIREWORKS, Fireworks, ROCKET};
+use crate::item_behaviors_inventory::charged;
+use crate::play::{ArrowEvent, FireworkSource, HitMob};
+use crate::player_data::Item;
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::thrown::{Hit, Kind as Projectile, Thrown};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -34,6 +37,14 @@ pub struct ArrowSource {
 }
 
 impl ArrowSource {
+    pub(in crate::play) fn impact_damage(&self, registry: &RegistrySnapshot, target: &str) -> f32 {
+        if self.ammo.id == "minecraft:trident" {
+            self.damage + Mob::impaling_bonus(registry, &self.ammo, target)
+        } else {
+            self.damage
+        }
+    }
+
     pub(crate) fn player(shot: &Thrown, shooter: [u8; 16]) -> Self {
         Self::from_shot(shot, shooter, None)
     }
@@ -130,6 +141,71 @@ impl Waiting {
     }
 }
 
+fn crossbow_payload(weapon: &Item, offhand: Option<&Item>) -> io::Result<(Vec<Item>, bool)> {
+    let mut ammo: Vec<_> = charged::read(weapon)?
+        .into_iter()
+        .map(|(item, _)| item)
+        .collect();
+    let rocket = offhand.filter(|item| item.id == ROCKET && item.count > 0);
+    let use_offhand = ammo.is_empty() && rocket.is_some();
+    if ammo.is_empty() {
+        let mut center = match rocket {
+            Some(item) => item.clone(),
+            None => Item::new("minecraft:arrow", 1)?,
+        };
+        center.count = 1;
+        ammo.push(center);
+    }
+    if weapon.enchantment("multishot") > 0 {
+        ammo.resize(3, ammo[0].clone());
+    }
+    Ok((ammo, use_offhand))
+}
+
+fn aim_crossbow([x, y, z]: [f64; 3], angle: f32) -> [f64; 3] {
+    let (sin, cos) = f64::from(angle).to_radians().sin_cos();
+    [x * cos + z * sin, y, z * cos - x * sin]
+}
+
+fn crossbow_projectile(
+    mut shot: Thrown,
+    weapon: &Item,
+    ammo: Item,
+    angle: f32,
+) -> io::Result<Thrown> {
+    shot.pose.motion = aim_crossbow(shot.pose.motion, angle);
+    shot.pose.rotation = crate::thrown::rotation(shot.pose.motion);
+    if ammo.id == ROCKET {
+        let duration = ammo
+            .components()
+            .get(FIREWORKS)
+            .and_then(Fireworks::parse)
+            .map_or(1, |fireworks| fireworks.flight_duration);
+        let (uuid, _, lifetime) = Thrown::rocket_trajectory(shot.pose.pos, duration)?;
+        let mut rocket = Thrown::firework(shot.id, uuid, shot.owner, ammo, shot.pose, lifetime)?;
+        rocket.shot_at_angle = true;
+        return Ok(rocket);
+    }
+    if let Projectile::Arrow(arrow) = &mut shot.kind {
+        arrow.fired_from_mob_bow(weapon);
+        // Mob-fired arrows are never collectible, including the side bolts.
+        arrow.pickup = 0;
+    }
+    Ok(shot)
+}
+
+fn equip_mob_projectile(shot: &mut Thrown, mob: &Mob) {
+    if let Some(trident) = mob.drowned_trident() {
+        shot.item = trident;
+    } else if let Projectile::Arrow(arrow) = &mut shot.kind
+        && !arrow.trident
+        && mob.trial_spawned
+        && let Some(bow) = mob.main_hand()
+    {
+        arrow.fired_from_mob_bow(&bow);
+    }
+}
+
 impl Simulation {
     pub(super) fn mob_projectile(
         &self,
@@ -145,51 +221,133 @@ impl Simulation {
         else {
             return Ok(false);
         };
-        // Damage and spread both use the projectile's own random source.
+        let crossbow = if matches!(mob.kind, Kind::Pillager | Kind::Piglin) {
+            let Some(weapon) = mob
+                .equipped_item(0)
+                .filter(|weapon| weapon.id == "minecraft:crossbow")
+            else {
+                return Ok(false);
+            };
+            Some(weapon)
+        } else {
+            None
+        };
+        let (ammo, use_offhand) = match &crossbow {
+            Some(weapon) => crossbow_payload(weapon, mob.equipped_item(1).as_ref())?,
+            None => (Vec::new(), false),
+        };
+        let cleared = crossbow
+            .as_ref()
+            .filter(|weapon| weapon.components().get(Item::CHARGED_ARROW).is_some())
+            .map(|weapon| charged::write(weapon, &[]))
+            .transpose()?;
         let mut random =
             LegacyRandomSource::new(getrandom::u64().map_err(io::Error::other)? as i64);
-        let mut shot = Thrown::mob_projectile(
-            self.allocate()?,
-            mob.id,
-            mob.eyes(),
-            target,
-            mob.kind,
-            (
-                self.difficulty() as i32,
-                self.reload.get(self.uncertainty, |s| {
-                    s.ranged_attack_mob_uncertainty_base_value
-                }),
-            ),
-            &mut random,
-        )?;
-        if let Projectile::Arrow(arrow) = &mut shot.kind
-            && !arrow.trident
-            && (mob.trial_spawned || matches!(mob.kind, Kind::Pillager | Kind::Piglin))
-            && let Some(bow) = mob.main_hand()
-        {
-            arrow.fired_from_mob_bow(&bow);
+        let difficulty = self.difficulty() as i32;
+        let uncertainty = self.reload.get(self.uncertainty, |s| {
+            s.ranged_attack_mob_uncertainty_base_value
+        });
+        let mut launch = || {
+            Thrown::mob_projectile(
+                self.allocate()?,
+                mob.id,
+                mob.eyes(),
+                target,
+                mob.kind,
+                (difficulty, uncertainty),
+                &mut random,
+            )
+        };
+        let mut staged = Vec::with_capacity(ammo.len().max(1));
+        if let Some(weapon) = &crossbow {
+            let angles = charged::angles(ammo.len());
+            let mut center = None;
+            for (item, &angle) in ammo.into_iter().zip(angles) {
+                let mut shot = launch()?;
+                shot.pose.motion = *center.get_or_insert(shot.pose.motion);
+                staged.push(crossbow_projectile(shot, weapon, item, angle)?);
+            }
+        } else {
+            let mut shot = launch()?;
+            equip_mob_projectile(&mut shot, mob);
+            staged.push(shot);
+        }
+        let mut flights = Vec::with_capacity(staged.len());
+        for mut shot in staged {
+            if self.allow_mob_projectile(cell, mob, &mut shot) {
+                let mut flight = thrown::Flight::new(shot, mob.uuid);
+                flight.pending_launch = true;
+                flights.push(flight);
+            }
+        }
+        if flights.is_empty() {
+            return Ok(false);
+        }
+        if let Some(cleared) = cleared {
+            if let Some(weapon) = mob
+                .plugin_equipment
+                .as_mut()
+                .and_then(|slots| slots[0].as_mut())
+            {
+                *weapon = Some(cleared);
+            } else if let Some(weapon) = mob.protectors.as_mut().and_then(|hands| hands[0].as_mut())
+            {
+                *weapon = cleared;
+            } else if let Some(weapon) = mob.nether.as_mut().and_then(|state| state.weapon.as_mut())
+            {
+                *weapon = cleared;
+            }
+        }
+        if use_offhand {
+            super::piglin::consume_crossbow_rocket(mob);
+        }
+        let mut shots = self.shots.lock().unwrap();
+        Arc::make_mut(shots.entry(key).or_default()).extend(flights);
+        Ok(true)
+    }
+
+    fn allow_mob_projectile(&self, cell: &Loaded, mob: &Mob, shot: &mut Thrown) -> bool {
+        if let Projectile::Firework { lifetime, .. } = shot.kind {
+            let Some(callback) = &self.firework_events else {
+                return true;
+            };
+            let Some(owner) = self.owner.upgrade() else {
+                return false;
+            };
+            let chunk = cell.chunk.read().unwrap().clone();
+            return callback(FireworkEvent {
+                launch: true,
+                rocket: FireworkSource {
+                    villager: None,
+                    attached: false,
+                    shooter_uuid: mob.uuid,
+                    id: shot.id,
+                    uuid: shot.uuid,
+                    pose: shot.pose,
+                    item: shot.item.clone(),
+                    lifetime,
+                    age: 0,
+                },
+                shooter: mob.id,
+                chunk,
+                owner,
+            });
         }
         if let Some(callback) = &self.arrow_events {
             let Some(owner) = self.owner.upgrade() else {
-                return Ok(false);
+                return false;
             };
             let chunk = cell.chunk.read().unwrap().clone();
             let Some(velocity) = callback(ArrowEvent {
-                arrow: ArrowSource::from_shot(&shot, mob.uuid, Some(mob)),
+                arrow: ArrowSource::from_shot(shot, mob.uuid, Some(mob)),
                 chunk,
                 owner,
             }) else {
-                return Ok(false);
+                return false;
             };
-            if !shot.replace_motion(velocity) {
-                return Ok(false);
-            }
+            return shot.replace_motion(velocity);
         }
-        let mut flight = thrown::Flight::new(shot, mob.uuid);
-        flight.pending_launch = true;
-        let mut shots = self.shots.lock().unwrap();
-        Arc::make_mut(shots.entry(key).or_default()).push(flight);
-        Ok(true)
+        true
     }
 
     pub(super) fn arrow_source(&self, shot: &Thrown, shooter: [u8; 16]) -> Option<ArrowSource> {
@@ -279,7 +437,7 @@ impl Simulation {
                     shot.embed(block.clone());
                     self.resolve_arrow(shot, true);
                     if rod {
-                        self.channel_trident(chunks, shot, [x, y + 1, z], [0.5, 0., 0.5]);
+                        self.channel_trident(chunks, &shot.item, [x, y + 1, z]);
                     }
                 }
                 return Ok(None);
@@ -349,9 +507,7 @@ impl Simulation {
             shot.arrow_drag();
             return Ok(None);
         }
-        if hit.ammo.id == "minecraft:trident" && (mob.kind.guardian() || mob.kind.aquatic()) {
-            hit.damage += 2.5 * f32::from(hit.ammo.enchantment("impaling"));
-        }
+        hit.damage = hit.impact_damage(&self.registry, mob.kind.id());
         let [x, _, z] = shot.pose.motion;
         let creative = mob.invulnerable && hit.player && self.creative_damage(hit.owner);
         let accepted = !(hit.player && mob.likes(shooter))
@@ -399,8 +555,8 @@ impl Simulation {
             if credited {
                 mob.credit_player_hit(shooter);
             }
-            let killed = mob.health <= 0.;
-            self.publish_area_impacts(
+            let mut killed = false;
+            self.publish_area_deaths(
                 chunks,
                 ground,
                 vec![Impact {
@@ -410,6 +566,18 @@ impl Simulation {
                     sequence,
                 }],
                 credited,
+                |pet| {
+                    killed = true;
+                    if pet.pet_owner().is_some() {
+                        let residents = self.mob_snapshot(pos);
+                        let attacker =
+                            residents.iter().flat_map(|group| group.iter()).find(|mob| {
+                                Some(mob.id) == pet.attacker && live.owns(mob.pose.chunk())
+                            });
+                        self.players
+                            .notify_pet_death(pet, &self.clock.rules(), attacker);
+                    }
+                },
             )?;
             if killed
                 && credited
@@ -417,13 +585,7 @@ impl Simulation {
             {
                 self.clock.score_mob_kill(&name);
             }
-            let [sx, sy, sz] = strike_at.map(|v| v.floor());
-            self.channel_trident(
-                chunks,
-                shot,
-                [sx as i32, sy as i32, sz as i32],
-                [0.5, 0., 0.5],
-            );
+            self.channel_trident(chunks, &shot.item, strike_at.map(|v| v.floor() as i32));
         }
         self.resolve_arrow(shot, accepted);
         Ok(None)
@@ -431,10 +593,8 @@ impl Simulation {
 
     /// ThrownTrident Channeling: during a thunderstorm a hit on an entity or a
     /// lightning rod calls down lightning when the position sees the sky.
-    fn channel_trident(&self, chunks: &Chunks, shot: &Thrown, cell: [i32; 3], offset: [f64; 3]) {
-        let channeling = matches!(shot.kind, Projectile::Arrow(a) if a.trident)
-            && shot.item.enchantment("channeling") > 0;
-        if !channeling || self.dimension != crate::level::BuiltinDimension::Overworld {
+    fn channel_trident(&self, chunks: &Chunks, item: &Item, cell: [i32; 3]) {
+        if !channeling(item) || self.dimension != crate::level::BuiltinDimension::Overworld {
             return;
         }
         let (_, weather) = self.clock.climate();
@@ -442,7 +602,11 @@ impl Simulation {
             return;
         }
         let [x, y, z] = cell;
-        let Some(loaded) = chunks.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let Some(loaded) = chunks
+            .get(&key)
+            .filter(|_| self.owner.upgrade().is_some_and(|owner| owner.owns(key)))
+        else {
             return;
         };
         let chunk = loaded.chunk.read().unwrap().clone();
@@ -453,16 +617,181 @@ impl Simulation {
         if !sky {
             return;
         }
-        let pos = [
-            f64::from(x) + offset[0],
-            f64::from(y) + offset[1],
-            f64::from(z) + offset[2],
-        ];
+        let pos = [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5];
         if self
             .strike_lightning(chunks, pos, LightningAction::Command)
             .is_ok()
         {
             self.play_sound("minecraft:item.trident.thunder", 3, pos, 5., 1.);
         }
+    }
+}
+
+fn channeling(item: &Item) -> bool {
+    item.id == "minecraft:trident" && item.enchantment("channeling") > 0
+}
+
+impl World {
+    pub(in crate::play) fn channel_trident_at_player(&self, item: &Item, pos: [f64; 3]) {
+        if !channeling(item) {
+            return;
+        }
+        let cell @ [x, _, z] = pos.map(|v| v.floor() as i32);
+        let mobs = self.mobs.clone();
+        let item = item.clone();
+        let _ = self.dispatch(
+            ChunkPos::new(x >> 4, z >> 4),
+            RequestMode::Resident,
+            move |chunks| {
+                if let Some(sim) = mobs.get() {
+                    sim.channel_trident(chunks, &item, cell);
+                }
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_shot(kind: Kind) -> io::Result<Thrown> {
+        let target = crate::mobs::Target {
+            id: 3,
+            pos: [0., 0., 8.],
+            vulnerable: true,
+            lures: 0,
+            tempt_range: 0.,
+            eye: 1.6,
+            body: Kind::Cow.body([0., 0., 8.]),
+        };
+        Thrown::mob_projectile(
+            2,
+            1,
+            [0., 1.6, 0.],
+            target,
+            kind,
+            (0, 0),
+            &mut LegacyRandomSource::new(1),
+        )
+    }
+
+    #[test]
+    fn multishot_mob_crossbows_keep_three_exact_yaw_offsets() -> io::Result<()> {
+        let mut weapon = Item::new("minecraft:crossbow", 1)?;
+        weapon.set_levels(
+            "minecraft:enchantments",
+            [("minecraft:multishot", crate::nbt::Tag::Int(1))]
+                .into_iter()
+                .collect(),
+        );
+        for kind in [Kind::Pillager, Kind::Piglin] {
+            let (ammo, use_offhand) = crossbow_payload(&weapon, None)?;
+            assert_eq!(ammo.len(), 3);
+            assert!(!use_offhand);
+            let center = test_shot(kind)?;
+            for ((ammo, &angle), expected) in ammo
+                .into_iter()
+                .zip(charged::angles(3))
+                .zip([0., -10., 10.])
+            {
+                let shot = crossbow_projectile(center.clone(), &weapon, ammo, angle)?;
+                let [x, y, z] = shot.pose.motion;
+                assert!((x.atan2(z).to_degrees() - expected).abs() < 1e-9);
+                assert_eq!(y, center.pose.motion[1]);
+                assert!(matches!(shot.kind, Projectile::Arrow(a) if a.pickup == 0));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mob_crossbows_dispatch_loaded_and_offhand_rockets() -> io::Result<()> {
+        let weapon = Item::new("minecraft:crossbow", 1)?;
+        let mut rocket = Item::new(ROCKET, 1)?;
+        rocket.set_fireworks(&Fireworks {
+            flight_duration: 3,
+            explosions: vec![crate::crafting::fireworks::Explosion {
+                colors: vec![0xff0000],
+                ..Default::default()
+            }],
+        })?;
+        let loaded = charged::write(&weapon, &[(rocket.clone(), false)])?;
+        for kind in [Kind::Pillager, Kind::Piglin] {
+            for (weapon, use_offhand) in [(&loaded, false), (&weapon, true)] {
+                let (mut ammo, used_offhand) = crossbow_payload(weapon, Some(&rocket))?;
+                assert_eq!(use_offhand, used_offhand);
+                let source = test_shot(kind)?;
+                let pose = source.pose;
+                let shot = crossbow_projectile(source, weapon, ammo.remove(0), 0.)?;
+                assert!(matches!(
+                    shot.kind,
+                    Projectile::Firework {
+                        stars: 1,
+                        lifetime: 40..=51,
+                        ..
+                    }
+                ));
+                assert!(shot.shot_at_angle);
+                assert_eq!(shot.item, rocket);
+                assert_eq!(shot.pose, pose);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn drowned_projectile_preserves_the_held_enchantments() -> io::Result<()> {
+        let mut drowned = Mob::new(1, Kind::Drowned, EntityPose::default(), false)?;
+        let levels = [
+            ("minecraft:impaling", 3),
+            ("minecraft:channeling", 1),
+            ("minecraft:loyalty", 2),
+            ("minecraft:unbreaking", 3),
+        ];
+        let mut trident = Item::new("minecraft:trident", 1)?;
+        trident.set_levels(
+            "minecraft:enchantments",
+            levels
+                .into_iter()
+                .map(|(id, level)| (id, crate::nbt::Tag::Int(level)))
+                .collect(),
+        );
+        let mut slots = crate::mobs::PluginEquipment::default();
+        slots[0] = Some(Some(trident.clone()));
+        drowned.plugin_equipment = Some(Box::new(slots));
+        let mut shot = test_shot(Kind::Drowned)?;
+        equip_mob_projectile(&mut shot, &drowned);
+        assert_eq!(shot.item, trident);
+        assert_eq!(drowned.equipped_item(0).as_ref(), Some(&trident));
+        assert!(channeling(&shot.item));
+        assert!(matches!(shot.kind, Projectile::Arrow(a) if a.trident && a.pickup == 0));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn thrown_impaling_uses_the_java_entity_tag_for_each_shooter() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let mut item = Item::new("minecraft:trident", 1)?;
+        item.set_levels(
+            "minecraft:enchantments",
+            [("minecraft:impaling", crate::nbt::Tag::Int(2))]
+                .into_iter()
+                .collect(),
+        );
+        let mut drowned = test_shot(Kind::Drowned)?;
+        drowned.item = item.clone();
+        let player = Thrown::player_trident(2, 1, drowned.pose, item)?;
+        for shot in [drowned, player] {
+            let hit = ArrowSource::from_shot(&shot, [1; 16], None);
+            for target in [Kind::Turtle, Kind::Tadpole, Kind::Nautilus, Kind::Guardian] {
+                assert_eq!(hit.impact_damage(&registry, target.id()), 13.);
+            }
+            for target in ["minecraft:drowned", "minecraft:frog", "minecraft:player"] {
+                assert_eq!(hit.impact_damage(&registry, target), 8.);
+            }
+        }
+        Ok(())
     }
 }

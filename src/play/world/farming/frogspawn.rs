@@ -112,3 +112,75 @@ pub(super) fn tick(
     }
     Ok(())
 }
+
+fn occupied(body: crate::registry::CollisionBox, mut visit: impl FnMut(Pos)) {
+    let [x0, y0, z0] = body.min.map(|n| n.floor() as i32);
+    let [x1, y1, z1] = body.max.map(|n| n.ceil() as i32);
+    for y in y0..y1 {
+        for z in z0..z1 {
+            for x in x0..x1 {
+                visit([x, y, z]);
+            }
+        }
+    }
+}
+
+pub(in crate::play::world) fn contacts(
+    sim: &mobs::Simulation,
+    chunks: &mut Chunks,
+    live: &TickWorld,
+    ground: &ground::Ground,
+    power: &circuit::Simulation,
+) -> io::Result<()> {
+    let mut hits = std::collections::BTreeSet::new();
+    for body in sim.frogspawn_contacts(chunks, live) {
+        occupied(body, |pos @ [x, y, z]| {
+            let key = cell(pos);
+            if live.owns(key)
+                && chunks.get(&key).is_some_and(|c| {
+                    c.editable
+                        && c.writing.strong_count() == 0
+                        && c.chunk
+                            .read()
+                            .unwrap()
+                            .block(x, y, z)
+                            .is_some_and(|s| *s.name() == ID)
+                })
+            {
+                hits.insert(pos);
+            }
+        });
+    }
+    if hits.is_empty() {
+        return Ok(());
+    }
+    let mut patch = Patch::new(sim, chunks, ground);
+    for pos in hits {
+        if let Some(old) = patch.block(pos).filter(|s| *s.name() == ID)
+            && patch.set(pos, BlockState::new("minecraft:air"))?
+            && let Some(id) = patch.registry.block_id(&old)
+        {
+            patch.batch.events.push((pos, 2001, id));
+        }
+    }
+    patch.finish(chunks)?.publish(
+        sim,
+        chunks,
+        ground,
+        power.collision_flow().as_ref().and_then(|f| f.get()),
+        Some(power),
+    )
+}
+
+#[test]
+fn falling_sweep_and_boat_edges_visit_only_intersected_cells() {
+    let body = crate::registry::CollisionBox {
+        min: [-0.1, 65., 0.],
+        max: [0.88, 65.98, 1.],
+    };
+    let mut cells = Vec::new();
+    occupied(body.swept([0., -2., 0.]), |pos| cells.push(pos));
+    assert_eq!(cells.len(), 6);
+    assert!(cells.contains(&[-1, 64, 0]));
+    assert!(!cells.contains(&[0, 64, 1]));
+}

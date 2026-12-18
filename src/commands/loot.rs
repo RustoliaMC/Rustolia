@@ -170,3 +170,54 @@ pub(super) fn parse(
         source,
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_loot(input: &str) -> Result<Request, CommandError> {
+        let registry = crate::registry::terrain_registry(&[]);
+        match parse(input, [0.; 3], &registry)? {
+            Command::Loot(request) => Ok(*request),
+            other => panic!("expected a loot command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn replace_takes_one_slot_and_an_optional_count() {
+        let request = parse_loot("replace entity @s container.4 loot minecraft:empty").unwrap();
+        assert!(matches!(
+            request.destination,
+            Destination::Replace(Target::Entity(_), 4, None)
+        ));
+        let request = parse_loot("replace entity @s weapon.mainhand 3 loot demo:table").unwrap();
+        assert!(matches!(
+            request.destination,
+            Destination::Replace(Target::Entity(_), 98, Some(3))
+        ));
+        assert_eq!(
+            request.source,
+            Source::Table(Table::Named("demo:table".into()))
+        );
+        let request = parse_loot("replace block 1 2 3 container.0 0 loot minecraft:empty").unwrap();
+        assert!(matches!(
+            request.destination,
+            Destination::Replace(Target::Block([1, 2, 3]), 0, Some(0))
+        ));
+    }
+
+    #[test]
+    fn replace_rejects_ranges_bad_counts_and_trailing_input() {
+        for input in [
+            "replace entity @s container.* loot minecraft:empty",
+            "replace entity @s armor.* loot minecraft:empty",
+            "replace entity @s container.0 -1 loot minecraft:empty",
+            "replace entity @s container.0 99999999999 loot minecraft:empty",
+            "replace entity @s container.0 1.5 loot minecraft:empty",
+            "replace entity @s container.0 3",
+            "replace entity @s container.0 3 loot minecraft:empty extra",
+        ] {
+            assert!(parse_loot(input).is_err(), "{input}");
+        }
+    }
+}

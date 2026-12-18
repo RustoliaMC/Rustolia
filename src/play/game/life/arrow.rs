@@ -104,11 +104,13 @@ impl Player {
                 self.life.exposure.fire = before.max(ticks);
             }
         }
+        let damage = hit.impact_damage(session.registry, "minecraft:player");
         let damage = if hit.shooter_mob.is_some() {
-            strikes::scaled_damage(session.difficulty.0, hit.damage)
+            strikes::scaled_damage(session.difficulty.0, damage)
         } else {
-            hit.damage
+            damage
         };
+        let struck_at = self.pose.pos;
         let hurt = damage.is_finite()
             && damage > 0.
             && self.hurt_from(
@@ -130,6 +132,9 @@ impl Player {
                 .arrow_feedback(hit.owner, hit.shooter);
         }
         if trident {
+            session
+                .world
+                .channel_trident_at_player(&hit.ammo, struck_at);
             return Ok(());
         }
         self.set_arrow_count(session, self.life.arrow_count.wrapping_add(1), false)?;

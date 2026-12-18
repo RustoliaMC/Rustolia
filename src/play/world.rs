@@ -1596,6 +1596,7 @@ pub(super) struct World {
     datapack_runtime: OnceLock<PackRuntime>,
     datapack_reload: Mutex<()>,
     function_wake: OnceLock<mpsc::SyncSender<()>>,
+    schedule_runtime: OnceLock<Arc<super::game::command::vanilla::Runtime>>,
     biome_updates: Arc<fill::BiomeUpdates>,
     stream_worker: Mutex<Option<streaming::Worker>>,
     streaming_closed: AtomicBool,
@@ -2231,6 +2232,7 @@ impl World {
                 datapack_runtime: OnceLock::new(),
                 datapack_reload: Mutex::new(()),
                 function_wake: OnceLock::new(),
+                schedule_runtime: OnceLock::new(),
                 biome_updates: Default::default(),
                 stream_worker: Default::default(),
                 streaming_closed: AtomicBool::new(false),
@@ -2443,6 +2445,18 @@ impl World {
         tables.roll_datapack(id, registry, &mut random)
     }
 
+    /// Share the function worker's `/schedule` queue with console and command blocks.
+    pub(super) fn bind_schedule_runtime(
+        &self,
+        runtime: &Arc<super::game::command::vanilla::Runtime>,
+    ) {
+        let _ = self.schedule_runtime.set(runtime.clone());
+    }
+
+    pub(super) fn schedule_runtime(&self) -> Option<&Arc<super::game::command::vanilla::Runtime>> {
+        self.schedule_runtime.get()
+    }
+
     pub(super) fn attach_function_worker(&self, wake: mpsc::SyncSender<()>) {
         let _ = self.function_wake.set(wake);
     }
@@ -2452,6 +2466,14 @@ impl World {
         (
             packs.functions.clone(),
             std::mem::take(&mut packs.function_loads),
+        )
+    }
+
+    /// A loaded `item_modifier` definition in the form the item command decodes.
+    pub(super) fn item_modifier(&self, id: &str) -> Option<crate::nbt::Tag> {
+        let packs = self.current_datapacks().read().unwrap();
+        crate::commands::item::modifier_tag(
+            packs.overlay.resource_json("minecraft:item_modifier", id)?,
         )
     }
 
@@ -2568,6 +2590,7 @@ impl World {
             &selection.enabled,
             &selection.disabled,
         )?;
+        load.ensure_atomic()?;
         if let Some(id) = required
             && !load.enabled.contains(&id)
         {

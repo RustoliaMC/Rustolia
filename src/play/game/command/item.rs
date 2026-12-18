@@ -185,6 +185,12 @@ impl Context<'_> {
         }
     }
 
+    /// Expand loaded item modifier names from the active data packs.
+    fn resolve_modifiers(&self, modifiers: Vec<Modifier>) -> io::Result<Vec<Modifier>> {
+        item::resolve_references(modifiers, |id| self.world.item_modifier(id))
+            .map_err(|error| invalid(error.to_string()))
+    }
+
     fn read(&self, request: Request) -> io::Result<(Reads, Jobs)> {
         let Request {
             target,
@@ -212,7 +218,7 @@ impl Context<'_> {
                 result.edit.known = true;
                 result.edit.items.push(item);
             }
-            Source::Modify(function) => result.edit.modifier = function,
+            Source::Modify(function) => result.edit.modifier = self.resolve_modifiers(function)?,
             Source::From(source, slots, modifier) => {
                 let slots = Arc::new(slots);
                 let holders = self.holders(&source)?;
@@ -230,7 +236,7 @@ impl Context<'_> {
                     result.inputs.push(input);
                 }
                 result.slots = Some(slots);
-                result.edit.modifier = modifier;
+                result.edit.modifier = self.resolve_modifiers(modifier)?;
             }
         }
         Ok((result, jobs))

@@ -24,6 +24,15 @@ impl Playback {
         power: Option<&circuit::Simulation>,
         pos @ [x, _, z]: Pos,
     ) {
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let Some(loaded) = chunks.get_mut(&key).filter(|_| live.owns(key)) else {
+            return;
+        };
+        // A hopper can remove a finished record and refill the slot in
+        // one pass. Invalidate even on a silent extraction so the next
+        // song always uses its own length and comparator value.
+        loaded.jukeboxes = None;
+        loaded.container_changed(pos);
         if let Some(power) = power {
             power.game_event(
                 chunks,
@@ -34,8 +43,18 @@ impl Playback {
         }
         match self {
             Self::Start(song) => {
-                let key = ChunkPos::new(x >> 4, z >> 4);
-                chunks[&key].effects.level_event_data(pos, 1010, song);
+                let loaded = &chunks[&key];
+                let current = loaded
+                    .chunk
+                    .read()
+                    .unwrap()
+                    .jukebox(pos, &sim.registry)
+                    .ok();
+                if current.is_some_and(|j| {
+                    j.ticks.is_some() && j.song(&sim.registry).is_some_and(|s| s.id == song)
+                }) {
+                    loaded.effects.level_event_data(pos, 1010, song);
+                }
             }
             Self::Stop => stop(sim, chunks, live, power, pos),
             Self::Silent => {}
@@ -181,10 +200,12 @@ pub(super) fn tick(
     power: Option<&circuit::Simulation>,
 ) -> io::Result<()> {
     let mut events = Vec::new();
+    let mut eggs = Vec::new();
     for (&key, loaded) in chunks.iter_mut() {
-        if !loaded.editable
+        if !live.owns(key)
+            || !loaded.editable
+            || (loaded.copied && !ground.in_place_java)
             || loaded.writing.strong_count() != 0
-            || loaded.jukeboxes.as_ref().is_some_and(Vec::is_empty)
             || !live.tick_readiness(key).is_some_and(|c| {
                 matches!(
                     c.status,
@@ -192,6 +213,12 @@ pub(super) fn tick(
                 )
             })
         {
+            continue;
+        }
+        if let Some(power) = power {
+            farming::sniffer::advance(loaded, power, &mut eggs)?;
+        }
+        if loaded.jukeboxes.as_ref().is_some_and(Vec::is_empty) {
             continue;
         }
         // Loading restores the clock without replaying the initial sound.
@@ -204,6 +231,11 @@ pub(super) fn tick(
         }
         let data = Arc::make_mut(&mut published);
         active.retain(|&(pos, end)| {
+            if !data.block(pos[0], pos[1], pos[2]).is_some_and(|s| {
+                *s.name() == JUKEBOX && s.property("has_record").is_some_and(|v| *v == "true")
+            }) {
+                return false;
+            }
             let Some(before) = data.advance_jukebox(pos, end) else {
                 return false;
             };
@@ -218,6 +250,9 @@ pub(super) fn tick(
         });
         drop(published);
         sim.dirty.mark(key, loaded);
+    }
+    if let Some(power) = power {
+        farming::sniffer::hatch(sim, chunks, ground, power, eggs)?;
     }
     for (pos @ [x, y, z], playing) in events {
         if !playing {
@@ -249,6 +284,66 @@ pub(super) fn tick(
                 [color, 0., 0., 1., 1., 1.],
                 0,
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn completion_clears_only_the_clock_and_refill_restarts_at_zero() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    let mut data = ChunkData::new_flat(ChunkPos::new(0, 0), 4, 1, &[], "minecraft:plains").unwrap();
+    let pos = [1, 64, 2];
+    data.set_block(
+        1,
+        64,
+        2,
+        BlockState::new(JUKEBOX).with_property("has_record", "true"),
+    )
+    .map_err(io::Error::other)?;
+    let timer = "ticks_since_song_started";
+    let mut fields = Compound::new();
+    fields.insert("id", Tag::String(JUKEBOX.into()));
+    fields.insert(
+        "RecordItem",
+        Item::new("minecraft:music_disc_cat", 1)?.compound(None),
+    );
+    fields.insert(timer, Tag::Long(1));
+    data.install_template_record(pos, fields)?;
+    assert_eq!(data.advance_jukebox(pos, 2), Some(1));
+    assert_eq!(data.advance_jukebox(pos, 2), Some(2));
+    assert_eq!(data.advance_jukebox(pos, 2), None);
+    let mut slot = data.tile_record(pos, JUKEBOX)?.clone();
+    assert!(slot.get("RecordItem").is_some());
+    assert!(slot.get(timer).is_none());
+    slot.insert(
+        "RecordItem",
+        Item::new("minecraft:music_disc_13", 1)?.compound(None),
+    );
+    slot.insert(timer, Tag::Long(0));
+    data.replace_tile_record(pos, JUKEBOX, slot)?;
+    assert_eq!(data.advance_jukebox(pos, 4), Some(0));
+    assert_eq!(
+        data.tile_record(pos, JUKEBOX)?.get(timer),
+        Some(&Tag::Long(1))
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn comparator_follows_the_disc_even_when_stopped() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut player = Jukebox::default();
+    assert_eq!(player.signal(&registry), 0);
+    for (id, signal) in [
+        ("minecraft:music_disc_13", 1),
+        ("minecraft:music_disc_cat", 2),
+    ] {
+        player.record = Some(Item::new(id, 1)?);
+        for ticks in [Some(0), None] {
+            player.ticks = ticks;
+            assert_eq!(player.signal(&registry), signal);
         }
     }
     Ok(())
