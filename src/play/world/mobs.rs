@@ -135,6 +135,7 @@ mod powder;
 mod shulker;
 mod shulker_support;
 mod silverfish;
+mod sniffer;
 mod snow;
 mod sonic;
 mod sounds;
@@ -142,6 +143,7 @@ mod spawner;
 mod splash;
 mod splash_hook;
 mod sulfur;
+mod sun_flee;
 pub(super) use spawner::Spawners;
 mod store;
 mod sweep;
@@ -1309,6 +1311,7 @@ impl Simulation {
             let chunk = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
             self.registry.block_id(chunk.block(x, y, z)?)
         };
+        let sun = sun_flee::Sun::new(self, &terrain);
         let (mut lid_boxes, lid_pushes) = chunks.moving_lids();
         let mut sentries = shulker::Lids::default();
         sentries.collect(&groups, &mut lid_boxes);
@@ -1752,7 +1755,7 @@ impl Simulation {
                                 }
                             }
                         } else if mob.kind == Kind::Villager {
-                            village.goal(self, chunks, &block, &mut mob)?
+                            village.goal(self, chunks, &block, &players, &mut mob)?
                         } else if let Some(copper) = &mob.copper {
                             following.or_else(|| {
                                 copper.target.map(|p| {
@@ -1761,7 +1764,7 @@ impl Simulation {
                                 })
                             })
                         } else if mob.kind == Kind::WanderingTrader {
-                            self.trader_goal(&mut mob, &groups)?
+                            self.trader_wander(&mut mob, &groups, &block)?
                         } else if self.zombies_target_turtle_eggs
                             && matches!(
                                 mob.kind,
@@ -1803,6 +1806,26 @@ impl Simulation {
                             || matches!(mob.kind, Kind::Giant | Kind::Mannequin)
                         {
                             ([0.; 2], false, None)
+                        } else if let Some(steering) = sniffer::steer(
+                            self,
+                            live,
+                            &block,
+                            &mut mob,
+                            goal.is_some(),
+                            |point, item| {
+                                staged_drops.extend(ground.prepare(
+                                    chunks,
+                                    ground::Source::Mob(point),
+                                    vec![item],
+                                )?);
+                                Ok(())
+                            },
+                        )? {
+                            steering
+                        } else if village.offer_flower(self, &mut mob, opponent.is_some()) {
+                            ([0.; 2], false, None)
+                        } else if let Some(steering) = sun.steer(&mut mob, &block) {
+                            steering
                         } else if mob.kind == Kind::Wither {
                             self.tick_wither(
                                 chunks,
@@ -2055,7 +2078,9 @@ impl Simulation {
                                 Some(&filter),
                             )
                         };
-                        let (input, jump) = if mob.kind == Kind::Rabbit {
+                        let (input, jump) = if sun.restrict(&mut mob, &block) {
+                            ([0.; 2], false)
+                        } else if mob.kind == Kind::Rabbit {
                             let [water, lava] = mob.immersion(&self.registry, &block);
                             mob.rabbit_jump(
                                 input,

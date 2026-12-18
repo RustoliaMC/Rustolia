@@ -238,7 +238,54 @@ impl Vault {
 
 impl ChunkData {
     fn has_vaults(&self) -> bool {
-        matches!(self.fields.get("rustolia:terrain"),Some(Tag::String(s)) if *s=="trial_chambers")
+        self.data_version() == super::DATA_VERSION
+    }
+
+    /// Called on an editable chunk after the block was replaced. A placed
+    /// vault carries the default configuration: only its key item.
+    pub(crate) fn place_vault(&mut self, pos: [i32; 3]) -> io::Result<()> {
+        let [x, y, z] = pos;
+        let state = self
+            .block(x, y, z)
+            .ok_or_else(|| invalid("missing vault block"))?;
+        let ominous = state.property("ominous").is_some_and(|v| *v == "true");
+        if !self.has_vaults() || !self.add_empty_entity(pos, ID)? {
+            return Err(invalid("cannot replace existing vault data"));
+        }
+        let key = if ominous {
+            "minecraft:ominous_trial_key"
+        } else {
+            "minecraft:trial_key"
+        };
+        let mut config = Compound::new();
+        config.insert("key_item", Item::new(key, 1)?.compound(None));
+        if ominous {
+            config.insert("loot_table", Tag::String(OMINOUS.into()));
+        }
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        let Some(Tag::Compound(fields)) = entries.last_mut() else {
+            unreachable!()
+        };
+        fields.insert("config", Tag::Compound(config));
+        fields.insert("shared_data", Tag::Compound(Compound::new()));
+        fields.insert("server_data", Tag::Compound(Compound::new()));
+        self.vault(pos).map(|_| ())
+    }
+
+    /// Drop the block entity of a replaced or broken vault. The queued
+    /// rewards and rewarded players are lost with the block, as in Java.
+    pub(crate) fn remove_vault(&mut self, pos: [i32; 3]) -> io::Result<()> {
+        // A block placed without data has nothing to clean up.
+        let Some((index, _)) = self.find_block_entity_id(pos, ID)? else {
+            return Ok(());
+        };
+        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            unreachable!()
+        };
+        entries.remove(index);
+        Ok(())
     }
 
     /// Check the two tick gates on the stored fields first. Large item
@@ -290,5 +337,50 @@ impl ChunkData {
         fields.insert("server_data", Tag::Compound(vault.server_data()));
         fields.insert("shared_data", Tag::Compound(vault.shared.save()));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::region::ChunkPos;
+
+    const POS: [i32; 3] = [4, 70, -9];
+
+    fn fixture(ominous: bool) -> ChunkData {
+        let mut chunk = crate::storage::flat_chunk(ChunkPos::new(0, -1));
+        let [x, y, z] = POS;
+        let state = BlockState::new(ID)
+            .with_property("facing", "north")
+            .with_property("ominous", if ominous { "true" } else { "false" })
+            .with_property("vault_state", "inactive");
+        chunk.set_block(x, y, z, state).expect("vault block");
+        chunk
+    }
+
+    #[test]
+    fn player_placed_vault_works_outside_trial_chambers() {
+        let mut chunk = fixture(false);
+        assert!(chunk.fields.get("rustolia:terrain").is_none());
+        assert!(chunk.vault(POS).is_err());
+        chunk.place_vault(POS).unwrap();
+        assert!(chunk.place_vault(POS).is_err());
+        let mut chunk = ChunkData::from_nbt(chunk.into_nbt()).unwrap();
+        let vault = chunk.vault(POS).unwrap();
+        assert_eq!(vault.phase, Phase::Inactive);
+        assert_eq!(vault.key(), "minecraft:trial_key");
+        assert!(vault.pending.is_empty() && vault.rewarded.is_empty());
+        chunk.remove_vault(POS).unwrap();
+        assert!(chunk.block_entities().unwrap().is_empty());
+        chunk.remove_vault(POS).unwrap();
+    }
+
+    #[test]
+    fn ominous_placed_vault_uses_the_ominous_key() {
+        let mut chunk = fixture(true);
+        chunk.place_vault(POS).unwrap();
+        let vault = chunk.vault(POS).unwrap();
+        assert!(vault.ominous);
+        assert_eq!(vault.key(), "minecraft:ominous_trial_key");
     }
 }

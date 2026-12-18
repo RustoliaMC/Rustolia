@@ -21,6 +21,7 @@ const PATTERNS: [&str; 12] = [
 ];
 
 impl Item {
+    pub(crate) const SULFUR_BUCKET: &'static str = "minecraft:sulfur_cube_bucket";
     pub(crate) const BUCKET_DATA: &'static str = "minecraft:bucket_entity_data";
     pub(crate) const AXOLOTL_VARIANT: &'static str = "minecraft:axolotl/variant";
     pub(crate) const SALMON_SIZE: &'static str = "minecraft:salmon/size";
@@ -73,18 +74,26 @@ impl Item {
     }
 
     pub(crate) fn valid_fish_component(&self, key: &str, tag: &Tag) -> bool {
-        let Some(kind) = self.fish_kind() else {
+        let kind = if self.id == Self::SULFUR_BUCKET {
+            Kind::SulfurCube
+        } else if let Some(kind) = self.fish_kind() {
+            kind
+        } else {
             return false;
         };
         if key == Self::BUCKET_DATA {
             let Tag::Compound(fields) = tag else {
                 return false;
             };
+            let size = match fields.get("Size") {
+                Some(Tag::Int(n @ 0..=126)) if kind == Kind::SulfurCube => *n + 1,
+                _ => 1,
+            };
             return fields.iter().all(|(name, value)| {
                 match (name.to_string_lossy().as_str(), value) {
                     ("Health", Tag::Float(bits)) => {
                         let health = f32::from_bits(*bits);
-                        health > 0. && health <= kind.max_health()
+                        health > 0. && health <= kind.max_health() * size as f32
                     }
                     (
                         "NoAI"
@@ -95,6 +104,11 @@ impl Item {
                         | "PersistenceRequired",
                         Tag::Byte(0 | 1),
                     ) => true,
+                    ("Size", Tag::Int(0..=126)) | ("fuse", Tag::Int(-1..)) => {
+                        kind == Kind::SulfurCube
+                    }
+                    ("content", Tag::Compound(raw)) if kind == Kind::SulfurCube => Self::parse(raw)
+                        .is_ok_and(|stack| stack.count == 1 && stack.id != Self::SULFUR_BUCKET),
                     ("Age", Tag::Int(age)) if kind == Kind::Tadpole => (0..24000).contains(age),
                     ("Age", Tag::Int(_)) => kind == Kind::Axolotl,
                     ("AgeLocked", Tag::Byte(0 | 1)) => {
@@ -124,7 +138,7 @@ impl Item {
     }
 
     pub(crate) fn filled_fish_bucket(mob: &Mob) -> io::Result<Self> {
-        if !mob.kind.fish() && mob.kind != Kind::Axolotl {
+        if !mob.kind.fish() && !matches!(mob.kind, Kind::Axolotl | Kind::SulfurCube) {
             return Err(invalid("unsupported bucket entity"));
         }
         let mut item = Self::new(&format!("{}_bucket", mob.kind.id()), 1)?;
@@ -140,6 +154,13 @@ impl Item {
         ] {
             if flag {
                 data.insert(key, Tag::Byte(1));
+            }
+        }
+        if let Some(cube) = mob.sulfur_cube {
+            data.insert("Size", Tag::Int(i32::from(cube.size) - 1));
+            data.insert("fuse", Tag::Int(cube.fuse));
+            if let Some(stack) = &mob.mouth {
+                data.insert("content", stack.compound(None));
             }
         }
         data.insert("Health", Tag::Float(mob.health.to_bits()));
@@ -173,7 +194,24 @@ impl Item {
     }
 
     pub(crate) fn restore_fish(&self, mob: &mut Mob) {
-        mob.fish.from_bucket = true;
+        if let Some(cube) = &mut mob.sulfur_cube {
+            cube.from_bucket = true;
+            cube.size = 2;
+            if let Some(Tag::Compound(data)) = self.components.get(Self::BUCKET_DATA) {
+                if let Some(Tag::Int(size @ 0..=126)) = data.get("Size") {
+                    cube.size = *size as u8 + 1;
+                }
+                if let Some(Tag::Int(fuse)) = data.get("fuse") {
+                    cube.fuse = *fuse;
+                }
+                if let Some(Tag::Compound(raw)) = data.get("content") {
+                    mob.mouth = Self::parse(raw).ok().map(Box::new);
+                }
+            }
+            mob.health = mob.max_health();
+        } else {
+            mob.fish.from_bucket = true;
+        }
         mob.custom_name = self.custom_name();
         if let Some(Tag::Compound(data)) = self.components.get(Self::BUCKET_DATA) {
             if let Some(Tag::Float(bits)) = data.get("Health") {
@@ -215,4 +253,33 @@ impl Item {
             }
         }
     }
+}
+
+#[test]
+fn sulfur_bucket_round_trip() -> io::Result<()> {
+    let mut cube = Mob::new(1, Kind::SulfurCube, Default::default(), false)?;
+    cube.sulfur_cube.as_mut().unwrap().size = 2;
+    cube.sulfur_cube.as_mut().unwrap().fuse = 40;
+    cube.health = 7.;
+    cube.custom_name = Some("Ember".into());
+    cube.mouth = Some(Box::new(Item::new("minecraft:magma_block", 1)?));
+    let bucket = Item::filled_fish_bucket(&cube)?;
+    assert_eq!(bucket.id, Item::SULFUR_BUCKET);
+    assert!(bucket.fish_kind().is_none());
+    let Tag::Compound(raw) = bucket.compound(None) else {
+        unreachable!()
+    };
+    let saved = Item::parse(&raw)?;
+    assert!(saved.valid_fish_component(
+        Item::BUCKET_DATA,
+        saved.components().get(Item::BUCKET_DATA).unwrap()
+    ));
+    let mut released = Mob::new(2, Kind::SulfurCube, Default::default(), false)?;
+    saved.restore_fish(&mut released);
+    let state = released.sulfur_cube.unwrap();
+    assert_eq!((state.size, state.fuse, state.from_bucket), (2, 40, true));
+    assert_eq!(released.health, cube.health);
+    assert_eq!(released.custom_name, cube.custom_name);
+    assert_eq!(released.mouth, cube.mouth);
+    Ok(())
 }

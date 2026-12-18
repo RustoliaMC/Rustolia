@@ -17,6 +17,24 @@ pub(crate) struct Config {
 }
 
 impl Profile {
+    /// TrialSpawnerConfig.DEFAULT with no entity chosen yet.
+    pub(crate) const DEFAULT: Self = Self {
+        id: "",
+        family: "default",
+        baby: false,
+    };
+
+    /// SpawnEggItem retargets only the spawned entity. Counts and timing
+    /// stay with the configuration family; Java's retained data replaces
+    /// any chamber-specific baby flag or slime size.
+    pub(crate) fn retarget(self, kind: crate::mobs::Kind) -> Self {
+        Self {
+            id: kind.id(),
+            family: self.family,
+            baby: false,
+        }
+    }
+
     pub(super) fn parse(fields: &Compound) -> Option<Self> {
         let key = |which: &str| {
             let Tag::String(s) = fields.get(which)? else {
@@ -24,6 +42,11 @@ impl Profile {
             };
             Some(s.to_string_lossy())
         };
+        // Without either holder the spawner uses the built-in default
+        // configuration, as a freshly placed block entity does.
+        if fields.get("normal_config").is_none() && fields.get("ominous_config").is_none() {
+            return Some(Self::DEFAULT);
+        }
         let normal = key("normal_config")?;
         let ominous = key("ominous_config")?;
         let path = normal
@@ -72,6 +95,7 @@ impl Profile {
         // Every multiplier is a multiple of 1/2. Java floors after adding
         // the contributions from all additional players.
         let (total, simultaneous, per, twice_cap, interval) = match self.family {
+            "default" => (6, 2, 2, 2, 40),
             "breeze" if ominous => (4, 2, 1, 1, 20),
             "breeze" => (2, 1, 1, 1, 20),
             "baby" => (6, 2, 2, 1, 20),
@@ -103,7 +127,9 @@ impl Profile {
 
     pub(super) fn data(self, variant: u8, ominous: bool) -> Tag {
         let mut entity = Compound::new();
-        entity.insert("id", Tag::String(self.id.into()));
+        if !self.id.is_empty() {
+            entity.insert("id", Tag::String(self.id.into()));
+        }
         if self.baby {
             entity.insert("IsBaby", Tag::Byte(1));
         }

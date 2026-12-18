@@ -1,6 +1,8 @@
 //! Daytime schedule from Timelines. Activity changes are sampled by
 //! Brain.updateActivityFromSchedule, independently of POI search timing.
 use super::*;
+use crate::player_data::Item;
+use crate::trading::Offer;
 
 pub(super) const IDLE: u8 = 0;
 pub(super) const WORK: u8 = 1;
@@ -54,7 +56,152 @@ fn play(mob: &mut Mob, anchor: Pos) -> Option<(Point, Point)> {
     Some((target, target))
 }
 
+fn distance_sq(a: Point, b: Point) -> f64 {
+    a.into_iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum()
+}
+
+fn trade_display<'a>(offers: &'a [Offer], held: &Item, cycle: usize) -> Option<&'a Item> {
+    let matches = |cost: &Item| cost.id == held.id;
+    let mut matching = offers.iter().filter(|offer| {
+        !offer.exhausted() && (matches(&offer.buy) || offer.buy_b.as_ref().is_some_and(matches))
+    });
+    let count = matching.clone().count();
+    (count != 0).then(|| &matching.nth(cycle % count).unwrap().sell)
+}
+
+fn tag_target(children: &[defense::Child], id: i32, pos: Point) -> Option<defense::Child> {
+    defense::nearest_child(children, id, pos, 8.)
+}
+
+fn bounce(grounded: bool, on_bed: bool, tick: i32) -> Option<f64> {
+    (grounded && on_bed && tick.rem_euclid(6) == 0).then_some(f64::from(0.42f32 * 0.7))
+}
+
 impl Village {
+    fn show_trades(
+        &self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        block: &Read<'_>,
+        players: &[crate::mobs::Target],
+        mob: &mut Mob,
+        activity: u8,
+    ) -> io::Result<()> {
+        if mob.baby()
+            || !matches!(activity, IDLE | MEET | WORK)
+            || matches!(mob.villager.profession, NONE | NITWIT)
+            || mob.plugin_equipment_slot(0).is_some()
+            || mob.protectors.is_some()
+        {
+            return Ok(());
+        }
+        let eyes = mob.eyes();
+        let mut players: Vec<_> = players
+            .iter()
+            .filter(|p| distance_sq(p.pos, mob.pose.pos) <= 17.)
+            .collect();
+        players.sort_unstable_by(|a, b| {
+            distance_sq(a.pos, mob.pose.pos)
+                .total_cmp(&distance_sq(b.pos, mob.pose.pos))
+                .then(a.id.cmp(&b.id))
+        });
+        for player in players {
+            let look = [player.pos[0], player.eye, player.pos[2]];
+            let Some(details) = sim.players.details(player.id) else {
+                continue;
+            };
+            let Some(held) = details
+                .inventory
+                .get(details.selected)
+                .and_then(Option::as_ref)
+            else {
+                continue;
+            };
+            if crate::targeting::clear_path(&sim.registry, eyes, look, |[x, y, z]| block(x, y, z))
+                != Some(true)
+            {
+                continue;
+            }
+            sim.initialize_trades(mob, chunks)?;
+            let cycle = self.now.div_euclid(40) as usize;
+            if let Some(item) = mob
+                .villager
+                .trades
+                .offers
+                .as_deref()
+                .and_then(|offers| trade_display(offers, held, cycle))
+            {
+                // The carried-item view replicates this transient preview
+                // without moving an item into the villager's inventory.
+                mob.allay.held = Some(Box::new(item.clone()));
+                mob.brain.look_target = Some(look);
+                mob.brain.look_ticks = 2;
+                mob.brain.looking_around = false;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn jump_on_bed(
+        &self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        block: &Read<'_>,
+        mob: &mut Mob,
+    ) -> Option<(Point, Point)> {
+        if !(10..12000).contains(&self.day.rem_euclid(24000)) {
+            return None;
+        }
+        let origin = mob.pose.chunk();
+        let bed = chunks
+            .iter()
+            .filter(|(key, loaded)| {
+                loaded.editable
+                    && !loaded.copied
+                    && key.x.abs_diff(origin.x) <= 1
+                    && key.z.abs_diff(origin.z) <= 1
+            })
+            .flat_map(|(_, loaded)| &loaded.village_sites.points)
+            .filter(|site| site.kind.id == HOME && !site.occupied)
+            .map(|site| (distance(mob.pose.pos, site.pos), site.pos))
+            .filter(|(d, [x, y, z])| {
+                *d <= 25.
+                    && block(*x, *y + 1, *z)
+                        .and_then(|id| sim.registry.block_metadata(id))
+                        .is_some_and(|m| m.collision.is_empty())
+            })
+            .min_by(|(a, p), (b, q)| a.total_cmp(b).then(p.cmp(q)))?
+            .1;
+        let [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
+        let on_bed = [y, y - 1].into_iter().any(|y| {
+            block(x, y, z)
+                .and_then(|id| sim.registry.block_state(id))
+                .is_some_and(|state| {
+                    state.name.ends_with("_bed")
+                        && state.pairs().any(|pair| pair == ("occupied", "false"))
+                })
+        });
+        let target = center(bed);
+        let dx = target[0] - mob.pose.pos[0];
+        let dz = target[2] - mob.pose.pos[2];
+        if dx.hypot(dz) < 1.45 && (target[1] - mob.pose.pos[1]).abs() < 0.9 {
+            mob.brain.target = None;
+            mob.brain.path.clear();
+            if let Some(impulse) = bounce(mob.pose.grounded, on_bed, mob.ticks) {
+                mob.pose.motion[1] = impulse;
+            }
+            if !on_bed && mob.pose.grounded {
+                mob.pose.motion[0] = dx * 0.15;
+                mob.pose.motion[2] = dz * 0.15;
+                mob.pose.motion[1] = 0.3;
+            }
+            return Some((mob.pose.pos, target));
+        }
+        let above = [target[0], f64::from(bed[1] + 1), target[2]];
+        Some((above, target))
+    }
+
     pub(in crate::play::world::mobs) fn social(mob: &Mob, now: i64) -> bool {
         mob.kind == Kind::Villager
             && mob.health > 0.
@@ -106,11 +253,13 @@ impl Village {
         sim: &Simulation,
         chunks: &Chunks,
         block: &Read<'_>,
+        players: &[crate::mobs::Target],
         mob: &mut Mob,
     ) -> io::Result<Option<(Point, Point)>> {
         if sim.dimension != crate::level::BuiltinDimension::Overworld || mob.health <= 0. {
             return Ok(None);
         }
+        mob.allay.held = None;
         self.defense.sense(sim, mob, block);
         if mob.villager.ai.sleeping.is_none() {
             self.acquire_pois(sim, chunks, block, mob)?;
@@ -155,6 +304,7 @@ impl Village {
         if let Some(goal) = self.hero_goal(sim, block, mob, activity)? {
             return Ok(goal);
         }
+        self.show_trades(sim, chunks, block, players, mob, activity)?;
         if activity == IDLE
             && let Some((target, eyes)) = mob.villager.ai.plan().gaze
         {
@@ -185,6 +335,25 @@ impl Village {
                 return Ok(approach(mob, p, 2.));
             }
         }
+        if activity == PLAY && mob.baby() {
+            // Alternate the available games so a nearby bed cannot monopolize play.
+            if (mob.ticks.wrapping_add(mob.id) / 100).rem_euclid(2) == 0
+                && let Some(goal) = self.jump_on_bed(sim, chunks, block, mob)
+            {
+                return Ok(Some(goal));
+            }
+            if let Some(child) = tag_target(&self.defense.children, mob.id, mob.pose.pos) {
+                let target = if distance_sq(mob.pose.pos, child.pos) <= 2.25 {
+                    mob.pose.pos
+                } else {
+                    child.pos
+                };
+                return Ok(Some((target, child.eyes)));
+            }
+            if let Some(goal) = self.jump_on_bed(sim, chunks, block, mob) {
+                return Ok(Some(goal));
+            }
+        }
         match (activity, &mob.villager) {
             (WORK, Villager { job: Some(p), .. }) => {
                 let p = *p;
@@ -213,5 +382,67 @@ impl Village {
             }
             _ => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_only_matching_in_stock_trades() -> io::Result<()> {
+        let offer = Offer {
+            buy: Item::new("emerald", 2)?,
+            buy_b: Some(Item::new("book", 1)?),
+            sell: Item::new("bookshelf", 1)?,
+            uses: 0,
+            max_uses: 1,
+            xp: 0,
+            multiplier: 0.,
+            demand: 0,
+            special: 0,
+            reward_exp: false,
+            ignore_discounts: false,
+        };
+        let mut sold_out = offer.clone();
+        sold_out.uses = sold_out.max_uses;
+        let offers = [sold_out, offer];
+        assert_eq!(
+            trade_display(&offers, &Item::new("emerald", 1)?, 40),
+            Some(&offers[1].sell)
+        );
+        assert_eq!(
+            trade_display(&offers, &Item::new("book", 1)?, 0),
+            Some(&offers[1].sell)
+        );
+        assert_eq!(trade_display(&offers, &Item::new("stone", 1)?, 0), None);
+        assert_eq!(
+            trade_display(&offers[..1], &Item::new("emerald", 1)?, 0),
+            None
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tag_chases_the_nearest_other_child() {
+        let child = |id, x| defense::Child {
+            id,
+            pos: [x, 0., 0.],
+            eyes: [x, 0.75, 0.],
+        };
+        let children = [child(1, 0.), child(2, 9.), child(3, 3.), child(4, 4.)];
+        assert_eq!(
+            tag_target(&children, 1, [0.; 3]).map(|child| child.id),
+            Some(3)
+        );
+        assert!(tag_target(&children[..2], 1, [0.; 3]).is_none());
+    }
+
+    #[test]
+    fn jumps_only_when_grounded_on_a_bed_and_ready() {
+        assert!(bounce(true, true, 12).is_some_and(|velocity| velocity > 0.));
+        assert_eq!(bounce(false, true, 12), None);
+        assert_eq!(bounce(true, false, 12), None);
+        assert_eq!(bounce(true, true, 13), None);
     }
 }

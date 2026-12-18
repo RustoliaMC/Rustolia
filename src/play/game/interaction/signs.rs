@@ -1,6 +1,7 @@
 //! StandingAndWallBlockItem placement and SignBlock interaction.
 use super::*;
 use crate::chunk::Sign;
+use crate::nbt::{Compound, Tag};
 use crate::play::world::SignAction;
 
 #[cfg(test)]
@@ -92,6 +93,81 @@ fn front(state: &BlockState, [x, _, z]: [i32; 3], [px, pz]: [f64; 2]) -> bool {
     difference <= 90. || difference >= 270.
 }
 
+fn text(tag: Option<&Tag>) -> Option<String> {
+    match tag {
+        Some(Tag::String(value)) => Some(value.to_string_lossy().to_string()),
+        _ => None,
+    }
+}
+
+/// The command of a top-level `run_command` click event. Only the outermost
+/// style counts, like SignBlockEntity.executeClickCommandsIfPresent. Every
+/// other click field stays in the stored text for the client.
+fn run_command(message: &Tag) -> Option<String> {
+    match message {
+        Tag::Compound(parts) => {
+            let Some(Tag::Compound(event)) =
+                parts.get("click_event").or_else(|| parts.get("clickEvent"))
+            else {
+                return None;
+            };
+            if text(event.get("action"))? != "run_command" {
+                return None;
+            }
+            text(event.get("command").or_else(|| event.get("value")))
+        }
+        Tag::String(json) => {
+            let value: serde_json::Value = serde_json::from_str(&json.to_string_lossy()).ok()?;
+            let event = value
+                .get("click_event")
+                .or_else(|| value.get("clickEvent"))?;
+            if event.get("action")?.as_str()? != "run_command" {
+                return None;
+            }
+            event
+                .get("command")
+                .or_else(|| event.get("value"))?
+                .as_str()
+                .map(str::to_owned)
+        }
+        Tag::List(parts) => run_command(parts.first()?),
+        _ => None,
+    }
+}
+
+/// Commands on the clicked side of a waxed sign record, in line order.
+fn clicked_commands(entry: &Compound, front: bool) -> Vec<String> {
+    if !matches!(entry.get("is_waxed"), Some(Tag::Byte(1))) {
+        return Vec::new();
+    }
+    let side = if front { "front_text" } else { "back_text" };
+    let Some(Tag::Compound(side)) = entry.get(side) else {
+        return Vec::new();
+    };
+    let Some(Tag::List(messages)) = side.get("messages") else {
+        return Vec::new();
+    };
+    messages.iter().filter_map(run_command).collect()
+}
+
+fn sign_commands(chunk: &crate::chunk::ChunkData, [x, y, z]: [i32; 3], front: bool) -> Vec<String> {
+    let Ok(entries) = chunk.block_entities() else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .find_map(|entry| {
+            let Tag::Compound(fields) = entry else {
+                return None;
+            };
+            (fields.get("x") == Some(&Tag::Int(x))
+                && fields.get("y") == Some(&Tag::Int(y))
+                && fields.get("z") == Some(&Tag::Int(z)))
+            .then(|| clicked_commands(fields, front))
+        })
+        .unwrap_or_default()
+}
+
 fn applicator(item: &Item) -> Option<(SignAction, &'static str)> {
     Some(match item.id.as_str() {
         "minecraft:honeycomb" => (SignAction::Wax, "minecraft:item.honeycomb.wax_on"),
@@ -108,6 +184,33 @@ fn applicator(item: &Item) -> Option<(SignAction, &'static str)> {
 }
 
 impl Player {
+    /// A waxed sign runs its clicked side's commands as the clicking player,
+    /// who keeps their own permission level. Component text is never edited.
+    fn run_sign_commands(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+        state: &BlockState,
+    ) -> io::Result<bool> {
+        let [x, _, z] = pos;
+        if Sign::entity_id(&state.name().to_string_lossy()).is_none() {
+            return Ok(false);
+        }
+        let Some(chunk) = session.view.chunk(ChunkPos::new(x >> 4, z >> 4)) else {
+            return Ok(false);
+        };
+        let [px, _, pz] = self.pose.pos;
+        let commands = sign_commands(&chunk, pos, front(state, pos, [px, pz]));
+        if commands.is_empty() {
+            return Ok(false);
+        }
+        for command in commands {
+            self.execute_command(session, &command)?;
+        }
+        self.swing_interaction(session, false, false)?;
+        Ok(true)
+    }
+
     pub(super) fn use_sign(
         &mut self,
         session: &mut Session<'_>,
@@ -120,6 +223,9 @@ impl Player {
         let index = if hand == 0 { self.selected } else { 40 };
         if self.dead() || self.has_transient_items() {
             return self.force_held_slot(session, index);
+        }
+        if hand == 0 && self.run_sign_commands(session, pos, state)? {
+            return Ok(());
         }
         let Some((kind, sign)) = session.world.sign_in_view(&session.view, pos) else {
             return self.force_held_slot(session, index);
@@ -191,5 +297,59 @@ impl Player {
             self.open_sign_editor(session, pos, front)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+
+    fn entry(waxed: u8) -> Compound {
+        let snbt = format!(
+            r#"{{id:"minecraft:sign",x:1,y:64,z:2,is_waxed:{waxed}b,
+            front_text:{{color:"black",has_glowing_text:0b,messages:[
+                {{text:"go",click_event:{{action:"run_command",command:"/say front"}}}},
+                {{text:"copy",click_event:{{action:"copy_to_clipboard",value:"abc"}}}},
+                {{text:"json"}},
+                {{text:"",extra:[{{text:"x",click_event:{{action:"run_command",command:"/say nested"}}}}]}}
+            ]}},
+            back_text:{{color:"black",has_glowing_text:0b,messages:[
+                {{text:"back",click_event:{{action:"run_command",command:"/say back"}}}},
+                {{text:""}},{{text:""}},{{text:""}}
+            ]}}}}"#
+        );
+        let mut record = crate::nbt::snbt::compound(&snbt).unwrap();
+        // The legacy JSON string form of a component is also recognised.
+        let Some(Tag::Compound(front)) = record.get_mut("front_text") else {
+            unreachable!()
+        };
+        let Some(Tag::List(messages)) = front.get_mut("messages") else {
+            unreachable!()
+        };
+        messages[2] = Tag::String(
+            r#"{"text":"json","click_event":{"action":"run_command","command":"/say json"}}"#
+                .into(),
+        );
+        record
+    }
+
+    #[test]
+    fn waxed_sign_dispatches_only_the_clicked_sides_run_commands() {
+        let waxed = entry(1);
+        assert_eq!(
+            clicked_commands(&waxed, true),
+            ["/say front".to_owned(), "/say json".to_owned()]
+        );
+        assert_eq!(clicked_commands(&waxed, false), ["/say back".to_owned()]);
+        assert!(clicked_commands(&entry(0), true).is_empty());
+    }
+
+    #[test]
+    fn click_events_survive_the_sign_record_unchanged() {
+        let record = entry(1);
+        let tag = Sign::client_tag(&record, "minecraft:sign").unwrap();
+        assert_eq!(tag.get("front_text"), record.get("front_text"));
+        assert_eq!(tag.get("back_text"), record.get("back_text"));
+        assert_eq!(tag.get("is_waxed"), record.get("is_waxed"));
     }
 }

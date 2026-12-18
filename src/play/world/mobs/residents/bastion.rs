@@ -75,3 +75,26 @@ pub(super) fn finalize(
     }
     mob.finalize_nether(true, random)
 }
+
+impl Mob {
+    pub(in crate::play::world::mobs) fn piglin_spear_damage(&self) -> Option<f32> {
+        if !matches!(self.kind, Kind::Piglin | Kind::ZombifiedPiglin)
+            || self.equipped_item(0)?.id != "minecraft:golden_spear"
+        {
+            return None;
+        }
+        Some((5. + self.effects.attack_damage_modifier()).max(0.) as f32)
+    }
+}
+
+#[test]
+fn piglin_stab_requires_equipped_spear() -> io::Result<()> {
+    let mut mob = Mob::new(1, Kind::ZombifiedPiglin, Default::default(), false)?;
+    mob.brain.piglin.spear = false;
+    assert_eq!(mob.piglin_spear_damage(), None);
+    mob.brain.piglin.spear = true;
+    assert_eq!(mob.piglin_spear_damage(), Some(5.));
+    mob.plugin_equipment.get_or_insert_with(Default::default)[0] = Some(None);
+    assert_eq!(mob.piglin_spear_damage(), None);
+    Ok(())
+}

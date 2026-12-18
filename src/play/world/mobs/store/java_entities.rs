@@ -96,7 +96,17 @@ impl JavaTree {
             return Err(invalid("unsupported Java entity"));
         }
         let mut base = fields.clone();
-        let seats = base.remove("Passengers");
+        // A display keeps its Passengers inside the retained record, so
+        // its stack is written back verbatim at the next checkpoint.
+        let display = displays::DisplayKind::from_id(&record.id).is_some();
+        if display {
+            Self::check_display_riders(fields, &record, registry, painting_dimensions, dimension)?;
+        }
+        let seats = if display {
+            None
+        } else {
+            base.remove("Passengers")
+        };
         let id = 1; // Startup assigns runtime IDs before linking the seats.
         let entity = match record.id.as_str() {
             armor_stands::ID => Entity::Stand(ArmorStand::load_java(id, &base, registry)?),
@@ -162,6 +172,35 @@ impl JavaTree {
             }
         }
         Ok(Self { entity, passengers })
+    }
+
+    /// Display riders must themselves be displays in the same chunk; they
+    /// stay inert inside the mount's retained record.
+    fn check_display_riders(
+        fields: &Compound,
+        record: &EntityRecord,
+        registry: &RegistrySnapshot,
+        painting_dimensions: &[[u8; 2]],
+        dimension: crate::level::BuiltinDimension,
+    ) -> io::Result<()> {
+        let Some(seats) = fields.get("Passengers") else {
+            return Ok(());
+        };
+        let Tag::List(seats) = seats else {
+            return Err(invalid("invalid Java passengers"));
+        };
+        for tag in seats {
+            let Tag::Compound(rider) = tag else {
+                return Err(invalid("invalid Java passenger"));
+            };
+            let tree = Self::load(rider, registry, painting_dimensions, dimension)?;
+            if !matches!(tree.entity, Entity::Display(_))
+                || tree.entity.pose().chunk() != record.pose.chunk()
+            {
+                return Err(invalid("unsupported Java passenger"));
+            }
+        }
+        Ok(())
     }
 
     pub(in crate::play::world) fn canonical(&self) -> io::Result<Compound> {
@@ -644,4 +683,47 @@ impl Simulation {
 
 fn neighboring_cells(key: ChunkPos) -> impl Iterator<Item = ChunkPos> {
     (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| ChunkPos::new(key.x + dx, key.z + dz)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(snbt: &str, registry: &RegistrySnapshot) -> io::Result<JavaTree> {
+        let fields = crate::nbt::snbt::compound(snbt).map_err(io::Error::other)?;
+        JavaTree::load(
+            &fields,
+            registry,
+            &[],
+            crate::level::BuiltinDimension::Overworld,
+        )
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn display_entities_retain_display_passengers() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        for mount in ["block_display", "item_display", "text_display"] {
+            let snbt = format!(
+                "{{id:\"minecraft:{mount}\",UUID:[I;0,0,0,1],Pos:[0.5d,64.0d,0.5d],\
+                 Motion:[0.0d,0.0d,0.0d],Rotation:[0.0f,0.0f],\
+                 Passengers:[{{id:\"minecraft:text_display\",UUID:[I;0,0,0,2],\
+                 Pos:[0.5d,64.0d,0.5d],Motion:[0.0d,0.0d,0.0d],Rotation:[0.0f,0.0f],text:\"rider\"}}]}}"
+            );
+            let loaded = tree(&snbt, &registry)?;
+            assert!(loaded.passengers.is_empty());
+            let saved = loaded.canonical()?;
+            let Some(Tag::List(riders)) = saved.get("Passengers") else {
+                panic!("passengers were dropped");
+            };
+            assert_eq!(riders.len(), 1);
+        }
+        // A display cannot carry a mob rider.
+        let mob = "{id:\"minecraft:text_display\",UUID:[I;0,0,0,1],Pos:[0.5d,64.0d,0.5d],\
+                   Motion:[0.0d,0.0d,0.0d],Rotation:[0.0f,0.0f],\
+                   Passengers:[{id:\"minecraft:zombie\",UUID:[I;0,0,0,3],Pos:[0.5d,64.0d,0.5d],\
+                   Motion:[0.0d,0.0d,0.0d],Rotation:[0.0f,0.0f]}]}";
+        assert!(tree(mob, &registry).is_err());
+        Ok(())
+    }
 }

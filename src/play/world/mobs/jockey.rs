@@ -1,7 +1,9 @@
 //! Zombie and spider passengers share the vehicle's ownership and checkpoint.
 //! Resolve existing chickens only in already loaded owner groups.
 use super::*;
+use crate::commands::data::Selector;
 use crate::mobs::SpawnOrigin;
+use crate::play::game::command::{mailbox::harm::Hit as ContactHit, targets::Target};
 use crate::random::RandomSource;
 
 impl Simulation {
@@ -142,4 +144,115 @@ impl Simulation {
         state.insert(mob);
         Ok(body)
     }
+}
+
+fn stab_damage(mob: &Mob, mount: Option<&Mob>, target: [f64; 3]) -> Option<f32> {
+    let from = mob.eyes();
+    let delta: [f64; 3] = std::array::from_fn(|i| target[i] - from[i]);
+    let range = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if !(2.0..=4.5).contains(&range) {
+        return None;
+    }
+    if let Some(damage) = mob.piglin_spear_damage() {
+        return Some(damage);
+    }
+    if !matches!(mob.kind, Kind::Husk | Kind::Zombie)
+        || mob.equipped_item(0)?.id != "minecraft:iron_spear"
+    {
+        return None;
+    }
+    let mount = mount.filter(|m| {
+        m.health > 0. && m.mob_passenger() == Some(mob.id) && mob.brain.mob_mount == Some(m.id)
+    })?;
+    let speed = (0..3).map(|i| mount.pose.motion[i] * delta[i]).sum::<f64>() * 20. / range;
+    let bonus = if mount.kind == Kind::CamelHusk && speed >= 4.6 {
+        (speed * 0.95).floor()
+    } else {
+        0.
+    };
+    Some((5. + mob.effects.attack_damage_modifier() + bonus).max(0.) as f32)
+}
+
+impl Simulation {
+    pub(super) fn spear_contact(
+        &self,
+        chunks: &Chunks,
+        mob: &Mob,
+        group: &[Mob],
+        player: i32,
+        eye: [f64; 3],
+    ) -> Option<ContactHit> {
+        if mob.no_ai
+            || mob.health <= 0.
+            || mob.brain.prey != Some(player)
+            || mob.brain.attack_delay > 0
+        {
+            return None;
+        }
+        let mount = mob
+            .brain
+            .mob_mount
+            .and_then(|id| group.iter().find(|m| m.id == id));
+        let amount = stab_damage(mob, mount, eye)?;
+        if crate::targeting::clear_path(&self.registry, mob.eyes(), eye, |[x, y, z]| {
+            let data = chunks
+                .get(&ChunkPos::new(x >> 4, z >> 4))?
+                .chunk
+                .read()
+                .unwrap();
+            self.registry.block_id(data.block(x, y, z)?)
+        }) != Some(true)
+        {
+            return None;
+        }
+        let mut source = None;
+        Selector::Uuid(mob.uuid).consider(
+            &mut source,
+            eye,
+            mob.pose.pos,
+            mob.id,
+            mob.uuid,
+            mob.kind.id(),
+            None,
+        );
+        let actor = Target {
+            actor: source?,
+            player: None,
+            dimension: self.dimension,
+        };
+        let mut state = self.state.lock().unwrap();
+        let members = state.by_chunk.get_mut(&mob.pose.chunk())?;
+        let current = Arc::make_mut(members).iter_mut().find(|m| {
+            m.id == mob.id
+                && m.uuid == mob.uuid
+                && m.health > 0.
+                && m.brain.attack_delay == 0
+                && m.brain.prey == Some(player)
+        })?;
+        current.brain.attack_delay = 20;
+        Some(ContactHit {
+            kind: "minecraft:spear",
+            amount,
+            kill: false,
+            direct: Some(actor.clone()),
+            cause: Some(actor),
+            at: None,
+        })
+    }
+}
+
+#[test]
+fn mounted_spear_only_adds_forward_camel_speed() -> io::Result<()> {
+    let mut camel = Mob::new(1, Kind::CamelHusk, Default::default(), false)?;
+    let mut rider = Mob::new(2, Kind::Husk, Default::default(), false)?;
+    rider.jockey_spear();
+    assert!(camel.mount_jockey(&mut rider));
+    let mut eye = rider.eyes();
+    eye[2] += 4.;
+    assert_eq!(stab_damage(&rider, Some(&camel), eye), Some(5.));
+    camel.pose.motion[2] = 0.5;
+    assert_eq!(stab_damage(&rider, Some(&camel), eye), Some(14.));
+    eye[2] += 1.;
+    assert_eq!(stab_damage(&rider, Some(&camel), eye), None);
+    Ok(())
 }

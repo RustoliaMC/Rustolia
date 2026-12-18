@@ -195,6 +195,19 @@ impl Player {
         } else {
             6.
         };
+        // Interaction.interact records the clicking player and game time,
+        // then the `response` flag decides whether the hand swings.
+        if let Some(response) = session.world.click_interaction(
+            entity,
+            session.slot.profile_id,
+            false,
+            session.level_time.game_time(),
+        ) {
+            if response {
+                self.swing_interaction(session, offhand, false)?;
+            }
+            return Ok(());
+        }
         if session.world.cushion(session.view.center, entity).is_some() {
             if !shift && self.ride.is_none() && self.sit_cushion(session, entity, eye, reach)? {
                 self.swing_interaction(session, offhand, false)?;

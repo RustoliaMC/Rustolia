@@ -414,6 +414,24 @@ impl Player {
             registry.block_id(&stand)?;
             return Some(stand);
         }
+        if item.id == "minecraft:trial_spawner" {
+            let state = BlockState::new("minecraft:trial_spawner")
+                .with_property("ominous", "false")
+                .with_property("trial_spawner_state", "inactive");
+            registry.block_id(&state)?;
+            return Some(state);
+        }
+        if item.id == crate::chunk::vault::ID {
+            // VaultBlock faces the player, like a furnace.
+            let heading = (self.pose.rotation[0] * 4. / 360. + 0.5).floor() as i32 & 3;
+            let facing = ["north", "east", "south", "west"][heading as usize];
+            let state = BlockState::new(crate::chunk::vault::ID)
+                .with_property("facing", facing)
+                .with_property("ominous", "false")
+                .with_property("vault_state", "inactive");
+            registry.block_id(&state)?;
+            return Some(state);
+        }
         if matches!(
             item.id.as_str(),
             "minecraft:enchanting_table" | "minecraft:cauldron" | "minecraft:spawner"
@@ -663,6 +681,10 @@ impl Player {
         let snow_bucket = item.id == "minecraft:powder_snow_bucket";
         let sculk = item.id == crate::play::world::SHRIEKER;
         let spawner = item.id == "minecraft:spawner";
+        let trial = matches!(
+            item.id.as_str(),
+            "minecraft:trial_spawner" | crate::chunk::vault::ID
+        );
         let sign = crate::chunk::Sign::entity_id(&item.id).is_some();
         let banner = crate::player_data::is_banner(&item.id);
         let pot = item.id == crate::chunk::pot::ID;
@@ -700,6 +722,7 @@ impl Player {
             || item.id == redstone::sulfur::ID
             || conduit
             || spawner
+            || trial
             || sensor
             || banner
             || pot

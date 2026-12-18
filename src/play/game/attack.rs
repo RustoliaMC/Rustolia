@@ -470,6 +470,19 @@ impl Player {
         eye[1] += self.geometry().eye();
         let range = attack_range(self.abilities.mode == GameMode::Creative);
         let reach = self.command_value(crate::attributes::Key::EntityRange, range - 3.) + 3.;
+        // Interaction.skipAttackInteraction records the attacking player and
+        // game time; `response` decides whether the hand swings.
+        if let Some(response) = session.world.click_interaction(
+            entity,
+            session.slot.profile_id,
+            true,
+            session.level_time.game_time(),
+        ) {
+            if response {
+                self.swing_interaction(session, false, true)?;
+            }
+            return Ok(());
+        }
         // BlockAttachedEntity.skipAttackInteraction handles a player's hit
         // even at zero strength, before ordinary melee damage and wear.
         if session.world.attack_cushion(
