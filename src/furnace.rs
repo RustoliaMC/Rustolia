@@ -317,6 +317,13 @@ impl Furnace {
     pub fn is_lit(&self) -> bool {
         self.lit_remaining > 0
     }
+    pub(crate) fn normalize_java_timers(&mut self) {
+        self.lit_total = self.lit_total.max(self.lit_remaining);
+        if self.cooking >= self.cooking_total {
+            self.cooking = 0;
+        }
+    }
+
     pub fn recipes_used(&self) -> &BTreeMap<String, i32> {
         &self.used
     }

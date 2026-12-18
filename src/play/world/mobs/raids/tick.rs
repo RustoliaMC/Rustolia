@@ -117,7 +117,7 @@ impl Raid {
         }
         self.active = chunks
             .get(&cell(self.center))
-            .is_some_and(|c| c.editable && !c.copied);
+            .is_some_and(|c| sim.gameplay_editable(c));
         if sim.difficulty() == Difficulty::Peaceful {
             self.stop(sim, chunks, live, "PEACE");
             return Ok(());
@@ -159,10 +159,9 @@ impl Raid {
                 return Ok(());
             }
             if self.cooldown > 0 {
-                if self
-                    .spawn
-                    .map_or(self.cooldown % 5 == 0, |p| !self.ticking(chunks, live, p))
-                {
+                if self.spawn.map_or(self.cooldown % 5 == 0, |p| {
+                    !self.ticking(sim, chunks, live, p)
+                }) {
                     self.spawn = self.find_spawn(sim, chunks, live, &sites, 8)?;
                 }
                 self.cooldown -= 1;
@@ -171,7 +170,10 @@ impl Raid {
                     return Ok(());
                 }
             }
-            let mut pos = self.spawn.take().filter(|&p| self.ticking(chunks, live, p));
+            let mut pos = self
+                .spawn
+                .take()
+                .filter(|&p| self.ticking(sim, chunks, live, p));
             for _ in 0..6 {
                 if pos.is_some() {
                     break;

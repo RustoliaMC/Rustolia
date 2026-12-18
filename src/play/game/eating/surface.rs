@@ -19,7 +19,7 @@ impl Player {
         if self.waiting
             || self.has_transient_items()
             || self.life.active.is_some()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || !self.abilities.mode.may_build()
             || crate::drops::stack_limit(item, registry).is_err()
         {

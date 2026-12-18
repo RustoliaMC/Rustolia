@@ -52,7 +52,7 @@ impl ArmorStand {
                 if key != self.pose.chunk()
                     && (!live.owns(key)
                         || !chunks.get(&key).is_some_and(|loaded| {
-                            loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+                            sim.gameplay_editable(loaded) && loaded.writing.strong_count() == 0
                         }))
                 {
                     return Ok([0.; 3]);
@@ -153,7 +153,7 @@ impl Simulation {
         };
         let key = ChunkPos::new(x >> 4, z >> 4);
         if !self.dimension.build_range().contains(&y)
-            || chunks.get(&key).is_none_or(|c| !c.editable || c.copied)
+            || chunks.get(&key).is_none_or(|c| !self.gameplay_editable(c))
         {
             return Ok(None);
         }
@@ -196,7 +196,7 @@ impl Simulation {
             if !live.owns(key)
                 || chunks
                     .get(&key)
-                    .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
+                    .is_none_or(|c| !self.gameplay_editable(c) || c.writing.strong_count() != 0)
                 || live
                     .tick_readiness(key)
                     .is_none_or(|s| s.status != FullChunkStatus::EntityTicking)

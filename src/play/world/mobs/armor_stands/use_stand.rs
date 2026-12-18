@@ -287,7 +287,7 @@ impl World {
                 Some(stand.uuid)
             }
         };
-        if self.copied() || self.ground.get().is_none() {
+        if (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
             return Ok(Denied);
         }
         let simulation = self.mobs.clone();
@@ -362,7 +362,7 @@ impl World {
             let key = stand.pose.chunk();
             let cell = stand.pose.pos.map(|v| v.floor() as i32);
             if !live.owns(key)
-                || chunks.get(&key).is_none_or(|c| !c.editable || c.copied)
+                || chunks.get(&key).is_none_or(|c| !sim.gameplay_editable(c))
                 || protection
                     .as_ref()
                     .is_some_and(|p| p.applies(cell, profile))

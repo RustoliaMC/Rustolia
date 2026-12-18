@@ -16,7 +16,7 @@ impl Player {
             || self.waiting
             || self.has_transient_items()
             || self.life.active.is_some()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || crate::menu::metadata(session.registry, item).is_err()
         {
             self.force_held_slot(session, slot)?;

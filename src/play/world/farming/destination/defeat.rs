@@ -28,7 +28,7 @@ impl World {
     ) -> io::Result<bool> {
         if TickWorld::is_worker()
             || self.dimension() != BuiltinDimension::End
-            || self.copied()
+            || (self.copied() && !self.in_place_java())
             || !matches!(anchor, [0, 1..=252, 0])
             || index.is_some_and(|i| !(0..20).contains(&i))
         {
@@ -222,7 +222,7 @@ impl World {
         anchor: Pos,
         active: bool,
     ) -> io::Result<bool> {
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || self.dimension() != BuiltinDimension::End
             || !matches!(anchor, [0, 1..=252, 0])
         {

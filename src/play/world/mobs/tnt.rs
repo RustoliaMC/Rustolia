@@ -247,8 +247,7 @@ impl Simulation {
             }
             for (&key, loaded) in chunks.iter() {
                 if let Some(group) = all.get(&key)
-                    && loaded.editable
-                    && !loaded.copied
+                    && self.gameplay_editable(loaded)
                     && loaded.writing.strong_count() == 0
                     && live.owns(key)
                     && live
@@ -294,8 +293,7 @@ impl Simulation {
                     chunks
                         .iter()
                         .filter(|(p, l)| {
-                            l.editable
-                                && !l.copied
+                            self.gameplay_editable(l)
                                 && l.writing.strong_count() == 0
                                 && live.owns(**p)
                         })

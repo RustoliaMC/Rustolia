@@ -8,7 +8,10 @@ impl Player {
         old: Pose,
         distance: f64,
     ) -> Option<[i32; 3]> {
-        if !self.pose.grounded || distance <= 0.5 || session.world.copied() {
+        if !self.pose.grounded
+            || distance <= 0.5
+            || (session.world.copied() && !session.world.in_place_java())
+        {
             return None;
         }
         let body = self.geometry().body(self.pose.pos);
@@ -66,7 +69,7 @@ impl Player {
                 || !self.client_load.ready()
                 || self.confirmed.is_none()
                 || self.abilities.mode == GameMode::Spectator
-                || session.world.copied()
+                || (session.world.copied() && !session.world.in_place_java())
             {
                 continue;
             }

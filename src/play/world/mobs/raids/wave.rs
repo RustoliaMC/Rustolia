@@ -32,11 +32,17 @@ impl Raid {
         }
     }
 
-    pub(super) fn ticking(&self, chunks: &Chunks, live: &TickWorld, pos: Pos) -> bool {
+    pub(super) fn ticking(
+        &self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        live: &TickWorld,
+        pos: Pos,
+    ) -> bool {
         let key = cell(pos);
         chunks
             .get(&key)
-            .is_some_and(|loaded| loaded.editable && !loaded.copied)
+            .is_some_and(|loaded| sim.gameplay_editable(loaded))
             && live.owns(key)
             && live
                 .chunk_state(key)
@@ -63,7 +69,7 @@ impl Raid {
             let x = self.center[0] + offset(cos);
             let z = self.center[2] + offset(sin);
             let key = ChunkPos::new(x >> 4, z >> 4);
-            if !self.ticking(chunks, live, [x, 0, z]) {
+            if !self.ticking(sim, chunks, live, [x, 0, z]) {
                 continue;
             }
             let loaded = &chunks[&key];

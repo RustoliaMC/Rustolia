@@ -269,6 +269,9 @@ pub(super) struct Population {
 }
 
 pub(super) struct Simulation {
+    in_place_java: bool,
+    treasure: Arc<treasure::Treasure>,
+    vaults_enabled: bool,
     pub(super) dimension: crate::level::BuiltinDimension,
     pub(super) border: Arc<super::border::Live>,
     pub(super) registry: Arc<RegistrySnapshot>,
@@ -496,6 +499,10 @@ impl Mob {
 }
 
 impl Simulation {
+    fn gameplay_editable(&self, loaded: &Loaded) -> bool {
+        loaded.editable && (!loaded.copied || self.in_place_java)
+    }
+
     pub(super) fn configure_projectiles(&self, settings: &crate::config::Projectiles) {
         *self.projectiles.write().unwrap() = Arc::new(thrown::Loading::new(settings));
     }
@@ -3161,6 +3168,22 @@ impl World {
         })?
     }
 
+    fn mounted_spawn_chunk_editable(&self, pos: ChunkPos) -> io::Result<bool> {
+        if !self.in_place_java() {
+            return Ok(true);
+        }
+        if !self
+            .ground
+            .get()
+            .is_some_and(|ground| ground.writable_entities(pos))
+        {
+            return Ok(false);
+        }
+        self.call(pos, move |chunks| {
+            chunks.get(&pos).is_some_and(|loaded| loaded.editable)
+        })
+    }
+
     pub(in crate::play) fn install_mobs(
         &self,
         directory: &Path,
@@ -3175,6 +3198,9 @@ impl World {
         }
         let dimension = self.dimension();
         let mut sim = Simulation {
+            in_place_java: mounted,
+            treasure: self.treasure.clone(),
+            vaults_enabled: self.enchanting.is_some(),
             natural_spawn_pass: Mutex::new(()),
             spawn_limits: self.spawn_limits.clone().unwrap_or_else(|| {
                 Arc::new(crate::play::limits::WorldLimits::new(

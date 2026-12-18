@@ -16,6 +16,7 @@ impl World {
     ) -> io::Result<Option<bool>> {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let center = view.center;
+        let in_place_java = self.in_place_java();
         let id = slot.id;
         if !visible(center, key)
             || *state.name() != ID
@@ -32,10 +33,9 @@ impl World {
         let dirty = self.dirty.clone();
         let treasure = self.treasure.clone();
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
-            let Some(loaded) = chunks
-                .get_mut(&key)
-                .filter(|l| l.editable && !l.copied && l.writing.strong_count() == 0)
-            else {
+            let Some(loaded) = chunks.get_mut(&key).filter(|l| {
+                l.editable && (!l.copied || in_place_java) && l.writing.strong_count() == 0
+            }) else {
                 return claim.respond(None);
             };
             let Some(players) = loaded.effects.recipients.get() else {

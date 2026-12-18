@@ -74,7 +74,7 @@ impl Player {
             || !self.abilities.mode.may_build()
             || !self.in_reach(against)
             || session.spawn_protected(against)
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
         {
             self.force_held_slot(session, index)?;
             return Ok(false);
@@ -182,7 +182,7 @@ impl Player {
             || self.life.active.is_some()
             || !self.abilities.mode.may_build()
             || session.spawn_protected(hit.pos)
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || crate::menu::metadata(session.registry, stack).is_err()
         {
             self.force_held_slot(session, index)?;

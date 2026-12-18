@@ -175,7 +175,7 @@ pub(super) fn placement(
                     .with_property("powered", "false")
             }
         } else if crate::chunk::WoodenShelf::named(item) {
-            if session.world.copied() {
+            if session.world.copied() && !session.world.in_place_java() {
                 return None;
             }
             let face = redstone::gate::heading(rotation[0]) ^ 1;
@@ -214,7 +214,7 @@ pub(super) fn placement(
                 |p| session.view.block(p),
             )
         } else if matches!(item, redstone::tripwire::STRING | redstone::tripwire::HOOK) {
-            if session.world.copied() {
+            if session.world.copied() && !session.world.in_place_java() {
                 return None;
             }
             redstone::tripwire::placement(
@@ -226,12 +226,12 @@ pub(super) fn placement(
                 |at| registry.block_id(&session.view.block(at)?),
             )?
         } else if redstone::piston::base(item) {
-            if session.world.copied() {
+            if session.world.copied() && !session.world.in_place_java() {
                 return None;
             }
             redstone::piston::placed(item, rotation)
         } else if redstone::rail::rail(item) {
-            if session.world.copied() {
+            if session.world.copied() && !session.world.in_place_java() {
                 return None;
             }
             redstone::rail::placement(item, rotation[0], wet)

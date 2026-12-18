@@ -33,11 +33,15 @@ impl Wear {
         chunks: &Chunks,
         live: &TickWorld,
     ) -> io::Result<Option<Arc<ChunkData>>> {
+        let in_place_java = sim
+            .circuit
+            .upgrade()
+            .is_some_and(|circuit| circuit.get().is_some_and(|power| power.in_place_java));
         for key in [cell(self.pos), cell(offset(self.pos, self.face))] {
             if !live.owns(key)
-                || chunks
-                    .get(&key)
-                    .is_none_or(|l| l.copied || !l.editable || l.writing.strong_count() != 0)
+                || chunks.get(&key).is_none_or(|l| {
+                    (l.copied && !in_place_java) || !l.editable || l.writing.strong_count() != 0
+                })
             {
                 return Ok(None);
             }

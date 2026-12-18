@@ -53,7 +53,7 @@ impl Player {
             || self.dead()
             || self.life.active.is_some()
             || self.has_transient_items()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || self.abilities.mode == GameMode::Spectator
             || self.inventory[slot].as_ref().is_none_or(|s| {
                 s.id != "minecraft:brush"

@@ -43,6 +43,13 @@ pub(crate) fn potion_name(
     Some(name)
 }
 
+impl BrewingStand {
+    pub(crate) fn normalize_java_timers(&mut self) {
+        self.data[2] = self.data[2].max(self.data[0]);
+        self.data[3] = self.data[3].max(self.data[1]);
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Effect {

@@ -67,7 +67,7 @@ impl Player {
         };
         if self.dead()
             || self.has_transient_items()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || self.life.active.is_some()
             || (shears && meta.max_damage == 0)
         {

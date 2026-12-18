@@ -88,7 +88,7 @@ impl Simulation {
         }
         let Some(loaded) = chunks
             .get(&key)
-            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .filter(|c| self.gameplay_editable(c) && c.writing.strong_count() == 0)
         else {
             return Ok(None);
         };

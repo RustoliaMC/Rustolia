@@ -57,6 +57,24 @@ fn column(blocks: impl Iterator<Item = Beam>) -> Beam {
     result
 }
 
+impl World {
+    pub(in crate::play) fn mounted_machine_snapshot(
+        &self,
+        view: &View,
+        pos: [i32; 3],
+    ) -> io::Result<Option<Arc<ChunkData>>> {
+        let key = ChunkPos::new(pos[0] >> 4, pos[2] >> 4);
+        if !self.in_place_java() || view.chunk(key).is_none() {
+            return Ok(None);
+        }
+        self.call(view.center, move |chunks| {
+            let loaded = chunks.get(&key)?;
+            (loaded.editable && loaded.writing.strong_count() == 0)
+                .then(|| loaded.chunk.read().unwrap().clone())
+        })
+    }
+}
+
 pub(super) fn tick(
     power: &circuit::Simulation,
     chunks: &mut Chunks,
@@ -67,20 +85,25 @@ pub(super) fn tick(
 ) -> io::Result<()> {
     // Keep one conduit pulse and one mob damage transaction per clock.
     if time % 80 == 0 {
-        tinted(chunks, live, sim)?;
+        tinted(power, chunks, live, sim)?;
     }
     power.tick_conduits(chunks, live, sim, ground, time)
 }
 
 // Light opacity makes tinted glass opaque to the incremental circuit
 // scanner. Only take over beams which that scanner cannot service.
-fn tinted(chunks: &mut Chunks, live: &TickWorld, sim: &mobs::Simulation) -> io::Result<()> {
+fn tinted(
+    power: &circuit::Simulation,
+    chunks: &mut Chunks,
+    live: &TickWorld,
+    sim: &mobs::Simulation,
+) -> io::Result<()> {
     let bounds = sim.dimension.build_range();
     let mut due = Vec::new();
     for (&key, loaded) in chunks.iter() {
         if !live.owns(key)
             || !loaded.editable
-            || loaded.copied
+            || !power.allows_chunk(loaded)
             || loaded.writing.strong_count() != 0
             || !live.tick_readiness(key).is_some_and(|s| {
                 matches!(

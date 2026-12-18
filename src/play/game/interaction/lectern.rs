@@ -32,7 +32,7 @@ impl Player {
         let mut book = stack.clone();
         book.count = 1;
         if !self.abilities.mode.may_build()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || self.has_transient_items()
             || crate::menu::metadata(session.registry, stack).is_err()
             || !session

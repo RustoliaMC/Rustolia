@@ -136,7 +136,7 @@ impl World {
     /// first active player submits the scan, and deferred scans can retry.
     pub(in crate::play) fn ensure_end_fight(&self, [x, y, z]: [f64; 3]) -> io::Result<()> {
         if self.dimension() != BuiltinDimension::End
-            || self.copied()
+            || (self.copied() && !self.in_place_java())
             || TickWorld::is_worker()
             || ![x, y, z].into_iter().all(f64::is_finite)
             || x * x + (y - 128.) * (y - 128.) + z * z > 192. * 192.

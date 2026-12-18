@@ -11,8 +11,8 @@ fn cell([x, _, z]: Pos) -> ChunkPos {
 fn center(p: Pos) -> [f64; 3] {
     p.map(|n| f64::from(n) + 0.5)
 }
-fn available(l: &Loaded) -> bool {
-    l.editable && !l.copied && l.writing.strong_count() == 0
+fn available(sim: &Simulation, l: &Loaded) -> bool {
+    sim.gameplay_editable(l) && l.writing.strong_count() == 0
 }
 fn active(c: &ChunkData, [x, y, z]: Pos, expected: bool) -> bool {
     c.block(x, y, z).is_some_and(|s| {
@@ -29,7 +29,10 @@ impl World {
         actor: &roster::Slot,
         pos: Pos,
     ) -> io::Result<()> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(());
         }
         let simulation = self.mobs.clone();
@@ -39,7 +42,7 @@ impl World {
             let sim = simulation.get().unwrap();
             if let Some(chunk) = chunks
                 .get(&cell(pos))
-                .filter(|c| available(c) && live.owns(cell(pos)))
+                .filter(|c| available(sim, c) && live.owns(cell(pos)))
                 .map(|c| c.chunk.read().unwrap().clone())
                 && active(&chunk, pos, false)
                 && sim.plate_events.as_ref().is_none_or(|callback| {
@@ -76,7 +79,9 @@ impl Simulation {
         for cx in (x - 8) >> 4..=(x + 8) >> 4 {
             for cz in (z - 8) >> 4..=(z + 8) >> 4 {
                 let key = ChunkPos::new(cx, cz);
-                let Some(loaded) = chunks.get(&key).filter(|l| available(l) && live.owns(key))
+                let Some(loaded) = chunks
+                    .get(&key)
+                    .filter(|l| available(self, l) && live.owns(key))
                 else {
                     continue;
                 };
@@ -122,7 +127,7 @@ impl Simulation {
     ) -> io::Result<()> {
         let mut arrivals = Vec::new();
         for &key in keys {
-            let Some(loaded) = chunks.get_mut(&key).filter(|l| available(l)) else {
+            let Some(loaded) = chunks.get_mut(&key).filter(|l| available(self, l)) else {
                 continue;
             };
             if loaded.circuit.shriekers.is_none() {
@@ -183,7 +188,7 @@ impl Simulation {
         };
         let Some(loaded) = chunks
             .get_mut(&key)
-            .filter(|l| available(l) && live.owns(key))
+            .filter(|l| available(self, l) && live.owns(key))
         else {
             return Ok(());
         };
@@ -242,7 +247,7 @@ impl Simulation {
         let key = cell(pos);
         let Some(loaded) = chunks
             .get_mut(&key)
-            .filter(|l| available(l) && live.owns(key))
+            .filter(|l| available(self, l) && live.owns(key))
         else {
             return Ok(());
         };
@@ -320,7 +325,10 @@ impl Simulation {
             {
                 continue;
             }
-            let Some(loaded) = chunks.get(&key).filter(|l| available(l) && live.owns(key)) else {
+            let Some(loaded) = chunks
+                .get(&key)
+                .filter(|l| available(self, l) && live.owns(key))
+            else {
                 continue;
             };
             let base = loaded.chunk.read().unwrap().clone();

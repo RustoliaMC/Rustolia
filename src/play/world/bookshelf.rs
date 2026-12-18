@@ -26,6 +26,7 @@ impl World {
     ) -> io::Result<bool> {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let center = view.center;
+        let in_place_java = self.in_place_java();
         let (id, uuid) = (slot.id, slot.profile_id);
         if !visible(center, key)
             || !self.supports_chests()
@@ -43,10 +44,9 @@ impl World {
         let dirty = self.dirty.clone();
         let power = self.circuit.clone();
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
-            let Some(loaded) = chunks
-                .get(&key)
-                .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
-            else {
+            let Some(loaded) = chunks.get(&key).filter(|c| {
+                c.editable && (!c.copied || in_place_java) && c.writing.strong_count() == 0
+            }) else {
                 return claim.respond(false);
             };
             let Some(players) = loaded.effects.recipients.get() else {

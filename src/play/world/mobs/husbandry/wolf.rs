@@ -85,7 +85,10 @@ impl World {
         action: Option<AnimalAction>,
         offhand: bool,
     ) -> io::Result<Option<PetReply>> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(None);
         }
         let simulation = self.mobs.clone();
@@ -111,7 +114,7 @@ impl World {
                 return claim.respond(None);
             };
             if !live.owns(pos)
-                || chunks[&pos].copied
+                || !sim.gameplay_editable(&chunks[&pos])
                 || !matches!(
                     mob.kind,
                     Kind::Wolf | Kind::Cat | Kind::Ocelot | Kind::Parrot | Kind::Panda

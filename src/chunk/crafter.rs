@@ -50,22 +50,10 @@ impl Crafter {
     }
 
     fn read(fields: &Compound, registry: &RegistrySnapshot) -> io::Result<Self> {
-        if fields
+        if ["Lock", "lock", "LootTable", "LootTableSeed"]
             .iter()
-            .any(|(key, value)| match key.to_string_lossy().as_str() {
-                "id"
-                | "x"
-                | "y"
-                | "z"
-                | "Items"
-                | "triggered"
-                | "disabled_slots"
-                | "crafting_ticks_remaining" => false,
-                "keepPacked" => !matches!(value, Tag::Byte(0)),
-                "CustomName" => super::filled::label(fields).is_err(),
-                "components" => !matches!(value,Tag::Compound(fields) if fields.is_empty()),
-                _ => true,
-            })
+            .any(|key| fields.get(key).is_some())
+            || !matches!(fields.get("keepPacked"), None | Some(Tag::Byte(0)))
         {
             return Err(invalid("unsupported crafter data"));
         }
@@ -79,7 +67,7 @@ impl Crafter {
             slots,
             ticks: match fields.get("crafting_ticks_remaining") {
                 None => 0,
-                Some(&Tag::Int(n)) if n >= 0 => n,
+                Some(&Tag::Int(n)) => n.max(0),
                 _ => return Err(invalid("invalid crafter animation")),
             },
             triggered: match fields.get("triggered") {

@@ -115,8 +115,7 @@ impl Painting {
             let key = ChunkPos::new(x >> 4, z >> 4);
             let loaded = chunks.get(&key)?;
             if !live.owns(key)
-                || loaded.copied
-                || !loaded.editable
+                || !sim.gameplay_editable(loaded)
                 || loaded.writing.strong_count() != 0
             {
                 return None;
@@ -210,7 +209,7 @@ impl World {
         let Some(sim) = simulation.get() else {
             return Ok(FrameResult::Denied);
         };
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || !(2..=5).contains(&face)
             || item.id != Item::PAINTING
             || !self.dimension().build_range().contains(&pos[1])
@@ -344,7 +343,7 @@ impl Simulation {
         if self.paintings.lock().unwrap().is_empty() {
             return Ok(());
         }
-        let active = decorations::active_chunks(chunks, live);
+        let active = decorations::active_chunks(self, chunks, live);
         let candidates = {
             let mut paintings = self.paintings.lock().unwrap();
             paintings

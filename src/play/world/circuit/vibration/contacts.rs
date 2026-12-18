@@ -145,7 +145,7 @@ impl Simulation {
             return;
         };
         let name = state.name.as_str();
-        if on_sensor && writable(loaded) && self.listens(chunks, under, name, 1) {
+        if on_sensor && self.sensor_writable(loaded) && self.listens(chunks, under, name, 1) {
             self.step_on(chunks, sim, under, pos, &source);
         }
         let climb = matches!(

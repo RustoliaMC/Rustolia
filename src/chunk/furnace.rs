@@ -3,7 +3,7 @@ use crate::furnace::{Furnace, FurnaceKind, Furnaces};
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
-use std::io;
+use std::{borrow::Cow, io};
 
 fn missing() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "missing furnace entity")
@@ -17,6 +17,18 @@ pub(super) fn complete_record(root: &Compound, known: &Compound) -> bool {
         && known
             .iter()
             .all(|(key, value)| root.get_utf16(key.as_utf16()) == Some(value))
+}
+
+// Java may omit an empty Items list. Copy admission still compares the
+// original record against the full encoded inventory.
+pub(super) fn machine_inventory(root: &Compound) -> Cow<'_, Compound> {
+    if root.get("Items").is_some() {
+        Cow::Borrowed(root)
+    } else {
+        let mut fields = root.clone();
+        fields.insert("Items", Tag::List(Vec::new()));
+        Cow::Owned(fields)
+    }
 }
 
 impl ChunkData {
@@ -123,6 +135,22 @@ impl ChunkData {
         if !allow_label && root.get("CustomName").is_some() {
             return None;
         }
+        if let Some(properties) = state.properties() {
+            let pairs: Vec<_> = properties
+                .iter()
+                .map(|(key, value)| {
+                    let Tag::String(value) = value else {
+                        return None;
+                    };
+                    Some((key.to_string_lossy(), value.to_string_lossy()))
+                })
+                .collect::<Option<_>>()?;
+            let pairs: Vec<_> = pairs
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str()))
+                .collect();
+            registry.block_state_id(&state.name().to_string_lossy(), &pairs)?;
+        }
         let fields = super::filled::inventory_fields(root).ok()?;
         let furnace = Furnace::from_nbt(&fields, registry).ok()?;
         let lit = if furnace.is_lit() { "true" } else { "false" };
@@ -176,7 +204,7 @@ impl ChunkData {
                 return Err(invalid("invalid block entity position"));
             };
             if [bx, by, bz] == [x, y, z] {
-                let value = Furnace::from_nbt(root, registry)?;
+                let value = Furnace::from_nbt(&machine_inventory(root), registry)?;
                 if value.kind() != kind || previous.replace((index, value)).is_some() {
                     return Err(invalid("duplicate or conflicting furnace entity"));
                 }

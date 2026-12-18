@@ -71,8 +71,7 @@ impl Simulation {
         let Some(loaded) = chunks.get(&key) else {
             return Ok(None);
         };
-        if !loaded.editable
-            || loaded.copied
+        if !self.gameplay_editable(loaded)
             || loaded.writing.strong_count() != 0
             || !self.clock.rules().tnt_explodes
             || self.owner.upgrade().is_none_or(|live| !live.owns(key))
@@ -177,7 +176,7 @@ impl World {
         let center = view.center;
         let (player, uuid) = (slot.id, slot.profile_id);
         if !visible(center, cell(pos))
-            || self.copied()
+            || (self.copied() && !self.in_place_java())
             || self.ground.get().is_none()
             || !Arc::ptr_eq(&self.live, &view.window.live)
             || self.dimension() != slot.dimension()
@@ -259,7 +258,7 @@ impl Simulation {
         }
         let Some(loaded) = chunks
             .get(&key)
-            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .filter(|c| self.gameplay_editable(c) && c.writing.strong_count() == 0)
         else {
             return Ok(None);
         };

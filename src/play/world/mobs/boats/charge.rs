@@ -177,10 +177,9 @@ impl Boat {
         pending: &mut Vec<([f64; 3], BlastSource)>,
     ) -> io::Result<bool> {
         let key = self.pose.chunk();
-        let Some(loaded) = chunks
-            .get(&key)
-            .filter(|l| l.editable && !l.copied && l.writing.strong_count() == 0 && live.owns(key))
-        else {
+        let Some(loaded) = chunks.get(&key).filter(|l| {
+            sim.gameplay_editable(l) && l.writing.strong_count() == 0 && live.owns(key)
+        }) else {
             return Ok(true);
         };
         let data = loaded.chunk.read().unwrap().clone();
@@ -279,7 +278,7 @@ impl Simulation {
                 live.owns(*key)
                     && chunks
                         .get(key)
-                        .is_some_and(|l| l.editable && !l.copied && l.writing.strong_count() == 0)
+                        .is_some_and(|l| self.gameplay_editable(l) && l.writing.strong_count() == 0)
             })
             .filter_map(|key| groups.get(&key))
             .flatten()
@@ -300,10 +299,9 @@ impl Simulation {
         pending: &mut Vec<([f64; 3], BlastSource)>,
     ) -> io::Result<bool> {
         let key = cart.pose.chunk();
-        let Some(cell) = chunks
-            .get(&key)
-            .filter(|l| live.owns(key) && l.editable && !l.copied && l.writing.strong_count() == 0)
-        else {
+        let Some(cell) = chunks.get(&key).filter(|l| {
+            live.owns(key) && self.gameplay_editable(l) && l.writing.strong_count() == 0
+        }) else {
             return Ok(false);
         };
         let data = cell.chunk.read().unwrap().clone();

@@ -27,7 +27,7 @@ impl Player {
         let Ok(mut lectern) = snapshot.lectern(x, y, z, session.registry) else {
             return Ok(false);
         };
-        if session.world.copied() {
+        if session.world.copied() && !session.world.in_place_java() {
             // Copied NBT remains untouched when a saved blank opens at -1.
             lectern.set_page(lectern.page);
         }
@@ -112,7 +112,7 @@ impl Player {
             return Ok(());
         }
         let [x, y, z] = screen.pos;
-        let current = if session.world.copied() {
+        let current = if session.world.copied() && !session.world.in_place_java() {
             snapshot.copied_lectern(screen.pos, session.registry)
         } else {
             snapshot.lectern(x, y, z, session.registry).ok()
@@ -149,7 +149,9 @@ impl Player {
         button: u32,
     ) -> io::Result<()> {
         if !matches!(button, 1..=3 | 100..=0x7fff_ffff)
-            || (button == 3 && (session.world.copied() || !self.abilities.mode.may_build()))
+            || (button == 3
+                && ((session.world.copied() && !session.world.in_place_java())
+                    || !self.abilities.mode.may_build()))
         {
             return Ok(());
         }

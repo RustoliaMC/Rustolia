@@ -15,8 +15,10 @@ impl Cooking {
         chunk: &ChunkData,
         registry: &RegistrySnapshot,
         copied: bool,
+        in_place_java: bool,
     ) -> io::Result<Vec<([i32; 3], Furnace)>> {
         let mut found = Vec::new();
+        let donor = copied && !in_place_java;
         let entities = match chunk.block_entities() {
             Ok(entities) => entities,
             Err(_) if copied => return Ok(found),
@@ -39,13 +41,22 @@ impl Cooking {
                 return Err(invalid("furnace lacks coordinates"));
             };
             let pos = [x, y, z];
-            let furnace = if copied {
+            let furnace = if donor {
                 let Some(furnace) = chunk.copied_furnace(pos, registry, &self.tables) else {
                     continue;
                 };
                 furnace
             } else {
-                chunk.furnace(x, y, z, registry)?
+                match chunk.furnace(x, y, z, registry) {
+                    Ok(mut furnace) => {
+                        if in_place_java {
+                            furnace.normalize_java_timers();
+                        }
+                        furnace
+                    }
+                    Err(_) if in_place_java => continue,
+                    Err(error) => return Err(error),
+                }
             };
             found.push((pos, furnace));
         }
@@ -77,6 +88,7 @@ impl Cooking {
                     &loaded.chunk.read().unwrap(),
                     &ground.registry,
                     loaded.copied,
+                    ground.in_place_java,
                 )?,
             };
             let mut changed = false;
@@ -86,13 +98,27 @@ impl Cooking {
                 let [x, y, z] = *pos;
                 let before = furnace.data();
                 let step = furnace.tick(&self.tables);
-                if step.slots_changed || step.lit_changed || furnace.data() != before {
+                let lit = if furnace.is_lit() { "true" } else { "false" };
+                let reconcile_lit = ground.in_place_java
+                    && loaded
+                        .chunk
+                        .read()
+                        .unwrap()
+                        .block(x, y, z)
+                        .is_some_and(|state| {
+                            state.property("lit").is_some_and(|flag| *flag == "true")
+                                != furnace.is_lit()
+                        });
+                if step.slots_changed
+                    || step.lit_changed
+                    || reconcile_lit
+                    || furnace.data() != before
+                {
                     changed = true;
                     let mut published = loaded.chunk.write().unwrap();
                     let data = Arc::make_mut(&mut published);
                     data.set_furnace(x, y, z, furnace, &ground.registry)?;
-                    if step.lit_changed {
-                        let lit = if furnace.is_lit() { "true" } else { "false" };
+                    if step.lit_changed || reconcile_lit {
                         let current = data
                             .block(x, y, z)
                             .ok_or_else(|| invalid("missing furnace"))?;

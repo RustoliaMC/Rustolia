@@ -12,7 +12,10 @@ impl World {
         slot: &roster::Slot,
         id: i32,
     ) -> io::Result<Option<bool>> {
-        if self.copied() || self.mobs.get().is_none() || self.ground.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.mobs.get().is_none()
+            || self.ground.get().is_none()
+        {
             return Ok(None);
         }
         let center = view.center;
@@ -30,7 +33,7 @@ impl World {
                 return claim.respond(None);
             };
             if mob.kind != Kind::ZombieVillager
-                || chunks[&pos].copied
+                || (chunks[&pos].copied && !sim.in_place_java)
                 || !live.owns(pos)
                 || sim.players.shot_player(player, &live) != Some(uuid)
             {

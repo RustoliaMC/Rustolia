@@ -18,7 +18,8 @@ impl Player {
         entity: i32,
         extra: f64,
     ) -> Option<(Arc<Vec<Mob>>, usize)> {
-        if session.world.copied() || self.waiting || self.dead() {
+        if (session.world.copied() && !session.world.in_place_java()) || self.waiting || self.dead()
+        {
             return None;
         }
         let mut eye = self.pose.pos;

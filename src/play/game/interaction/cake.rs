@@ -59,7 +59,7 @@ impl Player {
         if self.dead()
             || self.has_transient_items()
             || self.menus.active.id() != 0
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
         {
             self.force_held_slot(session, slot)?;
             self.life.sent = None;

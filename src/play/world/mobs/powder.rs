@@ -43,8 +43,7 @@ impl Simulation {
         };
         if !live.owns(key)
             || !(-64..320).contains(&y)
-            || !loaded.editable
-            || loaded.copied
+            || !self.gameplay_editable(loaded)
             || loaded.writing.strong_count() != 0
         {
             return Ok(false);

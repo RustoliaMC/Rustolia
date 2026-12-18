@@ -59,7 +59,7 @@ impl World {
         feet: Point,
     ) -> io::Result<()> {
         if self.dimension() != BuiltinDimension::End
-            || self.copied()
+            || (self.copied() && !self.in_place_java())
             || !feet.into_iter().all(f64::is_finite)
             || distance(feet, [0., 128., 0.]) > 192. * 192.
         {

@@ -14,7 +14,7 @@ impl Player {
         else {
             return Ok(false);
         };
-        if !session.world.copied()
+        if (!session.world.copied() || session.world.in_place_java())
             && self.life.active.is_none()
             && !self.has_transient_items()
             && crate::drops::stack_limit(rod, session.registry).is_ok()

@@ -149,7 +149,7 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return false;
             };
-            if !chunks.get(&pos).is_some_and(|c| c.editable && !c.copied) {
+            if !chunks.get(&pos).is_some_and(|c| sim.gameplay_editable(c)) {
                 return false;
             }
             let origin = shot.pose.pos;
@@ -285,7 +285,7 @@ impl Simulation {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let Some(loaded) = chunks
             .get(&key)
-            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .filter(|c| self.gameplay_editable(c) && c.writing.strong_count() == 0)
         else {
             return Ok(None);
         };
@@ -408,7 +408,7 @@ impl Simulation {
         let mut next = HashMap::<ChunkPos, Vec<Flight>>::new();
         let redirectable: std::collections::BTreeMap<_, _> = groups
             .iter()
-            .filter(|(pos, _)| live.owns(*pos) && chunks[pos].editable && !chunks[pos].copied)
+            .filter(|(pos, _)| live.owns(*pos) && self.gameplay_editable(&chunks[pos]))
             .flat_map(|(_, group)| group.iter())
             .filter(|f| f.can_redirect())
             .map(|f| (f.shot.id, f.shot.body()))
@@ -535,7 +535,7 @@ impl Simulation {
                                 if !live.owns(to)
                                     || !chunks
                                         .get(&to)
-                                        .is_some_and(|cell| cell.editable && !cell.copied)
+                                        .is_some_and(|cell| self.gameplay_editable(cell))
                                 {
                                     next.entry(pos).or_default().push(original.clone());
                                     continue;
@@ -592,7 +592,7 @@ impl Simulation {
                             .or_insert_with(|| {
                                 chunks
                                     .get(&pos)
-                                    .filter(|c| c.editable && !c.copied)
+                                    .filter(|c| self.gameplay_editable(c))
                                     .map(|c| c.chunk.read().unwrap().clone())
                             })
                             .as_ref()?;
@@ -669,7 +669,7 @@ impl Simulation {
                     projectiles.renew(&mut flight.ticket, shot, || {
                         self.players.shot_player(shot.owner, live) == Some(flight.shooter)
                     });
-                    let Some(cell) = chunks.get(&to).filter(|c| c.editable && !c.copied) else {
+                    let Some(cell) = chunks.get(&to).filter(|c| self.gameplay_editable(c)) else {
                         continue;
                     };
                     if self.outside_world(shot.pose.pos[1]) {
@@ -836,7 +836,7 @@ impl Simulation {
                         if matches!(shot.hit, Some(Contact::Block(..))) {
                             let key = shot.embedding_chunk();
                             if !live.owns(key)
-                                || !chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
+                                || !chunks.get(&key).is_some_and(|c| self.gameplay_editable(c))
                             {
                                 next.entry(pos).or_default().push(original.clone());
                                 continue;

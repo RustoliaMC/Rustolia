@@ -46,13 +46,6 @@ impl Offer {
     fn validate(&self, registry: &RegistrySnapshot) -> io::Result<()> {
         for item in std::iter::once(&self.buy).chain(&self.buy_b) {
             menu::metadata(registry, item)?;
-            if item.has_components()
-                && !(item.id == "minecraft:potion"
-                    && item.components().len() == 1
-                    && item.potion().as_deref() == Some("minecraft:water"))
-            {
-                return Err(invalid("unsupported villager payment predicate"));
-            }
         }
         menu::metadata(registry, &self.sell)?;
         if self.max_uses <= 0
@@ -266,4 +259,19 @@ impl Trading {
         }
         Ok(selected)
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn saved_trade_accepts_non_water_potion_predicate_and_named_result() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let fields = crate::nbt::snbt::compound(
+        r#"{Offers:{Recipes:[{buy:{id:"minecraft:potion",count:1,components:{"minecraft:potion_contents":{potion:"minecraft:awkward"}}},sell:{id:"minecraft:emerald",count:1,components:{"minecraft:custom_name":"Saved offer"}}}]}}"#,
+    ).map_err(io::Error::other)?;
+    let trades = Trades::load(&fields)?;
+    trades.validate(&registry)?;
+    let mut saved = Compound::new();
+    trades.save(&mut saved);
+    assert_eq!(Trades::load(&saved)?.offers, trades.offers);
+    Ok(())
 }

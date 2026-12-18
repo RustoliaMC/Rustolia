@@ -15,8 +15,20 @@ pub(in crate::play) enum OperatorUpdate {
 }
 
 fn editable(chunks: &Chunks, live: &TickWorld, key: ChunkPos) -> Option<()> {
+    editable_column(chunks, live, key, false)
+}
+
+fn editable_column(
+    chunks: &Chunks,
+    live: &TickWorld,
+    key: ChunkPos,
+    in_place_java: bool,
+) -> Option<()> {
     let loaded = chunks.get(&key)?;
-    (live.owns(key) && !loaded.copied && loaded.editable && loaded.writing.strong_count() == 0)
+    (live.owns(key)
+        && (!loaded.copied || in_place_java)
+        && loaded.editable
+        && loaded.writing.strong_count() == 0)
         .then_some(())
 }
 
@@ -28,7 +40,8 @@ impl World {
     ) -> io::Result<OperatorUpdate> {
         let [x, y, z] = edit.pos();
         let key = ChunkPos::new(x >> 4, z >> 4);
-        if self.copied()
+        let in_place_java = self.in_place_java();
+        if (self.copied() && !in_place_java)
             || !self.dimension().build_range().contains(&y)
             || view.chunk(key).is_none()
         {
@@ -41,7 +54,7 @@ impl World {
         let mobs = self.mobs.clone();
         let range = self.dimension().build_range();
         self.dispatch(center, RequestMode::Resident, move |chunks| {
-            if editable(chunks, &live, key).is_none() {
+            if editable_column(chunks, &live, key, in_place_java).is_none() {
                 return Ok(OperatorUpdate::None);
             }
             let mut snapshot = chunks

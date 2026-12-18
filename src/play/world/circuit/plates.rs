@@ -387,7 +387,7 @@ impl Simulation {
         for (&key, loaded) in &*chunks {
             if loaded.circuit.plates != 0
                 && loaded.editable
-                && !loaded.copied
+                && self.allows_chunk(loaded)
                 && loaded.writing.strong_count() == 0
                 && live.owns(key)
                 && live

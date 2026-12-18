@@ -39,7 +39,7 @@ impl World {
         {
             return Ok(Ignition::Denied);
         }
-        if self.copied() {
+        if self.copied() && !self.in_place_java() {
             return copied::ignite(self, view, expected, actor, face, placement, charge);
         }
         let uuid = actor.profile_id;

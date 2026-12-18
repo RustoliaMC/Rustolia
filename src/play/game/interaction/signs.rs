@@ -136,7 +136,8 @@ impl Player {
         });
         let [x, _, z] = self.pose.pos;
         let front = front(state, pos, [x, z]);
-        if session.world.copied() && self.menus.active.id() != 0 {
+        if (session.world.copied() && !session.world.in_place_java()) && self.menus.active.id() != 0
+        {
             return self.force_held_slot(session, index);
         }
         if place {
@@ -160,7 +161,9 @@ impl Player {
         {
             // The copy-safe sign writer patches text lines on the original tag.
             // Styling still uses the full-record writer.
-            if session.world.copied() || crate::menu::metadata(session.registry, item).is_err() {
+            if (session.world.copied() && !session.world.in_place_java())
+                || crate::menu::metadata(session.registry, item).is_err()
+            {
                 return self.force_held_slot(session, index);
             }
             if session

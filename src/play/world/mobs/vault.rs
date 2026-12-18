@@ -15,8 +15,8 @@ fn cell([x, _, z]: Pos) -> ChunkPos {
     ChunkPos::new(x >> 4, z >> 4)
 }
 
-fn available(loaded: &Loaded) -> bool {
-    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+fn available(sim: &Simulation, loaded: &Loaded) -> bool {
+    sim.gameplay_editable(loaded) && loaded.writing.strong_count() == 0
 }
 
 /// A single owner invocation. Build listener proposals before taking any
@@ -228,7 +228,7 @@ impl Step<'_> {
     }
 
     fn current(&self, loaded: &Loaded) -> bool {
-        available(loaded) && Arc::ptr_eq(&loaded.chunk.read().unwrap(), &self.base)
+        available(self.sim, loaded) && Arc::ptr_eq(&loaded.chunk.read().unwrap(), &self.base)
     }
 
     fn commit(&self, loaded: &mut Loaded, update: &Update) {
@@ -307,7 +307,7 @@ impl Simulation {
         let now = self.clock.game_time();
         let mut due = Vec::new();
         for (&key, loaded) in chunks.iter() {
-            if !available(loaded) {
+            if !available(self, loaded) {
                 continue;
             }
             let entries = loaded.chunk.read().unwrap().due_vaults(now);
@@ -322,13 +322,7 @@ impl Simulation {
                 due.extend(entries);
             }
         }
-        if due.is_empty() {
-            return Ok(());
-        }
-        let Some(world) = self.gateway_world.get().and_then(|w| w.upgrade()) else {
-            return Ok(());
-        };
-        if world.enchanting.is_none() || world.copied() {
+        if due.is_empty() || !self.vaults_enabled {
             return Ok(());
         }
         let players = self.players.trial_all_players();
@@ -346,7 +340,7 @@ impl Simulation {
             let base = chunks[&key].chunk.read().unwrap().clone();
             let mut step = Step {
                 sim: self,
-                treasure: &world.treasure,
+                treasure: &self.treasure,
                 base,
                 players: &players,
                 now,
@@ -406,7 +400,7 @@ impl World {
     ) -> io::Result<Option<bool>> {
         let center = view.center;
         let key = cell(pos);
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || self.enchanting.is_none()
             || self.mobs.get().is_none()
             || self.ground.get().is_none()
@@ -428,7 +422,7 @@ impl World {
                 return claim.respond(None);
             };
             if !live.owns(key)
-                || !available(loaded)
+                || !available(sim, loaded)
                 || protection.is_some_and(|p| p.applies(pos, uuid))
                 || sim
                     .players

@@ -62,6 +62,7 @@ fn schedule(
     if !loaded.editable || !(-64..320).contains(&y) {
         return Ok(());
     }
+    let donor = !power.allows_chunk(loaded);
     let leaves = &mut loaded.farm.leaves;
     // Avoid a read lock per neighbor when no section has a relevant state.
     if !*leaves.has_targets.get_or_insert_with(|| {
@@ -82,7 +83,7 @@ fn schedule(
     // This queue also drives support checks for blocks that need the
     // native simulation. Only leaf-distance ticks can be queued here
     // for existing Java terrain.
-    if loaded.copied
+    if donor
         && !loaded
             .chunk
             .read()

@@ -190,11 +190,11 @@ impl Source {
     }
 }
 
-fn writable(loaded: &Loaded) -> bool {
-    !loaded.copied && loaded.editable && loaded.writing.strong_count() == 0
-}
-
 impl Simulation {
+    fn sensor_writable(&self, loaded: &Loaded) -> bool {
+        self.allows_chunk(loaded) && loaded.editable && loaded.writing.strong_count() == 0
+    }
+
     pub(super) fn lid_event(
         &self,
         chunks: &mut Chunks,
@@ -633,13 +633,13 @@ impl Simulation {
         for x in min[0]..=max[0] {
             for z in min[2]..=max[2] {
                 let key = ChunkPos::new(x, z);
-                let Some(l) = chunks.get_mut(&key).filter(|l| writable(l)) else {
+                let Some(l) = chunks.get_mut(&key).filter(|l| self.sensor_writable(l)) else {
                     continue;
                 };
                 if !live.owns(key) {
                     continue;
                 }
-                l.index_sensors();
+                l.index_sensors(self.in_place_java);
                 let count = l.circuit.sensors.as_deref().map_or(0, |s| s.len());
                 for i in 0..count {
                     let s = &chunks[&key].circuit.sensors.as_deref().unwrap()[i];

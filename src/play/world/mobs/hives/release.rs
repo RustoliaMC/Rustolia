@@ -54,7 +54,7 @@ impl Simulation {
         // evacuation can still use the center of the home cell.
         let blocked = !chunks
             .get(&key(front))
-            .filter(|c| writable(c))
+            .filter(|c| writable(self, c))
             .is_some_and(|c| {
                 let chunk = c.chunk.read().unwrap();
                 chunk
@@ -309,7 +309,7 @@ impl Simulation {
         if player.is_some() && smoked {
             return Ok(());
         }
-        let Some(loaded) = chunks.get(&key(pos)).filter(|c| writable(c)) else {
+        let Some(loaded) = chunks.get(&key(pos)).filter(|c| writable(self, c)) else {
             return Ok(());
         };
         let (mut hive, block) = {

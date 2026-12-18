@@ -104,7 +104,10 @@ impl Player {
         {
             return Ok(false);
         }
-        if self.dead() || self.has_transient_items() || session.world.copied() {
+        if self.dead()
+            || self.has_transient_items()
+            || (session.world.copied() && !session.world.in_place_java())
+        {
             return Ok(true);
         }
         let sound = session
@@ -181,7 +184,7 @@ impl Player {
         };
         if self.dead()
             || self.has_transient_items()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || (tool && meta.max_damage == 0)
         {
             self.force_held_slot(session, index)?;

@@ -32,7 +32,7 @@ impl Player {
         session: &mut Session<'_>,
         hand: Hand,
     ) -> io::Result<Option<Active>> {
-        if self.waiting || session.world.copied() {
+        if self.waiting || (session.world.copied() && !session.world.in_place_java()) {
             return Ok(None);
         }
         let slot = self.hand_slot(hand);

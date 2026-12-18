@@ -151,7 +151,7 @@ impl Simulation {
         shapes: &[CollisionBox],
         pushes: &[(ChunkPos, CollisionBox, [f64; 3])],
     ) {
-        let terrain = terrain(chunks, live);
+        let terrain = terrain(self, chunks, live);
         let _publication = self.rewards.read().unwrap();
         self.push_vehicles(&terrain, shapes, |boat, hulls| {
             let mut staged = None;

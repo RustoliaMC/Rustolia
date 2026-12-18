@@ -85,7 +85,7 @@ fn replay(sim: &Simulation, chunks: &mut Chunks, center: ChunkPos, rows: &str) {
             }
             sim.activate_blocks(chunks, activations).unwrap();
             let due = index
-                .collect(chunks, &sim.dirty, active, cap.parse().unwrap())
+                .collect(chunks, sim, active, cap.parse().unwrap())
                 .unwrap();
             dispatched += due.len();
             let mut actual = String::new();

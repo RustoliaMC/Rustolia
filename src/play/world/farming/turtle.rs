@@ -79,10 +79,9 @@ pub(in crate::play::world) fn touch(
         if odds == 0 {
             continue;
         }
-        let Some(loaded) = chunks
-            .get(&key)
-            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
-        else {
+        let Some(loaded) = chunks.get(&key).filter(|c| {
+            c.editable && (!c.copied || ground.in_place_java) && c.writing.strong_count() == 0
+        }) else {
             break;
         };
         let chunk = loaded.chunk.read().unwrap().clone();
@@ -134,7 +133,10 @@ impl World {
         pos: Pos,
         attempts: [bool; 2],
     ) -> io::Result<()> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(());
         }
         let simulation = self.mobs.clone();

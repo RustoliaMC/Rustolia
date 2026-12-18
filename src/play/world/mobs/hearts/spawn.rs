@@ -35,7 +35,7 @@ impl Simulation {
             {
                 continue;
             }
-            let Some(loaded) = chunks.get(&key).filter(|l| writable(l)) else {
+            let Some(loaded) = chunks.get(&key).filter(|l| writable(self, l)) else {
                 continue;
             };
             let data = loaded.chunk.read().unwrap().clone();

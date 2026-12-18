@@ -24,7 +24,7 @@ impl Player {
     }
 
     pub(super) fn can_draw_bow(&self, session: &Session<'_>) -> bool {
-        if session.world.copied() {
+        if session.world.copied() && !session.world.in_place_java() {
             return false;
         }
         let Some(index) = self.bow_ammo() else {

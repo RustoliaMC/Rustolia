@@ -91,11 +91,11 @@ impl Player {
             return Some(state);
         }
         if item.id == "minecraft:tnt" {
-            return (!session.world.copied())
+            return (!session.world.copied() || session.world.in_place_java())
                 .then(|| BlockState::new("minecraft:tnt").with_property("unstable", "false"));
         }
         if item.id == world::farming::turtle::EGGS {
-            return (!session.world.copied()).then(|| {
+            return (!session.world.copied() || session.world.in_place_java()).then(|| {
                 BlockState::new(item.id.as_str())
                     .with_property("eggs", "1")
                     .with_property("hatch", "0")
@@ -105,7 +105,7 @@ impl Player {
             // FlowerPotBlock inherits BlockBehaviour.canSurvive.
             return Some(BlockState::new(world::flower_pot::EMPTY));
         }
-        if session.world.copied()
+        if (session.world.copied() && !session.world.in_place_java())
             && (item.id == "minecraft:redstone"
                 || item.id == crate::chunk::HOPPER
                 || item.id == crate::chunk::LECTERN
@@ -167,10 +167,14 @@ impl Player {
             return Some(state);
         }
         if item.id == crate::chunk::BEACON {
-            return ((!block_data || item.custom_name().is_some()) && !session.world.copied())
-                .then(|| BlockState::new(crate::chunk::BEACON));
+            return ((!block_data || item.custom_name().is_some())
+                && (!session.world.copied() || session.world.in_place_java()))
+            .then(|| BlockState::new(crate::chunk::BEACON));
         }
-        if item.id == crate::chunk::CONDUIT && !block_data && !session.world.copied() {
+        if item.id == crate::chunk::CONDUIT
+            && !block_data
+            && (!session.world.copied() || session.world.in_place_java())
+        {
             let old = session.view.block(pos)?;
             let fluid = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?;
             let wet = fluid.name == "minecraft:water"
@@ -182,7 +186,7 @@ impl Player {
             );
         }
         if item.id == world::farming::DRIED_GHAST {
-            if session.world.copied() || block_data {
+            if (session.world.copied() && !session.world.in_place_java()) || block_data {
                 return None;
             }
             let old = session.view.block(pos)?;
@@ -196,7 +200,7 @@ impl Player {
             return Some(state);
         }
         if item.id == crate::chunk::heart::ID {
-            if session.world.copied() || block_data {
+            if (session.world.copied() && !session.world.in_place_java()) || block_data {
                 return None;
             }
             let axis = ["y", "y", "z", "z", "x", "x"].get(face)?;
@@ -208,7 +212,7 @@ impl Player {
             return Some(state);
         }
         if item.id == crate::chunk::catalyst::ID {
-            if session.world.copied() || block_data {
+            if (session.world.copied() && !session.world.in_place_java()) || block_data {
                 return None;
             }
             let state = BlockState::new(item.id.as_str()).with_property("bloom", "false");
@@ -296,7 +300,9 @@ impl Player {
             registry.block_id(&state)?;
             return Some(state);
         }
-        if crate::chunk::statue::named(&item.id) && !session.world.copied() {
+        if crate::chunk::statue::named(&item.id)
+            && (!session.world.copied() || session.world.in_place_java())
+        {
             let heading = (self.pose.rotation[0] * 4. / 360. + 0.5).floor() as i32 & 3;
             let old = session.view.block(pos)?;
             let wet = registry
@@ -698,7 +704,8 @@ impl Player {
             || statue
             || named_storage;
         if special
-            && ((session.world.copied() && !check_placement_on_copy)
+            && (((session.world.copied() && !session.world.in_place_java())
+                && !check_placement_on_copy)
                 || self.dead()
                 || self.has_transient_items()
                 || (!shulker

@@ -40,8 +40,8 @@ fn listeners(loaded: &Loaded) -> &[Listener] {
         .0
 }
 
-fn writable(loaded: &Loaded) -> bool {
-    loaded.editable && !loaded.copied && loaded.writing.strong_count() == 0
+fn writable(loaded: &Loaded, in_place_java: bool) -> bool {
+    loaded.editable && (!loaded.copied || in_place_java) && loaded.writing.strong_count() == 0
 }
 
 pub(in crate::play::world) struct Bloom {
@@ -52,7 +52,7 @@ pub(in crate::play::world) struct Bloom {
 }
 
 impl Bloom {
-    fn nearest(chunks: &Chunks, source: [f64; 3]) -> Option<Self> {
+    fn nearest(chunks: &Chunks, source: [f64; 3], in_place_java: bool) -> Option<Self> {
         // EuclideanGameEventListenerRegistry gates with block coordinates.
         // The dispatcher then sorts listeners by distance to their centers.
         let [x, y, z] = source.map(|v| v.floor() as i32);
@@ -62,7 +62,7 @@ impl Bloom {
             for cz in (z.saturating_sub(8) >> 4)..=(z.saturating_add(8) >> 4) {
                 let Some(loaded) = chunks
                     .get(&ChunkPos::new(cx, cz))
-                    .filter(|loaded| writable(loaded))
+                    .filter(|loaded| writable(loaded, in_place_java))
                 else {
                     continue;
                 };
@@ -133,7 +133,11 @@ impl mobs::Simulation {
         chunks: &Chunks,
         mob: &crate::mobs::Mob,
     ) -> io::Result<Option<Bloom>> {
-        let Some(mut bloom) = Bloom::nearest(chunks, mob.pose.pos) else {
+        let in_place_java = self
+            .circuit
+            .upgrade()
+            .is_some_and(|circuit| circuit.get().is_some_and(|power| power.in_place_java));
+        let Some(mut bloom) = Bloom::nearest(chunks, mob.pose.pos, in_place_java) else {
             return Ok(None);
         };
         bloom.reward = mob.catalyst_reward(&mut reward_random()?);
@@ -164,8 +168,9 @@ impl World {
             return Ok(false);
         }
         let simulation = self.mobs.clone();
+        let in_place_java = self.in_place_java();
         self.call(view.center, move |chunks| {
-            let Some(mut bloom) = Bloom::nearest(chunks, source) else {
+            let Some(mut bloom) = Bloom::nearest(chunks, source, in_place_java) else {
                 return Ok(false);
             };
             bloom.reward = reward;
@@ -187,7 +192,7 @@ pub(in crate::play::world) fn tick_catalysts(
     let Some(power) = power else { return Ok(()) };
     let mut due = Vec::new();
     for (&key, loaded) in chunks.iter() {
-        if !writable(loaded) {
+        if !writable(loaded, ground.in_place_java) {
             continue;
         }
         let entries = listeners(loaded);

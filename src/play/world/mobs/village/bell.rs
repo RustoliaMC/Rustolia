@@ -74,7 +74,7 @@ impl Simulation {
         };
         let Some(loaded) = chunks
             .get_mut(&key(pos))
-            .filter(|c| c.editable && !c.copied && owner.owns(key(pos)))
+            .filter(|c| self.gameplay_editable(c) && owner.owns(key(pos)))
         else {
             return false;
         };

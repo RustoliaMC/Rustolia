@@ -319,8 +319,7 @@ impl Tick<'_> {
             return Ok(());
         };
         if !self.live.owns(key)
-            || !loaded.editable
-            || loaded.copied
+            || !self.sim.gameplay_editable(loaded)
             || loaded.writing.strong_count() != 0
         {
             return Ok(());

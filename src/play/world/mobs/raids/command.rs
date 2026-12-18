@@ -63,7 +63,7 @@ impl World {
                 SpawnLeader => {
                     let Some(loaded) = chunks
                         .get(&source)
-                        .filter(|c| c.editable && !c.copied && live.owns(source))
+                        .filter(|c| sim.gameplay_editable(c) && live.owns(source))
                     else {
                         return claim.respond(RaidResult::NoCaptain);
                     };

@@ -30,7 +30,7 @@ impl World {
         body: CollisionBox,
     ) -> Option<ChunkPos> {
         let sim = self.mobs.get()?;
-        if self.copied() || self.ground.get().is_none() {
+        if (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
             return None;
         }
         let state = sim.state.lock().unwrap();
@@ -67,7 +67,7 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return claim.respond(None);
             };
-            if !live.owns(pos) || chunks.get(&pos).is_none_or(|c| c.copied || !c.editable) {
+            if !live.owns(pos) || chunks.get(&pos).is_none_or(|c| !sim.gameplay_editable(c)) {
                 return claim.respond(None);
             }
             let _checkpoint = sim.rewards.read().unwrap();
@@ -96,7 +96,7 @@ impl World {
         let Some(sim) = self.mobs.get() else {
             return Ok(false);
         };
-        if self.copied() || self.ground.get().is_none() {
+        if (self.copied() && !self.in_place_java()) || self.ground.get().is_none() {
             return Ok(false);
         }
         // Leave unsupported or foreign shoulder records intact. A stale save
@@ -122,7 +122,7 @@ impl World {
             };
             let Some(loaded) = chunks
                 .get(&pos)
-                .filter(|c| !c.copied && c.editable && live.owns(pos))
+                .filter(|c| sim.gameplay_editable(c) && live.owns(pos))
             else {
                 return claim.respond(false);
             };

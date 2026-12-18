@@ -40,8 +40,10 @@ fn cell([x, _, z]: Pos) -> ChunkPos {
     ChunkPos::new(x >> 4, z >> 4)
 }
 
-fn available(loaded: &Loaded) -> bool {
-    !loaded.copied && loaded.editable && loaded.writing.strong_count() == 0
+fn available(loaded: &Loaded, ground: &ground::Ground) -> bool {
+    (!loaded.copied || ground.in_place_java)
+        && loaded.editable
+        && loaded.writing.strong_count() == 0
 }
 
 fn sound(loaded: &Loaded, registry: &RegistrySnapshot, pos: Pos, actor: i32, state: &BlockState) {
@@ -69,7 +71,7 @@ impl World {
         let key = cell(pos);
         let center = view.center;
         let (player, uuid) = (slot.id, slot.profile_id);
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || hit.face >= 6
             || !visible(center, key)
             || !Arc::ptr_eq(&self.live, &view.window.live)
@@ -95,7 +97,7 @@ impl World {
             let power = power.get().unwrap();
             let Some(loaded) = chunks
                 .get_mut(&key)
-                .filter(|c| owner.owns(key) && available(c))
+                .filter(|c| owner.owns(key) && available(c, ground))
             else {
                 return claim.respond(NO_REWARD);
             };
@@ -195,7 +197,7 @@ impl World {
             }
             let Some(loaded) = chunks
                 .get_mut(&key)
-                .filter(|c| available(c) && Arc::ptr_eq(&base, &c.chunk.read().unwrap()))
+                .filter(|c| available(c, ground) && Arc::ptr_eq(&base, &c.chunk.read().unwrap()))
             else {
                 return claim.respond(NO_REWARD);
             };
@@ -263,7 +265,7 @@ pub(super) fn tick(
     expected: &str,
 ) -> io::Result<()> {
     let key = cell(pos);
-    let Some(loaded) = chunks.get_mut(&key).filter(|c| available(c)) else {
+    let Some(loaded) = chunks.get_mut(&key).filter(|c| available(c, ground)) else {
         return Ok(());
     };
     let base = loaded.chunk.read().unwrap().clone();
@@ -303,7 +305,7 @@ pub(super) fn tick(
             pending = false;
         }
     }
-    if !available(loaded) || !Arc::ptr_eq(&base, &loaded.chunk.read().unwrap()) {
+    if !available(loaded, ground) || !Arc::ptr_eq(&base, &loaded.chunk.read().unwrap()) {
         return Ok(());
     }
     if state != *old {

@@ -1,6 +1,6 @@
 //! Planting and growth share the region's live block states. Player edits
 //! pass through the file stripe and placement hook. Tick edits are checkpointed
-//! with the other simulated blocks and never write to a copied Java save.
+//! with the other simulated blocks and respect the editability of imported columns.
 use super::*;
 use crate::chunk_wire::ChunkIds;
 use crate::drops::GroundItem;
@@ -426,7 +426,11 @@ impl Batch {
                 sim.push_entities_up(
                     ground,
                     pos,
-                    |key| chunks.get(&key).is_some_and(|c| c.editable && !c.copied),
+                    |key| {
+                        chunks
+                            .get(&key)
+                            .is_some_and(|c| c.editable && (!c.copied || ground.in_place_java))
+                    },
                     |body| dirt_lift(pos, body),
                 );
                 sim.players.raise_dirt(pos);
@@ -529,7 +533,7 @@ impl<'a> Patch<'a> {
         let mut terrain = HashMap::new();
         let mut writing = HashSet::new();
         for (&key, loaded) in chunks {
-            if loaded.editable && !loaded.copied {
+            if loaded.editable && (!loaded.copied || ground.in_place_java) {
                 terrain.insert(key, loaded.chunk.read().unwrap().clone());
                 if loaded.writing.strong_count() != 0 {
                     writing.insert(key);
@@ -899,7 +903,7 @@ pub(super) fn tick(
     let mut changed = Vec::new();
     let mut fire_vetoes = HashMap::new();
     for (&key, loaded) in chunks.iter_mut() {
-        if !loaded.editable || loaded.copied {
+        if !loaded.editable || (loaded.copied && !ground.in_place_java) {
             continue;
         }
         let status = live.tick_readiness(key).map(|s| s.status);
@@ -959,7 +963,7 @@ pub(super) fn tick(
             let Some(loaded) = chunks.get_mut(&cell(pos)) else {
                 continue;
             };
-            if !loaded.editable || loaded.copied {
+            if !loaded.editable || (loaded.copied && !ground.in_place_java) {
                 continue;
             }
             if !loaded.farm.ticking || loaded.writing.strong_count() != 0 {
@@ -1096,4 +1100,113 @@ pub(in crate::play) enum FarmResult {
     BonemealCancelled,
     Harvest,
     HarvestCancelled,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::play) fn java_gameplay_fixture(
+    root: &Path,
+    configure: impl FnOnce(&mut ChunkData) -> io::Result<()>,
+) -> io::Result<std::path::PathBuf> {
+    use crate::storage::{Compression, RegionChunk, RegionFile, replace_inline};
+
+    let region = super::tests::java_world(root);
+    let key = ChunkPos::new(-1, 0);
+    let mut chunk = RegionFile::open(&region, key.into())?
+        .read_chunk(key)?
+        .unwrap();
+    configure(&mut chunk)?;
+    replace_inline(
+        &region,
+        RegionChunk {
+            chunk: key,
+            timestamp: 125,
+            compression: Compression::Gzip,
+            bytes: &crate::nbt::write_file(&chunk.into_nbt()).map_err(io::Error::other)?,
+        },
+    )?;
+    Ok(region.join("r.-1.0.mca"))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn mounted_farming_ticks_and_preserves_donor_terrain() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let copy = tempfile::tempdir()?;
+    const WHEAT: Pos = [-6, 65, 8];
+    let region = java_gameplay_fixture(root.path(), |chunk| {
+        chunk
+            .set_block(
+                WHEAT[0],
+                WHEAT[1],
+                WHEAT[2],
+                BlockState::new("minecraft:wheat").with_property("age", "0"),
+            )
+            .map_err(io::Error::other)?;
+        Ok(())
+    })?;
+    let original = std::fs::read(&region)?;
+    let donor_copy = copy.path().join("copy");
+    crate::level::copy_world(root.path(), &donor_copy)?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    for mounted in [false, true] {
+        let directory = if mounted { root.path() } else { &donor_copy };
+        let (mut world, executor) = if mounted {
+            World::open_java(crate::level::MountedJava::primary(directory)?, &settings)?
+        } else {
+            World::open(directory, settings.rate)?
+        };
+        assert!(world.copied());
+        assert_eq!(world.in_place_java(), mounted);
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            directory,
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(crate::play::time::Time::start(
+            directory, &registry, &world, None,
+        )?);
+        let roster = Roster::default();
+        world.install_mobs(
+            directory,
+            registry.clone(),
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let center = cell(WHEAT);
+        let (view, _) = world.watch(center)?;
+        if mounted {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while view
+                .block(WHEAT)
+                .is_some_and(|state| *state.name() == "minecraft:wheat")
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "unsupported wheat survived the mounted farming tick"
+                );
+                world.call(center, |_| ())?;
+            }
+            assert!(
+                view.block(WHEAT)
+                    .is_some_and(|state| registry.is_air(&state))
+            );
+        } else {
+            for _ in 0..3 {
+                world.call(center, |_| ())?;
+            }
+            assert!(
+                view.block(WHEAT)
+                    .is_some_and(|state| *state.name() == "minecraft:wheat")
+            );
+            assert_eq!(std::fs::read(&region)?, original);
+        }
+        drop(view);
+        executor.shutdown().unwrap();
+    }
+    Ok(())
 }

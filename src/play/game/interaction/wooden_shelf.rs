@@ -17,7 +17,7 @@ impl Player {
         };
         let selected = self.selected;
         if self.dead()
-            || session.world.copied()
+            || (session.world.copied() && !session.world.in_place_java())
             || self.has_transient_items()
             || self.menus.active.id() != 0
         {

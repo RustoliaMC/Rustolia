@@ -2,18 +2,21 @@ use super::*;
 use crate::chunk::{BEACON, Beacon};
 use crate::effects::Kind;
 
-fn current(session: &Session<'_>, pos: [i32; 3]) -> Option<Beacon> {
-    if session.world.copied() {
-        return None;
-    }
-    let data = session
-        .view
-        .chunk(ChunkPos::new(pos[0] >> 4, pos[2] >> 4))?;
+fn current(session: &Session<'_>, pos: [i32; 3]) -> io::Result<Option<(Beacon, Option<String>)>> {
     let [x, y, z] = pos;
-    if *data.block(x, y, z)?.name() != BEACON {
-        return None;
-    }
-    data.beacon_menu(pos).ok()
+    let snapshot = if session.world.in_place_java() {
+        session.world.mounted_machine_snapshot(&session.view, pos)?
+    } else if session.world.copied() {
+        None
+    } else {
+        session.view.chunk(ChunkPos::new(x >> 4, z >> 4))
+    };
+    Ok(snapshot.and_then(|data| {
+        if *data.block(x, y, z)?.name() != BEACON {
+            return None;
+        }
+        Some((data.beacon_menu(pos).ok()?, data.machine_name(pos).ok()?))
+    }))
 }
 
 fn choice(data: &mut &[u8]) -> io::Result<Option<u32>> {
@@ -53,14 +56,7 @@ impl Player {
         if !self.in_reach(pos) || self.abilities.mode == GameMode::Spectator {
             return Ok(false);
         }
-        let Some(beacon) = current(session, pos) else {
-            return Ok(false);
-        };
-        let Some(label) = session
-            .view
-            .chunk(ChunkPos::new(pos[0] >> 4, pos[2] >> 4))
-            .and_then(|data| data.machine_name(pos).ok())
-        else {
+        let Some((beacon, label)) = current(session, pos)? else {
             return Ok(false);
         };
         self.close_screen(session, true)?;
@@ -95,7 +91,7 @@ impl Player {
     ) -> io::Result<()> {
         if !self.waiting
             && self.within_range(pos, 4.)
-            && let Some(beacon) = current(session, pos)
+            && let Some((beacon, _)) = current(session, pos)?
         {
             return self.send_beacon(session, beacon);
         }
@@ -123,8 +119,8 @@ impl Player {
         let Some(pos) = self.menus.station else {
             return self.close_screen(session, true);
         };
-        let Some(beacon) =
-            current(session, pos).filter(|_| !self.waiting && self.within_range(pos, 4.))
+        let Some((beacon, _)) =
+            current(session, pos)?.filter(|_| !self.waiting && self.within_range(pos, 4.))
         else {
             return self.close_screen(session, true);
         };
@@ -168,10 +164,66 @@ impl Player {
         session: &mut Session<'_>,
         pos: [i32; 3],
     ) -> io::Result<()> {
-        if let Some(beacon) = current(session, pos) {
+        if let Some((beacon, _)) = current(session, pos)? {
             self.resync_beacon(session, beacon)
         } else {
             self.close_screen(session, true)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn mounted_beacon_opens_and_donor_beacon_stays_closed() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let target = tempfile::tempdir()?;
+    let pos @ [x, y, z] = [-5, 64, 8];
+    let region = world::farming::java_gameplay_fixture(root.path(), |chunk| {
+        chunk
+            .set_block(x, y, z, BlockState::new(BEACON))
+            .map_err(io::Error::other)?;
+        chunk.place_beacon(pos)
+    })?;
+    let original = std::fs::read(&region)?;
+    let copy = target.path().join("copy");
+    crate::level::copy_world(root.path(), &copy)?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    for mounted in [false, true] {
+        let directory = if mounted { root.path() } else { &copy };
+        let (mut world, executor) = if mounted {
+            World::open_java(crate::level::MountedJava::primary(directory)?, &settings)?
+        } else {
+            World::open(directory, settings.rate)?
+        };
+        world.registry = Some(registry.clone());
+        let time = time::Time::start(directory, &registry, &world, None)?;
+        let roster = Roster::default();
+        let slot = roster
+            .reserve(
+                &world,
+                &Profile {
+                    id: [7; 16],
+                    name: "BeaconTest".into(),
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        let (view, _) = world.watch(world.spawn().chunk())?;
+        let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            pose: world.spawn(),
+            waiting: false,
+            ..Default::default()
+        };
+        assert_eq!(player.open_beacon(&mut session, pos)?, mounted);
+        assert_eq!(player.menus.active.is_beacon(), mounted);
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+    }
+    assert_eq!(std::fs::read(&region)?, original);
+    Ok(())
 }

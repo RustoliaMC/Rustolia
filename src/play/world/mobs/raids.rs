@@ -206,14 +206,21 @@ impl World {
         slot: &roster::Slot,
         pos: Pos,
     ) -> io::Result<bool> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(false);
         }
         let simulation = self.mobs.clone();
         let live = self.live.clone();
         self.ground_call(view, Some(slot), move |_, chunks, claim| {
             let sim = simulation.get().unwrap();
-            if sim.difficulty() == Difficulty::Peaceful || !live.owns(cell(pos)) {
+            let key = cell(pos);
+            if sim.difficulty() == Difficulty::Peaceful
+                || !live.owns(key)
+                || !chunks.get(&key).is_some_and(|c| sim.gameplay_editable(c))
+            {
                 return claim.respond(false);
             }
             let sites = village::occupied_sites(sim, chunks, pos);
@@ -248,7 +255,10 @@ impl World {
         level: i32,
         command: Option<i32>,
     ) -> io::Result<RaidResult> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(RaidResult::Failed);
         }
         let simulation = self.mobs.clone();
@@ -301,7 +311,10 @@ impl World {
             } else {
                 sum.map(|s| s.div_euclid(count) as i32)
             };
-            if !live.owns_teleport_area(cell(center)) || !chunks.contains_key(&cell(center)) {
+            let key = cell(center);
+            if !live.owns_teleport_area(key)
+                || !chunks.get(&key).is_some_and(|c| sim.gameplay_editable(c))
+            {
                 return claim.respond(RaidResult::Failed);
             }
             let mut raid = sim

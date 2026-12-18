@@ -299,8 +299,8 @@ impl Queue {
 }
 
 impl Loaded {
-    pub(super) fn index_sensors(&mut self) {
-        if self.circuit.sensors.is_some() || self.copied || !self.editable {
+    pub(super) fn index_sensors(&mut self, in_place_java: bool) {
+        if self.circuit.sensors.is_some() || (self.copied && !in_place_java) || !self.editable {
             return;
         }
         let snapshot = self.chunk.read().unwrap();

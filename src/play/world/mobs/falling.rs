@@ -233,8 +233,7 @@ impl Simulation {
         let lids = chunks.piston_lid_obstacles(6);
         for (key, group) in groups {
             let loaded = &chunks[&key];
-            if !loaded.editable
-                || loaded.copied
+            if !self.gameplay_editable(loaded)
                 || loaded.writing.strong_count() != 0
                 || !live.owns(key)
                 || !live

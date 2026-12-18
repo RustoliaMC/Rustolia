@@ -25,12 +25,15 @@ impl Simulation {
     }
 }
 
-pub(super) fn active_chunks(chunks: &Chunks, live: &TickWorld) -> HashSet<ChunkPos> {
+pub(super) fn active_chunks(
+    sim: &Simulation,
+    chunks: &Chunks,
+    live: &TickWorld,
+) -> HashSet<ChunkPos> {
     chunks
         .iter()
         .filter_map(|(&key, chunk)| {
-            (chunk.editable
-                && !chunk.copied
+            (sim.gameplay_editable(chunk)
                 && live.owns(key)
                 && live
                     .tick_readiness(key)
@@ -106,7 +109,7 @@ impl Attached {
         })
     }
 
-    fn live(&self, chunks: &Chunks, owner: &TickWorld) -> bool {
+    fn live(&self, sim: &Simulation, chunks: &Chunks, owner: &TickWorld) -> bool {
         let [x, _, z] = self.anchor();
         [ChunkPos::new(x >> 4, z >> 4), self.pose().chunk()]
             .into_iter()
@@ -114,7 +117,7 @@ impl Attached {
                 owner.owns(k)
                     && chunks
                         .get(&k)
-                        .is_some_and(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+                        .is_some_and(|c| sim.gameplay_editable(c) && c.writing.strong_count() == 0)
             })
     }
 
@@ -279,7 +282,7 @@ impl Simulation {
         ) else {
             return Ok(None);
         };
-        if !d.live(chunks, &owner) || d.pose().chunk() != key {
+        if !d.live(self, chunks, &owner) || d.pose().chunk() != key {
             return Ok(None);
         }
         let info = d.target()?;
@@ -390,7 +393,7 @@ impl Simulation {
         let Some(owner) = self.owner.upgrade() else {
             return Ok(());
         };
-        if !d.live(chunks, &owner) {
+        if !d.live(self, chunks, &owner) {
             return Ok(());
         }
         let [x, y, z] = d.pose().pos.map(|v| v.floor() as i32);
@@ -444,7 +447,7 @@ impl World {
         let Some(p) = sim.paintings.lock().unwrap().get(&entity).cloned() else {
             return Ok(false);
         };
-        if self.copied()
+        if (self.copied() && !self.in_place_java())
             || !visible(view.center, p.pose.chunk())
             || !roster::combat::reachable(eye, &p.bounds(), reach)
             || self
@@ -465,7 +468,7 @@ impl World {
                 return claim.respond(true);
             }
             let d = Attached::Painting(p);
-            if !d.live(chunks, &owner)
+            if !d.live(sim, chunks, &owner)
                 || sim
                     .decoration_event(chunks, d.target()?, 1, player, 0, 0., None)
                     .is_none()

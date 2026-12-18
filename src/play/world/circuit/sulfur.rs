@@ -44,6 +44,7 @@ fn floor(p: [f64; 3]) -> Pos {
 
 pub(in crate::play::world) struct Exposure<'a> {
     pub bounds: CollisionBox,
+    in_place_java: bool,
     pub limit: Option<f64>,
     pub affected: &'a dyn Fn([f64; 3]) -> bool,
     event: Option<(
@@ -66,13 +67,13 @@ impl Exposure<'_> {
     ) -> impl Iterator<Item = ChunkPos> + 'a {
         let [x, _, z] = self.bounds.min.map(|v| (v - margin).floor() as i32 >> 4);
         let [xx, _, zz] = self.bounds.max.map(|v| (v + margin).floor() as i32 >> 4);
+        let in_place_java = self.in_place_java;
         (z..=zz)
             .flat_map(move |cz| (x..=xx).map(move |cx| ChunkPos::new(cx, cz)))
             .filter(move |p| {
-                chunks
-                    .get(p)
-                    .is_some_and(|l| l.editable && !l.copied && l.writing.strong_count() == 0)
-                    && live.owns(*p)
+                chunks.get(p).is_some_and(|l| {
+                    l.editable && (!l.copied || in_place_java) && l.writing.strong_count() == 0
+                }) && live.owns(*p)
             })
     }
 
@@ -100,7 +101,7 @@ impl Simulation {
             _ => return,
         };
         let loaded = &chunks[&chunk(pos)];
-        if loaded.copied {
+        if !self.allows_chunk(loaded) {
             return;
         }
         loaded.effects.block_event(&self.registry, pos, ID, 0, 0);
@@ -227,6 +228,7 @@ impl Simulation {
             });
         let affected = |eye| self.gas_reaches(chunks, outlet, eye);
         let vent = Exposure {
+            in_place_java: self.in_place_java,
             bounds,
             limit: launch.then_some(f64::from(0.3_f32) + 0.1 * f64::from(water)),
             affected: &affected,

@@ -142,7 +142,10 @@ impl World {
         id: i32,
         edit: Edit,
     ) -> io::Result<bool> {
-        if self.copied() || self.ground.get().is_none() || self.mobs.get().is_none() {
+        if (self.copied() && !self.in_place_java())
+            || self.ground.get().is_none()
+            || self.mobs.get().is_none()
+        {
             return Ok(false);
         }
         let simulation = self.mobs.clone();
@@ -164,7 +167,7 @@ impl World {
                 return claim.respond(false);
             };
             if !live.owns(pos)
-                || chunks[&pos].copied
+                || !sim.gameplay_editable(&chunks[&pos])
                 || if mob.kind == Kind::HappyGhast {
                     matches!(edit, Edit::Menu { .. })
                 } else {

@@ -307,7 +307,7 @@ impl World {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let above = [x, y + 1, z];
         let range = self.dimension().build_range();
-        if self.copied()
+        if self.copied() && !self.in_place_java()
             || !visible(view.center, key)
             || !range.contains(&y)
             || !range.contains(&above[1])
@@ -348,8 +348,7 @@ impl World {
                 return deny();
             };
             if !owner.owns(key)
-                || loaded.copied
-                || !loaded.editable
+                || !sim.gameplay_editable(loaded)
                 || loaded.writing.strong_count() != 0
                 || protection.as_ref().is_some_and(|p| p.applies(pos, player))
                 || sim.players.shot_player(entity, &owner) != Some(player)
