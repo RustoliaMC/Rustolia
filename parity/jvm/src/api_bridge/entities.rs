@@ -52,6 +52,38 @@ pub fn remove_live_entity(dimension: i32, id: i32) -> Result<bool, PluginBlockEr
     world.plugin_remove_entity(id)
 }
 
+fn max_health(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(1., 1024.)
+    } else {
+        20.
+    }
+}
+
+pub(super) fn bounded_health(value: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0., max_health(max))
+    } else {
+        0.
+    }
+}
+
+fn absorption(value: f32) -> f64 {
+    if value.is_finite() {
+        f64::from(value.clamp(0., 2048.))
+    } else {
+        0.
+    }
+}
+
+fn valid_entity(id: i32, health: Option<f32>) -> bool {
+    id > 0 && health.is_none_or(|hp| hp.is_finite() && hp > 0.)
+}
+
+fn custom_name(name: &str) -> Option<&str> {
+    (!name.is_empty() && name.len() <= 32767 && !name.contains('\0')).then_some(name)
+}
+
 pub(crate) fn entity_views(
     dimension: i32,
     id: i32,
@@ -62,14 +94,26 @@ pub(crate) fn entity_views(
     }
     let live = crate::plugins::live_access()?;
     let world = live.dimension(dimension)?;
-    let views = world.plugin_entities(id);
+    let mut views = world.plugin_entities(id);
+    views.retain(|v| valid_entity(v.id, v.health));
     for view in &views {
         let mut bytes = Vec::new();
         bytes.extend(view.id.to_be_bytes());
         bytes.extend(view.uuid);
         bytes.push(view.flags);
-        bytes.extend(view.health.unwrap_or(f32::NAN).to_be_bytes());
-        let (max, base) = view.max_health.unwrap_or((f32::NAN, f64::NAN));
+        let (max, base) = view.max_health.map_or((f32::NAN, f64::NAN), |(max, base)| {
+            let max = max_health(max);
+            (
+                max,
+                if base.is_finite() {
+                    base.clamp(1., 1024.)
+                } else {
+                    f64::from(max)
+                },
+            )
+        });
+        let health = view.health.map_or(f32::NAN, |hp| hp.min(max));
+        bytes.extend(health.to_be_bytes());
         bytes.extend(max.to_be_bytes());
         bytes.extend(base.to_be_bytes());
         for value in view
@@ -86,7 +130,7 @@ pub(crate) fn entity_views(
         }
         bytes.extend((view.kind.len() as i32).to_be_bytes());
         bytes.extend(view.kind.as_bytes());
-        match &view.name {
+        match view.name.as_deref().and_then(custom_name) {
             Some(name) => {
                 bytes.extend((name.len() as i32).to_be_bytes());
                 bytes.extend(name.as_bytes());
@@ -238,11 +282,13 @@ pub(crate) fn edit_entity(
     let name = match (field, value, read) {
         (0, -1, None) | (1..=4, 0..=1, None) => None,
         (0, 0..=32767, Some(read)) => {
-            let bytes = (0..value)
-                .map(|offset| u8::try_from(read(offset)))
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?;
-            Some(String::from_utf8(bytes).ok()?)
+            let name = crate::plugins::bridge_text(value, 32767, |offset| read(offset))?;
+            if name.is_empty() {
+                None
+            } else {
+                custom_name(&name)?;
+                Some(name)
+            }
         }
         _ => return None,
     };
@@ -324,7 +370,7 @@ pub fn set_vitals(id: i32, field: i32, value: f64) -> Option<bool> {
                     .is_none()
                     .then_some(false);
             };
-            if value > f64::from(view.max_health) {
+            if value > f64::from(max_health(view.max_health)) {
                 return None;
             }
             PluginVital::Health(float)
@@ -428,9 +474,14 @@ pub fn player(handle: PlayerHandle) -> Option<PlayerProjection> {
     if !live.players.owns_entity(handle.id) {
         return None;
     }
-    let state = live.players.state(handle.id)?;
+    let mut state = live.players.state(handle.id)?;
+    state.frozen = super::players::exposure(7, live.players.plugin_player_state(handle.id, 7)?);
     let mut details = live.players.details(handle.id)?;
-    details.vitals.health = live.players.plugin_player_health(handle.id)?;
+    details.max_health = max_health(details.max_health);
+    details.vitals.health = bounded_health(
+        live.players.plugin_player_health(handle.id)?,
+        details.max_health,
+    );
     let dimension = crate::live::dimensions::code(state.dimension);
     let world = live.dimension(i32::from(dimension))?.scheduler();
     let owner = world.local_data_owner()?;
@@ -452,6 +503,56 @@ pub struct PlayerProjection {
 }
 
 impl PlayerProjection {
+    /// Check the login again before resolving live fields on a detached projection.
+    fn current_owner(&self) -> Option<std::sync::Arc<crate::live::LiveAccess>> {
+        let live = crate::plugins::bridge_access(self.handle.session)?;
+        let world = live.dimension(i32::try_from(self.dimension).ok()?)?;
+        live.players.plugin_player_uuid(self.handle.id)?;
+        (world.scheduler().local_data_owner()? == self.owner
+            && live.players.dimension(self.handle.id)? == world.dimension()
+            && live.players.owns_entity(self.handle.id))
+        .then_some(live)
+    }
+
+    pub fn is_removed(&self) -> bool {
+        crate::plugins::bridge_access(self.handle.session)
+            .and_then(|live| live.players.plugin_player_uuid(self.handle.id))
+            .is_none()
+    }
+
+    pub fn is_dead(&self) -> bool {
+        let Some(live) = crate::plugins::bridge_access(self.handle.session) else {
+            return true;
+        };
+        live.players.plugin_player_uuid(self.handle.id).is_none()
+            || live
+                .players
+                .plugin_player_health(self.handle.id)
+                .is_none_or(|hp| !valid_entity(self.handle.id, Some(hp)))
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.is_dead() && self.current_owner().is_some()
+    }
+
+    pub fn absorption_amount(&self) -> Option<f64> {
+        Some(absorption(
+            self.current_owner()?
+                .players
+                .living_state(self.handle.id)?
+                .absorption,
+        ))
+    }
+
+    pub fn fire_ticks(&self) -> Option<i32> {
+        Some(super::players::exposure(
+            2,
+            self.current_owner()?
+                .players
+                .plugin_player_state(self.handle.id, 2)?,
+        ))
+    }
+
     pub fn location(&self) -> PlayerControlState {
         self.state
     }
@@ -613,6 +714,22 @@ impl am::EntityAccess for Request<'_> {
         match (operation.method, args) {
             ("get_health", []) => Ok(am::Value::Double(self.health())),
             ("get_max_health", []) => Ok(am::Value::Double(f64::from(self.0.details.max_health))),
+            ("is_valid", []) => Ok(am::Value::Bool(self.0.is_valid())),
+            ("is_dead", []) => Ok(am::Value::Bool(self.0.is_dead())),
+            ("get_freeze_ticks", []) => Ok(am::Value::Int(self.0.state.frozen)),
+            ("get_fire_ticks", []) => {
+                self.0
+                    .fire_ticks()
+                    .map(am::Value::Int)
+                    .ok_or(am::EntityError::InvalidHandle(am::EntityHandle(
+                        self.slot(),
+                    )))
+            }
+            ("get_absorption_amount", []) => {
+                self.0.absorption_amount().map(am::Value::Double).ok_or(
+                    am::EntityError::InvalidHandle(am::EntityHandle(self.slot())),
+                )
+            }
             ("is_on_ground", []) => Ok(am::Value::Bool(self.0.state.grounded)),
             _ => Err(am::EntityError::Unsupported(operation.method)),
         }
@@ -662,6 +779,21 @@ impl nz::EntityAccess for Request<'_> {
         }
         match field {
             "health" => Ok(nz::Value::Double(self.health())),
+            "max_health" => Ok(nz::Value::Double(f64::from(self.0.details.max_health))),
+            "valid" => Ok(nz::Value::Bool(self.0.is_valid())),
+            "dead" => Ok(nz::Value::Bool(self.0.is_dead())),
+            "removed" => Ok(nz::Value::Bool(self.0.is_removed())),
+            "freeze_ticks" => Ok(nz::Value::Int(self.0.state.frozen)),
+            "fire_ticks" => self
+                .0
+                .fire_ticks()
+                .map(nz::Value::Int)
+                .ok_or(nz::Error::InvalidHandle(entity)),
+            "absorption_amount" => self
+                .0
+                .absorption_amount()
+                .map(nz::Value::Double)
+                .ok_or(nz::Error::InvalidHandle(entity)),
             _ => Err(nz::Error::Unsupported(field)),
         }
     }
@@ -706,6 +838,8 @@ impl bukkit::EntityBackend for Request<'_> {
         let handle = receiver.ok_or(bukkit::EntityError::UnsupportedOperation(operation))?;
         self.kind(handle)?;
         match (operation.owner, operation.name, arguments) {
+            ("org.bukkit.entity.Entity", "isValid", []) => Ok(Box::new(self.0.is_valid())),
+            ("org.bukkit.entity.Entity", "isDead", []) => Ok(Box::new(self.0.is_dead())),
             ("org.bukkit.entity.Entity", "getEntityId", []) => Ok(Box::new(self.0.handle.id)),
             _ => Err(bukkit::EntityError::UnsupportedOperation(operation)),
         }
@@ -755,5 +889,39 @@ fn project_slot(slots: &[Option<Item>], slot: usize) -> Option<Option<ItemProjec
     match slots.get(slot)? {
         Some(item) => Some(Some(project_item(item)?)),
         None => Some(None),
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::*;
+
+    #[test]
+    fn entity_presence_and_names() {
+        assert!(valid_entity(1, None));
+        assert!(valid_entity(1, Some(1.)));
+        assert!(!valid_entity(0, None));
+        for hp in [0., -1., f32::NAN, f32::INFINITY] {
+            assert!(!valid_entity(1, Some(hp)));
+        }
+        assert_eq!(custom_name("雪"), Some("雪"));
+        assert_eq!(custom_name(""), None);
+        assert_eq!(custom_name("a\0b"), None);
+        assert_eq!(custom_name(&"a".repeat(32768)), None);
+        assert_eq!(entity_status(Ok(false)), Some(0));
+        assert_eq!(entity_status(Err(PluginBlockError::WrongOwner)), Some(-2));
+    }
+
+    #[test]
+    fn finite_attribute_ranges() {
+        assert_eq!(max_health(-1.), 1.);
+        assert_eq!(max_health(f32::NAN), 20.);
+        assert_eq!(bounded_health(2048., 4096.), 1024.);
+        assert_eq!(bounded_health(25., 20.), 20.);
+        assert_eq!(bounded_health(f32::NAN, 20.), 0.);
+        assert_eq!(absorption(-1.), 0.);
+        assert_eq!(absorption(f32::INFINITY), 0.);
+        assert_eq!(absorption(6.5), 6.5);
+        assert_eq!(absorption(3000.), 2048.);
     }
 }

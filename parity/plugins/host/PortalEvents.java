@@ -1,9 +1,5 @@
-import io.canvasmc.canvas.event.EntityPortalAsyncEvent;
-import io.canvasmc.canvas.event.EntityTeleportAsyncEvent;
-import io.canvasmc.canvas.event.EntityPostTeleportAsyncEvent;
 import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import io.canvasmc.canvas.event.EntityPostPortalAsyncEvent;
-import io.canvasmc.canvas.event.PlayerViewEndCreditsEvent;
 import io.papermc.paper.event.entity.EntityInsideBlockEvent;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -62,11 +58,10 @@ final class PortalEvents {
             host.manager.callEvent(new EntityPostPortalAsyncEvent(entity, from, to, type));
             return "allow";
         }
-        var event = new EntityPortalAsyncEvent(entity, from, to, type);
-        host.manager.callEvent(event);
-        if (event.isCancelled()) return "cancel";
+        var destination = CanvasLifecycleEvents.portal(host, entity, from, to, type);
+        if (destination == null) return "cancel";
         for (var world : mounted) {
-            if (event.getTo() == world) return "world " + world.getKey();
+            if (destination == world) return "world " + world.getKey();
         }
         return "cancel";
     }
@@ -109,13 +104,11 @@ final class PortalEvents {
             var origin = PlayerLocations.location(locations, host.worlds.world(from));
             var dest = PlayerLocations.location(locations, host.worlds.world(to));
             if (action == 3) {
-                host.manager.callEvent(new EntityPostTeleportAsyncEvent(actor, origin, dest, TeleportCause.END_GATEWAY));
+                CanvasLifecycleEvents.postTeleport(host, actor, origin, dest, TeleportCause.END_GATEWAY);
                 return "allow";
             }
-            var event = new EntityTeleportAsyncEvent(actor, origin, dest.clone(), TeleportCause.END_GATEWAY);
-            host.manager.callEvent(event);
-            if (event.isCancelled() || event.getTo() == null) return "cancel";
-            var edited = event.getTo();
+            var edited = CanvasLifecycleEvents.teleport(host, actor, origin, dest.clone(), TeleportCause.END_GATEWAY);
+            if (edited == null) return "cancel";
             if (edited.equals(dest)) return "allow";
             var target = edited.getWorld() == null ? dest.getWorld() : edited.getWorld();
             for (var level : host.worlds.list()) {
@@ -168,9 +161,7 @@ final class PortalEvents {
 
     static String credits(LiveHost host, Player player, byte[] data, int length) {
         if (length != 1 || data.length < length || (data[0] & ~1) != 0 || !host.ownsEntity(player)) return "cancel";
-        var event = new PlayerViewEndCreditsEvent(player, data[0] == 1);
-        host.manager.callEvent(event);
-        return event.willShowCredits() ? "show" : "hide";
+        return CanvasLifecycleEvents.endCredits(host, player, data[0] == 1) ? "show" : "hide";
     }
 
     private static String contact(LiveHost host, Player player, byte[] data, int length, boolean entering, PortalType type) {

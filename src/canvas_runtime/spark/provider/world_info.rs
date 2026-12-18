@@ -1,6 +1,7 @@
 use super::super::super::threadedregions::profiler::RegionPinner;
 use super::super::super::util::Util;
 use super::super::plugin::{AbstractFoliaChunkInfo, ChunkRegionCenter};
+use crate::scheduler::profiler::SparkWorldSnapshot;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::sync::Arc;
@@ -68,6 +69,11 @@ pub trait WorldInfoHost: Send + Sync + 'static {
     fn online_players(&self) -> i32;
     fn worlds(&self) -> Vec<WorldInfo>;
     fn enabled_packs(&self) -> Vec<DataPackInfo>;
+
+    /// Native hosts can return `TickWorld::spark_world_snapshot()` here.
+    fn region_telemetry(&self, _world: u64) -> Option<SparkWorldSnapshot> {
+        None
+    }
 
     /// Resolves the pinned level's Bukkit name.
     fn world_name(&self, world: u64) -> Option<String> {
@@ -200,6 +206,11 @@ pub struct FoliaWorldInfoProvider {
 impl FoliaWorldInfoProvider {
     pub fn new(host: Arc<dyn WorldInfoHost>) -> Self {
         Self { host }
+    }
+
+    /// Poll scheduler-owned counts and timings without requesting a game-world task.
+    pub fn poll_region_telemetry(&self, world: u64) -> Option<SparkWorldSnapshot> {
+        self.host.region_telemetry(world)
     }
 
     pub fn poll_counts(&self, scope: ProfilingScope) -> io::Result<Counts> {
@@ -382,6 +393,90 @@ impl FoliaWorldInfoProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas_runtime::spark::plugin::TpsWindow;
+    use crate::region::ChunkPos;
+    use crate::scheduler::Scheduler;
+    use crate::tick::TickRate;
+    use std::num::NonZeroUsize;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TelemetryHost(Mutex<Option<SparkWorldSnapshot>>);
+
+    impl WorldInfoHost for TelemetryHost {
+        fn online_players(&self) -> i32 {
+            unreachable!()
+        }
+        fn worlds(&self) -> Vec<WorldInfo> {
+            unreachable!()
+        }
+        fn enabled_packs(&self) -> Vec<DataPackInfo> {
+            unreachable!()
+        }
+        fn region_telemetry(&self, world: u64) -> Option<SparkWorldSnapshot> {
+            if world == 1 {
+                self.0.lock().unwrap().take()
+            } else {
+                None
+            }
+        }
+        fn region_at(&self, _: u64, _: i32, _: i32) -> Option<(i64, Option<(i32, i32)>)> {
+            unreachable!()
+        }
+        fn queue_region_task(&self, _: u64, _: i32, _: i32, _: RegionTask) -> io::Result<()> {
+            panic!("telemetry must not need a region task")
+        }
+    }
+
+    #[test]
+    fn world_info_reports_multiple_regions_from_scheduler_snapshots() {
+        let mut scheduler = Scheduler::new(4, TickRate::default());
+        let west = ChunkPos::new(0, 0);
+        let east = ChunkPos::new(96, 0);
+        let west_id = scheduler.load(west).unwrap();
+        let east_id = scheduler.load(east).unwrap();
+        let one = NonZeroUsize::MIN;
+        let _entity = scheduler.spawn_entity(west, one);
+        let host = Arc::new(TelemetryHost(Mutex::new(None)));
+        let provider = FoliaWorldInfoProvider::new(host.clone());
+        let checked = AtomicBool::new(false);
+        scheduler.run_ticks_with(2, one, |tick, live| {
+            if tick.region != west_id || tick.number != 2 {
+                return;
+            }
+            let _player = live.spawn_player(east, one).unwrap();
+            *host.0.lock().unwrap() = live.spark_world_snapshot();
+            assert!(provider.poll_region_telemetry(2).is_none());
+            let snapshot = provider.poll_region_telemetry(1).unwrap();
+            assert_eq!(snapshot.active_regions, 2);
+            assert_eq!(snapshot.chunks, 2);
+            assert_eq!(snapshot.tracked_entities, 2);
+            assert_eq!(snapshot.players, 1);
+            let west = snapshot
+                .regions
+                .iter()
+                .find(|region| region.id == west_id)
+                .unwrap();
+            let east = snapshot
+                .regions
+                .iter()
+                .find(|region| region.id == east_id)
+                .unwrap();
+            assert_eq!(
+                (west.chunks.len(), west.players, west.tracked_entities),
+                (1, 0, 1)
+            );
+            assert_eq!(
+                (east.chunks.len(), east.players, east.tracked_entities),
+                (1, 1, 1)
+            );
+            let duration = west.tick_statistics.duration(TpsWindow::FiveSeconds);
+            assert_eq!(duration.sample_count(), 1);
+            assert_eq!(duration.min(), duration.max());
+            checked.store(true, Ordering::Relaxed);
+        });
+        assert!(checked.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn chunk_result_times_out_without_discarding_later_completion() {

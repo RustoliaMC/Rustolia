@@ -17,14 +17,36 @@ pub struct SparkRegionSnapshot {
     pub deadline_ns: i64,
     pub center: ChunkRegionCenter,
     pub chunks: Vec<AbstractFoliaChunkInfo>,
+    pub players: usize,
+    /// Entities registered with the scheduler, including players.
+    pub tracked_entities: usize,
     pub metrics: Option<RegionMetrics>,
+    pub tick_statistics: FoliaTickStatistics,
 }
 
 #[derive(Debug)]
 pub struct SparkWorldSnapshot {
     pub players: usize,
     pub chunks: usize,
+    pub tracked_entities: usize,
+    /// Ready and ticking regions.
+    pub active_regions: usize,
     pub regions: Vec<SparkRegionSnapshot>,
+}
+
+impl SparkWorldSnapshot {
+    pub(super) fn from_regions(regions: Vec<SparkRegionSnapshot>) -> Self {
+        Self {
+            players: regions.iter().map(|region| region.players).sum(),
+            chunks: regions.iter().map(|region| region.chunks.len()).sum(),
+            tracked_entities: regions.iter().map(|region| region.tracked_entities).sum(),
+            active_regions: regions
+                .iter()
+                .filter(|region| matches!(region.state, RegionState::Ready | RegionState::Ticking))
+                .count(),
+            regions,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -62,8 +84,9 @@ pub struct RegionProfiler {
 }
 
 impl RegionProfiler {
-    /// Sample the live world using the normal five-second region tick reports.
+    /// Sample the live world and begin retaining long windows for subsequent reports.
     pub fn snapshot(&self, world: &TickWorld) -> Option<SparkSnapshot> {
+        self.enable_tick_statistics(world);
         world.profile_snapshot(self)
     }
 
@@ -82,21 +105,28 @@ impl RegionProfiler {
     ) -> FoliaTickStatistics {
         self.enable_tick_statistics(world);
         let target = world.tick_rate().tps();
-        let region = |id| {
-            FoliaTickStatistics::for_handle(target, |window| {
-                world
-                    .region_report(id, window.history_seconds())?
-                    .completed_tps()
-            })
-        };
         match scope {
-            SparkTickScope::Server => FoliaTickStatistics::for_server(
-                target,
-                global,
-                world.region_ids().into_iter().map(region),
-            ),
+            SparkTickScope::Server => {
+                let mut durations: Option<[Vec<i64>; 5]> = None;
+                let regions = world.region_ids().into_iter().map(|id| {
+                    let ticks = world.completed_region_ticks(id);
+                    FoliaTickStatistics::for_handle(target, |window| {
+                        let ticks = ticks.as_ref()?;
+                        durations.get_or_insert_default()[window as usize]
+                            .extend_from_slice(ticks.costs(window));
+                        ticks.tps(window)
+                    })
+                });
+                let statistics = FoliaTickStatistics::for_server(target, global, regions);
+                durations.map_or(statistics, |samples| {
+                    statistics.with_duration_samples(samples)
+                })
+            }
             SparkTickScope::GlobalTick => FoliaTickStatistics::for_handle(target, global),
-            SparkTickScope::Region(id) => region(id),
+            SparkTickScope::Region(id) => world.completed_region_ticks(id).map_or_else(
+                || FoliaTickStatistics::for_handle(target, |_| None),
+                |ticks| ticks.statistics(target),
+            ),
         }
     }
 

@@ -4,6 +4,15 @@ use rustolia::{auxiliary::EntityPose, play::PluginBlockError, properties::Diffic
 
 use PluginBlockError::{Unavailable, WrongOwner};
 
+fn default_biome(dimension: rustolia::level::BuiltinDimension) -> &'static str {
+    use rustolia::level::BuiltinDimension::*;
+    match dimension {
+        Overworld => "minecraft:plains",
+        Nether => "minecraft:nether_wastes",
+        End => "minecraft:the_end",
+    }
+}
+
 pub(crate) fn biome(dimension: i32, pos: [i32; 3], id: i32) -> Option<i32> {
     let biome = match id {
         -1 => None,
@@ -11,7 +20,20 @@ pub(crate) fn biome(dimension: i32, pos: [i32; 3], id: i32) -> Option<i32> {
         _ => return None,
     };
     let live = crate::plugins::live_access()?;
-    match live.dimension(dimension)?.plugin_biome(pos, biome) {
+    let world = live.dimension(dimension)?;
+    let [x, y, z] = pos;
+    let key = ticket_position(x >> 4, z >> 4)?;
+    if !world.scheduler().owns(key) {
+        return Some(-2);
+    }
+    if !world.dimension().build_range().contains(&y) || !world.is_chunk_loaded(key.x, key.z) {
+        if biome.is_some() {
+            return None;
+        }
+        let name = default_biome(world.dimension());
+        return i32::try_from(live.registry.id("minecraft:worldgen/biome", name)?).ok();
+    }
+    match world.plugin_biome(pos, biome) {
         Ok(id) => i32::try_from(id).ok(),
         Err(WrongOwner) => Some(-2),
         Err(Unavailable) => None,
@@ -99,39 +121,48 @@ pub(crate) fn item_position(dimension: i32, id: i32) -> Option<[f64; 3]> {
 }
 
 pub(crate) fn highest_block_y(dimension: i32, x: i32, z: i32) -> Result<i32, PluginBlockError> {
-    crate::plugins::live_access()
-        .ok_or(Unavailable)?
-        .dimension(dimension)
-        .ok_or(Unavailable)?
-        .plugin_highest_block_y(x, z)
+    let live = crate::plugins::live_access().ok_or(Unavailable)?;
+    let world = live.dimension(dimension).ok_or(Unavailable)?;
+    let key = ticket_position(x >> 4, z >> 4).ok_or(Unavailable)?;
+    column_height(
+        world.plugin_highest_block_y(x, z),
+        world.dimension().build_range().start,
+        || world.is_chunk_loaded(key.x, key.z),
+    )
 }
 
-pub(crate) fn set_difficulty(dimension: i32, value: i32) -> Result<(), PluginBlockError> {
-    let difficulty = match value {
+fn column_height(
+    result: Result<i32, PluginBlockError>,
+    min_y: i32,
+    loaded: impl FnOnce() -> bool,
+) -> Result<i32, PluginBlockError> {
+    match result {
+        Err(Unavailable) if !loaded() => Ok(min_y - 1),
+        result => result,
+    }
+}
+
+fn difficulty(value: i32) -> Option<Difficulty> {
+    Some(match value {
         0 => Difficulty::Peaceful,
         1 => Difficulty::Easy,
         2 => Difficulty::Normal,
         3 => Difficulty::Hard,
-        _ => return Err(Unavailable),
-    };
-    let live = crate::plugins::live_access().ok_or(Unavailable)?;
-    let dimension = usize::try_from(dimension).map_err(|_| Unavailable)?;
-    live.dimension(dimension as i32).ok_or(Unavailable)?;
-    live.rules
-        .get(dimension)
-        .and_then(Option::as_ref)
-        .ok_or(Unavailable)?;
-    // Mounted Rust worlds share the saved difficulty and the host exposes
-    // the Overworld global scheduler. Validate the target before updating it.
-    live.rules[0]
-        .as_ref()
-        .ok_or(Unavailable)?
-        .plugin_set_difficulty(difficulty)
+        _ => return None,
+    })
 }
+
+pub(crate) fn set_difficulty(dimension: i32, value: i32) -> Result<(), PluginBlockError> {
+    CraftWorld::capture(dimension)
+        .ok_or(Unavailable)?
+        .set_difficulty(difficulty(value).ok_or(Unavailable)?)
+}
+
 pub(crate) fn world_chunk_loaded(dimension: i32, cx: i32, cz: i32) -> Option<i32> {
     let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
     Some(i32::from(
-        live.dimension(dimension)?.is_chunk_loaded(cx, cz),
+        ticket_position(cx, cz).is_some() && world.is_chunk_loaded(cx, cz),
     ))
 }
 
@@ -290,4 +321,292 @@ pub(crate) fn world_chunk_async(
         })
         .ok()?;
     Some(1)
+}
+
+use crate::live::LiveAccess;
+use rustolia::{
+    gamerules::{Rule, Value},
+    level::{BorderState, WeatherData, WorldBorder},
+    play::{BorderEdit, GameRuleAccess},
+    weather::Weather,
+};
+use std::sync::{Arc, Weak};
+
+/// Resolve every request against the same live session and mounted dimension.
+pub struct CraftWorld {
+    session: Weak<LiveAccess>,
+    dimension: i32,
+}
+
+fn next_time(before: i64, requested: i64) -> Option<i64> {
+    let delta = (requested.rem_euclid(24000) - before.rem_euclid(24000)).rem_euclid(24000);
+    before.checked_add(delta)
+}
+
+fn weather_duration(ticks: i32) -> Option<i32> {
+    (ticks >= 0).then_some(ticks)
+}
+
+fn valid_border(edit: BorderEdit) -> bool {
+    let size = |n: f64| (1.0..=WorldBorder::MAX_SIZE).contains(&n);
+    match edit {
+        BorderEdit::Center(coords) => coords
+            .into_iter()
+            .all(|n| n.abs() <= WorldBorder::MAX_CENTER_COORDINATE),
+        BorderEdit::Bounds {
+            from,
+            target,
+            ticks,
+            timed,
+        } => size(from) && size(target) && ticks >= 0 && (timed || ticks == 0),
+        BorderEdit::Damage(n) | BorderEdit::Buffer(n) => n.is_finite() && n >= 0.,
+        BorderEdit::WarningTime(n) | BorderEdit::WarningDistance(n) => n >= 0,
+    }
+}
+
+fn speed_rule(name: &str) -> bool {
+    matches!(
+        name.strip_prefix("minecraft:").unwrap_or(name),
+        "max_minecart_speed" | "minecart_max_speed" | "minecartMaxSpeed"
+    )
+}
+
+impl CraftWorld {
+    pub fn capture(dimension: i32) -> Option<Self> {
+        let live = crate::plugins::live_access()?;
+        live.dimension(dimension)?;
+        Some(Self {
+            session: Arc::downgrade(&live),
+            dimension,
+        })
+    }
+
+    fn live(&self) -> Option<Arc<LiveAccess>> {
+        let live = crate::plugins::live_access()?;
+        if !std::ptr::eq(self.session.as_ptr(), Arc::as_ptr(&live)) {
+            return None;
+        }
+        live.dimension(self.dimension)?;
+        Some(live)
+    }
+
+    fn rules(&self) -> Option<GameRuleAccess> {
+        self.live()?.rules.get(self.dimension as usize)?.clone()
+    }
+
+    fn clock(&self) -> Option<(GameRuleAccess, &'static str)> {
+        let live = self.live()?;
+        let world = live.dimension(self.dimension)?;
+        let index = if world.shares_clock_manager() {
+            0
+        } else {
+            self.dimension as usize
+        };
+        Some((
+            live.rules.get(index)?.clone()?,
+            world
+                .dimension()
+                .default_clock()
+                .unwrap_or(rustolia::clocks::OVERWORLD),
+        ))
+    }
+
+    pub fn full_time(&self) -> Option<i64> {
+        let (clock, name) = self.clock()?;
+        Some(clock.clock(name)?.total_ticks)
+    }
+
+    pub fn time(&self) -> Option<i64> {
+        Some(self.full_time()?.rem_euclid(24000))
+    }
+
+    pub fn set_time(&self, time: i64) -> Option<()> {
+        let before = self.full_time()?;
+        self.set_full_time(next_time(before, time)?)
+    }
+
+    pub fn set_full_time(&self, time: i64) -> Option<()> {
+        if time < 0 {
+            return None;
+        }
+        let (clock, name) = self.clock()?;
+        let before = clock.clock(name)?.total_ticks;
+        clock
+            .skip_clock(name, before, time.checked_sub(before)?)
+            .ok()
+    }
+
+    pub fn weather(&self) -> Option<WeatherData> {
+        let mut data = self.rules()?.weather()?;
+        data.clear_weather_time = data.clear_weather_time.max(0);
+        data.thunder_time = data.thunder_time.max(0);
+        data.rain_time = data.rain_time.max(0);
+        Some(data)
+    }
+
+    pub fn set_weather_duration(&self, kind: Weather, ticks: i32) -> Option<()> {
+        self.rules()?
+            .set_weather_duration(kind, weather_duration(ticks)?)
+            .then_some(())
+    }
+
+    pub fn set_weather_flag(&self, thunder: bool, enabled: Option<bool>) -> Option<()> {
+        self.rules()?
+            .set_weather_flag(thunder, enabled)
+            .then_some(())
+    }
+
+    pub fn difficulty(&self) -> Option<Difficulty> {
+        self.live()?.rules.first()?.as_ref()?.difficulty()
+    }
+
+    pub fn set_difficulty(&self, value: Difficulty) -> Result<(), PluginBlockError> {
+        let live = self.live().ok_or(Unavailable)?;
+        live.rules
+            .get(self.dimension as usize)
+            .and_then(Option::as_ref)
+            .ok_or(Unavailable)?;
+        live.rules
+            .first()
+            .and_then(Option::as_ref)
+            .ok_or(Unavailable)?
+            .plugin_set_difficulty(value)
+    }
+
+    pub fn game_rule(&self, name: &str) -> Option<Value> {
+        if speed_rule(name) {
+            let (enabled, speed) = self.live()?.dimension(self.dimension)?.minecart_rules();
+            return enabled.then_some(Value::Int(speed));
+        }
+        let rule = Rule::by_id(name)?;
+        let value = self.rules()?.read()?.get(rule);
+        rule.accepts(value).then_some(value)
+    }
+
+    pub fn set_game_rule(&self, name: &str, value: Value) -> Option<bool> {
+        if speed_rule(name) {
+            let Value::Int(speed @ 1..=1000) = value else {
+                return None;
+            };
+            return self
+                .live()?
+                .dimension(self.dimension)?
+                .set_minecart_max_speed(speed)
+                .then_some(true);
+        }
+        let rule = Rule::by_id(name)?;
+        rule.accepts(value).then_some(())?;
+        self.rules()?.set(rule, value).ok()
+    }
+
+    pub fn border(&self) -> Option<BorderState> {
+        let (state, _) = self.live()?.dimension(self.dimension)?.world_border()?;
+        let fields = [
+            BorderEdit::Center([state.center_x, state.center_z]),
+            BorderEdit::Bounds {
+                from: state.size,
+                target: state.lerp_target,
+                ticks: state.lerp_time,
+                timed: true,
+            },
+            BorderEdit::Damage(state.damage_per_block),
+            BorderEdit::Buffer(state.safe_zone),
+            BorderEdit::WarningTime(state.warning_time),
+            BorderEdit::WarningDistance(state.warning_blocks),
+        ];
+        fields.into_iter().all(valid_border).then_some(state)
+    }
+
+    /// Apply the field accepted by the host's border event.
+    pub fn apply_border(&self, edit: BorderEdit) -> Option<()> {
+        (valid_border(edit) && self.live()?.dimension(self.dimension)?.apply_border(edit))
+            .then_some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_columns_keep_owner_errors_and_dimension_defaults() {
+        use rustolia::level::BuiltinDimension::*;
+        assert_eq!(column_height(Err(Unavailable), -64, || false), Ok(-65));
+        assert_eq!(
+            column_height(Err(Unavailable), 0, || true),
+            Err(Unavailable)
+        );
+        assert_eq!(
+            column_height(Err(WrongOwner), 0, || panic!()),
+            Err(WrongOwner)
+        );
+        assert_eq!(column_height(Ok(63), 0, || panic!()), Ok(63));
+        assert_eq!(default_biome(Overworld), "minecraft:plains");
+        assert_eq!(default_biome(Nether), "minecraft:nether_wastes");
+        assert_eq!(default_biome(End), "minecraft:the_end");
+    }
+
+    #[test]
+    fn weather_timers() {
+        assert_eq!(weather_duration(-1), None);
+        assert_eq!(weather_duration(0), Some(0));
+        assert_eq!(weather_duration(i32::MAX), Some(i32::MAX));
+    }
+
+    #[test]
+    fn clock_wrap_and_overflow() {
+        assert_eq!(next_time(23999, 1), Some(24001));
+        assert_eq!(next_time(24000, -1), Some(47999));
+        assert_eq!(next_time(48003, 3), Some(48003));
+        assert_eq!(next_time(i64::MAX, 0), None);
+    }
+
+    #[test]
+    fn dimension_difficulty_and_rule_ranges() {
+        assert!(world_id(-1).is_none() && world_id(3).is_none());
+        assert!(ticket_position(-1875000, 1874999).is_some());
+        assert!(ticket_position(1875000, 0).is_none());
+        assert!(difficulty(-1).is_none() && difficulty(4).is_none());
+        assert!(matches!(difficulty(3), Some(Difficulty::Hard)));
+        assert!(speed_rule("minecraft:max_minecart_speed"));
+        assert!(speed_rule("minecartMaxSpeed"));
+        assert!(!speed_rule("custom:minecart_max_speed"));
+        assert!(!Rule::RandomTickSpeed.accepts(Value::Int(-1)));
+        assert!(!Rule::AdvanceWeather.accepts(Value::Int(1)));
+    }
+
+    #[test]
+    fn validate_border_fields_before_owner_commit() {
+        assert!(valid_border(BorderEdit::Center([
+            WorldBorder::MAX_CENTER_COORDINATE,
+            0.
+        ])));
+        for edit in [
+            BorderEdit::Center([f64::NAN, 0.]),
+            BorderEdit::Bounds {
+                from: 10.,
+                target: 0.,
+                ticks: 0,
+                timed: false,
+            },
+            BorderEdit::Bounds {
+                from: 10.,
+                target: 100.,
+                ticks: 1,
+                timed: false,
+            },
+            BorderEdit::Bounds {
+                from: 10.,
+                target: 100.,
+                ticks: -1,
+                timed: true,
+            },
+            BorderEdit::Damage(f64::INFINITY),
+            BorderEdit::Buffer(-1.),
+            BorderEdit::WarningTime(-1),
+            BorderEdit::WarningDistance(-1),
+        ] {
+            assert!(!valid_border(edit));
+        }
+    }
 }

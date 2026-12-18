@@ -1,5 +1,6 @@
 //! RegionizedTpsBar and RegionTickData consume the full segment of
 //! Leafpile's TickData reports. All five windows share prefix totals.
+use crate::canvas_runtime::spark::plugin::{FoliaTickStatistics, TpsWindow};
 use crate::canvas_runtime::world::region_bar::UPDATE_INTERVAL_NS;
 use crate::tick::TickRate;
 use std::collections::VecDeque;
@@ -54,9 +55,10 @@ impl RegionSamples {
     }
 
     pub(super) fn publish(&self, sample: RegionMetrics) {
-        let mut latest = self.latest.lock().unwrap();
-        *latest = Some(sample);
-        self.ready.store(true, Ordering::Release);
+        if let Ok(mut latest) = self.latest.try_lock() {
+            *latest = Some(sample);
+            self.ready.store(true, Ordering::Release);
+        }
     }
 
     pub(super) fn take(&self) -> Option<RegionMetrics> {
@@ -76,16 +78,16 @@ impl super::Handle {
         if now < self.next_bar {
             return;
         }
-        self.next_bar = now.saturating_add(UPDATE_INTERVAL_NS);
         if requested {
-            let sample = self
-                .timings
-                .lock()
-                .unwrap()
-                .report(now, rate, self.entities.players, self.state.is_sprinting())
-                .expect("active region tick");
+            let sample = self.timings.try_lock().ok().and_then(|times| {
+                times.report(now, rate, self.entities.players, self.state.is_sprinting())
+            });
+            let Some(sample) = sample else {
+                return;
+            };
             self.entities.publish(sample);
         }
+        self.next_bar = now.saturating_add(UPDATE_INTERVAL_NS);
     }
 }
 
@@ -110,6 +112,29 @@ pub(super) struct TickTimes {
     pub(super) intermediate_ns: i64,
 }
 
+/// A single copy of the completed costs, shared by all five window queries.
+pub(super) struct CompletedTicks {
+    tps: [Option<f64>; 5],
+    starts: [usize; 5],
+    costs: Vec<i64>,
+}
+
+impl CompletedTicks {
+    pub(super) fn tps(&self, window: TpsWindow) -> Option<f64> {
+        self.tps[window as usize]
+    }
+
+    pub(super) fn costs(&self, window: TpsWindow) -> &[i64] {
+        &self.costs[self.starts[window as usize]..]
+    }
+
+    pub(super) fn statistics(self, target_tps: f32) -> FoliaTickStatistics {
+        FoliaTickStatistics::for_completed_ticks(target_tps, self.tps, |window| {
+            self.costs(window).to_vec()
+        })
+    }
+}
+
 impl TickTimes {
     pub(super) fn extend_window(&mut self) {
         self.extended = true;
@@ -123,6 +148,7 @@ impl TickTimes {
     pub(super) fn reset(&mut self) {
         let previous = self.samples.back().map(|s| s.start).or(self.previous);
         *self = Self {
+            extended: self.extended,
             previous,
             ..Self::default()
         };
@@ -174,6 +200,63 @@ impl TickTimes {
         self.window_report(now, rate, players, sprinting, WINDOW)
     }
 
+    fn window_start(&self, window: i64) -> usize {
+        self.samples.back().map_or(0, |last| {
+            self.samples
+                .partition_point(|sample| last.start - sample.end > window)
+        })
+    }
+
+    pub(super) fn completed_ticks(&self, now: i64, rate: TickRate) -> CompletedTicks {
+        let starts = TpsWindow::ALL.map(|window| self.window_start(window.nanos()));
+        let first = starts[TpsWindow::FifteenMinutes as usize];
+        let tps = TpsWindow::ALL.map(|window| {
+            self.window_report(now, rate, 0, false, window.nanos())?
+                .completed_tps()
+        });
+        let costs = self
+            .samples
+            .iter()
+            .skip(first)
+            .map(|sample| sample.cost_before)
+            .chain(std::iter::once(self.cost));
+        let mut previous = self
+            .samples
+            .get(first)
+            .map_or(self.cost, |sample| sample.cost_before);
+        let costs = costs
+            .skip(1)
+            .map(|cost| cost - std::mem::replace(&mut previous, cost))
+            .collect();
+        CompletedTicks {
+            tps,
+            starts: starts.map(|start| start - first),
+            costs,
+        }
+    }
+
+    fn average_tps(
+        &self,
+        start: usize,
+        first: &Sample,
+        last: &Sample,
+        count: f64,
+        rate: TickRate,
+    ) -> f64 {
+        let previous = if start == 0 {
+            self.previous
+        } else {
+            Some(self.samples[start - 1].start)
+        };
+        // TickTime.differenceFromLastTick telescopes. A new handle uses the normal period.
+        let elapsed = match previous {
+            Some(previous) => last.start - previous,
+            None => (last.start - first.start)
+                .wrapping_add(rate.interval_ns().max(first.end - first.start)),
+        };
+        count / (elapsed as f64 / 1e9)
+    }
+
     pub(super) fn window_report(
         &self,
         now: i64,
@@ -192,31 +275,14 @@ impl TickTimes {
         });
         // TickData removes expired entries only when the *completed* sample
         // is inserted. Long gaps do not change the MSPT and TPS denominator.
-        let start = self.samples.back().map_or(0, |last| {
-            self.samples
-                .partition_point(|sample| last.start - sample.end > window)
-        });
+        let start = self.window_start(window);
         let completed_first = self.samples.get(start);
         let first = completed_first.or(current.as_ref())?;
         let last = current.as_ref().or_else(|| self.samples.back()).unwrap();
         let completed_count = self.samples.len() - start;
         let count = (completed_count + usize::from(current.is_some())) as f64;
         let cost = self.cost - first.cost_before + current.as_ref().map_or(0, |s| s.end - s.start);
-        let previous = if start == 0 {
-            self.previous
-        } else {
-            Some(self.samples[start - 1].start)
-        };
-        // TickTime.differenceFromLastTick telescopes. Only a newly created
-        // handle lacks a previous start and uses the current normal period.
-        let average_tps = |last: &Sample, count: f64| {
-            let elapsed = match previous {
-                Some(previous) => last.start - previous,
-                None => (last.start - first.start)
-                    .wrapping_add(rate.interval_ns().max(first.end - first.start)),
-            };
-            count / (elapsed as f64 / 1e9)
-        };
+        let average_tps = |last, count| self.average_tps(start, first, last, count, rate);
         let tps = average_tps(last, count);
         let completed_tps = if current.is_none() {
             Some(tps)
@@ -257,6 +323,67 @@ mod tests {
     use crate::region::ChunkPos;
     use crate::scheduler::Scheduler;
     use std::num::NonZeroUsize;
+
+    #[test]
+    fn spark_windows_report_completed_mspt_and_duration_percentiles() {
+        const SECOND: i64 = 1_000_000_000;
+        const MS: i64 = 1_000_000;
+        let rate = TickRate::default();
+        let mut times = TickTimes::default();
+        times.extend_window();
+        for (index, (second, duration)) in [(0, 1), (600, 3), (850, 7), (890, 9), (900, 15)]
+            .into_iter()
+            .enumerate()
+        {
+            times.begin(second * SECOND, index as i64 + 1);
+            if second == 900 {
+                times.intermediate_ns = 5 * MS;
+            }
+            times.finish(second * SECOND + duration * MS);
+        }
+        times.begin(901 * SECOND, 6);
+        let stats = times
+            .completed_ticks(902 * SECOND, rate)
+            .statistics(rate.tps());
+        let expected = [
+            (1, 0.1, 20.0, 20.0, 20.0),
+            (2, 0.04, 14.5, 9.0, 14.5),
+            (3, 0.01, 12.0, 7.0, 9.0),
+            (4, 4.0 / 900.0, 9.75, 3.0, 8.0),
+            (5, 5.0 / 900.05, 8.0, 1.0, 7.0),
+        ];
+        for (window, (count, tps, mspt, min, median)) in TpsWindow::ALL.into_iter().zip(expected) {
+            let duration = stats.duration(window);
+            assert!((stats.tps(window) - tps).abs() < 1e-12);
+            assert_eq!(duration.sample_count(), count);
+            assert_eq!(duration.mean(), mspt);
+            assert_eq!(duration.min(), min);
+            assert_eq!(duration.median(), median);
+            assert_eq!(duration.percentile95th(), 20.0);
+            assert_eq!(duration.max(), 20.0);
+        }
+    }
+
+    #[test]
+    fn spark_p95_uses_nearest_rank_below_the_maximum() {
+        const MS: i64 = 1_000_000;
+        let rate = TickRate::default();
+        let mut times = TickTimes::default();
+        for tick in 1..=20 {
+            let start = (tick - 1) * rate.interval_ns();
+            times.begin(start, tick);
+            times.finish(start + tick * MS);
+        }
+        let stats = times
+            .completed_ticks(20 * rate.interval_ns(), rate)
+            .statistics(rate.tps());
+        let durations = stats.duration(TpsWindow::FiveSeconds);
+        assert_eq!(stats.tps5_sec(), 20.0);
+        assert_eq!(durations.mean(), 10.5);
+        assert_eq!(durations.median(), 10.5);
+        assert_eq!(durations.percentile95th(), 19.0);
+        assert_eq!(durations.max(), 20.0);
+    }
 
     #[test]
     fn spark_tps_keeps_exact_window_edge_and_excludes_running_tick() {

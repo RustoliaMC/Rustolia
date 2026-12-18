@@ -1,6 +1,6 @@
 //! Paper documents and the operations driven by the combined configuration.
 
-use super::{CanvasConfig, ConfigDocument, WorldConfig, invalid, read_optional};
+use super::{CanvasConfig, ConfigDocument, ServerConfig, WorldConfig, invalid, read_optional};
 use crate::canvas_runtime::{
     threadedregions::{
         AffinityConfig, SchedulerBackend, SchedulerKind, SchedulerRegistry, SchedulerSetup,
@@ -29,6 +29,7 @@ use crate::paper_server_runtime::antixray::{
     StatePhysics,
 };
 use crate::server_services::watchdog::{ServerWatchdog, WatchdogHost};
+use crate::world_subsystems::alternate_current::UpdateOrder;
 use std::{io, num::NonZeroUsize, path::Path, sync::Arc, time::Duration};
 
 #[derive(Clone, Debug)]
@@ -188,7 +189,79 @@ pub struct DimensionConfig {
     pub anti_xray: AntiXraySettings,
 }
 
+impl DimensionConfig {
+    /// Paper selects Alternate Current independently of Canvas disabling redstone signals.
+    pub fn alternate_current_update_order(&self) -> Option<UpdateOrder> {
+        let setting = |key| self.paper.loaded.configuration.setting(&["misc", key]);
+        (setting("redstone-implementation").and_then(Node::as_str) == Some("ALTERNATE_CURRENT"))
+            .then(|| {
+                setting("alternate-current-update-order")
+                    .and_then(Node::as_str)
+                    .and_then(UpdateOrder::by_id)
+                    .unwrap_or_default()
+            })
+    }
+}
+
 impl CanvasConfig {
+    pub fn server_settings(&self) -> &ServerConfig {
+        &self.server
+    }
+
+    pub fn world_defaults(&self) -> &WorldConfig {
+        &self.worlds
+    }
+
+    /// Export the loaded server settings, including the console compatibility option.
+    pub fn effective_server_yaml(&self) -> io::Result<String> {
+        #[derive(serde::Serialize)]
+        #[serde(untagged)]
+        enum PlainYaml {
+            Null,
+            Bool(bool),
+            Int(i64),
+            Uint(u64),
+            Float(f64),
+            String(String),
+            Seq(Vec<Self>),
+            Map(std::collections::BTreeMap<String, Self>),
+        }
+
+        impl PlainYaml {
+            fn from_json(value: serde_json::Value) -> Self {
+                match value {
+                    serde_json::Value::Null => Self::Null,
+                    serde_json::Value::Bool(v) => Self::Bool(v),
+                    serde_json::Value::Number(n) => {
+                        if let Some(i) = n.as_i64() {
+                            Self::Int(i)
+                        } else if let Some(u) = n.as_u64() {
+                            Self::Uint(u)
+                        } else if let Some(f) = n.as_f64() {
+                            Self::Float(f)
+                        } else {
+                            Self::String(n.to_string())
+                        }
+                    }
+                    serde_json::Value::String(s) => Self::String(s),
+                    serde_json::Value::Array(items) => {
+                        Self::Seq(items.into_iter().map(Self::from_json).collect())
+                    }
+                    serde_json::Value::Object(entries) => Self::Map(
+                        entries
+                            .into_iter()
+                            .map(|(k, v)| (k, Self::from_json(v)))
+                            .collect(),
+                    ),
+                }
+            }
+        }
+
+        let mut settings = serde_json::to_value(self.server_settings()).map_err(invalid)?;
+        settings["logs"]["strip-ansi"] = self.console_strip_ansi.into();
+        serde_saphyr::to_string(&PlainYaml::from_json(settings)).map_err(invalid)
+    }
+
     /// Resolve both world files against the common defaults for each dimension.
     pub fn resolve_dimension(&self, context: &WorldContext) -> io::Result<DimensionConfig> {
         let canvas = self.for_dimension(&context.directory)?;
@@ -203,7 +276,7 @@ impl CanvasConfig {
 
     pub fn moonrise(&self) -> MoonriseSettings {
         let paper = self.paper.global.loaded.configuration.runtime_settings();
-        let affinity = &self.server.region_scheduler.affinity_scheduler;
+        let affinity = &self.server_settings().region_scheduler.affinity_scheduler;
         MoonriseSettings {
             scheduler: match paper.region_scheduler.as_str() {
                 "EDF" => SchedulerKind::Edf,
@@ -515,5 +588,122 @@ impl AntiXraySettings {
             },
             physics,
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{FluidPostProcessingMode, GuardSeverity};
+
+    #[test]
+    fn alternate_current_resolves_from_paper_world_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let context = WorldContext {
+            directory: directory.path().to_owned(),
+            key: "minecraft:overworld".parse().unwrap(),
+            spigot: SpigotWorldSettings::default(),
+        };
+        let defaults = CanvasConfig::default();
+        assert_eq!(
+            defaults
+                .resolve_dimension(&context)
+                .unwrap()
+                .alternate_current_update_order(),
+            None
+        );
+        std::fs::write(
+            directory.path().join(WORLD_CONFIG_FILE),
+            "misc: {redstone-implementation: ALTERNATE_CURRENT, alternate-current-update-order: VERTICAL_FIRST_INWARD}",
+        ).unwrap();
+        assert_eq!(
+            defaults
+                .resolve_dimension(&context)
+                .unwrap()
+                .alternate_current_update_order(),
+            Some(UpdateOrder::VerticalFirstInward)
+        );
+    }
+
+    #[test]
+    fn canvas_operational_settings_default_and_round_trip() {
+        let defaults = CanvasConfig::from_yaml("", "").unwrap();
+        assert_eq!(
+            defaults
+                .server_settings()
+                .region_scheduler
+                .default_tick_rate,
+            20.0
+        );
+        assert_eq!(
+            defaults.server_settings().region_scheduler.guard_severity,
+            GuardSeverity::Throw
+        );
+        assert_eq!(
+            defaults
+                .server_settings()
+                .chunk_system
+                .fluid_post_processing_algorithm,
+            FluidPostProcessingMode::Vanilla,
+        );
+        assert!(!defaults.server_settings().networking.filter_velocity_packet);
+        assert!(!defaults.server_settings().vanilla_fixes.mc261810);
+        assert!(defaults.world_defaults().region_bars.enable_tps_bar);
+        assert!(
+            defaults
+                .world_defaults()
+                .combat
+                .allow_fishing_rods_to_pull_entities
+        );
+        assert!(!defaults.world_defaults().redstone.disable_signals);
+        assert_eq!(defaults.moonrise().paper.region_grid_exponent, 4);
+
+        let source = r#"
+region-scheduler: {default-tick-rate: 15, guard-severity: LOG}
+chunk-system: {fluid-post-processing-algorithm: FILTERED}
+networking: {filter-velocity-packet: true}
+vanilla-fixes: {mc261810: true}
+autosave: {autosave-players: false}
+"#;
+        let worlds = r#"
+region-bars: {enable-tps-bar: false}
+combat: {allow-fishing-rods-to-pull-entities: false}
+redstone: {disable-signals: true}
+"#;
+        let config = CanvasConfig::from_yaml(source, worlds).unwrap();
+        assert_eq!(
+            config.server_settings().region_scheduler.default_tick_rate,
+            15.0
+        );
+        assert_eq!(
+            config.server_settings().region_scheduler.guard_severity,
+            GuardSeverity::Log
+        );
+        assert_eq!(
+            config
+                .server_settings()
+                .chunk_system
+                .fluid_post_processing_algorithm,
+            FluidPostProcessingMode::Filtered,
+        );
+        assert!(config.server_settings().networking.filter_velocity_packet);
+        assert!(config.server_settings().vanilla_fixes.mc261810);
+        assert!(!config.server_settings().autosave.autosave_players);
+        assert!(!config.world_defaults().region_bars.enable_tps_bar);
+        assert!(
+            !config
+                .world_defaults()
+                .combat
+                .allow_fishing_rods_to_pull_entities
+        );
+        assert!(config.world_defaults().redstone.disable_signals);
+        assert_eq!(config.server.original_yaml(), source);
+        let restored = CanvasConfig::from_yaml(
+            &config.effective_server_yaml().unwrap(),
+            &config.worlds.normalized_yaml().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(restored.server_settings(), config.server_settings());
+        assert_eq!(restored.world_defaults(), config.world_defaults());
     }
 }

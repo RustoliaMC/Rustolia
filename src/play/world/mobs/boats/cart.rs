@@ -1,10 +1,18 @@
-//! MinecartItem and the default (non-experimental) Minecart behavior.
+//! Minecart placement and movement under legacy and experimental rules.
 //! The owner's ordinary vehicle groups also carry the rail vehicles so
 //! riding, inventory checkpoints, damage and entity IDs share one lifetime.
 use super::*;
 use crate::physics::{collide, sin_cos_degrees};
 use crate::redstone::rail::{self, Shape};
 use std::sync::atomic::Ordering;
+
+use crate::entity_combat_vehicles::{
+    BlockPos, Vec3,
+    vehicle::minecart::{
+        Minecart, MinecartInterpolation, MinecartSettings, MinecartWorld, NewMinecartBehavior,
+        Rail, RailKind, RailShape,
+    },
+};
 
 type Pos = [i32; 3];
 
@@ -172,7 +180,7 @@ pub(super) fn slope(shape: Shape) -> bool {
     )
 }
 
-struct Track {
+pub(super) struct Track {
     pos: Pos,
     shape: Shape,
     accelerator: Option<bool>,
@@ -191,16 +199,18 @@ impl Track {
             if let Some((state, _)) = blocks.at(pos)?
                 && rail::rail(&state.name)
             {
-                let powered = crate::redstone::powered(state);
-                return Ok(Some(Self {
-                    pos,
-                    shape: rail::shape(state),
-                    accelerator: (state.name == "minecraft:powered_rail").then_some(powered),
-                    activator: (state.name == "minecraft:activator_rail").then_some(powered),
-                }));
+                return Ok(Some(Self::from_state(pos, state)));
             }
         }
         Ok(None)
+    }
+
+    fn from_state(pos: Pos, state: &crate::registry::BlockState) -> Self {
+        let mut track = Self::plain(pos, rail::shape(state));
+        let powered = crate::redstone::powered(state);
+        track.accelerator = (state.name == "minecraft:powered_rail").then_some(powered);
+        track.activator = (state.name == "minecraft:activator_rail").then_some(powered);
+        track
     }
 
     fn exits(&self) -> [Pos; 2] {
@@ -332,7 +342,7 @@ impl Boat {
         true
     }
 
-    fn along_track(&mut self, track: &Track, wet: bool, limit: f64) -> [f64; 3] {
+    pub(super) fn along_track(&mut self, track: &Track, wet: bool, limit: f64) -> [f64; 3] {
         let [p, q] = track.exits();
         let [mut dx, mut dz] = [q[0] - p[0], q[2] - p[2]].map(f64::from);
         let len = (dx * dx + dz * dz).sqrt();
@@ -438,12 +448,17 @@ impl Boat {
         if track.accelerator == Some(true) {
             track.boost(v, terrain, registry)?;
         }
-        if let Some(powered) = track.activator
+        self.activate_rail(track.activator);
+        Ok(())
+    }
+
+    fn activate_rail(&mut self, activator: Option<bool>) {
+        if let Some(powered) = activator
             && self.kind == Self::HOPPER_CART
         {
             self.enabled = !powered;
         }
-        if track.activator == Some(true) && self.kind == Self::CART {
+        if activator == Some(true) && self.kind == Self::CART {
             if self.occupied() {
                 // The session will request a cancellable dismount, even if
                 // the cart leaves the activator before the next rider poll.
@@ -455,12 +470,11 @@ impl Boat {
                 self.damage = 50.;
             }
         }
-        if track.activator == Some(true)
+        if activator == Some(true)
             && let Some(charge) = &mut self.charge
         {
             charge.activate = true;
         }
-        Ok(())
     }
 
     pub(super) fn roll(
@@ -492,6 +506,9 @@ impl Boat {
         } else {
             false
         };
+        if let Some(rules) = improved_rules(sim) {
+            return self.roll_improved(sim, terrain, hulls, wet, rules);
+        }
         self.pose.motion[1] -= if wet { 0.005 } else { 0.04 };
         let mut limit = if wet { 0.2 } else { 0.4 };
         if self.engine.is_some() {
@@ -565,5 +582,395 @@ impl Boat {
         }
         self.pose.rotation = [yaw % 360., 0.];
         self.pose.validate()
+    }
+}
+
+// Only the world's global owner publishes rules. A weak identity keeps a
+// reopened world independent even if it reuses a dimension or save name.
+#[derive(Clone)]
+struct CartRules {
+    world: Weak<Dirty>,
+    minecart_max_speed: i32,
+    frames: Option<mpsc::SyncSender<(i32, MinecartInterpolation)>>,
+}
+
+static IMPROVED: RwLock<Vec<CartRules>> = RwLock::new(Vec::new());
+
+impl crate::play::WorldAccess {
+    pub fn minecart_rules(&self) -> (bool, i32) {
+        IMPROVED
+            .read()
+            .unwrap()
+            .iter()
+            .find(|r| r.world.ptr_eq(&self.dirty))
+            .map_or((false, MinecartSettings::default().speed_rule), |r| {
+                (true, r.minecart_max_speed)
+            })
+    }
+
+    pub fn set_minecart_max_speed(&self, speed: i32) -> bool {
+        if !self.live.owns_global()
+            || self.live.is_stopped()
+            || !self.is_mounted()
+            || !(1..=1000).contains(&speed)
+        {
+            return false;
+        }
+        let mut rules = IMPROVED.write().unwrap();
+        let Some(rule) = rules.iter_mut().find(|r| r.world.ptr_eq(&self.dirty)) else {
+            return false;
+        };
+        rule.minecart_max_speed = speed;
+        true
+    }
+
+    /// Set the runtime experiment and speed in blocks per second. An optional
+    /// bounded observer gets detached interpolation batches without blocking a tick.
+    pub fn set_minecart_rules(
+        &self,
+        minecart_improvements: bool,
+        minecart_max_speed: i32,
+        frames: Option<mpsc::SyncSender<(i32, MinecartInterpolation)>>,
+    ) -> bool {
+        if !self.live.owns_global()
+            || self.live.is_stopped()
+            || !self.is_mounted()
+            || !(1..=1000).contains(&minecart_max_speed)
+        {
+            return false;
+        }
+        let mut rules = IMPROVED.write().unwrap();
+        rules.retain(|r| r.world.strong_count() != 0 && !r.world.ptr_eq(&self.dirty));
+        if minecart_improvements {
+            rules.push(CartRules {
+                world: self.dirty.clone(),
+                minecart_max_speed,
+                frames,
+            });
+        }
+        true
+    }
+}
+
+fn improved_rules(sim: &Simulation) -> Option<CartRules> {
+    IMPROVED
+        .read()
+        .unwrap()
+        .iter()
+        .find(|r| std::ptr::eq(r.world.as_ptr(), Arc::as_ptr(&sim.dirty)))
+        .cloned()
+}
+
+fn vector([x, y, z]: [f64; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+fn coordinates(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+impl Track {
+    pub(super) fn plain(pos: Pos, shape: Shape) -> Self {
+        Self {
+            pos,
+            shape,
+            accelerator: None,
+            activator: None,
+        }
+    }
+
+    pub(super) fn model(&self) -> Rail {
+        use Shape::*;
+        let shape = match self.shape {
+            NorthSouth => RailShape::NorthSouth,
+            EastWest => RailShape::EastWest,
+            AscendingEast => RailShape::AscendingEast,
+            AscendingWest => RailShape::AscendingWest,
+            AscendingNorth => RailShape::AscendingNorth,
+            AscendingSouth => RailShape::AscendingSouth,
+            SouthEast => RailShape::SouthEast,
+            SouthWest => RailShape::SouthWest,
+            NorthWest => RailShape::NorthWest,
+            NorthEast => RailShape::NorthEast,
+        };
+        let kind = match (self.accelerator, self.activator) {
+            (Some(powered), _) => RailKind::Powered { powered },
+            (_, Some(powered)) => RailKind::Activator { powered },
+            _ => RailKind::Normal,
+        };
+        Rail { shape, kind }
+    }
+}
+
+// The model applies powered-rail acceleration after its natural speed cap.
+// Bound the whole tick's horizontal path, including boosts on later rails.
+pub(super) struct Travel {
+    left: f64,
+    limit: f64,
+}
+
+impl Travel {
+    pub(super) fn new(limit: f64) -> Self {
+        Self { left: limit, limit }
+    }
+    pub(super) fn take(&mut self, delta: Vec3) -> Vec3 {
+        let length = delta.horizontal().length();
+        let allowed = length.min(self.left);
+        self.left -= allowed;
+        if length > allowed {
+            delta * (allowed / length)
+        } else {
+            delta
+        }
+    }
+    pub(super) fn clamp(&self, v: Vec3) -> Vec3 {
+        let speed = v.horizontal().length();
+        if speed > self.limit {
+            v * (self.limit / speed)
+        } else {
+            v
+        }
+    }
+}
+
+struct LiveRails<'a, 'b> {
+    vehicle: &'a mut Boat,
+    sim: &'a Simulation,
+    terrain: &'a Terrain,
+    hulls: &'a moving::Hulls<'b>,
+    travel: Travel,
+    error: std::cell::Cell<Option<io::Error>>,
+}
+
+impl LiveRails<'_, '_> {
+    fn advance(&mut self, cart: &mut Minecart, delta: Vec3) -> io::Result<()> {
+        let movement = coordinates(self.travel.take(delta));
+        let vehicle = &mut self.vehicle;
+        vehicle.pose.pos = coordinates(cart.position);
+        let body = vehicle.body();
+        let sweep = body.swept(movement);
+        if !loaded(self.terrain, sweep) {
+            cart.alive = false;
+            return Ok(());
+        }
+        let mut blocks = blocks(&self.sim.registry, self.terrain);
+        let mut obstacles = blocks.obstacles(sweep)?;
+        // The cart straddles the support at the high end of a slope. Treat
+        // only that block as floor, keeping walls, ceilings and hulls solid.
+        if cart.on_rails
+            && movement[1] != 0.
+            && let Some(track) = Track::at(self.terrain, &self.sim.registry, vehicle.pose.pos)?
+            && slope(track.shape)
+            && let Some(exit) = track.exits().into_iter().find(|exit| exit[1] == 0)
+        {
+            let support: [f64; 3] = std::array::from_fn(|i| f64::from(track.pos[i] + exit[i]));
+            obstacles.retain(|obstacle| {
+                !(0..3).all(|i| obstacle.min[i] >= support[i] && obstacle.max[i] <= support[i] + 1.)
+            });
+        }
+        self.hulls.extend(vehicle, sweep, &mut obstacles);
+        let actual = collide(body, movement, &obstacles);
+        cart.position = cart.position + vector(actual);
+        cart.horizontal_collision = actual[0] != movement[0] || actual[2] != movement[2];
+        cart.vertical_collision = actual[1] != movement[1];
+        if movement[1] != 0. {
+            cart.on_ground = movement[1] < 0. && cart.vertical_collision;
+        }
+        if let Some(charge) = &mut vehicle.charge {
+            charge.moved(
+                movement,
+                actual,
+                cart.on_rails,
+                cart.on_ground,
+                cart.in_water,
+            );
+        }
+        // Stop the remaining iterations at a wall. The model otherwise
+        // restores the incoming tangent after a partial collision.
+        if cart.horizontal_collision {
+            cart.alive = false;
+        }
+        if cart.vertical_collision {
+            cart.velocity.y = 0.;
+        }
+        Ok(())
+    }
+}
+
+impl MinecartWorld for LiveRails<'_, '_> {
+    fn rail_at(&self, BlockPos(x, y, z): BlockPos) -> Option<Rail> {
+        let mut blocks = blocks(&self.sim.registry, self.terrain);
+        let (state, _) = blocks.at([x, y, z]).unwrap_or_else(|e| {
+            self.error.set(Some(e));
+            None
+        })?;
+        if !rail::rail(&state.name) {
+            return None;
+        }
+        Some(Track::from_state([x, y, z], state).model())
+    }
+
+    fn is_redstone_conductor(&self, BlockPos(x, y, z): BlockPos) -> bool {
+        blocks(&self.sim.registry, self.terrain)
+            .at([x, y, z])
+            .unwrap_or_else(|e| {
+                self.error.set(Some(e));
+                None
+            })
+            .is_some_and(|(_, meta)| meta.redstone_conductor)
+    }
+
+    fn move_cart(&mut self, cart: &mut Minecart, delta: Vec3) {
+        if let Err(e) = self.advance(cart, delta) {
+            cart.alive = false;
+            self.error.set(Some(e));
+        }
+    }
+
+    fn activate(&mut self, cart: &mut Minecart, _: BlockPos, powered: bool) {
+        self.vehicle.pose.pos = coordinates(cart.position);
+        self.vehicle.activate_rail(Some(powered));
+        if powered {
+            self.vehicle.activate_command(self.sim);
+        }
+    }
+
+    fn before_natural_slowdown(&mut self, cart: &Minecart, movement: Vec3) -> Vec3 {
+        let mut v = coordinates(movement);
+        if let Some(engine) = &mut self.vehicle.engine {
+            engine.propel(&mut v, cart.in_water);
+        }
+        if let Some(cargo) = &self.vehicle.chest {
+            let mut keep = 0.98_f32;
+            if self.vehicle.loot.is_none() {
+                let Some(fullness) =
+                    crate::redstone::comparator::fullness(&self.sim.registry, cargo)
+                else {
+                    self.error.set(Some(invalid("invalid minecart cargo")));
+                    return Vec3::ZERO;
+                };
+                keep += f32::from(15 - fullness) * 0.001;
+            }
+            // The model applies its own empty/ridden drag immediately after this hook.
+            return vector(v) * (f64::from(keep) / if cart.occupied { 0.997 } else { 0.975 });
+        }
+        vector(v)
+    }
+
+    fn cap_track_speed(&self, _: &Minecart, _: f64) -> f64 {
+        self.travel.limit
+    }
+
+    fn apply_block_effects(&mut self, cart: &mut Minecart) {
+        if !cart.alive {
+            return;
+        }
+        let vehicle = &mut self.vehicle;
+        vehicle.pose.pos = coordinates(cart.position);
+        vehicle.pose.motion = coordinates(self.travel.clamp(cart.velocity));
+        let mut blocks = blocks(&self.sim.registry, self.terrain);
+        if let Err(e) = vehicle.bubble_contacts(self.sim, self.terrain, &mut blocks, |_| {}) {
+            self.error.set(Some(e));
+            cart.alive = false;
+        }
+        cart.velocity = vector(vehicle.pose.motion);
+    }
+}
+
+impl Boat {
+    pub(super) fn improved(&mut self, wet: bool, minecart_max_speed: i32) -> NewMinecartBehavior {
+        let pose = self.pose;
+        let intent = self
+            .rider_push()
+            .then(|| vector(self.pose.motion) - vector(pose.motion));
+        self.pose = pose;
+        NewMinecartBehavior::new(Minecart {
+            position: vector(pose.pos),
+            velocity: vector(pose.motion),
+            yaw: pose.rotation[0],
+            pitch: pose.rotation[1],
+            in_water: wet,
+            on_ground: pose.grounded,
+            occupied: self.occupied(),
+            rideable: self.kind == Self::CART,
+            flipped: self.flipped,
+            rider_move_intent: intent,
+            settings: MinecartSettings {
+                speed_rule: minecart_max_speed.clamp(1, 1000),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+
+    fn roll_improved(
+        &mut self,
+        sim: &Simulation,
+        terrain: &Terrain,
+        hulls: &moving::Hulls<'_>,
+        wet: bool,
+        rules: CartRules,
+    ) -> io::Result<()> {
+        let old = self.pose;
+        let mut behavior = self.improved(wet, rules.minecart_max_speed);
+        let start = behavior.cart.step(0.);
+        // A restored cart may be facing either way on a slope. Compute its
+        // height from the two fixed exits, independently of travel direction.
+        if let Some(track) = Track::at(terrain, &sim.registry, self.pose.pos)? {
+            let mut aligned = track.project(self.pose.pos);
+            aligned[1] += NewMinecartBehavior::ON_RAIL_Y_OFFSET - 0.0625;
+            if slope(track.shape) {
+                behavior.cart.position = vector(aligned);
+                behavior.cart.first_tick = false;
+                behavior.cart.on_rails = true;
+            } else if self.ticks > 1 && (vector(aligned) - behavior.cart.position).length() < 1e-4 {
+                // Keep the previous tangent and rotation between ticks on a curve.
+                behavior.cart.first_tick = false;
+                behavior.cart.on_rails = true;
+            }
+        }
+        let mut limit = behavior.max_speed();
+        if self.engine.is_some() {
+            limit *= if wet { 0.75 } else { 0.5 };
+        }
+        let mut world = LiveRails {
+            vehicle: self,
+            sim,
+            terrain,
+            hulls,
+            travel: Travel::new(limit),
+            error: std::cell::Cell::new(None),
+        };
+        behavior.tick_server(&mut world);
+        if let Some(e) = world.error.take() {
+            return Err(e);
+        }
+        let cart = behavior.cart;
+        let travel = world.travel;
+        self.pose.pos = coordinates(cart.position);
+        if !loaded(terrain, self.body()) {
+            self.pose = old;
+            self.pose.motion = [0.; 3];
+            return Ok(());
+        }
+        self.pose.motion = if cart.alive {
+            coordinates(travel.clamp(cart.velocity))
+        } else {
+            [0.; 3]
+        };
+        self.pose.rotation = [cart.yaw, cart.pitch];
+        self.pose.grounded = cart.on_ground;
+        self.flipped = cart.flipped;
+        self.pose.validate()?;
+        if let Some(frames) = rules.frames {
+            let mut interpolation = MinecartInterpolation::default();
+            interpolation.enqueue(behavior.lerp_steps.into_iter().map(|mut step| {
+                step.movement = travel.clamp(step.movement);
+                step
+            }));
+            if interpolation.tick(start).is_some() {
+                let _ = frames.try_send((self.id, interpolation));
+            }
+        }
+        Ok(())
     }
 }
