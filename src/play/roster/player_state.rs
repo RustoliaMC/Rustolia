@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::{collections::VecDeque, sync::Mutex};
 
 use super::{PlayerEntities, Slot, mailbox};
 use crate::effects::{ActiveEffects, Details, Event, Instance, Kind};
@@ -99,14 +99,22 @@ pub(in crate::play) struct Damage {
     amount: u64,
     pub source: i32,
     pub kind: &'static str,
+    pub lethal: bool,
+    pub kill: bool,
 }
 
 impl Damage {
     pub fn health_after(self, health: f32) -> f32 {
-        // Keep lethal plugin hits within the live-player vitals invariant.
-        // The full combat death path owns respawn and inventory transitions.
-        let floor = health.min(f32::MIN_POSITIVE);
+        let floor = if self.lethal {
+            0.
+        } else {
+            health.min(f32::MIN_POSITIVE)
+        };
         ((f64::from(health) - f64::from_bits(self.amount)) as f32).max(floor)
+    }
+
+    pub fn amount(self) -> f32 {
+        f64::from_bits(self.amount) as f32
     }
 }
 
@@ -230,6 +238,43 @@ impl PlayerEntities {
         } else {
             "minecraft:mob_attack"
         };
+        self.queue_plugin_damage(
+            id,
+            Damage {
+                amount: amount.to_bits(),
+                source,
+                kind,
+                lethal: false,
+                kill: false,
+            },
+        )
+    }
+
+    pub(super) fn queue_explicit_plugin_damage(
+        &self,
+        id: i32,
+        amount: f32,
+        source: i32,
+        kind: &'static str,
+        kill: bool,
+    ) -> Result<bool, PluginBlockError> {
+        if id <= 0 || !amount.is_finite() || amount <= 0. || source < 0 || kind.is_empty() {
+            return Err(Unavailable);
+        }
+        self.check_plugin_owner(id)?;
+        self.queue_plugin_damage(
+            id,
+            Damage {
+                amount: f64::from(amount).to_bits(),
+                source,
+                kind,
+                lethal: true,
+                kill,
+            },
+        )
+    }
+
+    fn queue_plugin_damage(&self, id: i32, damage: Damage) -> Result<bool, PluginBlockError> {
         let staged = self.staged(id).ok_or(Unavailable)?;
         let mut staged = staged.lock().map_err(|_| Unavailable)?;
         let current = staged.as_mut().ok_or(Unavailable)?;
@@ -237,17 +282,19 @@ impl PlayerEntities {
         if current.projected_plugin_health().ok_or(Unavailable)? <= 0. {
             return Ok(false);
         }
-        let damage = Damage {
-            amount: amount.to_bits(),
-            source,
-            kind,
-        };
-        if self.plugin_command(id, mailbox::Request::PluginDamage(damage)) != Some(true) {
-            return Err(Unavailable);
+        if damage.lethal {
+            if current.plugin_combat.len() >= mailbox::CAPACITY {
+                return Err(Unavailable);
+            }
+            current.plugin_combat.push_back(damage);
+        } else {
+            if self.plugin_command(id, mailbox::Request::PluginDamage(damage)) != Some(true) {
+                return Err(Unavailable);
+            }
+            current
+                .plugin_state_edits
+                .push_back(Pending::Damage(damage));
         }
-        current
-            .plugin_state_edits
-            .push_back(Pending::Damage(damage));
         Ok(true)
     }
 
@@ -412,6 +459,15 @@ impl PlayerEntities {
 }
 
 impl Slot {
+    pub(in crate::play) fn take_plugin_combat(&self) -> VecDeque<Damage> {
+        self.staged
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(|current| std::mem::take(&mut current.plugin_combat))
+            .unwrap_or_default()
+    }
+
     pub(in crate::play) fn complete_plugin_damage(
         &self,
         damage: Damage,
@@ -438,5 +494,30 @@ impl Slot {
             debug_assert!(completed == Some(edit));
             current.plugin_state = Some(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_lethal_plugin_damage_can_reach_zero() {
+        let hit = Damage {
+            amount: 30_f64.to_bits(),
+            source: 0,
+            kind: "minecraft:generic",
+            lethal: false,
+            kill: false,
+        };
+        assert_eq!(hit.health_after(20.), f32::MIN_POSITIVE);
+        assert_eq!(
+            Damage {
+                lethal: true,
+                ..hit
+            }
+            .health_after(20.),
+            0.
+        );
     }
 }

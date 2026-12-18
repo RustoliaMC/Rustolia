@@ -859,6 +859,7 @@ impl WasmPluginManager {
             if let Err(error) = plugin.store.lock().disable() {
                 eprintln!("[{}] disable failed: {error:#}", plugin.name);
             }
+            self.hud.cleanup_plugin(&plugin.name, &self.live);
         }
         self.pool.close();
     }
@@ -1293,6 +1294,7 @@ fn plain(input: String) -> abi::text::TextComponent {
         value: abi::text::Content::Plain(input),
         color: None,
         style: abi::text::Decorations::empty(),
+        unset: abi::text::Decorations::empty(),
         click: None,
         hover: None,
     }]
@@ -1773,17 +1775,87 @@ impl abi::world::Host for Backend {
         kind: NamespacedKey,
         count: u32,
     ) -> Result<(), Error> {
+        self.spawn_particle_styled(
+            id,
+            pos,
+            kind,
+            count,
+            abi::world::ParticleOptions {
+                offset: Vector3 {
+                    x: 0.,
+                    y: 0.,
+                    z: 0.,
+                },
+                speed: 0.,
+                color: None,
+                scale: None,
+                block: None,
+                item: None,
+            },
+        )
+    }
+
+    fn spawn_particle_styled(
+        &mut self,
+        id: Uuid,
+        pos: Vector3,
+        kind: NamespacedKey,
+        count: u32,
+        options: abi::world::ParticleOptions,
+    ) -> Result<(), Error> {
         use crate::protocol::{particle, put_varint};
 
+        let offset = [options.offset.x, options.offset.y, options.offset.z].map(|v| v as f32);
+        if !offset.into_iter().all(f32::is_finite)
+            || !options.speed.is_finite()
+            || options.speed < 0.
+            || count > 1000
+        {
+            return Err(invalid("invalid particle offset, speed or count"));
+        }
         let world = &self.live.world(id)?.access;
         let pos = live_imports::owned_position(world, pos)?;
         let key = live_imports::identifier(kind)?;
-        let options = particle::options(&self.live.registry, &key, &Compound::new())
-            .ok_or_else(|| invalid("unknown particle or particle requires options"))?;
+        let mut fields = Compound::new();
+        if let Some(color) = options.color {
+            let color = if key == "minecraft:dust" {
+                color & 0x00ff_ffff
+            } else {
+                color
+            };
+            fields.insert("color", Tag::Int(color as i32));
+        }
+        if let Some(scale) = options.scale {
+            if !scale.is_finite() || scale <= 0. {
+                return Err(invalid("invalid particle scale"));
+            }
+            fields.insert("scale", Tag::Float(scale.to_bits()));
+        } else if key == "minecraft:dust" {
+            fields.insert("scale", Tag::Float(1_f32.to_bits()));
+        }
+        if let Some(block) = options.block {
+            fields.insert(
+                "block_state",
+                Tag::String(live_imports::identifier(block)?.into()),
+            );
+        }
+        if let Some(item) = options.item {
+            fields.insert("item", Tag::String(live_imports::identifier(item)?.into()));
+        }
+        let payload = particle::options(&self.live.registry, &key, &fields)
+            .ok_or_else(|| invalid("unknown particle or invalid particle options"))?;
         if count == 0 {
             return Ok(());
         }
-        let packet = particle::packet(options, false, pos, [0.; 6], count.min(1000) as usize);
+        let [x, y, z] = offset;
+        let speed = options.speed;
+        let packet = particle::packet(
+            payload,
+            false,
+            pos,
+            [x, y, z, speed, speed, speed],
+            count as usize,
+        );
         let mut bytes = Vec::with_capacity(packet.payload.len() + 5);
         put_varint(&mut bytes, packet.id as usize);
         bytes.extend(packet.payload);

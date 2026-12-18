@@ -107,7 +107,21 @@ mod tests {
                 key: "stick".into(),
             },
             count: 1,
-            display_name: None,
+            display_name: Some(vec![crate::abi::text::Span {
+                value: crate::abi::text::Content::Plain("Stick".into()),
+                color: None,
+                style: crate::abi::text::Decorations::BOLD,
+                unset: crate::abi::text::Decorations::ITALIC,
+                click: None,
+                hover: None,
+            }]),
+            damage: None,
+            unbreakable: false,
+            dye_color: None,
+            potion_type: None,
+            potion_color: None,
+            potion_effects: vec![],
+            hide_flags: vec![],
             lore: vec![],
             custom_model_data: None,
             enchantments: vec![],
@@ -143,6 +157,16 @@ mod tests {
         use crate::abi::events::*;
         let player = (1, 2);
         let payloads = vec![
+            Payload::PlayerInteractEntity(EntityInteraction {
+                player,
+                entity: (3, 4),
+                entity_kind: crate::abi::types::NamespacedKey {
+                    namespace: "minecraft".into(),
+                    key: "cow".into(),
+                },
+                hand: "main-hand".into(),
+                sneaking: false,
+            }),
             Payload::PlayerRespawn(RespawnData {
                 player,
                 destination: position(),

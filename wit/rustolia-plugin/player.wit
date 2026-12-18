@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 interface player {
-    use types.{uuid, location, block-pos, game-mode, namespaced-key, error};
+    use types.{uuid, location, block-pos, game-mode, namespaced-key, potion-effect, error};
     use text.{text-component};
     use block.{block-state};
     record snapshot {
-        name: string, id: uuid, mode: game-mode, health: f32, food: u32, exp: f32,
+        name: string, id: uuid, mode: game-mode, health: f32, food: u32, saturation: f32,
+        exp: f32, exp-level: u32, total-exp: u32,
         inventory: u64, ping: u32, permissions: list<string>,
-    }
-    record potion-effect {
-        kind: namespaced-key, duration-ticks: u32, amplifier: u8,
-        ambient: bool, particles: bool, icon: bool,
     }
     inspect: func(id: uuid) -> result<snapshot, error>;
     send-message: func(id: uuid, message: text-component) -> result<_, error>;
@@ -34,10 +31,12 @@ interface player {
     set-flying: func(id: uuid, flying: bool) -> result<_, error>;
     hide-player: func(viewer: uuid, target: uuid) -> result<_, error>;
     show-player: func(viewer: uuid, target: uuid) -> result<_, error>;
+    set-listed: func(viewer: uuid, target: uuid, listed: bool) -> result<_, error>;
     get-item-cooldown: func(id: uuid, item: namespaced-key) -> result<u32, error>;
     set-item-cooldown: func(id: uuid, item: namespaced-key, ticks: u32) -> result<_, error>;
     set-compass-target: func(id: uuid, %world: uuid, pos: block-pos) -> result<_, error>;
     damage: func(id: uuid, amount: f32, source: string) -> result<_, error>;
+    kill: func(id: uuid, source: string) -> result<_, error>;
     send-block-change: func(id: uuid, state: block-state) -> result<_, error>;
     send-multi-block-change: func(id: uuid, states: list<block-state>) -> result<_, error>;
 }

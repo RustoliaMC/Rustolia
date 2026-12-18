@@ -148,6 +148,64 @@ impl Player {
         self.motion.shift = shift;
         let index = if offhand { 40 } else { self.selected };
         let vehicle = session.world.find_boat(session.view.center, entity);
+        if session.controls.is_some() && !self.dead() {
+            let mut eye = self.pose.pos;
+            eye[1] += self.geometry().eye();
+            let reach = if self.abilities.mode == GameMode::Creative {
+                8.
+            } else {
+                6.
+            };
+            let in_reach = |bounds: crate::registry::CollisionBox| {
+                let distance = (0..3)
+                    .map(|axis| {
+                        (eye[axis] - eye[axis].clamp(bounds.min[axis], bounds.max[axis])).powi(2)
+                    })
+                    .sum::<f64>();
+                distance <= reach * reach
+            };
+            let target = session
+                .world
+                .access()
+                .plugin_entities(entity)
+                .into_iter()
+                .find(|target| {
+                    in_reach(target.bounds)
+                        && !session.slot.visibility.hidden_mobs().contains(&target.uuid)
+                })
+                .map(|target| (target.uuid, target.kind))
+                .or_else(|| {
+                    let players = session.slot.roster.entities();
+                    let target = players.state(entity)?;
+                    if target.dimension != session.world.dimension()
+                        || !players.can_see(session.slot.id, entity)
+                    {
+                        return None;
+                    }
+                    let [width, height] = players.dimensions(entity)?;
+                    let [x, y, z] = target.location.pos;
+                    let radius = width * 0.5;
+                    if !in_reach(crate::registry::CollisionBox {
+                        min: [x - radius, y, z - radius],
+                        max: [x + radius, y + height, z + radius],
+                    }) {
+                        return None;
+                    }
+                    Some((players.plugin_player_uuid(entity)?, "minecraft:player"))
+                });
+            if let Some((entity, kind)) = target
+                && session
+                    .control(PlayerControl::InteractEntity {
+                        entity,
+                        kind: kind.into(),
+                        offhand,
+                        sneaking: shift,
+                    })?
+                    .cancelled
+            {
+                return self.force_held_slot(session, index);
+            }
+        }
         // AbstractBoat delegates to Entity.interact before boarding or
         // opening the chest. A spectator can still inspect the inventory.
         if let Some(boat) = vehicle.as_ref().filter(|b| !b.is_cart())

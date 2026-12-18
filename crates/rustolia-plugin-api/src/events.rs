@@ -84,6 +84,15 @@ macro_rules! events {
     };
 }
 
+/// A player interacted with an entity.
+#[derive(Clone, Debug)]
+pub struct EntityInteraction {
+    pub player: Uuid,
+    pub entity: Uuid,
+    pub entity_kind: NamespacedKey,
+    pub hand: String,
+    pub sneaking: bool,
+}
 /// A player used a held item or clicked a block.
 #[derive(Clone, Debug)]
 pub struct Interaction {
@@ -230,6 +239,7 @@ events!(
     ServerCommand: ServerCommandEvent { command: String },
     BlockBreak: BlockBreakEvent { player: Uuid, world: Uuid, block: BlockState },
     BlockPlace: BlockPlaceEvent { player: Uuid, world: Uuid, block: BlockState },
+    PlayerInteractEntity: EntityInteractionEvent(EntityInteraction),
     PlayerInteract: PlayerInteractEvent(Interaction),
     EntityDamage: EntityDamageEvent(DamageData),
     EntityDeath: EntityDeathEvent(DeathData),

@@ -112,6 +112,13 @@ fn live_block_and_entity_imports_respect_the_region_owner() -> io::Result<()> {
                 custom_model_data: Some(123),
                 enchantments: Vec::new(),
                 pdc: vec![(key(), abi::pdc::Value::Int(12))],
+                damage: None,
+                unbreakable: false,
+                dye_color: None,
+                potion_type: None,
+                potion_color: None,
+                potion_effects: vec![],
+                hide_flags: vec![],
             };
             let dropped = backend.drop_item(id, live_imports::vector(at), item)?;
             let item_id = backend.inspect(dropped)?.id;
@@ -433,6 +440,7 @@ fn component_json_round_trip_preserves_spans_and_inheritance() {
     assert_eq!(spans.len(), 5);
     assert_eq!(spans[1].color.as_deref(), Some("#22AbEf"));
     assert_eq!(spans[1].style, abi::text::Decorations::ITALIC);
+    assert_eq!(spans[1].unset, abi::text::Decorations::BOLD);
     assert!(matches!(&spans[1].hover, Some(abi::text::HoverEvent::ShowText(tip)) if tip == "tip"));
     assert!(
         matches!(&spans[2].value, abi::text::Content::Translatable((key, args))
@@ -574,6 +582,13 @@ fn item_stack_conversion_preserves_rich_name_and_lore() -> io::Result<()> {
             custom_model_data: None,
             enchantments: Vec::new(),
             pdc: Vec::new(),
+            damage: None,
+            unbreakable: false,
+            dye_color: None,
+            potion_type: None,
+            potion_color: None,
+            potion_effects: vec![],
+            hide_flags: vec![],
         },
     )
     .map_err(|error| io::Error::other(format!("{error:?}")))?;
@@ -633,7 +648,7 @@ fn boss_bar_lifecycle_and_validation() {
     let update = |title: &str, progress, color: &str, overlay: &str| {
         hud.update(
             &packets,
-            "round".into(),
+            ("test".into(), "round".into()),
             plain(title.into()),
             progress,
             color,
@@ -645,19 +660,31 @@ fn boss_bar_lifecycle_and_validation() {
     }
     assert!(update("bad", 0.0, "black", "progress").is_err());
     assert!(update("bad", 0.0, "blue", "notched_7").is_err());
-    assert!(hud.display(&packets, "round", 1, true).is_err());
+    assert!(
+        hud.display(&packets, ("test".into(), "round".into()), 1, true)
+            .is_err()
+    );
     update("start", 0.0, "blue", "progress").unwrap();
-    hud.display(&packets, "round", 1, true).unwrap();
-    hud.display(&packets, "round", 1, true).unwrap();
+    hud.display(&packets, ("test".into(), "round".into()), 1, true)
+        .unwrap();
+    hud.display(&packets, ("test".into(), "round".into()), 1, true)
+        .unwrap();
     update("finish", 1.0, "white", "notched_10").unwrap();
     assert_eq!(packets.0.take(), vec![(1, true); 4]);
-    hud.display(&packets, "round", 1, false).unwrap();
-    hud.display(&packets, "round", 1, false).unwrap();
+    hud.display(&packets, ("test".into(), "round".into()), 1, false)
+        .unwrap();
+    hud.display(&packets, ("test".into(), "round".into()), 1, false)
+        .unwrap();
     update("reset", 0.0, "pink", "progress").unwrap();
-    hud.display(&packets, "round", 2, true).unwrap();
-    hud.remove_bar(&packets, "round").unwrap();
+    hud.display(&packets, ("test".into(), "round".into()), 2, true)
+        .unwrap();
+    hud.remove_bar(&packets, ("test".into(), "round".into()))
+        .unwrap();
     assert_eq!(packets.0.take(), vec![(1, true), (2, true), (2, true)]);
-    assert!(hud.display(&packets, "round", 1, true).is_err());
+    assert!(
+        hud.display(&packets, ("test".into(), "round".into()), 1, true)
+            .is_err()
+    );
 }
 
 #[test]
@@ -673,7 +700,7 @@ fn scoreboard_replay_changes_and_cleanup() {
         nametag_visibility: "hideForOtherTeams".into(),
         collision_rule: "pushOwnTeam".into(),
     };
-    hud.edit(&packets, "game".into(), true, |board| {
+    hud.edit(&packets, ("test".into(), "game".into()), true, |board| {
         board.objective("wins".into(), plain("Wins".into()))?;
         assert!(board.slot("wins".into(), "invalid").is_err());
         for slot in ["sidebar", "list", "below_name"] {
@@ -687,29 +714,37 @@ fn scoreboard_replay_changes_and_cleanup() {
     })
     .unwrap();
     assert!(packets.0.take().is_empty());
-    hud.assign(&packets, 7, "game".into()).unwrap();
-    hud.assign(&packets, 7, "game".into()).unwrap();
+    hud.assign(&packets, 7, ("test".into(), "game".into()))
+        .unwrap();
+    hud.assign(&packets, 7, ("test".into(), "game".into()))
+        .unwrap();
     assert_eq!(packets.0.take(), vec![(7, false); 6]);
-    hud.edit(&packets, "game".into(), false, |board| {
+    hud.edit(&packets, ("test".into(), "game".into()), false, |board| {
         board.score("wins".into(), "Alex".into(), None)
     })
     .unwrap();
-    hud.edit(&packets, "game".into(), false, |board| board.clear("wins"))
-        .unwrap();
+    hud.edit(&packets, ("test".into(), "game".into()), false, |board| {
+        board.clear("wins")
+    })
+    .unwrap();
     assert_eq!(packets.0.take(), vec![(7, false); 2]);
     assert!(
-        hud.edit(&packets, "game".into(), false, |board| board.score(
-            "wins".into(),
-            "Alex".into(),
-            Some(1)
-        ))
+        hud.edit(&packets, ("test".into(), "game".into()), false, |board| {
+            board.score("wins".into(), "Alex".into(), Some(1))
+        })
         .is_err()
     );
-    hud.assign(&packets, 8, "game".into()).unwrap();
-    hud.assign(&packets, 7, "next".into()).unwrap();
-    hud.remove_board(&packets, "game").unwrap();
+    hud.assign(&packets, 8, ("test".into(), "game".into()))
+        .unwrap();
+    hud.assign(&packets, 7, ("test".into(), "next".into()))
+        .unwrap();
+    hud.remove_board(&packets, ("test".into(), "game".into()))
+        .unwrap();
     assert_eq!(packets.0.take(), vec![(8, false), (7, false), (8, false)]);
-    assert!(hud.remove_board(&packets, "game").is_err());
+    assert!(
+        hud.remove_board(&packets, ("test".into(), "game".into()))
+            .is_err()
+    );
 }
 
 #[test]
@@ -799,16 +834,254 @@ fn scoreboard_retries_resume_after_accepted_objective() {
     }
     let hud = hud::HudState::default();
     let sink = Limited(std::cell::Cell::new(1));
-    hud.edit(&sink, "round".into(), true, |board| {
+    hud.edit(&sink, ("test".into(), "round".into()), true, |board| {
         board.objective("wins".into(), plain("Wins".into()))?;
         board.slot("wins".into(), "sidebar")
     })
     .unwrap();
     assert!(matches!(
-        hud.assign(&sink, 1, "round".into()),
+        hud.assign(&sink, 1, ("test".into(), "round".into())),
         Err(Error::Unavailable(_))
     ));
     sink.0.set(1);
-    hud.assign(&sink, 1, "round".into()).unwrap();
+    hud.assign(&sink, 1, ("test".into(), "round".into()))
+        .unwrap();
     assert_eq!(sink.0.get(), 0);
+}
+
+#[test]
+fn explicit_decoration_overrides_survive_all_text_codecs() {
+    use abi::text::Decorations as D;
+    for (name, flag) in [
+        ("italic", D::ITALIC),
+        ("bold", D::BOLD),
+        ("underlined", D::UNDERLINED),
+        ("strikethrough", D::STRIKETHROUGH),
+        ("obfuscated", D::OBFUSCATED),
+    ] {
+        for tag in [format!("<!{name}>"), format!("<{name}:false>")] {
+            let spans = text::from_mini_message(&format!("{tag}Sword")).unwrap();
+            let nbt = text::to_nbt(&spans);
+            let Tag::Compound(fields) = &nbt else {
+                panic!("lost explicit decoration")
+            };
+            assert_eq!(fields.get(name), Some(&Tag::Byte(0)));
+            let json = text::to_json(&spans);
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&json).unwrap()[name],
+                false
+            );
+            let mini = text::to_mini_message(&spans);
+            assert!(mini.starts_with(&format!("<!{name}>")));
+            for parsed in [
+                text::from_json(&json).unwrap(),
+                text::from_nbt(&nbt).unwrap(),
+                text::from_mini_message(&mini).unwrap(),
+            ] {
+                assert_eq!(parsed[0].unset, flag);
+                assert_eq!(parsed[0].style, D::empty());
+                assert_eq!(text::to_nbt(&parsed), nbt);
+            }
+        }
+    }
+    let spans = text::from_mini_message("<!italic><gold>Excalibur<i>!</i>?").unwrap();
+    assert_eq!(spans[0].unset, D::ITALIC);
+    assert_eq!(spans[0].color.as_deref(), Some("gold"));
+    assert_eq!(spans[1].unset, D::empty());
+    assert_eq!(spans[1].style, D::ITALIC);
+    assert_eq!(spans[2].unset, D::ITALIC);
+    let spans =
+        text::from_json(r#"{"text":"a","italic":false,"extra":[{"text":"b","italic":true}]}"#)
+            .unwrap();
+    assert_eq!(spans[1].unset, D::empty());
+    assert_eq!(spans[1].style, D::ITALIC);
+    assert_eq!(
+        text::to_nbt(&plain("plain".into())),
+        Tag::String("plain".into())
+    );
+}
+
+#[test]
+fn item_metadata_round_trips_through_plugin_stacks() -> io::Result<()> {
+    use live_imports::{item_from_abi, item_snapshot};
+    let registry = registry()?;
+    let stack = |id| item_snapshot(&crate::player_data::Item::new(id, 1).unwrap());
+    let mut armor = stack("minecraft:leather_chestplate");
+    armor.damage = Some(12);
+    armor.dye_color = Some(0xabc123);
+    armor.unbreakable = true;
+    let flags = [
+        "hide_dye",
+        "hide_attributes",
+        "hide_unbreakable",
+        "hide_enchants",
+        "hide_additional_tooltip",
+    ];
+    armor.hide_flags = flags.iter().map(|s| (*s).to_owned()).collect();
+    let item = item_from_abi(&registry, armor).unwrap();
+    let Some(Tag::Compound(display)) = item.components().get("minecraft:tooltip_display") else {
+        panic!("missing tooltip")
+    };
+    let Some(Tag::List(hidden)) = display.get("hidden_components") else {
+        panic!("missing hidden components")
+    };
+    for key in [
+        "minecraft:dyed_color",
+        "minecraft:attribute_modifiers",
+        "minecraft:unbreakable",
+        "minecraft:enchantments",
+        "minecraft:potion_contents",
+    ] {
+        assert!(hidden.contains(&Tag::String(key.into())));
+    }
+    let snapshot = item_snapshot(&item);
+    assert_eq!(snapshot.damage, Some(12));
+    assert_eq!(snapshot.dye_color, Some(0xabc123));
+    assert!(snapshot.unbreakable);
+    assert_eq!(snapshot.hide_flags, flags);
+    assert_eq!(item_from_abi(&registry, snapshot).unwrap(), item);
+
+    let key = |name: &str| NamespacedKey {
+        namespace: "minecraft".into(),
+        key: name.into(),
+    };
+    let mut potion = stack("minecraft:potion");
+    potion.potion_type = Some(key("water"));
+    potion.potion_color = Some(0x9abcde);
+    potion.potion_effects = vec![abi::types::PotionEffect {
+        kind: key("speed"),
+        duration_ticks: 230,
+        amplifier: 2,
+        ambient: true,
+        particles: false,
+        icon: true,
+    }];
+    let item = item_from_abi(&registry, potion).unwrap();
+    let snapshot = item_snapshot(&item);
+    assert_eq!(snapshot.potion_type.as_ref().unwrap().key, "water");
+    assert_eq!(snapshot.potion_color, Some(0x9abcde));
+    let [effect] = snapshot.potion_effects.as_slice() else {
+        panic!("expected one potion effect")
+    };
+    assert_eq!(effect.kind.key, "speed");
+    assert_eq!(effect.duration_ticks, 230);
+    assert_eq!(effect.amplifier, 2);
+    assert!(effect.ambient && !effect.particles && effect.icon);
+    assert_eq!(item_from_abi(&registry, snapshot).unwrap(), item);
+    Ok(())
+}
+
+#[test]
+fn hud_shutdown_only_retires_the_owning_plugins_entries() {
+    let hud = hud::HudState::default();
+    let sink = HudPackets::default();
+    let key = |plugin: &str, id: &str| (plugin.to_owned(), id.to_owned());
+    for (owner, login) in [("a", 1), ("b", 2)] {
+        hud.update(
+            &sink,
+            key(owner, "boss"),
+            plain(owner.into()),
+            0.5,
+            "blue",
+            "progress",
+        )
+        .unwrap();
+        hud.display(&sink, key(owner, "boss"), login, true).unwrap();
+        hud.edit(&sink, key(owner, "sidebar"), true, |board| {
+            board.objective("wins".into(), plain(owner.into()))
+        })
+        .unwrap();
+        hud.assign(&sink, login, key(owner, "sidebar")).unwrap();
+    }
+    assert_eq!(
+        sink.0.take(),
+        [(1, true), (1, false), (2, true), (2, false)]
+    );
+    hud.assign(&sink, 2, key("a", "sidebar")).unwrap();
+    hud.display(&sink, key("a", "boss"), 2, true).unwrap();
+    assert_eq!(sink.0.take(), [(2, false), (2, true)]);
+    hud.cleanup("a", &sink);
+    hud.cleanup("a", &sink);
+    assert_eq!(
+        sink.0.take(),
+        [(1, true), (2, true), (1, false), (2, false)]
+    );
+    assert!(matches!(
+        hud.remove_bar(&sink, key("a", "boss")),
+        Err(Error::Retired)
+    ));
+    assert!(matches!(
+        hud.remove_board(&sink, key("a", "sidebar")),
+        Err(Error::Retired)
+    ));
+    hud.remove_bar(&sink, key("b", "boss")).unwrap();
+    hud.remove_board(&sink, key("b", "sidebar")).unwrap();
+    assert_eq!(sink.0.take(), [(2, true), (2, false)]);
+}
+
+#[test]
+fn cancelled_open_retires_the_handle_before_any_screen_is_queued() {
+    let menus = Arc::new(menus::MenuRegistry::default());
+    let weak = Arc::downgrade(&menus);
+    let (send, recv) = mpsc::channel();
+    menus.set_dispatcher(Arc::new(move |kind, payload| {
+        assert_eq!(kind, EventKind::InventoryOpen);
+        let Payload::InventoryOpen(event) = payload else {
+            panic!("expected inventory open")
+        };
+        assert!(weak.upgrade().unwrap().contains(event.inventory));
+        send.send(event).unwrap();
+        true
+    }));
+    let menu = menus::Menu::new(42, (1, 2), plain("Rewards".into()), 1).unwrap();
+    assert!(matches!(
+        menus.open_with(menu, |_, _| panic!("vetoed menu submitted")),
+        Err(Error::Denied)
+    ));
+    let event = recv.try_recv().unwrap();
+    assert_eq!(event.player, (1, 2));
+    assert_eq!(text::to_plain(&event.title), "Rewards");
+    assert!(!menus.contains(event.inventory));
+    assert!(recv.try_recv().is_err());
+}
+
+#[test]
+fn close_without_a_custom_handle_submits_the_vanilla_token() {
+    let menus = menus::MenuRegistry::default();
+    let menu = menus::Menu::new(1, (0, 1), plain("Chest".into()), 1).unwrap();
+    let id = menus.insert(menu).unwrap();
+    let mut tokens = Vec::new();
+    for login in [2, 1] {
+        menus
+            .close_with(login, |token| {
+                tokens.push(token);
+                Some(true)
+            })
+            .unwrap();
+    }
+    assert_eq!(tokens, [0, id as i32]);
+    assert!(menus.contains(id));
+}
+
+#[test]
+fn damage_sources_accept_minecraft_keys_and_nonnegative_ids() {
+    let damage_source = |source: &str| live_imports::damage_source(source, |id| id == 123);
+    for cause in [
+        "generic_kill",
+        "outside_border",
+        "indirect_magic",
+        "spear",
+        "sulfur_cube_hot",
+    ] {
+        assert_eq!(damage_source(cause).unwrap(), (0, cause));
+        assert_eq!(
+            damage_source(&format!("minecraft:{cause}")).unwrap(),
+            (0, cause)
+        );
+    }
+    assert_eq!(damage_source("123").unwrap(), (123, "player_attack"));
+    assert_eq!(damage_source("456").unwrap(), (456, "mob_attack"));
+    for bad in ["-1", "other:fall", "minecraft:123", "unknown"] {
+        assert!(matches!(damage_source(bad), Err(Error::Invalid(_))));
+    }
 }

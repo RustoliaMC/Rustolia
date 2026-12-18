@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+pub use crate::PotionEffect;
 use crate::{
     Result, Uuid,
     pdc::{NamespacedKey, PersistentDataContainer},
@@ -12,6 +13,13 @@ pub struct ItemStack {
     pub lore: Vec<Component>,
     pub custom_model_data: Option<i32>,
     pub enchantments: Vec<(NamespacedKey, u32)>,
+    pub damage: Option<i32>,
+    pub unbreakable: bool,
+    pub dye_color: Option<u32>,
+    pub potion_type: Option<NamespacedKey>,
+    pub potion_color: Option<u32>,
+    pub potion_effects: Vec<PotionEffect>,
+    pub hide_flags: Vec<String>,
     pub data: PersistentDataContainer,
 }
 impl ItemStack {
@@ -23,6 +31,13 @@ impl ItemStack {
             lore: Vec::new(),
             custom_model_data: None,
             enchantments: Vec::new(),
+            damage: None,
+            unbreakable: false,
+            dye_color: None,
+            potion_type: None,
+            potion_color: None,
+            potion_effects: Vec::new(),
+            hide_flags: Vec::new(),
             data: PersistentDataContainer::default(),
         }
     }

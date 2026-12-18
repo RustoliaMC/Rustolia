@@ -284,6 +284,9 @@ impl Player {
                     }
                 }
             }
+        } else if !self.dead() {
+            self.pose.rotation = rotation;
+            self.allow_item_request(session, hand, slot)?;
         }
         let mut ack = Vec::new();
         put_varint(&mut ack, sequence as usize);

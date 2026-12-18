@@ -17,6 +17,9 @@ struct Mock {
     commands: Mutex<Vec<CommandBuilder>>,
     listeners: Mutex<EventRegistry>,
     jobs: Mutex<Vec<(Schedule, Task)>>,
+    completions: Mutex<Vec<Task>>,
+    logs: Mutex<Vec<String>>,
+    warnings: Mutex<Vec<String>>,
     visits: Mutex<Option<Value>>,
     messages: Mutex<Vec<Component>>,
     blocks: Mutex<Vec<BlockPos>>,
@@ -36,7 +39,16 @@ impl HostBridge for Mock {
         *self.listeners.lock().unwrap() = e;
         Ok(())
     }
-    fn log(&self, _: &str) {}
+    fn log(&self, message: &str) {
+        self.logs.lock().unwrap().push(message.into());
+    }
+    fn log_warn(&self, message: &str) {
+        self.warnings.lock().unwrap().push(message.into());
+    }
+    fn teleport_player_async(&self, _: Uuid, _: Location, on_complete: Option<Task>) -> Result {
+        self.completions.lock().unwrap().extend(on_complete);
+        Ok(())
+    }
     fn broadcast(&self, c: Component) {
         self.messages.lock().unwrap().push(c)
     }
@@ -102,6 +114,24 @@ fn hello_runs_on_owners_and_persists_across_joins() -> Result {
         label: "hello".into(),
         args: vec![]
     }));
+    {
+        use rustolia_plugin_api::text::Decorations;
+        let messages = bridge.messages.lock().unwrap();
+        let spans = &messages[0].0;
+        assert_eq!(spans[0].color.as_deref(), Some("gold"));
+        assert!(spans[0].style.contains(Decorations::BOLD));
+        assert!(spans[0].unset.contains(Decorations::ITALIC));
+        assert!(spans[1].style.contains(Decorations::ITALIC));
+    }
+    assert!(command.execute(&CommandContext {
+        sender: CommandSender::Console,
+        label: "hello".into(),
+        args: vec![]
+    }));
+    assert_eq!(
+        bridge.logs.lock().unwrap().last().unwrap(),
+        "Hello from Folia!"
+    );
     let mut event = Event::PlayerJoin(PlayerJoinEvent {
         player: Player {
             id: (1, 2),
@@ -213,5 +243,33 @@ fn unsupported_host_calls_are_non_fatal() -> Result {
     let mut plugin = HelloFolia::default();
     plugin.on_load(&ctx)?;
     plugin.on_enable(&ctx)?;
+    Ok(())
+}
+
+#[test]
+fn teleport_warning_waits_for_completion() -> Result {
+    let bridge = Arc::new(Mock::default());
+    let ctx = PluginContext(bridge.clone());
+    let target = Location {
+        world: (3, 4),
+        x: 1.0,
+        y: 65.0,
+        z: 2.0,
+        yaw: 0.0,
+        pitch: 0.0,
+    };
+    let host = ctx.clone();
+    ctx.teleport_player_async(
+        (1, 2),
+        target,
+        Some(Arc::new(move || host.server().warn("Check landing"))),
+    )?;
+    assert!(bridge.warnings.lock().unwrap().is_empty());
+    let complete = bridge.completions.lock().unwrap().pop().unwrap();
+    complete();
+    assert_eq!(
+        bridge.warnings.lock().unwrap().as_slice(),
+        ["Check landing"]
+    );
     Ok(())
 }

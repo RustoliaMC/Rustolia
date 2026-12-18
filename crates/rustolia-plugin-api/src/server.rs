@@ -5,6 +5,30 @@ impl Server<'_> {
     pub fn broadcast(&self, message: Component) {
         self.0.broadcast(message)
     }
+    pub fn log_trace(&self, message: &str) {
+        self.0.log_trace(message)
+    }
+    pub fn log_debug(&self, message: &str) {
+        self.0.log_debug(message)
+    }
+    pub fn log_warn(&self, message: &str) {
+        self.0.log_warn(message)
+    }
+    pub fn log_error(&self, message: &str) {
+        self.0.log_error(message)
+    }
+    pub fn trace(&self, message: &str) {
+        self.log_trace(message)
+    }
+    pub fn debug(&self, message: &str) {
+        self.log_debug(message)
+    }
+    pub fn warn(&self, message: &str) {
+        self.log_warn(message)
+    }
+    pub fn error(&self, message: &str) {
+        self.log_error(message)
+    }
     pub fn info(&self, message: &str) {
         self.0.log(message)
     }

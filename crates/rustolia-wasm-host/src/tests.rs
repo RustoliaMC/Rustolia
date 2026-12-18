@@ -257,3 +257,44 @@ folia_supported = true
         ["Base", "Addon"]
     );
 }
+
+#[test]
+fn fuel_exhaustion_recovers_until_ten_consecutive_failures() {
+    use wasmtime::{Error, Trap};
+    let mut streak = lifecycle::FuelStreak::default();
+    let exhausted: Result<()> = Err(Error::new(Trap::OutOfFuel).context("guest callback"));
+    for _ in 0..9 {
+        assert!(!streak.record(&exhausted));
+    }
+    assert!(!streak.record(&Ok(())));
+    for _ in 0..9 {
+        assert!(!streak.record(&exhausted));
+    }
+    assert!(streak.record(&exhausted));
+    for trap in [Trap::UnreachableCodeReached, Trap::MemoryOutOfBounds] {
+        assert!(lifecycle::FuelStreak::default().record(&Err::<(), _>(Error::new(trap))));
+    }
+}
+
+#[test]
+fn restart_reuses_startup_listeners_without_registering_twice() {
+    use abi::events::{EventKind, EventPriority};
+    use host_state::Registration;
+    let mut state = HostState::probe();
+    let listener = || {
+        Registration::Listener(
+            EventKind::PlayerInteractEntity,
+            EventPriority::Normal,
+            true,
+            1,
+        )
+    };
+    state.begin_startup();
+    state.register_once(listener(), |_| Ok(0)).unwrap();
+    state.startup.finish().unwrap();
+    state.reset_guest().unwrap();
+    state
+        .register_once(listener(), |_| panic!("duplicate listener"))
+        .unwrap();
+    state.startup.finish().unwrap();
+}

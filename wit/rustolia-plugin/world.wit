@@ -10,6 +10,11 @@ interface %world {
         name: string, id: uuid, dimension: dimension-id, seed: s64, time: u64,
         climate: weather, boundary: border, rules: list<tuple<string, string>>, level: difficulty,
     }
+    record particle-options {
+        offset: vector3, speed: f32,
+        color: option<u32>, scale: option<f32>,
+        block: option<namespaced-key>, item: option<namespaced-key>,
+    }
     info: func(id: uuid) -> result<world-info, error>;
     get-block: func(id: uuid, pos: block-pos) -> result<block-state, error>;
     set-block: func(id: uuid, state: block-state, physics: bool) -> result<_, error>;
@@ -19,4 +24,5 @@ interface %world {
     drop-item: func(id: uuid, pos: vector3, stack: item-stack) -> result<uuid, error>;
     play-sound: func(id: uuid, pos: vector3, sound: namespaced-key, volume: f32, pitch: f32) -> result<_, error>;
     spawn-particle: func(id: uuid, pos: vector3, kind: namespaced-key, count: u32) -> result<_, error>;
+    spawn-particle-styled: func(id: uuid, pos: vector3, kind: namespaced-key, count: u32, options: particle-options) -> result<_, error>;
 }

@@ -15,14 +15,18 @@ pub struct CommandContext {
 impl CommandContext {
     pub fn reply(&self, ctx: &PluginContext, message: Component) -> Result {
         match self.sender {
-            CommandSender::Player(id) => ctx.0.send_message(id, message),
+            CommandSender::Player(id) => ctx.send_message(id, message),
             CommandSender::Console => {
                 use crate::text::Content;
                 let line: String = message
                     .0
                     .into_iter()
                     .map(|s| match s.value {
-                        Content::Plain(t) | Content::Translatable(t, _) => t,
+                        Content::Plain(t) => t,
+                        Content::Translatable(key, args) if !args.is_empty() => {
+                            format!("{key} ({})", args.join(", "))
+                        }
+                        Content::Translatable(key, _) => key,
                     })
                     .collect();
                 ctx.0.log(&line);

@@ -16,11 +16,13 @@ const DECORATIONS: [(&str, Decorations); 5] = [
     ("obfuscated", Decorations::OBFUSCATED),
 ];
 
-fn set_decoration(decorations: &mut Decorations, flag: Decorations, enabled: bool) {
+fn set_decoration(style: &mut Style, flag: Decorations, enabled: bool) {
     if enabled {
-        *decorations |= flag;
+        style.decorations |= flag;
+        style.unset &= !flag;
     } else {
-        *decorations &= !flag;
+        style.decorations &= !flag;
+        style.unset |= flag;
     }
 }
 
@@ -69,6 +71,7 @@ fn span_json(span: &Span) -> Value {
         Content::Plain(text) => {
             if span.color.is_none()
                 && span.style == Decorations::empty()
+                && span.unset == Decorations::empty()
                 && span.click.is_none()
                 && span.hover.is_none()
             {
@@ -89,6 +92,8 @@ fn span_json(span: &Span) -> Value {
     for (name, flag) in DECORATIONS {
         if span.style.contains(flag) {
             fields.insert(name.into(), Value::Bool(true));
+        } else if span.unset.contains(flag) {
+            fields.insert(name.into(), Value::Bool(false));
         }
     }
     if let Some(click) = &span.click {
@@ -191,6 +196,7 @@ fn json_tag_object(values: Map<String, Value>) -> Tag {
 struct Style {
     color: Option<String>,
     decorations: Decorations,
+    unset: Decorations,
     click: Option<ClickEvent>,
     hover: Option<HoverEvent>,
 }
@@ -201,6 +207,7 @@ impl Style {
             value,
             color: self.color.clone(),
             style: self.decorations,
+            unset: self.unset,
             click: self.click.clone(),
             hover: self.hover.clone(),
         }
@@ -251,11 +258,7 @@ fn read_component(
     }
     for (name, flag) in DECORATIONS {
         if let Some(value) = fields.get(name) {
-            set_decoration(
-                &mut style.decorations,
-                flag,
-                value.as_bool().ok_or_else(malformed)?,
-            );
+            set_decoration(&mut style, flag, value.as_bool().ok_or_else(malformed)?);
         }
     }
     if let Some(click) = fields
@@ -442,7 +445,7 @@ fn open_scope(name: &str, args: &[String], parent: &Style) -> Option<(Scope, Sty
             [value] if value.eq_ignore_ascii_case("false") => false,
             _ => return None,
         };
-        set_decoration(&mut style.decorations, flag, enabled);
+        set_decoration(&mut style, flag, enabled);
         return Some((Scope::Decoration(key), style));
     }
     let scope = match (name, args) {
@@ -583,6 +586,9 @@ pub(super) fn to_mini_message(spans: &[Span]) -> String {
         for (name, flag) in DECORATIONS {
             if span.style.contains(flag) {
                 let _ = write!(output, "<{name}>");
+                closing.push(name);
+            } else if span.unset.contains(flag) {
+                let _ = write!(output, "<!{name}>");
                 closing.push(name);
             }
         }

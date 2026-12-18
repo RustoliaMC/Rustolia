@@ -18,21 +18,48 @@ pub mod world;
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
 pub mod wasm;
 
+#[cfg(any(test, all(feature = "wasm", target_arch = "wasm32")))]
+#[path = "wasm/tasks.rs"]
+mod wasm_tasks;
+
 use commands::CommandBuilder;
 use entity::EntitySnapshot;
 use events::EventRegistry;
 use inventory::{InventoryView, ItemStack};
 use pdc::{NamespacedKey, PdcTarget};
 use permissions::PermissionDefault;
-use player::{GameMode, PlayerSnapshot, PotionEffect};
+use player::{GameMode, PlayerSnapshot};
 use scheduler::{Schedule, Task, TaskHandle};
 use scoreboard::TeamOptions;
 use std::sync::Arc;
 use text::Component;
-use world::{BlockPos, BlockState, Location, Vector3, WorldInfo};
+use world::{BlockPos, BlockState, Location, ParticleOptions, Vector3, WorldInfo};
 
 pub type Result<T = ()> = std::result::Result<T, String>;
 pub type Uuid = (u64, u64);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PotionEffect {
+    pub kind: NamespacedKey,
+    pub duration_ticks: u32,
+    pub amplifier: u8,
+    pub ambient: bool,
+    pub particles: bool,
+    pub icon: bool,
+}
+impl PotionEffect {
+    /// Visible effect with particles and an icon.
+    pub fn new(kind: NamespacedKey, duration_ticks: u32, amplifier: u8) -> Self {
+        Self {
+            kind,
+            duration_ticks,
+            amplifier,
+            ambient: false,
+            particles: true,
+            icon: true,
+        }
+    }
+}
 
 /// Error returned by `HostBridge` operations a host does not provide.
 pub fn unavailable<T>(operation: &str) -> Result<T> {
@@ -70,7 +97,7 @@ macro_rules! host_methods {
             clear_title(player: Uuid) -> ();
             kick_player(player: Uuid, reason: Component) -> ();
             perform_command(player: Uuid, command: &str) -> bool;
-            teleport_player_async(player: Uuid, target: Location, completion: u64) -> ();
+            teleport_player_async(player: Uuid, target: Location, on_complete: Option<Task>) -> ();
             play_player_sound(player: Uuid, sound: &NamespacedKey, volume: f32, pitch: f32) -> ();
             play_player_sound_in(
                 player: Uuid,
@@ -94,6 +121,8 @@ macro_rules! host_methods {
             get_item_cooldown(player: Uuid, item: &NamespacedKey) -> u32;
             set_item_cooldown(player: Uuid, item: &NamespacedKey, ticks: u32) -> ();
             set_compass_target(player: Uuid, world: Uuid, pos: BlockPos) -> ();
+            kill_player(player: Uuid, source: &str) -> ();
+            set_listed(viewer: Uuid, target: Uuid, listed: bool) -> ();
             damage_player(player: Uuid, amount: f32, source: &str) -> ();
             send_block_change(player: Uuid, state: &BlockState) -> ();
             send_multi_block_change(player: Uuid, states: &[BlockState]) -> ();
@@ -117,11 +146,12 @@ macro_rules! host_methods {
                 pitch: f32
             ) -> ();
             spawn_particle(world: Uuid, pos: Vector3, kind: &NamespacedKey, count: u32) -> ();
+            spawn_particle_styled(world: Uuid, pos: Vector3, kind: &NamespacedKey, count: u32, options: &ParticleOptions) -> ();
             // Entity
             inspect_entity(entity: Uuid) -> EntitySnapshot;
             set_entity_velocity(entity: Uuid, velocity: Vector3) -> ();
             set_entity_custom_name(entity: Uuid, name: Option<Component>) -> ();
-            teleport_entity_async(entity: Uuid, target: Location, completion: u64) -> ();
+            teleport_entity_async(entity: Uuid, target: Location, on_complete: Option<Task>) -> ();
             remove_entity(entity: Uuid) -> ();
             // Boss bars
             update_boss_bar(id: &str, title: Component, progress: f32, color: &str) -> ();
@@ -207,6 +237,19 @@ pub trait HostBridge: Send + Sync {
     fn broadcast(&self, message: Component);
     fn send_message(&self, player: Uuid, message: Component) -> Result;
     fn log(&self, message: &str);
+    fn log_trace(&self, message: &str) {
+        self.log(message)
+    }
+    fn log_debug(&self, message: &str) {
+        self.log(message)
+    }
+    fn log_warn(&self, message: &str) {
+        self.log(message)
+    }
+    fn log_error(&self, message: &str) {
+        self.log(message)
+    }
+
     fn has_permission(&self, player: Uuid, node: &str) -> bool;
     fn get_block(&self, world: Uuid, pos: world::BlockPos) -> Result<world::BlockState>;
     fn set_block(&self, _world: Uuid, _state: world::BlockState, _physics: bool) -> Result {
@@ -258,6 +301,18 @@ impl PluginContext {
     }
     pub fn asynchronous(&self) -> scheduler::AsyncScheduler<'_> {
         scheduler::AsyncScheduler(self.0.as_ref())
+    }
+    pub fn log_trace(&self, message: &str) {
+        self.0.log_trace(message)
+    }
+    pub fn log_debug(&self, message: &str) {
+        self.0.log_debug(message)
+    }
+    pub fn log_warn(&self, message: &str) {
+        self.0.log_warn(message)
+    }
+    pub fn log_error(&self, message: &str) {
+        self.0.log_error(message)
     }
     pub fn server(&self) -> server::Server<'_> {
         server::Server(self.0.as_ref())

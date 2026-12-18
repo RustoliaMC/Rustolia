@@ -46,6 +46,7 @@ pub(super) fn install(
                 | PlayerControl::Death(_)
                 | PlayerControl::Respawn { .. }
                 | PlayerControl::RightClickAir { .. }
+                | PlayerControl::EmptyRightClickAir { .. }
                 | PlayerControl::LeftClickBlock { .. }
                 | PlayerControl::LeftClickAir { .. }
                 | PlayerControl::Launch { .. }
@@ -62,7 +63,7 @@ pub(super) fn install(
                 | PlayerControl::InventoryOpen { .. }
                 | PlayerControl::InventoryClose { .. }
                 | PlayerControl::InventoryClick { .. }
-                | PlayerControl::InventorySlotChange { .. }
+                | PlayerControl::InteractEntity { .. }
         ) {
             return prior
                 .as_ref()
@@ -332,10 +333,10 @@ fn install_world_protection(
         } else {
             (event.blocks, default_yield)
         };
-        let cancelled = plugins.get().zip(world).is_some_and(|(plugins, world)| {
-            plugins.explosion_cancelled(world, pos, source, &blocks, yield_)
-        });
-        (!cancelled).then_some((blocks, yield_))
+        match plugins.get().zip(world) {
+            Some((plugins, world)) => plugins.explosion(world, pos, source, blocks, yield_),
+            None => Some((blocks, yield_)),
+        }
     }));
 
     let plugins = manager.clone();
@@ -351,10 +352,10 @@ fn install_world_protection(
         } else {
             (event.blocks, default_yield)
         };
-        let cancelled = plugins.get().zip(world).is_some_and(|(plugins, world)| {
-            plugins.explosion_cancelled(world, pos, None, &blocks, yield_)
-        });
-        (!cancelled).then_some((blocks, yield_))
+        match plugins.get().zip(world) {
+            Some((plugins, world)) => plugins.explosion(world, pos, None, blocks, yield_),
+            None => Some((blocks, yield_)),
+        }
     }));
 
     let plugins = manager.clone();
@@ -427,6 +428,38 @@ fn explosion_yield(decay: bool, radius: f32) -> f32 {
     }
 }
 
+fn filter_explosion(
+    world: Uuid,
+    source: Option<Uuid>,
+    mut blocks: Vec<[i32; 3]>,
+    yield_: f32,
+    event: Event,
+) -> Option<(Vec<[i32; 3]>, f32)> {
+    if event.cancelled {
+        return None;
+    }
+    let edited = match (source, event.data) {
+        (Some(_), Payload::EntityExplode(data)) | (None, Payload::BlockExplode(data))
+            if data.world == world && data.source == source =>
+        {
+            data
+        }
+        _ => return Some((blocks, yield_)),
+    };
+    let allowed: std::collections::HashSet<_> = edited
+        .blocks
+        .into_iter()
+        .map(|BlockPos { x, y, z }| [x, y, z])
+        .collect();
+    blocks.retain(|pos| allowed.contains(pos));
+    let yield_ = if edited.yield_.is_finite() && edited.yield_ != yield_ {
+        edited.yield_.clamp(0., 1.)
+    } else {
+        yield_
+    };
+    Some((blocks, yield_))
+}
+
 fn present_uuid(value: [u8; 16]) -> Option<Uuid> {
     (value != [0; 16]).then(|| uuid(value))
 }
@@ -476,6 +509,25 @@ fn interaction(
     }
 }
 
+fn entity_interaction(
+    player: Uuid,
+    entity: [u8; 16],
+    kind: &str,
+    offhand: bool,
+    sneaking: bool,
+) -> (EventKind, Payload) {
+    (
+        EventKind::PlayerInteractEntity,
+        Payload::PlayerInteractEntity(EntityInteraction {
+            player,
+            entity: uuid(entity),
+            entity_kind: namespaced(kind),
+            hand: if offhand { "off_hand" } else { "main_hand" }.into(),
+            sneaking,
+        }),
+    )
+}
+
 fn inventory_view(
     player: Uuid,
     inventory: u64,
@@ -504,24 +556,24 @@ fn inventory_click(
     cursor: Option<&Item>,
 ) -> (EventKind, Payload) {
     let click = match (mode, button) {
-        (0 | 1, 0) => "left",
-        (0 | 1, 1) => "right",
-        (2, 0..=8) => "number-key",
-        (2, 40) => "swap-offhand",
-        (3, 2) => "middle",
-        (4, 0) => "drop",
-        (4, 1) => "control-drop",
-        (5, 0..=2) => "left-drag",
-        (5, 4..=6) => "right-drag",
-        (5, 8..=10) => "middle-drag",
-        (6, _) => "double-click",
-        _ => "unknown",
+        (0 | 1, 0) => "left".into(),
+        (0 | 1, 1) => "right".into(),
+        (2, 0..=8) => format!("number-key-{button}"),
+        (2, 40) => "swap-offhand".into(),
+        (3, 2) => "middle".into(),
+        (4, 0) => "drop".into(),
+        (4, 1) => "control-drop".into(),
+        (5, 0..=2) => "left-drag".into(),
+        (5, 4..=6) => "right-drag".into(),
+        (5, 8..=10) => "middle-drag".into(),
+        (6, _) => "double-click".into(),
+        _ => "unknown".into(),
     };
     let data = InventoryClickData {
         player,
         inventory,
         slot,
-        click: click.into(),
+        click,
         shift: mode == 1,
         clicked: clicked.map(live_imports::item_snapshot),
         cursor: cursor.map(live_imports::item_snapshot),
@@ -540,10 +592,9 @@ fn left_interaction(
 ) -> (EventKind, Payload) {
     let mut data = interaction(player, world, pos, face, offhand, sneaking, item);
     if face == BlockClick::AIR_FACE {
-        data.action = "left_click_air".into();
-        data.face = "none".into();
+        data.action = "left-click-air".into();
     } else {
-        data.action = "left_click_block".into();
+        data.action = "left-click-block".into();
     }
     (EventKind::PlayerInteract, Payload::PlayerInteract(data))
 }
@@ -812,15 +863,30 @@ fn apply_death(
             death.drop_experience = exp > 0;
             death.dropped_exp = exp;
         }
-        match data.message {
-            Some(message) => {
-                let message = text(message);
-                if message.len() <= 8192 && !message.contains('\0') {
-                    death.message = message;
-                    death.show_death_messages = true;
+        if data.message.as_ref().map(|message| text::to_json(message))
+            != original
+                .message
+                .as_ref()
+                .map(|message| text::to_json(message))
+        {
+            match data.message {
+                Some(message) => {
+                    let fallback = text::to_plain(&message);
+                    let component = text::to_nbt(&message);
+                    if fallback.len() <= 8192
+                        && !fallback.contains('\0')
+                        && live_imports::encode_component(&component).is_ok()
+                    {
+                        death.message = fallback;
+                        death.show_death_messages = true;
+                        reply.death_component = Some(component);
+                    }
+                }
+                None => {
+                    death.show_death_messages = false;
+                    reply.death_component = None;
                 }
             }
-            None => death.show_death_messages = false,
         }
         reply.death = Some(death);
     }
@@ -886,6 +952,50 @@ fn dispatch_control_event(
     }
 }
 
+fn apply_move(player: Uuid, original: &Location, event: Event, reply: &mut ControlReply) {
+    if event.cancelled {
+        reply.cancelled = true;
+        return;
+    }
+    if let Payload::PlayerMove((actor, _, to)) = event.data
+        && actor == player
+        && to.world == original.world
+    {
+        let edited = PlayerLocation {
+            pos: [to.position.x, to.position.y, to.position.z],
+            rotation: [to.yaw, to.pitch],
+        };
+        let previous = PlayerLocation {
+            pos: [
+                original.position.x,
+                original.position.y,
+                original.position.z,
+            ],
+            rotation: [original.yaw, original.pitch],
+        };
+        if edited != previous && edited.valid() {
+            reply.destination = Some(edited);
+        }
+    }
+}
+
+fn apply_food(original: &FoodLevelData, event: Event, reply: &mut ControlReply) {
+    if event.cancelled {
+        reply.cancelled = true;
+        return;
+    }
+    if let Payload::FoodLevelChange(data) = event.data
+        && data.player == original.player
+    {
+        if data.food != original.food {
+            reply.life = Some(LifeChange::Food(data.food.min(20) as i32));
+        }
+        if data.saturation.is_finite() && data.saturation != original.saturation {
+            reply.food_saturation = Some(data.saturation.clamp(0., data.food.min(20) as f32));
+        }
+    }
+}
+
 fn apply_command(player: Uuid, result: Event, reply: &mut ControlReply) {
     let Payload::PlayerCommandPreprocess((actor, command)) = result.data else {
         return;
@@ -921,15 +1031,16 @@ impl WasmPluginManager {
         if event.cancelled {
             return Vec::new();
         }
-        let message = match event.data {
+        let (message, component) = match event.data {
             Payload::PlayerChat((actor, content)) if actor == player => {
-                let edited = text(content);
+                let edited = text::to_plain(&content);
                 if edited.len() > 8192 || edited.contains(['\r', '\n', '\0']) {
                     return Vec::new();
                 }
-                edited
+                let styled = text::to_json(&content) != text::to_json(&plain(edited.clone()));
+                (edited, styled.then_some(content))
             }
-            _ => message.into(),
+            _ => (message.into(), None),
         };
         if let Some(prior) = prior {
             return prior(id, &message);
@@ -938,7 +1049,20 @@ impl WasmPluginManager {
         let Some(sender) = players.iter().find(|player| player.id == id) else {
             return Vec::new();
         };
-        let rendered = format!("<{}> {message}", sender.name);
+        let prefix = format!("<{}> ", sender.name);
+        let fallback = format!("{prefix}{message}");
+        let rendered = if let Some(component) = component {
+            let mut spans = plain(prefix);
+            spans.extend(component);
+            let tag = text::to_nbt(&spans);
+            if live_imports::encode_component(&tag).is_ok() {
+                crate::play::PlayerEntities::encode_chat_component(&text::to_json(&spans), fallback)
+            } else {
+                fallback
+            }
+        } else {
+            fallback
+        };
         players
             .into_iter()
             .map(|player| (player.id, rendered.clone()))
@@ -1066,14 +1190,26 @@ impl WasmPluginManager {
                     return;
                 };
                 let world = LiveServer::world_id(&world.access);
-                (
+                let destination_world = reply
+                    .portal_destination
+                    .and_then(|dimension| self.dimension_world_id(dimension))
+                    .unwrap_or(world);
+                let original =
+                    live_imports::location(destination_world, reply.destination.unwrap_or(to));
+                let event = self.gameplay(
                     EventKind::PlayerMove,
                     Payload::PlayerMove((
                         player,
                         live_imports::location(world, from),
-                        live_imports::location(world, reply.destination.unwrap_or(to)),
+                        original,
                     )),
-                )
+                );
+                if destination_world == world {
+                    apply_move(player, &original, event, reply);
+                } else {
+                    apply_veto(event, reply);
+                }
+                return;
             }
             PlayerControl::Death(death) => {
                 let death = reply.death.clone().unwrap_or(death);
@@ -1175,7 +1311,13 @@ impl WasmPluginManager {
                     item.as_ref(),
                 )
             }
-            PlayerControl::RightClickAir { offhand, item } => {
+            input @ (PlayerControl::RightClickAir { .. }
+            | PlayerControl::EmptyRightClickAir { .. }) => {
+                let (offhand, item) = match &input {
+                    PlayerControl::RightClickAir { offhand, item } => (*offhand, Some(item)),
+                    PlayerControl::EmptyRightClickAir { offhand } => (*offhand, None),
+                    _ => unreachable!(),
+                };
                 let Some(state) = self.live.players.state(id) else {
                     return;
                 };
@@ -1191,10 +1333,16 @@ impl WasmPluginManager {
                         BlockClick::AIR_FACE,
                         offhand,
                         state.flags & 2 != 0,
-                        Some(&item),
+                        item,
                     )),
                 )
             }
+            PlayerControl::InteractEntity {
+                entity,
+                kind,
+                offhand,
+                sneaking,
+            } => entity_interaction(player, entity, &kind, offhand, sneaking),
             PlayerControl::Launch {
                 uuid: projectile,
                 pose,
@@ -1313,19 +1461,23 @@ impl WasmPluginManager {
                     Some(LifeChange::Food(level)) => *level,
                     _ => level,
                 };
-                let saturation = self
-                    .live
-                    .players
-                    .details(id)
-                    .map_or(0., |details| details.vitals.saturation);
-                (
+                let saturation = reply.food_saturation.unwrap_or_else(|| {
+                    self.live
+                        .players
+                        .details(id)
+                        .map_or(0., |details| details.vitals.saturation)
+                });
+                let original = FoodLevelData {
+                    player,
+                    food: food.max(0) as u32,
+                    saturation,
+                };
+                let event = self.gameplay(
                     EventKind::FoodLevelChange,
-                    Payload::FoodLevelChange(FoodLevelData {
-                        player,
-                        food: food.max(0) as u32,
-                        saturation,
-                    }),
-                )
+                    Payload::FoodLevelChange(original),
+                );
+                apply_food(&original, event, reply);
+                return;
             }
             PlayerControl::InventoryOpen { id, title } => inventory_view(player, id, title, true),
             PlayerControl::InventoryClose { id, title } => inventory_view(player, id, title, false),
@@ -1344,19 +1496,6 @@ impl WasmPluginManager {
                 button,
                 clicked.as_ref(),
                 cursor.as_ref(),
-            ),
-            // The slot has already committed. A veto suppresses its advancement checks.
-            PlayerControl::InventorySlotChange { slot, old, .. } => (
-                EventKind::InventoryClick,
-                Payload::InventoryClick(InventoryClickData {
-                    player,
-                    inventory: id as u64,
-                    slot,
-                    click: "slot-change".into(),
-                    shift: false,
-                    clicked: old.as_ref().map(live_imports::item_snapshot),
-                    cursor: None,
-                }),
             ),
             _ => return,
         };
@@ -1440,14 +1579,14 @@ impl WasmPluginManager {
         .cancelled
     }
 
-    fn explosion_cancelled(
+    fn explosion(
         &self,
         world: Uuid,
         center: [f64; 3],
         source: Option<Uuid>,
-        blocks: &[[i32; 3]],
+        blocks: Vec<[i32; 3]>,
         yield_: f32,
-    ) -> bool {
+    ) -> Option<(Vec<[i32; 3]>, f32)> {
         let data = ExplodeData {
             source,
             world,
@@ -1466,7 +1605,7 @@ impl WasmPluginManager {
         } else {
             (EventKind::BlockExplode, Payload::BlockExplode(data))
         };
-        self.gameplay(kind, payload).cancelled
+        filter_explosion(world, source, blocks, yield_, self.gameplay(kind, payload))
     }
 
     fn piston_cancelled(&self, event: &crate::play::PistonEvent) -> bool {
@@ -1870,16 +2009,164 @@ mod tests {
     }
 
     #[test]
+    fn explosion_edits_can_only_remove_original_blocks() {
+        let world = (3, 4);
+        let a = [0, 64, 0];
+        let b = [1, 64, 0];
+        let c = [2, 64, 0];
+        for source in [None, Some((5, 6))] {
+            let make_event = |yield_, cancelled| {
+                let data = ExplodeData {
+                    source,
+                    world,
+                    at: live_imports::location(
+                        world,
+                        PlayerLocation {
+                            pos: [0., 64., 0.],
+                            rotation: [0.; 2],
+                        },
+                    ),
+                    blocks: [c, [300, 64, 0], a, c].map(block_pos).into(),
+                    yield_,
+                };
+                let data = if source.is_some() {
+                    Payload::EntityExplode(data)
+                } else {
+                    Payload::BlockExplode(data)
+                };
+                Event { data, cancelled }
+            };
+            let filter = |event| filter_explosion(world, source, vec![a, b, c], 0.25, event);
+            assert_eq!(filter(make_event(1.5, false)), Some((vec![a, c], 1.)));
+            assert_eq!(filter(make_event(-0.5, false)), Some((vec![a, c], 0.)));
+            assert_eq!(
+                filter(make_event(f32::NAN, false)),
+                Some((vec![a, c], 0.25))
+            );
+            assert_eq!(filter(make_event(0.5, true)), None);
+        }
+    }
+
+    #[test]
+    fn hotbar_click_names_include_the_exact_key() {
+        let player = (1, 2);
+        for button in (0..=8).chain([40]) {
+            let (kind, payload) = inventory_click(player, 7, 10, 2, button, None, None);
+            assert_eq!(kind, EventKind::InventoryClick);
+            let Payload::InventoryClick(data) = payload else {
+                panic!("expected inventory click");
+            };
+            let expected = if button == 40 {
+                "swap-offhand".into()
+            } else {
+                format!("number-key-{button}")
+            };
+            assert_eq!(data.click, expected);
+        }
+    }
+
+    #[test]
+    fn entity_interaction_proposes_target_and_accepts_veto() {
+        let player = (1, 2);
+        let entity = [7; 16];
+        let mut reply = ControlReply::default();
+        dispatch_control_event(
+            entity_interaction(player, entity, "minecraft:cow", true, true),
+            &mut reply,
+            |kind, data| {
+                assert_eq!(kind, EventKind::PlayerInteractEntity);
+                let Payload::PlayerInteractEntity(interaction) = &data else {
+                    panic!("expected entity interaction");
+                };
+                assert_eq!(interaction.player, player);
+                assert_eq!(interaction.entity, uuid(entity));
+                assert_eq!(interaction.entity_kind.namespace, "minecraft");
+                assert_eq!(interaction.entity_kind.key, "cow");
+                assert_eq!(interaction.hand, "off_hand");
+                assert!(interaction.sneaking);
+                Event {
+                    data,
+                    cancelled: true,
+                }
+            },
+        );
+        assert!(reply.cancelled);
+    }
+
+    #[test]
+    fn move_destination_only_accepts_a_changed_valid_location_in_the_same_world() {
+        let player = (1, 2);
+        let world = (3, 4);
+        let from = PlayerLocation {
+            pos: [1., 64., 1.],
+            rotation: [0.; 2],
+        };
+        let to = PlayerLocation {
+            pos: [2., 64., 2.],
+            rotation: [0.; 2],
+        };
+        let edited = PlayerLocation {
+            pos: [3., 65., 3.],
+            rotation: [90., 5.],
+        };
+        let original = live_imports::location(world, to);
+        let event = |actor, level, to, cancelled| Event {
+            data: Payload::PlayerMove((
+                actor,
+                live_imports::location(world, from),
+                live_imports::location(level, to),
+            )),
+            cancelled,
+        };
+        for event in [
+            event(player, world, to, false),
+            event(player, (3, 5), edited, false),
+            event((1, 3), world, edited, false),
+            event(
+                player,
+                world,
+                PlayerLocation {
+                    pos: [f64::NAN, 65., 3.],
+                    ..edited
+                },
+                false,
+            ),
+        ] {
+            let mut reply = ControlReply::default();
+            apply_move(player, &original, event, &mut reply);
+            assert_eq!(reply.destination, None);
+            assert!(!reply.cancelled);
+        }
+        let mut reply = ControlReply::default();
+        apply_move(
+            player,
+            &original,
+            event(player, world, edited, false),
+            &mut reply,
+        );
+        assert_eq!(reply.destination, Some(edited));
+        let mut reply = ControlReply::default();
+        apply_move(
+            player,
+            &original,
+            event(player, world, edited, true),
+            &mut reply,
+        );
+        assert!(reply.cancelled);
+        assert_eq!(reply.destination, None);
+    }
+
+    #[test]
     fn left_click_block_can_be_vetoed_and_left_click_air_is_delivered() {
         let (player, world) = ((1, 2), (3, 4));
         let item = Item::new("minecraft:stick", 1).unwrap();
         for (face, hand, action, name, cancelled) in [
-            (4, "main_hand", "left_click_block", "west", true),
+            (4, "main_hand", "left-click-block", "west", true),
             (
                 BlockClick::AIR_FACE,
                 "off_hand",
-                "left_click_air",
-                "none",
+                "left-click-air",
+                "",
                 false,
             ),
         ] {

@@ -56,7 +56,16 @@ impl Player {
         hand: Hand,
         slot: usize,
     ) -> io::Result<bool> {
-        let (Some(table), Some(item)) = (session.targeting, self.inventory[slot].as_ref()) else {
+        let offhand = hand == Hand::Off;
+        let Some(item) = self.inventory[slot].as_ref() else {
+            if session.controls.is_some() {
+                return Ok(!self
+                    .life_event(session, PlayerControl::EmptyRightClickAir { offhand })?
+                    .cancelled);
+            }
+            return Ok(true);
+        };
+        let Some(table) = session.targeting else {
             return Ok(true);
         };
         if session.controls.is_none() && session.world.block_interact_events.is_none() {
@@ -72,7 +81,6 @@ impl Player {
             false,
             |p| session.registry.block_id(&session.view.block(p)?),
         );
-        let offhand = hand == Hand::Off;
         let denied = if let Some(hit) = hit {
             let previous = self.life.clicked_item.take();
             if let Some(click) = previous.filter(|click| {

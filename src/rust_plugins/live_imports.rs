@@ -2,6 +2,10 @@
 use super::{text as rich_text, *};
 use crate::{
     auxiliary::EntityPose,
+    brewing::CONTENTS,
+    consumption::drink::Bottle,
+    crafting::dye,
+    effects::Instance,
     play::{
         ClientFeedback, ExperienceEdit, PlayerDetails, PlayerLocation, PluginVital, TeleportCause,
         ViewerChange,
@@ -10,7 +14,12 @@ use crate::{
     properties::GameMode,
     registry::RegistrySnapshot,
 };
-use abi::{block::BlockState, item::ItemStack, text::TextComponent, types::BlockPos};
+use abi::{
+    block::BlockState,
+    item::ItemStack,
+    text::TextComponent,
+    types::{BlockPos, PotionEffect},
+};
 
 const CUSTOM_DATA: &str = "minecraft:custom_data";
 const MODEL_DATA: &str = "minecraft:custom_model_data";
@@ -182,6 +191,101 @@ fn item_enchantment_component(item: &Item) -> &str {
     }
 }
 
+const DAMAGE: &str = "minecraft:damage";
+const TOOLTIP: &str = "minecraft:tooltip_display";
+// The legacy additional-tooltip flag covers a group of component tooltips.
+const ADDITIONAL: &[&str] = &[
+    "minecraft:banner_patterns",
+    "minecraft:bees",
+    "minecraft:block_entity_data",
+    "minecraft:block_state",
+    "minecraft:bundle_contents",
+    "minecraft:charged_projectiles",
+    "minecraft:container",
+    "minecraft:container_loot",
+    "minecraft:firework_explosion",
+    "minecraft:fireworks",
+    "minecraft:instrument",
+    "minecraft:map_id",
+    "minecraft:painting/variant",
+    "minecraft:pot_decorations",
+    CONTENTS,
+    "minecraft:tropical_fish/pattern",
+    "minecraft:written_book_content",
+];
+
+fn tooltip(item: &Item, flags: Vec<String>) -> Result<Tag, Error> {
+    let mut hidden = Vec::new();
+    let mut seen = BTreeSet::new();
+    for flag in &flags {
+        if !seen.insert(flag) {
+            return Err(invalid("duplicate hide flag"));
+        }
+        let component = match flag.as_str() {
+            "hide_enchants" => item_enchantment_component(item),
+            "hide_attributes" => "minecraft:attribute_modifiers",
+            "hide_additional_tooltip" => {
+                hidden.extend(ADDITIONAL.iter().map(|&id| Tag::String(id.into())));
+                continue;
+            }
+            "hide_unbreakable" => Item::UNBREAKABLE,
+            "hide_dye" => dye::COMPONENT,
+            _ => return Err(invalid("unknown hide flag")),
+        };
+        hidden.push(Tag::String(component.into()));
+    }
+    Ok(Tag::Compound(
+        [("hidden_components", Tag::List(hidden))]
+            .into_iter()
+            .collect(),
+    ))
+}
+
+fn hide_flags(components: &Compound) -> Vec<String> {
+    let Some(Tag::Compound(display)) = components.get(TOOLTIP) else {
+        return Vec::new();
+    };
+    let Some(Tag::List(hidden)) = display.get("hidden_components") else {
+        return Vec::new();
+    };
+    let mut flags = Vec::new();
+    for tag in hidden {
+        let Tag::String(id) = tag else { continue };
+        let flag = match id.to_string_lossy().as_str() {
+            crate::enchantments::ACTIVE | crate::enchantments::STORED => "hide_enchants",
+            "minecraft:attribute_modifiers" => "hide_attributes",
+            Item::UNBREAKABLE => "hide_unbreakable",
+            dye::COMPONENT => "hide_dye",
+            key if ADDITIONAL.contains(&key) => "hide_additional_tooltip",
+            _ => continue,
+        };
+        if !flags.iter().any(|existing| existing == flag) {
+            flags.push(flag.to_owned());
+        }
+    }
+    flags
+}
+
+fn potion_instance(effect: PotionEffect) -> Result<Instance, Error> {
+    let kind = effect_kind(effect.kind)?;
+    // A persisted infinite effect uses the signed duration -1.
+    let duration = match effect.duration_ticks {
+        u32::MAX => -1,
+        ticks => signed(ticks)?,
+    };
+    let fields = [
+        ("id", Tag::String(kind.name().into())),
+        ("duration", Tag::Int(duration)),
+        ("amplifier", Tag::Byte(effect.amplifier as i8)),
+        ("ambient", Tag::Byte(i8::from(effect.ambient))),
+        ("show_particles", Tag::Byte(i8::from(effect.particles))),
+        ("show_icon", Tag::Byte(i8::from(effect.icon))),
+    ]
+    .into_iter()
+    .collect();
+    Instance::from_nbt(&fields).map_err(|_| invalid("invalid potion effect"))
+}
+
 pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Result<Item, Error> {
     let name = identifier(stack.material)?;
     let capacity = registry
@@ -195,6 +299,8 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
     if stack.lore.len() > 256
         || stack.enchantments.len() > MAX_REGISTRATIONS
         || stack.pdc.len() > MAX_REGISTRATIONS
+        || stack.potion_effects.len() > crate::consumption::custom::EFFECTS
+        || stack.hide_flags.len() > 5
     {
         return Err(invalid("too many item components"));
     }
@@ -224,8 +330,40 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
         }
         .map_err(|_| invalid("invalid enchantment"))?;
     }
-    if stack.custom_model_data.is_some() || !stack.pdc.is_empty() {
+    if stack.unbreakable {
+        item.set_unbreakable();
+    }
+    if let Some(rgb) = stack.dye_color {
+        item.set_dyed_color(rgb as i32);
+    }
+    if stack.custom_model_data.is_some()
+        || !stack.pdc.is_empty()
+        || stack.damage.is_some()
+        || stack.potion_type.is_some()
+        || stack.potion_color.is_some()
+        || !stack.potion_effects.is_empty()
+    {
         let mut components = item.components().clone();
+        if let Some(damage) = stack.damage {
+            if damage < 0 {
+                return Err(invalid("negative item damage"));
+            }
+            components.insert(DAMAGE, Tag::Int(damage));
+        }
+        let bottle = Bottle {
+            base: stack.potion_type.map(identifier).transpose()?,
+            color: stack.potion_color.map(|color| color as i32),
+            effects: stack
+                .potion_effects
+                .into_iter()
+                .map(potion_instance)
+                .collect::<Result<_, _>>()?,
+            name: None,
+        };
+        let fields = bottle.fields();
+        if !fields.is_empty() {
+            components.insert(CONTENTS, Tag::Compound(fields));
+        }
         if let Some(model) = stack.custom_model_data {
             let encoded = model as f32;
             if f64::from(encoded) != f64::from(model) {
@@ -262,6 +400,13 @@ pub(super) fn item_from_abi(registry: &RegistrySnapshot, stack: ItemStack) -> Re
         .map_err(|_| invalid("item components cannot be sent to a player"))?;
     if encoded.len() > 256 * 1024 {
         return Err(invalid("item component data is too large"));
+    }
+    if !stack.hide_flags.is_empty() {
+        // The shared wire validator currently only recognizes the patrol banner
+        // tooltip. Keep the full component in the stored stack.
+        let mut components = item.components().clone();
+        components.insert(TOOLTIP, tooltip(&item, stack.hide_flags)?);
+        item = item_with_components(&item, components)?;
     }
     Ok(item)
 }
@@ -325,7 +470,35 @@ pub(super) fn item_snapshot(item: &Item) -> ItemStack {
             .collect(),
         _ => Vec::new(),
     };
+    let bottle = Bottle::from_item(item).unwrap_or_default();
     ItemStack {
+        damage: match components.get(DAMAGE) {
+            Some(Tag::Int(n)) => Some(*n),
+            _ => None,
+        },
+        unbreakable: item.unbreakable(),
+        dye_color: match components.get(dye::COMPONENT) {
+            Some(Tag::Int(rgb)) => Some(*rgb as u32),
+            _ => None,
+        },
+        potion_type: bottle.base.as_deref().map(namespaced),
+        potion_color: bottle.color.map(|color| color as u32),
+        potion_effects: bottle
+            .effects
+            .iter()
+            .map(|effect| {
+                let details = effect.current();
+                PotionEffect {
+                    kind: namespaced(effect.kind.name()),
+                    duration_ticks: details.duration as u32,
+                    amplifier: details.amplifier,
+                    ambient: details.ambient,
+                    particles: details.visible,
+                    icon: details.icon,
+                }
+            })
+            .collect(),
+        hide_flags: hide_flags(components),
         material: namespaced(&item.id),
         count: u32::from(item.count),
         display_name: components
@@ -716,6 +889,87 @@ fn signed(value: u32) -> Result<i32, Error> {
     i32::try_from(value).map_err(|_| invalid("value exceeds protocol range"))
 }
 
+pub(super) fn damage_source(
+    source: &str,
+    is_player: impl FnOnce(i32) -> bool,
+) -> Result<(i32, &'static str), Error> {
+    if source.is_empty() {
+        return Ok((0, "generic"));
+    }
+    if let Ok(id) = source.parse::<i32>()
+        && id >= 0
+    {
+        let cause = if id == 0 {
+            "generic"
+        } else if is_player(id) {
+            "player_attack"
+        } else {
+            "mob_attack"
+        };
+        return Ok((id, cause));
+    }
+    const CAUSES: &[&str] = &[
+        "in_fire",
+        "campfire",
+        "lightning_bolt",
+        "on_fire",
+        "lava",
+        "hot_floor",
+        "sulfur_cube_hot",
+        "in_wall",
+        "cramming",
+        "drown",
+        "starve",
+        "cactus",
+        "fall",
+        "ender_pearl",
+        "fly_into_wall",
+        "out_of_world",
+        "generic",
+        "magic",
+        "wither",
+        "dragon_breath",
+        "dry_out",
+        "sweet_berry_bush",
+        "freeze",
+        "stalagmite",
+        "falling_block",
+        "falling_anvil",
+        "falling_stalactite",
+        "sting",
+        "mob_attack",
+        "mob_attack_no_aggro",
+        "player_attack",
+        "spear",
+        "arrow",
+        "trident",
+        "mob_projectile",
+        "spit",
+        "wind_charge",
+        "fireworks",
+        "fireball",
+        "unattributed_fireball",
+        "wither_skull",
+        "thrown",
+        "indirect_magic",
+        "thorns",
+        "explosion",
+        "player_explosion",
+        "sonic_boom",
+        "bad_respawn_point",
+        "outside_border",
+        "generic_kill",
+        "mace_smash",
+    ];
+    let key = source.strip_prefix("minecraft:").unwrap_or(source);
+    CAUSES
+        .iter()
+        .copied()
+        .find(|&cause| cause == key)
+        .map(|cause| (0, cause))
+        .ok_or_else(|| invalid("unknown damage cause or entity ID"))
+}
+
 fn effect_kind(key: NamespacedKey) -> Result<crate::effects::Kind, Error> {
     crate::effects::Kind::lookup(&identifier(key)?).ok_or_else(|| invalid("unknown potion effect"))
 }
@@ -775,7 +1029,10 @@ impl abi::player::Host for Backend {
             },
             health: details.vitals.health,
             food: details.vitals.food.max(0) as u32,
+            saturation: details.vitals.saturation,
             exp: details.experience.progress,
+            exp_level: details.experience.level.max(0) as u32,
+            total_exp: details.experience.total.max(0) as u32,
             inventory: login as u64,
             ping: self.live.players.ping(login).unwrap_or_default().max(0) as u32,
             permissions: Vec::new(),
@@ -919,14 +1176,7 @@ impl abi::player::Host for Backend {
         }
         let player = self.owned_player(id)?;
         if health == 0.0 {
-            // Generic damage is owner-queued. Damage::health_after currently
-            // clamps lethal hits to a positive floor in the mailbox.
-            return accepted(
-                self.live
-                    .players
-                    .plugin_damage_player(player, f64::from(f32::MAX), 0)
-                    .map_err(block_error)?,
-            );
+            return player_reply(self.live.players.plugin_kill_player(player, "generic"));
         }
         player_reply(
             self.live
@@ -967,7 +1217,7 @@ impl abi::player::Host for Backend {
     fn add_potion_effect(
         &mut self,
         id: Uuid,
-        effect: abi::player::PotionEffect,
+        effect: abi::types::PotionEffect,
     ) -> Result<(), Error> {
         let kind = effect_kind(effect.kind)?;
         if effect.duration_ticks == 0 {
@@ -1081,21 +1331,29 @@ impl abi::player::Host for Backend {
         if !amount.is_finite() || amount <= 0. {
             return Err(invalid("invalid damage amount"));
         }
-        // The roster accepts an attacking entity ID, with zero for generic damage.
-        let source = match source.as_str() {
-            "" | "generic" | "minecraft:generic" => 0,
-            value => value
-                .parse::<i32>()
-                .ok()
-                .filter(|n| *n >= 0)
-                .ok_or_else(|| invalid("expected generic or an entity ID"))?,
-        };
-        accepted(
+        let (source_id, cause) = damage_source(&source, |id| {
+            self.live.players.plugin_player_uuid(id).is_some()
+        })?;
+        let login = self.owned_player(id)?;
+        player_reply(
             self.live
                 .players
-                .plugin_damage_player(self.live.player(id)?, f64::from(amount), source)
-                .map_err(block_error)?,
+                .plugin_damage_player_lethal(login, amount, source_id, cause, true),
         )
+    }
+
+    fn kill(&mut self, id: Uuid, source: String) -> Result<(), Error> {
+        let (_, cause) = damage_source(&source, |id| {
+            self.live.players.plugin_player_uuid(id).is_some()
+        })?;
+        let login = self.owned_player(id)?;
+        player_reply(self.live.players.plugin_kill_player(login, cause))
+    }
+
+    fn set_listed(&mut self, viewer: Uuid, target: Uuid, listed: bool) -> Result<(), Error> {
+        let viewer = self.owned_player(viewer)?;
+        let target = self.live.player(target)?;
+        player_reply(self.live.players.plugin_set_listed(viewer, target, listed))
     }
 
     fn send_block_change(&mut self, id: Uuid, state: BlockState) -> Result<(), Error> {
@@ -1213,6 +1471,13 @@ fn styled_item_spans_round_trip_through_inventory_and_drop_codecs() {
             custom_model_data: None,
             enchantments: Vec::new(),
             pdc: Vec::new(),
+            damage: None,
+            unbreakable: false,
+            dye_color: None,
+            potion_type: None,
+            potion_color: None,
+            potion_effects: vec![],
+            hide_flags: vec![],
         },
     )
     .unwrap();

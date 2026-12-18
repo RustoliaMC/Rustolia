@@ -717,6 +717,18 @@ impl PlayerEntities {
             && mailbox::Teleport::enqueue(&sender, to, location, cause, completion)
     }
 
+    // ChatEvents carries strings. A marker outside the accepted chat alphabet
+    // lets the signed delivery queue recover a rendered component.
+    const CHAT_COMPONENT_PREFIX: &str = "\0component:";
+
+    pub(crate) fn encode_chat_component(json: &str, fallback: String) -> String {
+        if json.len() + Self::CHAT_COMPONENT_PREFIX.len() <= 8192 {
+            format!("{}{json}", Self::CHAT_COMPONENT_PREFIX)
+        } else {
+            fallback
+        }
+    }
+
     /// Queue callback replies for this login, even before the owner publishes
     /// its first pose. A reconnect gets a different ID and a separate inbox.
     /// False means the login is absent. A hidden chat or unavailable inbox
@@ -752,6 +764,45 @@ impl PlayerEntities {
         let peers = players.lock().ok()?;
         let peer = self.peer(&peers, id)?;
         (!peer.quitting && peer.kick.get().is_none()).then_some(peer.profile.id)
+    }
+
+    /// The viewer's tracking tick sends UPDATE_LISTED for this tab entry.
+    pub fn plugin_set_listed(&self, viewer: i32, target: i32, listed: bool) -> Option<bool> {
+        if self.plugin_player_uuid(viewer).is_none()
+            || self.plugin_player_uuid(target).is_none()
+            || !self.can_see(viewer, target)
+        {
+            return Some(false);
+        }
+        Some(self.set_listed(viewer, target, listed) || self.is_listed(viewer, target) == listed)
+    }
+
+    pub fn plugin_damage_player_lethal(
+        &self,
+        id: i32,
+        amount: f32,
+        source: i32,
+        cause: &'static str,
+        lethal: bool,
+    ) -> Option<bool> {
+        if self.plugin_player_uuid(id).is_none() {
+            return Some(false);
+        }
+        if lethal {
+            self.queue_explicit_plugin_damage(id, amount, source, cause, false)
+                .ok()
+        } else {
+            self.plugin_damage_player(id, f64::from(amount), source)
+                .ok()
+        }
+    }
+
+    pub fn plugin_kill_player(&self, id: i32, cause: &'static str) -> Option<bool> {
+        if self.plugin_player_uuid(id).is_none() {
+            return Some(false);
+        }
+        self.queue_explicit_plugin_damage(id, f32::MAX, 0, cause, true)
+            .ok()
     }
 
     /// Queue a cancellable mode change on the login's current owner. False
@@ -814,6 +865,11 @@ impl PlayerEntities {
     pub fn plugin_close_menu(&self, id: i32, token: i32) -> Option<bool> {
         (token > 0).then_some(())?;
         self.plugin_command(id, mailbox::Request::PluginCloseMenu(token))
+    }
+
+    /// Close whichever menu (vanilla container or plugin menu) is currently open.
+    pub fn plugin_close_any_menu(&self, id: i32) -> Option<bool> {
+        self.plugin_command(id, mailbox::Request::PluginCloseMenu(0))
     }
 
     /// Queue a vitals edit for the current player owner.
@@ -2093,6 +2149,7 @@ struct Staged {
     details: Option<Box<PlayerDetails>>,
     plugin_state: Option<player_state::Snapshot>,
     plugin_state_edits: VecDeque<player_state::Pending>,
+    plugin_combat: VecDeque<player_state::Damage>,
     item_cooldowns: cooldowns::View,
     xp_edits: Vec<ExperienceEdit>,
     mends: Vec<xp::Mend>,
@@ -2411,6 +2468,10 @@ impl Slot {
             .as_mut()
             .map(|s| std::mem::take(&mut s.plugin_state_edits))
             .unwrap_or_default();
+        let plugin_combat = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.plugin_combat))
+            .unwrap_or_default();
         let details = source.map(|input| {
             let mut current = input.snapshot(staged.as_mut().and_then(|s| s.details.take()));
             xp::project(&xp_edits, &mends, &mut current);
@@ -2430,6 +2491,7 @@ impl Slot {
             details,
             plugin_state,
             plugin_state_edits,
+            plugin_combat,
             item_cooldowns,
             xp_edits,
             mends,
@@ -2537,7 +2599,17 @@ impl Slot {
         }
     }
 
-    pub fn queue_chat(&self, target: Option<i32>, delivery: crate::protocol::chat::Delivery) {
+    pub fn queue_chat(&self, target: Option<i32>, mut delivery: crate::protocol::chat::Delivery) {
+        if let Some(crate::nbt::Tag::String(text)) = delivery.unsigned.as_deref()
+            && let Some(component) = text
+                .to_string_lossy()
+                .strip_prefix(PlayerEntities::CHAT_COMPONENT_PREFIX)
+            && let Ok(json) = serde_json::from_str(component)
+            && let Ok(component) = crate::chat::ComponentSerialization::from_json(&json)
+            && let Ok(tag) = crate::chat::ComponentSerialization::to_nbt(&component)
+        {
+            delivery.unsigned = Some(tag.into());
+        }
         let peers = self.roster.peers.lock().unwrap();
         let enqueue = |id, peer: &Peer| {
             if peer.chat_visibility == ChatVisibility::Full

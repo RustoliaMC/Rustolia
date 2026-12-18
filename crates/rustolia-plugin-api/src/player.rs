@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::{PluginContext, Result, Uuid, pdc::NamespacedKey, text::Component, world::Location};
+pub use crate::PotionEffect;
+use crate::{PluginContext, Result, Uuid, text::Component, world::Location};
 #[derive(Clone, Debug)]
 pub struct Player {
     pub id: Uuid,
@@ -13,28 +14,6 @@ pub enum GameMode {
     Adventure,
     Spectator,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PotionEffect {
-    pub kind: NamespacedKey,
-    pub duration_ticks: u32,
-    pub amplifier: u8,
-    pub ambient: bool,
-    pub particles: bool,
-    pub icon: bool,
-}
-impl PotionEffect {
-    /// Visible effect with particles and an icon.
-    pub fn new(kind: NamespacedKey, duration_ticks: u32, amplifier: u8) -> Self {
-        Self {
-            kind,
-            duration_ticks,
-            amplifier,
-            ambient: false,
-            particles: true,
-            icon: true,
-        }
-    }
-}
 /// Point-in-time view of an online player. `inventory` is an inventory handle.
 #[derive(Clone, Debug)]
 pub struct PlayerSnapshot {
@@ -43,7 +22,10 @@ pub struct PlayerSnapshot {
     pub mode: GameMode,
     pub health: f32,
     pub food: u32,
+    pub saturation: f32,
     pub exp: f32,
+    pub exp_level: u32,
+    pub total_exp: u32,
     pub inventory: u64,
     pub ping: u32,
     pub permissions: Vec<String>,
@@ -60,6 +42,20 @@ impl Player {
     }
     pub fn kick(&self, ctx: &PluginContext, reason: Component) -> Result {
         ctx.kick_player(self.id, reason)
+    }
+    pub fn kill_player(&self, ctx: &PluginContext, source: &str) -> Result {
+        ctx.kill_player(self.id, source)
+    }
+    pub fn set_listed(&self, ctx: &PluginContext, target: Uuid, listed: bool) -> Result {
+        ctx.set_listed(self.id, target, listed)
+    }
+    pub fn teleport_async(
+        &self,
+        ctx: &PluginContext,
+        target: Location,
+        on_complete: Option<crate::scheduler::Task>,
+    ) -> Result {
+        ctx.teleport_player_async(self.id, target, on_complete)
     }
     pub fn snapshot(&self, ctx: &PluginContext) -> Result<PlayerSnapshot> {
         ctx.inspect_player(self.id)

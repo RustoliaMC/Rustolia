@@ -15,6 +15,9 @@ python3 parity/inventory/test_inventory.py
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+if command -v rustup >/dev/null && rustup target list --installed | grep -Fxq wasm32-wasip2; then
+    cargo build --locked -p hello-folia --target wasm32-wasip2 --no-default-features --features wasm
+fi
 cargo run --locked --quiet -- demo
 cargo run --locked --quiet -- runtime 14
 
