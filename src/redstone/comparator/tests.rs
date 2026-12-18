@@ -211,3 +211,105 @@ fn comparator_inputs_placement_priorities_modes_and_output_match_canvas() {
     assert_eq!((proposals, vetoes), (1597, 454));
     assert!(data.is_empty());
 }
+
+#[test]
+fn compost_levels_are_read_directly_including_ready_and_empty() {
+    use crate::hopper::compost;
+    for level in 0..=8 {
+        let state = BlockState {
+            name: compost::ID.into(),
+            properties: vec![("level".into(), level.to_string())],
+        };
+        assert!(matches!(source(&state), Some(Source::State(n)) if n == level));
+        assert_eq!(compost::level(&compost::state(level)), Some(level));
+    }
+    assert_eq!(compost::level(&compost::state(9)), None);
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn comparator_filters_side_sources_before_taking_the_maximum() {
+    let r = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+    let default = |name| r.default_block_state(name).unwrap();
+    let state = |id| r.block_state(id).unwrap();
+    let set = |id, key, value| change(&r, state(id), key, value);
+    let air = default("minecraft:air");
+    let block = default("minecraft:redstone_block");
+    let wire = |level: usize| set(default(DUST), "power", LEVELS[level]);
+    let rear = set(default("minecraft:composter"), "level", "7");
+    let compare = r.block_id(&placement::comparator(0.)).unwrap();
+    let subtract = cycle(&r, state(compare));
+    let powered_west = |name| set(set(default(name), "facing", "west"), "powered", "true");
+    let observer = powered_west("minecraft:observer");
+    let repeater = powered_west("minecraft:repeater");
+    let diode = powered_west("minecraft:comparator");
+    let lever = set(powered_west("minecraft:lever"), "face", "wall");
+    for (left, right, side) in [
+        (air, air, 0),
+        (wire(2), wire(5), 5),
+        (wire(7), wire(3), 7),
+        (wire(8), air, 8),
+        (block, air, 15),
+        (repeater, air, 15),
+        (diode, wire(3), 6),
+        (air, diode, 0),
+        (observer, air, 0),
+        (lever, air, 0),
+        (default("minecraft:stone"), air, 0),
+    ] {
+        let v = Signals {
+            registry: &r,
+            read: &|p| {
+                Some(match p {
+                    [3, 64, 4] => rear,
+                    [2, 64, 5] => left,
+                    [4, 64, 5] => right,
+                    [1, 64, 5] => repeater,
+                    _ => air,
+                })
+            },
+            analog: &|_| Some(6),
+            disabled: false,
+        };
+        assert_eq!(alternate(&v, AT, state(compare)), Some(side));
+        assert_eq!(
+            calculate(&v, AT, state(compare)),
+            Some(if side <= 7 { 7 } else { 0 })
+        );
+        assert_eq!(
+            calculate(&v, AT, state(subtract)),
+            Some(7_u8.saturating_sub(side))
+        );
+    }
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn fullness_uses_each_stack_limit_and_counts_empty_slots() {
+    let r = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+    let stack = |name, count| Some(Item::new(name, count).unwrap());
+    assert_eq!(fullness(&r, &[None, None]), Some(0));
+    assert_eq!(fullness(&r, &[stack("stone", 1), None]), Some(1));
+    assert_eq!(fullness(&r, &[stack("stone", 32), None]), Some(4));
+    assert_eq!(fullness(&r, &[stack("snowball", 8)]), Some(8));
+    assert_eq!(
+        fullness(&r, &[stack("iron_pickaxe", 1), stack("stone", 64)]),
+        Some(15)
+    );
+}
+
+#[test]
+fn both_modes_include_equal_inputs_and_clamp_negative_differences() {
+    for rear in 0_u8..=15 {
+        for side in 0_u8..=15 {
+            assert_eq!(
+                output(rear, side, false),
+                if rear >= side { rear } else { 0 }
+            );
+            assert_eq!(
+                output(rear, side, true),
+                (i16::from(rear) - i16::from(side)).max(0) as u8
+            );
+        }
+    }
+}

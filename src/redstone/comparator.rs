@@ -129,7 +129,8 @@ fn alternate(v: &Signals<'_>, pos: Pos, state: &BlockState) -> Option<u8> {
             match kind(&state.name) {
                 Kind::Block => 15,
                 Kind::Wire => number(state),
-                _ => v.output(at, d, true, true),
+                Kind::Repeater | Kind::Comparator => v.output(at, d, true, true),
+                _ => 0,
             }
         };
         side(axis).max(side(axis + 1))
@@ -141,14 +142,17 @@ pub(super) fn calculate(v: &Signals<'_>, pos: Pos, state: &BlockState) -> Option
     if rear == 0 {
         return Some(0);
     }
-    let side = alternate(v, pos, state)?;
-    Some(if subtract(state) {
+    Some(output(rear, alternate(v, pos, state)?, subtract(state)))
+}
+
+fn output(rear: u8, side: u8, subtract: bool) -> u8 {
+    if subtract {
         rear.saturating_sub(side)
     } else if rear >= side {
         rear
     } else {
         0
-    })
+    }
 }
 
 pub(crate) fn placement_schedule(

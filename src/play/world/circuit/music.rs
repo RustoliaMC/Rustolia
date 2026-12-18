@@ -56,11 +56,11 @@ impl Simulation {
             return;
         };
         if state.name != music::NOTE
-            || music::instrument(state) < music::HEAD
-                && !self
-                    .read(chunks, offset(pos, 1))
+            || !music::can_play(state, || {
+                self.read(chunks, offset(pos, 1))
                     .and_then(|id| self.registry.block_metadata(id))
                     .is_some_and(|meta| meta.is_air)
+            })
         {
             return;
         }

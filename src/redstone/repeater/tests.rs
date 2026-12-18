@@ -212,3 +212,88 @@ fn repeater_outputs_placement_locks_priorities_and_pulses_match_canvas() {
     assert_eq!(counts, [0, 64, 128, 128, 3072, 3072, 16, 9]);
     assert!(data.is_empty());
 }
+
+#[test]
+fn delay_and_short_pulse_follow_the_setting() {
+    let registry = crate::registry::terrain_registry(&["minecraft:redstone_block"]);
+    for setting in 1_u8..=4 {
+        let mut state = BlockState {
+            name: "minecraft:repeater".into(),
+            properties: vec![
+                ("delay".into(), setting.to_string()),
+                ("facing".into(), "north".into()),
+            ],
+        };
+        let rear = offset(AT, 2);
+        let mut v = Signals {
+            registry: &registry,
+            read: &|p| Some(u32::from(p == rear)),
+            analog: &|_| Some(0),
+            disabled: false,
+        };
+        assert_eq!(neighbor(&v, AT, &state), Some((2 * setting, -1)));
+        v.read = &|_| Some(0);
+        assert_eq!(tick(&v, AT, &state), Some((true, 2 * setting)));
+        state.properties.push(("powered".into(), "true".into()));
+        assert_eq!(neighbor(&v, AT, &state), Some((2 * setting, -2)));
+        assert_eq!(tick(&v, AT, &state), Some((false, 0)));
+    }
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn side_diodes_freeze_both_edges_and_front_diodes_raise_priority() {
+    let r = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+    let air = r.default_block_state("minecraft:air").unwrap();
+    let block = r.default_block_state("minecraft:redstone_block").unwrap();
+    let off = r.block_id(&placement::repeater(0.)).unwrap();
+    let set = |id, key, value| change(&r, r.block_state(id).unwrap(), key, value);
+    let on = set(off, "powered", "true");
+    for id in [off, r.block_id(&placement::comparator(0.)).unwrap()] {
+        let west = set(id, "facing", "west");
+        let into = set(west, "powered", "true");
+        let away = set(into, "facing", "east");
+        for (side, level, expected) in [
+            (west, 15, false),
+            (into, 7, true),
+            (away, 15, false),
+            (block, 15, false),
+        ] {
+            for center in [off, on] {
+                let state = r.block_state(center).unwrap();
+                let v = Signals {
+                    registry: &r,
+                    read: &|p| {
+                        Some(if p == offset(AT, 4) {
+                            side
+                        } else if p == offset(AT, 2) && center == off {
+                            block
+                        } else {
+                            air
+                        })
+                    },
+                    analog: &|_| Some(level),
+                    disabled: false,
+                };
+                assert_eq!(locked(&v, AT, state), Some(expected));
+                assert_eq!(neighbor(&v, AT, state).is_none(), expected);
+                assert_eq!(tick(&v, AT, state).is_none(), expected);
+            }
+        }
+        for (front, priority) in [(id, -3), (set(id, "facing", "south"), -1)] {
+            let grid = Grid {
+                registry: &r,
+                air,
+                below: air,
+                sides: [block, front, air, air],
+                flags: 0,
+            };
+            grid.with(off, |v| {
+                assert_eq!(
+                    neighbor(v, AT, r.block_state(off).unwrap()),
+                    Some((2, priority))
+                )
+            });
+        }
+    }
+}

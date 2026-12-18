@@ -1,6 +1,9 @@
 //! LivingEntity.hurtServer for mobs.
 use super::{Kind, Mob};
 use crate::effects::Kind as Effect;
+use crate::living_combat::{
+    damage_after_armor_absorb, damage_after_magic_absorb, knockback_after_resistance,
+};
 use crate::random::RandomSource;
 
 const COOLDOWN: u8 = 20;
@@ -405,7 +408,7 @@ impl Mob {
                     + f64::from(self.gear.stats().knockback_resistance)
                     + f64::from(self.horse.defense().2)
             });
-        (1. - resistance).max(0.)
+        knockback_after_resistance(1., resistance)
     }
 
     pub(crate) fn hurt_sonic_boom(
@@ -674,17 +677,32 @@ impl Mob {
                 armor.toughness = toughness as f32;
             }
             if armor.armor > 0 {
-                cost = armor.absorb(cost);
+                cost = damage_after_armor_absorb(
+                    cost,
+                    armor.armor.clamp(0, 30) as f32,
+                    armor.toughness.clamp(0., 20.),
+                );
             }
         }
-        // LivingEntity applies Resistance before witch magic resistance,
-        // then spends absorption. None of those reductions alter lastHurt.
-        cost = crate::armor::resist(cause, cost, self.effects.level(Effect::Resistance));
-        cost = self.after_armor_protection(cause, cost);
+        // Resistance and enchantment protection precede the witch modifier
+        // and absorption. These reductions leave lastHurt at the raw damage.
+        let bypasses_effects = matches!(cause, "starve" | "minecraft:starve");
+        let resistance = self
+            .effects
+            .get(Effect::Resistance)
+            .filter(|_| !crate::armor::tags::bypasses_invulnerability(cause))
+            .map(|effect| effect.current().amplifier);
+        cost = damage_after_magic_absorb(cost, resistance, 0., false, bypasses_effects);
+        if !bypasses_effects {
+            cost = self.after_armor_protection(cause, cost);
+        }
         if self.kind == Kind::Witch
             && matches!(
                 cause,
-                "minecraft:magic" | "minecraft:indirect_magic" | "minecraft:sonic_boom"
+                "minecraft:magic"
+                    | "minecraft:indirect_magic"
+                    | "minecraft:sonic_boom"
+                    | "minecraft:thorns"
             )
         {
             cost *= 0.15;

@@ -266,3 +266,132 @@ impl Resolver<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resolve(
+        registry: &RegistrySnapshot,
+        extending: bool,
+        read: impl Fn(Pos) -> u32,
+    ) -> Result<Plan, Obstacle> {
+        Resolver {
+            registry,
+            read: &|p| Some(read(p)),
+            border: WorldBorder::default().at(0),
+            height: -64..320,
+            base: [0; 3],
+            facing: 5,
+            extending,
+        }
+        .resolve()
+    }
+
+    #[test]
+    fn twelve_moved_blocks_leave_room_for_a_breakable_end() {
+        let registry = crate::registry::terrain_registry(&["minecraft:stone", "minecraft:torch"]);
+        let line = |end| {
+            resolve(&registry, true, |[x, _, _]| match x {
+                1..=12 => 1,
+                13 => end,
+                _ => 0,
+            })
+        };
+        assert_eq!(line(0).unwrap().moved.len(), 12);
+        assert!(matches!(line(1), Err(Blocked)));
+        let plan = line(2).unwrap();
+        assert_eq!(plan.moved.len(), 12);
+        assert_eq!(plan.broken, [[13, 0, 0]]);
+    }
+
+    #[test]
+    fn sticky_branches_share_the_limit_and_ignore_the_other_material() {
+        let registry = crate::registry::terrain_registry(&[
+            "minecraft:slime_block",
+            "minecraft:honey_block",
+            "minecraft:stone",
+        ]);
+        for sticky in [1, 2] {
+            let branch = |side, length| {
+                resolve(&registry, true, |p| match p {
+                    [1, 0, 0] => sticky,
+                    [1, 1, 0] => side,
+                    [x, 0, 0] if (2..=length).contains(&x) => 3,
+                    _ => 0,
+                })
+            };
+            assert_eq!(branch(3 - sticky, 12).unwrap().moved.len(), 12);
+            assert_eq!(branch(sticky, 11).unwrap().moved.len(), 12);
+            assert!(matches!(branch(3, 12), Err(Blocked)));
+        }
+    }
+
+    #[test]
+    fn breakables_pop_only_on_extension_and_obstacles_never_move() {
+        for name in [
+            "torch",
+            "poppy",
+            "repeater",
+            "comparator",
+            "snow",
+            "brittle_ice",
+            "ice_crystal",
+            "icicle",
+        ] {
+            let registry = crate::registry::terrain_registry(&[&format!("minecraft:{name}")]);
+            assert_eq!(
+                resolve(&registry, true, |_| 1).unwrap().broken,
+                [[1, 0, 0]],
+                "{name}"
+            );
+            assert!(matches!(resolve(&registry, false, |_| 1), Err(Blocked)));
+        }
+        for name in [
+            "obsidian",
+            "crying_obsidian",
+            "bedrock",
+            "reinforced_deepslate",
+            "moving_piston",
+            "piston_head",
+        ] {
+            let registry = crate::registry::terrain_registry(&[&format!("minecraft:{name}")]);
+            for extending in [true, false] {
+                assert!(
+                    matches!(resolve(&registry, extending, |_| 1), Err(Blocked)),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "uses the assembled block registry"]
+    fn block_entities_and_extended_bases_cannot_be_pushed_or_pulled() {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap();
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        for extending in [true, false] {
+            let start = if extending { [1, 0, 0] } else { [2, 0, 0] };
+            let plan = |id| resolve(&registry, extending, |p| if p == start { id } else { air });
+            for name in ["minecraft:chest", "minecraft:hopper", "minecraft:furnace"] {
+                assert!(matches!(
+                    plan(registry.default_block_state(name).unwrap()),
+                    Err(Blocked)
+                ));
+            }
+            for name in [NORMAL, STICKY] {
+                let id = registry.default_block_state(name).unwrap();
+                assert_eq!(plan(id).unwrap().moved, [start]);
+                assert!(matches!(
+                    plan(change(
+                        &registry,
+                        registry.block_state(id).unwrap(),
+                        "extended",
+                        "true"
+                    )),
+                    Err(Blocked)
+                ));
+            }
+        }
+    }
+}

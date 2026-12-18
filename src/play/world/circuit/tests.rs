@@ -1881,7 +1881,7 @@ fn mounted_java_sticky_piston_extends_and_retracts() -> io::Result<()> {
     world.call(center, |_| ())?;
     world.call(center, |_| ())?;
     assert!(control.is_frozen());
-    let settle = || -> io::Result<()> {
+    let settle = |steps| -> io::Result<()> {
         let live = world.live.clone();
         let circuit = world.circuit.clone();
         let mobs = world.mobs.clone();
@@ -1891,19 +1891,19 @@ fn mounted_java_sticky_piston_extends_and_retracts() -> io::Result<()> {
             let sim = mobs.get().unwrap();
             let ground = ground.get().unwrap();
             power.piston_events(chunks, &live, sim, ground)?;
-            for tick in 0..3 {
+            for tick in 0..steps {
                 power.piston_motion(chunks, &live, sim, ground, tick)?;
             }
             Ok(())
         })?
     };
     interact(&world, &view, lever);
-    settle()?;
+    settle(3)?;
     assert_eq!(property(&view, base, "extended"), "true");
     assert_eq!(*view.block(front).unwrap().name(), "minecraft:piston_head");
     assert_eq!(*view.block(target).unwrap().name(), "minecraft:stone");
     interact(&world, &view, lever);
-    settle()?;
+    settle(3)?;
     assert_eq!(property(&view, base, "extended"), "false");
     assert_eq!(*view.block(front).unwrap().name(), "minecraft:stone");
     assert_eq!(*view.block(target).unwrap().name(), "minecraft:air");
@@ -1915,6 +1915,19 @@ fn mounted_java_sticky_piston_extends_and_retracts() -> io::Result<()> {
         saved.block(front[0], front[1], front[2]),
         view.block(front).as_ref()
     );
+    // Retract after only one motion step. The extending block finishes
+    // at its destination and the sticky head returns empty.
+    interact(&world, &view, lever);
+    settle(1)?;
+    assert_eq!(
+        *view.block(target).unwrap().name(),
+        "minecraft:moving_piston"
+    );
+    interact(&world, &view, lever);
+    settle(3)?;
+    assert_eq!(property(&view, base, "extended"), "false");
+    assert_eq!(*view.block(front).unwrap().name(), "minecraft:air");
+    assert_eq!(*view.block(target).unwrap().name(), "minecraft:stone");
     drop(view);
     executor.shutdown().unwrap();
     Ok(())
@@ -2002,6 +2015,108 @@ fn mounted_redstone_placement_and_pressure_plates_run_on_the_owner() -> io::Resu
         world.call(center, |_| ())?;
     }
     assert_eq!(property(&view, DUST, "power"), "15");
+    drop(slot);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn composter_chance_tiers_exclude_inert_items() {
+    use crate::hopper::compost::chance;
+    for (item, weight) in [
+        ("wheat_seeds", 30),
+        ("melon_slice", 50),
+        ("apple", 65),
+        ("bread", 85),
+        ("cake", 100),
+    ] {
+        assert_eq!(chance(&format!("minecraft:{item}")), Some(weight));
+    }
+    assert_eq!(chance("minecraft:stone"), None);
+}
+
+#[test]
+#[ignore = "uses the assembled block registry"]
+fn composter_waits_twenty_ticks_then_yields_one_bone_meal() -> io::Result<()> {
+    use crate::hopper::compost;
+    let dir = tempfile::tempdir()?;
+    let (mut world, executor) = start(dir.path(), false);
+    let registry = world.registry.clone().unwrap();
+    let roster = Roster::default();
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let view = manual_view(&world);
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                id: [8; 16],
+                name: "CompostTest".into(),
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let mut pose = world.spawn();
+    pose.pos = [40.5, 64., 40.5];
+    slot.stage(
+        pose,
+        Default::default(),
+        GameMode::Survival,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    let pos = [42, 64, 40];
+    assert!(world.set_block(&view, pos, compost::state(0))?);
+    let seeds = Item::new("wheat_seeds", 1)?;
+    let cake = Item::new("cake", 1)?;
+    for level in 0..7 {
+        let item = if level == 0 { &seeds } else { &cake };
+        assert!(world.use_composter(&view, &slot, pos, level, Some(item))?);
+        assert_eq!(view.block(pos), Some(compost::state(level + 1)));
+    }
+    assert_eq!(delay(&view, pos), Some(20));
+    assert!(!world.use_composter(&view, &slot, pos, 7, Some(&cake))?);
+    let run = |steps| -> io::Result<()> {
+        let circuit = world.circuit.clone();
+        let mobs = world.mobs.clone();
+        let ground = world.ground.clone();
+        world.call(CENTER, move |chunks| {
+            let mut index = TickIndex::default();
+            for _ in 0..steps {
+                circuit.get().unwrap().run_indexed(
+                    chunks,
+                    ground.get().unwrap(),
+                    vec![CENTER],
+                    Vec::new(),
+                    &mut index,
+                    Some(farming::Scheduled {
+                        sim: mobs.get().unwrap(),
+                        flow: None,
+                    }),
+                )?;
+            }
+            Ok(())
+        })?
+    };
+    run(19)?;
+    assert_eq!(view.block(pos), Some(compost::state(7)));
+    run(1)?;
+    assert_eq!(view.block(pos), Some(compost::state(8)));
+    assert!(world.use_composter(&view, &slot, pos, 8, None)?);
+    assert_eq!(view.block(pos), Some(compost::state(0)));
+    let drops = world.drops(CENTER, 0).items;
+    assert_eq!(drops.len(), 1);
+    assert_eq!(
+        drops.values().next().unwrap().item(),
+        Some(&Item::new("bone_meal", 1)?)
+    );
     drop(slot);
     drop(view);
     executor.shutdown().unwrap();
