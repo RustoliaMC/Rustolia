@@ -7,7 +7,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doReturn;
 
 /** The native name-tag interaction commits a single literal on the
  * validated entity. Redirects cannot take another entity's ownership. */
@@ -41,9 +41,9 @@ final class NameEvents {
                 entity = mob;
             } else if (kind == 1) {
                 var stand = StandEvents.target(host, world, input.readInt(), input);
-                when(stand.getCustomName()).thenReturn(original);
-                when(stand.customName()).thenReturn(previous);
-                when(stand.isPersistent()).thenReturn(true);
+                doReturn(original).when(stand).getCustomName();
+                doReturn(previous).when(stand).customName();
+                doReturn(true).when(stand).isPersistent();
                 StandEvents.current.set(stand);
                 entity = stand;
             } else return "cancel";

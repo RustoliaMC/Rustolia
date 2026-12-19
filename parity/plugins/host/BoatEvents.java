@@ -19,8 +19,8 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.event.entity.EntityPlaceEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.util.Vector;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
 
 /** Detached during placement, still carrying the departing passenger during exit. */
 final class BoatEvents {
@@ -202,7 +202,7 @@ final class BoatEvents {
             if (cause == null || input.isReadable()) return "cancel";
             if (block != null) {
                 cause = spy(cause);
-                when(cause.eventBlockDamager()).thenReturn(block);
+                doReturn(block).when(cause).eventBlockDamager();
             }
             var direct = cause.getDirectEntity();
             var attacker = direct == null ? null : direct.getBukkitEntity();

@@ -28,10 +28,10 @@ final class MobDeathEvents {
         if (entity == null) return null;
         if (entity instanceof CraftEntity craft) return craft.getHandle();
         var handle = mock(net.minecraft.world.entity.Entity.class, withSettings().stubOnly());
-        when(handle.position()).thenAnswer(call -> {
+        doAnswer(call -> {
             var at = entity.getLocation();
             return new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ());
-        });
+        }).when(handle).position();
         return handle;
     }
 

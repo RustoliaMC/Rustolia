@@ -56,30 +56,30 @@ final class CommandDamage {
         else if (org.bukkit.entity.LivingEntity.class.isAssignableFrom(contract))
             entity = mock(net.minecraft.world.entity.LivingEntity.class, withSettings().stubOnly());
         else entity = mock(Entity.class, withSettings().stubOnly());
-        when(entity.getId()).thenReturn(id);
-        when(entity.getUUID()).thenReturn(uuid);
-        when(entity.getBukkitEntity()).thenReturn(snapshot);
-        when(entity.getBukkitEntityRaw()).thenReturn(snapshot);
-        when(entity.position()).thenReturn(at);
+        doReturn(id).when(entity).getId();
+        doReturn(uuid).when(entity).getUUID();
+        doReturn(snapshot).when(entity).getBukkitEntity();
+        doReturn(snapshot).when(entity).getBukkitEntityRaw();
+        doReturn(at).when(entity).position();
         doReturn(entry).when(entity).getType();
-        when(snapshot.getHandle()).thenReturn(entity);
-        when(snapshot.getHandleRaw()).thenReturn(entity);
-        when(snapshot.getType()).thenReturn(type);
-        when(snapshot.getEntityId()).thenReturn(id);
-        when(snapshot.getUniqueId()).thenReturn(uuid);
-        when(snapshot.getWorld()).thenReturn(world);
-        when(snapshot.getX()).thenReturn(at.x);
-        when(snapshot.getY()).thenReturn(at.y);
-        when(snapshot.getZ()).thenReturn(at.z);
-        when(snapshot.getLocation()).thenAnswer(c -> new Location(world, at.x, at.y, at.z));
-        when(snapshot.getLocation(nullable(Location.class))).thenAnswer(c -> {
+        doReturn(entity).when(snapshot).getHandle();
+        doReturn(entity).when(snapshot).getHandleRaw();
+        doReturn(type).when(snapshot).getType();
+        doReturn(id).when(snapshot).getEntityId();
+        doReturn(uuid).when(snapshot).getUniqueId();
+        doReturn(world).when(snapshot).getWorld();
+        doReturn(at.x).when(snapshot).getX();
+        doReturn(at.y).when(snapshot).getY();
+        doReturn(at.z).when(snapshot).getZ();
+        doAnswer(c -> new Location(world, at.x, at.y, at.z)).when(snapshot).getLocation();
+        doAnswer(c -> {
             Location target = c.getArgument(0);
             if (target == null) return null;
             target.setWorld(world);
             target.setYaw(0);
             target.setPitch(0);
             return target.set(at.x, at.y, at.z);
-        });
+        }).when(snapshot).getLocation(nullable(Location.class));
         return entity;
     }
 

@@ -4,7 +4,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Warden;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doReturn;
 
 final class WardenEvents {
     static String anger(LiveHost host, byte[] data, int length) {
@@ -27,7 +27,7 @@ final class WardenEvents {
                 if (target == null) return "cancel";
             }
             MobSnapshot.current.set(warden);
-            when(warden.getAnger(target)).thenReturn(old);
+            doReturn(old).when(warden).getAnger(target);
             var event = new WardenAngerChangeEvent(warden, target, old, next);
             host.manager.callEvent(event);
             return event.isCancelled() ? "cancel" : "anger " + event.getNewAnger();

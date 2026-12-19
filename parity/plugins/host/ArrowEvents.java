@@ -71,26 +71,26 @@ final class ArrowEvents {
             ? mock(org.bukkit.craftbukkit.entity.CraftBogged.class, withSettings().stubOnly())
             : stray ? mock(CraftStray.class, withSettings().stubOnly())
             : mock(CraftSkeleton.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(mob);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(mob.getHandle()).thenReturn(handle);
-        when(mob.getEntityId()).thenReturn(id);
-        when(mob.getUniqueId()).thenReturn(uuid);
-        when(mob.getType()).thenReturn(actor.getType());
-        when(mob.getWorld()).thenReturn(world);
-        when(mob.getLocation()).thenAnswer(call -> actor.getLocation());
-        when(mob.getVelocity()).thenAnswer(call -> actor.getVelocity());
-        when(mob.getX()).thenReturn(actor.getX());
-        when(mob.getY()).thenReturn(actor.getY());
-        when(mob.getZ()).thenReturn(actor.getZ());
-        when(mob.getYaw()).thenReturn(actor.getYaw());
-        when(mob.getPitch()).thenReturn(actor.getPitch());
-        when(mob.getHealth()).thenReturn(actor.getHealth());
-        when(mob.isDead()).thenReturn(actor.isDead());
-        when(mob.isInWorld()).thenAnswer(call -> current.get() != null && current.get().getShooter() == mob
-            || MobSnapshot.current.get() == mob);
-        when(mob.isValid()).thenAnswer(call -> mob.isInWorld() && !mob.isDead());
+        doReturn(mob).when(handle).getBukkitEntity();
+        doReturn(id).when(handle).getId();
+        doReturn(uuid).when(handle).getUUID();
+        doReturn(handle).when(mob).getHandle();
+        doReturn(id).when(mob).getEntityId();
+        doReturn(uuid).when(mob).getUniqueId();
+        doReturn(actor.getType()).when(mob).getType();
+        doReturn(world).when(mob).getWorld();
+        doAnswer(call -> actor.getLocation()).when(mob).getLocation();
+        doAnswer(call -> actor.getVelocity()).when(mob).getVelocity();
+        doReturn(actor.getX()).when(mob).getX();
+        doReturn(actor.getY()).when(mob).getY();
+        doReturn(actor.getZ()).when(mob).getZ();
+        doReturn(actor.getYaw()).when(mob).getYaw();
+        doReturn(actor.getPitch()).when(mob).getPitch();
+        doReturn(actor.getHealth()).when(mob).getHealth();
+        doReturn(actor.isDead()).when(mob).isDead();
+        doAnswer(call -> current.get() != null && current.get().getShooter() == mob
+            || MobSnapshot.current.get() == mob).when(mob).isInWorld();
+        doAnswer(call -> mob.isInWorld() && !mob.isDead()).when(mob).isValid();
         return mob;
     }
 
@@ -202,66 +202,66 @@ final class ArrowEvents {
         CraftAbstractArrow arrow = trident ? mock(CraftTrident.class, withSettings().stubOnly())
             : spectral ? mock(CraftSpectralArrow.class, withSettings().stubOnly())
             : mock(CraftArrow.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(arrow);
-        when(handle.getOwner()).thenAnswer(call -> actor == null ? null : actor.getHandle());
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(handle.position()).thenReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ()));
-        when(arrow.getHandle()).thenReturn(handle);
-        when(arrow.getEntityId()).thenReturn(id);
-        when(arrow.getUniqueId()).thenReturn(uuid);
-        when(arrow.getType()).thenReturn(trident ? EntityType.TRIDENT : spectral ? EntityType.SPECTRAL_ARROW : EntityType.ARROW);
-        when(arrow.getWorld()).thenReturn(world);
-        when(arrow.getLocation()).thenAnswer(call -> at.clone());
-        when(arrow.getX()).thenReturn(at.getX());
-        when(arrow.getY()).thenReturn(at.getY());
-        when(arrow.getZ()).thenReturn(at.getZ());
-        when(arrow.getYaw()).thenReturn(at.getYaw());
-        when(arrow.getPitch()).thenReturn(at.getPitch());
-        when(arrow.getVelocity()).thenAnswer(call -> motion.clone());
+        doReturn(arrow).when(handle).getBukkitEntity();
+        doAnswer(call -> actor == null ? null : actor.getHandle()).when(handle).getOwner();
+        doReturn(id).when(handle).getId();
+        doReturn(uuid).when(handle).getUUID();
+        doReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ())).when(handle).position();
+        doReturn(handle).when(arrow).getHandle();
+        doReturn(id).when(arrow).getEntityId();
+        doReturn(uuid).when(arrow).getUniqueId();
+        doReturn(trident ? EntityType.TRIDENT : spectral ? EntityType.SPECTRAL_ARROW : EntityType.ARROW).when(arrow).getType();
+        doReturn(world).when(arrow).getWorld();
+        doAnswer(call -> at.clone()).when(arrow).getLocation();
+        doReturn(at.getX()).when(arrow).getX();
+        doReturn(at.getY()).when(arrow).getY();
+        doReturn(at.getZ()).when(arrow).getZ();
+        doReturn(at.getYaw()).when(arrow).getYaw();
+        doReturn(at.getPitch()).when(arrow).getPitch();
+        doAnswer(call -> motion.clone()).when(arrow).getVelocity();
         doAnswer(call -> {
             Vector velocity = call.getArgument(0);
             velocity.checkFinite();
             motion.copy(velocity);
             return null;
         }).when(arrow).setVelocity(any(Vector.class));
-        when(arrow.getShooter()).thenReturn(actor);
-        when(arrow.getOwnerUniqueId()).thenReturn(LaunchEvents.ownerId(shooter));
-        when(arrow.getTicksLived()).thenReturn(ticks);
-        when(arrow.getDamage()).thenReturn(damage);
-        when(arrow.isShotFromCrossbow()).thenReturn(bow.is(Items.CROSSBOW));
-        when(arrow.isInBlock()).thenReturn((flags & 64) != 0);
-        when(arrow.isCritical()).thenReturn((flags & 16) != 0);
-        when(arrow.hasLeftShooter()).thenReturn((flags & 32) != 0);
-        when(arrow.hasBeenShot()).thenReturn(placed);
-        when(arrow.getItemStack()).thenAnswer(call -> CraftItemStack.asBukkitCopy(item.copyWithCount(1)));
-        when(arrow.getWeapon()).thenAnswer(call -> bow.isEmpty() ? null : CraftItemStack.asBukkitCopy(bow));
+        doReturn(actor).when(arrow).getShooter();
+        doReturn(LaunchEvents.ownerId(shooter)).when(arrow).getOwnerUniqueId();
+        doReturn(ticks).when(arrow).getTicksLived();
+        doReturn(damage).when(arrow).getDamage();
+        doReturn(bow.is(Items.CROSSBOW)).when(arrow).isShotFromCrossbow();
+        doReturn((flags & 64) != 0).when(arrow).isInBlock();
+        doReturn((flags & 16) != 0).when(arrow).isCritical();
+        doReturn((flags & 32) != 0).when(arrow).hasLeftShooter();
+        doReturn(placed).when(arrow).hasBeenShot();
+        doAnswer(call -> CraftItemStack.asBukkitCopy(item.copyWithCount(1))).when(arrow).getItemStack();
+        doAnswer(call -> bow.isEmpty() ? null : CraftItemStack.asBukkitCopy(bow)).when(arrow).getWeapon();
         if (bow.isEmpty()) {
-            when(arrow.getEntitySpawnReason()).thenReturn(org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OMINOUS_ITEM_SPAWNER);
+            doReturn(org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.OMINOUS_ITEM_SPAWNER).when(arrow).getEntitySpawnReason();
         }
         if (arrow instanceof CraftTrident thrown) {
             var loyalty = CraftRegistry.getMinecraftRegistry().lookupOrThrow(net.minecraft.core.registries.Registries.ENCHANTMENT)
                 .getOrThrow(net.minecraft.world.item.enchantment.Enchantments.LOYALTY);
             int level = net.minecraft.world.item.enchantment.EnchantmentHelper.getItemEnchantmentLevel(loyalty, item);
-            when(thrown.getLoyaltyLevel()).thenReturn(Math.clamp(level, 0, 127));
-            when(thrown.hasGlint()).thenReturn(item.hasFoil());
-            when(thrown.getItem()).thenAnswer(call -> CraftItemStack.asBukkitCopy(item));
+            doReturn(Math.clamp(level, 0, 127)).when(thrown).getLoyaltyLevel();
+            doReturn(item.hasFoil()).when(thrown).hasGlint();
+            doAnswer(call -> CraftItemStack.asBukkitCopy(item)).when(thrown).getItem();
         } else if (arrow instanceof CraftArrow normal) {
             var base = contents.potion().map(org.bukkit.craftbukkit.potion.CraftPotionType::minecraftHolderToBukkit).orElse(null);
-            when(normal.getBasePotionType()).thenReturn(base);
-            when(normal.hasCustomEffects()).thenReturn(!effects.isEmpty());
-            when(normal.getCustomEffects()).thenReturn(effects);
-            when(normal.hasCustomEffect(any())).thenAnswer(call -> effects.stream()
-                .anyMatch(e -> e.getType().equals(call.getArgument(0))));
+            doReturn(base).when(normal).getBasePotionType();
+            doReturn(!effects.isEmpty()).when(normal).hasCustomEffects();
+            doReturn(effects).when(normal).getCustomEffects();
+            doAnswer(call -> effects.stream()
+                .anyMatch(e -> e.getType().equals(call.getArgument(0)))).when(normal).hasCustomEffect(any());
         } else if (arrow instanceof CraftSpectralArrow glow) {
-            when(glow.getGlowingTicks()).thenReturn(200);
+            doReturn(200).when(glow).getGlowingTicks();
         }
-        when(arrow.getPickupStatus()).thenReturn(PickupStatus.values()[pickup]);
-        when(arrow.isDead()).thenAnswer(call -> removed.get());
+        doReturn(PickupStatus.values()[pickup]).when(arrow).getPickupStatus();
+        doAnswer(call -> removed.get()).when(arrow).isDead();
         doAnswer(call -> { removed.set(true); return null; }).when(arrow).remove();
-        when(arrow.isInWorld()).thenAnswer(call -> placed
-            && (current.get() == arrow || PlateEvents.current.get() == arrow) && !removed.get());
-        when(arrow.isValid()).thenAnswer(call -> arrow.isInWorld());
+        doAnswer(call -> placed
+            && (current.get() == arrow || PlateEvents.current.get() == arrow) && !removed.get()).when(arrow).isInWorld();
+        doAnswer(call -> arrow.isInWorld()).when(arrow).isValid();
         return new Shot(arrow, bow, item, hand, force, consume);
     }
 
@@ -278,7 +278,7 @@ final class ArrowEvents {
         String expected = arrow instanceof CraftTrident ? "trident" : "arrow";
         if (cause != null && !cause.equals(expected)) return null;
         cause = expected;
-        if (arrow instanceof CraftTrident trident) when(trident.hasDealtDamage()).thenReturn(true);
+        if (arrow instanceof CraftTrident trident) doReturn(true).when(trident).hasDealtDamage();
         var owner = arrow.getHandle().getOwner();
         var source = new DamageSource(LifeEvents.source(cause).typeHolder(),
             arrow.getHandle(), owner == null ? arrow.getHandle() : owner);

@@ -32,21 +32,21 @@ final class GroundItemView {
         if (original.isEmpty()) throw new IllegalStateException("Missing proposed item");
         stack = CraftItemStack.asBukkitCopy(original);
         view = mock(CraftItem.class, withSettings().stubOnly());
-        when(view.getEntityId()).thenReturn(id);
-        when(view.getUniqueId()).thenReturn(uuid);
-        when(view.isValid()).thenReturn(published);
-        when(view.getOwner()).thenReturn(owner);
-        when(view.getThrower()).thenReturn(thrower);
-        when(view.getType()).thenReturn(EntityType.ITEM);
-        when(view.getWorld()).thenReturn(world);
-        when(view.getX()).thenReturn(x);
-        when(view.getY()).thenReturn(y);
-        when(view.getZ()).thenReturn(z);
-        when(view.getLocation()).thenAnswer(call -> new Location(world, x, y, z));
-        when(view.getVelocity()).thenAnswer(call -> velocity.clone());
-        when(view.getPickupDelay()).thenReturn(delay);
-        when(view.canPlayerPickup()).thenReturn(delay != Short.MAX_VALUE);
-        when(view.getItemStack()).thenAnswer(call -> stack);
+        doReturn(id).when(view).getEntityId();
+        doReturn(uuid).when(view).getUniqueId();
+        doReturn(published).when(view).isValid();
+        doReturn(owner).when(view).getOwner();
+        doReturn(thrower).when(view).getThrower();
+        doReturn(EntityType.ITEM).when(view).getType();
+        doReturn(world).when(view).getWorld();
+        doReturn(x).when(view).getX();
+        doReturn(y).when(view).getY();
+        doReturn(z).when(view).getZ();
+        doAnswer(call -> new Location(world, x, y, z)).when(view).getLocation();
+        doAnswer(call -> velocity.clone()).when(view).getVelocity();
+        doReturn(delay).when(view).getPickupDelay();
+        doReturn(delay != Short.MAX_VALUE).when(view).canPlayerPickup();
+        doAnswer(call -> stack).when(view).getItemStack();
         doAnswer(call -> {
             org.bukkit.inventory.ItemStack item = call.getArgument(0);
             stack = item.clone();
@@ -59,9 +59,9 @@ final class GroundItemView {
 
     net.minecraft.world.entity.item.ItemEntity damageHandle() {
         var handle = mock(net.minecraft.world.entity.item.ItemEntity.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(view);
-        when(view.getHandle()).thenReturn(handle);
-        when(view.getLastDamageCause()).thenCallRealMethod();
+        doReturn(view).when(handle).getBukkitEntity();
+        doReturn(handle).when(view).getHandle();
+        doCallRealMethod().when(view).getLastDamageCause();
         doCallRealMethod().when(view).setLastDamageCause(nullable(org.bukkit.event.entity.EntityDamageEvent.class));
         return handle;
     }
@@ -89,8 +89,8 @@ final class GroundItemView {
             }
             var item = new GroundItemView(input, world, true);
             if (!item.owned(host)) return "cancel";
-            when(item.view.getFireTicks()).thenReturn(fire);
-            when(item.view.isInWorld()).thenReturn(true);
+            doReturn(fire).when(item.view).getFireTicks();
+            doReturn(true).when(item.view).isInWorld();
             HopperEvents.current.set(item.view);
             if (action == 3) {
                 var drop = new GroundItemView(input, world, false);
@@ -123,10 +123,10 @@ final class GroundItemView {
             var source = LifeEvents.source(cause);
             if (block != null) {
                 source = spy(source);
-                when(source.eventBlockDamager()).thenReturn(block);
+                doReturn(block).when(source).eventBlockDamager();
             }
             var handle = item.damageHandle();
-            when(handle.getRemainingFireTicks()).thenReturn(fire);
+            doReturn(fire).when(handle).getRemainingFireTicks();
             boolean veto = org.bukkit.craftbukkit.event.CraftEventFactory.handleNonLivingEntityDamageEvent(handle, source, damage);
             return veto || item.change() != 0 ? "cancel" : "allow";
         } finally {

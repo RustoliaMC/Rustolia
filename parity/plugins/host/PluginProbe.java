@@ -249,84 +249,84 @@ public final class PluginProbe {
                 return Collections.unmodifiableMap(snapshot).entrySet();
             }
         });
-        when(server.getLogger()).thenCallRealMethod();
+        doCallRealMethod().when(server).getLogger();
         doCallRealMethod().when(server).getWarningState();
-        when(server.getEntityMetadata()).thenCallRealMethod();
-        when(server.getPlayerMetadata()).thenCallRealMethod();
-        when(server.getWorldMetadata()).thenCallRealMethod();
+        doCallRealMethod().when(server).getEntityMetadata();
+        doCallRealMethod().when(server).getPlayerMetadata();
+        doCallRealMethod().when(server).getWorldMetadata();
         bindServerDirectory(dedicated);
         bindResources(registries, reloadable);
         bindWorldFactories(dedicated);
         bindRecipes(dedicated, registries);
         PluginAdmission.bindProfiles(server);
-        when(server.getPluginManager()).thenCallRealMethod();
-        when(server.getScheduler()).thenReturn(new FoliaBukkitScheduler());
-        when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
-        when(server.getGlobalRegionScheduler()).thenAnswer(call -> global);
-        when(server.getAsyncScheduler()).thenReturn(mock(AsyncScheduler.class, withSettings().stubOnly()));
+        doCallRealMethod().when(server).getPluginManager();
+        doReturn(new FoliaBukkitScheduler()).when(server).getScheduler();
+        doAnswer(call -> scheduler).when(server).getRegionScheduler();
+        doAnswer(call -> global).when(server).getGlobalRegionScheduler();
+        doReturn(mock(AsyncScheduler.class, withSettings().stubOnly())).when(server).getAsyncScheduler();
         field(server, "servicesManager", new SimpleServicesManager());
         doCallRealMethod().when(server).getServicesManager();
-        when(server.getMessenger()).thenReturn(mock(Messenger.class, withSettings().stubOnly()));
-        when(server.getWorld(anyString())).thenAnswer(call -> {
+        doReturn(mock(Messenger.class, withSettings().stubOnly())).when(server).getMessenger();
+        doAnswer(call -> {
             String name = call.getArgument(0);
             if (name.equals("fixture") && live == null) return visibleWorld();
             for (World level : visibleWorlds()) if (name.equals(level.getName())) return level;
             return null;
-        });
-        when(server.getWorld(any(org.bukkit.NamespacedKey.class))).thenAnswer(call -> byKey(call.getArgument(0)));
-        when(server.getWorld(any(net.kyori.adventure.key.Key.class))).thenAnswer(call -> byKey(call.getArgument(0)));
-        when(server.getWorlds()).thenAnswer(call -> visibleWorlds());
-        when(server.getOnlinePlayers()).thenAnswer(call -> live == null ? List.of() : live.onlinePlayers());
-        when(server.getPlayer(any(java.util.UUID.class))).thenAnswer(call -> live == null ? null
-            : live.onlinePlayers().stream().filter(p -> p.getUniqueId().equals(call.getArgument(0))).findFirst().orElse(null));
-        when(server.getPlayerExact(anyString())).thenAnswer(call -> live == null ? null
-            : live.onlinePlayers().stream().filter(p -> p.getName().equalsIgnoreCase(call.getArgument(0))).findFirst().orElse(null));
-        when(server.getPlayer(nullable(String.class))).thenCallRealMethod();
-        when(server.isPrimaryThread()).thenAnswer(call -> {
+        }).when(server).getWorld(anyString());
+        doAnswer(call -> byKey(call.getArgument(0))).when(server).getWorld(any(org.bukkit.NamespacedKey.class));
+        doAnswer(call -> byKey(call.getArgument(0))).when(server).getWorld(any(net.kyori.adventure.key.Key.class));
+        doAnswer(call -> visibleWorlds()).when(server).getWorlds();
+        doAnswer(call -> live == null ? List.of() : live.onlinePlayers()).when(server).getOnlinePlayers();
+        doAnswer(call -> live == null ? null
+            : live.onlinePlayers().stream().filter(p -> p.getUniqueId().equals(call.getArgument(0))).findFirst().orElse(null)).when(server).getPlayer(any(java.util.UUID.class));
+        doAnswer(call -> live == null ? null
+            : live.onlinePlayers().stream().filter(p -> p.getName().equalsIgnoreCase(call.getArgument(0))).findFirst().orElse(null)).when(server).getPlayerExact(anyString());
+        doCallRealMethod().when(server).getPlayer(nullable(String.class));
+        doAnswer(call -> {
             if (live != null) return live.isPrimaryThread();
             if (scheduler instanceof RustScheduler rust) return rust.isGlobal() || rust.owns(0, 0) || rust.owns(96, 0);
             return TickThread.isTickThread();
-        });
-        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt())).thenAnswer(call ->
-            owns(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
-        when(server.isOwnedByCurrentRegion(any(org.bukkit.Location.class))).thenAnswer(call -> {
+        }).when(server).isPrimaryThread();
+        doAnswer(call ->
+            owns(call.getArgument(0), call.getArgument(1), call.getArgument(2))).when(server).isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt());
+        doAnswer(call -> {
             org.bukkit.Location location = call.getArgument(0);
             return owns(location.getWorld(), location.getBlockX() >> 4, location.getBlockZ() >> 4);
-        });
-        when(server.isOwnedByCurrentRegion(any(World.class), any(Position.class))).thenAnswer(call -> {
+        }).when(server).isOwnedByCurrentRegion(any(org.bukkit.Location.class));
+        doAnswer(call -> {
             Position position = call.getArgument(1);
             return owns(call.getArgument(0), position.blockX() >> 4, position.blockZ() >> 4);
-        });
-        when(server.isOwnedByCurrentRegion(any(World.class), any(Position.class), anyInt())).thenAnswer(call -> {
+        }).when(server).isOwnedByCurrentRegion(any(World.class), any(Position.class));
+        doAnswer(call -> {
             Position position = call.getArgument(1);
             return ownsRadius(call.getArgument(0), position.blockX() >> 4, position.blockZ() >> 4, call.getArgument(2));
-        });
-        when(server.isOwnedByCurrentRegion(any(Location.class), anyInt())).thenAnswer(call -> {
+        }).when(server).isOwnedByCurrentRegion(any(World.class), any(Position.class), anyInt());
+        doAnswer(call -> {
             Location position = call.getArgument(0);
             return ownsRadius(position.getWorld(), position.getBlockX() >> 4, position.getBlockZ() >> 4, call.getArgument(1));
-        });
-        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt())).thenAnswer(call ->
-            ownsRadius(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3)));
-        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(call ->
-            ownsArea(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4)));
-        when(server.isOwnedByCurrentRegion(any(World.class), any(BoundingBox.class))).thenAnswer(call -> {
+        }).when(server).isOwnedByCurrentRegion(any(Location.class), anyInt());
+        doAnswer(call ->
+            ownsRadius(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3))).when(server).isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt());
+        doAnswer(call ->
+            ownsArea(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4))).when(server).isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt(), anyInt());
+        doAnswer(call -> {
             BoundingBox box = call.getArgument(1);
             return ownsArea(call.getArgument(0), chunk(box.getMinX()), chunk(box.getMinZ()),
                 chunk(box.getMaxX()), chunk(box.getMaxZ()));
-        });
-        when(server.isOwnedByCurrentRegion(any(Location.class), any(Vector.class), anyInt())).thenAnswer(call -> {
+        }).when(server).isOwnedByCurrentRegion(any(World.class), any(BoundingBox.class));
+        doAnswer(call -> {
             Location from = call.getArgument(0);
             Vector delta = call.getArgument(1);
             int x = from.getBlockX() >> 4, z = from.getBlockZ() >> 4, radius = call.getArgument(2);
             int endX = chunk(from.getX() + delta.getX()), endZ = chunk(from.getZ() + delta.getZ());
             return radius >= 0 && ownsArea(from.getWorld(), (long) Math.min(x, endX) - radius,
                 (long) Math.min(z, endZ) - radius, (long) Math.max(x, endX) + radius, (long) Math.max(z, endZ) + radius);
-        });
-        when(server.isOwnedByCurrentRegion(any(org.bukkit.block.Block.class))).thenCallRealMethod();
-        when(server.isOwnedByCurrentRegion(any(org.bukkit.entity.Entity.class))).thenAnswer(call ->
-            live != null && live.ownsEntity(call.getArgument(0)));
-        when(server.isGlobalTickThread()).thenAnswer(call ->
-            scheduler instanceof RustScheduler rust ? rust.isGlobal() : RegionizedServer.isGlobalTickThread());
+        }).when(server).isOwnedByCurrentRegion(any(Location.class), any(Vector.class), anyInt());
+        doCallRealMethod().when(server).isOwnedByCurrentRegion(any(org.bukkit.block.Block.class));
+        doAnswer(call ->
+            live != null && live.ownsEntity(call.getArgument(0))).when(server).isOwnedByCurrentRegion(any(org.bukkit.entity.Entity.class));
+        doAnswer(call ->
+            scheduler instanceof RustScheduler rust ? rust.isGlobal() : RegionizedServer.isGlobalTickThread()).when(server).isGlobalTickThread();
         doCallRealMethod().when(server).getTag(nullable(String.class), nullable(NamespacedKey.class), any());
         doCallRealMethod().when(server).getTags(nullable(String.class), any());
         doCallRealMethod().when(server).getRegistry(any());
@@ -348,17 +348,17 @@ public final class PluginProbe {
         field(server, "serverVersion", "Rustolia");
         field(server, "bukkitVersion", "26.3");
         doReturn(version).when(dedicated).getServerVersion();
-        when(server.getName()).thenCallRealMethod();
-        when(server.getVersion()).thenCallRealMethod();
-        when(server.getBukkitVersion()).thenCallRealMethod();
+        doCallRealMethod().when(server).getName();
+        doCallRealMethod().when(server).getVersion();
+        doCallRealMethod().when(server).getBukkitVersion();
         doCallRealMethod().when(server).getMinecraftVersion();
 
         var dedicatedRoot = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
         var root = PluginLibraries.serverRoot();
         var plugins = new File(root.toFile(), "plugins");
         field(server, "container", root.toFile());
-        when(server.getWorldContainer()).thenReturn(root.toFile());
-        when(server.getPluginsFolder()).thenReturn(plugins);
+        doReturn(root.toFile()).when(server).getWorldContainer();
+        doReturn(plugins).when(server).getPluginsFolder();
 
         var properties = serverProperties(root);
         var configuredLevel = System.getenv("RUSTOLIA_PLUGIN_LEVEL_NAME");
@@ -403,9 +403,9 @@ public final class PluginProbe {
         var idle = new AtomicInteger(integer(properties, "player-idle-timeout", 0));
         var pause = new AtomicInteger(integer(properties, "pause-when-empty-seconds", 60));
         var respawn = new AtomicReference<World>();
-        when(server.getPort()).thenReturn(integer(properties, "server-port", 25565));
-        when(server.isHardcore()).thenReturn(flag(properties, "hardcore", false));
-        when(server.getAllowFlight()).thenReturn(flag(properties, "allow-flight", false));
+        doReturn(integer(properties, "server-port", 25565)).when(server).getPort();
+        doReturn(flag(properties, "hardcore", false)).when(server).isHardcore();
+        doReturn(flag(properties, "allow-flight", false)).when(server).getAllowFlight();
         doAnswer(call -> gameMode.get()).when(server).getDefaultGameMode();
         doAnswer(call -> { gameMode.set(Objects.requireNonNull(call.getArgument(0))); return null; })
             .when(server).setDefaultGameMode(nullable(GameMode.class));
@@ -416,8 +416,8 @@ public final class PluginProbe {
         doAnswer(call -> { spawnRadius.set(call.getArgument(0)); return null; }).when(server).setSpawnRadius(anyInt());
         doAnswer(call -> idle.get()).when(server).getIdleTimeout();
         doAnswer(call -> { idle.set(call.getArgument(0)); return null; }).when(server).setIdleTimeout(anyInt());
-        when(server.getViewDistance()).thenReturn(integer(properties, "view-distance", 10));
-        when(server.getSimulationDistance()).thenReturn(integer(properties, "simulation-distance", 10));
+        doReturn(integer(properties, "view-distance", 10)).when(server).getViewDistance();
+        doReturn(integer(properties, "simulation-distance", 10)).when(server).getSimulationDistance();
         doReturn(integer(properties, "max-chained-neighbor-updates", 1000000)).when(server).getMaxChainedNeighborUpdates();
         doAnswer(call -> pause.get()).when(server).getPauseWhenEmptyTime();
         doAnswer(call -> { pause.set(call.getArgument(0)); return null; }).when(server).setPauseWhenEmptyTime(anyInt());
@@ -432,7 +432,7 @@ public final class PluginProbe {
         doReturn(flag(properties, "log-ips", true)).when(server).isLoggingIPs();
         doReturn(flag(properties, "hide-online-players", false)).when(server).getHideOnlinePlayers();
         doAnswer(call -> settings.getLong("settings.connection-throttle", 4000L)).when(server).getConnectionThrottle();
-        when(server.getWorldType()).thenReturn(properties.getProperty("level-type", "minecraft:normal"));
+        doReturn(properties.getProperty("level-type", "minecraft:normal")).when(server).getWorldType();
         doCallRealMethod().when(server).getShutdownMessage();
         doCallRealMethod().when(server).shutdownMessage();
         doReturn(root).when(server).getLevelDirectory();
@@ -471,7 +471,7 @@ public final class PluginProbe {
         }).when(server).suggestPlayerNamesWhenNullTabCompletions();
         doCallRealMethod().when(server).shouldSendChatPreviews();
         field(server, "serverLinks", new CraftServerLinks(net.minecraft.server.ServerLinks.EMPTY));
-        when(server.getServerLinks()).thenCallRealMethod();
+        doCallRealMethod().when(server).getServerLinks();
         doReturn(new io.papermc.paper.potion.PaperPotionBrewer(dedicated)).when(server).getPotionBrewer();
         doReturn(new com.destroystokyo.paper.entity.ai.PaperMobGoals()).when(server).getMobGoals();
         doAnswer(call -> {
@@ -491,7 +491,7 @@ public final class PluginProbe {
             }
             return null;
         }).when(server).savePlayers();
-        when(server.getServerConfig()).thenReturn(new io.papermc.paper.configuration.ServerConfiguration() {
+        doReturn(new io.papermc.paper.configuration.ServerConfiguration() {
             @Override public boolean isProxyOnlineMode() {
                 return server.getOnlineMode()
                     || paper.getBoolean("proxies.velocity.enabled") && paper.getBoolean("proxies.velocity.online-mode", true)
@@ -500,7 +500,7 @@ public final class PluginProbe {
             @Override public boolean isProxyEnabled() {
                 return paper.getBoolean("proxies.velocity.enabled") || spigot.getBoolean("settings.bungeecord");
             }
-        });
+        }).when(server).getServerConfig();
         doCallRealMethod().when(server).createMerchant(nullable(Component.class));
         doCallRealMethod().when(server).createMerchant(nullable(String.class));
         doCallRealMethod().when(server).createMerchant();
@@ -517,8 +517,8 @@ public final class PluginProbe {
             }
         }
         field(server, "icon", icon);
-        when(server.getServerTickManager()).thenReturn(new LiveTickManager(server, null));
-        when(server.isPaused()).thenAnswer(call -> ((LiveTickManager) server.getServerTickManager()).isPaused());
+        doReturn(new LiveTickManager(server, null)).when(server).getServerTickManager();
+        doAnswer(call -> ((LiveTickManager) server.getServerTickManager()).isPaused()).when(server).isPaused();
     }
 
     private void bindResources(RegistryAccess registries, AtomicReference<ReloadableServerRegistries.Holder> reloadable) {
@@ -981,34 +981,34 @@ public final class PluginProbe {
     // methods is substituted with a sparse grid of Canvas block palettes.
     private void configureCanvasBlocks() throws Exception {
         field(canvasWorld, "world", level);
-        when(canvasWorld.getHandle()).thenReturn(level);
-        when(canvasWorld.getTime()).thenAnswer(call -> clock.get());
-        when(level.getMinecraftWorld()).thenReturn(level);
-        when(level.getWorld()).thenReturn(canvasWorld);
-        when(level.dimension()).thenReturn(Level.OVERWORLD);
+        doReturn(level).when(canvasWorld).getHandle();
+        doAnswer(call -> clock.get()).when(canvasWorld).getTime();
+        doReturn(level).when(level).getMinecraftWorld();
+        doReturn(canvasWorld).when(level).getWorld();
+        doReturn(Level.OVERWORLD).when(level).dimension();
         doReturn(-64).when(canvasWorld).getMinHeight();
         doReturn(320).when(canvasWorld).getMaxHeight();
         doAnswer(call -> net.minecraft.world.level.chunk.PalettedContainerFactory.create(CraftRegistry.getMinecraftRegistry()))
             .when(level).palettedContainerFactory();
         doReturn(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS).when(level).enabledFeatures();
-        when(level.getMinY()).thenReturn(-64);
-        when(level.getMaxY()).thenReturn(319);
-        when(canvasWorld.getBlockAt(anyInt(), anyInt(), anyInt())).thenCallRealMethod();
-        when(canvasWorld.getChunkAt(anyInt(), anyInt())).thenAnswer(call -> {
+        doReturn(-64).when(level).getMinY();
+        doReturn(319).when(level).getMaxY();
+        doCallRealMethod().when(canvasWorld).getBlockAt(anyInt(), anyInt(), anyInt());
+        doAnswer(call -> {
             if (!owns(call.getArgument(0), call.getArgument(1))) throw new IllegalStateException("Wrong owner");
             return new CraftChunk(level, call.getArgument(0), call.getArgument(1));
-        });
+        }).when(canvasWorld).getChunkAt(anyInt(), anyInt());
         var sections = new ConcurrentHashMap<SectionPos, PalettedContainer<BlockState>>();
         var strategy = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
-        when(level.getBlockState(any(BlockPos.class))).thenAnswer(call -> {
+        doAnswer(call -> {
             BlockPos pos = call.getArgument(0);
             var proposed = BlockEvents.canvasPreview(pos);
             if (proposed != null) return proposed;
             var section = sections.get(SectionPos.of(pos));
             return section == null ? Blocks.AIR.defaultBlockState()
                 : section.get(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15);
-        });
-        when(level.setBlock(any(BlockPos.class), any(BlockState.class), anyInt())).thenAnswer(call -> {
+        }).when(level).getBlockState(any(BlockPos.class));
+        doAnswer(call -> {
             BlockPos pos = call.getArgument(0);
             BlockState next = call.getArgument(1);
             if (((int) call.getArgument(2) & Block.UPDATE_NEIGHBORS) != 0) {
@@ -1017,7 +1017,7 @@ public final class PluginProbe {
             var section = sections.computeIfAbsent(SectionPos.of(pos),
                 ignored -> new PalettedContainer<>(Blocks.AIR.defaultBlockState(), strategy, null));
             return section.getAndSet(pos.getX() & 15, pos.getY() & 15, pos.getZ() & 15, next) != next;
-        });
+        }).when(level).setBlock(any(BlockPos.class), any(BlockState.class), anyInt());
     }
 
     private boolean owns(int x, int z) {
@@ -1055,20 +1055,20 @@ public final class PluginProbe {
     private void driveCanvas(FoliaRegionScheduler canvas, Runnable enable, Runnable finish) throws Exception {
         var chunks = mock(ChunkTaskScheduler.class);
         field(chunks, "chunkHolderManager", mock(ChunkHolderManager.class));
-        when(level.moonrise$getChunkTaskScheduler()).thenReturn(chunks);
-        when(level.moonrise$getRegionChunkShift()).thenReturn(4);
+        doReturn(chunks).when(level).moonrise$getChunkTaskScheduler();
+        doReturn(4).when(level).moonrise$getRegionChunkShift();
         var taskData = new RegionizedTaskQueue.WorldRegionTaskData(level);
         field(level, "taskQueueRegionData", taskData);
         ThreadedRegionizer.RegionCallbacks<TickRegionData, TickRegionSectionData> callbacks =
             mock(ThreadedRegionizer.RegionCallbacks.class);
-        when(callbacks.createNewData(any())).thenAnswer(call -> {
+        doAnswer(call -> {
             var data = mock(TickRegionData.class, CALLS_REAL_METHODS);
             field(data, "world", level);
             field(data, "regionizedData", new Reference2ReferenceOpenHashMap<>());
             field(data, "taskQueueData", new RegionizedTaskQueue.RegionTaskQueueData(taskData, data));
             doNothing().when(data).setHasTasks();
             return data;
-        });
+        }).when(callbacks).createNewData(any());
         var grid = new ThreadedRegionizer<>(8, 1.0 / 6.0, 1, 1, 4, level, callbacks);
         field(level, "regioniser", grid);
         grid.addChunk(0, 0);
@@ -1174,16 +1174,16 @@ public final class PluginProbe {
 
     private SimpleCommandMap commands() {
         var map = new SimpleCommandMap(server, new java.util.LinkedHashMap<>());
-        when(server.getCommandMap()).thenReturn(map);
-        when(server.getPluginCommand(anyString())).thenAnswer(call ->
-            map.getCommand(call.getArgument(0)) instanceof org.bukkit.command.PluginCommand c ? c : null);
+        doReturn(map).when(server).getCommandMap();
+        doAnswer(call ->
+            map.getCommand(call.getArgument(0)) instanceof org.bukkit.command.PluginCommand c ? c : null).when(server).getPluginCommand(anyString());
         return map;
     }
 
     private void broadcastConsole() {
         var console = server.getConsoleSender();
         var permissions = ((ServerCommandSender) console).perm;
-        when(console.hasPermission(anyString())).thenAnswer(call -> permissions.hasPermission((String) call.getArgument(0)));
+        doAnswer(call -> permissions.hasPermission((String) call.getArgument(0))).when(console).hasPermission(anyString());
         doAnswer(call -> {
             permissions.recalculatePermissions();
             return null;
@@ -1222,7 +1222,13 @@ public final class PluginProbe {
                 var dispatched = RustWorld.pluginLightningEvent(lightning);
                 super.callEvent(dispatched);
                 lightning.setCancelled(dispatched.isCancelled());
+            } else if (event instanceof io.papermc.paper.event.player.AsyncChatEvent
+                    || event instanceof org.bukkit.event.player.AsyncPlayerChatEvent) {
+                CommandBridge.callChatEvent(event, super::callEvent);
             } else {
+                if (event instanceof org.bukkit.event.player.PlayerLoginEvent login) {
+                    PaperExtraEvents.checkServerCapacity(this, login);
+                }
                 super.callEvent(event);
             }
         }
@@ -1241,8 +1247,8 @@ public final class PluginProbe {
         var map = probe.commands();
         probe.setupManager(map, false);
         probe.global = new FoliaGlobalRegionScheduler();
-        when(probe.server.isPrimaryThread()).thenReturn(true);
-        when(probe.canvasWorld.getName()).thenReturn("fixture");
+        doReturn(true).when(probe.server).isPrimaryThread();
+        doReturn("fixture").when(probe.canvasWorld).getName();
         try (var dependency = new JarFile(foundation.toFile()); var fixture = new JarFile(garden.toFile())) {
             probe.load(foundation, dependency);
             var guard = probe.load(garden, fixture);
@@ -1274,7 +1280,7 @@ public final class PluginProbe {
         probe.setupManager();
         probe.world = probe.canvasWorld;
         probe.global = new FoliaGlobalRegionScheduler();
-        when(probe.server.isPrimaryThread()).thenReturn(true);
+        doReturn(true).when(probe.server).isPrimaryThread();
         try (var dependency = new JarFile(foundation.toFile()); var fixture = new JarFile(garden.toFile())) {
             var owner = probe.load(foundation, dependency);
             probe.manager.enablePlugin(owner);
@@ -1320,7 +1326,7 @@ public final class PluginProbe {
         if (world == canvasWorld) configureCanvasBlocks();
         global = region instanceof RustScheduler rust ? rust : new FoliaGlobalRegionScheduler();
         var unrelated = mock(Plugin.class);
-        when(unrelated.isEnabled()).thenReturn(true);
+        doReturn(true).when(unrelated).isEnabled();
         var ran = new AtomicInteger();
         try (var jar = new JarFile(path.toFile()); var providers = new PluginSet(api)) {
             providers.prepare(serviceJars);

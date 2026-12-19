@@ -1,25 +1,175 @@
+import com.destroystokyo.paper.ClientOption;
+import com.destroystokyo.paper.brigadier.BukkitBrigadierCommand;
+import com.destroystokyo.paper.brigadier.BukkitBrigadierCommandSource;
 import com.destroystokyo.paper.event.brigadier.AsyncPlayerSendCommandsEvent;
+import com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent;
+import com.destroystokyo.paper.event.brigadier.CommandRegisteredEvent;
+import com.destroystokyo.paper.event.entity.EnderDragonFireballHitEvent;
+import com.destroystokyo.paper.event.entity.EnderDragonFlameEvent;
+import com.destroystokyo.paper.event.entity.EnderDragonShootFireballEvent;
+import com.destroystokyo.paper.event.entity.EntityPathfindEvent;
+import com.destroystokyo.paper.event.entity.EntityTeleportEndGatewayEvent;
+import com.destroystokyo.paper.event.entity.EntityZapEvent;
+import com.destroystokyo.paper.event.entity.ExperienceOrbMergeEvent;
+import com.destroystokyo.paper.event.entity.PlayerNaturallySpawnCreaturesEvent;
+import com.destroystokyo.paper.event.entity.SlimeChangeDirectionEvent;
+import com.destroystokyo.paper.event.entity.SlimePathfindEvent;
+import com.destroystokyo.paper.event.entity.SlimeSwimEvent;
+import com.destroystokyo.paper.event.entity.SlimeTargetLivingEntityEvent;
+import com.destroystokyo.paper.event.entity.SlimeWanderEvent;
+import com.destroystokyo.paper.event.player.IllegalPacketEvent;
+import com.destroystokyo.paper.event.player.PlayerArmorChangeEvent;
+import com.destroystokyo.paper.event.player.PlayerClientOptionsChangeEvent;
 import com.destroystokyo.paper.event.player.PlayerConnectionCloseEvent;
-import com.mojang.brigadier.tree.RootCommandNode;
+import com.destroystokyo.paper.event.player.PlayerHandshakeEvent;
+import com.destroystokyo.paper.event.player.PlayerReadyArrowEvent;
+import com.destroystokyo.paper.event.player.PlayerTeleportEndGatewayEvent;
+import com.destroystokyo.paper.event.player.PlayerUseUnknownEntityEvent;
+import com.destroystokyo.paper.event.profile.FillProfileEvent;
+import com.destroystokyo.paper.event.profile.LookupProfileEvent;
+import com.destroystokyo.paper.event.profile.PreFillProfileEvent;
+import com.destroystokyo.paper.event.profile.PreLookupProfileEvent;
+import com.destroystokyo.paper.event.profile.ProfileWhitelistVerifyEvent;
+import com.destroystokyo.paper.event.server.GS4QueryEvent;
+import com.destroystokyo.paper.event.server.PaperServerListPingEvent;
+import com.destroystokyo.paper.event.server.ServerExceptionEvent;
+import com.destroystokyo.paper.exception.ServerException;
+import com.destroystokyo.paper.loottable.LootableInventory;
+import com.destroystokyo.paper.loottable.LootableInventoryReplenishEvent;
+import com.destroystokyo.paper.network.StatusClient;
+import com.destroystokyo.paper.profile.PlayerProfile;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.tree.ArgumentCommandNode;
+import com.mojang.brigadier.tree.LiteralCommandNode;
+import com.mojang.brigadier.tree.RootCommandNode;
+import io.papermc.paper.chat.ChatRenderer;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
+import io.papermc.paper.connection.PlayerConfigurationConnection;
+import io.papermc.paper.event.block.BellRevealRaiderEvent;
+import io.papermc.paper.event.block.BlockBreakProgressUpdateEvent;
+import io.papermc.paper.event.block.BlockLockCheckEvent;
+import io.papermc.paper.event.connection.configuration.PlayerCodeOfConductSendEvent;
+import io.papermc.paper.event.connection.configuration.PlayerConnectionReconfigureEvent;
+import io.papermc.paper.event.entity.EntityAttemptSmashAttackEvent;
+import io.papermc.paper.event.entity.EntityEquipmentChangedEvent;
+import io.papermc.paper.event.entity.EntityKnockbackEvent;
+import io.papermc.paper.event.entity.EntityLandEvent;
+import io.papermc.paper.event.entity.EntityLoadCrossbowEvent;
+import io.papermc.paper.event.entity.EntityLungeEvent;
+import io.papermc.paper.event.entity.EntityPushedByEntityAttackEvent;
+import io.papermc.paper.event.entity.FishHookStateChangeEvent;
+import io.papermc.paper.event.entity.SulfurCubeSwallowItemEvent;
+import io.papermc.paper.event.entity.TameableDeathMessageEvent;
+import io.papermc.paper.event.player.AsyncChatCommandDecorateEvent;
+import io.papermc.paper.event.player.CartographyItemEvent;
+import io.papermc.paper.event.player.ChatEvent;
+import io.papermc.paper.event.player.PlayerAdvancementCriterionRevokeEvent;
+import io.papermc.paper.event.player.PlayerAdvancementRevokeEvent;
+import io.papermc.paper.event.player.PlayerFailMoveEvent;
+import io.papermc.paper.event.player.PlayerLoomPatternSelectEvent;
+import io.papermc.paper.event.player.PlayerPurchaseEvent;
+import io.papermc.paper.event.player.PlayerServerFullCheckEvent;
+import io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent;
+import io.papermc.paper.event.player.PlayerStonecutterRecipeSelectEvent;
+import io.papermc.paper.event.player.PlayerToggleEntityAgeLockEvent;
+import io.papermc.paper.event.server.AsyncServerDataFixerRemoveBlockEntityEvent;
+import io.papermc.paper.event.server.WhitelistStateUpdateEvent;
+import io.papermc.paper.event.world.PaperWorldGameRuleChangeEvent;
+import io.papermc.paper.event.world.WorldGameRuleChangeEvent;
+import io.papermc.paper.math.BlockPosition;
+import io.papermc.paper.persistence.PersistentDataContainerView;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
+import java.util.Collection;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.chat.SignedMessage;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.sound.Sound;
+import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
+import org.bukkit.DyeColor;
+import org.bukkit.GameRule;
 import org.bukkit.Location;
-import org.bukkit.entity.Player;
-import org.bukkit.entity.Entity;
+import org.bukkit.PortalType;
+import org.bukkit.World;
+import org.bukkit.advancement.Advancement;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.block.EndGateway;
+import org.bukkit.block.Sign;
+import org.bukkit.block.banner.PatternType;
+import org.bukkit.block.sign.Side;
+import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.conversations.Conversation;
+import org.bukkit.conversations.ConversationAbandonedEvent;
+import org.bukkit.conversations.ConversationCanceller;
+import org.bukkit.entity.AbstractCubeMob;
+import org.bukkit.entity.AreaEffectCloud;
+import org.bukkit.entity.DragonFireball;
+import org.bukkit.entity.EnderDragon;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.ExperienceOrb;
+import org.bukkit.entity.FishHook;
+import org.bukkit.entity.LightningStrike;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Raider;
+import org.bukkit.entity.Sheep;
+import org.bukkit.entity.Strider;
+import org.bukkit.entity.SulfurCube;
+import org.bukkit.entity.Tameable;
 import org.bukkit.event.Cancellable;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
+import org.bukkit.event.block.BellResonateEvent;
+import org.bukkit.event.block.BlockShearEntityEvent;
+import org.bukkit.event.block.InventoryBlockStartEvent;
 import org.bukkit.event.command.UnknownCommandEvent;
+import org.bukkit.event.entity.EnderDragonChangePhaseEvent;
+import org.bukkit.event.entity.EntityCreatePortalEvent;
+import org.bukkit.event.entity.SheepDyeWoolEvent;
+import org.bukkit.event.entity.SheepRegrowWoolEvent;
+import org.bukkit.event.entity.StriderTemperatureChangeEvent;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.inventory.PrepareInventoryResultEvent;
+import org.bukkit.event.player.AsyncPlayerChatPreviewEvent;
+import org.bukkit.event.player.PlayerChatEvent;
+import org.bukkit.event.player.PlayerChatTabCompleteEvent;
 import org.bukkit.event.player.PlayerCommandSendEvent;
+import org.bukkit.event.player.PlayerItemBreakEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
+import org.bukkit.event.world.AsyncStructureGenerateEvent;
+import org.bukkit.event.world.AsyncStructureSpawnEvent;
+import org.bukkit.event.world.LootGenerateEvent;
+import org.bukkit.generator.structure.Structure;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.InventoryView;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.LoomInventory;
+import org.bukkit.inventory.Merchant;
+import org.bukkit.inventory.MerchantRecipe;
+import org.bukkit.inventory.StonecutterInventory;
+import org.bukkit.inventory.StonecuttingRecipe;
+import org.bukkit.loot.LootContext;
+import org.bukkit.loot.LootTable;
 import org.bukkit.plugin.PluginManager;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.CachedServerIcon;
+import org.bukkit.util.Vector;
 import org.spigotmc.event.player.PlayerSpawnLocationEvent;
 
+@SuppressWarnings({"deprecation", "removal"})
 final class PaperExtraEvents {
     private PaperExtraEvents() {}
 
@@ -114,6 +264,631 @@ final class PaperExtraEvents {
             message = event.message();
         }
         if (message != null) sender.sendMessage(message);
+    }
+
+    // Return the dispatched instance so the producer can honor cancellation and edits.
+    // A null result means the handler list was empty.
+    static AsyncPlayerSendSuggestionsEvent playerSuggestions(PluginManager manager, Player player,
+            Suggestions suggestions, String buffer) {
+        if (!listening(AsyncPlayerSendSuggestionsEvent.getHandlerList())) return null;
+        var event = new AsyncPlayerSendSuggestionsEvent(player, suggestions, buffer);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static <S extends BukkitBrigadierCommandSource> CommandRegisteredEvent<S> commandRegistered(PluginManager manager,
+            String commandLabel, BukkitBrigadierCommand<S> brigadierCommand, Command command,
+            RootCommandNode<S> root, LiteralCommandNode<S> literal, ArgumentCommandNode<S, String> defaultArgs) {
+        if (!listening(CommandRegisteredEvent.getHandlerList())) return null;
+        var event = new CommandRegisteredEvent<>(commandLabel, brigadierCommand, command, root, literal, defaultArgs);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EnderDragonFireballHitEvent enderDragonFireballHit(PluginManager manager, DragonFireball fireball,
+            Collection<LivingEntity> targets, AreaEffectCloud areaEffectCloud) {
+        if (!listening(EnderDragonFireballHitEvent.getHandlerList())) return null;
+        var event = new EnderDragonFireballHitEvent(fireball, targets, areaEffectCloud);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EnderDragonFlameEvent enderDragonFlame(PluginManager manager, EnderDragon enderDragon,
+            AreaEffectCloud areaEffectCloud) {
+        if (!listening(EnderDragonFlameEvent.getHandlerList())) return null;
+        var event = new EnderDragonFlameEvent(enderDragon, areaEffectCloud);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EnderDragonShootFireballEvent enderDragonShootFireball(PluginManager manager, EnderDragon entity,
+            DragonFireball fireball) {
+        if (!listening(EnderDragonShootFireballEvent.getHandlerList())) return null;
+        var event = new EnderDragonShootFireballEvent(entity, fireball);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityPathfindEvent entityPathfind(PluginManager manager, Entity entity, Location location,
+            Entity targetEntity) {
+        if (!listening(EntityPathfindEvent.getHandlerList())) return null;
+        var event = new EntityPathfindEvent(entity, location, targetEntity);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityTeleportEndGatewayEvent entityTeleportEndGateway(PluginManager manager, Entity entity,
+            Location from, Location to, EndGateway gateway) {
+        if (!listening(EntityTeleportEndGatewayEvent.getHandlerList())) return null;
+        var event = new EntityTeleportEndGatewayEvent(entity, from, to, gateway);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityZapEvent entityZap(PluginManager manager, Entity entity, LightningStrike bolt,
+            Entity replacementEntity) {
+        if (!listening(EntityZapEvent.getHandlerList())) return null;
+        var event = new EntityZapEvent(entity, bolt, replacementEntity);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static ExperienceOrbMergeEvent experienceOrbMerge(PluginManager manager, ExperienceOrb mergeTarget,
+            ExperienceOrb mergeSource) {
+        if (!listening(ExperienceOrbMergeEvent.getHandlerList())) return null;
+        var event = new ExperienceOrbMergeEvent(mergeTarget, mergeSource);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerNaturallySpawnCreaturesEvent playerNaturallySpawnCreatures(PluginManager manager, Player player,
+            byte radius) {
+        if (!listening(PlayerNaturallySpawnCreaturesEvent.getHandlerList())) return null;
+        var event = new PlayerNaturallySpawnCreaturesEvent(player, radius);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SlimeChangeDirectionEvent slimeChangeDirection(PluginManager manager, AbstractCubeMob cubeMob, float yaw) {
+        if (!listening(SlimeChangeDirectionEvent.getHandlerList())) return null;
+        var event = new SlimeChangeDirectionEvent(cubeMob, yaw);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SlimePathfindEvent slimePathfind(PluginManager manager, AbstractCubeMob cubeMob) {
+        if (!listening(SlimePathfindEvent.getHandlerList())) return null;
+        var event = new SlimePathfindEvent(cubeMob);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SlimeSwimEvent slimeSwim(PluginManager manager, AbstractCubeMob cubeMob) {
+        if (!listening(SlimeSwimEvent.getHandlerList())) return null;
+        var event = new SlimeSwimEvent(cubeMob);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SlimeTargetLivingEntityEvent slimeTargetLivingEntity(PluginManager manager, AbstractCubeMob cubeMob,
+            LivingEntity target) {
+        if (!listening(SlimeTargetLivingEntityEvent.getHandlerList())) return null;
+        var event = new SlimeTargetLivingEntityEvent(cubeMob, target);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SlimeWanderEvent slimeWander(PluginManager manager, AbstractCubeMob cubeMob) {
+        if (!listening(SlimeWanderEvent.getHandlerList())) return null;
+        var event = new SlimeWanderEvent(cubeMob);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static IllegalPacketEvent illegalPacket(PluginManager manager, Player player, String type, String kickMessage,
+            Exception e) {
+        if (!listening(IllegalPacketEvent.getHandlerList())) return null;
+        var event = new IllegalPacketEvent(player, type, kickMessage, e);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerArmorChangeEvent playerArmorChange(PluginManager manager, Player player,
+            PlayerArmorChangeEvent.SlotType slotType, ItemStack oldItem, ItemStack newItem) {
+        if (!listening(PlayerArmorChangeEvent.getHandlerList())) return null;
+        var event = new PlayerArmorChangeEvent(player, slotType, oldItem, newItem);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerClientOptionsChangeEvent playerClientOptionsChange(PluginManager manager, Player player,
+            Map<ClientOption<?>, ?> options) {
+        if (!listening(PlayerClientOptionsChangeEvent.getHandlerList())) return null;
+        var event = new PlayerClientOptionsChangeEvent(player, options);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerHandshakeEvent playerHandshake(PluginManager manager, String originalHandshake,
+            String originalSocketAddressHostname, boolean cancelled) {
+        if (!listening(PlayerHandshakeEvent.getHandlerList())) return null;
+        var event = new PlayerHandshakeEvent(originalHandshake, originalSocketAddressHostname, cancelled);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerReadyArrowEvent playerReadyArrow(PluginManager manager, Player player, ItemStack bow,
+            ItemStack arrow) {
+        if (!listening(PlayerReadyArrowEvent.getHandlerList())) return null;
+        var event = new PlayerReadyArrowEvent(player, bow, arrow);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerTeleportEndGatewayEvent playerTeleportEndGateway(PluginManager manager, Player player,
+            Location from, Location to, EndGateway gateway) {
+        if (!listening(PlayerTeleportEndGatewayEvent.getHandlerList())) return null;
+        var event = new PlayerTeleportEndGatewayEvent(player, from, to, gateway);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerUseUnknownEntityEvent playerUseUnknownEntity(PluginManager manager, Player player, int entityId,
+            boolean attack, EquipmentSlot hand, Vector clickedPosition) {
+        if (!listening(PlayerUseUnknownEntityEvent.getHandlerList())) return null;
+        var event = new PlayerUseUnknownEntityEvent(player, entityId, attack, hand, clickedPosition);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static FillProfileEvent fillProfile(PluginManager manager, PlayerProfile profile) {
+        if (!listening(FillProfileEvent.getHandlerList())) return null;
+        var event = new FillProfileEvent(profile);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static LookupProfileEvent lookupProfile(PluginManager manager, PlayerProfile profile) {
+        if (!listening(LookupProfileEvent.getHandlerList())) return null;
+        var event = new LookupProfileEvent(profile);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PreFillProfileEvent preFillProfile(PluginManager manager, PlayerProfile profile) {
+        if (!listening(PreFillProfileEvent.getHandlerList())) return null;
+        var event = new PreFillProfileEvent(profile);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PreLookupProfileEvent preLookupProfile(PluginManager manager, String name) {
+        if (!listening(PreLookupProfileEvent.getHandlerList())) return null;
+        var event = new PreLookupProfileEvent(name);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static ProfileWhitelistVerifyEvent profileWhitelistVerify(PluginManager manager, PlayerProfile profile,
+            boolean whitelistEnabled, boolean whitelisted, boolean isOp, Component kickMessage) {
+        if (!listening(ProfileWhitelistVerifyEvent.getHandlerList())) return null;
+        var event = new ProfileWhitelistVerifyEvent(profile, whitelistEnabled, whitelisted, isOp, kickMessage);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static GS4QueryEvent gs4Query(PluginManager manager, GS4QueryEvent.QueryType queryType,
+            InetAddress querierAddress, GS4QueryEvent.QueryResponse response) {
+        if (!listening(GS4QueryEvent.getHandlerList())) return null;
+        var event = new GS4QueryEvent(queryType, querierAddress, response);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PaperServerListPingEvent paperServerListPing(PluginManager manager, StatusClient client, Component motd,
+            int numPlayers, int maxPlayers, String version, int protocolVersion, CachedServerIcon favicon) {
+        if (!listening(PaperServerListPingEvent.getHandlerList())) return null;
+        var event = new PaperServerListPingEvent(
+            client, motd, numPlayers, maxPlayers, version, protocolVersion, favicon);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static ServerExceptionEvent serverException(PluginManager manager, ServerException exception) {
+        if (!listening(ServerExceptionEvent.getHandlerList())) return null;
+        var event = new ServerExceptionEvent(exception);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static LootableInventoryReplenishEvent lootableInventoryReplenish(PluginManager manager, Player player,
+            LootableInventory inventory) {
+        if (!listening(LootableInventoryReplenishEvent.getHandlerList())) return null;
+        var event = new LootableInventoryReplenishEvent(player, inventory);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static BellRevealRaiderEvent bellRevealRaider(PluginManager manager, Block bell, Raider raider) {
+        if (!listening(BellRevealRaiderEvent.getHandlerList())) return null;
+        var event = new BellRevealRaiderEvent(bell, raider);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static BlockBreakProgressUpdateEvent blockBreakProgressUpdate(PluginManager manager, Block block,
+            float progress, Entity entity) {
+        if (!listening(BlockBreakProgressUpdateEvent.getHandlerList())) return null;
+        var event = new BlockBreakProgressUpdateEvent(block, progress, entity);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static BlockLockCheckEvent blockLockCheck(PluginManager manager, Block block, Player player,
+            Component lockedMessage, Sound lockedSound) {
+        if (!listening(BlockLockCheckEvent.getHandlerList())) return null;
+        var event = new BlockLockCheckEvent(block, player, lockedMessage, lockedSound);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerCodeOfConductSendEvent playerCodeOfConductSend(PluginManager manager,
+            PlayerConfigurationConnection connection, String codeOfConduct) {
+        if (!listening(PlayerCodeOfConductSendEvent.getHandlerList())) return null;
+        var event = new PlayerCodeOfConductSendEvent(connection, codeOfConduct);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerConnectionReconfigureEvent playerConnectionReconfigure(PluginManager manager,
+            PlayerConfigurationConnection connection) {
+        if (!listening(PlayerConnectionReconfigureEvent.getHandlerList())) return null;
+        var event = new PlayerConnectionReconfigureEvent(connection);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityAttemptSmashAttackEvent entityAttemptSmashAttack(PluginManager manager, LivingEntity attacker,
+            LivingEntity target, ItemStack weapon, boolean originalResult) {
+        if (!listening(EntityAttemptSmashAttackEvent.getHandlerList())) return null;
+        var event = new EntityAttemptSmashAttackEvent(attacker, target, weapon, originalResult);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityEquipmentChangedEvent entityEquipmentChanged(PluginManager manager, LivingEntity entity,
+            Map<EquipmentSlot, EntityEquipmentChangedEvent.EquipmentChange> equipmentChanges) {
+        if (!listening(EntityEquipmentChangedEvent.getHandlerList())) return null;
+        var event = new EntityEquipmentChangedEvent(entity, equipmentChanges);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityLandEvent entityLand(PluginManager manager, Entity entity, Block block, double fallDistance) {
+        if (!listening(EntityLandEvent.getHandlerList())) return null;
+        var event = new EntityLandEvent(entity, block, fallDistance);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityLoadCrossbowEvent entityLoadCrossbow(PluginManager manager, LivingEntity entity,
+            ItemStack crossbow, EquipmentSlot hand) {
+        if (!listening(EntityLoadCrossbowEvent.getHandlerList())) return null;
+        var event = new EntityLoadCrossbowEvent(entity, crossbow, hand);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityLungeEvent entityLunge(PluginManager manager, LivingEntity entity, int lungePower) {
+        if (!listening(EntityLungeEvent.getHandlerList())) return null;
+        var event = new EntityLungeEvent(entity, lungePower);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityPushedByEntityAttackEvent entityPushedByEntityAttack(PluginManager manager, Entity entity,
+            EntityKnockbackEvent.Cause cause, Entity pushedBy, Vector knockback) {
+        if (!listening(EntityPushedByEntityAttackEvent.getHandlerList())) return null;
+        var event = new EntityPushedByEntityAttackEvent(entity, cause, pushedBy, knockback);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static FishHookStateChangeEvent fishHookStateChange(PluginManager manager, FishHook entity,
+            FishHook.HookState newHookState) {
+        if (!listening(FishHookStateChangeEvent.getHandlerList())) return null;
+        var event = new FishHookStateChangeEvent(entity, newHookState);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SulfurCubeSwallowItemEvent sulfurCubeSwallowItem(PluginManager manager, SulfurCube sulfurCube,
+            Player player, ItemStack oldItem, ItemStack newItem) {
+        if (!listening(SulfurCubeSwallowItemEvent.getHandlerList())) return null;
+        var event = new SulfurCubeSwallowItemEvent(sulfurCube, player, oldItem, newItem);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static TameableDeathMessageEvent tameableDeathMessage(PluginManager manager, Tameable tameable,
+            Component deathMessage) {
+        if (!listening(TameableDeathMessageEvent.getHandlerList())) return null;
+        var event = new TameableDeathMessageEvent(tameable, deathMessage);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static AsyncChatCommandDecorateEvent chatCommandDecorate(PluginManager manager, Player player,
+            Component originalMessage) {
+        if (!listening(AsyncChatCommandDecorateEvent.getHandlerList())) return null;
+        var event = new AsyncChatCommandDecorateEvent(player, originalMessage);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static CartographyItemEvent cartographyItem(PluginManager manager, InventoryView view,
+            InventoryType.SlotType type, int slot, ClickType click, InventoryAction action, int key) {
+        if (!listening(CartographyItemEvent.getHandlerList())) return null;
+        var event = new CartographyItemEvent(view, type, slot, click, action, key);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static ChatEvent chat(PluginManager manager, Player player, Set<Audience> viewers, ChatRenderer renderer,
+            Component message, Component originalMessage, SignedMessage signedMessage, boolean cancelled) {
+        if (!listening(ChatEvent.getHandlerList())) return null;
+        var event = new ChatEvent(player, viewers, renderer, message, originalMessage, signedMessage);
+        event.setCancelled(cancelled);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerAdvancementCriterionRevokeEvent playerAdvancementCriterionRevoke(PluginManager manager,
+            Player player, Advancement advancement, String criterion) {
+        if (!listening(PlayerAdvancementCriterionRevokeEvent.getHandlerList())) return null;
+        var event = new PlayerAdvancementCriterionRevokeEvent(player, advancement, criterion);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerAdvancementRevokeEvent playerAdvancementRevoke(PluginManager manager, Player player,
+            Advancement advancement) {
+        if (!listening(PlayerAdvancementRevokeEvent.getHandlerList())) return null;
+        var event = new PlayerAdvancementRevokeEvent(player, advancement);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerFailMoveEvent playerFailMove(PluginManager manager, Player player,
+            PlayerFailMoveEvent.FailReason failReason, boolean allowed, boolean logWarning, Location from,
+            Location to) {
+        if (!listening(PlayerFailMoveEvent.getHandlerList())) return null;
+        var event = new PlayerFailMoveEvent(player, failReason, allowed, logWarning, from, to);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerLoomPatternSelectEvent playerLoomPatternSelect(PluginManager manager, Player player,
+            LoomInventory loomInventory, PatternType patternType) {
+        if (!listening(PlayerLoomPatternSelectEvent.getHandlerList())) return null;
+        var event = new PlayerLoomPatternSelectEvent(player, loomInventory, patternType);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerPurchaseEvent playerPurchase(PluginManager manager, Player player, Merchant merchant,
+            MerchantRecipe trade, boolean rewardExp, boolean increaseTradeUses) {
+        if (!listening(PlayerPurchaseEvent.getHandlerList())) return null;
+        var event = new PlayerPurchaseEvent(player, merchant, trade, rewardExp, increaseTradeUses);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerServerFullCheckEvent playerServerFullCheck(PluginManager manager, PlayerProfile profile,
+            Component kickMessage, boolean shouldKick) {
+        if (!listening(PlayerServerFullCheckEvent.getHandlerList())) return null;
+        var event = new PlayerServerFullCheckEvent(profile, kickMessage, shouldKick);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static void checkServerCapacity(PluginManager manager, PlayerLoginEvent login) {
+        var previous = login.getResult();
+        if ((previous != PlayerLoginEvent.Result.ALLOWED && previous != PlayerLoginEvent.Result.KICK_FULL)
+                || !listening(PlayerServerFullCheckEvent.getHandlerList())) return;
+        var event = playerServerFullCheck(manager, login.getPlayer().getPlayerProfile(), login.kickMessage(),
+            previous == PlayerLoginEvent.Result.KICK_FULL);
+        if (event == null) return;
+        if (event.isAllowed()) login.allow();
+        else login.disallow(PlayerLoginEvent.Result.KICK_FULL, event.kickMessage());
+    }
+
+    static PlayerSignCommandPreprocessEvent playerSignCommandPreprocess(PluginManager manager, Player player,
+            String message, Set<Player> recipients, Sign sign, Side side) {
+        if (!listening(PlayerSignCommandPreprocessEvent.getHandlerList())) return null;
+        var event = new PlayerSignCommandPreprocessEvent(player, message, recipients, sign, side);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerStonecutterRecipeSelectEvent playerStonecutterRecipeSelect(PluginManager manager, Player player,
+            StonecutterInventory stonecutterInventory, StonecuttingRecipe stonecuttingRecipe) {
+        if (!listening(PlayerStonecutterRecipeSelectEvent.getHandlerList())) return null;
+        var event = new PlayerStonecutterRecipeSelectEvent(player, stonecutterInventory, stonecuttingRecipe);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerToggleEntityAgeLockEvent playerToggleEntityAgeLock(PluginManager manager, Player player,
+            LivingEntity entity, ItemStack item, EquipmentSlot hand, boolean ageLocked) {
+        if (!listening(PlayerToggleEntityAgeLockEvent.getHandlerList())) return null;
+        var event = new PlayerToggleEntityAgeLockEvent(player, entity, item, hand, ageLocked);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static AsyncServerDataFixerRemoveBlockEntityEvent asyncServerDataFixerRemoveBlockEntity(PluginManager manager,
+            Key worldKey, Key blockEntityType, BlockPosition blockPosition,
+            PersistentDataContainerView persistentDataContainerView) {
+        if (!listening(AsyncServerDataFixerRemoveBlockEntityEvent.getHandlerList())) return null;
+        var event = new AsyncServerDataFixerRemoveBlockEntityEvent(
+            worldKey, blockEntityType, blockPosition, persistentDataContainerView);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static WhitelistStateUpdateEvent whitelistStateUpdate(PluginManager manager, PlayerProfile playerProfile,
+            WhitelistStateUpdateEvent.WhitelistStatus status) {
+        if (!listening(WhitelistStateUpdateEvent.getHandlerList())) return null;
+        var event = new WhitelistStateUpdateEvent(playerProfile, status);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static WorldGameRuleChangeEvent worldGameRuleChange(PluginManager manager, World world,
+            CommandSender commandSender, GameRule<?> gameRule, String value) {
+        if (!listening(WorldGameRuleChangeEvent.getHandlerList())) return null;
+        var event = new PaperWorldGameRuleChangeEvent(world, commandSender, gameRule, value);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static BellResonateEvent bellResonate(PluginManager manager, Block bell, List<LivingEntity> resonatedEntities) {
+        if (!listening(BellResonateEvent.getHandlerList())) return null;
+        var event = new BellResonateEvent(bell, resonatedEntities);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static BlockShearEntityEvent blockShearEntity(PluginManager manager, Block dispenser, Entity sheared,
+            ItemStack tool, List<ItemStack> drops) {
+        if (!listening(BlockShearEntityEvent.getHandlerList())) return null;
+        var event = new BlockShearEntityEvent(dispenser, sheared, tool, drops);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static InventoryBlockStartEvent inventoryBlockStart(PluginManager manager, Block block, ItemStack source) {
+        if (!listening(InventoryBlockStartEvent.getHandlerList())) return null;
+        var event = new InventoryBlockStartEvent(block, source);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EnderDragonChangePhaseEvent enderDragonChangePhase(PluginManager manager, EnderDragon enderDragon,
+            EnderDragon.Phase currentPhase, EnderDragon.Phase newPhase) {
+        if (!listening(EnderDragonChangePhaseEvent.getHandlerList())) return null;
+        var event = new EnderDragonChangePhaseEvent(enderDragon, currentPhase, newPhase);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static EntityCreatePortalEvent entityCreatePortal(PluginManager manager, LivingEntity livingEntity,
+            List<BlockState> blocks, PortalType type) {
+        if (!listening(EntityCreatePortalEvent.getHandlerList())) return null;
+        var event = new EntityCreatePortalEvent(livingEntity, blocks, type);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SheepDyeWoolEvent sheepDyeWool(PluginManager manager, Sheep sheep, DyeColor color, Player player) {
+        if (!listening(SheepDyeWoolEvent.getHandlerList())) return null;
+        var event = new SheepDyeWoolEvent(sheep, color, player);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static SheepRegrowWoolEvent sheepRegrowWool(PluginManager manager, Sheep sheep) {
+        if (!listening(SheepRegrowWoolEvent.getHandlerList())) return null;
+        var event = new SheepRegrowWoolEvent(sheep);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static StriderTemperatureChangeEvent striderTemperatureChange(PluginManager manager, Strider strider,
+            boolean shivering) {
+        if (!listening(StriderTemperatureChangeEvent.getHandlerList())) return null;
+        var event = new StriderTemperatureChangeEvent(strider, shivering);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static InventoryEvent inventory(PluginManager manager, InventoryView transaction) {
+        if (!listening(InventoryEvent.getHandlerList())) return null;
+        var event = new InventoryEvent(transaction);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PrepareInventoryResultEvent prepareInventoryResult(PluginManager manager, InventoryView inventory,
+            ItemStack result) {
+        if (!listening(PrepareInventoryResultEvent.getHandlerList())) return null;
+        var event = new PrepareInventoryResultEvent(inventory, result);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static AsyncPlayerChatPreviewEvent asyncPlayerChatPreview(PluginManager manager, boolean async, Player player,
+            String message, Set<Player> players) {
+        if (!listening(AsyncPlayerChatPreviewEvent.getHandlerList())) return null;
+        var event = new AsyncPlayerChatPreviewEvent(async, player, message, players);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerChatEvent playerChat(PluginManager manager, Player player, String message, String format,
+            Set<Player> recipients, boolean cancelled) {
+        if (!listening(PlayerChatEvent.getHandlerList())) return null;
+        var event = new PlayerChatEvent(player, message, format, recipients);
+        event.setCancelled(cancelled);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerChatTabCompleteEvent playerChatTabComplete(PluginManager manager, Player player, String message,
+            Collection<String> completions) {
+        if (!listening(PlayerChatTabCompleteEvent.getHandlerList())) return null;
+        var event = new PlayerChatTabCompleteEvent(player, message, completions);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static PlayerItemBreakEvent playerItemBreak(PluginManager manager, Player player, ItemStack brokenItem) {
+        if (!listening(PlayerItemBreakEvent.getHandlerList())) return null;
+        var event = new PlayerItemBreakEvent(player, brokenItem);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static AsyncStructureGenerateEvent asyncStructureGenerate(PluginManager manager, World world, boolean async,
+            AsyncStructureGenerateEvent.Cause cause, Structure structure, BoundingBox boundingBox, int chunkX,
+            int chunkZ) {
+        if (!listening(AsyncStructureGenerateEvent.getHandlerList())) return null;
+        var event = new AsyncStructureGenerateEvent(world, async, cause, structure, boundingBox, chunkX, chunkZ);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static AsyncStructureSpawnEvent asyncStructureSpawn(PluginManager manager, World world, Structure structure,
+            BoundingBox boundingBox, int chunkX, int chunkZ) {
+        if (!listening(AsyncStructureSpawnEvent.getHandlerList())) return null;
+        var event = new AsyncStructureSpawnEvent(world, structure, boundingBox, chunkX, chunkZ);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static LootGenerateEvent lootGenerate(PluginManager manager, World world, Entity entity,
+            InventoryHolder inventoryHolder, LootTable lootTable, LootContext lootContext, List<ItemStack> items,
+            boolean plugin) {
+        if (!listening(LootGenerateEvent.getHandlerList())) return null;
+        var event = new LootGenerateEvent(world, entity, inventoryHolder, lootTable, lootContext, items, plugin);
+        manager.callEvent(event);
+        return event;
+    }
+
+    static void abandonConversation(Conversation conversation, ConversationCanceller canceller) {
+        // Conversation owns the abandonment listeners and guards repeat notifications.
+        conversation.abandon(new ConversationAbandonedEvent(conversation, canceller));
     }
 
     private record Source(CommandSender sender, Entity executor, Location location) implements CommandSourceStack {
