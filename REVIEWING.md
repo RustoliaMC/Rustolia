@@ -1,25 +1,20 @@
-# Reviewing PRs
+# Reviewing Pull Requests
 
-Reviewing PRs for Canvas is honestly pretty simple, but can be time-consuming
-depending on the PR in question. Overall, we expect people to review the diff
-thoroughly, and also `checkout` the PR in question and actually apply patches
-if applicable and view the **full** diff in its entirety, since sometimes we
-may add code that is a rewrite of other code(or based on other code), and the
-raw diff from the PR won't actually show the original.
+Pull requests should be thoroughly reviewed and tested before merging.
 
-We also expect people to test the changes in question. Assume we add a new
-command or something, reviewers should always try and test locally the new
-feature to make sure it all works properly and consistently. If you did test,
-feel free to comment saying you tested. However, that does not mean if
-someone has already commented saying they tested, that means you shouldnt.
-The more testing that happens, the better, since that means we can ensure
-top quality code is entering our master branch.
+## Review Guidelines
+
+- Review the complete diff and check out the pull request locally when necessary to inspect changes in their full context.
+- Test affected functionality locally to verify that changes work correctly and consistently.
+- Document testing results and any identified issues in the pull request.
+
+Previous testing by another reviewer does not replace independent verification. Multiple reviews and tests contribute to the quality and stability of Rustolia.
 
 ## For Maintainers
 
-If you are wanting to merge it, ask the other maintainers first to see if
-anyone is waiting on something before it can be merged(like say, waiting for
-another person to review or to test later on). Also, always ask the author
-of the PR if it's ready to be merged too, since they might want to make
-further changes, or they noticed something they want to fix for example. Just
-generally, communicate before merging.
+Before merging a pull request:
+
+- Confirm with other maintainers that no additional reviews or testing are pending.
+- Confirm with the author that the pull request is ready to merge and no further changes are planned.
+
+Maintain clear communication with authors and maintainers throughout the review process.
