@@ -44,29 +44,29 @@ final class ServerLimits {
 
     @SuppressWarnings({"deprecation", "removal"})
     void attach(Server server) {
-        when(server.getMaxPlayers()).thenAnswer(c -> call(-1, 0, 0, 0));
+        doAnswer(c -> call(-1, 0, 0, 0)).when(server).getMaxPlayers();
         doAnswer(c -> {
             int count = c.getArgument(0);
             if (count < 0) throw new IllegalArgumentException("maxPlayers must be >= 0");
             call(-1, 1, 0, count);
             return null;
         }).when(server).setMaxPlayers(anyInt());
-        when(server.getSpawnLimit(nullable(SpawnCategory.class)))
-            .thenAnswer(c -> call(-1, 2, code(c.getArgument(0)), 0));
-        when(server.getTicksPerSpawns(nullable(SpawnCategory.class)))
-            .thenAnswer(c -> call(-1, 4, code(c.getArgument(0)), 0));
-        when(server.getMonsterSpawnLimit()).thenCallRealMethod();
-        when(server.getAnimalSpawnLimit()).thenCallRealMethod();
-        when(server.getWaterAnimalSpawnLimit()).thenCallRealMethod();
-        when(server.getWaterAmbientSpawnLimit()).thenCallRealMethod();
-        when(server.getWaterUndergroundCreatureSpawnLimit()).thenCallRealMethod();
-        when(server.getAmbientSpawnLimit()).thenCallRealMethod();
-        when(server.getTicksPerMonsterSpawns()).thenCallRealMethod();
-        when(server.getTicksPerAnimalSpawns()).thenCallRealMethod();
-        when(server.getTicksPerWaterSpawns()).thenCallRealMethod();
-        when(server.getTicksPerWaterAmbientSpawns()).thenCallRealMethod();
-        when(server.getTicksPerWaterUndergroundCreatureSpawns()).thenCallRealMethod();
-        when(server.getTicksPerAmbientSpawns()).thenCallRealMethod();
+        doAnswer(c -> call(-1, 2, code(c.getArgument(0)), 0))
+            .when(server).getSpawnLimit(nullable(SpawnCategory.class));
+        doAnswer(c -> call(-1, 4, code(c.getArgument(0)), 0))
+            .when(server).getTicksPerSpawns(nullable(SpawnCategory.class));
+        doCallRealMethod().when(server).getMonsterSpawnLimit();
+        doCallRealMethod().when(server).getAnimalSpawnLimit();
+        doCallRealMethod().when(server).getWaterAnimalSpawnLimit();
+        doCallRealMethod().when(server).getWaterAmbientSpawnLimit();
+        doCallRealMethod().when(server).getWaterUndergroundCreatureSpawnLimit();
+        doCallRealMethod().when(server).getAmbientSpawnLimit();
+        doCallRealMethod().when(server).getTicksPerMonsterSpawns();
+        doCallRealMethod().when(server).getTicksPerAnimalSpawns();
+        doCallRealMethod().when(server).getTicksPerWaterSpawns();
+        doCallRealMethod().when(server).getTicksPerWaterAmbientSpawns();
+        doCallRealMethod().when(server).getTicksPerWaterUndergroundCreatureSpawns();
+        doCallRealMethod().when(server).getTicksPerAmbientSpawns();
     }
 
     Object invoke(int dimension, String method, Object[] args) throws Throwable {

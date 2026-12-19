@@ -9,13 +9,16 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.clock.WorldClocks;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.entity.SpawnCategory;
 import org.bukkit.event.weather.ThunderChangeEvent;
 import org.bukkit.event.weather.WeatherChangeEvent;
 import org.bukkit.event.world.ClockTimeSkipEvent;
@@ -41,6 +44,40 @@ final class WorldMetadata {
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT));
         clock = linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_clock"),
             FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG));
+    }
+
+    static final class Settings {
+        volatile Boolean monsters;
+        volatile Boolean animals;
+        volatile boolean hardcore;
+        volatile boolean keepSpawnInMemory;
+
+        private final Map<SpawnCategory, Integer> limits = new ConcurrentHashMap<>();
+        private final Map<SpawnCategory, Integer> intervals = new ConcurrentHashMap<>();
+
+        Object spawn(String method, SpawnCategory category, int value) {
+            Preconditions.checkArgument(category != null, "SpawnCategory cannot be null");
+            int defaultLimit = switch (category) {
+                case MONSTER -> 70;
+                case ANIMAL -> 10;
+                case AMBIENT -> 15;
+                case WATER_ANIMAL, WATER_UNDERGROUND_CREATURE, AXOLOTL -> 5;
+                case WATER_AMBIENT -> 20;
+                default -> throw new IllegalArgumentException("No spawn limit for " + category);
+            };
+            return switch (method) {
+                case "getSpawnLimit" -> limits.getOrDefault(category, defaultLimit);
+                case "getTicksPerSpawns" -> (long) intervals.getOrDefault(category,
+                    category == SpawnCategory.ANIMAL ? 400 : 1);
+                case "setSpawnLimit", "setTicksPerSpawns" -> {
+                    var overrides = method.equals("setSpawnLimit") ? limits : intervals;
+                    if (value < 0) overrides.remove(category);
+                    else overrides.put(category, value);
+                    yield null;
+                }
+                default -> throw new IllegalArgumentException(method);
+            };
+        }
     }
 
     private record Level(long seed, UUID uid, Location spawn, int flags) {}

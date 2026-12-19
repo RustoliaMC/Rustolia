@@ -2,7 +2,12 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.EnumMap;
 import java.util.WeakHashMap;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import com.destroystokyo.paper.block.TargetBlockInfo;
 import com.destroystokyo.paper.entity.TargetEntityInfo;
 import io.papermc.paper.world.damagesource.CombatEntry;
@@ -15,6 +20,8 @@ import org.bukkit.craftbukkit.CraftSound;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.craftbukkit.potion.CraftPotionUtil;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.ArmorStand;
+import org.bukkit.entity.Mob;
 import org.bukkit.entity.memory.MemoryKey;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.inventory.meta.Damageable;
@@ -34,6 +41,7 @@ import org.bukkit.block.PistonMoveReaction;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.EntityCategory;
 import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.BlockIterator;
 import org.bukkit.util.BoundingBox;
@@ -49,18 +57,42 @@ import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntitySnapshot;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Fireball;
 import org.bukkit.entity.Pose;
 import org.bukkit.entity.Projectile;
 import org.bukkit.entity.TNTPrimed;
 import org.bukkit.entity.minecart.ExplosiveMinecart;
 import org.bukkit.util.Vector;
+import org.bukkit.World;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
+import io.papermc.paper.entity.LookAnchor;
+import io.papermc.paper.math.Position;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.event.HoverEvent;
 
 /** Common API behavior for entity views whose snapshots omit these fields. */
 @SuppressWarnings({"deprecation", "removal"})
 final class EntityAdapterDefaults {
     private static final Object UNHANDLED = new Object();
     private static final Map<LivingEntity, LivingState> LIVING = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Map<Entity, EntityState> ENTITIES = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private static EntityState state(Entity entity) {
+        return ENTITIES.computeIfAbsent(entity, ignored -> new EntityState());
+    }
+
+    private static final class EntityState {
+        final Map<Key, Predicate<Entity>> alliedRules = new ConcurrentHashMap<>();
+        volatile boolean freezeLocked, noPhysics, sneaking;
+        volatile int portalCooldown, invulnerableTime;
+        volatile Float fallDistance;
+        volatile TriState visualFire = TriState.NOT_SET;
+        volatile Rotation rotation;
+    }
+
+    record Rotation(float yaw, float pitch, float priorYaw, float priorPitch) {}
 
     private static LivingState state(LivingEntity entity) {
         return LIVING.computeIfAbsent(entity, LivingState::new);
@@ -70,7 +102,8 @@ final class EntityAdapterDefaults {
         final Map<MemoryKey<?>, Object> memories = new HashMap<>();
         final Map<PotionEffectType, PotionEffect> effects = new HashMap<>();
         final CombatTracker combat;
-        int arrows, stingers, arrowCooldown, stingerCooldown, noActionTicks, shieldDelay = 5, useTime;
+        volatile Integer arrows;
+        int stingers, arrowCooldown, stingerCooldown, noActionTicks, shieldDelay = 5, useTime;
         boolean jumping;
         Float bodyYaw;
         float hurtDirection;
@@ -78,9 +111,21 @@ final class EntityAdapterDefaults {
         org.bukkit.Color waypointColor;
         net.kyori.adventure.key.Key waypointStyle;
         Vector velocity;
+        volatile int maximumNoDamageTicks = 20;
+        volatile boolean swimming;
+        volatile Boolean riptiding;
+        volatile Player killer;
+        volatile Entity leashHolder;
+        private EntityEquipment equipment;
 
         LivingState(LivingEntity entity) {
             combat = new SnapshotCombatTracker(entity);
+        }
+
+        synchronized EntityEquipment equipment(LivingEntity holder) {
+            if (!(holder instanceof Mob || holder instanceof ArmorStand)) return null;
+            if (equipment == null) equipment = snapshotEquipment(holder);
+            return equipment;
         }
     }
 
@@ -116,6 +161,8 @@ final class EntityAdapterDefaults {
     static Object read(Object proxy, Method method, Object... args) {
         if (args == null) args = new Object[0];
         var entity = (Entity) proxy;
+        var value = entity(entity, method.getName(), args);
+        if (value != UNHANDLED) return value;
         switch (method.getName()) {
             case "getScheduler": return scheduler(entity);
             case "getWidth": return entity.getBoundingBox().getWidthX();
@@ -154,23 +201,21 @@ final class EntityAdapterDefaults {
             default: break;
         }
         if (proxy instanceof LivingEntity living) {
-            var value = living(living, method.getName(), args);
+            value = living(living, method.getName(), args);
             if (value != UNHANDLED) return value;
         }
         // Nameable.customName is both a getter and a setter.
         if (method.getParameterCount() == 0) {
             return switch (method.getName()) {
                 case "getTicksLived" -> 1;
-                case "getFireTicks", "getFreezeTicks", "getPortalCooldown", "getInvulnerableTime" -> 0;
+                case "getFireTicks", "getFreezeTicks" -> 0;
                 case "getMaxFireTicks" -> 20;
                 case "getMaxFreezeTicks" -> 140;
-                case "getFallDistance" -> 0.0F;
-                case "getVisualFire" -> TriState.NOT_SET;
-                case "isValid", "isDead", "isOnGround", "isVisualFire", "isFrozen", "isSilent",
+                case "isValid", "isDead", "isOnGround", "isFrozen", "isSilent",
                     "isMarkedInvulnerable", "isGlowing", "isCustomNameVisible", "fromMobSpawner",
-                    "isSneaking", "isSprinting", "isSwimming", "isInWater", "isUnderWater", "isInRain",
-                    "isInBubbleColumn", "isInLava", "isInPowderedSnow", "isInvisible", "hasNoPhysics",
-                    "isFreezeTickingLocked", "hasFixedPose", "doesBounce", "hasLeftShooter",
+                    "isSprinting", "isInWater", "isUnderWater", "isInRain",
+                    "isInBubbleColumn", "isInLava", "isInPowderedSnow", "isInvisible",
+                    "hasFixedPose", "doesBounce", "hasLeftShooter",
                     "hasBeenShot", "isIgnited", "isIncendiary" -> false;
                 case "isInWorld", "isTicking" -> entity.isValid();
                 case "isInvulnerable" -> entity.isMarkedInvulnerable();
@@ -193,7 +238,6 @@ final class EntityAdapterDefaults {
                 }
                 case "getScoreboardEntryName" -> entity.getUniqueId().toString();
                 case "getScoreboardTags", "getTrackedBy", "getTrackedPlayers" -> Set.of();
-                case "getAdditionalAlliedRules" -> Map.of();
                 case "getPassengers" -> List.of();
                 case "getPassenger" -> entity.getPassengers().stream().findFirst().orElse(null);
                 case "isEmpty" -> entity.getPassengers().isEmpty();
@@ -204,8 +248,8 @@ final class EntityAdapterDefaults {
                 case "getX" -> entity.getLocation().getX();
                 case "getY" -> entity.getLocation().getY();
                 case "getZ" -> entity.getLocation().getZ();
-                case "getYaw" -> entity.getLocation().getYaw();
-                case "getPitch" -> entity.getLocation().getPitch();
+                case "getYaw" -> orientation(entity, entity.getLocation()).getYaw();
+                case "getPitch" -> orientation(entity, entity.getLocation()).getPitch();
                 case "getVelocity" -> {
                     var velocity = entity instanceof LivingEntity living ? state(living).velocity : null;
                     yield velocity == null ? new Vector() : velocity.clone();
@@ -225,6 +269,166 @@ final class EntityAdapterDefaults {
             };
         }
         throw new UnsupportedOperationException(method.toString());
+    }
+
+    static Object entity(Entity entity, String method, Object... args) {
+        return switch (method) {
+            case "getAdditionalAlliedRules" -> Map.copyOf(state(entity).alliedRules);
+            case "addAdditionalAlliedRule" -> {
+                @SuppressWarnings("unchecked")
+                var rule = (Predicate<Entity>) args[1];
+                state(entity).alliedRules.put((Key) args[0], rule);
+                yield null;
+            }
+            case "removeAdditionalAlliedRule" -> {
+                var rules = state(entity).alliedRules;
+                if (args[0] instanceof Key key) rules.remove(key);
+                else {
+                    var namespace = ((net.kyori.adventure.key.Namespaced) Objects.requireNonNull(args[0])).namespace();
+                    rules.keySet().removeIf(key -> key.namespace().equals(namespace));
+                }
+                yield null;
+            }
+            case "asHoverEvent" -> {
+                @SuppressWarnings("unchecked")
+                var operator = args.length == 0 ? UnaryOperator.<HoverEvent.ShowEntity>identity()
+                    : (UnaryOperator<HoverEvent.ShowEntity>) args[0];
+                yield HoverEvent.showEntity(operator.apply(
+                    HoverEvent.ShowEntity.showEntity(entity.getType().getKey(), entity.getUniqueId(), entity.name())));
+            }
+            case "createSnapshot" -> new Snapshot(entity.getType(), orientation(entity, entity.getLocation().clone()), entity.getAsString());
+            case "lockFreezeTicks" -> { state(entity).freezeLocked = (boolean) args[0]; yield null; }
+            case "isFreezeTickingLocked" -> state(entity).freezeLocked;
+            case "lookAt" -> {
+                if (args.length == 4) {
+                    lookAt(entity, (double) args[0], (double) args[1], (double) args[2], (LookAnchor) args[3]);
+                } else if (args.length == 2) {
+                    var position = (Position) args[0];
+                    lookAt(entity, position.x(), position.y(), position.z(), (LookAnchor) args[1]);
+                } else {
+                    var target = (Entity) args[0];
+                    var at = anchor(target, (LookAnchor) args[2]);
+                    lookAt(entity, at.getX(), at.getY(), at.getZ(), (LookAnchor) args[1]);
+                }
+                yield null;
+            }
+            case "getFallDistance" -> playerFallDistance(entity, 0F);
+            case "setFallDistance" -> { state(entity).fallDistance = (float) args[0]; yield null; }
+            case "getInvulnerableTime" -> state(entity).invulnerableTime;
+            case "setInvulnerableTime" -> { state(entity).invulnerableTime = (int) args[0]; yield null; }
+            case "hasNoPhysics" -> state(entity).noPhysics;
+            case "setNoPhysics" -> { state(entity).noPhysics = (boolean) args[0]; yield null; }
+            case "setPassenger" -> args[0] != null && entity.addPassenger((Entity) args[0]);
+            case "getPortalCooldown" -> state(entity).portalCooldown;
+            case "setPortalCooldown" -> { state(entity).portalCooldown = (int) args[0]; yield null; }
+            case "isSneaking" -> state(entity).sneaking;
+            case "setSneaking" -> { state(entity).sneaking = (boolean) args[0]; yield null; }
+            case "getVisualFire" -> state(entity).visualFire;
+            case "isVisualFire" -> state(entity).visualFire == TriState.TRUE;
+            case "setVisualFire" -> {
+                state(entity).visualFire = args[0] instanceof Boolean fire ? TriState.byBoolean(fire) : (TriState) Objects.requireNonNull(args[0]);
+                yield null;
+            }
+            // Existing views represent entities already created by the server.
+            case "spawnAt" -> false;
+            default -> UNHANDLED;
+        };
+    }
+
+    private static Location anchor(Entity entity, LookAnchor anchor) {
+        Objects.requireNonNull(anchor, "anchor");
+        return anchor == LookAnchor.EYES && entity instanceof LivingEntity living
+            ? living.getEyeLocation() : entity.getLocation();
+    }
+
+    private static void lookAt(Entity entity, double x, double y, double z, LookAnchor anchor) {
+        var at = anchor(entity, anchor);
+        var direction = new Vector(x - at.getX(), y - at.getY(), z - at.getZ());
+        direction.checkFinite();
+        if (direction.lengthSquared() == 0) return;
+        var origin = entity.getLocation();
+        var facing = origin.clone().setDirection(direction);
+        state(entity).rotation = new Rotation(facing.getYaw(), facing.getPitch(), origin.getYaw(), origin.getPitch());
+    }
+
+    static Location orientation(Entity entity, Location nativeLocation) {
+        var rotation = state(entity).rotation;
+        if (rotation == null || rotation.priorYaw() != nativeLocation.getYaw() || rotation.priorPitch() != nativeLocation.getPitch()) {
+            return nativeLocation;
+        }
+        var adjusted = nativeLocation.clone();
+        adjusted.setYaw(rotation.yaw());
+        adjusted.setPitch(rotation.pitch());
+        return adjusted;
+    }
+
+    static float playerFallDistance(Entity entity, float fallback) {
+        var distance = state(entity).fallDistance;
+        return distance == null ? fallback : distance;
+    }
+
+    private record Snapshot(EntityType type, Location location, String serialized) implements EntitySnapshot {
+        @Override public EntityType getEntityType() { return type; }
+        @Override public String getAsString() { return serialized; }
+
+        @Override public Entity createEntity(World world) {
+            var at = location.clone();
+            at.setWorld(Objects.requireNonNull(world, "world"));
+            return detached(at);
+        }
+
+        @Override public Entity createEntity(Location location) {
+            var at = Objects.requireNonNull(location, "location").clone();
+            var copy = detached(at);
+            copy.spawnAt(at);
+            return copy;
+        }
+
+        private Entity detached(Location at) {
+            var uuid = UUID.randomUUID();
+            Class<? extends Entity> entityClass = type.getEntityClass();
+            if (entityClass == null) entityClass = Entity.class;
+            return RustWorld.adapter(entityClass, new java.lang.reflect.InvocationHandler() {
+                private Entity spawned;
+
+                @Override public synchronized Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+                    if (spawned != null) {
+                        try {
+                            return method.invoke(spawned, args);
+                        } catch (java.lang.reflect.InvocationTargetException error) {
+                            throw error.getCause();
+                        }
+                    }
+                    return switch (method.getName()) {
+                        case "getType" -> type;
+                        case "getUniqueId" -> uuid;
+                        case "getEntityId" -> -1;
+                        case "getWorld" -> at.getWorld();
+                        case "getLocation" -> args == null ? at.clone() : copyLocation(at, (Location) args[0]);
+                        case "getAsString" -> serialized;
+                        case "spawnAt" -> {
+                            var destination = (Location) Objects.requireNonNull(args[0], "location");
+                            var world = Objects.requireNonNull(destination.getWorld(), "world");
+                            if (!type.isSpawnable()) yield false;
+                            var reason = args.length == 1 ? SpawnReason.DEFAULT : (SpawnReason) args[1];
+                            spawned = reason == SpawnReason.DEFAULT ? world.spawnEntity(destination, type)
+                                : world.spawnEntity(destination, type, reason);
+                            yield spawned != null;
+                        }
+                        default -> read(proxy, method, args);
+                    };
+                }
+            });
+        }
+    }
+
+    private static Location copyLocation(Location from, Location to) {
+        if (to == null) return null;
+        to.setWorld(from.getWorld());
+        to.set(from.getX(), from.getY(), from.getZ());
+        to.setYaw(from.getYaw());
+        to.setPitch(from.getPitch());
+        return to;
     }
 
     static EntityScheduler scheduler(Entity entity) {
@@ -290,8 +494,12 @@ final class EntityAdapterDefaults {
 
     static boolean alliedTo(Entity entity, Entity other) {
         if (entity == other) return true;
+        if (other == null) return false;
+        for (var rule : state(entity).alliedRules.values()) {
+            if (rule.test(other)) return true;
+        }
         var manager = Bukkit.getScoreboardManager();
-        if (other == null || manager == null) return false;
+        if (manager == null) return false;
         var board = manager.getMainScoreboard();
         var team = board.getEntryTeam(entity.getScoreboardEntryName());
         return team != null && team.equals(board.getEntryTeam(other.getScoreboardEntryName()));
@@ -346,12 +554,29 @@ final class EntityAdapterDefaults {
             case "setBodyYaw" -> { data.bodyYaw = (float) args[0]; yield null; }
             case "getCategory" -> category(entity);
             case "getRemainingAir", "getMaximumAir" -> 300;
-            case "getMaximumNoDamageTicks" -> 20;
+            case "getMaximumNoDamageTicks" -> data.maximumNoDamageTicks;
+            case "setMaximumNoDamageTicks" -> { data.maximumNoDamageTicks = (int) args[0]; yield null; }
             case "getNoDamageTicks", "getActiveItemUsedTime", "getHandRaisedTime" -> 0;
             case "getItemInUseTicks", "getItemUseRemainingTime", "getActiveItemRemainingTime" -> data.useTime;
             case "setItemInUseTicks", "setActiveItemRemainingTime" -> { data.useTime = Math.max(0, (int) args[0]); yield null; }
-            case "getArrowsInBody" -> data.arrows;
-            case "setArrowsInBody" -> { data.arrows = (int) args[0]; yield null; }
+            case "getArrowsInBody", "getArrowsStuck" -> data.arrows == null ? 0 : data.arrows;
+            case "setArrowsInBody", "setArrowsStuck" -> { data.arrows = (int) args[0]; yield null; }
+            case "getKiller" -> data.killer;
+            case "setKiller" -> { data.killer = (Player) args[0]; yield null; }
+            case "isLeashed" -> data.leashHolder != null;
+            case "getLeashHolder" -> {
+                var holder = data.leashHolder;
+                if (holder == null) throw new IllegalStateException("Entity is not leashed");
+                yield holder;
+            }
+            case "setLeashHolder" -> {
+                var holder = (Entity) args[0];
+                if (holder == entity || holder == null && data.leashHolder == null) yield false;
+                data.leashHolder = holder;
+                yield true;
+            }
+            case "playHurtAnimation" -> { data.hurtDirection = (float) args[0]; yield null; }
+            case "playPickupItemAnimation" -> null;
             case "getBeeStingersInBody" -> data.stingers;
             case "setBeeStingersInBody" -> { data.stingers = (int) args[0]; yield null; }
             case "getArrowCooldown", "getNextArrowRemoval" -> data.arrowCooldown;
@@ -383,7 +608,10 @@ final class EntityAdapterDefaults {
             }
             case "isGliding" -> entity.getPose() == Pose.FALL_FLYING;
             case "isSleeping" -> entity.getPose() == Pose.SLEEPING;
-            case "isRiptiding" -> entity.getPose() == Pose.SPIN_ATTACK;
+            case "isRiptiding" -> data.riptiding == null ? entity.getPose() == Pose.SPIN_ATTACK : data.riptiding;
+            case "setRiptiding" -> { data.riptiding = (boolean) args[0]; yield null; }
+            case "isSwimming" -> data.swimming;
+            case "setSwimming" -> { data.swimming = (boolean) args[0]; yield null; }
             case "isClimbing" -> {
                 var at = entity.getLocation();
                 yield at != null && at.getWorld() != null && org.bukkit.Tag.CLIMBABLE.isTagged(at.getBlock().getType());
@@ -404,7 +632,7 @@ final class EntityAdapterDefaults {
             case "hasActiveItem", "isHandRaised" -> data.activeSlot != null;
             case "getHandRaised" -> data.activeSlot;
             case "getItemInUse" -> data.activeSlot == null ? null : entity.getActiveItem();
-            case "getEquipment" -> null;
+            case "getEquipment" -> data.equipment(entity);
             case "startUsingItem" -> { data.activeSlot = Objects.requireNonNull((EquipmentSlot) args[0]); yield null; }
             case "clearActiveItem", "completeUsingActiveItem" -> { data.activeSlot = null; data.useTime = 0; yield null; }
             case "getTargetEntity", "getTargetEntityInfo", "rayTraceEntities" -> {
@@ -466,6 +694,14 @@ final class EntityAdapterDefaults {
                 yield null;
             }
             case "swingMainHand", "swingOffHand", "broadcastSlotBreak" -> null;
+            case "swingHand" -> {
+                switch ((EquipmentSlot) args[0]) {
+                    case HAND -> entity.swingMainHand();
+                    case OFF_HAND -> entity.swingOffHand();
+                    default -> throw new IllegalArgumentException("Slot must be a hand");
+                }
+                yield null;
+            }
             case "damageItemStack" -> {
                 int damage = (int) args[1];
                 if (args[0] instanceof ItemStack item) yield damageItem(entity, item, damage);
@@ -490,6 +726,90 @@ final class EntityAdapterDefaults {
                 throw new IllegalStateException("Living entity property is unavailable on this snapshot: " + name);
             default -> UNHANDLED;
         };
+    }
+
+    static Integer arrowsInBody(LivingEntity entity) {
+        return state(entity).arrows;
+    }
+
+    private static EntityEquipment snapshotEquipment(LivingEntity holder) {
+        var owner = new java.lang.ref.WeakReference<>(holder);
+        var chances = new DropChances();
+        Map<EquipmentSlot, ItemStack> items = Collections.synchronizedMap(new EnumMap<>(EquipmentSlot.class));
+        var armor = List.of(EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD);
+        return RustWorld.adapter(EntityEquipment.class, (proxy, method, args) -> {
+            String name = method.getName();
+            return switch (name) {
+                case "getHolder" -> owner.get();
+                case "getArmorContents" -> {
+                    synchronized (items) {
+                        yield armor.stream().map(slot -> equipmentItem(items, slot)).toArray(ItemStack[]::new);
+                    }
+                }
+                case "setArmorContents" -> {
+                    var contents = (ItemStack[]) args[0];
+                    synchronized (items) {
+                        for (int i = 0; i < armor.size(); i++) {
+                            setEquipmentItem(items, armor.get(i), contents == null || i >= contents.length ? null : contents[i]);
+                        }
+                    }
+                    yield null;
+                }
+                case "clear" -> { items.clear(); yield null; }
+                default -> {
+                    if (name.endsWith("DropChance")) yield chances.invoke(name, args);
+                    var slot = switch (name) {
+                        case "getItem", "setItem" -> (EquipmentSlot) Objects.requireNonNull(args[0], "slot");
+                        case "getItemInHand", "setItemInHand", "getItemInMainHand", "setItemInMainHand" -> EquipmentSlot.HAND;
+                        case "getItemInOffHand", "setItemInOffHand" -> EquipmentSlot.OFF_HAND;
+                        case "getHelmet", "setHelmet" -> EquipmentSlot.HEAD;
+                        case "getChestplate", "setChestplate" -> EquipmentSlot.CHEST;
+                        case "getLeggings", "setLeggings" -> EquipmentSlot.LEGS;
+                        case "getBoots", "setBoots" -> EquipmentSlot.FEET;
+                        default -> throw new IllegalArgumentException(name);
+                    };
+                    if (name.startsWith("get")) yield equipmentItem(items, slot);
+                    setEquipmentItem(items, slot, (ItemStack) args[name.equals("setItem") ? 1 : 0]);
+                    yield null;
+                }
+            };
+        });
+    }
+
+    private static ItemStack equipmentItem(Map<EquipmentSlot, ItemStack> items, EquipmentSlot slot) {
+        var item = items.get(slot);
+        return item == null ? ItemStack.empty() : item.clone();
+    }
+
+    private static void setEquipmentItem(Map<EquipmentSlot, ItemStack> items, EquipmentSlot slot, ItemStack item) {
+        if (item == null || item.isEmpty()) items.remove(slot);
+        else items.put(slot, item.clone());
+    }
+
+    static final class DropChances {
+        private final EnumMap<EquipmentSlot, Float> chances = new EnumMap<>(EquipmentSlot.class);
+
+        synchronized Object invoke(String method, Object[] args) {
+            var slot = switch (method) {
+                case "getDropChance", "setDropChance" -> (EquipmentSlot) args[0];
+                case "getHelmetDropChance", "setHelmetDropChance" -> EquipmentSlot.HEAD;
+                case "getChestplateDropChance", "setChestplateDropChance" -> EquipmentSlot.CHEST;
+                case "getLeggingsDropChance", "setLeggingsDropChance" -> EquipmentSlot.LEGS;
+                case "getBootsDropChance", "setBootsDropChance" -> EquipmentSlot.FEET;
+                case "getItemInMainHandDropChance", "setItemInMainHandDropChance",
+                     "getItemInHandDropChance", "setItemInHandDropChance" -> EquipmentSlot.HAND;
+                case "getItemInOffHandDropChance", "setItemInOffHandDropChance" -> EquipmentSlot.OFF_HAND;
+                default -> throw new IllegalArgumentException(method);
+            };
+            Objects.requireNonNull(slot, "slot");
+            if (method.startsWith("get")) return chances.getOrDefault(slot, 0.085F);
+            float chance = (float) args[args.length - 1];
+            if (!(chance >= 0.0F) || !Float.isFinite(chance)) {
+                throw new IllegalArgumentException("Drop chance must be finite and nonnegative");
+            }
+            chances.put(slot, chance);
+            return null;
+        }
     }
 
     private static boolean editEffect(LivingEntity entity, LivingState data, PotionEffect proposed,

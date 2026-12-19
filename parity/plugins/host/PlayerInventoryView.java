@@ -243,6 +243,7 @@ final class PlayerInventoryView {
     private PlayerInventory view(Player player, LiveHost host, int id) {
         var selection = new Selection();
         var pending = new PendingInventory(id);
+        var dropChances = new EntityAdapterDefaults.DropChances();
         var maxStackSize = new java.util.concurrent.atomic.AtomicInteger(net.minecraft.world.Container.MAX_STACK);
         return (PlayerInventory) Proxy.newProxyInstance(PlayerInventory.class.getClassLoader(),
             new Class<?>[]{PlayerInventory.class, org.bukkit.inventory.EntityEquipment.class},
@@ -364,7 +365,10 @@ final class PlayerInventoryView {
                         throw e.getCause();
                     }
                 }
-                default -> throw new UnsupportedOperationException("Read-only player inventory: " + method);
+                default -> {
+                    if (method.getName().endsWith("DropChance")) yield dropChances.invoke(method.getName(), args);
+                    throw new UnsupportedOperationException("Read-only player inventory: " + method);
+                }
             });
     }
 
@@ -515,7 +519,8 @@ final class PlayerInventoryView {
         doAnswer(call -> setVital(host, player, id, 1, call.<Integer>getArgument(0))).when(player).setFoodLevel(anyInt());
         doAnswer(call -> setVital(host, player, id, 2, call.<Float>getArgument(0))).when(player).setSaturation(anyFloat());
         doAnswer(call -> setVital(host, player, id, 3, call.<Float>getArgument(0))).when(player).setExhaustion(anyFloat());
-        doAnswer(call -> status(id).fallDistance()).when(player).getFallDistance();
+        doAnswer(call -> EntityAdapterDefaults.playerFallDistance(player, status(id).fallDistance()))
+            .when(player).getFallDistance();
         doAnswer(call -> status(id).progress()).when(player).getExp();
         doAnswer(call -> status(id).level()).when(player).getLevel();
         doAnswer(call -> status(id).total()).when(player).getTotalExperience();

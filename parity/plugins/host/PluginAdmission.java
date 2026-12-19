@@ -58,7 +58,7 @@ final class PluginAdmission {
         playerWorld = playerWorld();
     }
 
-    private static Path playerWorld() {
+    static Path playerWorld() {
         String root = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
         if (root == null) {
             String save = System.getenv("RUSTOLIA_PLUGIN_SAVE");
@@ -502,6 +502,7 @@ final class PluginAdmission {
                 }
                 case "isBanned" -> banned(RustApiBridge.AdmissionList.PROFILE, target);
                 case "getPlayerProfile" -> profile(current(target));
+                case "applySkinToPlayerHeadContents" -> InvocationHandler.invokeDefault(proxy, method, args);
                 case "serialize" -> Map.of("UUID", target.uuid().toString());
                 case "equals" -> args[0] instanceof OfflinePlayer other && target.uuid().equals(other.getUniqueId());
                 case "hashCode" -> 97 * 5 + target.uuid().hashCode();
