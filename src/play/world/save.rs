@@ -142,7 +142,7 @@ impl Prepared {
             // the basis for unsaved changes from a previous view.
             return pending;
         }
-        let publication = Arc::new(Snapshot::new(self.data));
+        let publication = Arc::new(Snapshot::new(self.data, self.generated));
         if let Some((copies, digest)) = self.copy {
             let mut copies = copies.lock().unwrap();
             let previous = copies.insert(

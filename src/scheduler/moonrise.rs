@@ -293,7 +293,9 @@ impl MoonriseChunkExecutor {
 
     /// Inspect background jobs using Moonrise's watchdog timing.
     pub fn poll_watchdog(&self, now: Instant) -> Vec<WatchdogReport> {
-        self.shared.watchdog.poll(now, true, false)
+        self.world.upgrade().map_or_else(Vec::new, |world| {
+            world.poll_tick_watchdog(&self.shared.watchdog, now)
+        })
     }
 
     /// Stop accepting work and finish all admitted background jobs.

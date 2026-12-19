@@ -289,6 +289,7 @@ final class PlayerInventoryView {
                         yield pending.snapshot(slot, 1).getItem(slot);
                     }
                     var slot = (EquipmentSlot) args[0];
+                    if (slot == EquipmentSlot.BODY || slot == EquipmentSlot.SADDLE) yield null;
                     if (slot == EquipmentSlot.HAND) {
                         int selected = selection.get(id);
                         yield pending.snapshot(selected, 1).getItem(selected);

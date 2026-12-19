@@ -1,9 +1,26 @@
-# Rustolia
+<div align="center">
+  <img src="https://avatars.githubusercontent.com/u/369698431?v=4" alt="Rustolia Logo" width="160">
 
-Rustolia is a native Rust implementation of the region-threaded [CanvasMC](https://github.com/CraftCanvasMC/Canvas) server for Minecraft Java 26.3 (protocol 777), with an optional JVM sidecar for running Folia and Paper plugins.
+  <h1>Rustolia</h1>
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![bStats](https://bstats.org/signatures/server-implementation/Rustolia.svg)](https://bstats.org/plugin/server-implementation/Rustolia/36076)
+  <p>
+    A native Rust implementation of the region-threaded <a href="https://github.com/CraftCanvasMC/Canvas">CanvasMC</a> server for Minecraft Java 26.3 (protocol 777), with an optional JVM sidecar for running Folia and Paper plugins.
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Rust-000000?logo=rust&logoColor=white" alt="Rust">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="GPL-3.0 License"></a>
+    <a href="https://bstats.org/plugin/server-implementation/Rustolia/36076"><img src="https://bstats.org/signatures/server-implementation/Rustolia.svg" alt="bStats"></a>
+  </p>
+
+  <p>
+    <a href="https://rustolia.org/">Website</a>
+    ·
+    <a href="#quick-start">Quick Start</a>
+    ·
+    <a href="https://github.com/RustoliaMC/Rustolia/issues">Report an Issue</a>
+  </p>
+</div>
 
 ## Quick Start
 
