@@ -1,5 +1,6 @@
 import com.destroystokyo.paper.utils.PaperPluginLogger;
 import com.google.common.io.Closer;
+import io.papermc.paper.datapack.PaperDatapackManager;
 import io.papermc.paper.plugin.bootstrap.BootstrapContext;
 import io.papermc.paper.plugin.bootstrap.PluginBootstrapContextImpl;
 import io.papermc.paper.plugin.bootstrap.PluginProviderContextImpl;
@@ -9,6 +10,7 @@ import io.papermc.paper.plugin.entrypoint.classloader.group.PaperPluginClassLoad
 import io.papermc.paper.plugin.entrypoint.dependency.BootstrapMetaDependencyTree;
 import io.papermc.paper.plugin.entrypoint.dependency.DependencyContextHolder;
 import io.papermc.paper.plugin.entrypoint.dependency.SimpleMetaDependencyTree;
+import io.papermc.paper.plugin.lifecycle.event.registrar.ReloadableRegistrarEvent;
 import io.papermc.paper.plugin.loader.PaperClasspathBuilder;
 import io.papermc.paper.plugin.loader.PluginLoader;
 import io.papermc.paper.plugin.loader.library.impl.JarLibrary;
@@ -28,7 +30,14 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.jar.JarFile;
 import net.kyori.adventure.text.logger.slf4j.ComponentLogger;
+import net.minecraft.core.Registry;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.PackRepository;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.tags.TagLoader;
 import org.bukkit.Bukkit;
+import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.util.ApiVersion;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginLoadOrder;
@@ -300,7 +309,10 @@ final class PluginSet implements AutoCloseable {
             context.lockLifecycleEventRegistration();
             bootstrapProviders.put(candidate, provider);
         }
-        if (commands != null && !bootstrapProviders.isEmpty()) commands.fire(BootstrapContext.class);
+        if (!bootstrapProviders.isEmpty()) {
+            loadBootstrapData((CraftServer) Bukkit.getServer());
+            if (commands != null) commands.fire(BootstrapContext.class);
+        }
         for (var candidate : order) {
             try {
                 var parent = parents.get(candidate);
@@ -324,6 +336,40 @@ final class PluginSet implements AutoCloseable {
         }
     }
 
+    private static void loadBootstrapData(CraftServer server) {
+        var registries = CraftRegistry.getMinecraftRegistry();
+        var packs = bootstrapPackRepository(server);
+        synchronized (packs) {
+            // Paper's repository fires DATAPACK_DISCOVERY with its real registrar.
+            packs.reload(true);
+            var selected = new LinkedHashSet<>(packs.getSelectedIds());
+            selected.addAll(server.getInitialEnabledPacks());
+            selected.removeAll(server.getInitialDisabledPacks());
+            packs.setSelected(selected, false);
+            // The Rust runtime already owns the registry ids by this phase. Paper's tag
+            // loader can still run both TAGS callbacks against the existing holders.
+            // Registry compose and entry-add events belong to registry construction, before freeze.
+            try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, packs.openAllSelected())) {
+                var tags = TagLoader.loadTagsForExistingRegistries(resources, registries,
+                    ReloadableRegistrarEvent.Cause.INITIAL);
+                tags.forEach(Registry.PendingTags::apply);
+            }
+        }
+    }
+
+    private static PackRepository bootstrapPackRepository(CraftServer server) {
+        var repository = server.getServer().getPackRepository();
+        if (repository != null) return repository;
+        // The host binds the repository to Paper's Bukkit manager on its mocked server.
+        try {
+            var field = PaperDatapackManager.class.getDeclaredField("repository");
+            field.setAccessible(true);
+            return (PackRepository) field.get(server.getDatapackManager());
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Could not access Paper's datapack repository", error);
+        }
+    }
+
     void enable(PaperPluginManagerImpl manager, PluginLoadOrder phase) {
         for (var plugin : loaded) {
             if (plugin.getPluginMeta().getLoadOrder() != phase) continue;
@@ -342,6 +388,8 @@ final class PluginSet implements AutoCloseable {
             }).toList();
             manager.addPermissions(permissions);
             try {
+                // PaperPluginInstanceManager fires PluginEnableEvent after onEnable and
+                // PluginDisableEvent before onDisable, while listeners are still registered.
                 manager.enablePlugin(plugin);
             } catch (Throwable error) {
                 Bukkit.getLogger().log(java.util.logging.Level.SEVERE,

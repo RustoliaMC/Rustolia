@@ -20,6 +20,8 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerKickEvent;
+import org.bukkit.event.player.PlayerRegisterChannelEvent;
+import org.bukkit.event.player.PlayerUnregisterChannelEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.messaging.StandardMessenger;
 
@@ -48,8 +50,8 @@ final class PlayerChannels {
     }
 
     void bind(org.bukkit.Server server) {
-        when(server.getMessenger()).thenReturn(messenger);
-        when(server.getServerLinks()).thenReturn(serverLinks);
+        doReturn(messenger).when(server).getMessenger();
+        doReturn(serverLinks).when(server).getServerLinks();
         doAnswer(c -> {
             Plugin plugin = c.getArgument(0);
             String channel = c.getArgument(1);
@@ -58,11 +60,11 @@ final class PlayerChannels {
             for (var player : host.onlinePlayers()) player.sendPluginMessage(plugin, channel, data);
             return null;
         }).when(server).sendPluginMessage(nullable(Plugin.class), nullable(String.class), nullable(byte[].class));
-        when(server.getListeningPluginChannels()).thenAnswer(c -> {
+        doAnswer(c -> {
             var result = new HashSet<String>();
             for (var player : host.onlinePlayers()) result.addAll(player.getListeningPluginChannels());
             return result;
-        });
+        }).when(server).getListeningPluginChannels();
     }
 
     boolean send(int id, int mode, String key, byte[] value) {
@@ -140,8 +142,8 @@ final class PlayerChannels {
                 closed = true;
                 requests.values().forEach(outstanding::addAll);
                 requests.clear();
+                channels.clear();
             }
-            channels.clear();
             for (var request : outstanding) request.cancel(false);
         }
     }
@@ -183,6 +185,11 @@ final class PlayerChannels {
         return incoming(session, connection, connection, action == 237, bytes, length);
     }
 
+    ConfiguringPlayer configuration(int id) {
+        var session = sessions.get(id);
+        return session == null ? null : session.configuring;
+    }
+
     void detach(int id) {
         var session = sessions.remove(id);
         if (session != null) session.close();
@@ -199,8 +206,10 @@ final class PlayerChannels {
             return null;
         }).when(player).sendLinks(nullable(org.bukkit.ServerLinks.class));
         doReturn(session.channels).when(player).channels();
-        doCallRealMethod().when(player).addChannel(anyString());
-        doCallRealMethod().when(player).removeChannel(anyString());
+        doAnswer(c -> changeChannel(player, session, c.getArgument(0), true))
+            .when(player).addChannel(nullable(String.class));
+        doAnswer(c -> changeChannel(player, session, c.getArgument(0), false))
+            .when(player).removeChannel(nullable(String.class));
         doAnswer(c -> { advertise(id); return null; }).when(player).sendSupportedChannels();
         doAnswer(c -> Set.copyOf(session.channels)).when(player).getListeningPluginChannels();
         doAnswer(c -> {
@@ -247,6 +256,31 @@ final class PlayerChannels {
             default -> throw new UnsupportedOperationException(method.toString());
         });
         doReturn(connection).when(player).getConnection();
+    }
+
+    private boolean changeChannel(CraftPlayer player, Session session, String channel, boolean registering) {
+        String name;
+        synchronized (session) {
+            if (session.closed) return false;
+            if (registering) {
+                com.google.common.base.Preconditions.checkState(
+                    io.papermc.paper.connection.PluginMessageBridgeImpl.DISABLE_CHANNEL_LIMIT
+                    || session.channels.size() < io.papermc.paper.connection.PluginMessageBridgeImpl.CHANNEL_LIMIT,
+                    "Cannot register channel. Too many channels registered!");
+            }
+            name = StandardMessenger.validateAndCorrectChannel(channel);
+            if (registering) {
+                if (!session.channels.add(name)) return false;
+            } else if (!session.channels.remove(name)) {
+                return false;
+            }
+        }
+        if (registering && PaperExtraEvents.listening(PlayerRegisterChannelEvent.getHandlerList())) {
+            host.manager.callEvent(new PlayerRegisterChannelEvent(player, name));
+        } else if (!registering && PaperExtraEvents.listening(PlayerUnregisterChannelEvent.getHandlerList())) {
+            host.manager.callEvent(new PlayerUnregisterChannelEvent(player, name));
+        }
+        return true;
     }
 
     boolean dispatch(Player player, int action, byte[] bytes, int length) {

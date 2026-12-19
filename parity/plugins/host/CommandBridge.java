@@ -116,11 +116,11 @@ final class CommandBridge {
     }
 
     void bind(Server server) {
-        when(server.getCommandMap()).thenReturn(map);
-        when(server.getPluginCommand(anyString())).thenAnswer(call -> {
+        doReturn(map).when(server).getCommandMap();
+        doAnswer(call -> {
             Command command = command(call.getArgument(0));
             return command instanceof PluginCommand plugin ? plugin : null;
-        });
+        }).when(server).getPluginCommand(anyString());
     }
 
     private Command command(String label) {
@@ -452,8 +452,6 @@ final class CommandBridge {
             if (!host.ownsEntity(player)) throw new IllegalStateException("Dispatching command async");
         } else if (rawSender instanceof ConsoleCommandSender || rawSender instanceof RemoteConsoleCommandSender) {
             if (!Bukkit.isGlobalTickThread()) throw new IllegalStateException("Dispatching command async");
-        } else {
-            throw new UnsupportedOperationException("Dispatching command for " + rawSender);
         }
 
         var previousEvent = host.enterEvent(true);
@@ -463,14 +461,21 @@ final class CommandBridge {
                 if (!event.callEvent()) return true;
                 commandLine = event.getCommand();
             }
-            String body = commandLine.stripLeading();
+            String body = StringUtils.normalizeSpace(commandLine);
             if (body.startsWith("/")) body = body.substring(1).stripLeading();
-            var command = registeredCommand(body);
-            if (command == null) {
-                body = StringUtils.normalizeSpace(body);
-                command = registeredCommand(body);
+            if (body.isEmpty()) return false;
+            var target = command(body.split(" ", 2)[0]);
+            if (target == null || target instanceof PluginIdentifiableCommand owned
+                    && (owned.getPlugin() == null || !owned.getPlugin().isEnabled())) return false;
+            try {
+                if (!(target instanceof PluginCommand) && !brigadier.owns(target) && isPluginCommand(target)
+                        && !target.testPermission(rawSender)) return true;
+                return map.dispatch(rawSender, body);
+            } catch (CommandException error) {
+                logCommandFailure(target, error);
+                rawSender.sendMessage("An internal error occurred while attempting to perform this command");
+                return true;
             }
-            return command != null && execute(rawSender, body, command);
         } finally {
             host.leaveEvent(previousEvent);
         }

@@ -108,9 +108,17 @@ final class PaperBrigadierCommands extends PaperCommands {
         Location location;
         if (entity != null) location = entity.getLocation();
         else if (callee instanceof org.bukkit.command.BlockCommandSender block) location = block.getBlock().getLocation();
-        else location = Bukkit.getWorlds().stream().findFirst()
-            .map(org.bukkit.World::getSpawnLocation).orElseGet(() -> new Location(null, 0, 0, 0));
+        else location = overworldSpawn();
         return new Source(sender, entity, location);
+    }
+
+    private static Location overworldSpawn() {
+        var worlds = Bukkit.getWorlds();
+        if (worlds.isEmpty()) return new Location(null, 0, 0, 0);
+        for (var world : worlds) {
+            if (world.getEnvironment() == org.bukkit.World.Environment.NORMAL) return world.getSpawnLocation();
+        }
+        return worlds.getFirst().getSpawnLocation();
     }
 
     private static String input(String label, String[] args) {
