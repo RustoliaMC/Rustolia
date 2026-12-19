@@ -17,17 +17,26 @@ import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
 import net.bytebuddy.dynamic.scaffold.subclass.ConstructorStrategy;
@@ -38,14 +47,18 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.ParticleStatus;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.ChatVisiblity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelAccessor;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
@@ -63,8 +76,16 @@ import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlock;
-import org.bukkit.craftbukkit.util.CraftNamespacedKey;
+import org.bukkit.craftbukkit.entity.CraftEntity;
+import org.bukkit.craftbukkit.entity.CraftHumanEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.metadata.BlockMetadataStore;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry;
+import org.bukkit.craftbukkit.util.CraftNamespacedKey;
+import org.bukkit.entity.EntityType;
+import org.bukkit.permissions.PermissibleBase;
+import org.bukkit.permissions.Permission;
 import org.objenesis.ObjenesisStd;
 import org.spigotmc.SpigotWorldConfig;
 
@@ -74,9 +95,40 @@ import static org.mockito.Mockito.*;
 final class CraftHandles {
     private CraftHandles() {}
 
+    private static final CraftPersistentDataTypeRegistry ENTITY_DATA_TYPES = entityDataTypes();
+
+    private static CraftPersistentDataTypeRegistry entityDataTypes() {
+        try {
+            return (CraftPersistentDataTypeRegistry) field(CraftEntity.class, "DATA_TYPE_REGISTRY").get(null);
+        } catch (ReflectiveOperationException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
+
     static CraftPlayer player(int id, GameProfile profile) {
         var player = mock(CraftPlayer.class, withSettings().stubOnly());
         var handle = mock(ServerPlayer.class, withSettings().stubOnly());
+        var server = Bukkit.getServer();
+        if (server instanceof CraftServer craftServer) {
+            bindField(CraftEntity.class, player, "server", craftServer);
+            bindField(ServerPlayer.class, handle, "server", craftServer.getServer());
+        }
+        bindField(CraftEntity.class, player, "entity", handle);
+        bindField(CraftEntity.class, player, "entityType", EntityType.PLAYER);
+        bindField(CraftEntity.class, player, "additionalAlliedRules", new ConcurrentHashMap<>());
+        bindField(CraftEntity.class, player, "persistentDataContainer", new CraftPersistentDataContainer(ENTITY_DATA_TYPES));
+        bindField(CraftPlayer.class, player, "activeBossBars", Collections.newSetFromMap(new ConcurrentHashMap<>()));
+        bindField(CraftPlayer.class, player, "invertedVisibilityEntities", new HashMap<>());
+        bindField(CraftPlayer.class, player, "unlistedEntities", new HashSet<>());
+        handle.language = "en_us";
+        handle.adventure$locale = Locale.US;
+        handle.particleStatus = ParticleStatus.ALL;
+        bindField(ServerPlayer.class, handle, "chatVisibility", ChatVisiblity.FULL);
+        bindField(Entity.class, handle, "id", id);
+        bindField(Entity.class, handle, "uuid", profile.id());
+        bindField(Entity.class, handle, "stringUUID", profile.id().toString());
+        doCallRealMethod().when(handle).getStringUUID();
+        doCallRealMethod().when(handle).getChatVisibility();
         when(handle.getBukkitEntity()).thenReturn(player);
         when(handle.getId()).thenReturn(id);
         when(handle.getUUID()).thenReturn(profile.id());
@@ -85,14 +137,21 @@ final class CraftHandles {
         when(handle.level()).thenAnswer(call ->
             player.getWorld() instanceof CraftWorld world ? world.getHandle() : null);
         when(player.getHandle()).thenReturn(handle);
-        when(player.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
+        when(player.getServer()).thenReturn(server);
         when(player.getEntityId()).thenReturn(id);
         when(player.getName()).thenReturn(profile.name());
         when(player.getUniqueId()).thenReturn(profile.id());
         when(player.getPlayer()).thenReturn(player);
+        doCallRealMethod().when(player).getType();
+        doCallRealMethod().when(player).getPersistentDataContainer();
+        doCallRealMethod().when(player).getLocale();
+        doCallRealMethod().when(player).locale();
         if (Bukkit.getServer() != null && Bukkit.getPluginManager() != null) {
-            bindField(org.bukkit.craftbukkit.entity.CraftHumanEntity.class, player, "perm",
-                new org.bukkit.permissions.PermissibleBase(player));
+            bindField(CraftHumanEntity.class, player, "perm", new PermissibleBase(player));
+            doCallRealMethod().when(player).hasPermission(anyString());
+            doCallRealMethod().when(player).hasPermission(any(Permission.class));
+            doCallRealMethod().when(player).isPermissionSet(anyString());
+            doCallRealMethod().when(player).isPermissionSet(any(Permission.class));
         }
         return player;
     }
@@ -137,7 +196,7 @@ final class CraftHandles {
     }
 
     static CraftWorld world(InvocationHandler dispatch) {
-        return mock(CraftWorld.class, withSettings().stubOnly().defaultAnswer(call -> {
+        var world = mock(CraftWorld.class, withSettings().stubOnly().defaultAnswer(call -> {
             var method = call.getMethod();
             if (method.getParameterCount() == 0
                 && (method.getName().equals("toString") || method.getName().equals("getHandle"))) {
@@ -155,9 +214,20 @@ final class CraftHandles {
             if (call.getMethod().isDefault()) return call.callRealMethod();
             return worldDefault(method).bindTo(call.getMock()).invokeWithArguments(args);
         }));
+        if (Bukkit.getServer() instanceof CraftServer server) {
+            bindField(CraftWorld.class, world, "server", server);
+        }
+        bindField(CraftWorld.class, world, "key", world.getKey());
+        bindField(CraftWorld.class, world, "environment", world.getEnvironment());
+        bindField(CraftWorld.class, world, "populators", new ArrayList<>());
+        bindField(CraftWorld.class, world, "blockMetadata", new BlockMetadataStore(world));
+        doCallRealMethod().when(world).getPopulators();
+        doCallRealMethod().when(world).getBlockMetadata();
+        return world;
     }
 
-    static ServerLevel level(CraftWorld world, Function<BlockPos, BlockState> block) {
+    static ServerLevel level(CraftWorld world, Function<BlockPos, BlockState> block,
+                             BooleanSupplier worldAvailable, Supplier<org.bukkit.WorldBorder> liveBorder) {
         ResourceKey<Level> dimension = switch (world.getEnvironment()) {
             case NORMAL -> Level.OVERWORLD;
             case NETHER -> Level.NETHER;
@@ -168,9 +238,14 @@ final class CraftHandles {
         var minY = world.getMinHeight();
         // Canvas 26.3 uses an inclusive maximum, Bukkit uses an exclusive maximum.
         var maxY = world.getMaxHeight() - 1;
-        var random = RandomSource.createThreadSafe();
+        var random = RandomSource.create();
+        var registries = CraftRegistry.getMinecraftRegistry();
+        var dimensionType = registries == null ? null
+            : registries.lookup(Registries.DIMENSION_TYPE).flatMap(registry -> registry.get(typeKey)).orElse(null);
+        var server = Bukkit.getServer() instanceof CraftServer craftServer ? craftServer.getServer() : null;
         var lootConfig = lootConfiguration(dimension);
         var regionAccess = new LevelRegionAccess(world, dimension);
+        var border = worldBorder(worldAvailable.getAsBoolean() ? liveBorder.get() : null);
         var data = mock(io.papermc.paper.world.saveddata.PaperLevelOverrides.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getLevelName" -> world.getName();
             case "isHardcore" -> world.isHardcore();
@@ -192,7 +267,7 @@ final class CraftHandles {
         // below can run, and no method executes against a real NMS level.
         var handle = mock(ServerLevel.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getWorld" -> world;
-            case "getServer" -> ((CraftServer) Bukkit.getServer()).getServer();
+            case "getServer" -> server;
             case "isClientSide", "isDebug" -> false;
             case "getRandom" -> random;
             case "paperConfig" -> lootConfig;
@@ -225,14 +300,20 @@ final class CraftHandles {
             case "getMaxSectionY" -> maxY >> 4;
             case "getSectionsCount" -> (maxY >> 4) - (minY >> 4) + 1;
             case "getSeed" -> world.getSeed();
-            case "getBiomeManager" -> regionAccess.biomeManager();
+            case "getBiomeManager" -> regionAccess.biomeManager((ServerLevel) call.getMock(), true);
             case "getGameTime" -> world.getGameTime();
             case "getDayTime", "getDefaultClockTime" -> world.getFullTime();
             case "isRaining" -> world.hasStorm();
             case "isThundering" -> world.isThundering();
             case "getSharedSpawnPos" -> respawn(world, dimension).pos();
             case "getRespawnData" -> respawn(world, dimension);
-            case "getWorldBorder" -> worldBorder(world);
+            case "getWorldBorder" -> {
+                var current = liveBorder.get();
+                if (current == null) yield border;
+                var snapshot = worldBorder(current);
+                LEVEL_WORLD_BORDER.setVolatile((ServerLevel) call.getMock(), snapshot);
+                yield snapshot;
+            }
             case "players" -> world.getPlayers().stream().map(player -> ((CraftPlayer) player).getHandle()).toList();
             case "getBlockState" -> {
                 var state = block.apply(call.getArgument(0));
@@ -271,7 +352,27 @@ final class CraftHandles {
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
         bindField(ServerLevel.class, handle, "serverLevelData", data);
+        bindField(ServerLevel.class, handle, "server", server);
+        bindField(ServerLevel.class, handle, "chunkSource", chunks);
+        bindField(ServerLevel.class, handle, "chunkTaskScheduler", regionAccess.scheduler());
+        bindField(Level.class, handle, "dimension", dimension);
+        bindField(Level.class, handle, "world", world);
+        bindField(Level.class, handle, "isClientSide", false);
+        bindField(Level.class, handle, "random", random);
+        bindField(Level.class, handle, "levelData", data);
+        if (registries != null) {
+            bindField(Level.class, handle, "registryAccess", registries);
+            if (dimensionType != null) bindField(Level.class, handle, "dimensionTypeRegistration", dimensionType);
+            if (worldAvailable.getAsBoolean() && registries.lookup(Registries.BIOME).isPresent()) {
+                regionAccess.biomeManager(handle, false);
+            }
+        }
+        LEVEL_WORLD_BORDER.setVolatile(handle, border);
         bindField(ServerChunkCache.class, chunks, "chunkMap", chunkMap);
+        if (Bukkit.getServer() instanceof CraftServer craftServer) {
+            bindField(CraftWorld.class, world, "server", craftServer);
+        }
+        bindField(CraftWorld.class, world, "world", handle);
         return handle;
     }
 
@@ -290,12 +391,16 @@ final class CraftHandles {
 
     private static void bindField(Class<?> owner, Object target, String name, Object value) {
         try {
-            var field = owner.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(target, value);
+            field(owner, name).set(target, value);
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException("Could not bind " + owner.getSimpleName() + "." + name, error);
         }
+    }
+
+    private static Field field(Class<?> owner, String name) throws NoSuchFieldException {
+        var field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
     }
 
     private static final class RegionExecutors {
@@ -325,10 +430,19 @@ final class CraftHandles {
             this.dimension = dimension;
         }
 
-        synchronized BiomeManager biomeManager() {
+        synchronized BiomeManager biomeManager(ServerLevel level, boolean requireSeed) {
             if (biomeManager == null) {
+                long seed;
+                try {
+                    seed = world.getSeed();
+                } catch (IllegalStateException | UnsupportedOperationException unavailable) {
+                    // Seed metadata may arrive after the level handle is exposed.
+                    if (requireSeed) throw unavailable;
+                    return null;
+                }
                 var plains = CraftRegistry.getMinecraftRegistry(Registries.BIOME).getOrThrow(Biomes.PLAINS);
-                biomeManager = new BiomeManager((x, y, z) -> plains, BiomeManager.obfuscateSeed(world.getSeed()));
+                biomeManager = new BiomeManager((x, y, z) -> plains, BiomeManager.obfuscateSeed(seed));
+                bindField(Level.class, level, "biomeManager", biomeManager);
             }
             return biomeManager;
         }
@@ -481,8 +595,12 @@ final class CraftHandles {
     }
 
     // A detached snapshot has no listeners, level, or native write path.
-    private static WorldBorder worldBorder(CraftWorld world) {
-        var live = world.getWorldBorder();
+    private static WorldBorder worldBorder(org.bukkit.WorldBorder live) {
+        if (live == null) {
+            var border = new WorldBorder();
+            border.applyInitialSettings(0);
+            return border;
+        }
         var center = live.getCenter();
         var border = new WorldBorder(new WorldBorder.Settings(center.getX(), center.getZ(),
             live.getDamageAmount(), live.getDamageBuffer(), live.getWarningDistance(), live.getWarningTimeTicks(),
@@ -493,8 +611,56 @@ final class CraftHandles {
 
     // Mockito reserves equals/hashCode for identity. Generate one subclass per
     // coordinate type so value equality and all other calls reach the handler.
-    static final Function<InvocationHandler, CraftChunk> CHUNK = factory(CraftChunk.class);
-    static final Function<InvocationHandler, CraftBlock> BLOCK = factory(CraftBlock.class);
+    private static final Function<InvocationHandler, CraftChunk> CHUNK = factory(CraftChunk.class);
+    private static final Function<InvocationHandler, CraftBlock> BLOCK = factory(CraftBlock.class);
+    private static final MethodHandle CHUNK_X = finalFieldSetter(CraftChunk.class, "x");
+    private static final MethodHandle CHUNK_Z = finalFieldSetter(CraftChunk.class, "z");
+    private static final MethodHandle CHUNK_LEVEL = finalFieldSetter(CraftChunk.class, "level");
+    private static final MethodHandle BLOCK_POSITION = finalFieldSetter(CraftBlock.class, "position");
+    private static final MethodHandle BLOCK_LEVEL = finalFieldSetter(CraftBlock.class, "level");
+    private static final VarHandle LEVEL_WORLD_BORDER;
+
+    static {
+        try {
+            LEVEL_WORLD_BORDER = MethodHandles.privateLookupIn(ServerLevel.class, MethodHandles.lookup())
+                .findVarHandle(ServerLevel.class, "worldBorder", WorldBorder.class);
+        } catch (ReflectiveOperationException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
+
+    // VarHandles for final fields are read-only. Cache typed setters so the
+    // coordinate factories can initialize skipped fields without boxing.
+    private static MethodHandle finalFieldSetter(Class<?> owner, String name) {
+        try {
+            return MethodHandles.lookup().unreflectSetter(field(owner, name));
+        } catch (ReflectiveOperationException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
+
+    static CraftChunk chunk(int x, int z, ServerLevel level, InvocationHandler dispatch) {
+        var chunk = CHUNK.apply(dispatch);
+        try {
+            CHUNK_X.invokeExact(chunk, x);
+            CHUNK_Z.invokeExact(chunk, z);
+            CHUNK_LEVEL.invokeExact(chunk, level);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Could not initialize CraftChunk fields", error);
+        }
+        return chunk;
+    }
+
+    static CraftBlock block(BlockPos pos, ServerLevel level, InvocationHandler dispatch) {
+        var block = BLOCK.apply(dispatch);
+        try {
+            BLOCK_POSITION.invokeExact(block, pos);
+            BLOCK_LEVEL.invokeExact(block, (LevelAccessor) level);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Could not initialize CraftBlock fields", error);
+        }
+        return block;
+    }
 
     private static <T> Function<InvocationHandler, T> factory(Class<T> type) {
         try {

@@ -1,5 +1,6 @@
 import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.MapMaker;
 import com.google.common.net.InetAddresses;
 import io.papermc.paper.ban.BanListType;
 import java.io.IOException;
@@ -46,6 +47,7 @@ final class PluginAdmission {
     private final LiveHost host;
     private final java.util.concurrent.ConcurrentHashMap<Integer, org.bukkit.craftbukkit.entity.CraftPlayer> loginPlayers =
         new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Player, Boolean> boundPlayers = new MapMaker().weakKeys().makeMap();
     private final Path playerWorld;
     private final Map<String, Identity> cachedNames = new ConcurrentHashMap<>();
     private final Map<UUID, Long> firstJoins = new ConcurrentHashMap<>();
@@ -156,18 +158,19 @@ final class PluginAdmission {
         cachedNames.put(player.getName().toLowerCase(Locale.ROOT), new Identity(id, player.getName()));
         firstJoins.putIfAbsent(id, joined);
         lastSeen.put(id, joined);
-        when(player.getFirstPlayed()).thenAnswer(call -> firstPlayed(id));
-        when(player.getLastLogin()).thenReturn(joined);
-        when(player.getLastSeen()).thenAnswer(call -> lastSeen.getOrDefault(id, joined));
-        when(player.getLastDeathLocation()).thenAnswer(call -> deathLocation(id));
-        when(player.getRespawnLocationAsync(anyBoolean())).thenAnswer(call ->
-            CompletableFuture.completedFuture(Optional.ofNullable(player.getRespawnLocation(call.getArgument(0)))));
-        when(player.ban(nullable(String.class), nullable(Date.class), nullable(String.class)))
-            .thenAnswer(call -> player.ban(call.getArgument(0), call.<Date>getArgument(1), call.getArgument(2), false));
-        when(player.ban(nullable(String.class), nullable(Instant.class), nullable(String.class)))
-            .thenAnswer(call -> player.ban(call.getArgument(0), call.<Instant>getArgument(1), call.getArgument(2), false));
-        when(player.ban(nullable(String.class), nullable(Duration.class), nullable(String.class)))
-            .thenAnswer(call -> player.ban(call.getArgument(0), call.<Duration>getArgument(1), call.getArgument(2), false));
+        doAnswer(call -> firstPlayed(id)).when(player).getFirstPlayed();
+        doReturn(joined).when(player).getLastLogin();
+        doAnswer(call -> lastSeen.getOrDefault(id, joined)).when(player).getLastSeen();
+        doAnswer(call -> deathLocation(id)).when(player).getLastDeathLocation();
+        doAnswer(call -> CompletableFuture.completedFuture(
+            Optional.ofNullable(player.getRespawnLocation(call.getArgument(0)))))
+            .when(player).getRespawnLocationAsync(anyBoolean());
+        doAnswer(call -> player.ban(call.getArgument(0), call.<Date>getArgument(1), call.getArgument(2), false))
+            .when(player).ban(nullable(String.class), nullable(Date.class), nullable(String.class));
+        doAnswer(call -> player.ban(call.getArgument(0), call.<Instant>getArgument(1), call.getArgument(2), false))
+            .when(player).ban(nullable(String.class), nullable(Instant.class), nullable(String.class));
+        doAnswer(call -> player.ban(call.getArgument(0), call.<Duration>getArgument(1), call.getArgument(2), false))
+            .when(player).ban(nullable(String.class), nullable(Duration.class), nullable(String.class));
         org.mockito.stubbing.Answer<BanEntry<?>> profileBan = call -> {
             var ban = profileBan(current(new Identity(id, player.getName())), call.getArguments());
             if (call.<Boolean>getArgument(3)) player.kickPlayer(call.getArgument(0));
@@ -329,16 +332,21 @@ final class PluginAdmission {
     }
 
     void bindPlayer(Player player) {
-        var target = new Identity(player.getUniqueId(), player.getName());
-        when(player.hasPlayedBefore()).thenAnswer(call -> player.isOnline() || savedLastPlayed(target.uuid()) != null);
-        when(player.getLastPlayed()).thenAnswer(call -> lastPlayed(target.uuid(), player.isOnline()));
-        when(player.isWhitelisted()).thenAnswer(call -> whitelisted(target));
-        doAnswer(call -> {
-            setWhitelisted(target, call.getArgument(0));
-            return null;
-        }).when(player).setWhitelisted(anyBoolean());
-        when(player.isBanned()).thenAnswer(call -> banned(RustApiBridge.AdmissionList.PROFILE, target));
-        when(player.getPlayerProfile()).thenAnswer(call -> profile(target));
+        synchronized (player) {
+            if (boundPlayers.containsKey(player)) return;
+            var target = new Identity(player.getUniqueId(), player.getName());
+            doAnswer(call -> player.isOnline() || savedLastPlayed(target.uuid()) != null)
+                .when(player).hasPlayedBefore();
+            doAnswer(call -> lastPlayed(target.uuid(), player.isOnline())).when(player).getLastPlayed();
+            doAnswer(call -> whitelisted(target)).when(player).isWhitelisted();
+            doAnswer(call -> {
+                setWhitelisted(target, call.getArgument(0));
+                return null;
+            }).when(player).setWhitelisted(anyBoolean());
+            doAnswer(call -> banned(RustApiBridge.AdmissionList.PROFILE, target)).when(player).isBanned();
+            doAnswer(call -> profile(target)).when(player).getPlayerProfile();
+            boundPlayers.put(player, true);
+        }
     }
 
     static io.papermc.paper.connection.PlayerLoginConnection loginConnection(CraftPlayerProfile profile,
@@ -361,14 +369,14 @@ final class PluginAdmission {
     Player loginPlayer(int id, CraftPlayerProfile profile, InetSocketAddress remote,
             InetSocketAddress virtualHost, org.bukkit.World world) {
         var player = CraftHandles.player(id, profile.buildGameProfile());
-        when(player.isConnected()).thenAnswer(call -> host.scheduler.findEntity(profile.getId()) == id);
-        when(player.getAddress()).thenReturn(remote);
-        when(player.getSocketAddress()).thenReturn(remote);
-        when(player.getVirtualHost()).thenReturn(virtualHost);
-        when(player.getWorld()).thenReturn(world);
-        when(player.getScheduler()).thenReturn(host.scheduler.entity(id));
+        doAnswer(call -> host.scheduler.findEntity(profile.getId()) == id).when(player).isConnected();
+        doReturn(remote).when(player).getAddress();
+        doReturn(remote).when(player).getSocketAddress();
+        doReturn(virtualHost).when(player).getVirtualHost();
+        doReturn(world).when(player).getWorld();
+        doReturn(host.scheduler.entity(id)).when(player).getScheduler();
         bindPlayer(player);
-        when(player.getPlayerProfile()).thenReturn(profile);
+        doReturn(profile).when(player).getPlayerProfile();
         host.commands.operators.attach(player, id, profile.getId());
         org.mockito.stubbing.Answer<Object> query = call -> {
             host.commands.operators.refresh(player);
@@ -390,7 +398,13 @@ final class PluginAdmission {
     }
 
     org.bukkit.craftbukkit.entity.CraftPlayer takeLoginPlayer(int id) {
-        return loginPlayers.remove(id);
+        var player = loginPlayers.remove(id);
+        if (player != null) {
+            // Restore the profile view used by joined players.
+            var target = new Identity(player.getUniqueId(), player.getName());
+            doAnswer(call -> profile(target)).when(player).getPlayerProfile();
+        }
+        return player;
     }
 
     void discardLoginPlayer(int id) {

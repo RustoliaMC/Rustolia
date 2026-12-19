@@ -142,7 +142,7 @@ final class RustWorld {
     }
     private final AtomicInteger ticketCleanups = new AtomicInteger();
     final World world;
-    private net.minecraft.server.level.ServerLevel levelHandle;
+    private volatile net.minecraft.server.level.ServerLevel levelHandle;
     RuleBridge rules;
     ViewDistances distances;
     ServerLimits limits;
@@ -310,7 +310,7 @@ final class RustWorld {
             case "getVoidDamageMinBuildHeightOffset" -> voidDamageOffset;
             case "setVoidDamageMinBuildHeightOffset" -> { voidDamageOffset = (double) args[0]; yield null; }
             case "getGenerator", "getBiomeProvider", "getRaid", "getEnderDragonBattle" -> null;
-            case "getPopulators", "getRaids", "getStructures" -> List.of();
+            case "getRaids", "getStructures" -> List.of();
             case "save" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 if (regionizer != null) {
@@ -1641,7 +1641,7 @@ final class RustWorld {
     }
 
     private Chunk chunkView(int x, int z) {
-        return CraftHandles.CHUNK.apply((proxy, method, args) -> switch (method.getName()) {
+        return CraftHandles.chunk(x, z, levelHandle, (proxy, method, args) -> switch (method.getName()) {
             case "hashCode" -> (31 * world.hashCode() + x) * 31 + z;
             case "equals" -> proxy == args[0] || args[0] instanceof Chunk other
                 && other.getWorld() == world && other.getX() == x && other.getZ() == z;
@@ -1851,9 +1851,11 @@ final class RustWorld {
     @SuppressWarnings("removal")
     private Block block(int x, int y, int z) {
         var pos = new BlockPos(x, y, z);
-        return CraftHandles.BLOCK.apply((proxy, method, args) -> switch (method.getName()) {
+        var level = levelHandle;
+        return CraftHandles.block(pos, level, (proxy, method, args) -> switch (method.getName()) {
             case "toString" -> "CraftBlock{pos=" + pos + "}";
             case "getPosition" -> pos;
+            case "getLevel" -> level;
             case "getBlockState", "getNMS" -> read(x, y, z);
             case "getCraftWorld" -> world;
             case "equals" -> proxy == args[0] || args[0] instanceof Block other && world.equals(other.getWorld())
@@ -2128,7 +2130,10 @@ final class RustWorld {
     }
 
     private synchronized net.minecraft.server.level.ServerLevel levelHandle(org.bukkit.craftbukkit.CraftWorld craft) {
-        if (levelHandle == null) levelHandle = CraftHandles.level(craft, this::loadedBlockState);
+        if (levelHandle == null) {
+            levelHandle = CraftHandles.level(craft, this::loadedBlockState,
+                () -> !live || mounted != null && mounted.level(dimension) == this, () -> border);
+        }
         return levelHandle;
     }
 
