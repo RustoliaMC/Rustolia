@@ -90,6 +90,10 @@ final class CraftHandles {
         when(player.getName()).thenReturn(profile.name());
         when(player.getUniqueId()).thenReturn(profile.id());
         when(player.getPlayer()).thenReturn(player);
+        if (Bukkit.getServer() != null && Bukkit.getPluginManager() != null) {
+            bindField(org.bukkit.craftbukkit.entity.CraftHumanEntity.class, player, "perm",
+                new org.bukkit.permissions.PermissibleBase(player));
+        }
         return player;
     }
 
