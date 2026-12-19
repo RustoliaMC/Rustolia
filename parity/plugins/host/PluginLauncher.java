@@ -626,6 +626,7 @@ public final class PluginLauncher extends LiveHost {
                     // Preserve a concise failure even during JVM shutdown.
                     Bootstrap.realStdoutPrintln("RUSTOLIA FAILED " + error);
                     error.printStackTrace(System.err);
+                    writeCrashLog(error);
                     fatal = error;
                 }
                 if (fatal == null) {
@@ -646,6 +647,28 @@ public final class PluginLauncher extends LiveHost {
         String workspace = System.getProperty("rustolia.probe.admissionWorkspace");
         if (workspace != null && "1".equals(System.getProperty("rustolia.probe.configFlags"))) {
             LiveApiProbe.runConfiguredAdmission(args, Path.of(workspace));
+        }
+    }
+
+    private static void writeCrashLog(Throwable error) {
+        var logs = Path.of("logs");
+        if (!java.nio.file.Files.isDirectory(logs)) return;
+        var out = new java.io.StringWriter();
+        out.write("[" + java.time.Instant.now() + "] RUSTOLIA FAILED " + error + System.lineSeparator());
+        error.printStackTrace(new java.io.PrintWriter(out));
+        var report = out.toString();
+        try {
+            java.nio.file.Files.writeString(logs.resolve("crash-latest.log"), report, StandardCharsets.UTF_8);
+        } catch (IOException ignored) {
+        }
+        try {
+            java.nio.file.Files.writeString(
+                logs.resolve("latest.log"),
+                report,
+                StandardCharsets.UTF_8,
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.APPEND);
+        } catch (IOException ignored) {
         }
     }
 }

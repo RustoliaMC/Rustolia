@@ -576,7 +576,9 @@ impl<T, R: Read> JsonEventLogReader<T, R> {
 const LATEST_LOG: &str = "latest.log";
 
 static SERVER_LOG: OnceLock<Mutex<ServerLogWriter>> = OnceLock::new();
+static SERVER_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static SERVER_LOG_FAILED: AtomicBool = AtomicBool::new(false);
+static PANIC_HOOK_INSTALLED: std::sync::Once = std::sync::Once::new();
 
 /// Persists console output to `logs/latest.log`. The previous run's log (or
 /// the previous day's, on a date rollover) is compressed to
@@ -726,9 +728,64 @@ pub fn init_server_log(root: &Path) -> io::Result<()> {
     if SERVER_LOG.get().is_some() {
         return Ok(());
     }
-    let writer = ServerLogWriter::open(root.join("logs"))?;
+    let dir = root.join("logs");
+    let writer = ServerLogWriter::open(&dir)?;
+    let _ = SERVER_LOG_DIR.set(dir);
     let _ = SERVER_LOG.set(Mutex::new(writer));
+    install_panic_hook();
     Ok(())
+}
+
+fn format_panic_report(thread: &str, location: Option<(&str, u32, u32)>, payload: &str) -> String {
+    let where_str = match location {
+        Some((file, line, col)) => format!("{file}:{line}:{col}"),
+        None => "<unknown>".to_owned(),
+    };
+    let backtrace = std::backtrace::Backtrace::force_capture();
+    format!("[FATAL] Rust panic on thread '{thread}' at {where_str}: {payload}\n{backtrace}")
+}
+
+fn write_panic_files(dir: &Path, report: &str) {
+    let _ = fs::write(dir.join("crash-latest.log"), report);
+    if let Some(writer) = SERVER_LOG.get()
+        && let Ok(mut guard) = writer.try_lock()
+    {
+        let _ = guard.write_line(report);
+    } else if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LATEST_LOG))
+    {
+        let _ = writeln!(file, "{report}");
+        let _ = file.flush();
+    }
+}
+
+/// Install a process panic hook that records Rust panics with backtraces to
+/// `<logs>/crash-latest.log` and `logs/latest.log` when server logging is active.
+pub fn install_panic_hook() {
+    PANIC_HOOK_INSTALLED.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(dir) = SERVER_LOG_DIR.get() {
+                let thread = std::thread::current();
+                let name = thread.name().unwrap_or("<unnamed>");
+                let location = info
+                    .location()
+                    .map(|loc| (loc.file(), loc.line(), loc.column()));
+                let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                    (*s).to_owned()
+                } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                    s.clone()
+                } else {
+                    "non-string panic payload".to_owned()
+                };
+                let report = format_panic_report(name, location, &payload);
+                write_panic_files(dir, &report);
+            }
+            previous(info);
+        }));
+    });
 }
 
 /// Append a line to `logs/latest.log` when the log is active. Never panics
@@ -826,6 +883,20 @@ mod server_log_tests {
         MultiGzDecoder::new(File::open(root.path().join("1970-01-01-1.log.gz"))?)
             .read_to_string(&mut decoded)?;
         assert!(decoded.starts_with("[01:01:01] first\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn panic_report_persists_crash_and_latest_logs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let report = format_panic_report("region-1", Some(("src/play.rs", 42, 7)), "boom");
+        assert!(report.contains("region-1"));
+        assert!(report.contains("src/play.rs:42:7"));
+        assert!(report.contains("boom"));
+        write_panic_files(root.path(), &report);
+        assert_eq!(fs::read_to_string(root.path().join("crash-latest.log"))?, report);
+        let latest = fs::read_to_string(root.path().join(LATEST_LOG))?;
+        assert!(latest.contains("src/play.rs:42:7"));
         Ok(())
     }
 }
