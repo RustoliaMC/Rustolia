@@ -15,17 +15,60 @@ import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
 import net.minecraft.network.protocol.game.GameProtocols;
 import static java.lang.foreign.ValueLayout.*;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 import java.util.LinkedHashSet;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.SequencedCollection;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
+import com.destroystokyo.paper.ClientOption;
+import com.destroystokyo.paper.profile.PlayerProfile;
+import io.papermc.paper.entity.LookAnchor;
+import io.papermc.paper.entity.PlayerPostEffects;
+import io.papermc.paper.math.Position;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.object.ObjectContents;
+import net.kyori.adventure.text.object.PlayerHeadObjectContents;
+import net.kyori.adventure.util.TriState;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
+import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
+import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
+import net.minecraft.network.protocol.game.ClientboundOpenBookPacket;
+import net.minecraft.network.protocol.game.ClientboundOpenSignEditorPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerLookAtPacket;
+import net.minecraft.network.protocol.game.ClientboundSetHealthPacket;
+import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.level.block.entity.SignTextSlot;
+import net.minecraft.world.level.saveddata.maps.MapDecoration;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData.MapPatch;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.block.Sign;
+import org.bukkit.block.sign.Side;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.map.CraftMapCursor;
+import org.bukkit.craftbukkit.map.CraftMapView;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.Item;
 import org.bukkit.entity.EnderPearl;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Pose;
+import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
@@ -37,6 +80,8 @@ import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.InventoryView;
+import org.bukkit.map.MapView;
 import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -149,10 +194,10 @@ final class LiveGame extends LiveHost {
             doReturn(Component.text(name)).when(player).displayName();
             doReturn(name).when(player).getDisplayName();
             bindMovement(this, player);
-            attachPlayerMethods(this, player);
             var admission = new PluginAdmission(this);
             admission.bindPlayer(player);
             admission.attach(player);
+            attachPlayerMethods(this, player);
             doAnswer(call -> scheduler.findEntity(id) == entity).when(player).isOnline();
             doAnswer(call -> worlds.player(entity)).when(player).getWorld();
             doAnswer(call -> {
@@ -182,6 +227,9 @@ final class LiveGame extends LiveHost {
         var packets = new PlayPackets(host.symbols);
         attachPlayerState(host, player);
         attachLivingMethods(host, player, packets);
+        attachEntityMethods(player, packets);
+        attachPlayerPresentation(player, packets);
+        attachHumanMethods(host, player);
         doReturn(EntityType.PLAYER).when(player).getType();
         doAnswer(call -> player.getBoundingBox().getWidthX()).when(player).getWidth();
         doAnswer(call -> player.getBoundingBox().getHeight()).when(player).getHeight();
@@ -199,7 +247,6 @@ final class LiveGame extends LiveHost {
         doReturn(org.bukkit.entity.EntityCategory.NONE).when(player).getCategory();
         doReturn(true).when(player).isCollidable();
         doReturn(java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet()).when(player).getCollidableExemptions();
-        doReturn(20).when(player).getMaximumNoDamageTicks();
         doAnswer(call -> player.getPose() == org.bukkit.entity.Pose.FALL_FLYING).when(player).isGliding();
         doAnswer(call -> player.isHandRaised() ? player.getActiveItem() : null).when(player).getItemInUse();
         doAnswer(call ->
@@ -215,13 +262,13 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> affectsSpawning.get()).when(player).getAffectsSpawning();
         doAnswer(call -> { affectsSpawning.set(call.getArgument(0)); return null; }).when(player).setAffectsSpawning(anyBoolean());
         doAnswer(call -> (float) (20.0 / attackSpeed(player))).when(player).getCooldownPeriod();
-        doReturn(1F).when(player).getCooledAttackStrength(anyFloat());
         doAnswer(call -> Bukkit.getWorlds().stream()
             .flatMap(world -> world.getEntities().stream()).filter(EnderPearl.class::isInstance).map(EnderPearl.class::cast)
             .filter(pearl -> player.getUniqueId().equals(pearl.getOwnerUniqueId())).toList()).when(player).getEnderPearls();
         doAnswer(call -> {
             String text = Objects.requireNonNull(call.getArgument(0), "message");
             if (text.isEmpty()) return null;
+            player.resetIdleDuration();
             if (text.startsWith("/")) {
                 var event = new org.bukkit.event.player.PlayerCommandPreprocessEvent(player, text,
                     new LinkedHashSet<>(host.onlinePlayers()));
@@ -276,8 +323,383 @@ final class LiveGame extends LiveHost {
         doAnswer(call -> starvation.get()).when(player).getStarvationRate();
         doAnswer(call -> setFoodRate(saturatedRegen, call.getArgument(0))).when(player).setSaturatedRegenRate(anyInt());
         doAnswer(call -> setFoodRate(unsaturatedRegen, call.getArgument(0))).when(player).setUnsaturatedRegenRate(anyInt());
+        doAnswer(call -> setFoodRate(starvation, call.getArgument(0))).when(player).setStarvationRate(anyInt());
         doAnswer(call -> breakBlock(host, player, call.getArgument(0))).when(player).breakBlock(nullable(org.bukkit.block.Block.class));
         doCallRealMethod().when(player).boostElytra(nullable(org.bukkit.inventory.ItemStack.class));
+    }
+
+    private static final class Presentation {
+        volatile double healthScale = 20;
+        volatile boolean healthScaled, sleepingIgnored, seenWinScreen;
+        volatile Instant activeSince = Instant.now();
+        volatile TriState flyingFallDamage = TriState.NOT_SET;
+        volatile Integer attackResetTick;
+    }
+
+    private static void attachPlayerPresentation(Player player, PlayPackets packets) {
+        var state = new Presentation();
+        doAnswer(call -> state.healthScale).when(player).getHealthScale();
+        doAnswer(call -> state.healthScaled).when(player).isHealthScaled();
+        doAnswer(call -> {
+            double scale = call.getArgument(0);
+            if (!(scale > 0) || !Float.isFinite((float) scale) || (float) scale == 0) {
+                throw new IllegalArgumentException("Health scale must be finite and positive");
+            }
+            state.healthScale = scale;
+            state.healthScaled = true;
+            return null;
+        }).when(player).setHealthScale(anyDouble());
+        doAnswer(call -> { state.healthScaled = call.getArgument(0); return null; }).when(player).setHealthScaled(anyBoolean());
+        doAnswer(call -> state.sleepingIgnored).when(player).isSleepingIgnored();
+        doAnswer(call -> { state.sleepingIgnored = call.getArgument(0); return null; }).when(player).setSleepingIgnored(anyBoolean());
+        doAnswer(call -> Duration.between(state.activeSince, Instant.now())).when(player).getIdleDuration();
+        doAnswer(call -> { state.activeSince = Instant.now(); return null; }).when(player).resetIdleDuration();
+        doAnswer(call -> state.flyingFallDamage).when(player).hasFlyingFallDamage();
+        doAnswer(call -> { state.flyingFallDamage = Objects.requireNonNull(call.getArgument(0)); return null; })
+            .when(player).setFlyingFallDamage(nullable(TriState.class));
+        doAnswer(call -> state.seenWinScreen).when(player).hasSeenWinScreen();
+        doAnswer(call -> { state.seenWinScreen = call.getArgument(0); return null; }).when(player).setHasSeenWinScreen(anyBoolean());
+        doAnswer(call -> {
+            sendIfOnline(packets, player, new ClientboundGameEventPacket(ClientboundGameEventPacket.WIN_GAME, 1));
+            state.seenWinScreen = true;
+            return null;
+        }).when(player).showWinScreen();
+        var currentProfile = new AtomicReference<PlayerProfile>();
+        var admittedProfile = previousAnswer(player, "getPlayerProfile", null);
+        doAnswer(call -> {
+            var profile = currentProfile.get();
+            return profile == null ? admittedProfile.answer(call) : profile;
+        }).when(player).getPlayerProfile();
+        doAnswer(call -> {
+            currentProfile.set(Objects.requireNonNull(call.getArgument(0), "profile"));
+            return null;
+        }).when(player).setPlayerProfile(nullable(PlayerProfile.class));
+        doAnswer(call -> sentChunks(player)).when(player).getSentChunks();
+        doAnswer(call -> {
+            var keys = new LinkedHashSet<Long>();
+            for (var chunk : player.getSentChunks()) keys.add(Chunk.getChunkKey(chunk.getX(), chunk.getZ()));
+            return Set.copyOf(keys);
+        }).when(player).getSentChunkKeys();
+        doAnswer(call -> player.getSentChunkKeys().contains(call.<Long>getArgument(0))).when(player).isChunkSent(anyLong());
+        doAnswer(call -> {
+            Chunk chunk = call.getArgument(0);
+            return chunk != null && chunk.getWorld() == player.getWorld()
+                && player.isChunkSent(Chunk.getChunkKey(chunk.getX(), chunk.getZ()));
+        }).when(player).isChunkSent(nullable(Chunk.class));
+        doAnswer(call -> sendIfOnline(packets, player, new ClientboundSetHealthPacket(
+            (float) call.<Double>getArgument(0).doubleValue(), call.getArgument(1), call.getArgument(2))))
+            .when(player).sendHealthUpdate(anyDouble(), anyInt(), anyFloat());
+        doAnswer(call -> {
+            double health = player.getHealth();
+            if (state.healthScaled && player.getMaxHealth() > 0) health = health / player.getMaxHealth() * state.healthScale;
+            player.sendHealthUpdate(health, player.getFoodLevel(), player.getSaturation());
+            return null;
+        }).when(player).sendHealthUpdate();
+        doAnswer(call -> {
+            int level = call.<Byte>getArgument(0);
+            if (level >= 0 && level <= 4 && player instanceof CraftPlayer craft) {
+                sendIfOnline(packets, player, new ClientboundEntityEventPacket(craft.getHandle(), (byte) (24 + level)));
+            }
+            return null;
+        }).when(player).sendOpLevel(anyByte());
+        doAnswer(call -> sendMap(packets, player, call.getArgument(0))).when(player).sendMap(nullable(MapView.class));
+        doAnswer(call -> {
+            org.bukkit.inventory.ItemStack book = Objects.requireNonNull(call.getArgument(0), "book");
+            if (!player.isOnline()) return null;
+            if (book.getType() != Material.WRITTEN_BOOK) throw new IllegalArgumentException("Book must be a written book");
+            var inventory = player.getInventory();
+            int slot = inventory.getHeldItemSlot();
+            var current = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(inventory.getItemInMainHand());
+            var contents = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(book);
+            var temporary = new net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket(slot, contents);
+            if (packets.send(player.getEntityId(), temporary)) {
+                try {
+                    packets.send(player.getEntityId(), new ClientboundOpenBookPacket(InteractionHand.MAIN_HAND));
+                } finally {
+                    packets.send(player.getEntityId(), new net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket(slot, current));
+                }
+            }
+            return null;
+        }).when(player).openBook(nullable(org.bukkit.inventory.ItemStack.class));
+        doCallRealMethod().when(player).openSign(nullable(Sign.class));
+        doAnswer(call -> {
+            Sign sign = Objects.requireNonNull(call.getArgument(0), "sign");
+            if (sign.getWorld() != player.getWorld()) throw new IllegalArgumentException("Sign must be in the player's world");
+            return openSign(packets, player, BlockPos.containing(sign.getX(), sign.getY(), sign.getZ()), call.getArgument(1));
+        }).when(player).openSign(nullable(Sign.class), nullable(Side.class));
+        doAnswer(call -> {
+            Position at = Objects.requireNonNull(call.getArgument(0), "position");
+            return openSign(packets, player, new BlockPos(at.blockX(), at.blockY(), at.blockZ()), call.getArgument(1));
+        }).when(player).openVirtualSign(nullable(Position.class), nullable(Side.class));
+        doAnswer(call -> Bukkit.getServer() == null ? null : Bukkit.getServer().getResourcePackHash())
+            .when(player).getResourcePackHash();
+        doReturn(new PostEffects(player, packets)).when(player).postEffects();
+        doAnswer(call -> null).when(player).updateCommands();
+        doAnswer(call -> null).when(player).resetFlyingTicks();
+        doAnswer(call -> { state.attackResetTick = Bukkit.getCurrentTick(); return null; }).when(player).resetCooldown();
+        doAnswer(call -> {
+            var reset = state.attackResetTick;
+            if (reset == null) return 1F;
+            float elapsed = Bukkit.getCurrentTick() - reset + call.<Float>getArgument(0);
+            return Math.clamp(elapsed / player.getCooldownPeriod(), 0F, 1F);
+        }).when(player).getCooledAttackStrength(anyFloat());
+        doAnswer(call -> null).when(player).saveData();
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class));
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class), nullable(String.class));
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class), nullable(Date.class));
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class), nullable(Date.class), anyBoolean());
+        doCallRealMethod().when(player).banPlayerIP(nullable(String.class), nullable(Date.class), nullable(String.class));
+        doAnswer(call -> {
+            var address = player.getAddress();
+            if (address == null || address.getAddress() == null) return null;
+            var list = Bukkit.getServer().getBanList(io.papermc.paper.ban.BanListType.IP);
+            String reason = call.getArgument(0);
+            var entry = list.addBan(address.getAddress(), reason, call.<Date>getArgument(1), call.getArgument(2));
+            if (call.<Boolean>getArgument(3) && player.isOnline()) player.kickPlayer(reason);
+            return entry;
+        }).when(player).banPlayerIP(nullable(String.class), nullable(Date.class), nullable(String.class), anyBoolean());
+        doAnswer(call -> {
+            PlayerHeadObjectContents.Builder builder = Objects.requireNonNull(call.getArgument(0), "builder");
+            var profile = player.getPlayerProfile();
+            if (profile != null) profile.applySkinToPlayerHeadContents(builder);
+            var parts = player.getClientOption(ClientOption.SKIN_PARTS);
+            if (parts != null) builder.hat(parts.hasHatsEnabled());
+            return null;
+        }).when(player).applySkinToPlayerHeadContents(nullable(PlayerHeadObjectContents.Builder.class));
+        doAnswer(call -> ObjectContents.playerHead(player)).when(player).asObjectContents();
+        doAnswer(call -> {
+            var display = player.displayName();
+            var hover = net.kyori.adventure.text.event.HoverEvent.ShowEntity.showEntity(
+                player.getType().getKey(), player.getUniqueId(), display);
+            UnaryOperator<net.kyori.adventure.text.event.HoverEvent.ShowEntity> operator = call.getArgument(0);
+            return net.kyori.adventure.text.event.HoverEvent.showEntity(operator.apply(hover));
+        }).when(player).asHoverEvent(any(UnaryOperator.class));
+        doAnswer(call -> player.asHoverEvent(UnaryOperator.identity())).when(player).asHoverEvent();
+    }
+
+    private static Set<Chunk> sentChunks(Player player) {
+        var world = player.getWorld();
+        if (world == null) return Set.of();
+        var location = player.getLocation();
+        if (location == null) return Set.of();
+        int x = location.getBlockX() >> 4;
+        int z = location.getBlockZ() >> 4;
+        int distance = player.getSendViewDistance();
+        if (distance <= 0) distance = player.getViewDistance();
+        if (distance <= 0) distance = world.getViewDistance();
+        var sent = new LinkedHashSet<Chunk>();
+        for (var chunk : world.getLoadedChunks()) {
+            if (Math.abs(chunk.getX() - x) <= distance && Math.abs(chunk.getZ() - z) <= distance) sent.add(chunk);
+        }
+        return Set.copyOf(sent);
+    }
+
+    private static Void sendIfOnline(PlayPackets packets, Player player, Packet<? super ClientGamePacketListener> packet) {
+        if (player.isOnline()) packets.send(player.getEntityId(), packet);
+        return null;
+    }
+
+    private static Void openSign(PlayPackets packets, Player player, BlockPos position, Side side) {
+        var slot = Objects.requireNonNull(side, "side") == Side.FRONT ? SignTextSlot.FRONT : SignTextSlot.BACK;
+        return sendIfOnline(packets, player, new ClientboundOpenSignEditorPacket(position, slot));
+    }
+
+    private static Void sendMap(PlayPackets packets, Player player, MapView map) {
+        if (!(map instanceof CraftMapView view) || !(player instanceof CraftPlayer craft) || !player.isOnline()) return null;
+        var data = view.render(craft);
+        var cursors = new ArrayList<MapDecoration>();
+        for (var cursor : data.cursors) {
+            if (!cursor.isVisible()) continue;
+            var type = CraftMapCursor.CraftType.bukkitToMinecraftHolder(cursor.getType());
+            var caption = org.bukkit.craftbukkit.util.CraftChatMessage.fromStringOrOptional(cursor.getCaption());
+            cursors.add(new MapDecoration(type, cursor.getX(), cursor.getY(), cursor.getDirection(), caption));
+        }
+        var patch = new MapPatch(0, 0, 128, 128, data.buffer);
+        return sendIfOnline(packets, player, new ClientboundMapItemDataPacket(
+            new MapId(map.getId()), map.getScale().getValue(), map.isLocked(), cursors, patch));
+    }
+
+    private static final class PostEffects implements PlayerPostEffects {
+        private final Player player;
+        private final PlayPackets packets;
+        private final LinkedHashSet<Key> effects = new LinkedHashSet<>();
+
+        PostEffects(Player player, PlayPackets packets) {
+            this.player = player;
+            this.packets = packets;
+        }
+
+        @Override public synchronized List<Key> values() { return List.copyOf(effects); }
+        @Override public synchronized boolean set(SequencedCollection<Key> values) {
+            var replacement = new LinkedHashSet<>(List.copyOf(values));
+            if (replacement.size() != values.size()) throw new IllegalArgumentException("Duplicate post effects");
+            if (values().equals(List.copyOf(replacement))) return false;
+            effects.clear();
+            effects.addAll(replacement);
+            return true;
+        }
+        @Override public synchronized boolean add(Key key) { return effects.add(Objects.requireNonNull(key)); }
+        @Override public synchronized boolean remove(Key key) { return effects.remove(key); }
+        @Override public synchronized boolean clear() {
+            if (effects.isEmpty()) return false;
+            effects.clear();
+            return true;
+        }
+        @Override public void update() {
+            var identifiers = values().stream().map(io.papermc.paper.adventure.PaperAdventure::asVanilla).toList();
+            sendIfOnline(packets, player, new net.minecraft.network.protocol.common.ClientboundPostEffectsPacket(identifiers));
+        }
+    }
+
+    private static void attachHumanMethods(LiveHost host, Player player) {
+        var leftShoulder = new AtomicReference<Entity>();
+        var rightShoulder = new AtomicReference<Entity>();
+        doAnswer(call -> leftShoulder.get()).when(player).getShoulderEntityLeft();
+        doAnswer(call -> rightShoulder.get()).when(player).getShoulderEntityRight();
+        doAnswer(call -> { leftShoulder.set(call.getArgument(0)); return null; }).when(player).setShoulderEntityLeft(nullable(Entity.class));
+        doAnswer(call -> { rightShoulder.set(call.getArgument(0)); return null; }).when(player).setShoulderEntityRight(nullable(Entity.class));
+        doAnswer(call -> leftShoulder.getAndSet(null)).when(player).releaseLeftShoulderEntity();
+        doAnswer(call -> rightShoulder.getAndSet(null)).when(player).releaseRightShoulderEntity();
+        var deathLocation = new AtomicReference<Optional<Location>>();
+        var savedDeathLocation = previousAnswer(player, "getLastDeathLocation", null);
+        doAnswer(call -> {
+            var override = deathLocation.get();
+            return override == null ? savedDeathLocation.answer(call) : override.map(Location::clone).orElse(null);
+        }).when(player).getLastDeathLocation();
+        doAnswer(call -> {
+            Location location = call.getArgument(0);
+            deathLocation.set(Optional.ofNullable(location).map(Location::clone));
+            return null;
+        }).when(player).setLastDeathLocation(nullable(Location.class));
+        doAnswer(call -> !player.isOnGround() && player.getFallDistance() > 0 && !player.isInWater()
+            && !player.isClimbing() && !player.isInsideVehicle()).when(player).canCriticalAttack(nullable(Entity.class));
+        doAnswer(call -> null).when(player).fireworkBoost(nullable(org.bukkit.inventory.ItemStack.class));
+        doAnswer(call -> player.getCooledAttackStrength(0F)).when(player).getAttackCooldown();
+        doAnswer(call -> player.getRespawnLocation()).when(player).getBedLocation();
+        doAnswer(call -> player.getRespawnLocation()).when(player).getPotentialBedLocation();
+        doAnswer(call -> {
+            var hook = FishingEvents.current.get();
+            if (hook != null && hook.getShooter() == player) return hook;
+            var world = player.getWorld();
+            if (world == null) return null;
+            for (var entity : world.getEntities()) {
+                if (entity instanceof org.bukkit.entity.FishHook candidate && candidate.getShooter() == player) return candidate;
+            }
+            return null;
+        }).when(player).getFishHook();
+        doAnswer(call -> player.isHandRaised() && player.getActiveItem() != null
+            && player.getActiveItem().getType() == Material.SHIELD).when(player).isBlocking();
+        doAnswer(call -> player.isSleeping() && player.getSleepTicks() >= 100).when(player).isDeeplySleeping();
+        doReturn(false).when(player).setWindowProperty(nullable(InventoryView.Property.class), anyInt());
+        var riptide = new AtomicReference<RiptideAttack>();
+        var nativeRiptide = previousAnswer(player, "isRiptiding", false);
+        doAnswer(call -> {
+            int duration = call.getArgument(0);
+            float strength = call.getArgument(1);
+            org.bukkit.inventory.ItemStack item = call.getArgument(2);
+            riptide.set(new RiptideAttack(Bukkit.getCurrentTick() + Math.max(0, duration), strength,
+                item == null ? null : item.clone()));
+            return null;
+        }).when(player).startRiptideAttack(anyInt(), anyFloat(), nullable(org.bukkit.inventory.ItemStack.class));
+        var riptideOverride = new AtomicReference<Boolean>();
+        doAnswer(call -> {
+            riptide.set(null);
+            riptideOverride.set(call.getArgument(0));
+            return null;
+        }).when(player).setRiptiding(anyBoolean());
+        doAnswer(call -> {
+            var attack = riptide.get();
+            if (attack != null && Bukkit.getCurrentTick() - attack.endTick() < 0) return true;
+            var override = riptideOverride.get();
+            return override == null ? nativeRiptide.answer(call) : override;
+        }).when(player).isRiptiding();
+        if (host.commands == null) new PluginMenus(host, MemorySegment.NULL).attach(player);
+    }
+
+    private record RiptideAttack(int endTick, float strength, org.bukkit.inventory.ItemStack item) {}
+
+    // Preserve the installed live getter until a plugin supplies an override.
+    private static org.mockito.stubbing.Answer<?> previousAnswer(Player player, String name, Object fallback) {
+        org.mockito.stubbing.Answer<?> answer = call -> fallback;
+        for (var stubbing : mockingDetails(player).getStubbings()) {
+            var method = stubbing.getInvocation().getMethod();
+            if (method.getName().equals(name) && method.getParameterCount() == 0) answer = stubbing;
+        }
+        return answer;
+    }
+
+    private static void attachEntityMethods(Player player, PlayPackets packets) {
+        org.mockito.stubbing.Answer<Object> shared = call ->
+            EntityAdapterDefaults.entity(player, call.getMethod().getName(), call.getArguments());
+        doAnswer(shared).when(player).getAdditionalAlliedRules();
+        doAnswer(shared).when(player).addAdditionalAlliedRule(any(Key.class), any(Predicate.class));
+        doAnswer(shared).when(player).removeAdditionalAlliedRule(any(Key.class));
+        doAnswer(shared).when(player).removeAdditionalAlliedRule(any(net.kyori.adventure.key.Namespaced.class));
+        doAnswer(shared).when(player).createSnapshot();
+        doAnswer(shared).when(player).lockFreezeTicks(anyBoolean());
+        doAnswer(shared).when(player).isFreezeTickingLocked();
+        doAnswer(shared).when(player).setFallDistance(anyFloat());
+        doAnswer(shared).when(player).getInvulnerableTime();
+        doAnswer(shared).when(player).setInvulnerableTime(anyInt());
+        doAnswer(shared).when(player).hasNoPhysics();
+        doAnswer(shared).when(player).setNoPhysics(anyBoolean());
+        doAnswer(shared).when(player).setPassenger(nullable(Entity.class));
+        doAnswer(shared).when(player).getPortalCooldown();
+        doAnswer(shared).when(player).setPortalCooldown(anyInt());
+        doAnswer(shared).when(player).setVisualFire(anyBoolean());
+        doAnswer(shared).when(player).setVisualFire(nullable(TriState.class));
+        doAnswer(shared).when(player).getVisualFire();
+        doAnswer(shared).when(player).isVisualFire();
+        doAnswer(shared).when(player).spawnAt(nullable(Location.class), nullable(SpawnReason.class));
+        doAnswer(shared).when(player).spawnAt(nullable(Location.class));
+        var sneaking = new AtomicReference<Boolean>();
+        var sprinting = new AtomicReference<Boolean>();
+        var nativeSneaking = previousAnswer(player, "isSneaking", false);
+        var nativeSprinting = previousAnswer(player, "isSprinting", false);
+        doAnswer(call -> {
+            var override = sneaking.get();
+            return override == null ? nativeSneaking.answer(call) : override;
+        }).when(player).isSneaking();
+        doAnswer(call -> {
+            var override = sprinting.get();
+            return override == null ? nativeSprinting.answer(call) : override;
+        }).when(player).isSprinting();
+        doAnswer(call -> { sneaking.set(call.getArgument(0)); return null; }).when(player).setSneaking(anyBoolean());
+        doAnswer(call -> { sprinting.set(call.getArgument(0)); return null; }).when(player).setSprinting(anyBoolean());
+        var nativePose = previousAnswer(player, "getPose", Pose.STANDING);
+        var fixedPose = new AtomicReference<Pose>();
+        doAnswer(call -> {
+            var pose = fixedPose.get();
+            return pose == null ? nativePose.answer(call) : pose;
+        }).when(player).getPose();
+        doAnswer(call -> {
+            var pose = Objects.requireNonNull(call.<Pose>getArgument(0), "pose");
+            fixedPose.set(call.<Boolean>getArgument(1) ? pose : null);
+            return null;
+        }).when(player).setPose(nullable(Pose.class), anyBoolean());
+        doCallRealMethod().when(player).setPose(nullable(Pose.class));
+        doAnswer(call -> fixedPose.get() != null).when(player).hasFixedPose();
+        doAnswer(call -> { fixedPose.set(null); return null; }).when(player).unsetFixedPose();
+        doAnswer(call -> {
+            double x = call.getArgument(0), y = call.getArgument(1), z = call.getArgument(2);
+            LookAnchor anchor = call.getArgument(3);
+            shared.answer(call);
+            return sendIfOnline(packets, player, new ClientboundPlayerLookAtPacket(
+                anchor == LookAnchor.EYES ? EntityAnchorArgument.Anchor.EYES : EntityAnchorArgument.Anchor.FEET, x, y, z));
+        }).when(player).lookAt(anyDouble(), anyDouble(), anyDouble(), nullable(LookAnchor.class));
+        doCallRealMethod().when(player).lookAt(nullable(Position.class), nullable(LookAnchor.class));
+        doAnswer(call -> {
+            Entity target = Objects.requireNonNull(call.getArgument(0), "target");
+            LookAnchor targetAnchor = Objects.requireNonNull(call.getArgument(2), "target anchor");
+            var at = targetAnchor == LookAnchor.EYES && target instanceof org.bukkit.entity.LivingEntity living
+                ? living.getEyeLocation() : target.getLocation();
+            player.lookAt(at.getX(), at.getY(), at.getZ(), call.getArgument(1));
+            return null;
+        }).when(player).lookAt(nullable(Entity.class), nullable(LookAnchor.class), nullable(LookAnchor.class));
+        doAnswer(call -> EntityAdapterDefaults.orientation(player, player.getLocation()).getYaw()).when(player).getYaw();
+        doAnswer(call -> EntityAdapterDefaults.orientation(player, player.getLocation()).getPitch()).when(player).getPitch();
     }
 
     private static Void setFoodRate(java.util.concurrent.atomic.AtomicInteger rate, int value) {
@@ -308,6 +730,42 @@ final class LiveGame extends LiveHost {
     private static void attachLivingMethods(LiveHost host, Player player, PlayPackets packets) {
         org.mockito.stubbing.Answer<Object> shared = call ->
             EntityAdapterDefaults.living(player, call.getMethod().getName(), call.getArguments());
+        var nativeArrows = previousAnswer(player, "getArrowsInBody", 0);
+        doAnswer(call -> {
+            var arrows = EntityAdapterDefaults.arrowsInBody(player);
+            return arrows == null ? nativeArrows.answer(call) : arrows;
+        }).when(player).getArrowsInBody();
+        doAnswer(shared).when(player).setArrowsInBody(anyInt(), anyBoolean());
+        doAnswer(call -> player.getArrowsInBody()).when(player).getArrowsStuck();
+        doAnswer(call -> { player.setArrowsInBody(call.getArgument(0), false); return null; }).when(player).setArrowsStuck(anyInt());
+        doAnswer(shared).when(player).getKiller();
+        doAnswer(shared).when(player).setKiller(nullable(Player.class));
+        doAnswer(shared).when(player).isLeashed();
+        doAnswer(shared).when(player).getLeashHolder();
+        doAnswer(shared).when(player).setLeashHolder(nullable(Entity.class));
+        doAnswer(shared).when(player).getMaximumNoDamageTicks();
+        doAnswer(shared).when(player).setMaximumNoDamageTicks(anyInt());
+        var nativeSwimming = previousAnswer(player, "isSwimming", false);
+        var swimming = new AtomicReference<Boolean>();
+        doAnswer(call -> { swimming.set(call.getArgument(0)); return null; }).when(player).setSwimming(anyBoolean());
+        doAnswer(call -> {
+            var override = swimming.get();
+            return override == null ? nativeSwimming.answer(call) : override;
+        }).when(player).isSwimming();
+        doAnswer(call -> {
+            shared.answer(call);
+            player.sendHurtAnimation(call.getArgument(0));
+            return null;
+        }).when(player).playHurtAnimation(anyFloat());
+        doCallRealMethod().when(player).playPickupItemAnimation(nullable(Item.class));
+        doAnswer(call -> {
+            Item item = Objects.requireNonNull(call.getArgument(0), "item");
+            return sendIfOnline(packets, player, new ClientboundTakeItemEntityPacket(
+                item.getEntityId(), player.getEntityId(), call.getArgument(1)));
+        }).when(player).playPickupItemAnimation(nullable(Item.class), anyInt());
+        doAnswer(shared).when(player).swingHand(nullable(EquipmentSlot.class));
+        doAnswer(call -> swing(packets, player, 0)).when(player).swingMainHand();
+        doAnswer(call -> swing(packets, player, 3)).when(player).swingOffHand();
         doAnswer(shared).when(player).getTargetEntity(anyInt(), anyBoolean());
         doCallRealMethod().when(player).getTargetEntity(anyInt());
         doAnswer(shared).when(player).getTargetEntityInfo(anyInt(), anyBoolean());
@@ -383,6 +841,14 @@ final class LiveGame extends LiveHost {
             broadcastSlotBreak(packets, player, call.getArgument(0), call.getArgument(1));
             return null;
         }).when(player).broadcastSlotBreak(any(EquipmentSlot.class), anyCollection());
+    }
+
+    private static Void swing(PlayPackets packets, Player player, int animation) {
+        if (player instanceof CraftPlayer craft) {
+            return sendIfOnline(packets, player, new net.minecraft.network.protocol.game.ClientboundAnimatePacket(
+                craft.getHandle(), animation));
+        }
+        return null;
     }
 
     private static void broadcastSlotBreak(PlayPackets packets, Player player, EquipmentSlot slot, Collection<Player> viewers) {

@@ -82,7 +82,12 @@ import org.bukkit.craftbukkit.block.CraftBiome;
 import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.craftbukkit.entity.CraftEntity;
+import org.bukkit.entity.AbstractArrow;
+import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.FallingBlock;
+import org.bukkit.entity.SpectralArrow;
+import org.bukkit.entity.Trident;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityTeleportEvent;
 import org.bukkit.entity.EntityType;
@@ -124,7 +129,7 @@ final class RustWorld {
     private final MethodHandle chunkAt, get, set, action, machine, configFlags;
     private final boolean live;
     private final Map<Long, Long> inhabitedTimes = new ConcurrentHashMap<>();
-    private final Map<SpawnCategory, Integer> spawnLimits = new ConcurrentHashMap<>();
+    private final WorldMetadata.Settings settings = new WorldMetadata.Settings();
     private volatile boolean autoSave = true;
     private volatile boolean voidDamageEnabled = true;
     private volatile float voidDamageAmount = 4;
@@ -268,7 +273,7 @@ final class RustWorld {
             default -> "overworld";
         });
         var levelName = System.getenv().getOrDefault("RUSTOLIA_PLUGIN_LEVEL_NAME", "fixture");
-        var hardcore = live && Boolean.parseBoolean(
+        settings.hardcore = live && Boolean.parseBoolean(
             PluginProbe.serverProperties(PluginLibraries.serverRoot()).getProperty("hardcore", "false"));
         var worldName = switch (dimension) {
             case 1 -> levelName + "_nether";
@@ -277,7 +282,19 @@ final class RustWorld {
         };
         world = CraftHandles.world((proxy, method, args) -> switch (method.getName()) {
             case "getHandle" -> levelHandle((org.bukkit.craftbukkit.CraftWorld) proxy);
-            case "isHardcore" -> hardcore;
+            case "isHardcore" -> settings.hardcore;
+            case "setHardcore" -> { settings.hardcore = (boolean) args[0]; yield null; }
+            case "getKeepSpawnInMemory" -> settings.keepSpawnInMemory;
+            case "setKeepSpawnInMemory" -> { settings.keepSpawnInMemory = (boolean) args[0]; yield null; }
+            case "setAllowMonsterSpawning" -> {
+                settings.monsters = (boolean) args[0];
+                yield null;
+            }
+            case "setSpawnFlags" -> {
+                settings.monsters = (boolean) args[0];
+                settings.animals = (boolean) args[1];
+                yield null;
+            }
             case "getPersistentDataContainer" -> {
                 requireLive();
                 yield new LivePersistentData(api, RustApiBridge.PersistentHolder.WORLD, dimension, 0, 0);
@@ -296,11 +313,13 @@ final class RustWorld {
             case "getMaxHeight" -> dimension == 0 ? 320 : 256;
             case "getLogicalHeight" -> dimension == 0 ? 384 : dimension == 1 ? 128 : 256;
             case "canGenerateStructures" -> true;
-            case "hasBonusChest", "getKeepSpawnInMemory", "hasStructureAt" -> false;
+            case "hasBonusChest", "hasStructureAt" -> false;
             case "getWorldType" -> WorldType.NORMAL;
             case "getFeatureFlags" -> Set.of(FeatureFlag.VANILLA);
-            case "getAllowAnimals" -> rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MOBS));
-            case "getAllowMonsters" -> rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MONSTERS));
+            case "getAllowAnimals" -> settings.animals != null ? settings.animals
+                : rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MOBS));
+            case "getAllowMonsters" -> settings.monsters != null ? settings.monsters
+                : rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MONSTERS));
             case "isAutoSave" -> autoSave;
             case "setAutoSave" -> { autoSave = (boolean) args[0]; yield null; }
             case "isVoidDamageEnabled" -> voidDamageEnabled;
@@ -468,6 +487,26 @@ final class RustWorld {
                 if (id <= 0) throw new UnsupportedOperationException("Item drop is unavailable");
                 yield (Item) spawnedEntity(id);
             }
+            case "findLightningRod" -> findLightningRod(worldLocation((Location) args[0]));
+            case "findLightningTarget" -> {
+                var at = worldLocation((Location) args[0]);
+                var rod = findLightningRod(at);
+                if (rod != null) yield rod;
+                if (!live || !isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) yield null;
+                int y = api.highestBlockY(dimension, at.getBlockX(), at.getBlockZ());
+                var target = (World) proxy;
+                yield y < target.getMinHeight() ? null : new Location(target, at.getBlockX(), y, at.getBlockZ());
+            }
+            // There is no owner-scoped native feature-placement operation.
+            case "generateTree" -> false;
+            case "locateNearestBiome", "locateNearestStructure", "locateNearestPoi", "locateNearestRaid" -> null;
+            case "locateAllPoiInRange" -> List.of();
+            case "spawnArrow" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                yield spawnArrow((Location) args[0], (Vector) args[1], (float) args[2], (float) args[3],
+                    (Class<?>) args[4]);
+            }
+            case "spawnFallingBlock" -> spawnFallingBlock((Location) args[0], args);
             case "getHighestBlockYAt", "getHighestBlockAt" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 int x, z;
@@ -570,20 +609,13 @@ final class RustWorld {
                 if (mounted == null) throw new UnsupportedOperationException(method.toString());
                 yield mounted.metadata.weather((World) proxy, dimension, method.getName(), args);
             }
+            case "setMonsterSpawnLimit", "setAnimalSpawnLimit", "setWaterAnimalSpawnLimit", "setWaterAmbientSpawnLimit",
+                 "setWaterUndergroundCreatureSpawnLimit", "setAmbientSpawnLimit", "setTicksPerMonsterSpawns",
+                 "setTicksPerAnimalSpawns", "setTicksPerWaterSpawns", "setTicksPerWaterAmbientSpawns",
+                 "setTicksPerWaterUndergroundCreatureSpawns", "setTicksPerAmbientSpawns" -> CraftHandles.WORLD_DEFAULT;
             case "getSpawnLimit", "getTicksPerSpawns", "setSpawnLimit", "setTicksPerSpawns" -> {
                 if (limits != null) yield limits.invoke(dimension, method.getName(), args);
-                yield switch (method.getName()) {
-                    case "getSpawnLimit" -> fallbackSpawnLimit((SpawnCategory) args[0]);
-                    case "setSpawnLimit" -> {
-                        var category = (SpawnCategory) args[0];
-                        fallbackSpawnLimit(category);
-                        int limit = (int) args[1];
-                        if (limit < 0) spawnLimits.remove(category);
-                        else spawnLimits.put(category, limit);
-                        yield null;
-                    }
-                    default -> throw new UnsupportedOperationException(method.toString());
-                };
+                yield settings.spawn(method.getName(), (SpawnCategory) args[0], args.length == 2 ? (int) args[1] : 0);
             }
             case "getViewDistance", "getNoTickViewDistance", "getSendViewDistance",
                  "setViewDistance", "setNoTickViewDistance", "setSendViewDistance",
@@ -671,6 +703,7 @@ final class RustWorld {
                 // Both generate modes return a coordinate view. Only Rust can load terrain.
                 yield chunk((int) args[0], (int) args[1]);
             }
+            // The Canvas defaults decode block keys with Block's static coordinate methods.
             case "isPositionLoaded", "getBlockAtKey", "getLocationAtKey" -> CraftHandles.WORLD_DEFAULT;
             case "getPlayersSeeingChunk" -> {
                 if (args.length == 2) yield playersSeeingChunk((int) args[0], (int) args[1]);
@@ -756,6 +789,18 @@ final class RustWorld {
                 }
                 yield chunks;
             }
+            case "isChunkInUse" -> !playersSeeingChunk((int) args[0], (int) args[1]).isEmpty();
+            case "refreshChunk" -> isChunkLoaded((int) args[0], (int) args[1]);
+            case "regenerateChunk" -> false;
+            case "unloadChunk", "unloadChunkRequest" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                int x = (int) args[0], z = (int) args[1];
+                // Rust owns eviction and saving. A resident column with no
+                // plugin tickets, force-load or viewers is eligible for eviction.
+                yield !isChunkLoaded(x, z) || live && Bukkit.isGlobalTickThread()
+                    && !isChunkForceLoaded(x, z) && playersSeeingChunk(x, z).isEmpty()
+                    && pluginChunkTickets(x, z).isEmpty();
+            }
             case "isChunkLoaded" -> {
                 if (args.length == 2) yield isChunkLoaded((int) args[0], (int) args[1]);
                 var chunk = (Chunk) args[0];
@@ -802,12 +847,78 @@ final class RustWorld {
                 // Bukkit's legacy per-category aliases delegate to the two
                 // typed accessors above, including the world setters.
                 if (method.isDefault() && (method.getName().endsWith("SpawnLimit")
-                    || limits != null && method.getName().endsWith("Spawns")
+                    || method.getName().endsWith("Spawns")
                         && (method.getName().startsWith("getTicksPer") || method.getName().startsWith("setTicksPer"))))
                     yield CraftHandles.WORLD_DEFAULT;
                 throw new UnsupportedOperationException(method.toString());
             }
         });
+    }
+
+    private Location findLightningRod(Location at) throws Throwable {
+        if (!live) return null;
+        int radius = 128;
+        at.checkFinite();
+        int centerX = at.getBlockX(), centerZ = at.getBlockZ();
+        if (Math.abs((long) centerX) >= 30_000_000 || Math.abs((long) centerZ) >= 30_000_000) return null;
+        double bestDistance = radius * radius;
+        Location nearest = null;
+        for (int cx = (centerX - radius) >> 4; cx <= (centerX + radius) >> 4; cx++) {
+            for (int cz = (centerZ - radius) >> 4; cz <= (centerZ + radius) >> 4; cz++) {
+                if (!isChunkLoaded(cx, cz) || !Bukkit.isOwnedByCurrentRegion(world, cx, cz)) continue;
+                for (int x = cx << 4; x < (cx << 4) + 16; x++) {
+                    for (int z = cz << 4; z < (cz << 4) + 16; z++) {
+                        double dx = x - at.getX(), dz = z - at.getZ();
+                        double horizontalDistance = dx * dx + dz * dz;
+                        if (horizontalDistance > bestDistance) continue;
+                        int y = api.highestBlockY(dimension, x, z);
+                        if (y < world.getMinHeight()) continue;
+                        double dy = y - at.getY();
+                        double distance = horizontalDistance + dy * dy;
+                        if (distance > bestDistance) continue;
+                        int id = rawStateIdAt(x, y, z);
+                        if (id >= 0 && net.minecraft.world.level.block.Block.stateById(id).getBlock()
+                                instanceof net.minecraft.world.level.block.LightningRodBlock) {
+                            bestDistance = distance;
+                            nearest = new Location(world, x, y, z);
+                        }
+                    }
+                }
+            }
+        }
+        return nearest;
+    }
+
+    private AbstractArrow spawnArrow(Location location, Vector direction, float speed, float spread, Class<?> type) {
+        Preconditions.checkArgument(direction != null && type != null, "Direction and arrow class are required");
+        direction.checkFinite();
+        Preconditions.checkArgument(Float.isFinite(speed) && Float.isFinite(spread), "Invalid speed or spread");
+        var at = worldLocation(location).clone();
+        if (direction.lengthSquared() > 0) at.setDirection(direction);
+        EntityType entityType;
+        if (type == Arrow.class) entityType = EntityType.ARROW;
+        else if (type == SpectralArrow.class) entityType = EntityType.SPECTRAL_ARROW;
+        else if (type == Trident.class) entityType = EntityType.TRIDENT;
+        else throw new IllegalArgumentException("Unsupported arrow class " + type.getName());
+        // The native spawn call carries rotation. Launch motion requires native support.
+        return (AbstractArrow) world.spawnEntity(at, entityType);
+    }
+
+    @SuppressWarnings("removal")
+    private FallingBlock spawnFallingBlock(Location location, Object[] args) {
+        var at = worldLocation(location);
+        BlockData data;
+        if (args.length == 3) data = CraftMagicNumbers.getBlock((Material) args[1], (byte) args[2]).asBlockData();
+        else if (args[1] instanceof org.bukkit.material.MaterialData legacy) {
+            data = CraftMagicNumbers.getBlock(legacy).asBlockData();
+        } else data = (BlockData) args[1];
+        Preconditions.checkArgument(data != null && data.getMaterial().isBlock() && !data.getMaterial().isAir(),
+            "A non-air block is required");
+        // Native generic spawning creates a sand falling block and accepts no block state.
+        if (data.getMaterial() != Material.SAND) {
+            throw new IllegalStateException("The native falling-block spawn currently supports sand");
+        }
+        return (FallingBlock) world.spawnEntity(at, EntityType.FALLING_BLOCK);
     }
 
     private Biome biome(int x, int y, int z) {
@@ -1392,19 +1503,6 @@ final class RustWorld {
     private Chunk chunk(int x, int z) throws Throwable {
         if (!live) checked((int) chunkAt.invokeExact(x, z));
         return chunkView(x, z);
-    }
-
-    private int fallbackSpawnLimit(SpawnCategory category) {
-        Preconditions.checkArgument(category != null, "SpawnCategory cannot be null");
-        int fallback = switch (category) {
-            case MONSTER -> 70;
-            case ANIMAL -> 10;
-            case AMBIENT -> 15;
-            case WATER_ANIMAL, WATER_UNDERGROUND_CREATURE, AXOLOTL -> 5;
-            case WATER_AMBIENT -> 20;
-            default -> throw new IllegalArgumentException("No spawn limit for " + category);
-        };
-        return spawnLimits.getOrDefault(category, fallback);
     }
 
     private boolean isChunkLoaded(int x, int z) throws Throwable {

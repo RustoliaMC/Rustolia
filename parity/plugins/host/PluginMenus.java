@@ -18,7 +18,10 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.BundleContents;
 import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.Villager;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
@@ -30,6 +33,10 @@ import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.MenuType;
+import org.bukkit.inventory.Merchant;
+import org.bukkit.inventory.MerchantInventory;
+import org.bukkit.inventory.MerchantRecipe;
+import org.bukkit.inventory.view.MerchantView;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.inventory.CraftAbstractInventoryView;
 import org.bukkit.craftbukkit.inventory.CraftInventory;
@@ -37,7 +44,9 @@ import org.bukkit.craftbukkit.inventory.CraftInventoryCustom;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 
 /** Couples a Bukkit custom inventory and its view to a connection's native menu token. */
 final class PluginMenus {
@@ -63,15 +72,21 @@ final class PluginMenus {
         final Player player;
         final Inventory top;
         final Component title;
+        final MenuType utilityType;
         volatile ItemStack cursor = ItemStack.EMPTY;
         byte[] published;
         boolean closing;
 
         View(int token, Player player, Inventory top, Component title) {
+            this(token, player, top, title, null);
+        }
+
+        View(int token, Player player, Inventory top, Component title, MenuType utilityType) {
             this.token = token;
             this.player = player;
             this.top = top;
             this.title = title;
+            this.utilityType = utilityType;
         }
 
         @Override public Player getPlayer() { return player; }
@@ -82,6 +97,7 @@ final class PluginMenus {
         @Override public String getTitle() { return LegacyComponentSerializer.legacySection().serialize(title); }
         @Override public String getOriginalTitle() { return getTitle(); }
         @Override public MenuType getMenuType() {
+            if (utilityType != null) return utilityType;
             if (token == 0) return null;
             if (getType() == InventoryType.HOPPER) return MenuType.HOPPER;
             if (getType() == InventoryType.DISPENSER || getType() == InventoryType.DROPPER) return MenuType.GENERIC_3X3;
@@ -98,7 +114,7 @@ final class PluginMenus {
         @Override public void setTitle(String title) { throw new UnsupportedOperationException("Live menu title edit"); }
         @Override public org.bukkit.inventory.ItemStack getCursor() { return CraftItemStack.asBukkitCopy(cursor); }
         @Override public void setCursor(org.bukkit.inventory.ItemStack item) {
-            throw new UnsupportedOperationException("Live menu cursor edit");
+            cursor = CraftItemStack.asNMSCopy(item);
         }
         @Override public boolean setProperty(Property property, int value) { return false; }
     }
@@ -116,10 +132,123 @@ final class PluginMenus {
             var view = active.get(player.getEntityId());
             return (view == null ? crafting : view).getCursor();
         }).when(player).getItemOnCursor();
+        doAnswer(call -> {
+            var view = active.get(player.getEntityId());
+            (view == null ? crafting : view).setCursor(call.getArgument(0));
+            return null;
+        }).when(player).setItemOnCursor(nullable(org.bukkit.inventory.ItemStack.class));
         doAnswer(call -> open(player, call.getArgument(0))).when(player).openInventory(nullable(Inventory.class));
         doAnswer(call -> { close(player, Reason.PLUGIN); return null; }).when(player).closeInventory();
         doAnswer(call -> { close(player, call.getArgument(0)); return null; })
             .when(player).closeInventory(nullable(Reason.class));
+        attachUtilities(player);
+    }
+
+    private void attachUtilities(Player player) {
+        doAnswer(call -> utility(player, Utility.WORKBENCH, call.getArgument(0), call.getArgument(1)))
+            .when(player).openWorkbench(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.ANVIL, call.getArgument(0), call.getArgument(1)))
+            .when(player).openAnvil(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.ENCHANTING, call.getArgument(0), call.getArgument(1)))
+            .when(player).openEnchanting(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.GRINDSTONE, call.getArgument(0), call.getArgument(1)))
+            .when(player).openGrindstone(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.LOOM, call.getArgument(0), call.getArgument(1)))
+            .when(player).openLoom(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.CARTOGRAPHY, call.getArgument(0), call.getArgument(1)))
+            .when(player).openCartographyTable(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.SMITHING, call.getArgument(0), call.getArgument(1)))
+            .when(player).openSmithingTable(nullable(Location.class), anyBoolean());
+        doAnswer(call -> utility(player, Utility.STONECUTTER, call.getArgument(0), call.getArgument(1)))
+            .when(player).openStonecutter(nullable(Location.class), anyBoolean());
+        doAnswer(call -> merchant(player, call.getArgument(0), call.getArgument(1)))
+            .when(player).openMerchant(nullable(Merchant.class), anyBoolean());
+        doCallRealMethod().when(player).openMerchant(nullable(Villager.class), anyBoolean());
+    }
+
+    private enum Utility {
+        WORKBENCH(InventoryType.WORKBENCH, MenuType.CRAFTING, Material.CRAFTING_TABLE),
+        ANVIL(InventoryType.ANVIL, MenuType.ANVIL, Material.ANVIL),
+        ENCHANTING(InventoryType.ENCHANTING, MenuType.ENCHANTMENT, Material.ENCHANTING_TABLE),
+        GRINDSTONE(InventoryType.GRINDSTONE, MenuType.GRINDSTONE, Material.GRINDSTONE),
+        LOOM(InventoryType.LOOM, MenuType.LOOM, Material.LOOM),
+        CARTOGRAPHY(InventoryType.CARTOGRAPHY, MenuType.CARTOGRAPHY_TABLE, Material.CARTOGRAPHY_TABLE),
+        SMITHING(InventoryType.SMITHING, MenuType.SMITHING, Material.SMITHING_TABLE),
+        STONECUTTER(InventoryType.STONECUTTER, MenuType.STONECUTTER, Material.STONECUTTER);
+
+        final InventoryType type;
+        final MenuType menuType;
+        final Material block;
+
+        Utility(InventoryType type, MenuType menuType, Material block) {
+            this.type = type;
+            this.menuType = menuType;
+            this.block = block;
+        }
+
+        boolean matches(Material material) {
+            return material == block || this == ANVIL
+                && (material == Material.CHIPPED_ANVIL || material == Material.DAMAGED_ANVIL);
+        }
+    }
+
+    private InventoryView utility(Player player, Utility utility, Location location, boolean force) {
+        if (!force) {
+            var at = location == null ? player.getLocation() : location;
+            if (at == null || at.getWorld() == null || !utility.matches(at.getBlock().getType())) return null;
+        }
+        var inventory = new CraftInventoryCustom(player, utility.type);
+        return openUtility(new View(0, player, inventory, utility.type.defaultTitle(), utility.menuType));
+    }
+
+    private static final class MerchantTop extends CraftInventoryCustom implements MerchantInventory {
+        private final Merchant merchant;
+
+        MerchantTop(Player player, Merchant merchant) {
+            super(player, InventoryType.MERCHANT);
+            this.merchant = merchant;
+        }
+
+        @Override public Merchant getMerchant() { return merchant; }
+        @Override public int getSelectedRecipeIndex() { return -1; }
+        @Override public MerchantRecipe getSelectedRecipe() { return null; }
+    }
+
+    private static final class TradeView extends View implements MerchantView {
+        TradeView(Player player, Merchant merchant) {
+            super(0, player, new MerchantTop(player, merchant), InventoryType.MERCHANT.defaultTitle(), MenuType.MERCHANT);
+        }
+
+        @Override public MerchantInventory getTopInventory() { return (MerchantInventory) top; }
+        @Override public Merchant getMerchant() { return getTopInventory().getMerchant(); }
+        @Override public void updateRecipes() {}
+    }
+
+    private InventoryView merchant(Player player, Merchant merchant, boolean force) {
+        Objects.requireNonNull(merchant, "merchant");
+        for (var view : active.values()) {
+            if (!(view instanceof TradeView trade) || trade.getMerchant() != merchant || view.player == player) continue;
+            if (!force || !host.ownsEntity(view.player)) return null;
+            close(view.player, Reason.OPEN_NEW);
+        }
+        return openUtility(new TradeView(player, merchant));
+    }
+
+    private InventoryView openUtility(View view) {
+        requireOwner(view.player);
+        int id = view.player.getEntityId();
+        var previous = active.get(id);
+        var event = new InventoryOpenEvent(view);
+        if (!event.callEvent() || active.get(id) != previous) return null;
+        if (previous != null) close(view.player, Reason.OPEN_NEW);
+        if (active.putIfAbsent(id, view) != null) return null;
+        if (view.player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
+            var inventory = ((CraftInventory) view.top).getInventory();
+            synchronized (inventory) {
+                inventory.onOpen(viewer);
+            }
+        }
+        return view;
     }
 
     private void requireOwner(Player player) {
@@ -180,7 +309,7 @@ final class PluginMenus {
         Objects.requireNonNull(reason, "reason");
         var view = active.get(player.getEntityId());
         if (view == null || view.closing) return;
-        if (host.api.closeMenu(player.getEntityId(), view.token) != 1) {
+        if (view.token != 0 && host.api.closeMenu(player.getEntityId(), view.token) != 1) {
             throw new IllegalStateException("Live custom menu close was rejected");
         }
         fireClose(view, reason);
