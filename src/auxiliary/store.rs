@@ -8,6 +8,7 @@ use crate::level::{
 use crate::nbt::{self, Limits};
 use crate::region::ChunkPos;
 use crate::storage::{Compression, RegionChunk, RegionFile, RegionPos, SECTOR, replace_inline};
+use std::collections::{HashMap, hash_map::Entry};
 use std::fs;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -119,18 +120,37 @@ fn checked_dimension(root: &Path, id: &str, guard: &Guard<'_>) -> io::Result<Pat
     Ok(dimension)
 }
 
-fn read(directory: &Path, pos: ChunkPos) -> io::Result<Option<(Vec<u8>, Compression)>> {
-    let region = RegionPos::from(pos);
+fn open_region(directory: &Path, region: RegionPos) -> io::Result<Option<RegionFile>> {
     let open = || {
-        check_directory(directory)?;
+        // RegionFile opens by path and does not perform the side-record
+        // regular-file and no-follow checks.
         open_regular(&directory.join(region.name()), false)?;
         RegionFile::open(directory, region)
     };
-    let mut region = match open() {
-        Ok(region) => region,
+    match open() {
+        Ok(region) => Ok(Some(region)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn read(directory: &Path, pos: ChunkPos) -> io::Result<Option<(Vec<u8>, Compression)>> {
+    match check_directory(directory) {
+        Ok(()) => (),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
+    }
+    let Some(mut region) = open_region(directory, pos.into())? else {
+        return Ok(None);
     };
+    read_record(directory, &mut region, pos)
+}
+
+fn read_record(
+    directory: &Path,
+    region: &mut RegionFile,
+    pos: ChunkPos,
+) -> io::Result<Option<(Vec<u8>, Compression)>> {
     let Some(&entry) = region.entry(pos)? else {
         return Ok(None);
     };
@@ -139,6 +159,17 @@ fn read(directory: &Path, pos: ChunkPos) -> io::Result<Option<(Vec<u8>, Compress
     }
     let bytes = region.read(pos)?.expect("allocated record");
     Ok(Some((bytes, entry.compression)))
+}
+
+fn decode_poi(pos: ChunkPos, bytes: &[u8]) -> io::Result<PoiChunk> {
+    let root = nbt::read_file(bytes, Limits::uncompressed()).map_err(|e| invalid(e.to_string()))?;
+    let root = crate::level::upgrade::upgrade_nbt_in_memory(
+        root,
+        crate::filefix::access::DataType::PoiChunk,
+    )?;
+    let mut chunk = PoiChunk::from_nbt(pos, root)?;
+    chunk.source = Some(sha256(bytes));
+    Ok(chunk)
 }
 
 impl Auxiliary<'static> {
@@ -274,15 +305,38 @@ impl<'a> Auxiliary<'a> {
         let Some((bytes, _)) = read(&self.dimension.poi_dir(), pos)? else {
             return Ok(None);
         };
-        let root =
-            nbt::read_file(&bytes, Limits::uncompressed()).map_err(|e| invalid(e.to_string()))?;
-        let root = crate::level::upgrade::upgrade_nbt_in_memory(
-            root,
-            crate::filefix::access::DataType::PoiChunk,
-        )?;
-        let mut chunk = PoiChunk::from_nbt(pos, root)?;
-        chunk.source = Some(sha256(&bytes));
-        Ok(Some(chunk))
+        decode_poi(pos, &bytes).map(Some)
+    }
+
+    /// Read POI records in input order, retaining readers and missing regions
+    /// for the duration of the batch.
+    pub(crate) fn poi_batch(
+        &self,
+        positions: impl Iterator<Item = ChunkPos>,
+    ) -> io::Result<Vec<Option<PoiChunk>>> {
+        check_directory(&self.dimension.path)?;
+        let directory = self.dimension.poi_dir();
+        match check_directory(&directory) {
+            Ok(()) => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(positions.map(|_| None).collect());
+            }
+            Err(e) => return Err(e),
+        }
+        let mut regions = HashMap::new();
+        positions
+            .map(|pos| {
+                let region = RegionPos::from(pos);
+                let file = match regions.entry((region.x, region.z)) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(open_region(&directory, region)?),
+                };
+                let Some(file) = file else { return Ok(None) };
+                read_record(&directory, file, pos)?
+                    .map(|(bytes, _)| decode_poi(pos, &bytes))
+                    .transpose()
+            })
+            .collect()
     }
 
     /// Editing a saved record requires a matching source revision. A newly
@@ -370,5 +424,69 @@ impl<'a> Auxiliary<'a> {
             },
         )?;
         Ok(digest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::write_new_region;
+
+    #[test]
+    fn poi_batch_preserves_order_across_regions_and_missing_slots() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dimension = Dimension {
+            id: BuiltinDimension::Overworld.id().into(),
+            path: dir.path().to_owned(),
+        };
+        let aux = Auxiliary::inspect(&dimension)?;
+        let first = ChunkPos::new(0, 0);
+        let second = ChunkPos::new(1, 0);
+        assert!(
+            aux.poi_batch([first, second].into_iter())?
+                .iter()
+                .all(Option::is_none)
+        );
+
+        let directory = dimension.poi_dir();
+        fs::create_dir(&directory)?;
+        let chunks = [first, second].map(|pos| {
+            let mut poi = PoiChunk::new(pos);
+            poi.insert([pos.x * 16, 64, 0], "minecraft:home").unwrap();
+            nbt::write_file(poi.as_nbt()).unwrap()
+        });
+        write_new_region(
+            &directory,
+            first.into(),
+            [first, second]
+                .into_iter()
+                .zip(&chunks)
+                .map(|(chunk, bytes)| RegionChunk {
+                    chunk,
+                    timestamp: 0,
+                    compression: Compression::default(),
+                    bytes,
+                }),
+        )?;
+        let positions = [
+            second,
+            ChunkPos::new(32, 0),
+            first,
+            ChunkPos::new(2, 0),
+            ChunkPos::new(33, 0),
+        ];
+        let records = aux.poi_batch(positions.into_iter())?;
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.as_ref().map(PoiChunk::pos))
+                .collect::<Vec<_>>(),
+            [Some(second), None, Some(first), None, None]
+        );
+        assert_eq!(
+            records[0].as_ref().unwrap().source,
+            Some(sha256(&chunks[1]))
+        );
+        Ok(())
     }
 }

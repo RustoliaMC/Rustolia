@@ -21,17 +21,16 @@ pub(in crate::play::world) fn claims(
         id: BuiltinDimension::Overworld.id().into(),
         path: save.root().to_owned(),
     };
-    let aux = dimension
-        .poi_dir()
-        .try_exists()?
-        .then(|| Auxiliary::inspect(&dimension))
-        .transpose()?;
-    for entry in prepared.iter().filter(|p| p.editable && !p.generated) {
+    let mut columns = prepared
+        .iter()
+        .filter(|p| p.editable && !p.generated)
+        .peekable();
+    if columns.peek().is_none() {
+        return Ok(by_chunk);
+    }
+    let poi = Auxiliary::inspect(&dimension)?.poi_batch(columns.clone().map(|p| p.data.pos()))?;
+    for (entry, chunk) in columns.zip(poi) {
         let key = entry.data.pos();
-        let chunk = match &aux {
-            Some(aux) => aux.poi(key)?,
-            None => None,
-        };
         save.track_poi(
             &entry.data,
             chunk.as_ref().is_some_and(|chunk| !chunk.is_empty()),

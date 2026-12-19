@@ -144,13 +144,17 @@ impl Prepared {
         }
         let publication = Arc::new(Snapshot::new(self.data));
         if let Some((copies, digest)) = self.copy {
-            copies.lock().unwrap().insert(
+            let mut copies = copies.lock().unwrap();
+            let previous = copies.insert(
                 pos,
                 Baseline {
                     publication: Arc::downgrade(&publication),
                     digest,
                 },
             );
+            if previous.is_none() && copies.len() >= 1024 && copies.len().is_multiple_of(64) {
+                copies.retain(|_, entry| entry.publication.strong_count() > 0);
+            }
         }
         publication
     }
@@ -1066,16 +1070,10 @@ impl Save {
     ) -> io::Result<(Vec<Prepared>, Vec<ChunkPos>)> {
         self.journal.check()?;
         self.check_dimension()?;
-        if self.is_copy() {
-            self.copies
-                .lock()
-                .unwrap()
-                .retain(|_, entry| entry.publication.strong_count() > 0);
-        }
+        let copied = self.is_copy();
         let mut chunks = Vec::with_capacity(25);
         let mut missing = Vec::new();
         for pos in columns {
-            let copied = self.is_copy();
             let mut copy = None;
             let (external, bytes) = if let Some(file) = self.load_region(regions, pos)? {
                 let mut file = file.lock().unwrap();
@@ -1161,6 +1159,19 @@ impl Save {
                 }
                 _ if !generate => missing.push(pos),
                 _ => chunks.push(Prepared::stored(storage::flat_chunk(pos), true)),
+            }
+        }
+        if copied {
+            // Retire expired baselines for the columns we just looked up.
+            // Publication prunes unrelated entries periodically as the map grows.
+            let mut copies = self.copies.lock().unwrap();
+            let positions = chunks.iter().map(|chunk| chunk.data.pos());
+            for pos in positions.chain(missing.iter().copied()) {
+                if let std::collections::hash_map::Entry::Occupied(entry) = copies.entry(pos)
+                    && entry.get().publication.strong_count() == 0
+                {
+                    entry.remove();
+                }
             }
         }
         Ok((chunks, missing))

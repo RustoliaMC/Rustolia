@@ -113,16 +113,14 @@ struct Balance {
 
 pub(in crate::play) struct Budget {
     settings: ChunkDelivery,
-    balance: Mutex<Balance>,
-    admission: Mutex<()>,
+    admission: Mutex<Balance>,
 }
 
 impl Budget {
     pub(in crate::play) fn new(settings: ChunkDelivery) -> Self {
         Self {
             settings,
-            admission: Mutex::new(()),
-            balance: Mutex::new(Balance {
+            admission: Mutex::new(Balance {
                 loads: Allocation::initial(),
                 generates: Allocation::initial(),
                 waiting: None,
@@ -154,19 +152,17 @@ pub(in crate::play::world) struct Permit<'a> {
     pub(in crate::play::world) limited: Cell<bool>,
 }
 
-impl Permit<'_> {
-    // Keep the load probe, disk lookup and generation charge together.
-    // Callers release admission before starting terrain generation.
-    pub(in crate::play::world) fn admission(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.budget.admission.lock().unwrap()
-    }
-
+impl<'a> Permit<'a> {
     pub(in crate::play::world) fn batch(&self) -> usize {
         self.generates.min(super::terrain_batch_size())
     }
 
-    pub(in crate::play::world) fn load(&self, count: usize, generate: bool) -> bool {
-        let mut b = self.budget.balance.lock().unwrap();
+    pub(in crate::play::world) fn load(
+        &self,
+        count: usize,
+        generate: bool,
+    ) -> Option<LoadReservation<'_, 'a>> {
+        let mut b = self.budget.admission.lock().unwrap();
         let cfg = self.budget.settings;
         // After the initial disk lookup, wait for generation credits
         // before reading again. Never retain file locks across polls.
@@ -180,30 +176,58 @@ impl Permit<'_> {
                         .reserve(n.min(count), self.generates, cfg.generate_rate)
             });
         self.limited.set(!ready);
-        ready
+        if !ready {
+            return None;
+        }
+        b.loads.reserved -= count;
+        Some(LoadReservation {
+            permit: self,
+            count,
+        })
     }
+}
 
-    pub(in crate::play::world) fn admit(&self, loads: usize, generates: usize) -> bool {
-        let mut b = self.budget.balance.lock().unwrap();
+// Hold exactly this request's load credits across the disk read.
+pub(in crate::play::world) struct LoadReservation<'permit, 'budget> {
+    permit: &'permit Permit<'budget>,
+    count: usize,
+}
+
+impl LoadReservation<'_, '_> {
+    pub(in crate::play::world) fn admit(mut self, generates: usize) -> bool {
+        let permit = self.permit;
+        let mut b = permit.budget.admission.lock().unwrap();
         if !b.generates.reserve(
             generates,
-            self.generates,
-            self.budget.settings.generate_rate,
+            permit.generates,
+            permit.budget.settings.generate_rate,
         ) {
-            b.waiting = Some((self.center, generates));
-            self.limited.set(true);
+            b.waiting = Some((permit.center, generates));
+            permit.limited.set(true);
             return false;
         }
-        b.waiting = None;
-        b.loads.reserved -= loads;
+        if b.waiting.is_some_and(|(center, _)| center == permit.center) {
+            b.waiting = None;
+        }
         b.generates.reserved -= generates;
+        self.count = 0;
         true
+    }
+}
+
+impl Drop for LoadReservation<'_, '_> {
+    fn drop(&mut self) {
+        if self.count != 0 {
+            self.permit.budget.admission.lock().unwrap().loads.reserved += self.count;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+    use std::thread;
     use std::time::Duration;
 
     #[test]
@@ -239,14 +263,72 @@ mod tests {
         for tile in 0..16 {
             let permit = budget.permit(ChunkPos::new(tile * 3, 0), 6);
             assert_eq!(permit.batch(), 8.min(super::super::terrain_batch_size()));
-            assert!(permit.load(8, true));
-            assert!(permit.admit(8, 8));
+            assert!(permit.load(8, true).unwrap().admit(8));
         }
         let permit = budget.permit(ChunkPos::new(48, 0), 6);
-        assert!(!permit.load(8, true));
+        assert!(permit.load(8, true).is_none());
         assert!(permit.limited.get());
-        let balance = budget.balance.lock().unwrap();
+        let balance = budget.admission.lock().unwrap();
         assert_eq!(balance.loads.limiter.initial, 0);
         assert_eq!(balance.generates.limiter.initial, 0);
+    }
+
+    #[test]
+    fn parallel_loads_claim_separate_credits_before_admission() {
+        let budget = Budget::new(ChunkDelivery {
+            load_rate: 1.,
+            concurrent_loads: -1,
+            ..ChunkDelivery::default()
+        });
+        let ready = Barrier::new(3);
+        let finish = Barrier::new(3);
+        thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for x in 0..2 {
+                let (budget, ready, finish) = (&budget, &ready, &finish);
+                workers.push(scope.spawn(move || {
+                    let permit = budget.permit(ChunkPos::new(x, 0), 32);
+                    let load = permit.load(64, false);
+                    ready.wait();
+                    finish.wait();
+                    load.unwrap().admit(0)
+                }));
+            }
+            ready.wait();
+            let third = budget.permit(ChunkPos::new(2, 0), 32);
+            let blocked = third.load(64, false).is_none();
+            finish.wait();
+            assert!(blocked);
+            for worker in workers {
+                assert!(worker.join().unwrap());
+            }
+        });
+        let b = budget.admission.lock().unwrap();
+        assert_eq!(b.loads.limiter.initial, 0);
+        assert!(b.loads.reserved <= 1);
+    }
+
+    #[test]
+    fn unused_load_credits_return_after_cancellation_or_generation_limit() {
+        let budget = Budget::new(ChunkDelivery {
+            load_rate: 1.,
+            generate_rate: 1.,
+            concurrent_loads: -1,
+            concurrent_generates: -1,
+            ..ChunkDelivery::default()
+        });
+        budget.admission.lock().unwrap().generates.limiter.initial = 0;
+        let missing = budget.permit(ChunkPos::new(0, 0), 32);
+        drop(missing.load(25, true).unwrap());
+        assert!(!missing.load(25, true).unwrap().admit(25));
+        assert!(missing.limited.get());
+        assert!(missing.load(25, true).is_none());
+
+        let saved = budget.permit(ChunkPos::new(3, 0), 32);
+        assert!(saved.load(25, false).unwrap().admit(0));
+        let b = budget.admission.lock().unwrap();
+        assert_eq!(b.loads.limiter.initial, INITIAL_CHUNKS - 25);
+        assert_eq!(b.loads.reserved, 0);
+        assert_eq!(b.waiting, Some((missing.center, 25)));
     }
 }

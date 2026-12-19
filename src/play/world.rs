@@ -1431,6 +1431,7 @@ impl Partner {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RequestMode {
     View,
+    TickView,
     Commit,
     FullTile,
     FullColumn(crate::queue::Priority),
@@ -1503,6 +1504,7 @@ fn dispatch_prunes_expired_and_reserves_foreground_headroom() {
     assert!(!dispatch_has_room(&mut pending, RequestMode::FullTile, now));
     let foreground = [
         RequestMode::View,
+        RequestMode::TickView,
         RequestMode::Commit,
         RequestMode::Resident,
         RequestMode::FullColumn(crate::queue::Priority::Normal),
@@ -2313,7 +2315,9 @@ impl World {
                             live.owns_full_columns(std::iter::once(job.center))
                         }
                         RequestMode::FullTile => live.owns_full_columns(grid(job.center)),
-                        RequestMode::View | RequestMode::Commit => owns_view(live, job.center),
+                        RequestMode::View | RequestMode::TickView | RequestMode::Commit => {
+                            owns_view(live, job.center)
+                        }
                     };
                     if ours {
                         due.push(job);
@@ -2943,7 +2947,9 @@ impl World {
         center: ChunkPos,
         action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
     ) -> io::Result<T> {
-        self.dispatch(center, RequestMode::View, action)
+        // These callers observe the owner after the tick has retired old views
+        // and processed scheduled state. View activation can run between ticks.
+        self.dispatch(center, RequestMode::TickView, action)
     }
 
     /// The owner has validated the transaction, and the caller still holds
@@ -2999,7 +3005,10 @@ impl World {
         drop(pending);
         if matches!(
             mode,
-            RequestMode::Commit | RequestMode::FullTile | RequestMode::FullColumn(_)
+            RequestMode::View
+                | RequestMode::Commit
+                | RequestMode::FullTile
+                | RequestMode::FullColumn(_)
         ) {
             let live = Arc::downgrade(&self.live);
             let queue = self.requests.clone();
@@ -3009,6 +3018,7 @@ impl World {
             // scheduler is saturated or the owner is being split. Both
             // paths must remove the job under the same lock before running.
             let priority = match mode {
+                RequestMode::View => crate::queue::Priority::Higher,
                 RequestMode::FullColumn(priority) => priority,
                 _ => crate::queue::Priority::Normal,
             };
@@ -5452,6 +5462,37 @@ impl World {
         }
         Ok(reply)
     }
+}
+
+#[test]
+fn recentered_view_can_dispatch_on_its_owner_between_ticks() -> io::Result<()> {
+    use crate::canvas_runtime::util::TickGuard;
+
+    let root = tempfile::tempdir()?;
+    let (world, executor) = World::open(root.path(), TickRate::from_config(2.).unwrap())?;
+    let (first, _) = world.watch(CENTER)?;
+    let center = ChunkPos::new(CENTER.x + 1, CENTER.z);
+    let (next, _) = world.watch_from(center, Some(&first))?;
+    drop(first);
+    let mut between_ticks = false;
+    for _ in 0..4 {
+        let live = world.live.clone();
+        let (owned, inside_tick) = world.dispatch(center, RequestMode::View, move |chunks| {
+            (
+                owns_view(&live, center) && grid(center).all(|pos| chunks.contains_key(&pos)),
+                TickGuard::is_inside_tick(),
+            )
+        })?;
+        assert!(owned);
+        if !inside_tick {
+            between_ticks = true;
+            break;
+        }
+    }
+    assert!(between_ticks);
+    drop(next);
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[test]

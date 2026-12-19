@@ -300,9 +300,7 @@ fn tile_lock(tiles: &mut HashMap<ChunkPos, Weak<Mutex<()>>>, center: ChunkPos) -
 
 pub(super) fn terrain_workers() -> usize {
     static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *WORKERS.get_or_init(|| {
-        thread::available_parallelism().map_or(2, |n| (n.get() * 3 / 4).clamp(2, 16))
-    })
+    *WORKERS.get_or_init(|| thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16)))
 }
 
 pub(super) fn terrain_batch_size() -> usize {
@@ -445,8 +443,8 @@ enum ColumnPayload {
     },
 }
 
-const ENCODED_COLUMNS: usize = 512;
-const ENCODED_BYTES: usize = 64 * 1024 * 1024;
+const ENCODED_COLUMNS: usize = 4096;
+const ENCODED_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Default)]
 struct EncodedPacket {
@@ -664,6 +662,8 @@ impl ChunkChanges {
 pub(super) struct TileChanges {
     center: ChunkPos,
     changes: [[Mutex<ChunkChanges>; 3]; 3],
+    seq: [[AtomicU64; 3]; 3],
+    light: [[AtomicU64; 3]; 3],
     active: OnceLock<Arc<AtomicUsize>>,
 }
 
@@ -672,6 +672,8 @@ impl TileChanges {
         Self {
             center,
             changes: Default::default(),
+            seq: Default::default(),
+            light: Default::default(),
             active: OnceLock::new(),
         }
     }
@@ -684,8 +686,26 @@ impl TileChanges {
         });
     }
 
+    fn index(&self, pos: ChunkPos) -> (usize, usize) {
+        (
+            (pos.z - self.center.z + 1) as usize,
+            (pos.x - self.center.x + 1) as usize,
+        )
+    }
+
     fn chunk(&self, pos: ChunkPos) -> &Mutex<ChunkChanges> {
-        &self.changes[(pos.z - self.center.z + 1) as usize][(pos.x - self.center.x + 1) as usize]
+        let (z, x) = self.index(pos);
+        &self.changes[z][x]
+    }
+
+    fn seq(&self, pos: ChunkPos) -> u64 {
+        let (z, x) = self.index(pos);
+        self.seq[z][x].load(Ordering::Acquire)
+    }
+
+    fn light(&self, pos: ChunkPos) -> u64 {
+        let (z, x) = self.index(pos);
+        self.light[z][x].load(Ordering::Acquire)
     }
 
     pub(super) fn changed(&self, change: &Change) {
@@ -695,9 +715,11 @@ impl TileChanges {
         for dz in (pos.z - r).max(self.center.z - 1)..=(pos.z + r).min(self.center.z + 1) {
             for dx in (pos.x - r).max(self.center.x - 1)..=(pos.x + r).min(self.center.x + 1) {
                 let target = ChunkPos::new(dx, dz);
-                let mut chunk = self.chunk(target).lock().unwrap();
+                let (z, x) = self.index(target);
+                let mut chunk = self.changes[z][x].lock().unwrap();
                 if change.relight {
                     chunk.revision.light += 1;
+                    self.light[z][x].store(chunk.revision.light, Ordering::Release);
                 }
                 if target == pos {
                     chunk.revision.seq += 1;
@@ -706,6 +728,7 @@ impl TileChanges {
                         chunk.revision.full += 1;
                     }
                     chunk.deltas.push_back(change.clone());
+                    self.seq[z][x].store(chunk.revision.seq, Ordering::Release);
                 }
             }
         }
@@ -803,11 +826,13 @@ impl Stamp {
         }
         self.stale_biomes(pos)
             || self.tile.as_ref().is_none_or(|tile| {
-                tile.changes()
-                    .chunk(pos)
-                    .lock()
-                    .unwrap()
-                    .needs_snapshot(self.revision)
+                let changes = tile.changes();
+                changes.seq(pos) != self.revision.seq
+                    && changes
+                        .chunk(pos)
+                        .lock()
+                        .unwrap()
+                        .needs_snapshot(self.revision)
             })
     }
 
@@ -820,7 +845,11 @@ impl Stamp {
         if self.stale_biomes(pos) {
             return None;
         }
-        let chunk = tile.changes().chunk(pos).lock().unwrap();
+        let changes = tile.changes();
+        if changes.seq(pos) == self.revision.seq {
+            return Some(Vec::new());
+        }
+        let chunk = changes.chunk(pos).lock().unwrap();
         if chunk.needs_snapshot(self.revision) {
             return None;
         }
@@ -842,7 +871,7 @@ impl Stamp {
         (self
             .last_light_tick
             .is_none_or(|last| tick.saturating_sub(last) >= 20)
-            && tile.changes().revision(pos).light != self.revision.light)
+            && tile.changes().light(pos) != self.revision.light)
             .then_some(tile.center)
     }
 
@@ -1528,6 +1557,51 @@ mod cache_tests {
     }
 
     type TestColumn = (Arc<ChunkData>, LightPacket, Arc<EncodedPacket>);
+
+    #[test]
+    fn current_stamp_and_light_checks_skip_the_change_lock() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let center = ChunkPos::new(0, 0);
+        let tile = world.full_tile(center, true, None, || false)?.unwrap();
+        let changes = tile.changes();
+        let neighbor = ChunkPos::new(1, 0);
+        changes.changed(&Change {
+            revision: 1,
+            pos: [16, 64, 0],
+            state: BlockState::new("minecraft:stone"),
+            fizz: false,
+            relight: true,
+            sign: None,
+            banner: None,
+            entity_tag: None,
+        });
+        assert_eq!(changes.seq(neighbor), changes.revision(neighbor).seq);
+        assert_eq!(changes.seq(neighbor), 1);
+        assert_eq!(changes.seq(center), 0);
+        assert_eq!(changes.light(center), 1);
+
+        thread::scope(|scope| {
+            let locked = changes.chunk(center).lock().unwrap();
+            let (done, result) = mpsc::channel();
+            let mut stamp = Stamp {
+                tile: Some(tile.clone()),
+                ..Stamp::default()
+            };
+            scope.spawn(move || {
+                let unchanged = !stamp.changed(center);
+                let empty = stamp.deltas(center).is_some_and(|batch| batch.is_empty());
+                let light_due = stamp.light_due(center, 20);
+                done.send((unchanged, empty, light_due)).unwrap();
+            });
+            let result = result.recv_timeout(Duration::from_secs(2));
+            drop(locked);
+            assert_eq!(result.unwrap(), (true, true, Some(center)));
+        });
+        drop(tile);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     fn cache_column(x: i32, bytes: usize) -> TestColumn {
         let pos = ChunkPos::new(x, 0);

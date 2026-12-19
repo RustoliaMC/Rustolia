@@ -63,8 +63,10 @@ pub(super) fn send_chunk_batch<'a>(
     Ok(true)
 }
 
-const MAX_IN_FLIGHT_JOBS: usize = 24;
+const MAX_IN_FLIGHT_JOBS: usize = 48;
+const MAX_BATCHES_PER_POLL: usize = 4;
 const COLUMNS_PER_TILE: usize = 9;
+const TILE_PROBE_INTERVAL: Duration = Duration::from_millis(4);
 
 pub(super) fn delivery(settings: &PlaySettings) -> crate::config::ChunkDelivery {
     let mut delivery = settings.chunk_delivery;
@@ -125,6 +127,8 @@ pub(super) struct Stream {
     compression: Option<i32>,
     refill: bool,
     last_tick: Option<i64>,
+    last_tile_probe: Option<Instant>,
+    last_loaded_epoch: u64,
     rate: f32,
     quota: f32,
     pending: u32,
@@ -150,6 +154,8 @@ impl Default for Stream {
             compression: None,
             refill: false,
             last_tick: None,
+            last_tile_probe: None,
+            last_loaded_epoch: 0,
             rate: 9.,
             quota: 0.,
             pending: 0,
@@ -179,6 +185,7 @@ impl Stream {
     pub(super) fn acknowledged(&mut self, rate: f32) {
         if self.pending != 0 {
             self.pending -= 1;
+            self.refill = true;
             self.rate = if rate.is_nan() {
                 0.01
             } else {
@@ -272,13 +279,14 @@ impl Stream {
             .make_contiguous()
             .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
         let r = i32::from(radius) + 1;
+        let ready_pos: HashSet<_> = self.ready.iter().map(|(_, column)| column.pos).collect();
         let mut pending = Vec::new();
         for x in center.x - r..=center.x + r {
             for z in center.z - r..=center.z + r {
                 let p = ChunkPos::new(x, z);
                 if outer(p)
                     && self.sent.get(&p).is_none_or(|stamp| stamp.changed(p))
-                    && !self.ready.iter().any(|(_, column)| column.pos == p)
+                    && !ready_pos.contains(&p)
                 {
                     pending.push(p);
                 }
@@ -406,6 +414,8 @@ impl Stream {
             }
         }
         let mut progressed = false;
+        let mut ready_pos = None;
+        let mut received = HashSet::new();
         let mut index = 0;
         while index < self.jobs.len() {
             let result = self.jobs[index].poll();
@@ -443,16 +453,26 @@ impl Stream {
                     self.retry_column(column.pos);
                     continue;
                 }
-                if !self.ready.iter().any(|(_, ready)| ready.pos == column.pos)
-                    && self
-                        .sent
-                        .get(&column.pos)
-                        .is_none_or(|stamp| stamp.changed(column.pos))
+                if self
+                    .sent
+                    .get(&column.pos)
+                    .is_none_or(|stamp| stamp.changed(column.pos))
+                    && ready_pos
+                        .get_or_insert_with(|| {
+                            self.ready
+                                .iter()
+                                .map(|(_, ready)| ready.pos)
+                                .collect::<HashSet<_>>()
+                        })
+                        .insert(column.pos)
                 {
-                    self.waiting.retain(|p| *p != column.pos);
+                    received.insert(column.pos);
                     self.ready.push_back((job.center, column));
                 }
             }
+        }
+        if !received.is_empty() {
+            self.waiting.retain(|p| !received.contains(p));
         }
         // A biome packet may have gone out to current viewers while
         // these initial columns were waiting on client batch credit.
@@ -476,18 +496,42 @@ impl Stream {
                 .sort_unstable_by_key(|(_, column)| distance(center, column.pos));
         }
         let refill = std::mem::take(&mut self.refill);
-        if (generate && !blocked) || (!generate && (next_tick || progressed || refill)) {
+        let loaded_epoch = if generate {
+            self.last_loaded_epoch
+        } else {
+            level.loaded_tiles_epoch()
+        };
+        let fill = if generate {
+            !blocked
+        } else {
+            next_tick
+                || progressed
+                || refill
+                || (!self.waiting.is_empty()
+                    && (loaded_epoch != self.last_loaded_epoch
+                        || self
+                            .last_tile_probe
+                            .is_none_or(|t| t.elapsed() >= TILE_PROBE_INTERVAL)))
+        };
+        if fill {
+            self.last_loaded_epoch = loaded_epoch;
             self.fill_pipeline(level, load, generate)?;
         }
         if blocked {
             return Ok(0);
         }
-        if send_rate < 0. {
-            return Ok(self.ready.len().min(self.rate.max(1.) as usize));
+        Ok(self.next_batch_count(send_rate))
+    }
+
+    fn next_batch_count(&mut self, send_rate: f64) -> usize {
+        if self.batch_blocked() {
+            return 0;
         }
-        Ok(self
-            .send_limit
-            .take_send(self.ready.len().min(self.quota as usize), send_rate))
+        if send_rate < 0. {
+            return self.ready.len().min(self.rate.max(1.) as usize);
+        }
+        self.send_limit
+            .take_send(self.ready.len().min(self.quota as usize), send_rate)
     }
 
     fn collect_changes(&mut self, level: &World, tick: i64) -> Vec<world::Change> {
@@ -498,6 +542,7 @@ impl Stream {
         let now = Instant::now();
         let mut edits = Vec::new();
         let mut stale = Vec::new();
+        let mut queued = None;
         for (&pos, stamp) in &mut self.sent {
             if let Some((_, _, load)) = self.location {
                 stamp.attach_core_tile(level, load, pos);
@@ -507,11 +552,20 @@ impl Stream {
                 None if self
                     .failures
                     .get(&pos)
-                    .is_none_or(|&(_, until)| until <= now)
-                    && !self.waiting.contains(&pos)
-                    && !self.ready.iter().any(|(_, column)| column.pos == pos) =>
+                    .is_none_or(|&(_, until)| until <= now) =>
                 {
-                    stale.push(pos);
+                    let (waiting_set, ready_set) = queued.get_or_insert_with(|| {
+                        (
+                            self.waiting.iter().copied().collect::<HashSet<_>>(),
+                            self.ready
+                                .iter()
+                                .map(|(_, column)| column.pos)
+                                .collect::<HashSet<_>>(),
+                        )
+                    });
+                    if !waiting_set.contains(&pos) && !ready_set.contains(&pos) {
+                        stale.push(pos);
+                    }
                 }
                 None => {}
             }
@@ -588,6 +642,7 @@ impl Stream {
     }
 
     fn fill_pipeline(&mut self, level: &Arc<World>, load: Load, generate: bool) -> io::Result<()> {
+        self.last_tile_probe = Some(Instant::now());
         // Completed columns use the same per-player budget as queued tiles.
         let slots = MAX_IN_FLIGHT_JOBS
             .saturating_sub(self.jobs.len() + self.ready.len().div_ceil(COLUMNS_PER_TILE));
@@ -770,13 +825,14 @@ impl Session<'_> {
                 }
             }
         }
-        let count = self.stream.poll(
+        let send_rate = self.delivery.send_rate;
+        let first_count = self.stream.poll(
             &mounted.world,
             tick,
-            self.delivery.send_rate,
+            send_rate,
             !self.world.staged_loading(),
         )?;
-        if count > 0 {
+        if first_count > 0 {
             let controller = self.world.current_anti_xray();
             let bypass = self.anti_xray_bypass(controller.as_deref());
             let startup = match (&self.world.anti_xray, &controller) {
@@ -786,54 +842,77 @@ impl Session<'_> {
             };
             let load = self.view.load_bounds(radius);
             let mut snapshots = HashMap::new();
-            let mut prepared = Vec::with_capacity(count);
-            for _ in 0..count {
-                let (center, mut column) = self.stream.ready.pop_front().unwrap();
-                let pos = column.pos;
-                let frame = (|| {
-                    let bypass = *bypass
-                        .as_ref()
-                        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
-                    if startup {
-                        if let Some(frame) = column.prepared_frame() {
-                            return Ok(frame);
+            let max_batches = if send_rate < 0. {
+                MAX_BATCHES_PER_POLL
+            } else {
+                1
+            };
+            for batch in 0..max_batches {
+                let count = if batch == 0 {
+                    first_count
+                } else {
+                    self.stream.next_batch_count(send_rate)
+                };
+                if count == 0 {
+                    break;
+                }
+                let mut prepared = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let (center, mut column) = self.stream.ready.pop_front().unwrap();
+                    let pos = column.pos;
+                    let frame = (|| {
+                        let bypass = *bypass
+                            .as_ref()
+                            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+                        if startup {
+                            if let Some(frame) = column.prepared_frame() {
+                                return Ok(frame);
+                            }
+                            return Ok(Arc::new(
+                                self.conn
+                                    .prepare(46, &column.payload(self.world, bypass)?)?,
+                            ));
                         }
-                        return Ok(Arc::new(
-                            self.conn
-                                .prepare(46, &column.payload(self.world, bypass)?)?,
-                        ));
-                    }
-                    let inputs = snapshots
-                        .entry(center)
-                        .or_insert_with(|| self.world.terrain_snapshots(center))
-                        .as_ref()
-                        .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
-                    let (frame, revision) =
-                        self.prepare_reloaded_column(pos, inputs, controller.as_deref(), bypass)?;
-                    column.stamp.set_block_revision(revision);
-                    Ok(frame)
-                })();
-                match frame {
-                    Ok(frame) => {
-                        column.stamp.release_outside(load);
-                        prepared.push((column, frame));
-                    }
-                    Err(error) => {
-                        report_terrain_error_at("Preparing outer chunk frame", Some(pos), &error);
-                        self.stream.retry_column(pos);
+                        let inputs = snapshots
+                            .entry(center)
+                            .or_insert_with(|| self.world.terrain_snapshots(center))
+                            .as_ref()
+                            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+                        let (frame, revision) = self.prepare_reloaded_column(
+                            pos,
+                            inputs,
+                            controller.as_deref(),
+                            bypass,
+                        )?;
+                        column.stamp.set_block_revision(revision);
+                        Ok(frame)
+                    })();
+                    match frame {
+                        Ok(frame) => {
+                            column.stamp.release_outside(load);
+                            prepared.push((column, frame));
+                        }
+                        Err(error) => {
+                            report_terrain_error_at(
+                                "Preparing outer chunk frame",
+                                Some(pos),
+                                &error,
+                            );
+                            self.stream.retry_column(pos);
+                        }
                     }
                 }
-            }
-            if send_chunk_batch(self.conn, prepared.iter().map(|(_, frame)| frame.as_ref()))? {
-                self.stream.sent_batch();
-                self.stream.refill = true;
-                if self.delivery.send_rate >= 0. {
-                    self.stream.quota -= prepared.len() as f32;
-                }
-                for (column, _) in prepared {
-                    self.stream.failures.remove(&column.pos);
-                    self.stream.light_failures.remove(&column.pos);
-                    self.stream.sent.insert(column.pos, column.stamp);
+                if send_chunk_batch(self.conn, prepared.iter().map(|(_, frame)| frame.as_ref()))? {
+                    self.stream.sent_batch();
+                    self.stream.refill = true;
+                    if send_rate >= 0. {
+                        self.stream.quota -= prepared.len() as f32;
+                    }
+                    for (column, _) in prepared {
+                        self.stream.failures.remove(&column.pos);
+                        self.stream.light_failures.remove(&column.pos);
+                        self.stream.sent.insert(column.pos, column.stamp);
+                    }
                 }
             }
         }

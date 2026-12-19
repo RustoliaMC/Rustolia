@@ -1748,7 +1748,7 @@ fn run_session(
                     slot.refresh_plugin_state(player.plugin_snapshot(flags));
                 }
                 session.flush()?;
-                if !player.waiting && player.client_load.ready() {
+                if !player.waiting && !player.dead() {
                     session.stream_terrain()?;
                 }
                 for message in slot.announcements.try_iter() {
@@ -1875,7 +1875,7 @@ fn run_session(
             }
             let poll_interval = if !player.watching_credits()
                 && !player.waiting
-                && player.client_load.ready()
+                && !player.dead()
                 && session.stream_active()
             {
                 STREAM_POLL_INTERVAL

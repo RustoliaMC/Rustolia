@@ -13,7 +13,7 @@ fn mounted_pipeline_finds_ready_tiles_beyond_first_96_columns() -> io::Result<()
     let load = view.load_bounds(radius);
     stream.relocate(&mut conn, &view, radius)?;
     let original = stream.waiting.clone();
-    stream.fill_pipeline(&world, load, false)?;
+    assert_eq!(stream.poll(&world, 0, -1., false)?, 0);
     assert!(stream.jobs.is_empty());
     assert_eq!(stream.waiting, original);
 
@@ -27,7 +27,8 @@ fn mounted_pipeline_finds_ready_tiles_beyond_first_96_columns() -> io::Result<()
         .collect();
     let _far = world::streaming::outer_stamp(&world, tiles[1])?;
     let _near = world::streaming::outer_stamp(&world, tiles[0])?;
-    stream.fill_pipeline(&world, load, false)?;
+    stream.last_tile_probe = Instant::now().checked_sub(TILE_PROBE_INTERVAL);
+    assert_eq!(stream.poll(&world, 0, -1., false)?, 0);
     assert_eq!(
         stream.jobs.iter().map(|job| job.center).collect::<Vec<_>>(),
         tiles
@@ -86,12 +87,12 @@ fn relocation_cancels_far_jobs_when_near_tiles_are_waiting() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let (world, executor) = World::open(dir.path(), TickRate::default())?;
     let (view, _) = world.watch(ChunkPos::new(1, 0))?;
-    let radius = 16;
+    let radius = 24;
     let load = view.load_bounds(radius);
     let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
     let mut stream = Stream::default();
-    let (jobs, replies): (Vec<_>, Vec<_>) = (-17..=-5)
-        .flat_map(|x| (-12..=12).map(move |z| ChunkPos::new(x, z)))
+    let (jobs, replies): (Vec<_>, Vec<_>) = (-25..=-5)
+        .flat_map(|x| (-20..=20).map(move |z| ChunkPos::new(x, z)))
         .filter(|&pos| load.tile(pos) == pos && visible(view.anchor(), pos, radius))
         .take(MAX_IN_FLIGHT_JOBS)
         .map(|pos| Job::test_channel(pos, vec![pos]))
@@ -111,6 +112,106 @@ fn relocation_cancels_far_jobs_when_near_tiles_are_waiting() -> io::Result<()> {
             .count(),
         MAX_IN_FLIGHT_JOBS / 2
     );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn relocation_keeps_ready_columns_out_of_the_priority_queue() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let (old, _) = world.watch(ChunkPos::new(0, 0))?;
+    let center = ChunkPos::new(1, 0);
+    let (view, _) = world.watch_from(center, Some(&old))?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut stream = Stream::default();
+    let radius = 16;
+    stream.relocate(&mut conn, &old, radius)?;
+
+    let retained: HashSet<_> = stream
+        .waiting
+        .iter()
+        .copied()
+        .filter(|&pos| !world::visible(center, pos) && visible(center, pos, radius))
+        .take(48)
+        .collect();
+    assert_eq!(retained.len(), 48);
+    let mut expected_ready: Vec<_> = retained.iter().copied().collect();
+    expected_ready.sort_unstable_by_key(|&pos| distance(center, pos));
+    let promoted = ChunkPos::new(3, 0);
+    assert!(stream.waiting.contains(&promoted));
+    let load = old.load_bounds(radius);
+    for pos in expected_ready.iter().rev().copied().chain([promoted]) {
+        stream
+            .ready
+            .push_back((load.tile(pos), world::streaming::test_column(&world, pos)?));
+    }
+
+    stream.relocate(&mut conn, &view, radius)?;
+    assert_eq!(
+        stream
+            .ready
+            .iter()
+            .map(|(_, column)| column.pos)
+            .collect::<Vec<_>>(),
+        expected_ready
+    );
+    let mut fresh = Stream::default();
+    fresh.relocate(&mut conn, &view, radius)?;
+    fresh.waiting.retain(|pos| !retained.contains(pos));
+    assert_eq!(stream.waiting, fresh.waiting);
+    assert!(
+        stream
+            .waiting
+            .iter()
+            .is_sorted_by_key(|&pos| distance(center, pos))
+    );
+    drop((stream, old, view));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn unlimited_batches_consume_credit_until_the_ack_window_is_full() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let mut stream = Stream {
+        rate: 2.,
+        limit: 3,
+        ..Stream::default()
+    };
+    let center = ChunkPos::new(4, 4);
+    for pos in (3..=5)
+        .flat_map(|x| (3..=5).map(move |z| ChunkPos::new(x, z)))
+        .take(8)
+    {
+        stream
+            .ready
+            .push_back((center, world::streaming::test_column(&world, pos)?));
+    }
+
+    let mut counts = Vec::new();
+    for _ in 0..MAX_BATCHES_PER_POLL {
+        let count = stream.next_batch_count(-1.);
+        if count == 0 {
+            break;
+        }
+        drop(stream.ready.drain(..count));
+        stream.sent_batch();
+        counts.push(count);
+    }
+    assert_eq!(counts, [2, 2, 2]);
+    assert_eq!(stream.pending, stream.limit);
+    assert_eq!(stream.ready.len(), 2);
+    assert_eq!(stream.next_batch_count(-1.), 0);
+
+    stream.acknowledged(2.);
+    assert!(stream.refill);
+    let count = stream.next_batch_count(-1.);
+    assert_eq!(count, 2);
+    drop(stream.ready.drain(..count));
+    stream.sent_batch();
+    assert_eq!(stream.next_batch_count(-1.), 0);
     executor.shutdown().unwrap();
     Ok(())
 }
@@ -195,7 +296,7 @@ fn pipeline_retains_intersecting_jobs_and_delivers_each_outer_column_once() -> i
     let mut stream = Stream::default();
     let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
     let (old, _) = world.watch(ChunkPos::new(10, 10))?;
-    let radius = 6;
+    let radius = 10;
     stream.relocate(&mut conn, &old, radius)?;
     assert_eq!(stream.poll(&world, 0, -1., true)?, 0);
     assert_eq!(stream.jobs.len(), MAX_IN_FLIGHT_JOBS);
