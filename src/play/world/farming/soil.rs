@@ -175,10 +175,29 @@ pub(super) fn random_tick(
         return Ok(());
     };
     if next != current {
-        patch.set(
-            pos,
-            state.clone().with_property("moisture", next.to_string()),
-        )?;
+        let mut new = state.clone().with_property("moisture", next.to_string());
+        if let Some(handler) = &patch.ground.moisture_change_events {
+            let Some(state) = patch.registry.block_id(&new) else {
+                return Ok(());
+            };
+            let event = BlockLevelChange {
+                world: patch.sim.dimension,
+                pos,
+                state,
+            };
+            let Some(id) = handler(event).filter(|&id| {
+                patch
+                    .registry
+                    .block_metadata(id)
+                    .is_some_and(|m| !m.has_block_entity)
+            }) else {
+                return Ok(());
+            };
+            if id != state {
+                new = liquid::state(patch.registry, id)?;
+            }
+        }
+        patch.set(pos, new)?;
     }
     Ok(())
 }
@@ -308,5 +327,76 @@ fn cached_water_irrigates_farmland_across_a_chunk_seam() -> io::Result<()> {
             },
         )?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn gameplay_moisture_and_sponge_vetoes_and_edits() -> io::Result<()> {
+    use crate::play::{CENTER, Roster, World, time};
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let moist = registry
+        .block_id(&BlockState::new(FARMLAND).with_property("moisture", "3"))
+        .unwrap();
+    let stone = registry.default_block_state("minecraft:stone").unwrap();
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let absorb = std::sync::atomic::AtomicBool::new(true);
+    let mut settings = PlaySettings {
+        moisture_change_events: Some(Arc::new(move |_| {
+            (!first.swap(false, std::sync::atomic::Ordering::Relaxed)).then_some(moist)
+        })),
+        sponge_absorb_events: Some(Arc::new(move |_, _, blocks| {
+            assert_eq!(blocks.len(), 2);
+            (!absorb.swap(false, std::sync::atomic::Ordering::Relaxed))
+                .then_some(vec![([41, 65, 40], stone)])
+        })),
+        ..Default::default()
+    };
+    settings.farming.farmland_always_moist = true;
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let (view, _) = world.watch(CENTER)?;
+    let sim = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let mut patch = Patch::new(sim.get().unwrap(), chunks, ground.get().unwrap());
+        let soil = [40, 64, 40];
+        let dry = BlockState::new(FARMLAND).with_property("moisture", "0");
+        patch.set(soil, dry.clone())?;
+        for expected in [0, 3] {
+            random_tick(&mut patch, soil, &dry)?;
+            assert_eq!(moisture(&patch.block(soil).unwrap()), expected);
+        }
+        let origin = [40, 65, 40];
+        let sponge = BlockState::new(sponge::DRY);
+        let water = BlockState::new("minecraft:water").with_property("level", "0");
+        patch.set(origin, sponge.clone())?;
+        for x in [41, 42] {
+            patch.set([x, 65, 40], water.clone())?;
+        }
+        let prior = patch.batch.edits.len();
+        sponge::update(&mut patch, origin, &sponge)?;
+        assert_eq!(patch.batch.edits.len(), prior);
+        sponge::update(&mut patch, origin, &sponge)?;
+        assert_eq!(patch.block(origin), Some(BlockState::new(sponge::WET)));
+        assert_eq!(
+            patch.block([41, 65, 40]),
+            Some(BlockState::new("minecraft:stone"))
+        );
+        assert_eq!(patch.block([42, 65, 40]), Some(water));
+        Ok(())
+    })??;
+    drop(view);
+    executor.shutdown().unwrap();
     Ok(())
 }

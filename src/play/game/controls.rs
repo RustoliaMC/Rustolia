@@ -905,14 +905,52 @@ impl Session<'_> {
         }
     }
 
+    pub(super) fn allow_player_action(&self, action: PlayerAction) -> io::Result<bool> {
+        let Some(handler) = self.world.player_action_events.clone() else {
+            return Ok(true);
+        };
+        let actor = self.slot.actor();
+        self.slot
+            .on_owner(&self.world.live, move || handler(actor, action))
+    }
+
     pub(super) fn control(&mut self, action: PlayerControl) -> io::Result<ControlReply> {
         let Some(provider) = self.controls.cloned() else {
             return Ok(ControlReply::default());
         };
         let id = self.slot.id;
-        let result = self
+        let interaction = match &action {
+            PlayerControl::InteractEntity {
+                entity, offhand, ..
+            } if self.world.player_action_events.is_some() => {
+                let target = self
+                    .slot
+                    .roster
+                    .entities_for(self.world.dimension())
+                    .current_id(*entity)
+                    .or_else(|| {
+                        self.world
+                            .access()
+                            .plugin_entities(0)
+                            .into_iter()
+                            .find(|e| e.uuid == *entity)
+                            .map(|e| e.id)
+                    });
+                target.map(|target| PlayerAction::InteractEntity {
+                    target,
+                    offhand: *offhand,
+                })
+            }
+            _ => None,
+        };
+        let mut result = self
             .slot
             .on_owner(&self.world.live, move || provider(id, action))?;
+        if let Some(event) = interaction
+            && !result.cancelled
+        {
+            result.cancelled = !self.allow_player_action(event)?;
+        }
         for text in &result.messages {
             self.message(text)?;
         }
@@ -1190,6 +1228,25 @@ impl Player {
         session: &mut Session<'_>,
         old: Pose,
     ) -> io::Result<bool> {
+        if !self.waiting
+            && old.grounded
+            && !self.pose.grounded
+            && self.pose.pos[1] > old.pos[1]
+            && self.ride.is_none()
+            && !self.abilities.flying
+            && self.abilities.mode != GameMode::Spectator
+            && !session.allow_player_action(PlayerAction::Jump {
+                from: old.into(),
+                to: self.pose.into(),
+            })?
+        {
+            self.pose = old;
+            self.begin_teleport(old.pos);
+            session
+                .conn
+                .send(73, &position_packet(self.teleport, old))?;
+            return Ok(true);
+        }
         if self.waiting || session.controls.is_none() {
             return Ok(false);
         }

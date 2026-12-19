@@ -91,6 +91,11 @@ pub(in crate::play) struct Snapshot {
 
 pub(super) struct Ground {
     pub(super) registry: Arc<RegistrySnapshot>,
+    pub(super) moisture_change_events: Option<BlockLevelEvents>,
+    pub(super) sponge_absorb_events: Option<SpongeAbsorbEvents>,
+    item_lifecycle_events: Option<ItemLifecycleEvents>,
+    entity_notice_events: Option<EntityNoticeEvents>,
+    dimension: crate::level::BuiltinDimension,
     pub(super) barrel_rows: u8,
     pub(super) treasure: Option<Arc<treasure::Treasure>>,
     pub(super) in_place_java: bool,
@@ -134,7 +139,174 @@ fn legacy_records(data: &nbt::Compound) -> io::Result<&[Tag]> {
     Ok(items)
 }
 
+// A spawn listener needs a live item before publication. Expose the pending
+// stack only on the dispatching owner, never to tracking, pickup or saves.
+thread_local! {
+    static SPAWNING: std::cell::RefCell<Option<(crate::level::BuiltinDimension, GroundItem)>> = const { std::cell::RefCell::new(None) };
+}
+
+struct SpawnScope(Option<(crate::level::BuiltinDimension, GroundItem)>);
+impl Drop for SpawnScope {
+    fn drop(&mut self) {
+        SPAWNING.set(self.0.take());
+    }
+}
+
+pub(super) fn spawning(world: crate::level::BuiltinDimension, id: i32) -> Option<PluginEntityView> {
+    SPAWNING.with_borrow(|current| {
+        let (dimension, item) = current.as_ref()?;
+        if *dimension != world || item.id() != id {
+            return None;
+        }
+        let mut view = PluginEntityView::new(
+            id,
+            item.uuid(),
+            "minecraft:item",
+            item.tracking_pose().pose,
+            [0.25; 2],
+        );
+        view.item = item.item().cloned();
+        Some(view)
+    })
+}
+
 impl Ground {
+    fn actor(&self, id: i32) -> GameplayActor {
+        GameplayActor {
+            world: self.dimension,
+            id,
+        }
+    }
+
+    pub(super) fn allow_spawn(&self, item: &GroundItem) -> bool {
+        let Some(handler) = &self.item_lifecycle_events else {
+            return true;
+        };
+        if item.is_removed() {
+            return false;
+        }
+        let _scope = SpawnScope(SPAWNING.replace(Some((self.dimension, item.clone()))));
+        handler(self.actor(item.id()), ItemLifecycle::Spawn)
+    }
+
+    fn approve_spawns(&self, batch: &mut Vec<GroundItem>) {
+        if self.item_lifecycle_events.is_some() {
+            batch.retain(|item| self.allow_spawn(item));
+        }
+    }
+
+    fn remove_notice(&self, id: i32, cause: RemovalCause) {
+        if let Some(handler) = &self.entity_notice_events {
+            handler(self.actor(id), EntityNotice::Remove(cause));
+        }
+    }
+
+    // Keep the normal indexed merge pass when no listener is installed.
+    // With listeners, propose each eligible pair on detached stacks. A
+    // veto leaves both available for the rest of the ordered scan.
+    fn merge_items(
+        &self,
+        items: &mut [(GroundItem, bool)],
+        settings: &DropSettings,
+        mut block: impl FnMut([i32; 3]) -> Option<u32>,
+        merged: &mut Vec<i32>,
+    ) -> io::Result<()> {
+        let mut removed = |id| {
+            self.remove_notice(id, RemovalCause::Merge);
+            merged.push(id);
+        };
+        let Some(handler) = &self.item_lifecycle_events else {
+            return crate::drops::merge_tracking_removals(
+                items,
+                settings,
+                &self.registry,
+                block,
+                removed,
+            );
+        };
+        items.sort_unstable_by_key(|(item, _)| item.id());
+        if !items.iter().any(|(_, due)| *due) {
+            return Ok(());
+        }
+        if !settings.merge_radius.is_finite() || settings.merge_radius < 0. {
+            return Err(invalid("invalid item merge radius"));
+        }
+        let width = (settings.merge_radius + 0.5).max(1.);
+        let cell = |item: &GroundItem| {
+            let [x, _, z] = item.pos();
+            ((x / width).floor() as i32, (z / width).floor() as i32)
+        };
+        let mut bins = HashMap::<_, Vec<usize>>::new();
+        for (i, (item, _)) in items.iter().enumerate() {
+            bins.entry(cell(item)).or_default().push(i);
+        }
+        let mut neighbors = Vec::new();
+        for i in 0..items.len() {
+            if !items[i].1 || items[i].0.is_removed() {
+                continue;
+            }
+            neighbors.clear();
+            let (x, z) = cell(&items[i].0);
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(bin) = bins.get(&(x + dx, z + dz)) {
+                        neighbors.extend_from_slice(bin);
+                    }
+                }
+            }
+            neighbors.sort_unstable();
+            for &j in &neighbors {
+                if i == j || items[j].0.is_removed() {
+                    continue;
+                }
+                let mut a = items[i].0.clone();
+                let mut b = items[j].0.clone();
+                if !a.try_merge_with(&mut b, settings, &self.registry, &mut block)? {
+                    continue;
+                }
+                let (source, target) =
+                    if a.item().map_or(0, |s| s.count) < items[i].0.item().unwrap().count {
+                        (a.id(), b.id())
+                    } else {
+                        (b.id(), a.id())
+                    };
+                if !handler(self.actor(source), ItemLifecycle::Merge { target }) {
+                    continue;
+                }
+                items[i].0 = a;
+                items[j].0 = b;
+                if items[i].0.is_removed() {
+                    removed(source);
+                    break;
+                }
+                if items[j].0.is_removed() {
+                    removed(source);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn review_despawn(
+        &self,
+        source: &GroundItem,
+        item: &mut GroundItem,
+        rate: i32,
+    ) -> io::Result<()> {
+        // Only advance_age increments the age and discards the stack. Fire,
+        // damage and void removals return earlier and must never be revived.
+        if item.is_removed()
+            && item.age() >= rate
+            && item.age() != source.age()
+            && let Some(handler) = &self.item_lifecycle_events
+            && !handler(self.actor(item.id()), ItemLifecycle::Despawn)
+        {
+            item.replace_stack(source.item().cloned(), &self.registry)?;
+            item.set_age(0);
+        }
+        Ok(())
+    }
+
     fn new(
         root: &Path,
         registry: Arc<RegistrySnapshot>,
@@ -143,6 +315,11 @@ impl Ground {
     ) -> Self {
         Self {
             registry,
+            moisture_change_events: None,
+            sponge_absorb_events: None,
+            item_lifecycle_events: None,
+            entity_notice_events: None,
+            dimension: crate::level::BuiltinDimension::Overworld,
             barrel_rows: 3,
             treasure: None,
             in_place_java: false,
@@ -274,6 +451,9 @@ impl Ground {
             if entity.is_removed() || !self.can_store(chunks, entity.chunk()) {
                 return Err(invalid("invalid summoned item"));
             }
+            if !self.allow_spawn(&entity) {
+                return Err(invalid("item spawn cancelled"));
+            }
             self.state.lock().unwrap().add_item(entity);
         }
         Ok(id)
@@ -325,6 +505,7 @@ impl Ground {
                 .is_some_and(|c| c.status == FullChunkStatus::EntityTicking);
             for source in items.iter() {
                 if ticking && climate.is_some_and(|sim| sim.above_ceiling(source.pos()[1])) {
+                    self.remove_notice(source.id(), RemovalCause::Discard);
                     changes.push((source.id(), None));
                     continue;
                 }
@@ -346,14 +527,24 @@ impl Ground {
                         merge = update.merge_due;
                     }
                 }
+                self.review_despawn(source, &mut item, settings.despawn_rate)?;
                 if item.is_removed() {
+                    self.remove_notice(
+                        item.id(),
+                        if item.age() != source.age() && item.age() >= settings.despawn_rate {
+                            RemovalCause::Despawn
+                        } else {
+                            RemovalCause::Discard
+                        },
+                    );
                     // ItemStack.onDestroyed applies only to lethal damage.
                     // Despawn and the void discard the container intact.
                     if item.hits != source.hits
                         && item.health <= 0
                         && source.item().is_some_and(|i| i.spills_contents())
                     {
-                        let batch = self.spill_container(source, &item, Some(chunks))?;
+                        let mut batch = self.spill_container(source, &item, Some(chunks))?;
+                        self.approve_spawns(&mut batch);
                         spills.insert(item.id(), batch);
                     }
                     changes.push((item.id(), None));
@@ -375,12 +566,11 @@ impl Ground {
             }
         }
         let mut merged = Vec::new();
-        crate::drops::merge_tracking_removals(
+        self.merge_items(
             &mut all,
             &settings,
-            &self.registry,
             |[x, y, z]| self.block(chunks, x, y, z),
-            |id| merged.push(id),
+            &mut merged,
         )?;
         if let Some(sim) = climate {
             contacts.cauldrons.publish(sim, chunks)?;
@@ -563,7 +753,8 @@ impl Ground {
         Ok((!reply.cancelled).then_some(drops))
     }
 
-    pub(super) fn publish(&self, batch: Vec<GroundItem>) {
+    pub(super) fn publish(&self, mut batch: Vec<GroundItem>) {
+        self.approve_spawns(&mut batch);
         self.state.lock().unwrap().publish(batch);
     }
 
@@ -577,9 +768,10 @@ impl Ground {
     /// in the same operation. Fence both against a ground/vehicle checkpoint.
     pub(super) fn dispense_if(
         &self,
-        batch: Vec<GroundItem>,
+        mut batch: Vec<GroundItem>,
         commit: impl FnOnce() -> bool,
     ) -> bool {
+        self.approve_spawns(&mut batch);
         let mut state = self.state.lock().unwrap();
         if self.hoppers_paused() || !commit() {
             return false;
@@ -756,10 +948,13 @@ impl World {
             if !visible(center, batch[0].chunk()) {
                 return Err(invalid("drop outside player view"));
             }
-            let reply = ground.control_drop(id, &mut batch[0], controls, thrown_from_hand);
+            let mut reply = ground.control_drop(id, &mut batch[0], controls, thrown_from_hand);
+            if !reply.cancelled && !ground.allow_spawn(&batch[0]) {
+                reply.cancelled = true;
+            }
             claim.commit(|| {
                 if !reply.cancelled {
-                    ground.publish(batch);
+                    ground.state.lock().unwrap().publish(batch);
                 }
                 Ok(reply)
             })
@@ -775,6 +970,11 @@ impl World {
     ) -> io::Result<()> {
         let mut store = Ground::new(root, registry, settings, orb_settings);
         store.simulation = Arc::downgrade(&self.mobs);
+        store.dimension = self.dimension();
+        store.moisture_change_events = self.moisture_change_events.clone();
+        store.sponge_absorb_events = self.sponge_absorb_events.clone();
+        store.item_lifecycle_events = self.item_lifecycle_events.clone();
+        store.entity_notice_events = self.entity_notice_events.clone();
         store.reload = self.reload.clone();
         store.barrel_rows = self.barrel_rows;
         store.in_place_java = self.in_place_java();
@@ -953,10 +1153,11 @@ impl World {
         let center = view.center;
         let window = Arc::downgrade(&view.window);
         self.ground_call(view, slot, move |ground, chunks, claim| {
-            let (batch, visuals) = items.prepare(ground, chunks, source, center)?;
+            let (mut batch, visuals) = items.prepare(ground, chunks, source, center)?;
             if batch.iter().any(|drop| !visible(center, drop.chunk())) {
                 return Err(invalid("drop outside player view"));
             }
+            ground.approve_spawns(&mut batch);
             claim.commit(|| {
                 if !before_commit() {
                     return Ok(false);
@@ -968,4 +1169,66 @@ impl World {
             })
         })
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn gameplay_item_spawn_and_despawn_vetoes_preserve_stacks() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut ground = Ground::new(dir.path(), registry, Default::default(), Default::default());
+    ground.item_lifecycle_events = Some(Arc::new(|actor, event| {
+        if event == ItemLifecycle::Spawn {
+            assert_eq!(
+                spawning(actor.world, actor.id).unwrap().item.unwrap().count,
+                3
+            );
+        }
+        false
+    }));
+    let mut source = ground.spawn(Source::Block([40, 64, 40]), Item::new("stick", 3)?)?;
+    assert!(!ground.allow_spawn(&source));
+    assert!(spawning(ground.dimension, source.id()).is_none());
+    let settings = ground.drop_rules();
+    source.set_age(settings.despawn_rate - 1);
+    let mut item = source.clone();
+    assert!(item.inactive_tick(&settings));
+    ground.review_despawn(&source, &mut item, settings.despawn_rate)?;
+    assert_eq!(item.item(), source.item());
+    assert_eq!(item.age(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn gameplay_item_merge_veto_leaves_both_candidates() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut ground = Ground::new(dir.path(), registry, Default::default(), Default::default());
+    let spawn = |count| {
+        ground.spawn(
+            Source::Plugin([40., 65., 40.], false),
+            Item::new("stone", count)?,
+        )
+    };
+    let mut items = [(spawn(1)?, true), (spawn(3)?, false)];
+    let source = items[0].0.id();
+    let target = items[1].0.id();
+    let original = items.clone();
+    let mut removed = Vec::new();
+    for allow in [false, true] {
+        ground.item_lifecycle_events = Some(Arc::new(move |actor, event| {
+            assert_eq!(actor.id, source);
+            assert_eq!(event, ItemLifecycle::Merge { target });
+            allow
+        }));
+        ground.merge_items(&mut items, &ground.drop_rules(), |_| None, &mut removed)?;
+        if !allow {
+            assert_eq!(items, original);
+            assert!(removed.is_empty());
+        }
+    }
+    assert_eq!(removed, [source]);
+    assert_eq!(items[1].0.item().unwrap().count, 4);
+    Ok(())
 }

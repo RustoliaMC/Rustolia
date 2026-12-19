@@ -33,31 +33,40 @@ fn water_fluid(patch: &Patch<'_>, state: &BlockState) -> bool {
 
 /// The water cell is drained, or the plant growing in it is harvested.
 /// Anything else, including a moving stream, blocks the search there.
-fn absorb_cell(patch: &mut Patch<'_>, pos: Pos, state: &BlockState) -> io::Result<bool> {
+fn replacement(patch: &Patch<'_>, state: &BlockState) -> Option<BlockState> {
     if !water_fluid(patch, state) {
-        return Ok(false);
+        return None;
     }
-    let name = state.name().to_string_lossy();
-    let air = BlockState::new("minecraft:air");
-    match name.as_str() {
-        "minecraft:water" => {
-            if state.property("level").is_some_and(|level| *level != "0") {
-                return Ok(false);
-            }
-            patch.set(pos, air)
-        }
-        "minecraft:bubble_column" => patch.set(pos, air),
-        "minecraft:kelp"
+    match state.name().to_string_lossy().as_str() {
+        "minecraft:water" if state.property("level").is_some_and(|v| *v != "0") => None,
+        "minecraft:water"
+        | "minecraft:bubble_column"
+        | "minecraft:kelp"
         | "minecraft:kelp_plant"
         | "minecraft:seagrass"
-        | "minecraft:tall_seagrass" => {
-            patch.break_block_into(pos, state, air)?;
-            Ok(true)
-        }
-        _ if waterlogged(state) => {
-            patch.set(pos, state.clone().with_property("waterlogged", "false"))
-        }
-        _ => Ok(false),
+        | "minecraft:tall_seagrass" => Some(BlockState::new("minecraft:air")),
+        _ if waterlogged(state) => Some(state.clone().with_property("waterlogged", "false")),
+        _ => None,
+    }
+}
+
+fn apply_cell(
+    patch: &mut Patch<'_>,
+    pos: Pos,
+    old: &BlockState,
+    next: BlockState,
+) -> io::Result<bool> {
+    if matches!(
+        old.name().to_string_lossy().as_str(),
+        "minecraft:kelp"
+            | "minecraft:kelp_plant"
+            | "minecraft:seagrass"
+            | "minecraft:tall_seagrass"
+    ) {
+        patch.break_block_into(pos, old, next)?;
+        Ok(true)
+    } else {
+        patch.set(pos, next)
     }
 }
 
@@ -66,6 +75,8 @@ fn absorb(patch: &mut Patch<'_>, origin: Pos) -> io::Result<bool> {
     let mut queue = VecDeque::from([(origin, 0u8)]);
     let mut seen = HashSet::new();
     let mut count = 0;
+    let mut proposed = Vec::new();
+    let handler = patch.ground.sponge_absorb_events.as_ref();
     while let Some((pos, depth)) = queue.pop_front() {
         if !seen.insert(pos) {
             continue;
@@ -74,7 +85,23 @@ fn absorb(patch: &mut Patch<'_>, origin: Pos) -> io::Result<bool> {
             let Some(state) = patch.block(pos) else {
                 continue;
             };
-            if !absorb_cell(patch, pos, &state)? {
+            let Some(next) = replacement(patch, &state) else {
+                continue;
+            };
+            if handler.is_some() {
+                if patch.writing.contains(&cell(pos))
+                    || patch
+                        .registry
+                        .chunk_metadata(&state)
+                        .is_none_or(|m| m.has_block_entity)
+                {
+                    continue;
+                }
+                let Some(id) = patch.registry.block_id(&next) else {
+                    continue;
+                };
+                proposed.push((pos, id));
+            } else if !apply_cell(patch, pos, &state, next)? {
                 continue;
             }
         }
@@ -88,7 +115,42 @@ fn absorb(patch: &mut Patch<'_>, origin: Pos) -> io::Result<bool> {
             }
         }
     }
-    Ok(count > 1)
+    let Some(handler) = handler else {
+        return Ok(count > 1);
+    };
+    if proposed.is_empty() {
+        return Ok(false);
+    }
+    let Some(edited) = handler(patch.sim.dimension, origin, proposed) else {
+        return Ok(false);
+    };
+    // Validate the complete edit before creating any drops or block effects.
+    let mut approved = Vec::with_capacity(edited.len());
+    for (pos, id) in edited {
+        if pos == origin
+            || patch.writing.contains(&cell(pos))
+            || patch
+                .block(pos)
+                .and_then(|s| patch.registry.chunk_metadata(&s))
+                .is_none_or(|m| m.has_block_entity)
+            || patch
+                .registry
+                .block_metadata(id)
+                .is_none_or(|m| m.has_block_entity)
+        {
+            return Ok(false);
+        }
+        approved.push((pos, liquid::state(patch.registry, id)?));
+    }
+    let mut changed = false;
+    for (pos, new) in approved {
+        if let Some(old) = patch.block(pos)
+            && old != new
+        {
+            changed |= apply_cell(patch, pos, &old, new)?;
+        }
+    }
+    Ok(changed)
 }
 
 /// onPlace and neighborChanged for both blocks. A wet sponge only reacts to

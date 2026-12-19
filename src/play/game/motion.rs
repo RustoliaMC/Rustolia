@@ -416,6 +416,26 @@ impl Player {
         Ok(())
     }
 
+    pub(super) fn review_swimming(
+        &mut self,
+        session: &Session<'_>,
+        previous: bool,
+    ) -> io::Result<()> {
+        let swimming = self.motion.swimming;
+        if swimming != previous
+            && let Some(handler) = session.world.toggle_swim_events.clone()
+        {
+            let actor = session.slot.actor();
+            if !session
+                .slot
+                .on_owner(&session.world.live, move || handler(actor, swimming))?
+            {
+                self.motion.swimming = previous;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve_stance(&mut self, session: &Session<'_>) -> io::Result<()> {
         if self.sleeping_pos().is_some() {
             self.motion.stance = Stance::Sleeping;

@@ -574,13 +574,7 @@ public final class PluginLauncher extends LiveHost {
                             for (String message : nativeOut.split("\n")) {
                                 if (!message.isEmpty()) sender.sendMessage(message);
                             }
-                            String commandName = commandLine.strip().replaceFirst("^/", "").toLowerCase(Locale.ROOT);
-                            if ((commandName.equals("reload") || commandName.equals("minecraft:reload"))
-                                    && nativeOut.startsWith("Reloaded data packs.")
-                                    && WorldLifecycleEvents.listeningForReload()) {
-                                scheduler.execute(consoleOwner, () -> WorldLifecycleEvents.resourcesReloaded(manager,
-                                    io.papermc.paper.event.server.ServerResourcesReloadedEvent.Cause.COMMAND));
-                            }
+                            // Successful reloads are reported once by LiveHost action 265.
                         }
                     };
                 }

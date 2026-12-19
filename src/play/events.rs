@@ -18,6 +18,118 @@ pub struct BlockFromToEvent {
 /// False cancels only the proposed destination.
 pub type BlockFromToEvents = Arc<dyn Fn(BlockFromToEvent) -> bool + Send + Sync>;
 
+/// The entity and dimension must be captured together before owner dispatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GameplayActor {
+    pub world: crate::level::BuiltinDimension,
+    pub id: i32,
+}
+
+/// Hunger ticks have no item. Meals retain the source stack for getItem().
+pub type FoodLevelChangeEvents =
+    Arc<dyn Fn(GameplayActor, i32, Option<&Item>) -> Option<i32> + Send + Sync>;
+pub type AirChangeEvents = Arc<dyn Fn(GameplayActor, i32) -> Option<i32> + Send + Sync>;
+pub type ToggleSwimEvents = Arc<dyn Fn(GameplayActor, bool) -> bool + Send + Sync>;
+
+/// State IDs refer to the mounted block registry. None vetoes the write.
+#[derive(Clone, Copy, Debug)]
+pub struct BlockLevelChange {
+    pub world: crate::level::BuiltinDimension,
+    pub pos: [i32; 3],
+    pub state: u32,
+}
+pub type BlockLevelEvents = Arc<dyn Fn(BlockLevelChange) -> Option<u32> + Send + Sync>;
+pub type AbsorbedBlocks = Vec<([i32; 3], u32)>;
+pub type SpongeAbsorbEvents = Arc<
+    dyn Fn(crate::level::BuiltinDimension, [i32; 3], AbsorbedBlocks) -> Option<AbsorbedBlocks>
+        + Send
+        + Sync,
+>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct BlockDamageEvent {
+    pub player: GameplayActor,
+    pub pos: [i32; 3],
+    pub face: u8,
+    pub instant: bool,
+}
+pub type BlockDamageEvents = Arc<dyn Fn(BlockDamageEvent) -> Option<bool> + Send + Sync>;
+pub type BlockDamageAbortEvents = Arc<dyn Fn(GameplayActor, [i32; 3]) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemLifecycle {
+    Spawn,
+    Despawn,
+    Merge { target: i32 },
+}
+pub type ItemLifecycleEvents = Arc<dyn Fn(GameplayActor, ItemLifecycle) -> bool + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlayerAction {
+    InteractEntity {
+        target: i32,
+        offhand: bool,
+    },
+    ArmSwing {
+        offhand: bool,
+    },
+    Jump {
+        from: PlayerLocation,
+        to: PlayerLocation,
+    },
+}
+pub type PlayerActionEvents = Arc<dyn Fn(GameplayActor, PlayerAction) -> bool + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlayerNotice {
+    Locale(String),
+    MainHand(u8),
+    Tracking { target: i32, tracked: bool },
+    ClientTickEnd,
+}
+pub type PlayerNoticeEvents = Arc<dyn Fn(GameplayActor, &PlayerNotice) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityNotice {
+    Pose(u8),
+    Remove(RemovalCause),
+    VehicleBlockCollision([i32; 3]),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemovalCause {
+    Despawn,
+    Merge,
+    Plugin,
+    Discard,
+}
+pub type EntityNoticeEvents = Arc<dyn Fn(GameplayActor, EntityNotice) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnockbackCause {
+    Damage,
+    Attack,
+    Explosion,
+    ShieldBlock,
+    Sweep,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct KnockbackEvent {
+    pub entity: GameplayActor,
+    pub cause: KnockbackCause,
+    pub force: f64,
+    pub raw: [f64; 3],
+    pub result: [f64; 3],
+    pub attacker: Option<i32>,
+}
+pub type KnockbackEvents = Arc<dyn Fn(KnockbackEvent) -> Option<[f64; 3]> + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReloadCause {
+    Command,
+    Plugin,
+}
+pub type ResourcesReloadedEvents = Arc<dyn Fn(ReloadCause) + Send + Sync>;
+
 #[derive(Clone, Debug)]
 pub struct MobDamageEvent {
     pub world: crate::level::BuiltinDimension,
@@ -2018,6 +2130,89 @@ pub struct VehicleEvent {
 }
 
 pub type VehicleEvents = Arc<dyn Fn(VehicleEvent) -> bool + Send + Sync>;
+
+impl VehicleEvent {
+    /// Tick snapshots bracket movement. Only report a stopped horizontal
+    /// component when the hull actually touches a terrain collision shape.
+    fn blocking_cell(&self, registry: &RegistrySnapshot) -> Option<[i32; 3]> {
+        let VehicleAction::Tick(old) = &self.action else {
+            return None;
+        };
+        let at = self.vehicle.pose;
+        let [x, y, z] = at.pos;
+        let body = if self.vehicle.kind.ends_with("minecart") {
+            let r = f64::from(0.98f32) * 0.5;
+            crate::registry::CollisionBox {
+                min: [x - r, y, z - r],
+                max: [x + r, y + f64::from(0.7f32), z + r],
+            }
+        } else {
+            world::Boat::bounds(at.pos)
+        };
+        for axis in [0, 2] {
+            if old.motion[axis] == 0. || at.motion[axis] != 0. {
+                continue;
+            }
+            let mut delta = [0.; 3];
+            delta[axis] = old.motion[axis].signum() * 1e-6;
+            let probe = body.translated(delta);
+            let lo = probe.min.map(|n| n.floor() as i32);
+            let hi = probe.max.map(|n| n.floor() as i32);
+            for x in lo[0]..=hi[0] {
+                for z in lo[2]..=hi[2] {
+                    let Some(chunk) = self.chunks.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+                        continue;
+                    };
+                    for y in lo[1] - 1..=hi[1] {
+                        let Some(meta) = chunk
+                            .block(x, y, z)
+                            .and_then(|s| registry.chunk_metadata(s))
+                        else {
+                            continue;
+                        };
+                        let pos = [x, y, z];
+                        if meta.collision.iter().any(|shape| {
+                            let shape = shape.translated(pos.map(f64::from));
+                            !shape.intersects(&body) && shape.intersects(&probe)
+                        }) {
+                            return Some(pos);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+pub(super) fn install_vehicle_collisions(
+    settings: &mut PlaySettings,
+    registry: Arc<RegistrySnapshot>,
+    worlds: Arc<std::sync::OnceLock<std::sync::Weak<dimensions::Worlds>>>,
+) {
+    let Some(notify) = settings.entity_notice_events.clone() else {
+        return;
+    };
+    let previous = settings.vehicle_events.take();
+    settings.vehicle_events = Some(Arc::new(move |event| {
+        if let Some(pos) = event.blocking_cell(&registry)
+            && let Some(worlds) = worlds.get().and_then(std::sync::Weak::upgrade)
+            && let Some(level) = worlds
+                .levels
+                .iter()
+                .find(|level| Arc::ptr_eq(&level.world.live, &event.owner))
+        {
+            notify(
+                GameplayActor {
+                    id: event.vehicle.id,
+                    world: level.world.dimension(),
+                },
+                EntityNotice::VehicleBlockCollision(pos),
+            );
+        }
+        previous.as_ref().is_none_or(|handler| handler(event))
+    }));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemFrameAction {
