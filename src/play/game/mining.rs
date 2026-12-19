@@ -118,6 +118,26 @@ impl Player {
             .map_or(1, |(face, _)| face)
     }
 
+    fn block_damage(
+        &self,
+        session: &Session<'_>,
+        pos: [i32; 3],
+        instant: bool,
+    ) -> io::Result<Option<bool>> {
+        let Some(handler) = session.world.block_damage_events.clone() else {
+            return Ok(Some(instant));
+        };
+        let event = BlockDamageEvent {
+            player: session.slot.actor(),
+            pos,
+            face: self.left_click_face(session, pos) as u8,
+            instant,
+        };
+        session
+            .slot
+            .on_owner(&session.world.live, move || handler(event))
+    }
+
     pub(super) fn start_mining(
         &mut self,
         session: &mut Session<'_>,
@@ -174,7 +194,14 @@ impl Player {
             {
                 return Ok(false);
             }
-            return self.harvest(session, dig);
+            return match self.block_damage(session, pos, true)? {
+                None => Ok(false),
+                Some(true) => self.harvest(session, dig),
+                Some(false) => {
+                    self.mining = Some(dig);
+                    Ok(true)
+                }
+            };
         }
         if *dig.state.name() == crate::redstone::music::NOTE
             && session
@@ -187,14 +214,27 @@ impl Player {
             return Ok(true);
         }
         let progress = self.progress(session, &dig)?;
-        if progress >= 1.0 {
-            return self.harvest(session, dig);
+        match self.block_damage(session, pos, progress >= 1.0)? {
+            None => return Ok(false),
+            Some(true) => return self.harvest(session, dig),
+            Some(false) => {}
         }
         if progress == 0.0 {
             return Ok(false);
         }
         self.mining = Some(dig);
         Ok(true)
+    }
+
+    pub(super) fn abort_mining(&mut self, session: &Session<'_>, pos: [i32; 3]) -> io::Result<()> {
+        self.mining = None;
+        if let Some(handler) = session.world.block_damage_abort_events.clone() {
+            let actor = session.slot.actor();
+            session
+                .slot
+                .on_owner(&session.world.live, move || handler(actor, pos))?;
+        }
+        Ok(())
     }
 
     pub(super) fn stop_mining(
@@ -223,7 +263,7 @@ impl Player {
         };
         if !self.in_reach(dig.pos) || session.view.block(dig.pos).as_ref() != Some(&dig.state) {
             let pos = dig.pos;
-            self.mining = None;
+            self.abort_mining(session, pos)?;
             return session.correct(pos);
         }
         if dig.delayed && self.progress(session, dig)? >= 1.0 {
@@ -330,10 +370,21 @@ impl Player {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn with_mining_session(
+        run: impl FnOnce(
+            &mut Player,
+            &mut Session<'_>,
+            std::sync::mpsc::Receiver<Vec<Item>>,
+        ) -> io::Result<()>,
+    ) -> io::Result<()> {
+        with_event_session(PlaySettings::default(), run)
+    }
+
+    pub(in crate::play::game) fn with_event_session(
+        mut settings: PlaySettings,
         run: impl FnOnce(
             &mut Player,
             &mut Session<'_>,
@@ -345,7 +396,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
-        let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+        let (mut world, executor) = World::configured(dir.path(), &settings)?;
         world.registry = Some(registry.clone());
         world.loot = Some(Arc::new(LootTables::load(VANILLA_LOOT)?));
         world.install_ground(
@@ -373,9 +424,9 @@ mod tests {
             properties: Vec::new(),
         };
         let slot = roster.reserve(&world, &profile)?.unwrap();
+        settings.install_food_controls(roster.entities());
         let (view, _) = world.watch(CENTER)?;
         let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
-        let settings = PlaySettings::default();
         let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
         session.revisions.insert(CENTER, 0);
         let mut player = Player {
@@ -387,6 +438,35 @@ mod tests {
         drop(session);
         executor.shutdown().unwrap();
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry and loot snapshots"]
+    fn gameplay_block_damage_veto_and_instant_override() -> io::Result<()> {
+        let pos = [40, 65, 40];
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let settings = PlaySettings {
+            block_damage_events: Some(Arc::new(move |event| {
+                assert_eq!(event.pos, pos);
+                assert!(!event.instant);
+                (calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) != 0).then_some(true)
+            })),
+            ..Default::default()
+        };
+        with_event_session(settings, move |player, session, _drops| {
+            player.abilities = PlayerAbilities::new(GameMode::Survival);
+            let stone = BlockState::new("minecraft:stone");
+            assert!(session.world.set_block(&session.view, pos, stone.clone())?);
+            assert!(!player.start_mining(session, pos)?);
+            assert!(player.mining.is_none());
+            assert_eq!(session.view.block(pos), Some(stone));
+            assert!(player.start_mining(session, pos)?);
+            assert_eq!(
+                session.view.block(pos),
+                Some(BlockState::new("minecraft:air"))
+            );
+            Ok(())
+        })
     }
 
     fn break_block(

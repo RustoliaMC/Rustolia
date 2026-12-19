@@ -32,6 +32,13 @@ pub use events::{ShearEntityEvent, ShearEntityEvents};
 mod events;
 pub use crate::hopper::InventoryMoveReply;
 pub use crate::mobs::TargetReason;
+pub use events::{
+    AbsorbedBlocks, AirChangeEvents, BlockDamageAbortEvents, BlockDamageEvent, BlockDamageEvents,
+    BlockLevelChange, BlockLevelEvents, EntityNotice, EntityNoticeEvents, FoodLevelChangeEvents,
+    GameplayActor, ItemLifecycle, ItemLifecycleEvents, KnockbackCause, KnockbackEvent,
+    KnockbackEvents, PlayerAction, PlayerActionEvents, PlayerNotice, PlayerNoticeEvents,
+    ReloadCause, RemovalCause, ResourcesReloadedEvents, SpongeAbsorbEvents, ToggleSwimEvents,
+};
 pub use events::{AdvancementDecision, AdvancementEvents, StatisticEvents, statistic_event_needed};
 pub use events::{AnvilDamageEvent, AnvilDamageEvents};
 pub use events::{
@@ -361,6 +368,21 @@ pub struct PlaySettings {
     pub leash_events: Option<LeashEvents>,
     pub knot_events: Option<KnotEvents>,
     pub block_from_to_events: Option<BlockFromToEvents>,
+    pub food_level_change_events: Option<FoodLevelChangeEvents>,
+    pub fluid_level_change_events: Option<BlockLevelEvents>,
+    pub moisture_change_events: Option<BlockLevelEvents>,
+    pub sponge_absorb_events: Option<SpongeAbsorbEvents>,
+    pub block_damage_events: Option<BlockDamageEvents>,
+    pub block_damage_abort_events: Option<BlockDamageAbortEvents>,
+    pub item_lifecycle_events: Option<ItemLifecycleEvents>,
+    pub player_action_events: Option<PlayerActionEvents>,
+    pub player_notice_events: Option<PlayerNoticeEvents>,
+    pub entity_notice_events: Option<EntityNoticeEvents>,
+    pub air_change_events: Option<AirChangeEvents>,
+    pub toggle_swim_events: Option<ToggleSwimEvents>,
+    pub knockback_events: Option<KnockbackEvents>,
+    pub resources_reloaded_events: Option<ResourcesReloadedEvents>,
+
     pub mob_damage_events: Option<MobDamageEvents>,
     pub server_list_ping_events: Option<ServerListPingEvents>,
     pub chunk_lifecycle_events: Option<ChunkLifecycleEvents>,
@@ -626,6 +648,21 @@ impl Default for PlaySettings {
             leash_events: None,
             knot_events: None,
             block_from_to_events: None,
+            food_level_change_events: None,
+            fluid_level_change_events: None,
+            moisture_change_events: None,
+            sponge_absorb_events: None,
+            block_damage_events: None,
+            block_damage_abort_events: None,
+            item_lifecycle_events: None,
+            player_action_events: None,
+            player_notice_events: None,
+            entity_notice_events: None,
+            air_change_events: None,
+            toggle_swim_events: None,
+            knockback_events: None,
+            resources_reloaded_events: None,
+
             mob_damage_events: None,
             server_list_ping_events: None,
             chunk_lifecycle_events: None,
@@ -856,6 +893,21 @@ impl PlaySettings {
             leash_events: None,
             knot_events: None,
             block_from_to_events: None,
+            food_level_change_events: None,
+            fluid_level_change_events: None,
+            moisture_change_events: None,
+            sponge_absorb_events: None,
+            block_damage_events: None,
+            block_damage_abort_events: None,
+            item_lifecycle_events: None,
+            player_action_events: None,
+            player_notice_events: None,
+            entity_notice_events: None,
+            air_change_events: None,
+            toggle_swim_events: None,
+            knockback_events: None,
+            resources_reloaded_events: None,
+
             mob_damage_events: None,
             server_list_ping_events: None,
             chunk_lifecycle_events: None,
@@ -1697,13 +1749,22 @@ impl LocalServer {
                 let online = roster.clone();
                 Arc::new(move || online.snapshots())
             })?;
+        settings.install_food_controls(roster.entities());
+        let vehicle_worlds = Arc::new(std::sync::OnceLock::new());
+        events::install_vehicle_collisions(&mut settings, registry.clone(), vehicle_worlds.clone());
         let config_root = settings
             .config_root
             .as_deref()
             .or(root)
             .unwrap_or(&directory);
         // The primary world starts before adapters install their callbacks.
+        // The interaction decoder also uses the controls gate.
+        if settings.controls.is_none() && settings.player_action_events.is_some() {
+            settings.controls = Some(Arc::new(|_, _| ControlReply::default()));
+        }
         world.install_engine_events(&settings);
+        roster.player_notice_events = settings.player_notice_events.clone();
+        roster.entity_notice_events = settings.entity_notice_events.clone();
         let worlds = dimensions::Worlds::open(
             (world, executor),
             &directory,
@@ -1713,6 +1774,7 @@ impl LocalServer {
             &roster,
             dedicated.then_some(properties),
         )?;
+        let _ = vehicle_worlds.set(Arc::downgrade(&worlds));
         let live_config = crate::config::ConfigReloader::new(
             config_root,
             worlds.levels.iter().map(|mounted| {

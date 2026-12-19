@@ -311,9 +311,10 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             | PlayerControl::ItemBreak { .. }
             | PlayerControl::Heal { .. }
             | PlayerControl::Exhaust { .. }
-            | PlayerControl::Food { .. }
             | PlayerControl::Consume { .. }) => return life::send(dispatch, id, event),
-            PlayerControl::InventoryOpen { .. }
+            // Routed by the gameplay bridge after native controls have run.
+            PlayerControl::Food { .. }
+            | PlayerControl::InventoryOpen { .. }
             | PlayerControl::InventoryClose { .. }
             | PlayerControl::InventoryClick { .. }
             | PlayerControl::LeftClickBlock { .. }
@@ -517,6 +518,11 @@ pub(super) fn exchange_bytes(
     kind: i32,
     input: Vec<u8>,
 ) -> Option<Vec<String>> {
+    // The legacy statistics provider is installed before Bridge::attach.
+    // Its ownership checks still run, but never deliver a second Java event.
+    if kind == 144 && gameplay::dispatching_statistic() {
+        return Some(vec!["allow".into()]);
+    }
     let limit = match kind {
         16
         | 24
@@ -572,7 +578,8 @@ pub(super) fn exchange_bytes(
         | 218..=221
         | 223
         | 227
-        | 255 => 256 * 1024, // Whole inventories, including component-bearing stacks.
+        | 255
+        | 258..=265 => 256 * 1024, // Whole inventories, including component-bearing stacks.
         34 => crate::live::growth::MAX_INPUT,
         78 => crate::live::portal_creation::MAX_INPUT,
         84 => crate::live::explosion::MAX_INPUT,
@@ -600,6 +607,439 @@ pub(super) fn exchange_bytes(
     let status = dispatch(id, kind, length);
     let reply = FRAME.take()?;
     (status == 1 && reply.partial.is_empty()).then_some(reply.output)
+}
+
+// LiveHost.extraEvent reads an unsigned subtype and dimension, then BE fields.
+// A missing exchange (including a nested command) leaves the proposal intact.
+pub(super) mod gameplay {
+    use super::{Dispatch, exchange_bytes};
+    use rustolia::level::BuiltinDimension;
+    use rustolia::play::{
+        AbsorbedBlocks, BlockDamageEvent, BlockFromToEvent, BlockLevelChange, EntityNotice,
+        GameplayActor, ItemLifecycle, KnockbackCause, KnockbackEvent, PlayerAction, PlayerNotice,
+        ReloadCause, RemovalCause,
+    };
+
+    fn payload(sub: u8, world: BuiltinDimension) -> Vec<u8> {
+        vec![sub, crate::live::dimensions::code(world)]
+    }
+
+    fn ints(data: &mut Vec<u8>, fields: impl IntoIterator<Item = i32>) {
+        for value in fields {
+            data.extend(value.to_be_bytes());
+        }
+    }
+
+    fn reply(dispatch: Dispatch, id: i32, action: i32, data: Vec<u8>) -> Option<String> {
+        let mut lines = exchange_bytes(dispatch, id, action, data).unwrap_or_default();
+        let decision = lines.pop().unwrap_or_default();
+        if id > 0
+            && !lines.is_empty()
+            && let Some(live) = crate::plugins::live_access()
+        {
+            live.players.plugin_messages(id, lines);
+        }
+        (decision != "cancel").then_some(decision)
+    }
+
+    fn scalar<T: std::str::FromStr>(line: &str, prefix: &str, proposed: T) -> Option<T> {
+        match line.strip_prefix(prefix) {
+            Some(value) => value.parse().ok(),
+            None => Some(proposed),
+        }
+    }
+
+    fn location(data: &mut Vec<u8>, loc: rustolia::play::PlayerLocation) {
+        for coord in loc.pos {
+            data.extend(coord.to_be_bytes());
+        }
+        for angle in loc.rotation {
+            data.extend(angle.to_be_bytes());
+        }
+    }
+
+    // The original meal exchange includes the optional stack, which is
+    // absent from 258. Dispatch exactly once and preserve Bukkit getItem().
+    pub(crate) fn meal(
+        dispatch: Dispatch,
+        player: GameplayActor,
+        level: i32,
+        item: &rustolia::player_data::Item,
+    ) -> Option<i32> {
+        let result = super::life::send(
+            dispatch,
+            player.id,
+            super::PlayerControl::Food {
+                level,
+                item: Some(item.clone()),
+            },
+        );
+        if !result.messages.is_empty()
+            && let Some(live) = crate::plugins::live_access()
+        {
+            live.players.plugin_messages(player.id, result.messages);
+        }
+        if result.cancelled {
+            return None;
+        }
+        Some(match result.life {
+            Some(rustolia::play::LifeChange::Food(value)) => value,
+            _ => level,
+        })
+    }
+
+    pub(crate) fn food_level_change(
+        dispatch: Dispatch,
+        player: GameplayActor,
+        level: i32,
+    ) -> Option<i32> {
+        let mut data = payload(0, player.world);
+        ints(&mut data, [level]);
+        scalar(&reply(dispatch, player.id, 258, data)?, "food ", level)
+    }
+
+    pub(crate) fn block_from_to(dispatch: Dispatch, event: BlockFromToEvent) -> bool {
+        let mut data = payload(0, event.world);
+        ints(&mut data, event.from);
+        ints(&mut data, event.to);
+        reply(dispatch, -1, 259, data).is_some()
+    }
+
+    fn block_level(dispatch: Dispatch, sub: u8, event: BlockLevelChange) -> Option<u32> {
+        let mut data = payload(sub, event.world);
+        ints(&mut data, event.pos);
+        data.extend(event.state.to_be_bytes());
+        scalar(&reply(dispatch, -1, 259, data)?, "state ", event.state)
+    }
+
+    pub(crate) fn fluid_level_change(dispatch: Dispatch, event: BlockLevelChange) -> Option<u32> {
+        block_level(dispatch, 1, event)
+    }
+    pub(crate) fn moisture_change(dispatch: Dispatch, event: BlockLevelChange) -> Option<u32> {
+        block_level(dispatch, 2, event)
+    }
+
+    pub(crate) fn sponge_absorb(
+        dispatch: Dispatch,
+        world: BuiltinDimension,
+        pos: [i32; 3],
+        blocks: AbsorbedBlocks,
+    ) -> Option<AbsorbedBlocks> {
+        let mut data = payload(3, world);
+        ints(&mut data, pos);
+        for &(target, state) in &blocks {
+            ints(&mut data, target);
+            data.extend(state.to_be_bytes());
+        }
+        let line = reply(dispatch, -1, 259, data)?;
+        let mut words = line.split_ascii_whitespace();
+        if words.next() != Some("blocks") {
+            return Some(blocks);
+        }
+        let mut edited = Vec::new();
+        while let Some(x) = words.next() {
+            let pos = [
+                x.parse().ok()?,
+                words.next()?.parse().ok()?,
+                words.next()?.parse().ok()?,
+            ];
+            edited.push((pos, words.next()?.parse().ok()?));
+        }
+        Some(edited)
+    }
+
+    pub(crate) fn block_damage(dispatch: Dispatch, event: BlockDamageEvent) -> Option<bool> {
+        let mut data = payload(0, event.player.world);
+        ints(&mut data, event.pos);
+        data.extend([event.face, u8::from(event.instant)]);
+        scalar(
+            &reply(dispatch, event.player.id, 260, data)?,
+            "instant ",
+            event.instant,
+        )
+    }
+
+    pub(crate) fn block_damage_abort(dispatch: Dispatch, player: GameplayActor, pos: [i32; 3]) {
+        let mut data = payload(1, player.world);
+        ints(&mut data, pos);
+        reply(dispatch, player.id, 260, data);
+    }
+
+    pub(crate) fn item_lifecycle(
+        dispatch: Dispatch,
+        item: GameplayActor,
+        event: ItemLifecycle,
+    ) -> bool {
+        let data = match event {
+            ItemLifecycle::Spawn => payload(0, item.world),
+            ItemLifecycle::Despawn => payload(1, item.world),
+            ItemLifecycle::Merge { target } => {
+                let mut data = payload(2, item.world);
+                ints(&mut data, [target]);
+                data
+            }
+        };
+        reply(dispatch, item.id, 261, data).is_some()
+    }
+
+    pub(crate) fn player_action(
+        dispatch: Dispatch,
+        player: GameplayActor,
+        event: PlayerAction,
+    ) -> bool {
+        let mut data = payload(0, player.world);
+        match event {
+            PlayerAction::InteractEntity { target, offhand } => {
+                ints(&mut data, [target]);
+                data.push(offhand.into());
+            }
+            PlayerAction::ArmSwing { offhand } => {
+                data[0] = 1;
+                data.push(offhand.into());
+            }
+            PlayerAction::Jump { from, to } => {
+                data[0] = 2;
+                location(&mut data, from);
+                location(&mut data, to);
+            }
+        }
+        reply(dispatch, player.id, 262, data).is_some()
+    }
+
+    pub(crate) fn player_notice(dispatch: Dispatch, player: GameplayActor, event: &PlayerNotice) {
+        let mut data = payload(3, player.world);
+        match event {
+            PlayerNotice::Locale(locale) => data.extend(locale.as_bytes()),
+            PlayerNotice::MainHand(hand) => {
+                data[0] = 4;
+                data.push(*hand);
+            }
+            PlayerNotice::Tracking { target, tracked } => {
+                data[0] = if *tracked { 5 } else { 6 };
+                ints(&mut data, [*target]);
+            }
+            PlayerNotice::ClientTickEnd => data[0] = 7,
+        }
+        reply(dispatch, player.id, 262, data);
+    }
+
+    thread_local! {
+        static STATISTIC: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    }
+
+    pub(crate) fn dispatching_statistic() -> bool {
+        STATISTIC.get()
+    }
+
+    pub(crate) fn previous_statistic(run: impl FnOnce() -> bool) -> bool {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                STATISTIC.set(self.0);
+            }
+        }
+        let _restore = Restore(STATISTIC.replace(true));
+        run()
+    }
+
+    pub(crate) fn statistic(
+        dispatch: Dispatch,
+        player: GameplayActor,
+        kind: &str,
+        key: &str,
+        old: i32,
+        updated: i32,
+    ) -> bool {
+        // Bukkit Statistic.values() order, using CraftStatistic's registry names.
+        const CUSTOM: &[&str] = &[
+            "animals_bred",
+            "aviate_one_cm",
+            "bell_ring",
+            "boat_one_cm",
+            "clean_armor",
+            "clean_banner",
+            "clean_shulker_box",
+            "climb_one_cm",
+            "crouch_one_cm",
+            "damage_absorbed",
+            "damage_blocked_by_shield",
+            "damage_dealt",
+            "damage_dealt_absorbed",
+            "damage_dealt_resisted",
+            "damage_resisted",
+            "damage_taken",
+            "deaths",
+            "drop",
+            "eat_cake_slice",
+            "enchant_item",
+            "fall_one_cm",
+            "fill_cauldron",
+            "fish_caught",
+            "fly_one_cm",
+            "happy_ghast_one_cm",
+            "horse_one_cm",
+            "inspect_dispenser",
+            "inspect_dropper",
+            "inspect_hopper",
+            "interact_with_anvil",
+            "interact_with_beacon",
+            "interact_with_blast_furnace",
+            "interact_with_brewingstand",
+            "interact_with_campfire",
+            "interact_with_cartography_table",
+            "interact_with_crafting_table",
+            "interact_with_furnace",
+            "interact_with_grindstone",
+            "interact_with_lectern",
+            "interact_with_loom",
+            "interact_with_smithing_table",
+            "interact_with_smoker",
+            "interact_with_stonecutter",
+            "jump",
+            "leave_game",
+            "minecart_one_cm",
+            "mob_kills",
+            "nautilus_one_cm",
+            "open_barrel",
+            "open_chest",
+            "open_enderchest",
+            "open_shulker_box",
+            "pig_one_cm",
+            "play_noteblock",
+            "play_record",
+            "play_time",
+            "player_kills",
+            "pot_flower",
+            "raid_trigger",
+            "raid_win",
+            "sleep_in_bed",
+            "sleep_in_straw_bed",
+            "crouch_time",
+            "sprint_one_cm",
+            "strider_one_cm",
+            "swim_one_cm",
+            "talked_to_villager",
+            "target_hit",
+            "time_since_death",
+            "time_since_rest",
+            "total_world_time",
+            "traded_with_villager",
+            "trigger_trapped_chest",
+            "tune_noteblock",
+            "use_cauldron",
+            "walk_on_water_one_cm",
+            "walk_one_cm",
+            "walk_under_water_one_cm",
+        ];
+        const TYPED: &[&str] = &[
+            "broken",
+            "crafted",
+            "dropped",
+            "killed",
+            "killed_by",
+            "mined",
+            "picked_up",
+            "used",
+        ];
+        let kind = kind.strip_prefix("minecraft:").unwrap_or(kind);
+        let custom = kind == "custom";
+        let ordinal = if custom {
+            CUSTOM
+                .iter()
+                .position(|&value| Some(value) == key.strip_prefix("minecraft:"))
+        } else {
+            TYPED
+                .iter()
+                .position(|&value| value == kind)
+                .map(|n| n + CUSTOM.len())
+        };
+        let Some(ordinal) = ordinal else {
+            return true;
+        };
+        let mut data = payload(8, player.world);
+        ints(&mut data, [ordinal as i32, old, updated]);
+        if !custom {
+            data.extend(key.as_bytes());
+        }
+        reply(dispatch, player.id, 262, data).is_some()
+    }
+
+    pub(crate) fn entity_notice(dispatch: Dispatch, entity: GameplayActor, event: EntityNotice) {
+        let mut data = payload(0, entity.world);
+        match event {
+            EntityNotice::Pose(pose) => data.push(pose),
+            EntityNotice::Remove(cause) => {
+                data[0] = 2;
+                data.push(match cause {
+                    RemovalCause::Despawn => 1,
+                    RemovalCause::Merge => 6,
+                    RemovalCause::Plugin => 10,
+                    RemovalCause::Discard => 13,
+                });
+            }
+            EntityNotice::VehicleBlockCollision(pos) => {
+                data[0] = 7;
+                ints(&mut data, pos);
+            }
+        }
+        reply(dispatch, entity.id, 263, data);
+    }
+
+    pub(crate) fn air_change(
+        dispatch: Dispatch,
+        entity: GameplayActor,
+        amount: i32,
+    ) -> Option<i32> {
+        let mut data = payload(1, entity.world);
+        ints(&mut data, [amount]);
+        scalar(&reply(dispatch, entity.id, 263, data)?, "amount ", amount)
+    }
+
+    pub(crate) fn toggle_swim(dispatch: Dispatch, entity: GameplayActor, swimming: bool) -> bool {
+        let mut data = payload(3, entity.world);
+        data.push(swimming.into());
+        reply(dispatch, entity.id, 263, data).is_some()
+    }
+
+    pub(crate) fn knockback(dispatch: Dispatch, event: KnockbackEvent) -> Option<[f64; 3]> {
+        let mut data = payload(
+            if event.attacker.is_some() { 13 } else { 12 },
+            event.entity.world,
+        );
+        data.push(match event.cause {
+            KnockbackCause::Damage => 0,
+            KnockbackCause::Attack => 1,
+            KnockbackCause::Explosion => 2,
+            KnockbackCause::ShieldBlock => 3,
+            KnockbackCause::Sweep => 4,
+        });
+        for value in std::iter::once(event.force)
+            .chain(event.raw)
+            .chain(event.result)
+        {
+            data.extend(value.to_be_bytes());
+        }
+        ints(&mut data, event.attacker);
+        let line = reply(dispatch, event.entity.id, 263, data)?;
+        let Some(vector) = line.strip_prefix("vector ") else {
+            return Some(event.result);
+        };
+        let mut words = vector.split_ascii_whitespace();
+        let result: [f64; 3] = [
+            words.next()?.parse().ok()?,
+            words.next()?.parse().ok()?,
+            words.next()?.parse().ok()?,
+        ];
+        (words.next().is_none() && result.into_iter().all(f64::is_finite)).then_some(result)
+    }
+
+    pub(crate) fn resources_reloaded(dispatch: Dispatch, cause: ReloadCause) {
+        let cause = match cause {
+            ReloadCause::Command => 0,
+            ReloadCause::Plugin => 1,
+        };
+        reply(dispatch, -1, 265, vec![4, 0, cause]);
+    }
 }
 
 fn chunk_header(sub: u8, world: rustolia::level::BuiltinDimension, x: i32, z: i32) -> [u8; 10] {
@@ -952,5 +1392,254 @@ mod tests {
         assert_eq!(invoke(1, PluginCommand::Help), None);
         assert_eq!(rustolia_command_write(0, 0), -1);
         assert_eq!(rustolia_command_read(0), 0);
+    }
+}
+
+#[cfg(test)]
+mod gameplay_tests {
+    use super::{gameplay::*, *};
+    use rustolia::level::BuiltinDimension::End;
+    use rustolia::play::{
+        BlockDamageEvent, BlockFromToEvent, BlockLevelChange, EntityNotice, GameplayActor,
+        ItemLifecycle, KnockbackCause, KnockbackEvent, PlayerAction, PlayerLocation, PlayerNotice,
+        ReloadCause, RemovalCause,
+    };
+
+    const ACTOR: GameplayActor = GameplayActor { world: End, id: 42 };
+    const POS: [i32; 3] = [-7, 64, 0x10203];
+    thread_local! {
+        static REQUEST:RefCell<(i32,i32,Vec<u8>)> = const {RefCell::new((0,0,Vec::new()))};
+        static REPLY:RefCell<&'static str> = const {RefCell::new("allow")};
+    }
+
+    extern "C" fn dispatch(id: i32, action: i32, len: i32) -> i32 {
+        let mut data = Vec::new();
+        for offset in (0..len).step_by(8) {
+            data.extend(rustolia_command_read(offset).to_be_bytes());
+        }
+        data.truncate(len as usize);
+        REQUEST.set((id, action, data));
+        REPLY.with_borrow(|text| {
+            for part in text.as_bytes().chunks(8) {
+                let mut word = [0; 8];
+                word[..part.len()].copy_from_slice(part);
+                rustolia_command_write(i64::from_be_bytes(word), part.len() as i32);
+            }
+            rustolia_command_write(0, 0);
+        });
+        1
+    }
+    fn expect(id: i32, action: i32, sub: u8, body: &[u8]) {
+        let dim = if action == 265 { 0 } else { 2 };
+        assert_eq!(
+            REQUEST.take(),
+            (id, action, [&[sub, dim][..], body].concat())
+        );
+    }
+    fn be(fields: &[i32]) -> Vec<u8> {
+        fields.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn food_block_damage_and_edited_sponge_round_trip() {
+        REPLY.set("food 9");
+        assert_eq!(food_level_change(dispatch, ACTOR, 18), Some(9));
+        expect(42, 258, 0, &be(&[18]));
+        REPLY.set("cancel");
+        assert_eq!(food_level_change(dispatch, ACTOR, 18), None);
+        assert!(!block_from_to(
+            dispatch,
+            BlockFromToEvent {
+                world: End,
+                from: POS,
+                to: [1, 2, 3],
+                block: rustolia::chunk::BlockState::new("minecraft:water")
+            }
+        ));
+        expect(-1, 259, 0, &[be(&POS), be(&[1, 2, 3])].concat());
+        let event = BlockLevelChange {
+            world: End,
+            pos: POS,
+            state: 4000,
+        };
+        REPLY.set("state 8000");
+        assert_eq!(fluid_level_change(dispatch, event), Some(8000));
+        expect(-1, 259, 1, &[be(&POS), be(&[4000])].concat());
+        assert_eq!(moisture_change(dispatch, event), Some(8000));
+        expect(-1, 259, 2, &[be(&POS), be(&[4000])].concat());
+        let blocks = vec![(POS, 99); 64];
+        REPLY.set("blocks -1 2 3 7 8 9 10 11");
+        assert_eq!(
+            sponge_absorb(dispatch, End, POS, blocks.clone()),
+            Some(vec![([-1, 2, 3], 7), ([8, 9, 10], 11)])
+        );
+        expect(
+            -1,
+            259,
+            3,
+            &[be(&POS), [be(&POS), be(&[99])].concat().repeat(64)].concat(),
+        );
+        REPLY.set("blocks 1 2");
+        assert!(sponge_absorb(dispatch, End, POS, blocks.clone()).is_none());
+        REPLY.set("allow");
+        assert_eq!(
+            sponge_absorb(dispatch, End, POS, blocks.clone()),
+            Some(blocks)
+        );
+        let damage = BlockDamageEvent {
+            player: ACTOR,
+            pos: POS,
+            face: 5,
+            instant: false,
+        };
+        REPLY.set("instant true");
+        assert_eq!(block_damage(dispatch, damage), Some(true));
+        expect(42, 260, 0, &[be(&POS), vec![5, 0]].concat());
+        REPLY.set("cancel");
+        assert_eq!(block_damage(dispatch, damage), None);
+        block_damage_abort(dispatch, ACTOR, POS);
+        expect(42, 260, 1, &be(&POS));
+    }
+
+    #[test]
+    fn items_and_player_actions_use_actor_dimension_and_exact_hand() {
+        REPLY.set("cancel");
+        for (sub, event) in [
+            ItemLifecycle::Spawn,
+            ItemLifecycle::Despawn,
+            ItemLifecycle::Merge { target: 99 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(!item_lifecycle(dispatch, ACTOR, event));
+            expect(
+                42,
+                261,
+                sub as u8,
+                &if sub == 2 { be(&[99]) } else { vec![] },
+            );
+        }
+        assert!(!player_action(
+            dispatch,
+            ACTOR,
+            PlayerAction::InteractEntity {
+                target: 99,
+                offhand: true
+            }
+        ));
+        expect(42, 262, 0, &[be(&[99]), vec![1]].concat());
+        assert!(!player_action(
+            dispatch,
+            ACTOR,
+            PlayerAction::ArmSwing { offhand: false }
+        ));
+        expect(42, 262, 1, &[0]);
+        let from = PlayerLocation {
+            pos: [0., 1., 2.],
+            rotation: [45., -20.],
+        };
+        let to = PlayerLocation {
+            pos: [0., 2., 2.],
+            ..from
+        };
+        assert!(!player_action(
+            dispatch,
+            ACTOR,
+            PlayerAction::Jump { from, to }
+        ));
+        let mut bytes = Vec::new();
+        for at in [from, to] {
+            bytes.extend(at.pos.map(f64::to_be_bytes).concat());
+            bytes.extend(at.rotation.map(f32::to_be_bytes).concat());
+        }
+        expect(42, 262, 2, &bytes);
+        player_notice(dispatch, ACTOR, &PlayerNotice::Locale("fr_fr".into()));
+        expect(42, 262, 3, b"fr_fr");
+        player_notice(dispatch, ACTOR, &PlayerNotice::MainHand(1));
+        expect(42, 262, 4, &[1]);
+        for tracked in [true, false] {
+            player_notice(
+                dispatch,
+                ACTOR,
+                &PlayerNotice::Tracking {
+                    target: 777,
+                    tracked,
+                },
+            );
+            expect(42, 262, if tracked { 5 } else { 6 }, &be(&[777]));
+        }
+        player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
+        expect(42, 262, 7, &[]);
+        assert!(!statistic(
+            dispatch,
+            ACTOR,
+            "minecraft:custom",
+            "minecraft:jump",
+            7,
+            8
+        ));
+        expect(42, 262, 8, &be(&[43, 7, 8]));
+        assert!(!statistic(
+            dispatch,
+            ACTOR,
+            "minecraft:mined",
+            "minecraft:stone",
+            4,
+            8
+        ));
+        expect(
+            42,
+            262,
+            8,
+            &[be(&[83, 4, 8]), b"minecraft:stone".to_vec()].concat(),
+        );
+    }
+
+    #[test]
+    fn entity_and_lifecycle_decisions_and_large_inventory_exchange() {
+        entity_notice(dispatch, ACTOR, EntityNotice::Pose(3));
+        expect(42, 263, 0, &[3]);
+        REPLY.set("amount -10");
+        assert_eq!(air_change(dispatch, ACTOR, 20), Some(-10));
+        expect(42, 263, 1, &be(&[20]));
+        entity_notice(dispatch, ACTOR, EntityNotice::Remove(RemovalCause::Plugin));
+        expect(42, 263, 2, &[10]);
+        REPLY.set("cancel");
+        assert!(!toggle_swim(dispatch, ACTOR, true));
+        expect(42, 263, 3, &[1]);
+        entity_notice(dispatch, ACTOR, EntityNotice::VehicleBlockCollision(POS));
+        expect(42, 263, 7, &be(&POS));
+        let mut event = KnockbackEvent {
+            entity: ACTOR,
+            cause: KnockbackCause::Attack,
+            force: 0.5,
+            raw: [1., 0., -1.],
+            result: [2., 3., 4.],
+            attacker: None,
+        };
+        let mut body = vec![1];
+        body.extend(
+            [0.5, 1., 0., -1., 2., 3., 4.]
+                .map(f64::to_be_bytes)
+                .concat(),
+        );
+        assert!(knockback(dispatch, event).is_none());
+        expect(42, 263, 12, &body);
+        event.attacker = Some(88);
+        REPLY.set("vector 0.5 0 -0.25");
+        assert_eq!(knockback(dispatch, event), Some([0.5, 0., -0.25]));
+        body.extend(88_i32.to_be_bytes());
+        expect(42, 263, 13, &body);
+        REPLY.set("vector NaN 1 2");
+        assert!(knockback(dispatch, event).is_none());
+        REPLY.set("allow");
+        assert_eq!(
+            exchange_bytes(dispatch, 42, 264, vec![0; 256 * 1024]),
+            Some(vec!["allow".into()])
+        );
+        assert!(exchange_bytes(dispatch, 42, 264, vec![0; 256 * 1024 + 1]).is_none());
+        resources_reloaded(dispatch, ReloadCause::Command);
+        expect(-1, 265, 4, &[0]);
     }
 }

@@ -1083,7 +1083,7 @@ impl Player {
         };
         let handled = match action {
             Action::Abort => {
-                self.mining = None;
+                self.abort_mining(session, pos)?;
                 true
             }
             Action::Break if allowed && self.in_reach(pos) => self.start_mining(session, pos)?,

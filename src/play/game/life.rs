@@ -24,6 +24,46 @@ mod scoreboard;
 mod splash;
 mod strikes;
 
+impl PlaySettings {
+    // Hunger and meals enter through life_event. Cake calls the controls
+    // provider directly on its owner, so join the two listeners here.
+    pub(in crate::play) fn install_food_controls(&mut self, players: PlayerEntities) {
+        let Some(handler) = self.food_level_change_events.take() else {
+            return;
+        };
+        let previous = self.controls.take();
+        self.controls = Some(Arc::new(move |id, action| {
+            let PlayerControl::Food { level, item } = action else {
+                return previous
+                    .as_ref()
+                    .map_or_else(ControlReply::default, |f| f(id, action));
+            };
+            let mut reply = previous.as_ref().map_or_else(ControlReply::default, |f| {
+                f(
+                    id,
+                    PlayerControl::Food {
+                        level,
+                        item: item.clone(),
+                    },
+                )
+            });
+            if !reply.cancelled
+                && let Some(world) = players.dimension(id)
+            {
+                let proposed = match reply.life {
+                    Some(LifeChange::Food(value)) => value,
+                    _ => level,
+                };
+                match handler(GameplayActor { world, id }, proposed, item.as_ref()) {
+                    Some(value) => reply.life = Some(LifeChange::Food(value)),
+                    None => reply.cancelled = true,
+                }
+            }
+            reply
+        }));
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Impact<'a> {
     Command(&'a command::mailbox::harm::Hit),
@@ -86,6 +126,7 @@ pub(super) struct Life {
     pub stinger_count: i32,
     pub(super) stinger_decay: i32,
     pub exposure: Exposure,
+    pub(super) air_before_hazards: Option<i32>,
     pub cooldown: hazards::Cooldown,
     pub last_hurt_by_player: Option<([u8; 16], i32)>,
     pub combat: combat_tracker::Tracker,
@@ -410,7 +451,13 @@ impl Player {
                         self.life.stinger_count -= 1;
                     }
                 }
+                if session.world.air_change_events.is_some() {
+                    self.life.air_before_hazards = Some(self.life.exposure.air);
+                }
+                let was_swimming = self.motion.swimming;
                 self.tick_hazards(session, settings.optimize_suffocation)?;
+                self.review_air(session)?;
+                self.review_swimming(session, was_swimming)?;
                 if self.life.age.is_multiple_of(20) {
                     let dead = self.dead();
                     self.life.combat.recheck(session, self.life.age, dead)?;
@@ -800,12 +847,48 @@ impl Player {
         Ok(())
     }
 
+    fn damage_impact(&mut self, session: &mut Session<'_>, origin: [f64; 3]) -> io::Result<()> {
+        if !self.gameplay_impact(session, origin, None, true)? {
+            self.radial_impact(session, origin)?;
+        } else {
+            self.impact_sound(session);
+        }
+        Ok(())
+    }
+
+    fn review_air(&mut self, session: &Session<'_>) -> io::Result<bool> {
+        let Some(previous) = self.life.air_before_hazards.take() else {
+            return Ok(true);
+        };
+        let proposed = self.life.exposure.air;
+        if proposed == previous {
+            return Ok(true);
+        }
+        let Some(handler) = session.world.air_change_events.clone() else {
+            return Ok(true);
+        };
+        let actor = session.slot.actor();
+        let approved = session
+            .slot
+            .on_owner(&session.world.live, move || handler(actor, proposed))?;
+        self.life.exposure.air = approved.unwrap_or(previous);
+        Ok(approved.is_some())
+    }
+
     pub(super) fn hurt(
         &mut self,
         session: &mut Session<'_>,
         cause: &'static str,
         amount: f32,
     ) -> io::Result<()> {
+        // The exposure simulation resets spent air to zero immediately
+        // before a drowning pulse. Resolve that change before applying damage.
+        if cause == "drown"
+            && self.life.air_before_hazards.is_some()
+            && (!self.review_air(session)? || self.life.exposure.air > 0)
+        {
+            return Ok(());
+        }
         self.hurt_from(session, cause, amount, None).map(|_| ())
     }
 
@@ -1626,17 +1709,17 @@ impl Player {
             }
             Some(Impact::Firework(rocket, _)) => {
                 if animate {
-                    self.radial_impact(session, rocket.pose.pos)?;
+                    self.damage_impact(session, rocket.pose.pos)?;
                 }
             }
             Some(Impact::Falling((_, _, pose, _, _))) => {
                 if animate {
-                    self.radial_impact(session, pose.pos)?;
+                    self.damage_impact(session, pose.pos)?;
                 }
             }
             Some(Impact::Potion(hit)) => {
                 if animate {
-                    self.radial_impact(session, hit.point)?;
+                    self.damage_impact(session, hit.point)?;
                 }
             }
             Some(Impact::Bullet(hit)) if animate => {
@@ -1656,7 +1739,7 @@ impl Player {
             Some(Impact::Bullet(_) | Impact::Fireball(_) | Impact::Arrow(..)) => {}
             Some(Impact::Fangs(hit, _)) => {
                 if animate && hit.source > 0 {
-                    self.radial_impact(session, hit.pose.pos)?;
+                    self.damage_impact(session, hit.pose.pos)?;
                 }
             }
             Some(Impact::Mob(hit, contact)) => {
@@ -1672,7 +1755,7 @@ impl Player {
                 if let roster::MobContact::Spit(_, _, shot) = contact {
                     if animate {
                         let origin = std::array::from_fn(|i| self.pose.pos[i] - shot.motion[i]);
-                        self.radial_impact(session, origin)?;
+                        self.damage_impact(session, origin)?;
                     }
                 } else if let roster::MobContact::SonicBoom(push) = contact {
                     self.sonic_impact(session, hit.pose.pos, push, animate)?;
@@ -1703,7 +1786,7 @@ impl Player {
                     let level = strength as f32 + f32::from(u8::from(hit.trial_knockback));
                     self.melee_impulse(session, hit, animate, f64::from(level * 0.5))?;
                 } else if animate {
-                    self.radial_impact(session, hit.pose.pos)?;
+                    self.damage_impact(session, hit.pose.pos)?;
                 }
                 if !self.dead() && hit.burning {
                     self.zombie_ignite(session);
@@ -1715,14 +1798,18 @@ impl Player {
                 }
             }
             Some(Impact::Player(request, _)) => {
-                self.player_impact(session, request, animate)?;
+                if !self.gameplay_impact(session, request.origin, Some(request), animate)? {
+                    self.player_impact(session, request, animate)?;
+                } else if animate {
+                    self.impact_sound(session);
+                }
             }
             Some(Impact::Command(hit)) if animate => {
                 if let Some(origin) = hit
                     .origin()
                     .filter(|_| !crate::armor::tags::no_knockback(cause))
                 {
-                    self.radial_impact(session, origin)?;
+                    self.damage_impact(session, origin)?;
                 } else {
                     self.impact_sound(session);
                 }
@@ -2058,4 +2145,49 @@ impl Player {
         })?;
         session.relight(&chunks)
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn gameplay_food_level_veto_then_replacement() -> io::Result<()> {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let settings = PlaySettings {
+        food_level_change_events: Some(Arc::new(move |_, level, item| {
+            assert!(item.is_none());
+            assert_eq!(level, 19);
+            (calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) != 0).then_some(12)
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.life.state.saturation = 0.;
+        for expected in [20, 12] {
+            player.life.state.exhaustion = 5.;
+            player.tick_food(session, crate::properties::Difficulty::Normal, false)?;
+            assert_eq!(player.life.state.food, expected);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn gameplay_air_veto_prevents_drowning_damage() -> io::Result<()> {
+    let settings = PlaySettings {
+        air_change_events: Some(Arc::new(|_, amount| {
+            assert_eq!(amount, 0);
+            None
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.life.air_before_hazards = Some(-19);
+        player.life.exposure.air = 0;
+        let old = player.life.state.health;
+        player.hurt(session, "drown", 2.)?;
+        assert_eq!(player.life.exposure.air, -19);
+        assert_eq!(player.life.state.health, old);
+        Ok(())
+    })
 }

@@ -455,6 +455,8 @@ pub(super) struct Roster {
     pub admission: Option<Arc<Admission>>,
     pub verified: bool,
     controls: Option<PlayerControls>,
+    pub(super) player_notice_events: Option<PlayerNoticeEvents>,
+    pub(super) entity_notice_events: Option<EntityNoticeEvents>,
     peers: Arc<Mutex<BTreeMap<i32, Peer>>>,
     tab_roster: Arc<Mutex<Option<Arc<TabRoster>>>>,
     list: Arc<Mutex<player_list::PlayerList>>,
@@ -477,6 +479,8 @@ impl Default for Roster {
             admission: None,
             verified: false,
             controls: None,
+            player_notice_events: None,
+            entity_notice_events: None,
             peers: Default::default(),
             tab_roster: Default::default(),
             list: Default::default(),
@@ -2043,7 +2047,12 @@ impl Roster {
         );
         drop(peers);
         let slot = Slot {
-            visibility,
+            visibility: ViewerVisibility {
+                inner: visibility,
+                viewer: id,
+                peers: Arc::downgrade(&self.peers),
+                notices: self.player_notice_events.clone(),
+            },
             channels,
             distances,
             presentation,
@@ -2169,8 +2178,63 @@ pub(in crate::play) struct StreamDiagnostics {
     pub failed: usize,
 }
 
+/// Only the viewer's connection changes pairings. Resolve the current
+/// owner after a transfer and release both locks before notifying plugins.
+pub(super) struct ViewerVisibility {
+    inner: Arc<visibility::Visibility>,
+    viewer: i32,
+    peers: Weak<Mutex<BTreeMap<i32, Peer>>>,
+    notices: Option<PlayerNoticeEvents>,
+}
+
+impl std::ops::Deref for ViewerVisibility {
+    type Target = visibility::Visibility;
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl ViewerVisibility {
+    pub(super) fn track(&self, target: i32, uuid: [u8; 16]) {
+        self.inner.track(target, uuid);
+        self.notify(target, true);
+    }
+    pub(super) fn untrack(&self, target: i32, uuid: [u8; 16]) {
+        self.inner.untrack(target, uuid);
+        self.notify(target, false);
+    }
+    fn notify(&self, target: i32, tracked: bool) {
+        let Some(handler) = self.notices.clone() else {
+            return;
+        };
+        let Some(peers) = self.peers.upgrade() else {
+            return;
+        };
+        let (actor, live, chunk) = {
+            let peers = peers.lock().unwrap();
+            let Some(peer) = peers.get(&self.viewer) else {
+                return;
+            };
+            let Some(live) = peer.live.upgrade() else {
+                return;
+            };
+            (
+                GameplayActor {
+                    world: peer.dimension,
+                    id: self.viewer,
+                },
+                live,
+                peer.entity.chunk(),
+            )
+        };
+        let _ = Slot::on_region(&live, chunk, move || {
+            handler(actor, &PlayerNotice::Tracking { target, tracked })
+        });
+    }
+}
+
 pub(super) struct Slot {
-    pub visibility: Arc<visibility::Visibility>,
+    pub visibility: ViewerVisibility,
     channels: Arc<Mutex<channels::Channels>>,
     pub presentation: Arc<presentation::Presentation>,
     pub profile_id: [u8; 16],
@@ -2383,6 +2447,20 @@ impl Slot {
         self.on_owner(world, move || callback(event))
     }
 
+    pub(super) fn actor(&self) -> GameplayActor {
+        GameplayActor {
+            world: self.dimension(),
+            id: self.id,
+        }
+    }
+
+    pub(super) fn player_notice(&self, notice: PlayerNotice) {
+        if let Some(handler) = self.roster.player_notice_events.clone() {
+            let actor = self.actor();
+            let _ = self.on_owner(&self.live.borrow(), move || handler(actor, &notice));
+        }
+    }
+
     pub fn on_owner<T: Send + 'static>(
         &self,
         world: &TickWorld,
@@ -2450,6 +2528,9 @@ impl Slot {
         let mut staged = self.staged.lock().unwrap();
         // Keep rotation-only packets from invalidating a contact, but
         // distinguish a return to the same coordinates after movement.
+        let pose_changed = staged
+            .as_ref()
+            .is_some_and(|s| s.metadata.stance != metadata.stance);
         let body_revision = staged.as_ref().map_or(0, |prior| {
             let changed = prior.pose.pos != pose.pos
                 || prior.metadata.stance != metadata.stance
@@ -2496,6 +2577,13 @@ impl Slot {
             xp_edits,
             mends,
         });
+        drop(staged);
+        if pose_changed && let Some(handler) = self.roster.entity_notice_events.clone() {
+            let actor = self.actor();
+            let _ = self.on_owner(&self.live.borrow(), move || {
+                handler(actor, EntityNotice::Pose(metadata.stance as u8))
+            });
+        }
     }
 
     pub(super) fn attach_tags(&self, tags: Arc<Mutex<crate::auxiliary::EntityTags>>, level: i32) {

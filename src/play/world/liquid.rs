@@ -71,6 +71,7 @@ pub(super) struct FlowTables {
     tables: Arc<Fluids>,
     world: crate::level::BuiltinDimension,
     events: Option<BlockFromToEvents>,
+    level_events: Option<BlockLevelEvents>,
 }
 
 impl std::ops::Deref for FlowTables {
@@ -94,6 +95,43 @@ impl FlowTables {
         let mut update = self
             .tables
             .tick_with_form(registry, settings, tick, random, block, form)?;
+        // FlowingFluid updates its own level before spreading. A veto also
+        // cancels every dependent placement, wash, sound and scheduled tick.
+        if let Some(handler) = &self.level_events
+            && let Some(change) = update.changes.first_mut()
+            && change.pos == tick.pos
+        {
+            let proposed = change.new;
+            let Some(next) = handler(BlockLevelChange {
+                world: self.world,
+                pos: tick.pos,
+                state: proposed,
+            })
+            .filter(|&id| {
+                registry
+                    .block_metadata(id)
+                    .is_some_and(|m| !m.has_block_entity)
+            }) else {
+                return Ok(FluidUpdate::default());
+            };
+            if next != proposed {
+                // Discard downstream calculations based on the superseded
+                // level. The replacement gets its own fresh flow evaluation.
+                change.new = next;
+                let mut edited = FluidUpdate::default();
+                if next != change.old {
+                    edited.changes.push(*change);
+                }
+                if let Some(fluid) = self.tables.state(next) {
+                    edited.ticks.push(FluidTick::new(
+                        tick.pos,
+                        fluid.kind,
+                        fluid.kind.delay(settings),
+                    ));
+                }
+                return Ok(edited);
+            }
+        }
         if let Some(handler) = &self.events {
             filter_spread(&mut update, self.world, tick.pos, handler, |id| {
                 let Some(fluid) = self.tables.state(id) else {
@@ -420,6 +458,7 @@ impl World {
                     tables: tables.for_dimension(self.dimension()),
                     world: self.dimension(),
                     events: self.block_from_to_events.clone(),
+                    level_events: self.fluid_level_change_events.clone(),
                 },
                 post_mode: self.fluid_post_processing,
                 reload: self.reload.clone(),

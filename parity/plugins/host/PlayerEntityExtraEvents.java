@@ -144,7 +144,14 @@ final class PlayerEntityExtraEvents {
         if (action == 259) return blockChange(host, level, sub, data);
         if (action == 263 && sub == 8) return preSpawner(host, level, data);
         var actor = level.liveEntity(id);
-        if (actor == null || !host.ownsEntity(actor)) return null;
+        if (actor == null) return null;
+        if (!host.ownsEntity(actor)) {
+            // RustWorld.liveEntity resolves a world-backed handle, distinct from
+            // the legacy thread-local drop, vehicle and mob event adapters.
+            if (actor instanceof Player || !(action == 261 || action == 263 && (sub == 2 || sub == 7))) return null;
+            var at = actor.getLocation();
+            if (!host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return null;
+        }
         if (action == 261) {
             return actor instanceof Item item ? itemLifecycle(host.manager, level, item, sub, data) : null;
         }

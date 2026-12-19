@@ -63,6 +63,133 @@ pub(super) fn angles(pose: Pose) -> [u8; 2] {
         .map(|v| (v * 256. / 360.).floor() as i32 as u8)
 }
 
+// Resolve a cancellable velocity change once on the victim's owner. The
+// observer Movement below only serializes the already-approved velocity.
+impl Player {
+    pub(in crate::play::game) fn gameplay_impact(
+        &mut self,
+        session: &mut Session<'_>,
+        origin: [f64; 3],
+        attack: Option<&roster::combat::Request>,
+        animate: bool,
+    ) -> io::Result<bool> {
+        use crate::random::RandomSource;
+        let Some(handler) = session.world.knockback_events.clone() else {
+            return Ok(false);
+        };
+        let swept = attack.is_some_and(|hit| hit.swept());
+        let mut motion = self.flight_motion();
+        let scale = 1. - f64::from(self.life.armor.knockback_resistance);
+        let dx = origin[0] - self.pose.pos[0];
+        let dz = origin[2] - self.pose.pos[2];
+        let entity = session.slot.actor();
+        let attacker = attack.map(|hit| hit.hit.player);
+        let mut approved = false;
+        let mut impulse = |[x, z]: [f64; 2], force: f64, cause: KnockbackCause| -> io::Result<()> {
+            let length = (x * x + z * z).sqrt();
+            if length == 0. {
+                return Ok(());
+            }
+            let raw = [x / length * force, 0., z / length * force];
+            let next = [
+                motion[0] * 0.5 + raw[0],
+                if self.pose.grounded {
+                    (motion[1] * 0.5 + force).min(0.4)
+                } else {
+                    motion[1]
+                },
+                motion[2] * 0.5 + raw[2],
+            ];
+            let result = std::array::from_fn(|i| next[i] - motion[i]);
+            let event = KnockbackEvent {
+                entity,
+                cause,
+                force,
+                raw,
+                result,
+                attacker,
+            };
+            let handler = handler.clone();
+            if let Some(delta) = session
+                .slot
+                .on_owner(&session.world.live, move || handler(event))?
+            {
+                let next = std::array::from_fn(|i| motion[i] + delta[i]);
+                if next.into_iter().all(f64::is_finite) {
+                    motion = next;
+                    approved = true;
+                }
+            }
+            Ok(())
+        };
+        if animate {
+            let (mut x, mut z) = (dx, dz);
+            while x * x + z * z < f64::from(1e-5f32) {
+                x = (self.random.next_double() - self.random.next_double()) * 0.01;
+                z = (self.random.next_double() - self.random.next_double()) * 0.01;
+            }
+            impulse(
+                [-x, -z],
+                f64::from(0.4f32) * scale,
+                if attack.is_some() {
+                    KnockbackCause::Attack
+                } else {
+                    KnockbackCause::Damage
+                },
+            )?;
+            let yaw = if attack.is_some() {
+                (crate::mobs::aim_degrees_f64(dz, dx) - f64::from(self.pose.rotation[0])) as f32
+            } else {
+                crate::mobs::aim_degrees(dz, dx) - self.pose.rotation[0]
+            };
+            let mut body = wire::header(entity.id);
+            body.extend(yaw.to_be_bytes());
+            session.slot.paired_event(43, &body);
+            session.conn.send(43, &body)?;
+        }
+        if let Some(hit) = attack {
+            let [x, z] = hit.hit.knockback;
+            let power = if swept {
+                f64::from(0.4f32)
+            } else {
+                ((x * x + z * z).sqrt() * 2.).round() * 0.5
+            };
+            impulse(
+                [x, z],
+                power * scale,
+                if swept {
+                    KnockbackCause::Sweep
+                } else {
+                    KnockbackCause::Attack
+                },
+            )?;
+        }
+        if !approved {
+            return Ok(true);
+        }
+        if attack.is_none() || swept || !animate {
+            self.set_flight_motion(motion);
+        }
+        if attack.is_none() {
+            session.entity_event(wire::SET_ENTITY_MOTION, &wire::motion(entity.id, motion))?;
+        } else if swept {
+            session.tracked_motion(motion, animate)?;
+        } else if !animate && session.flush_location_while_knockback {
+            session.conn.flush_packets()?;
+        } else if animate {
+            if session.flush_location_while_knockback {
+                session.tracked_motion(motion, true)?;
+                session.conn.flush_packets()?;
+            } else {
+                session
+                    .conn
+                    .send(wire::SET_ENTITY_MOTION, &wire::motion(entity.id, motion))?;
+            }
+        }
+        Ok(true)
+    }
+}
+
 impl Movement {
     pub(super) fn new(base: Pose, start: i64) -> Self {
         Self {
@@ -333,4 +460,29 @@ mod tests {
             [35, 54, 55, 57, 85]
         );
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn gameplay_knockback_veto_then_edited_delta_on_gliding_player() -> io::Result<()> {
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let settings = PlaySettings {
+        knockback_events: Some(Arc::new(move |event| {
+            assert!(event.attacker.is_none());
+            assert!(event.raw[0] > 0.);
+            (calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) != 0)
+                .then_some([0.25, -0.5, 1.])
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        let mut origin = player.pose.pos;
+        origin[0] -= 2.;
+        player.restore_glide([0.5, 0., 0.]);
+        for expected in [[0.5, 0., 0.], [0.75, -0.5, 1.]] {
+            assert!(player.gameplay_impact(session, origin, None, true)?);
+            assert_eq!(player.flight_motion(), expected);
+        }
+        Ok(())
+    })
 }

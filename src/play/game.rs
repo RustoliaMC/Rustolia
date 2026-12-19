@@ -1121,6 +1121,7 @@ impl Player {
             13 => {
                 end(data)?;
                 self.attack.client_tick_end();
+                session.slot.player_notice(PlayerNotice::ClientTickEnd);
             }
             44 => {
                 end(data)?;

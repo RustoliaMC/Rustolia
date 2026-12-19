@@ -1103,6 +1103,9 @@ impl WorldAccess {
             check_owner(drop.chunk())?;
             editable(drop.chunk())?;
         }
+        if !ground.allow_spawn(&drop) {
+            return Err(Unavailable);
+        }
         Ok(ground.publish_plugin_drop(drop))
     }
 
@@ -1143,6 +1146,11 @@ impl WorldAccess {
     /// Copy published entity state without loading chunks or dispatching to owners.
     /// ID zero enumerates the resident stores. Positive IDs read one entity.
     pub fn plugin_entities(&self, id: i32) -> Vec<PluginEntityView> {
+        if id > 0
+            && let Some(view) = ground::spawning(self.dimension, id)
+        {
+            return vec![view];
+        }
         let mut views = Vec::new();
         if let Some(sim) = self.mobs.upgrade().as_ref().and_then(|mobs| mobs.get()) {
             sim.plugin_views(id, &mut views);
@@ -1192,6 +1200,18 @@ impl WorldAccess {
         let sim = mobs.get().ok_or(Unavailable)?;
         if let Some((key, group)) = sim.plugin_entity(entity_id) {
             self.check_plugin_entity_owner(key, entity_id)?;
+            // Resolve the live handle while it is still present in the store.
+            if let Some(world) = self.world.upgrade()
+                && let Some(handler) = &world.entity_notice_events
+            {
+                handler(
+                    GameplayActor {
+                        world: self.dimension,
+                        id: entity_id,
+                    },
+                    EntityNotice::Remove(RemovalCause::Plugin),
+                );
+            }
             return Ok(sim.plugin_discard(key, group, entity_id));
         }
         if !TickWorld::is_worker() {
@@ -1734,6 +1754,19 @@ pub(super) struct World {
     world_save_events: Option<WorldSaveEvents>,
     pub(super) container_events: Option<ContainerEvents>,
     block_from_to_events: Option<BlockFromToEvents>,
+    pub fluid_level_change_events: Option<BlockLevelEvents>,
+    pub moisture_change_events: Option<BlockLevelEvents>,
+    pub sponge_absorb_events: Option<SpongeAbsorbEvents>,
+    pub block_damage_events: Option<BlockDamageEvents>,
+    pub block_damage_abort_events: Option<BlockDamageAbortEvents>,
+    pub item_lifecycle_events: Option<ItemLifecycleEvents>,
+    pub player_action_events: Option<PlayerActionEvents>,
+    pub entity_notice_events: Option<EntityNoticeEvents>,
+    pub air_change_events: Option<AirChangeEvents>,
+    pub toggle_swim_events: Option<ToggleSwimEvents>,
+    pub knockback_events: Option<KnockbackEvents>,
+    pub resources_reloaded_events: Option<ResourcesReloadedEvents>,
+
     pub break_events: Option<BreakEvents>,
     pub block_drop_events: Option<BlockDropEvents>,
     pub block_multi_place_events: Option<BlockMultiPlaceEvents>,
@@ -2432,6 +2465,19 @@ impl World {
                 world_save_events: settings.world_save_events.clone(),
                 container_events: settings.container_events.clone(),
                 block_from_to_events: settings.block_from_to_events.clone(),
+                fluid_level_change_events: settings.fluid_level_change_events.clone(),
+                moisture_change_events: settings.moisture_change_events.clone(),
+                sponge_absorb_events: settings.sponge_absorb_events.clone(),
+                block_damage_events: settings.block_damage_events.clone(),
+                block_damage_abort_events: settings.block_damage_abort_events.clone(),
+                item_lifecycle_events: settings.item_lifecycle_events.clone(),
+                player_action_events: settings.player_action_events.clone(),
+                entity_notice_events: settings.entity_notice_events.clone(),
+                air_change_events: settings.air_change_events.clone(),
+                toggle_swim_events: settings.toggle_swim_events.clone(),
+                knockback_events: settings.knockback_events.clone(),
+                resources_reloaded_events: settings.resources_reloaded_events.clone(),
+
                 break_events: None,
                 block_drop_events: None,
                 block_multi_place_events: None,
@@ -2511,6 +2557,18 @@ impl World {
         self.world_save_events = settings.world_save_events.clone();
         self.container_events = settings.container_events.clone();
         self.block_from_to_events = settings.block_from_to_events.clone();
+        self.fluid_level_change_events = settings.fluid_level_change_events.clone();
+        self.moisture_change_events = settings.moisture_change_events.clone();
+        self.sponge_absorb_events = settings.sponge_absorb_events.clone();
+        self.block_damage_events = settings.block_damage_events.clone();
+        self.block_damage_abort_events = settings.block_damage_abort_events.clone();
+        self.item_lifecycle_events = settings.item_lifecycle_events.clone();
+        self.player_action_events = settings.player_action_events.clone();
+        self.entity_notice_events = settings.entity_notice_events.clone();
+        self.air_change_events = settings.air_change_events.clone();
+        self.toggle_swim_events = settings.toggle_swim_events.clone();
+        self.knockback_events = settings.knockback_events.clone();
+        self.resources_reloaded_events = settings.resources_reloaded_events.clone();
     }
 
     pub fn access(&self) -> WorldAccess {
@@ -2762,7 +2820,12 @@ impl World {
                 load.summary()
             )));
         }
-        self.replace_datapacks(load, selection.disabled)
+        let summary = self.replace_datapacks(load, selection.disabled)?;
+        drop(_reload);
+        if let Some(handler) = &self.resources_reloaded_events {
+            handler(ReloadCause::Command);
+        }
+        Ok(summary)
     }
 
     fn replace_datapacks(&self, load: DataPackLoad, disabled: Vec<String>) -> io::Result<String> {

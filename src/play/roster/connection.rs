@@ -56,6 +56,8 @@ impl Slot {
         peer.allow_listing = options.allow_listing;
         if let Some(info) = peer.connection.as_mut() {
             let state = Arc::make_mut(info);
+            let locale_changed = state.locale != options.language;
+            let hand_changed = state.main_hand != options.main_hand;
             state.locale.clone_from(&options.language);
             state.view_distance = options.view_distance.into();
             state.chat_visibility = options.chat_visibility;
@@ -65,6 +67,14 @@ impl Slot {
             state.text_filtering = options.filter_text;
             state.allow_listing = options.allow_listing;
             state.particles = options.particles;
+            // A listener can query the new options synchronously.
+            drop(peers);
+            if locale_changed && self.roster.player_notice_events.is_some() {
+                self.player_notice(PlayerNotice::Locale(options.language.clone()));
+            }
+            if hand_changed {
+                self.player_notice(PlayerNotice::MainHand(options.main_hand as u8));
+            }
         }
     }
 }
@@ -114,4 +124,57 @@ impl PlayerEntities {
                     .is_ok()
         })
     }
+}
+
+#[test]
+fn gameplay_locale_and_main_hand_only_notify_changes_after_publication() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let mut roster = Roster::default();
+    let players = roster.entities();
+    let (send, recv) = mpsc::channel();
+    roster.player_notice_events = Some(Arc::new(move |actor, event| {
+        let info = players.connection_info(actor.id).unwrap();
+        send.send((event.clone(), info.locale, info.main_hand))
+            .unwrap();
+    }));
+    let profile = Profile {
+        name: "Options".into(),
+        id: [8; 16],
+        properties: Vec::new(),
+    };
+    let handshake = Handshake {
+        host: "localhost".into(),
+        raw_host: "localhost".into(),
+        port: 25565,
+        protocol: 777,
+        transferred: false,
+        remote: "127.0.0.1:3456".parse().unwrap(),
+    };
+    let (slot, _) = roster
+        .reserve_from(&world, &profile, Some(handshake), false)?
+        .unwrap();
+    let info = ClientInformation {
+        language: "fr_fr".into(),
+        view_distance: 4,
+        chat_visibility: 0,
+        chat_colors: true,
+        skin_parts: 0,
+        main_hand: 0,
+        filter_text: false,
+        allow_listing: true,
+        particles: 0,
+    };
+    slot.update_client_options(&info);
+    slot.update_client_options(&info);
+    assert_eq!(
+        recv.try_iter().collect::<Vec<_>>(),
+        [
+            (PlayerNotice::Locale("fr_fr".into()), "fr_fr".into(), 0),
+            (PlayerNotice::MainHand(0), "fr_fr".into(), 0)
+        ]
+    );
+    drop(slot);
+    executor.shutdown().unwrap();
+    Ok(())
 }

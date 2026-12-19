@@ -88,9 +88,12 @@ impl Player {
         {
             return Ok(());
         }
+        if !session.allow_player_action(PlayerAction::ArmSwing { offhand: false })? {
+            return Ok(());
+        }
         // handlePunch resets attack strength even if SwingState rejects the restart.
         self.attack.on_attack(tick);
-        self.swing_animation(session, self.held_swing(false), true, false)
+        self.apply_swing(session, self.held_swing(false), true, false)
     }
 
     pub(in crate::play::game) fn stab_swing(
@@ -234,6 +237,21 @@ impl Player {
         predicted: bool,
         reset_attack: bool,
     ) -> io::Result<()> {
+        if !session.allow_player_action(PlayerAction::ArmSwing {
+            offhand: animation.offhand,
+        })? {
+            return Ok(());
+        }
+        self.apply_swing(session, animation, predicted, reset_attack)
+    }
+
+    fn apply_swing(
+        &mut self,
+        session: &mut Session<'_>,
+        animation: Swing,
+        predicted: bool,
+        reset_attack: bool,
+    ) -> io::Result<()> {
         // SwingState allows another start on the same tick. The previous
         // swing stores its duration, even if the effects have changed since.
         let tick = session.slot.tick();
@@ -310,4 +328,34 @@ fn item_animation(item: &Item, attack: bool) -> Swing {
         duration,
         ..Swing::DEFAULT
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn gameplay_arm_swing_veto_precedes_animation_and_charge() -> io::Result<()> {
+    let settings = PlaySettings {
+        player_action_events: Some(Arc::new({
+            let attempts = std::sync::atomic::AtomicUsize::new(0);
+            move |_, event| {
+                let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                assert_eq!(
+                    event,
+                    PlayerAction::ArmSwing {
+                        offhand: attempt == 1
+                    }
+                );
+                attempt >= 2
+            }
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.punch(session)?;
+        assert!(player.attack.last_swing.is_none() && player.attack.since.is_none());
+        player.swing_interaction(session, true, true)?;
+        assert!(player.attack.last_swing.is_none() && player.attack.since.is_none());
+        player.swing_interaction(session, false, true)?;
+        assert!(player.attack.last_swing.is_some() && player.attack.since.is_some());
+        Ok(())
+    })
 }
