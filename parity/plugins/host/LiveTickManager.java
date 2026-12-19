@@ -36,11 +36,11 @@ final class LiveTickManager implements ServerTickManager {
         return server.getRegionThreadingTickRateManager();
     }
 
-    void startObserving() {
-        server.getGlobalRegionScheduler().runAtFixedRate(owner, task -> observe(), 1, 1);
+    synchronized int nextObservedTick() {
+        return (int) (observedTick + 1);
     }
 
-    private synchronized void observe() {
+    synchronized void observe() {
         var global = manager().getGlobalRegionHandle();
         observedTick++;
         observedFrozen = !global.doesRunGameElements();

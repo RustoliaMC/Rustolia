@@ -46,35 +46,36 @@ final class PluginBossBars {
             @Override public boolean matches(BarFlag[] value) { return true; }
             @Override public Class<?> type() { return BarFlag[].class; }
         };
-        when(server.createBossBar(nullable(String.class), nullable(BarColor.class),
-            nullable(BarStyle.class), argThat(flags))).thenAnswer(call ->
-                create(null, call.getArgument(0), call.getArgument(1), call.getArgument(2),
-                    (BarFlag[]) call.getRawArguments()[3]));
-        when(server.createBossBar(nullable(NamespacedKey.class), nullable(String.class), nullable(BarColor.class),
-            nullable(BarStyle.class), argThat(flags))).thenAnswer(call -> {
-                var key = checkedKey(call.getArgument(0));
-                var bar = (KeyedBossBar) create(key, call.getArgument(1), call.getArgument(2),
-                    call.getArgument(3), (BarFlag[]) call.getRawArguments()[4]);
-                synchronized (this) {
-                    keyed.put(key, bar);
-                }
-                return bar;
-            });
-        when(server.getBossBar(nullable(NamespacedKey.class))).thenAnswer(call -> {
+        doAnswer(call ->
+            create(null, call.getArgument(0), call.getArgument(1), call.getArgument(2),
+                (BarFlag[]) call.getRawArguments()[3]))
+            .when(server).createBossBar(nullable(String.class), nullable(BarColor.class),
+                nullable(BarStyle.class), argThat(flags));
+        doAnswer(call -> {
+            var key = checkedKey(call.getArgument(0));
+            var bar = (KeyedBossBar) create(key, call.getArgument(1), call.getArgument(2),
+                call.getArgument(3), (BarFlag[]) call.getRawArguments()[4]);
+            synchronized (this) {
+                keyed.put(key, bar);
+            }
+            return bar;
+        }).when(server).createBossBar(nullable(NamespacedKey.class), nullable(String.class),
+            nullable(BarColor.class), nullable(BarStyle.class), argThat(flags));
+        doAnswer(call -> {
             synchronized (this) {
                 return keyed.get(checkedKey(call.getArgument(0)));
             }
-        });
-        when(server.getBossBars()).thenAnswer(call -> {
+        }).when(server).getBossBar(nullable(NamespacedKey.class));
+        doAnswer(call -> {
             synchronized (this) {
                 return List.copyOf(keyed.values()).iterator();
             }
-        });
-        when(server.removeBossBar(nullable(NamespacedKey.class))).thenAnswer(call -> {
+        }).when(server).getBossBars();
+        doAnswer(call -> {
             synchronized (this) {
                 return keyed.remove(checkedKey(call.getArgument(0))) != null;
             }
-        });
+        }).when(server).removeBossBar(nullable(NamespacedKey.class));
     }
 
     private static NamespacedKey checkedKey(NamespacedKey key) {

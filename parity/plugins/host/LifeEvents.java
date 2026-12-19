@@ -86,24 +86,24 @@ final class LifeEvents {
         var entity = mock(net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl.class,
             withSettings().stubOnly());
         var pearl = mock(CraftEnderPearl.class, withSettings().stubOnly());
-        when(entity.getBukkitEntity()).thenReturn(pearl);
-        when(entity.getId()).thenReturn(id);
-        when(entity.getUUID()).thenReturn(uuid);
-        when(entity.getOwner()).thenAnswer(call -> player.getHandle());
-        when(pearl.getHandle()).thenReturn(entity);
-        when(pearl.getEntityId()).thenReturn(id);
-        when(pearl.getUniqueId()).thenReturn(uuid);
-        when(pearl.getShooter()).thenReturn(player);
-        when(pearl.getOwnerUniqueId()).thenAnswer(call -> player.getUniqueId());
-        when(pearl.getType()).thenReturn(org.bukkit.entity.EntityType.ENDER_PEARL);
-        when(pearl.getWorld()).thenAnswer(call -> player.getWorld());
+        doReturn(pearl).when(entity).getBukkitEntity();
+        doReturn(id).when(entity).getId();
+        doReturn(uuid).when(entity).getUUID();
+        doAnswer(call -> player.getHandle()).when(entity).getOwner();
+        doReturn(entity).when(pearl).getHandle();
+        doReturn(id).when(pearl).getEntityId();
+        doReturn(uuid).when(pearl).getUniqueId();
+        doReturn(player).when(pearl).getShooter();
+        doAnswer(call -> player.getUniqueId()).when(pearl).getOwnerUniqueId();
+        doReturn(org.bukkit.entity.EntityType.ENDER_PEARL).when(pearl).getType();
+        doAnswer(call -> player.getWorld()).when(pearl).getWorld();
         var location = player.getLocation();
-        when(pearl.getLocation()).thenAnswer(call -> location.clone());
-        when(pearl.getX()).thenReturn(location.getX());
-        when(pearl.getY()).thenReturn(location.getY());
-        when(pearl.getZ()).thenReturn(location.getZ());
-        when(pearl.isDead()).thenReturn(true);
-        when(pearl.getItem()).thenAnswer(call -> org.bukkit.inventory.ItemStack.of(org.bukkit.Material.ENDER_PEARL));
+        doAnswer(call -> location.clone()).when(pearl).getLocation();
+        doReturn(location.getX()).when(pearl).getX();
+        doReturn(location.getY()).when(pearl).getY();
+        doReturn(location.getZ()).when(pearl).getZ();
+        doReturn(true).when(pearl).isDead();
+        doAnswer(call -> org.bukkit.inventory.ItemStack.of(org.bukkit.Material.ENDER_PEARL)).when(pearl).getItem();
         return pearl;
     }
 
