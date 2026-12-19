@@ -943,6 +943,13 @@ impl Save {
         Ok(())
     }
 
+    pub(super) fn track_phases(
+        &mut self,
+        phases: Arc<crate::scheduler::profiler::TickPhaseTracker>,
+    ) {
+        self.pristine.phases = Some(phases);
+    }
+
     pub(super) fn generation_snapshot(&self) -> (usize, usize, usize) {
         self.foreground.snapshot()
     }
@@ -1073,6 +1080,7 @@ impl Save {
         let copied = self.is_copy();
         let mut chunks = Vec::with_capacity(25);
         let mut missing = Vec::new();
+        let mut loaded = 0;
         for pos in columns {
             let mut copy = None;
             let (external, bytes) = if let Some(file) = self.load_region(regions, pos)? {
@@ -1125,6 +1133,7 @@ impl Save {
                     let mut prepared = Prepared::stored(data, !external);
                     prepared.copy = copy;
                     chunks.push(prepared);
+                    loaded += 1;
                 }
                 value if copied && (value.is_some() || self.generator.is_none()) => {
                     // Keep unfinished Anvil records and staged-copy holes read-only.
@@ -1158,7 +1167,12 @@ impl Save {
                     }
                 }
                 _ if !generate => missing.push(pos),
-                _ => chunks.push(Prepared::stored(storage::flat_chunk(pos), true)),
+                _ => {
+                    chunks.push(Prepared::stored(storage::flat_chunk(pos), true));
+                    if let Some(phases) = &self.pristine.phases {
+                        phases.generated();
+                    }
+                }
             }
         }
         if copied {
@@ -1173,6 +1187,9 @@ impl Save {
                     entry.remove();
                 }
             }
+        }
+        if let Some(phases) = &self.pristine.phases {
+            phases.loaded(loaded);
         }
         Ok((chunks, missing))
     }

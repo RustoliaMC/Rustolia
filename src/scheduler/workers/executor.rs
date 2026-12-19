@@ -1,4 +1,5 @@
 use super::*;
+use crate::canvas_runtime::spark::plugin::TpsWindow;
 use crate::tick::Action;
 use std::io;
 use std::sync::{Arc, TryLockError, Weak};
@@ -83,6 +84,11 @@ pub(crate) struct RuntimeSnapshot {
     pub pending: usize,
     pub target_tps: f32,
     pub global_tps: Option<f64>,
+    pub global_mspt: Option<f64>,
+    pub global_util: Option<f64>,
+    pub global_report_5s: Option<RegionMetrics>,
+    pub global_report_15s: Option<RegionMetrics>,
+    pub global_report_1m: Option<RegionMetrics>,
     pub global_frozen: bool,
     pub global_sprinting: bool,
     pub stopped: bool,
@@ -473,6 +479,13 @@ impl TickWorld {
         }
     }
 
+    /// Return the completed global ticks for one of the five history windows.
+    pub fn global_report(&self, window: TpsWindow) -> Option<RegionMetrics> {
+        let (_, control) = self.global.as_ref()?;
+        let batch = self.batch.try_lock().ok()?;
+        batch.global_report(nanos(self.epoch), control.is_sprinting(), window)
+    }
+
     pub(in crate::scheduler) fn runtime_snapshot(&self) -> Option<RuntimeSnapshot> {
         // Don't wait for topology edits or traverse individual region queues.
         let (queue, global) = self.global.as_ref()?;
@@ -487,19 +500,36 @@ impl TickWorld {
 }
 
 impl Batch {
+    fn global_report(&self, now: i64, sprinting: bool, window: TpsWindow) -> Option<RegionMetrics> {
+        let rate = self.world.rate;
+        // Global samples are published only after the tick completes, even
+        // while the clock is claimed by a worker.
+        let mut report =
+            self.global_timings
+                .window_report(now, rate, 0, sprinting, window.nanos())?;
+        report.tps = report.tps.min(f64::from(rate.tps()));
+        Some(report)
+    }
+
     pub(super) fn runtime_snapshot(&self, now: i64, global: &TickSender) -> RuntimeSnapshot {
         let world = &self.world;
-        let elapsed = now - self.tps_start.time_ns;
-        let completed = self.stats.global_ticks - self.tps_start.completed;
+        let sprinting = global.is_sprinting();
+        let report = |window| self.global_report(now, sprinting, window);
+        let global_report_5s = report(TpsWindow::FiveSeconds);
         RuntimeSnapshot {
             stats: self.stats,
             workers: self.worker_target,
             regions: world.regions.region_ids().len(),
             pending: world.pending_tasks + world.work.pending + world.work.world.len(),
             target_tps: world.rate.tps(),
-            global_tps: (elapsed >= 1_000_000_000).then(|| completed as f64 * 1e9 / elapsed as f64),
+            global_tps: global_report_5s.map(|report| report.tps),
+            global_mspt: global_report_5s.map(|report| report.mspt),
+            global_util: global_report_5s.map(|report| report.utilisation),
+            global_report_5s,
+            global_report_15s: report(TpsWindow::TenSeconds),
+            global_report_1m: report(TpsWindow::OneMinute),
             global_frozen: global.is_frozen(),
-            global_sprinting: global.is_sprinting(),
+            global_sprinting: sprinting,
             stopped: self.stopped,
         }
     }
@@ -518,6 +548,34 @@ impl Drop for Executor {
 mod tests {
     use super::*;
     use crate::queue::Priority;
+
+    #[test]
+    fn global_tps_reports_exact_20_during_idle_sleep_gap() {
+        let live = TickWorld::new(Scheduler::default(), Some(NonZeroUsize::MIN));
+        let control = &live.global.as_ref().unwrap().1;
+        let mut batch = live.lock();
+        assert!(batch.runtime_snapshot(0, control).global_tps.is_none());
+        const INTERVAL: i64 = 50_000_000;
+        const COST: i64 = 120_000;
+        for tick in 1..=200 {
+            let start = tick * INTERVAL;
+            batch.global_timings.begin(start, tick);
+            batch.global_timings.finish(start + COST);
+            batch.stats.global_ticks += 1;
+        }
+        let end = 200 * INTERVAL + COST;
+        let snapshot = batch.runtime_snapshot(end + 35_000_000, control);
+        assert!((snapshot.global_tps.unwrap() - 20.0).abs() < 0.01);
+        assert_eq!(snapshot.global_mspt, Some(0.12));
+        assert_eq!(snapshot.global_util, Some(0.0024));
+        assert_eq!(snapshot.global_report_5s.unwrap().tick, 200);
+        assert_eq!(snapshot.global_report_15s.unwrap().tps, 20.0);
+        assert_eq!(snapshot.global_report_1m.unwrap().tps, 20.0);
+        drop(batch);
+        for window in [TpsWindow::FiveMinutes, TpsWindow::FifteenMinutes] {
+            assert_eq!(live.global_report(window).unwrap().tps, 20.0);
+        }
+    }
 
     #[test]
     fn affinity_buffer_is_rechecked_between_intermediate_callbacks() {

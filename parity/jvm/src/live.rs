@@ -359,6 +359,7 @@ impl Frame {
 pub(super) struct LiveAccess {
     pub console_command: rustolia::play::ConsoleCommandRunner,
     pub(super) status: Arc<dyn Fn() -> String + Send + Sync>,
+    health: rustolia::play::HealthReporter,
     pub(super) world: WorldAccess,
     worlds: [Option<WorldAccess>; 3],
     pub(super) unload: rustolia::play::WorldUnloadAccess,
@@ -1085,6 +1086,7 @@ pub(super) fn register_server(
     register_live(
         LiveAccess {
             status: server.status_reporter(),
+            health: server.health_reporter(),
             console_command: server.console_command_runner(),
             world: server.world_access(),
             worlds: dimensions::mounts(server),
@@ -1346,6 +1348,164 @@ pub unsafe extern "C" fn rustolia_live_status(buffer: *mut u8, capacity: i32) ->
         output.copy_from_slice(&report.as_bytes()[..length]);
         i32::try_from(length).ok()
     })
+}
+
+/// Copy the complete live health JSON as UTF-8 without a trailing NUL.
+///
+/// Returns the byte count, or -1 if health is unavailable or the document will not fit.
+///
+/// # Safety
+/// `buffer` must point to `capacity` writable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_live_health_json(buffer: *mut u8, capacity: i32) -> i32 {
+    ffi(|| {
+        let capacity = usize::try_from(capacity).ok()?;
+        if buffer.is_null() || capacity == 0 {
+            return None;
+        }
+        let live = live_access()?;
+        let bytes = encode_health_json(&(live.health)()?, capacity)?;
+        // SAFETY: the destination is writable and the complete document fits.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), buffer, bytes.len()) };
+        i32::try_from(bytes.len()).ok()
+    })
+}
+
+pub(super) fn encode_health_json(
+    health: &rustolia::play::LiveHealthSnapshot,
+    capacity: usize,
+) -> Option<Vec<u8>> {
+    let bytes = serde_json::to_vec(&health_json(health)?).ok()?;
+    (bytes.len() <= capacity).then_some(bytes)
+}
+
+fn health_json(health: &rustolia::play::LiveHealthSnapshot) -> Option<serde_json::Value> {
+    use rustolia::canvas_runtime::spark::plugin::TpsWindow;
+    use rustolia::level::BuiltinDimension;
+    use rustolia::scheduler::profiler::SparkSnapshot;
+    use rustolia::scheduler::{RegionMetrics, SchedulerPolicy};
+    use serde_json::{Map, json};
+
+    let global = &health
+        .worlds
+        .iter()
+        .find(|world| world.dimension == BuiltinDimension::Overworld)?
+        .scheduler;
+    let scheduler_type = match global.policy {
+        SchedulerPolicy::Edf => "EDF",
+        SchedulerPolicy::Affinity => "Affinity",
+        SchedulerPolicy::WorkStealing => "WorkStealing",
+    };
+    let window = |report: Option<RegionMetrics>, scheduler: &SparkSnapshot| {
+        report.map_or((f64::from(scheduler.target_tps), 0.0, 0.0), |report| {
+            (report.tps, report.mspt, report.utilisation)
+        })
+    };
+    let (tps_5s, mspt_5s, util_5s) = window(global.global_report_5s, global);
+    let (tps_15s, mspt_15s, util_15s) = window(global.global_report_15s, global);
+    let (tps_1m, mspt_1m, util_1m) = window(global.global_report_1m, global);
+    let workers: usize = health
+        .worlds
+        .iter()
+        .map(|world| world.scheduler.worker_count)
+        .sum();
+    let mut player_regions = Map::new();
+    let worlds: Vec<_> = health
+        .worlds
+        .iter()
+        .map(|world| {
+            let dimension = world.dimension.id();
+            let scheduler = &world.scheduler;
+            for player in health
+                .players
+                .iter()
+                .filter(|player| player.dimension == world.dimension)
+            {
+                if scheduler
+                    .world
+                    .regions
+                    .iter()
+                    .any(|region| region.id == player.region)
+                {
+                    player_regions.insert(
+                        player.id.to_string(),
+                        json!({
+                            "world": world.name,
+                            "dimension": dimension,
+                            "region_id": player.region,
+                        }),
+                    );
+                }
+            }
+            let regions: Vec<_> = scheduler
+                .world
+                .regions
+                .iter()
+                .map(|region| {
+                    let (tps_15s, mspt_15s, util_15s) = window(region.metrics_15s, scheduler);
+                    let (tps_1m, mspt_1m, util_1m) = window(region.metrics_1m, scheduler);
+                    // Canvas's short region history spans 15 seconds.
+                    let duration = region.tick_statistics.duration(TpsWindow::TenSeconds);
+                    json!({
+                        "id": region.id,
+                        "center_chunk_x": region.center.center_block_x >> 4,
+                        "center_chunk_z": region.center.center_block_z >> 4,
+                        "util_15s": util_15s,
+                        "mspt_15s": mspt_15s,
+                        "tps_15s": tps_15s,
+                        "util_1m": util_1m,
+                        "mspt_1m": mspt_1m,
+                        "tps_1m": tps_1m,
+                        "mspt_min": duration.min(),
+                        "mspt_p50": duration.median(),
+                        "mspt_p95": duration.percentile95th(),
+                        "mspt_max": duration.max(),
+                        "chunks": region.chunks.len(),
+                        "players": region.players,
+                        "entities": region.tracked_entities,
+                        "sprinting": region.sprinting,
+                        "frozen": region.frozen,
+                    })
+                })
+                .collect();
+            json!({ "name": world.name, "dimension": dimension, "regions": regions })
+        })
+        .collect();
+    let phases = health.phases;
+    Some(json!({
+        "scheduler_type": scheduler_type,
+        "workers": workers,
+        "target_tps": global.target_tps,
+        "online_players": health.players.len(),
+        "load_rate": phases.load_rate_per_sec,
+        "gen_rate": phases.gen_rate_per_sec,
+        "global": {
+            "tps_5s": tps_5s, "mspt_5s": mspt_5s, "util_5s": util_5s,
+            "tps_15s": tps_15s, "mspt_15s": mspt_15s, "util_15s": util_15s,
+            "tps_1m": tps_1m, "mspt_1m": mspt_1m, "util_1m": util_1m,
+            "sprinting": global.global_sprinting,
+            "frozen": global.global_frozen,
+            "ticks": global.stats.global_ticks,
+        },
+        "phases": {
+            "ticks": phases.ticks,
+            "avg_total_ms": phases.average_ms(phases.total_tick_ns),
+            "max_total_ms": phases.max_tick_ns as f64 / 1e6,
+            "avg_tasks_ms": phases.average_ms(phases.tasks_ns),
+            "avg_players_ms": phases.average_ms(phases.players_ns),
+            "avg_chunks_ms": phases.average_ms(phases.chunks_ns),
+            "avg_entities_ms": phases.average_ms(phases.entities_ns),
+            "avg_block_entities_ms": phases.average_ms(phases.block_entities_ns),
+            "avg_autosave_ms": phases.average_ms(phases.autosave_ns),
+            "avg_jvm_bridge_ms": phases.average_ms(phases.jvm_bridge_ns),
+            "stream_q_fg": health.stream_q_fg,
+            "stream_q_bg": health.stream_q_bg,
+            "gen_fg": health.gen_fg,
+            "gen_bg": health.gen_bg,
+        },
+        "worlds": worlds,
+        "player_regions": player_regions,
+    }))
 }
 
 /// Copy a single published column into a caller-owned snapshot buffer.

@@ -14,7 +14,7 @@ pub struct RegionMetrics {
     pub tick: i64,
     pub tps: f64,
     pub mspt: f64,
-    /// Fraction of the last five seconds spent inside region ticks.
+    /// Fraction of the report window spent inside ticks.
     pub utilisation: f64,
     pub players: usize,
     pub sprinting: bool,
@@ -163,8 +163,8 @@ impl TickTimes {
         let start = self.running.take().unwrap();
         // TickData.addDataFrom expires by the incoming START and keeps an
         // exact boundary. Reports between ticks do not evict old entries.
-        // Longer history is retained only on live servers with the API
-        // mounted. Keep five seconds unconditionally, even in a long sprint.
+        // Longer history is opt-in. Keep five seconds unconditionally,
+        // even in a long sprint.
         let window = if self.extended {
             900_000_000_000
         } else {

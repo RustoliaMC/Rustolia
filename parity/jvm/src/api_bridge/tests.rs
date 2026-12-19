@@ -520,6 +520,124 @@ fn unload_and_chunk_ticket_abis_reject_inactive_sessions_and_invalid_arguments()
     assert_eq!(rows(0, 0, 0, 0, None), -1);
 }
 
+#[test]
+fn health_json_includes_global_worlds_regions_and_phases() -> std::io::Result<()> {
+    use crate::live::encode_health_json;
+    use rustolia::canvas_runtime::spark::plugin::TpsWindow;
+    use rustolia::level::BuiltinDimension;
+    use rustolia::play::{LiveHealthSnapshot, PlayerSnapshot, WorldHealthSnapshot};
+
+    let overworld = Scheduler::default().start(
+        NonZeroUsize::new(3).unwrap(),
+        NonZeroUsize::MIN,
+        |_, _, _| {},
+        |_, _| {},
+    )?;
+    let nether = Scheduler::default().start(
+        NonZeroUsize::MIN,
+        NonZeroUsize::MIN,
+        |_, _, _| {},
+        |_, _| {},
+    )?;
+    let primary = overworld.handle();
+    let secondary = nether.handle();
+    let first = primary.load(ChunkPos::new(-12, 3)).unwrap();
+    let second = primary.load(ChunkPos::new(128, -64)).unwrap();
+    let destination = secondary.load(ChunkPos::new(4, 8)).unwrap();
+    for (world, count) in [(&primary, 2), (&secondary, 1)] {
+        wait_for_world_state(|| {
+            world.spark_snapshot().is_some_and(|snapshot| {
+                snapshot.stats.global_ticks > 0
+                    && snapshot.world.regions.len() == count
+                    && snapshot.world.regions.iter().all(|region| {
+                        region
+                            .tick_statistics
+                            .duration(TpsWindow::TenSeconds)
+                            .sample_count()
+                            > 0
+                    })
+            })
+        })?;
+    }
+
+    let health = LiveHealthSnapshot {
+        worlds: vec![
+            WorldHealthSnapshot {
+                name: "custom".into(),
+                dimension: BuiltinDimension::Overworld,
+                scheduler: overworld.spark_snapshot().unwrap(),
+            },
+            WorldHealthSnapshot {
+                name: "custom_nether".into(),
+                dimension: BuiltinDimension::Nether,
+                scheduler: nether.spark_snapshot().unwrap(),
+            },
+        ],
+        players: vec![PlayerSnapshot {
+            name: "TestPlayer".into(),
+            id: 7,
+            uuid: [7; 16],
+            dimension: BuiltinDimension::Nether,
+            pos: [64.0, 80.0, 128.0],
+            region: destination,
+        }],
+        phases: primary.tick_phase_tracker().snapshot(),
+        stream_q_fg: 2,
+        stream_q_bg: 3,
+        gen_fg: 0,
+        gen_bg: 1,
+    };
+    assert!(encode_health_json(&health, 8).is_none());
+    let buffer = encode_health_json(&health, 256 * 1024).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&buffer)?;
+    assert_eq!(report["scheduler_type"], "EDF");
+    assert_eq!(report["workers"], 4);
+    assert_eq!(report["target_tps"], 20.0);
+    assert_eq!(report["online_players"], 1);
+    assert_eq!(
+        report["player_regions"]["7"],
+        serde_json::json!({
+            "world": "custom_nether",
+            "dimension": "minecraft:the_nether",
+            "region_id": destination,
+        })
+    );
+    assert!(report["global"]["ticks"].as_u64().unwrap() > 0);
+    assert!(report["global"]["mspt_5s"].as_f64().unwrap() > 0.0);
+    for key in ["util_5s", "util_15s", "util_1m"] {
+        assert!((0.0..1.0).contains(&report["global"][key].as_f64().unwrap()));
+    }
+    assert_eq!(report["worlds"].as_array().unwrap().len(), 2);
+    let world = &report["worlds"][0];
+    assert_eq!(world["name"], "custom");
+    assert_eq!(world["dimension"], "minecraft:overworld");
+    let regions = world["regions"].as_array().unwrap();
+    for (id, x, z) in [(first, -12, 3), (second, 128, -64)] {
+        let region = regions.iter().find(|region| region["id"] == id).unwrap();
+        assert_eq!(region["center_chunk_x"], x);
+        assert_eq!(region["center_chunk_z"], z);
+        assert_eq!(region["chunks"], 1);
+        assert_eq!(region["frozen"], false);
+        assert_eq!(region["sprinting"], false);
+        for key in [
+            "mspt_15s", "mspt_1m", "mspt_min", "mspt_p50", "mspt_p95", "mspt_max",
+        ] {
+            assert!(region[key].as_f64().unwrap() > 0.0);
+        }
+    }
+    assert!(report["phases"]["ticks"].as_u64().unwrap() >= 3);
+    assert!(report["phases"]["avg_total_ms"].as_f64().unwrap() > 0.0);
+    assert!(report["phases"]["avg_tasks_ms"].as_f64().unwrap() > 0.0);
+    assert_eq!(report["phases"]["stream_q_fg"], 2);
+    assert_eq!(report["phases"]["stream_q_bg"], 3);
+    assert_eq!(report["phases"]["gen_fg"], 0);
+    assert_eq!(report["phases"]["gen_bg"], 1);
+
+    nether.shutdown().unwrap();
+    overworld.shutdown().unwrap();
+    Ok(())
+}
+
 fn wait_for_world_state(mut condition: impl FnMut() -> bool) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while !condition() {

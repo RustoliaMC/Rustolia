@@ -6,6 +6,7 @@ use crate::chunk::{BlockState, ChunkData, StorageGrid};
 use crate::config::GuardSeverity;
 use crate::data::DataKey;
 use crate::datapack::{DataPackLoad, DataPackOverlay};
+use crate::scheduler::profiler::TickPhase;
 use crate::scheduler::{GuardError, GuardOutcome, Scheduler, TickGuard, TickWorld};
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
@@ -2021,7 +2022,7 @@ impl World {
     fn start(
         directory: &Path,
         settings: &PlaySettings,
-        save: Save,
+        mut save: Save,
     ) -> io::Result<(Self, Executor)> {
         let pack_root = Self::datapack_root(&save);
         let copied_root = save.root().join("world");
@@ -2097,6 +2098,8 @@ impl World {
             settings.scheduler_policy,
             settings.affinity_tuning.clone(),
             move |tick, live, mut data| {
+                let phases = live.tick_phase_tracker();
+                let mut phase_start = Instant::now();
                 let clock = data.get_or_create(&redstone_key);
                 if tick.runs_game_elements {
                     *clock = clock.wrapping_add(1);
@@ -2206,6 +2209,7 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                phases.finish_phase(TickPhase::Chunks, &mut phase_start);
                 if tick.runs_game_elements
                     && let Some(ground) = items.get()
                     && let Err(error) = ground.tick(
@@ -2271,6 +2275,7 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                phases.finish_phase(TickPhase::Entities, &mut phase_start);
                 if tick.runs_game_elements
                     && let (Some(furnaces), Some(ground)) = (ovens.get(), items.get())
                     && let Err(error) = furnaces.tick(chunks, live, ground)
@@ -2339,6 +2344,7 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                phases.finish_phase(TickPhase::BlockEntities, &mut phase_start);
                 drop(readiness);
                 let mut due = Vec::new();
                 let mut pending = queue.lock().unwrap();
@@ -2396,9 +2402,13 @@ impl World {
                 *data.get_or_create(&tick_key) = tick_index;
                 *data.get_or_create(&fluid_key) = fluid_index;
                 *data.get_or_create(&farm_key) = farm_random;
+                phases.finish_phase(TickPhase::Tasks, &mut phase_start);
             },
             |_, _| {},
         )?;
+        let live = executor.handle();
+        live.enable_region_reports();
+        save.track_phases(live.phases.clone());
         Ok((
             Self {
                 index,
@@ -2533,7 +2543,7 @@ impl World {
                 distances: None,
                 spawn_limits: None,
                 save,
-                live: executor.handle(),
+                live,
                 files: Default::default(),
                 barrel_rows: 3,
                 disable_chest_cat_detection: false,
@@ -2902,6 +2912,17 @@ impl World {
         self.save.dimension()
     }
 
+    pub(super) fn health_queues(&self) -> (usize, usize, usize, usize) {
+        let (stream_fg, stream_bg) = self
+            .stream_worker
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or((0, 0), streaming::Worker::queue_depths);
+        let (_, gen_fg, gen_bg) = self.save.generation_snapshot();
+        (stream_fg, stream_bg, gen_fg, gen_bg)
+    }
+
     pub(in crate::play) fn diagnostics(&self) -> WorldDiagnostics {
         let (dispatch_queue, dispatch_oldest_ms) = {
             let pending = self.requests.lock().unwrap();
@@ -2983,7 +3004,14 @@ impl World {
             .name("rustolia-autosave".into())
             .spawn(move || {
                 let running = running;
-                if let Err(error) = running.0.save_chunks_incremental() {
+                let start = Instant::now();
+                let result = running.0.save_chunks_incremental();
+                running
+                    .0
+                    .live
+                    .tick_phase_tracker()
+                    .record_phase(TickPhase::Autosave, start.elapsed().as_nanos() as u64);
+                if let Err(error) = result {
                     log_failure(error);
                 }
             });

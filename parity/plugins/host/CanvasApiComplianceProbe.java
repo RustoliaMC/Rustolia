@@ -20,6 +20,7 @@ import java.lang.foreign.Arena;
 import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -43,6 +44,8 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.object.ObjectContents;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import net.kyori.adventure.util.HSVLike;
 import net.kyori.adventure.util.TriState;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.minecraft.SharedConstants;
@@ -54,6 +57,7 @@ import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerLookAtPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
+import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.util.Mth;
@@ -94,6 +98,8 @@ import org.bukkit.inventory.ShapelessRecipe;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginManager;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
@@ -129,13 +135,14 @@ public final class CanvasApiComplianceProbe {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         CraftRegistry.setMinecraftRegistry(RegistryDump.load().compositeAccess());
+        verifyHealthCommands();
 
         // The host treats console EOF as a shutdown request.
         try (var console = new PipedOutputStream(); var input = new PipedInputStream(console)) {
             var previous = System.in;
             System.setIn(input);
             try {
-                verifyLiveHost(Path.of(args[0]).toAbsolutePath());
+                verifyLiveHost(Path.of(args[0]).toAbsolutePath(), console);
             } finally {
                 System.setIn(previous);
             }
@@ -143,7 +150,161 @@ public final class CanvasApiComplianceProbe {
         Bootstrap.realStdoutPrintln("CANVAS_API_COMPLIANCE_PROBE_OK");
     }
 
-    private static void verifyLiveHost(Path library) throws Exception {
+    private static void verifyHealthCommands() throws Exception {
+        var snapshot = new AtomicReference<>("""
+            {
+              "scheduler_type": "EDF", "workers": 3, "target_tps": 20, "online_players": 1,
+              "load_rate": 12.26, "gen_rate": 2.58,
+              "global": {"tps_5s": 20, "mspt_5s": 0.5, "util_5s": 0.01,
+                         "tps_15s": 19.75, "mspt_15s": 0.5, "util_15s": 0.01, "tps_1m": 20},
+              "phases": {"ticks": 4, "avg_total_ms": 3, "max_total_ms": 6, "avg_tasks_ms": 0.35,
+                         "avg_players_ms": 0.21, "avg_chunks_ms": 0.18, "avg_entities_ms": 0.17,
+                         "avg_block_entities_ms": 0.16, "avg_autosave_ms": 0.15, "avg_jvm_bridge_ms": 0.14,
+                         "stream_q_fg": 2, "stream_q_bg": 3, "gen_fg": 5, "gen_bg": 7},
+              "worlds": [
+                {"name": "world_nether", "dimension": "minecraft:the_nether", "regions": [
+                  {"id": 2, "center_chunk_x": 10, "center_chunk_z": 1, "util_15s": 0.8, "mspt_15s": 41,
+                   "tps_15s": 19, "mspt_p95": 47, "sprinting": true}]},
+                {"name": "world", "dimension": "minecraft:overworld", "regions": [
+                  {"id": 1, "center_chunk_x": -2, "center_chunk_z": 3, "util_15s": 0.8, "mspt_15s": 25,
+                   "tps_15s": 18, "util_1m": 0.625, "mspt_1m": 22.5, "tps_1m": 19.25,
+                   "chunks": 121, "players": 1, "entities": 42, "mspt_min": 5, "mspt_p50": 20,
+                   "mspt_p95": 40, "mspt_max": 49}]}
+              ],
+              "player_regions": {"7": {"world": "world", "dimension": "minecraft:overworld", "region_id": 1}}
+            }
+            """);
+        var report = new AtomicReference<CompletableFuture<Component>>(new CompletableFuture<>());
+        var messages = new ArrayList<Component>();
+        var player = mock(Player.class);
+        var console = mock(org.bukkit.command.ConsoleCommandSender.class);
+        for (var sender : List.<CommandSender>of(player, console)) {
+            doReturn(true).when(sender).hasPermission("bukkit.command.tps");
+            doAnswer(call -> {
+                messages.add(call.getArgument(0));
+                return null;
+            }).when(sender).sendMessage(any(Component.class));
+        }
+        doReturn(7).when(player).getEntityId();
+        var filter = PlainTextComponentSerializer.plainText();
+        try (var profiler = new ProfilerCommand(snapshot::get, (sender, component) -> {
+            if (sender == player) report.get().complete(component);
+            else report.get().completeExceptionally(new AssertionError("Report recipient changed"));
+        })) {
+            var tps = new CanvasTpsCommand(snapshot::get, profiler);
+            check(tps.execute(console, "tps", new String[] {"server", "2"}), "Execute console TPS");
+            var summary = messages.removeFirst();
+            var plain = filter.serialize(summary);
+            check(plain.equals("""
+                Server Health Report
+                 - Online Players: 1
+                 - Scheduler Type: EDF
+                 - Worlds: 2
+                   - world: 1 region, 18.00 average TPS, 80.0/300.0% util
+                   - world_nether: 1 region, 19.00 average TPS, 80.0/300.0% util
+                 - Total regions: 2
+                 - Utilisation: 161.0% / 300.0%
+                 - Load rate: 12.26, Gen rate: 2.58
+                 - Min/Median/Max TPS: 18.00/18.50/19.00
+                Highest 2 utilisation regions
+                 Click to teleport
+                 - Region around block [w:'world',-24,80,56]:
+                   80.0% util at 25.00 MSPT at 18.00 TPS
+                   Chunks: 121 Players: 1 Entities: 42
+                 - Region around block [w:'world_nether',168,80,24]:
+                   80.0% util at 41.00 MSPT at 19.00 TPS
+                   Chunks: 0 Players: 0 Entities: 0"""), "Canvas plain health layout: " + plain);
+            check(containsComponent(summary, Component.text("Server Health Report\n", TextColor.color(0x4FA4F0),
+                TextDecoration.BOLD)), "Exact Canvas header color and bold");
+            check(containsComponent(summary, Component.text("Online Players: ", TextColor.color(0x3091ED))),
+                "Exact Canvas primary color");
+            check(containsComponent(summary, Component.text("1\n", TextColor.color(0x91C6F3))), "Exact Canvas information color");
+            check(containsComponent(summary, Component.text(" - ", TextColor.color(0x2161BC), TextDecoration.BOLD)),
+                "Exact Canvas list color and bold");
+            check(containsComponent(summary, Component.text("1 region", TextColor.color(0x68B1F0))), "Exact Canvas secondary color");
+            check(containsComponent(summary, Component.text("18.00", TextColor.color(HSVLike.hsvLike(70f / 360, 0.85f, 0.8f)))),
+                "Canvas TPS hue");
+            check(containsComponent(summary, Component.text("25.00", TextColor.color(HSVLike.hsvLike(90f / 360, 0.85f, 0.8f)))),
+                "Canvas MSPT hue");
+            check(containsComponent(summary, Component.text("80.0", TextColor.color(HSVLike.hsvLike(15f / 360, 0.85f, 0.8f)))),
+                "Canvas utilisation hue");
+            check(containsComponent(summary, Component.text("41.00", NamedTextColor.LIGHT_PURPLE)), "Canvas sprinting color");
+
+            var worldLine = childRunning(summary, "/tps world world 2");
+            check(worldLine.hoverEvent().equals(HoverEvent.showText(Component.text(
+                "Click to view highest utilizing regions for \"world\"", TextColor.color(0x68B1F0)))), "World hover text");
+            var entries = summary.children().getLast();
+            var regionLine = childRunning(entries, "/minecraft:execute as @s in minecraft:overworld run minecraft:tp -24.5 80 56.5");
+            check(regionLine.hoverEvent().equals(HoverEvent.showText(Component.text(
+                "Click to teleport to [w:'world',-24,80,56]", TextColor.color(0x68B1F0)))), "Teleport hover text");
+            tps.execute(player, "tps", new String[] {"world", "world", "2"});
+            check(filter.serialize(messages.removeFirst()).startsWith("Highest 1 utilisation regions in world\n"),
+                "World expansion is filtered");
+            tps.execute(player, "tps", new String[] {"region"});
+            check(filter.serialize(messages.removeFirst()).equals("""
+                Region around block [w:'world',-24,80,56]:
+                15s: 80.0% util at 25.00 MSPT at 18.00 TPS
+                1m: 62.5% util at 22.50 MSPT at 19.25 TPS
+                Chunks: 121 Players: 1 Entities: 42"""), "Player region report");
+            tps.execute(console, "tps", new String[] {"region"});
+            check(messages.removeFirst().equals(Component.text("Cannot see current region information as console",
+                NamedTextColor.RED)), "Console region error");
+            check(tps.tabComplete(player, "tps", new String[] {"p"}).equals(List.of("profile"))
+                && tps.tabComplete(player, "tps", new String[] {"server", ""}).equals(List.of("3", "5", "10"))
+                && tps.tabComplete(player, "tps", new String[] {"profile", "st"}).equals(List.of("start", "stop")),
+                "TPS completions");
+
+            tps.execute(console, "tps", new String[] {"profile", "report"});
+            var diagnostics = filter.serialize(messages.removeFirst());
+            check(diagnostics.contains("Global Region & Runtime") && diagnostics.contains("JVM Bridge (avg ms): 0.14")
+                && diagnostics.contains("Stream Queues (FG/BG): 2 / 3")
+                && diagnostics.contains("MSPT min / p50 / p95 / max: 5.00 / 20.00 / 40.00 / 49.00"),
+                "Profiler report includes Rust phases, queues and percentiles");
+
+            // Exercise auto-stop and early stop with a runnable Java stack, independent of native health availability.
+            profiler.execute(player, "profiler", new String[] {"start", "1"});
+            check(filter.serialize(messages.removeFirst()).equals("Sampling JVM stacks for 1 seconds"), "Profiler start");
+            snapshot.set(snapshot.get().replace("\"ticks\": 4", "\"ticks\": 8")
+                .replace("\"avg_total_ms\": 3", "\"avg_total_ms\": 4").replace("\"max_total_ms\": 6", "\"max_total_ms\": 9"));
+            long busyUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(150);
+            while (System.nanoTime() < busyUntil) Thread.onSpinWait();
+            var sampled = filter.serialize(report.get().get(5, TimeUnit.SECONDS));
+            check(sampled.contains("Top 12 Hot JVM Methods") && sampled.contains("CanvasApiComplianceProbe.verifyHealthCommands")
+                && sampled.contains("Total (avg/window max ms): 5.00 / 9.00")
+                && sampled.contains("Top Slowest Regions"), "Profiler sampling report: " + sampled);
+            report.set(new CompletableFuture<>());
+            profiler.execute(player, "profiler", new String[] {"start", "120"});
+            messages.removeFirst();
+            profiler.execute(player, "profiler", new String[] {"stop"});
+            check(filter.serialize(report.get().get(3, TimeUnit.SECONDS)).contains("Rustolia Profiler Sampling Report"),
+                "Profiler early stop");
+
+            snapshot.set("""
+                {"target_tps": 20, "workers": 1, "scheduler_type": "EDF", "worlds": [],
+                 "global": {"tps_15s": 19.75, "mspt_15s": 0.5, "util_15s": 0.01}}
+                """);
+            tps.execute(console, "tps", new String[0]);
+            var idle = filter.serialize(messages.removeFirst());
+            check(idle.contains("Min/Median/Max TPS: 19.75/19.75/19.75\n")
+                && idle.contains("Global Region: 1.0% util at 0.50 MSPT at 19.75 TPS"), "Idle global fallback");
+
+            snapshot.set(null);
+            tps.execute(console, "tps", new String[0]);
+            check(messages.removeFirst().equals(Component.text("Rustolia health snapshot unavailable", NamedTextColor.RED)),
+                "Missing native health snapshot");
+        }
+    }
+
+    private static boolean containsComponent(Component tree, Component expected) {
+        return tree.equals(expected) || tree.children().stream().anyMatch(child -> containsComponent(child, expected));
+    }
+
+    private static Component childRunning(Component parent, String command) {
+        return parent.children().stream().filter(child -> ClickEvent.runCommand(command).equals(child.clickEvent()))
+            .findFirst().orElseThrow(() -> new AssertionError("Missing click command " + command));
+    }
+
+    private static void verifyLiveHost(Path library, PipedOutputStream console) throws Exception {
         // The live host owns the bootstrap thread while the local client drives
         // API checks on the same global and entity schedulers plugins use.
         var ready = new CompletableFuture<PluginLauncher>();
@@ -189,6 +350,22 @@ public final class CanvasApiComplianceProbe {
             var server = (CraftServer) Bukkit.getServer();
             check(server.isTickingWorlds(), "Worlds should be ticking after server load");
             verifyRegistries();
+            var commands = server.getCommandMap();
+            var tps = commands.getCommand("tps");
+            var profiler = commands.getCommand("profiler");
+            check(tps instanceof CanvasTpsCommand && List.of("bukkit:tps", "paper:tps", "canvas:tps", "rustolia:tps")
+                .stream().allMatch(alias -> commands.getCommand(alias) == tps), "Live TPS registration and aliases");
+            check(profiler instanceof ProfilerCommand && commands.getCommand("rustolia:profiler") == profiler
+                && commands.getCommand("canvas:profiler") == profiler, "Live profiler registration and aliases");
+            check(server.getConsoleSender().hasPermission("bukkit.command.tps"), "Console health command permission");
+            if (host.symbols.find("rustolia_live_health_json").isEmpty()) {
+                check(host.liveHealthJson() == null, "Older native library health fallback");
+            } else {
+                check(CanvasTpsCommand.readHealth(host::liveHealthJson) != null, "Live native health snapshot");
+            }
+            console.write(("paper:tps region\nrustolia:tps server 2\ncanvas:profiler report\n")
+                .getBytes(StandardCharsets.UTF_8));
+            console.flush();
             // Paper's registry holders permit one registration per JVM.
             var client = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
@@ -201,6 +378,10 @@ public final class CanvasApiComplianceProbe {
                 check(capacityChecks.get() == 1, "Server capacity event during live login");
                 verifyApi(server, player, (CraftWorld) player.getWorld(), plugin);
                 verifyRichChatComponent(host, server, player, plugin);
+                owned(player, plugin, () -> {
+                    player.addAttachment(plugin, "bukkit.command.tps", true);
+                    check(player.hasPermission("bukkit.command.tps"), "Player health command permission");
+                });
 
                 var suggestions = registerSuggestionCheck(player, plugin);
                 try {
@@ -426,8 +607,12 @@ public final class CanvasApiComplianceProbe {
             boolean receivedBroadcast = false;
             boolean receivedVarargsBroadcast = false;
             boolean receivedSuggestions = false;
+            boolean receivedTps = false;
+            boolean receivedProfiler = false;
             client.send(client.server, new ServerboundCommandSuggestionPacket(123, COMPLETION_INPUT));
-            while (!receivedSuggestions || !receivedBroadcast || !receivedVarargsBroadcast) {
+            client.send(client.server, new ServerboundChatCommandPacket("tps"));
+            client.send(client.server, new ServerboundChatCommandPacket("canvas:profiler report"));
+            while (!receivedSuggestions || !receivedBroadcast || !receivedVarargsBroadcast || !receivedTps || !receivedProfiler) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundPlayerLookAtPacket look) {
                     receivedLook |= look.getFromAnchor() == net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.FEET;
@@ -440,6 +625,11 @@ public final class CanvasApiComplianceProbe {
                     } else if (message.getString().equals(SPIGOT_VARARGS_BROADCAST + "!")) {
                         verifySpigotMessage(message, SPIGOT_VARARGS_BROADCAST);
                         receivedVarargsBroadcast = true;
+                    } else if (message.getString().startsWith("Server Health Report\n")
+                            || message.getString().equals("Rustolia health snapshot unavailable")) {
+                        receivedTps = true;
+                    } else if (message.getString().startsWith("Rustolia Profiler\n")) {
+                        receivedProfiler = true;
                     }
                 }
                 if (packet instanceof ClientboundCommandSuggestionsPacket reply && reply.id() == 123) {

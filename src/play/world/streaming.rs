@@ -324,6 +324,23 @@ impl Worker {
         })
     }
 
+    pub(super) fn queue_depths(&self) -> (usize, usize) {
+        self.queue.upgrade().map_or((0, 0), |queue| {
+            let state = queue.state.lock().unwrap();
+            // Plugin full-column requests use foreground loading. Terrain
+            // streaming and its deferred retries use background generation.
+            let foreground = state
+                .pending
+                .iter()
+                .filter(|job| matches!(job, Work::Plugin(_)))
+                .count();
+            (
+                foreground,
+                state.pending.len() - foreground + state.retries.len(),
+            )
+        })
+    }
+
     fn start(level: Weak<World>) -> io::Result<Self> {
         let count = terrain_workers();
         let queue = Arc::new(WorkQueue::default());

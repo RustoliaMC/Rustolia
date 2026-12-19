@@ -18,6 +18,7 @@ struct Cache {
 pub(super) struct LoadCache {
     pristine: [Mutex<Cache>; SHARDS],
     pub(super) readers: RegionReaders,
+    pub(super) phases: Option<Arc<crate::scheduler::profiler::TickPhaseTracker>>,
 }
 
 impl LoadCache {
@@ -60,6 +61,9 @@ impl LoadCache {
                 .prepare_preview(generator.stage())
                 .map_err(io::Error::other)?;
             Save::validate_dimension(&chunk, false, generator.dimension())?;
+            if let Some(phases) = &self.phases {
+                phases.generated();
+            }
             Ok(Arc::new(chunk))
         })
     }

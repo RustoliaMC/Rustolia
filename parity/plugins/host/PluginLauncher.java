@@ -42,6 +42,10 @@ import org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.World;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
@@ -68,6 +72,9 @@ public final class PluginLauncher extends LiveHost {
     // The native global scheduler requires an owner even for host work.
     private final Plugin consoleOwner = mock(Plugin.class, withSettings().stubOnly());
     private final PluginSet plugins;
+    private final CanvasTpsCommand tps;
+    private final Listener tpsInput = new Listener() {};
+    private final ProfilerCommand profiler;
     private final boolean probeApi = "1".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
     private final boolean probeAdmission = "admission".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"));
     private final PlayerStatistics statistics;
@@ -104,6 +111,21 @@ public final class PluginLauncher extends LiveHost {
         doAnswer(c -> stop.getCount() == 0).when(Bukkit.getServer()).isStopping();
         doReturn(true).when(consoleOwner).isEnabled();
         doReturn(new LiveTickManager(Bukkit.getServer(), consoleOwner)).when(Bukkit.getServer()).getServerTickManager();
+        profiler = new ProfilerCommand(this::liveHealthJson, (sender, report) -> {
+            if (stop.getCount() == 0) return;
+            if (sender instanceof Player player) {
+                player.getScheduler().run(consoleOwner, task -> sender.sendMessage(report), null);
+            } else {
+                scheduler.execute(consoleOwner, () -> sender.sendMessage(report));
+            }
+        });
+        tps = new CanvasTpsCommand(this::liveHealthJson, profiler);
+        var commandMap = Bukkit.getCommandMap();
+        // Own the Canvas labels even if a Bukkit default already occupies one.
+        commandMap.getKnownCommands().keySet().removeIf(name -> name.equals(tps.getName())
+            || tps.getAliases().contains(name));
+        commandMap.register("rustolia", tps);
+        commandMap.register("rustolia", profiler);
         directory(Bukkit.getServer(), map);
         commands.admission.bind(org.bukkit.Bukkit.getServer());
         commands.channels.bind(org.bukkit.Bukkit.getServer());
@@ -515,9 +537,22 @@ public final class PluginLauncher extends LiveHost {
         var event = new ServerCommandEvent(sender, line);
         if (!event.callEvent()) return null;
         String commandLine = event.getCommand();
-        var label = StringUtils.normalizeSpace(commandLine);
-        if (label.startsWith("/")) label = label.substring(1).trim();
-        label = label.toLowerCase(Locale.ROOT);
+        var body = StringUtils.normalizeSpace(commandLine);
+        if (body.startsWith("/")) body = body.substring(1).trim();
+        var words = body.split(" ");
+        String commandLabel = words[0].toLowerCase(Locale.ROOT);
+        switch (commandLabel) {
+            case "tps", "bukkit:tps", "paper:tps", "canvas:tps", "rustolia:tps" -> {
+                tps.execute(sender, commandLabel, Arrays.copyOfRange(words, 1, words.length));
+                return null;
+            }
+            case "profiler", "rustolia:profiler", "canvas:profiler" -> {
+                profiler.execute(sender, commandLabel, Arrays.copyOfRange(words, 1, words.length));
+                return null;
+            }
+            default -> {}
+        }
+        String label = body.toLowerCase(Locale.ROOT);
         switch (label) {
             case "stop", "minecraft:stop" -> stop.countDown();
             case "" -> {}
@@ -535,14 +570,14 @@ public final class PluginLauncher extends LiveHost {
                 sender.sendMessage("There are " + names.size() + " of a max of " + Bukkit.getMaxPlayers()
                     + " players online: " + String.join(", ", names));
             }
-            case "status", "tps", "rustolia:status", "rustolia:tps", "bukkit:tps" -> {
+            case "status", "rustolia:status" -> {
                 for (String outLine : liveStatus().split("\n")) {
                     if (!outLine.isEmpty()) sender.sendMessage(outLine);
                 }
             }
             case "help", "bukkit:help", "minecraft:help" -> {
                 var labels = new TreeSet<>(List.of(
-                    "help", "list", "pl", "plugins", "status", "stop", "tps", "ver", "version",
+                    "help", "list", "pl", "plugins", "profiler", "status", "stop", "tps", "ver", "version",
                     "save-all", "save-on", "save-off", "op", "deop", "whitelist", "ban", "banlist",
                     "pardon", "ban-ip", "pardon-ip", "kick", "say", "tick", "time", "weather",
                     "gamerule", "difficulty", "gamemode", "defaultgamemode", "tp", "teleport",
@@ -671,8 +706,16 @@ public final class PluginLauncher extends LiveHost {
     @Override void onServer(int port) throws Exception {
         // Drain asynchronous plugin code before native callbacks and the
         // shared arena go away. A running task can still finish a region save.
-        try (regions; async) {
+        try (regions; async; profiler) {
+            // Older native hosts handle bare operator /tps before Bukkit's
+            // command exchange. Its equivalent subcommand reaches the map.
+            manager.registerEvent(PlayerCommandPreprocessEvent.class, tpsInput, EventPriority.HIGHEST, (listener, raw) -> {
+                var event = (PlayerCommandPreprocessEvent) raw;
+                if (event.getMessage().strip().equalsIgnoreCase("/tps")) event.setMessage("/tps server");
+            }, consoleOwner, true);
             runPlugins(port);
+        } finally {
+            HandlerList.unregisterAll(tpsInput);
         }
     }
 
