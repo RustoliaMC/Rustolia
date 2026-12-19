@@ -359,7 +359,7 @@ impl World {
         let Ok(key) = chunk_at(packet.pos, &range) else {
             return Ok(());
         };
-        if depth == 0 || self.copied() || view.chunk(key).is_none() {
+        if depth == 0 || self.staged_copy() || view.chunk(key).is_none() {
             return Ok(());
         }
         let live = self.live.clone();

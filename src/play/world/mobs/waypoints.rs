@@ -35,7 +35,7 @@ impl World {
         target: Candidate,
         edit: IconEdit,
     ) -> io::Result<bool> {
-        if self.copied() {
+        if self.staged_copy() {
             return Err(invalid("Cannot edit a copied world"));
         }
         if target.kind == "minecraft:ender_dragon" {

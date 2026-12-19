@@ -86,13 +86,14 @@ fn same_blocks(a: &ChunkData, b: &ChunkData) -> bool {
 }
 
 impl World {
-    pub(in crate::play::world) fn persist_stream_light(
+    pub(in crate::play::world) fn persist_stream_light<'a>(
         &self,
         center: ChunkPos,
         chunks: &mut [Arc<ChunkData>],
-        lights: &[ChunkLight],
+        lights: impl Iterator<Item = &'a ChunkLight>,
     ) -> io::Result<()> {
-        if self.save.is_copy() && !self.in_place_java() {
+        if (self.save.is_copy() && !self.in_place_java()) || self.dirty.stream_light_backpressured()
+        {
             return Ok(());
         }
         let inputs: HashMap<_, _> = chunks.iter().map(|c| (c.pos(), c)).collect();
@@ -134,6 +135,10 @@ impl World {
         let inputs: HashMap<_, _> = inputs.into_iter().map(|(p, c)| (p, c.clone())).collect();
         let dirty = self.dirty.clone();
         let applied = self.dispatch(center, RequestMode::FullTile, move |live| {
+            if dirty.stream_light_backpressured() {
+                updates.clear();
+                return updates;
+            }
             // Validate against the entire original halo on its owner before
             // swapping any pointers. An overlapping tile may have published
             // light on a neighbor since capture, so compare its block data
@@ -156,11 +161,9 @@ impl World {
                         c.editable && Arc::ptr_eq(&c.chunk.read().unwrap(), &inputs[&pos])
                     })
             });
-            for (&pos, lit) in &updates {
-                let loaded = &live[&pos];
-                *loaded.chunk.write().unwrap() = lit.clone();
-                dirty.mark(pos, loaded);
-            }
+            // Different region owners share the same budget. Check it as
+            // each publication enters the dirty set.
+            updates.retain(|&pos, lit| dirty.try_publish_stream_light(&live[&pos], lit));
             updates
         })?;
         for chunk in chunks {

@@ -1,6 +1,7 @@
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler;
+import io.papermc.paper.datapack.PaperDatapackManager;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.plugin.provider.type.spigot.SpigotPluginProvider;
 import io.papermc.paper.threadedregions.RegionizedServer;
@@ -31,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.jar.JarFile;
 import java.util.logging.Logger;
 import net.kyori.adventure.text.Component;
@@ -39,10 +41,10 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.ReloadableServerRegistries;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.packs.repository.ServerPacksSource;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -51,12 +53,15 @@ import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.UnsafeValues;
 import org.bukkit.World;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.command.CommandMap;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.craftbukkit.CraftChunk;
+import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
@@ -73,13 +78,14 @@ import org.bukkit.plugin.UnknownDependencyException;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.java.PluginClassLoader;
 import org.bukkit.plugin.messaging.Messenger;
+import org.mockito.ArgumentMatchers;
 import static org.mockito.Mockito.*;
 
 /** Test only the fixture built from source, without booting a Minecraft server. */
 public final class PluginProbe {
-    private final CraftServer server = mock(CraftServer.class, withSettings().stubOnly());
-    private final CraftWorld canvasWorld = mock(CraftWorld.class, withSettings().stubOnly());
-    private final ServerLevel level = mock(ServerLevel.class, withSettings().stubOnly());
+    private final CraftServer server;
+    private final CraftWorld canvasWorld;
+    private final ServerLevel level;
     private final ThreadLocal<Long> clock = ThreadLocal.withInitial(() -> 0L);
     private volatile World world;
     private LiveHost live;
@@ -110,12 +116,34 @@ public final class PluginProbe {
         field.set(instance, value);
     }
 
-    @SuppressWarnings("deprecation")
+    @SuppressWarnings({"deprecation", "removal"})
     private PluginProbe() throws Exception {
+        // Tag constants resolve through Bukkit on first use, including damage types
+        // from the data-pack registry. Load and bind the vanilla tags first.
+        var registries = CraftRegistry.getMinecraftRegistry();
+        if (registries == null) {
+            registries = RegistryDump.load().compositeAccess();
+            CraftRegistry.setMinecraftRegistry(registries);
+        }
+        server = mock(CraftServer.class, withSettings().stubOnly());
+        canvasWorld = mock(CraftWorld.class, withSettings().stubOnly());
+        level = mock(ServerLevel.class, withSettings().stubOnly());
+
         var unsafe = mock(UnsafeValues.class, withSettings().stubOnly());
         var dedicated = mock(net.minecraft.server.dedicated.DedicatedServer.class, withSettings().stubOnly());
+        var packs = ServerPacksSource.createVanillaTrustedRepository();
+        packs.reload();
+        packs.setSelected(List.of("vanilla"), false);
         when(server.getServer()).thenReturn(dedicated);
+        when(server.getDatapackManager()).thenReturn(new PaperDatapackManager(packs));
+        when(dedicated.reloadableRegistries()).thenReturn(new ReloadableServerRegistries.Holder(registries));
         when(unsafe.processClass(any(), anyString(), any())).thenAnswer(call -> call.getArgument(2));
+        when(unsafe.getDataVersion()).thenAnswer(call -> CraftMagicNumbers.INSTANCE.getDataVersion());
+        when(unsafe.getProtocolVersion()).thenAnswer(call -> CraftMagicNumbers.INSTANCE.getProtocolVersion());
+        when(unsafe.getMaterial(nullable(String.class), anyInt())).thenAnswer(call ->
+            CraftMagicNumbers.INSTANCE.getMaterial(call.getArgument(0), call.getArgument(1)));
+        when(unsafe.getInternalPotionData(nullable(NamespacedKey.class))).thenAnswer(call ->
+            CraftMagicNumbers.INSTANCE.getInternalPotionData(call.getArgument(0)));
         when(server.getUnsafe()).thenReturn(unsafe);
         when(server.getLogger()).thenReturn(Logger.getLogger("Rustolia"));
         when(server.getWarningState()).thenReturn(org.bukkit.Warning.WarningState.DEFAULT);
@@ -158,10 +186,17 @@ public final class PluginProbe {
             live != null && live.ownsEntity(call.getArgument(0)));
         when(server.isGlobalTickThread()).thenAnswer(call ->
             scheduler instanceof RustScheduler rust ? rust.isGlobal() : RegionizedServer.isGlobalTickThread());
-        Bukkit.setServer(server);
-        when(server.createBlockData(any(Material.class))).thenAnswer(call ->
-            CraftMagicNumbers.getBlock((Material) call.getArgument(0)).defaultBlockState().asBlockData());
+        doCallRealMethod().when(server).getTag(nullable(String.class), nullable(NamespacedKey.class), any());
+        doCallRealMethod().when(server).getTags(nullable(String.class), any());
+        doCallRealMethod().when(server).getRegistry(any());
+        doCallRealMethod().when(server).getLootTable(nullable(NamespacedKey.class));
+        doCallRealMethod().when(server).getItemFactory();
+        doCallRealMethod().when(server).getEntityFactory();
+        doCallRealMethod().when(server).createBlockData(nullable(Material.class));
+        doCallRealMethod().when(server).createBlockData(nullable(String.class));
         doCallRealMethod().when(server).createBlockData(nullable(Material.class), nullable(String.class));
+        doCallRealMethod().when(server).createBlockData(nullable(Material.class), ArgumentMatchers.<Consumer<BlockData>>any());
+        Bukkit.setServer(server);
     }
 
     @SuppressWarnings("deprecation")
@@ -622,8 +657,6 @@ public final class PluginProbe {
             Bootstrap.realStdoutPrintln("TRACE LiveEdits verified 5 network actions, 2 visits, 75 chunks, 25 forgotten");
             return;
         }
-        BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(VanillaRegistries.createWorldLookup())
-            .forEach(components -> components.apply());
         var probe = new PluginProbe();
         probe.descriptors(Path.of(args[2]), Path.of(args[3]), Path.of(args[4]));
         var jar = Path.of(args[1]);

@@ -588,7 +588,7 @@ impl World {
         value: Arc<Object>,
         passenger: Option<Arc<Mob>>,
     ) -> io::Result<()> {
-        let Some(sim) = self.mobs.get().filter(|_| !self.copied()) else {
+        let Some(sim) = self.mobs.get().filter(|_| !self.staged_copy()) else {
             return Ok(());
         };
         let body = value.subject().bounds();

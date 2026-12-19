@@ -82,12 +82,13 @@ impl Cooking {
             {
                 continue;
             }
+            let copied = loaded.copied || ground.in_place_java;
             let mut active = match loaded.furnaces.take() {
                 Some(entries) => entries,
                 None => self.discover(
                     &loaded.chunk.read().unwrap(),
                     &ground.registry,
-                    loaded.copied,
+                    copied,
                     ground.in_place_java,
                 )?,
             };
@@ -122,7 +123,7 @@ impl Cooking {
                         let current = data
                             .block(x, y, z)
                             .ok_or_else(|| invalid("missing furnace"))?;
-                        let state = if loaded.copied {
+                        let state = if copied {
                             current
                                 .expanded_state(&ground.registry)
                                 .ok_or_else(|| invalid("unknown copied furnace state"))?
@@ -130,7 +131,7 @@ impl Cooking {
                             current.clone()
                         }
                         .with_property("lit", lit);
-                        let old = if loaded.copied {
+                        let old = if copied {
                             data.set_copied_machine_state(*pos, &state)?
                         } else {
                             data.set_block(x, y, z, state.clone())

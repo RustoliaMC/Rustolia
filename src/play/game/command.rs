@@ -262,7 +262,7 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
     if world.seed().is_none() {
         commands = commands.without(Seed);
     }
-    if world.copied() {
+    if world.copied() && !world.in_place_java() {
         commands = commands
             .without(Summon)
             .without(ForceLoad)

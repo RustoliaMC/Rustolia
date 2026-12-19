@@ -515,13 +515,13 @@ impl Party {
 impl World {
     pub(in crate::play) fn bind_projectile_gateways(self: &Arc<Self>) {
         if let Some(sim) = self.mobs.get() {
-            if self.in_place_java() {
-                if let Some(ground) = self.ground.get()
-                    && let Err(error) = ground.activate_java_entities(sim)
-                {
-                    eprintln!("could not activate mounted Java entities: {error}");
-                }
-            } else if !self.copied() {
+            if self.in_place_java()
+                && let Some(ground) = self.ground.get()
+                && let Err(error) = ground.activate_java_entities(sim)
+            {
+                eprintln!("could not activate mounted Java entities: {error}");
+            }
+            if !self.staged_copy() {
                 let _ = sim.gateway_world.set(Arc::downgrade(self));
             }
         }
@@ -529,7 +529,7 @@ impl World {
 
     pub(in crate::play) fn bind_mob_portals(&self, queue: Queue) {
         if let Some(sim) = self.mobs.get()
-            && !self.copied()
+            && !self.staged_copy()
         {
             let _ = sim.portals.queue.set(queue);
         }
@@ -676,6 +676,7 @@ impl World {
         loop {
             let mobs = self.mobs.clone();
             let live = self.live.clone();
+            let ground = self.ground.clone();
             let lease = window.subscribers.clone();
             let checkpoints = checkpoints.clone();
             let request = request.clone();
@@ -683,7 +684,11 @@ impl World {
                 let (Some(sim), Some(cell)) = (mobs.get(), chunks.get(&center)) else {
                     return Ok(None);
                 };
-                if !live.owns(center) || !cell.editable || cell.copied {
+                if !live.owns(center)
+                    || !cell.editable
+                    || cell.copied
+                    || ground.get().is_some_and(|g| !g.writable_entities(center))
+                {
                     return Ok(None);
                 }
                 if cell.writing.strong_count() != 0 {

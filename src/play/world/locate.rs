@@ -58,7 +58,7 @@ impl World {
         };
         if !self.map_settings.treasure_maps
             || self.dimension() != crate::level::BuiltinDimension::Overworld
-            || self.copied()
+            || self.staged_copy()
         {
             return Ok(None);
         }

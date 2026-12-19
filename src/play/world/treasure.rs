@@ -20,7 +20,12 @@ pub(super) struct Treasure(sequence::Sequence);
 
 impl Treasure {
     pub(super) fn open(root: &Path, save: &Save) -> io::Result<Self> {
-        sequence::Sequence::load(root, save.seed.unwrap_or_default(), save.is_copy()).map(Self)
+        sequence::Sequence::load(
+            root,
+            save.seed.unwrap_or_default(),
+            save.is_copy() && !save.in_place_java(),
+        )
+        .map(Self)
     }
 
     pub(super) fn save(&self) -> io::Result<()> {

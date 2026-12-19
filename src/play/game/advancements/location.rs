@@ -22,7 +22,7 @@ impl Progress {
                 .structure_start_boxes(id)
                 .is_some_and(|boxes| contains(&boxes, point));
         }
-        let Some(seed) = world.seed().filter(|_| !world.copied()) else {
+        let Some(seed) = world.seed().filter(|_| !world.staged_copy()) else {
             return false;
         };
         if self
@@ -75,7 +75,7 @@ impl Player {
             // StructureManager.getStructureWithPieceAt tests individual pieces,
             // not the hull around the start or the mere presence of a reference.
             let trial = id == "minecraft:trial_chambers"
-                && !session.world.copied()
+                && !session.world.staged_copy()
                 && session.world.dimension() == BuiltinDimension::Overworld
                 && chunk.trial_piece_contains(point);
             if trial

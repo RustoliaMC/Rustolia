@@ -266,7 +266,7 @@ impl Trip {
         let Some(sim) = destination
             .mobs
             .get()
-            .filter(|sim| sim.dimension == self.destination() && !destination.copied())
+            .filter(|sim| sim.dimension == self.destination() && !destination.staged_copy())
         else {
             return Ok(None);
         };

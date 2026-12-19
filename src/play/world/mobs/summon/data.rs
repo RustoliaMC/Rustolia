@@ -99,7 +99,7 @@ impl World {
         }
         .chunk();
         let live = self.live.clone();
-        let copied = self.copied();
+        let copied = self.staged_copy();
         let sim = self.mobs.clone();
         let ground = self.ground.clone();
         Slot::on_region(&self.live, key, move || {

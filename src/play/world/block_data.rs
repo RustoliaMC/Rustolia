@@ -31,7 +31,7 @@ impl World {
             .ok_or_else(|| invalid("Missing block registry"))?;
         let dirty = self.dirty.clone();
         let barrel_rows = self.barrel_rows;
-        let copied = self.copied();
+        let copied = self.staged_copy();
         let furnaces = self.furnaces().cloned();
         let brewing = self.brewing().cloned();
         self.dispatch(key, RequestMode::Resident, move |chunks| {

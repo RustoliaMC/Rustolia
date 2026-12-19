@@ -380,7 +380,6 @@ pub struct WorldAccess {
     spawn: Weak<save::WorldSpawn>,
     compass: Weak<save::Compass>,
     copied: bool,
-    in_place_java: bool,
     barrel_rows: u8,
     seed: Option<i64>,
     uid: Option<[u8; 16]>,
@@ -705,12 +704,9 @@ impl WorldAccess {
         drop(stores);
         // Callbacks inside a terrain transaction cannot re-enter its store.
         let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
-        let allow_mounted_write = self.in_place_java && inventory.is_none();
         let loaded = chunks
             .get_mut(&key)
-            .filter(|c| {
-                c.editable && (!c.copied || allow_mounted_write) && c.writing.strong_count() == 0
-            })
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
         let registry = loaded.registry.as_deref().ok_or(Unavailable)?;
         let state = registry.block_state(state_id).ok_or(Unavailable)?;
@@ -830,10 +826,6 @@ impl WorldAccess {
                 loaded.container_changed(pos);
             }
             if physics && block_changed {
-                // Mounted columns skip ordinary farm notifications in broadcast.
-                if loaded.copied {
-                    loaded.farm.notify(pos, old, &new);
-                }
                 self.plugin_physics(&mut chunks, pos, old_id, &new)
                     .map_err(|_| Unavailable)?;
             }
@@ -1293,6 +1285,7 @@ struct Loaded {
     events: Option<Arc<RegionEvents>>,
     registry: Option<Arc<RegistrySnapshot>>,
     editable: bool,
+    // Staged-copy gameplay restrictions. The save owns format and write policy.
     copied: bool,
     chunk: Published,
     watchers: Vec<Weak<Subscribers>>,
@@ -1863,6 +1856,34 @@ fn background_autosave_persists_dirty_chunks_and_deduplicates() -> io::Result<()
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn indexed_chunks_excludes_dead_entries_and_activation_prunes_them() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let (view, _) = world.watch(ChunkPos::new(0, 0))?;
+    let live = world.diagnostics().indexed_chunks;
+    assert!(live > 0);
+    {
+        let mut index = world.index.lock().unwrap();
+        for x in 100..1124 {
+            index.insert(ChunkPos::new(x, 0), Weak::new());
+        }
+        assert!(index.len() >= 1024);
+    }
+    assert_eq!(world.diagnostics().indexed_chunks, live);
+
+    let (other, _) = world.watch(ChunkPos::new(8, 0))?;
+    {
+        let index = world.index.lock().unwrap();
+        assert!(index.values().all(|chunk| chunk.strong_count() != 0));
+        assert!(index.len() > live);
+    }
+    drop((view, other));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
 #[derive(Default)]
 struct FileStripe(RwLock<()>);
 
@@ -1910,6 +1931,10 @@ impl World {
 
     pub(super) fn copied(&self) -> bool {
         self.save.is_copy()
+    }
+
+    pub(in crate::play) fn staged_copy(&self) -> bool {
+        self.copied() && !self.in_place_java()
     }
 
     #[cfg(test)]
@@ -2386,7 +2411,7 @@ impl World {
                 optimize_treasure_map_locating: settings.optimize_treasure_map_locating,
                 fluid_post_processing: save
                     .generator()
-                    .is_some_and(|_| !save.is_copy())
+                    .is_some_and(|_| !save.is_copy() || save.in_place_java())
                     .then_some(settings.fluid_post_processing_algorithm),
                 drop_window: Duration::from_nanos(rate.interval_ns() as u64),
                 time: None,
@@ -2482,7 +2507,6 @@ impl World {
             spawn: Arc::downgrade(&self.world_spawn),
             compass: Arc::downgrade(&self.compass),
             copied: self.save.is_copy(),
-            in_place_java: self.in_place_java(),
             barrel_rows: self.barrel_rows,
             seed: self.seed(),
             uid: self.uid.or_else(|| self.save.uid()),
@@ -2822,7 +2846,13 @@ impl World {
             .as_ref()
             .map_or((0, 0), streaming::Worker::snapshot);
         let (gen_workers, gen_fg_waiters, gen_bg_waiters) = self.save.generation_snapshot();
-        let indexed_chunks = self.index.lock().unwrap().len();
+        let indexed_chunks = self
+            .index
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|chunk| chunk.strong_count() != 0)
+            .count();
         let active_windows = self
             .windows
             .lock()
@@ -2877,7 +2907,7 @@ impl World {
             .name("rustolia-autosave".into())
             .spawn(move || {
                 let running = running;
-                if let Err(error) = running.0.save_chunks() {
+                if let Err(error) = running.0.save_chunks_incremental() {
                     log_failure(error);
                 }
             });
@@ -3167,7 +3197,7 @@ impl World {
         let index = self.index.clone();
         let dirty = self.dirty.clone();
         let registry = self.registry.clone();
-        let copied = self.save.is_copy();
+        let copied = self.staged_copy();
         self.save.track_new_java_columns(&mut prepared);
         if let Some(registry) = registry.as_ref() {
             let dimension = self.dimension();
@@ -3229,7 +3259,9 @@ impl World {
                 sim.activate_frames(frames, chunks);
             }
             let mut index = index.lock().unwrap();
-            index.retain(|_, handle| handle.strong_count() > 0);
+            if index.len() >= 1024 {
+                index.retain(|_, handle| handle.strong_count() != 0);
+            }
             let mut activated = Vec::new();
             for prepared in prepared {
                 let pos = prepared.data.pos();
@@ -3401,7 +3433,7 @@ impl World {
     }
 
     pub(super) fn supports_chests(&self) -> bool {
-        self.registry.is_some() && !self.save.is_copy()
+        self.registry.is_some() && !self.staged_copy()
     }
 
     /// Use the current timers even if another block tick has passed since
@@ -3590,7 +3622,7 @@ impl World {
     ) -> io::Result<BucketReply> {
         let fish = bucket.item.fish_kind().is_some();
         if fish
-            && (self.copied()
+            && (self.staged_copy()
                 || self.mobs.get().is_none()
                 || bucket.cauldron.is_some()
                 || self
@@ -5370,7 +5402,7 @@ impl World {
     ) -> io::Result<spawner_egg::Reply> {
         use spawner_egg::Reply;
         let key = ChunkPos::new(x >> 4, z >> 4);
-        if self.copied()
+        if self.staged_copy()
             || expected.pos() != key
             || !visible(view.center, key)
             || expected.trial(pos).is_none()

@@ -1514,6 +1514,7 @@ fn run_session(
         let mut painter = map_paint::Painter::default();
         let mut viewer = maps::Viewer::default();
         let mut last_save = Instant::now();
+        let mut last_chunk_save = last_save;
         let mut arena_check = None;
         let mut dragon = tracking::dragon::Tracker::default();
         let mut raid = raid::Tracker::default();
@@ -1614,8 +1615,11 @@ fn run_session(
                         "[WARN] Periodic player autosave failed: {error}"
                     )),
                 }
-                world.trigger_background_autosave();
                 last_save = Instant::now();
+            }
+            if settings.autosave_players && last_chunk_save.elapsed() >= Duration::from_secs(2) {
+                world.trigger_background_autosave();
+                last_chunk_save = Instant::now();
             }
             // End credits keep a live connection and a pinned view while
             // the player's entity queue is detached. Keepalive and the

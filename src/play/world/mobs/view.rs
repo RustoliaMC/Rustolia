@@ -149,7 +149,7 @@ impl World {
         target: Candidate,
         action: Animation,
     ) -> io::Result<bool> {
-        if self.copied() {
+        if self.staged_copy() {
             return Err(invalid("Cannot modify copied entity data"));
         }
         if target.kind == "minecraft:ender_dragon" {

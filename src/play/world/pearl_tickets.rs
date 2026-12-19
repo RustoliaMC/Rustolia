@@ -43,7 +43,7 @@ impl PearlTickets {
         tick: i64,
         discard: bool,
     ) -> io::Result<()> {
-        if discard || world.copied() || world.live.is_stopped() {
+        if discard || world.staged_copy() || world.live.is_stopped() {
             *self = Self::default();
             return Ok(());
         }
