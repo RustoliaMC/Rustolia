@@ -101,3 +101,149 @@ impl Player {
         Ok(())
     }
 }
+
+use crate::{
+    inventory::{EquipmentSlot, ItemStack},
+    world::{BlockPos, Vector3},
+};
+#[derive(Clone, Debug)]
+pub struct PlayerProfile {
+    pub id: Uuid,
+    pub name: String,
+    pub properties: Vec<(String, String, Option<String>)>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Workstation {
+    Workbench,
+    Anvil,
+    Enchanting,
+    Grindstone,
+    Loom,
+    CartographyTable,
+    SmithingTable,
+    Stonecutter,
+}
+macro_rules! stations {
+    ($($name:ident => $kind:ident),*)=>{
+        impl Player {
+            $(pub fn $name(&self,ctx:&PluginContext,at:Option<Location>,force:bool)->Result<Option<u64>> {
+                ctx.open_workstation(self.id,Workstation::$kind,at,force)
+            })*
+        }
+    }
+}
+stations!(open_workbench=>Workbench,open_anvil=>Anvil,open_enchanting=>Enchanting,open_grindstone=>Grindstone,open_loom=>Loom,open_cartography_table=>CartographyTable,open_smithing_table=>SmithingTable,open_stonecutter=>Stonecutter);
+impl Player {
+    pub fn is_chunk_sent(&self, ctx: &PluginContext, x: i32, z: i32) -> Result<bool> {
+        Ok(self.sent_chunks(ctx)?.contains(&(x, z)))
+    }
+}
+
+macro_rules! player_methods {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*)=>{
+        impl Player {
+            $(pub fn $name(&self ,ctx:&PluginContext $(, $arg:$ty)*)->Result<$ret>{
+                ctx.$name(self.id $(, $arg)*)
+            })*
+        }
+    }
+}
+player_methods! {
+    health_scale() -> f64;
+    set_health_scale(scale:f64) -> ();
+    is_health_scaled() -> bool;
+    set_health_scaled(scaled:bool) -> ();
+    send_health_update() -> ();
+    send_op_level(level:u8) -> ();
+    send_map(map:i32) -> ();
+    open_book(book:&ItemStack) -> ();
+    open_sign(pos:BlockPos,front:bool) -> ();
+    open_virtual_sign(pos:BlockPos,front:bool) -> ();
+    open_merchant(merchant:Uuid,force:bool) -> Option<u64>;
+    look_at(target:Vector3) -> ();
+    set_sneaking(sneaking:bool) -> ();
+    set_sprinting(sprinting:bool) -> ();
+    is_sleeping_ignored() -> bool;
+    set_sleeping_ignored(ignored:bool) -> ();
+    idle_duration() -> std::time::Duration;
+    reset_idle_duration() -> ();
+    reset_cooldown() -> ();
+    reset_flying_ticks() -> ();
+    flying_fall_damage() -> bool;
+    set_flying_fall_damage(enabled:bool) -> ();
+    has_seen_win_screen() -> bool;
+    set_has_seen_win_screen(seen:bool) -> ();
+    show_win_screen() -> ();
+    set_player_profile(profile:PlayerProfile) -> ();
+    save_data() -> ();
+    update_commands() -> ();
+    sent_chunks() -> Vec<(i32,i32)>;
+    attack_cooldown() -> f32;
+    can_critical_attack(target:Uuid) -> bool;
+    is_blocking() -> bool;
+    is_deeply_sleeping() -> bool;
+    bed_location() -> Option<Location>;
+    last_death_location() -> Option<Location>;
+    set_last_death_location(location:Option<Location>) -> ();
+    item_on_cursor() -> Option<ItemStack>;
+    set_item_on_cursor(stack:Option<ItemStack>) -> ();
+    starvation_rate() -> i32;
+    set_starvation_rate(ticks:i32) -> ();
+    arrows_stuck() -> i32;
+    set_arrows_stuck(count:i32) -> ();
+    play_hurt_animation(yaw:f32) -> ();
+    swing_hand(hand:EquipmentSlot) -> ();
+}
+
+impl Player {
+    pub fn has_permission(&self, ctx: &PluginContext, node: &str) -> bool {
+        ctx.has_permission(self.id, node)
+    }
+    pub fn is_permission_set(&self, ctx: &PluginContext, node: &str) -> Result<bool> {
+        use crate::permissions::Permissible;
+        Ok(ctx
+            .player_permissions(self.id)?
+            .lock()
+            .map_err(|_| "permissions poisoned")?
+            .is_permission_set(node))
+    }
+    pub fn add_attachment(
+        &self,
+        ctx: &PluginContext,
+        attachment: crate::permissions::PermissionAttachment,
+    ) -> Result<u64> {
+        use crate::permissions::Permissible;
+        ctx.player_permissions(self.id)?
+            .lock()
+            .map_err(|_| "permissions poisoned")?
+            .add_attachment(attachment)
+    }
+    pub fn remove_attachment(&self, ctx: &PluginContext, id: u64) -> Result<bool> {
+        use crate::permissions::Permissible;
+        Ok(ctx
+            .player_permissions(self.id)?
+            .lock()
+            .map_err(|_| "permissions poisoned")?
+            .remove_attachment(id))
+    }
+    pub fn recalculate_permissions(&self, ctx: &PluginContext) -> Result {
+        use crate::permissions::Permissible;
+        ctx.player_permissions(self.id)?
+            .lock()
+            .map_err(|_| "permissions poisoned")?
+            .recalculate_permissions();
+        Ok(())
+    }
+    pub fn effective_permissions(
+        &self,
+        ctx: &PluginContext,
+    ) -> Result<std::collections::BTreeMap<String, bool>> {
+        use crate::permissions::Permissible;
+        Ok(ctx
+            .player_permissions(self.id)?
+            .lock()
+            .map_err(|_| "permissions poisoned")?
+            .effective_permissions()
+            .clone())
+    }
+}

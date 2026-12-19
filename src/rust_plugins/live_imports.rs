@@ -1529,7 +1529,508 @@ fn styled_item_spans_round_trip_through_inventory_and_drop_codecs() {
 
 #[path = "native.rs"]
 mod native;
-pub(super) use native::{NativeRuntime, location as native_location};
+pub(super) use native::{NativeRuntime, location as native_location, mode as native_mode};
 
 #[cfg(test)]
 pub(super) use native::region_snapshot;
+
+type RecipeTable =
+    BTreeMap<rustolia_plugin_api::pdc::NamespacedKey, rustolia_plugin_api::server::Recipe>;
+#[derive(Default)]
+pub(super) struct ComponentSettings {
+    tickets: Mutex<BTreeMap<String, (u32, BTreeMap<Uuid, crate::region::ChunkPos>)>>,
+    properties: OnceLock<Result<crate::properties::ServerProperties, String>>,
+    pub(super) motd: Mutex<Option<rustolia_plugin_api::text::Component>>,
+    pub(super) maps: Mutex<BTreeMap<i32, Uuid>>,
+    recipes: Mutex<RecipeTable>,
+    initial: OnceLock<RecipeTable>,
+}
+impl ComponentSettings {
+    pub(super) fn retire(&self, name: &str, live: &LiveServer) {
+        let tickets = self.tickets.lock().unwrap().remove(name);
+        if let Some((id, _)) = tickets {
+            for world in &live.worlds {
+                world.access.remove_plugin_chunk_tickets(id);
+            }
+        }
+    }
+}
+impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
+    fn configure(&mut self, root: &std::path::Path) {
+        let settings = &self.hud.component;
+        settings.properties.get_or_init(|| {
+            crate::properties::ServerProperties::load(root.join("server.properties"))
+                .map_err(|e| e.to_string())
+        });
+        settings.initial.get_or_init(|| {
+            let mut recipes = RecipeTable::new();
+            if let Some(primary) = self.live.worlds.first() {
+                let packs = primary.access.datapacks();
+                for (key, recipe) in packs.custom_recipes() {
+                    if let Some(recipe) = native::recipe_from_json(&key.to_string(), recipe) {
+                        recipes.insert(recipe.key.clone(), recipe);
+                    }
+                }
+            }
+            *settings.recipes.lock().unwrap() = recipes.clone();
+            recipes
+        });
+    }
+    fn subscribed(&mut self, kind: rustolia_plugin_api::events::EventKind) {
+        self.hud
+            .listeners
+            .lock()
+            .unwrap()
+            .entry(kind)
+            .or_default()
+            .insert(self.name.clone());
+    }
+    fn extension(
+        &mut self,
+        request: rustolia_plugin_api::wire::Request,
+    ) -> rustolia_plugin_api::Result<Vec<u8>> {
+        use rustolia_plugin_api::{
+            inventory::EquipmentSlot,
+            wire::{Request::*, encode},
+        };
+        let error = |e: Error| format!("{e:?}");
+        let login = |p| self.owned_player(p).map_err(error);
+        let world = |w| self.live.world(w).map_err(error);
+        let players = &self.live.players;
+        let key = |board| (self.name.clone(), board);
+        let settings = &self.hud.component;
+        let properties = || {
+            settings
+                .properties
+                .get()
+                .ok_or("server settings unavailable")?
+                .as_ref()
+                .map_err(Clone::clone)
+        };
+        match request {
+            Map(id) => {
+                return encode(
+                    &settings
+                        .maps
+                        .lock()
+                        .unwrap()
+                        .get(&id)
+                        .map(|&world| rustolia_plugin_api::server::MapView { id, world }),
+                );
+            }
+            CreateMap(w) => {
+                world(w)?;
+                let mut maps = settings.maps.lock().unwrap();
+                if maps.len() >= 65536 {
+                    return Err("map capacity exhausted".into());
+                }
+                let id = i32::MAX - maps.len() as i32;
+                maps.insert(id, w);
+                return encode(&rustolia_plugin_api::server::MapView { id, world: w });
+            }
+            SendMap(p, id) => {
+                if !settings.maps.lock().unwrap().contains_key(&id) {
+                    return Err("unknown map".into());
+                }
+                let mut packet = vec![52];
+                crate::protocol::put_varint(&mut packet, id as usize);
+                packet.extend([0, 0, 0, 0]);
+                native::send_packet(players, login(p)?, packet)?;
+            }
+            KeepSpawn(w, keep) => {
+                let access = &world(w)?.access;
+                let mut owners = settings.tickets.lock().unwrap();
+                let (ticket_id, tickets) = owners
+                    .entry(self.name.clone())
+                    .or_insert_with(|| (native::allocate_ticket(), BTreeMap::new()));
+                native::keep_spawn(access, w, keep, *ticket_id, tickets)?;
+            }
+            Unload(w, x, z) => {
+                if self
+                    .hud
+                    .states
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|s| s.chunks.contains(&(w, x, z)))
+                {
+                    return encode(&false);
+                }
+                return encode(&native::request_unload(
+                    &world(w)?.access,
+                    crate::region::ChunkPos::new(x, z),
+                )?);
+            }
+            DefaultGameMode => return encode(&native::mode(properties()?.game_mode)),
+            IdleTimeout => return encode(&(properties()?.player_idle_timeout.max(0) as u32)),
+            Motd(None) => {
+                let value = settings.motd.lock().unwrap().clone();
+                return encode(&match value {
+                    Some(c) => c,
+                    None => rustolia_plugin_api::text::Component::text(properties()?.motd.clone()),
+                });
+            }
+            Motd(Some(v)) => *settings.motd.lock().unwrap() = Some(v),
+            Pack => return encode(&native::resource_pack(properties()?)?),
+            Recipes(k) => {
+                let rows = settings.recipes.lock().unwrap();
+                let results = rows
+                    .values()
+                    .filter(|r| k.as_ref().is_none_or(|key| &r.result.material == key))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                return encode(&results);
+            }
+            HasRecipe(k) => return encode(&settings.recipes.lock().unwrap().contains_key(&k)),
+            AddRecipe(r) => {
+                rustolia_plugin_api::pdc::NamespacedKey::new(&r.key.namespace, &r.key.key)?;
+                if r.result.count == 0 || r.ingredients.is_empty() || r.ingredients.len() > 9 {
+                    return Err("invalid recipe".into());
+                }
+                if encode(&r)?.len() > 16384 {
+                    return Err("oversized recipe".into());
+                }
+                let mut rows = settings.recipes.lock().unwrap();
+                if rows.contains_key(&r.key) {
+                    return encode(&false);
+                }
+                if rows.len() >= 4096 {
+                    return Err("too many recipes".into());
+                }
+                rows.insert(r.key.clone(), r);
+                return encode(&true);
+            }
+            RemoveRecipe(k) => {
+                return encode(&settings.recipes.lock().unwrap().remove(&k).is_some());
+            }
+            ClearRecipes(reset) => {
+                let mut rows = settings.recipes.lock().unwrap();
+                rows.clear();
+                if reset && let Some(initial) = settings.initial.get() {
+                    rows.clone_from(initial);
+                }
+            }
+            Commands(p) => {
+                let id = login(p)?;
+                let manager = self
+                    .live
+                    .manager
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .ok_or("plugin manager unavailable")?;
+                let labels = manager
+                    .player_command(id, &crate::play::PluginCommand::Roots)
+                    .unwrap_or_default();
+                native::send_commands(
+                    players,
+                    id,
+                    &labels,
+                    self.live.operators.is_none() || self.live.is_op(p),
+                )?;
+            }
+            Poi(w, origin, key, r) => {
+                return encode(&native::nearest_poi(
+                    &world(w)?.access,
+                    origin,
+                    r,
+                    &key,
+                    false,
+                )?);
+            }
+            Structure(w, origin, key, r, u) => {
+                return encode(&native::nearest_structure(
+                    &world(w)?.access,
+                    origin,
+                    &key,
+                    r,
+                    u,
+                )?);
+            }
+            Raid(w, origin, r) => {
+                world(w)?;
+                return encode(&native::nearest_raid(&self.hud, w, origin, r));
+            }
+            Blocking(p) => return encode(&native::blocking(players, login(p)?)?),
+            Book(p, book) => native::open_book(players, &self.live.registry, login(p)?, &book)?,
+            NearestBiome(w, pos, kind, r) => {
+                return encode(&native::nearest(&world(w)?.access, pos, r, Some(&kind))?);
+            }
+            LightningRod(w, pos) => {
+                return encode(&native::nearest(&world(w)?.access, pos, 128, None)?);
+            }
+            LightningTarget(w, pos) => {
+                return encode(&native::lightning_target(&world(w)?.access, pos)?);
+            }
+            ChunkInUse(w, x, z) => {
+                let a = &world(w)?.access;
+                let pos = crate::region::ChunkPos::new(x, z);
+                return encode(
+                    &(a.scheduler().ticket_level(pos) <= crate::ticket::FULL_CHUNK_LEVEL
+                        || a.is_chunk_force_loaded(pos).unwrap_or(false)
+                        || a.plugin_chunk_tickets(Some(pos))
+                            .is_some_and(|t| !t.is_empty())),
+                );
+            }
+            WorldByName(name) => {
+                let level = self
+                    .live
+                    .worlds
+                    .iter()
+                    .find(|w| {
+                        let dim = w.access.dimension().id();
+                        name == dim || name == dim.trim_start_matches("minecraft:")
+                    })
+                    .ok_or("the play server cannot mount a new dimension at runtime")?;
+                return encode(&LiveServer::world_id(&level.access));
+            }
+            SpawnFlags(w, m, a) => {
+                let level = world(w)?;
+                native::spawn_flags(&level.rules, &level.access, m, a)?;
+            }
+            SpawnLimit(w, c, None) => {
+                return encode(
+                    &world(w)?
+                        .access
+                        .spawn_limit(c.name())
+                        .ok_or("spawn limits unavailable")?,
+                );
+            }
+            SpawnInterval(w, c, None) => {
+                return encode(
+                    &world(w)?
+                        .access
+                        .spawn_interval(c.name())
+                        .ok_or("spawn intervals unavailable")?,
+                );
+            }
+            SpawnLimit(w, c, Some(v)) => world(w)?
+                .access
+                .set_spawn_limit(c.name(), v)
+                .then_some(())
+                .ok_or("spawn limit rejected")?,
+            SpawnInterval(w, c, Some(v)) => world(w)?
+                .access
+                .set_spawn_interval(c.name(), v)
+                .then_some(())
+                .ok_or("spawn interval rejected")?,
+            BorderWarning(w, v) => {
+                if v < 0
+                    || !world(w)?
+                        .access
+                        .apply_border(crate::play::BorderEdit::WarningTime(v))
+                {
+                    return Err("border change rejected".into());
+                }
+            }
+            SpawnMonsters(w, v) => {
+                world(w)?
+                    .rules
+                    .set(
+                        crate::gamerules::Rule::SpawnMonsters,
+                        crate::gamerules::Value::Bool(v),
+                    )
+                    .map_err(|e| e.to_string())?
+                    .then_some(())
+                    .ok_or("spawn change rejected")?;
+            }
+            SpawnRadius(v) => {
+                let rules = &self.live.worlds.first().ok_or("no primary world")?.rules;
+                if let Some(v) = v {
+                    rules
+                        .set(
+                            crate::gamerules::Rule::RespawnRadius,
+                            crate::gamerules::Value::Int(
+                                v.try_into().map_err(|_| "invalid radius")?,
+                            ),
+                        )
+                        .map_err(|e| e.to_string())?
+                        .then_some(())
+                        .ok_or("spawn radius rejected")?;
+                } else {
+                    return encode(
+                        &(rules.read().ok_or("game rules unavailable")?.respawn_radius as u32),
+                    );
+                }
+            }
+            Swing(p, h) => {
+                if !matches!(h, EquipmentSlot::MainHand | EquipmentSlot::OffHand) {
+                    return Err("expected hand slot".into());
+                }
+                players
+                    .plugin_swing_player(login(p)?, h == EquipmentSlot::OffHand)
+                    .map_err(|e| error(block_error(e)))?;
+            }
+            Health(p) | Scale(p, _) | Scaled(p, _) => {
+                let id = login(p)?;
+                let scale = {
+                    let mut states = self.hud.states.lock().unwrap();
+                    let s = states.entry(p).or_default();
+                    match request {
+                        Scale(_, None) => return encode(&s.scale.unwrap_or(20.)),
+                        Scale(_, Some(v)) => {
+                            if !v.is_finite() || v <= 0. || v > f32::MAX as f64 {
+                                return Err("invalid health scale".into());
+                            }
+                            s.scale = Some(v);
+                            s.scaled = true;
+                        }
+                        Scaled(_, None) => return encode(&s.scaled),
+                        Scaled(_, Some(v)) => s.scaled = v,
+                        _ => {}
+                    }
+                    s.scaled.then_some(s.scale.unwrap_or(20.) as f32)
+                };
+                native::send_health(players, id, scale)?;
+            }
+            IgnoreSleep(p, _)
+            | FlyingDamage(p, _)
+            | SeenWin(p, _)
+            | Starvation(p, _)
+            | DeathLocation(p, _)
+            | Bed(p)
+            | Idle(p, _)
+            | SentChunks(p) => {
+                let id = login(p)?;
+                let dimension = players.dimension(id).ok_or("world unavailable")?;
+                let current = self
+                    .live
+                    .worlds
+                    .iter()
+                    .find(|w| w.access.dimension() == dimension)
+                    .ok_or("world unavailable")?;
+                let mut states = self.hud.states.lock().unwrap();
+                let s = states.entry(p).or_default();
+                match request {
+                    IgnoreSleep(_, None) => return encode(&s.ignore_sleep),
+                    IgnoreSleep(_, Some(v)) => s.ignore_sleep = v,
+                    FlyingDamage(_, None) => return encode(&s.flying_damage),
+                    FlyingDamage(_, Some(v)) => s.flying_damage = v,
+                    SeenWin(_, None) => return encode(&s.seen_win),
+                    SeenWin(_, Some(v)) => s.seen_win = v,
+                    Starvation(_, None) => return encode(&s.starvation.unwrap_or(80)),
+                    Starvation(_, Some(v)) if v > 0 => s.starvation = Some(v),
+                    DeathLocation(_, None) => return encode(&s.death),
+                    DeathLocation(_, Some(v)) => {
+                        if let Some(at) = v {
+                            world(at.world)?;
+                            if !gameplay::native_position(at).valid() {
+                                return Err("invalid death location".into());
+                            }
+                        }
+                        s.death = v;
+                    }
+                    Bed(_) => return encode(&s.bed),
+                    Idle(_, true) => s.last_active = Some(std::time::Instant::now()),
+                    Idle(_, false) => {
+                        return encode(
+                            &(s.last_active
+                                .get_or_insert_with(std::time::Instant::now)
+                                .elapsed()
+                                .as_millis() as u64),
+                        );
+                    }
+                    SentChunks(_) => {
+                        let world = LiveServer::world_id(&current.access);
+                        return encode(
+                            &s.chunks
+                                .iter()
+                                .filter(|(w, _, _)| *w == world)
+                                .map(|(_, x, z)| (*x, *z))
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                    _ => return Err("invalid player request".into()),
+                }
+            }
+            OpenSign(p, pos, front) => {
+                let id = login(p)?;
+                let dim = players.dimension(id).ok_or("world unavailable")?;
+                let access = &self
+                    .live
+                    .worlds
+                    .iter()
+                    .find(|w| w.access.dimension() == dim)
+                    .ok_or("world unavailable")?
+                    .access;
+                let data = access
+                    .owned_chunk(crate::region::ChunkPos::new(pos.x >> 4, pos.z >> 4))
+                    .ok_or("sign outside owned column")?;
+                if !data
+                    .block(pos.x, pos.y, pos.z)
+                    .is_some_and(|b| b.name().to_string_lossy().ends_with("_sign"))
+                {
+                    return Err("expected a sign".into());
+                }
+                native::sign(players, id, pos, front)?;
+            }
+            OpLevel(p, v) => native::send_op(players, login(p)?, v)?,
+            Hurt(p, v) => native::hurt(players, login(p)?, v)?,
+            Look(p, v) => native::look(players, login(p)?, v)?,
+            Sign(p, pos, f) => native::sign(players, login(p)?, pos, f)?,
+            WinScreen(p) => {
+                native::send_packet(players, login(p)?, vec![39, 4, 0, 0, 0, 0])?;
+                self.hud
+                    .states
+                    .lock()
+                    .unwrap()
+                    .entry(p)
+                    .or_default()
+                    .seen_win = true;
+            }
+            Arrows(p) => {
+                return encode(
+                    &players
+                        .living_state(login(p)?)
+                        .ok_or("living state unavailable")?
+                        .arrows,
+                );
+            }
+            DeepSleep(p) => {
+                return encode(
+                    &(players
+                        .details(login(p)?)
+                        .ok_or("details unavailable")?
+                        .sleep_ticks
+                        >= 100),
+                );
+            }
+            Board(b) => return encode(&self.hud.snapshot(key(b)).map_err(error)?),
+            Objective(b, o) => self
+                .hud
+                .edit(self.live.as_ref(), key(b), true, |board| {
+                    board.register_objective(&o)
+                })
+                .map_err(error)?,
+            Team(b, t) => self
+                .hud
+                .edit(self.live.as_ref(), key(b), true, |board| {
+                    board.register_team(&t)
+                })
+                .map_err(error)?,
+            ClearSlot(b, s) => self
+                .hud
+                .edit(self.live.as_ref(), key(b), false, |board| {
+                    board.clear_slot(&s)
+                })
+                .map_err(error)?,
+            ResetScores(b, e) => self
+                .hud
+                .edit(self.live.as_ref(), key(b), false, |board| {
+                    board.reset_scores(&e)
+                })
+                .map_err(error)?,
+            Metrics => {
+                return encode(&rustolia_plugin_api::server::SchedulerMetrics {
+                    active_tasks: 0,
+                    pending_tasks: self.tasks.len() as u64,
+                });
+            }
+            Channel(..) => return Err("channel registrations require a store".into()),
+            Message(p, c, d) => players
+                .send_payload(login(p)?, &c, &d)
+                .then_some(())
+                .ok_or("plugin payload rejected")?,
+        }
+        encode(&())
+    }
+}

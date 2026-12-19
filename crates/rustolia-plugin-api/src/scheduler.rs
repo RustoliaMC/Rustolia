@@ -21,6 +21,14 @@ impl Schedule {
         if period == Some(0) {
             return Err("zero task period".into());
         }
+        if matches!(owner, Owner::Region(..))
+            && period.is_some()
+            && (delay == 0
+                || delay > i64::MAX as u64
+                || period.unwrap_or_default() > i64::MAX as u64)
+        {
+            return Err("region delay and period must be positive signed tick counts".into());
+        }
         Ok(Self {
             owner,
             delay,
@@ -32,12 +40,25 @@ impl Schedule {
 #[derive(Clone)]
 pub struct TaskHandle {
     pub id: u64,
+    sync: bool,
     cancel: Arc<dyn Fn() -> bool + Send + Sync>,
 }
+pub type ScheduledTask = TaskHandle;
 impl TaskHandle {
     pub fn new(id: u64, cancel: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self::for_owner(id, Owner::Global, cancel)
+    }
+    pub fn is_sync(&self) -> bool {
+        self.sync
+    }
+    pub fn for_owner(
+        id: u64,
+        owner: Owner,
+        cancel: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
         Self {
             id,
+            sync: owner != Owner::Async,
             cancel: Arc::new(cancel),
         }
     }
@@ -122,6 +143,26 @@ impl RegionScheduler<'_> {
 }
 pub struct EntityScheduler<'a>(pub &'a dyn HostBridge);
 impl EntityScheduler<'_> {
+    /// Acquire the supplied data lock on the entity owner. Retirement never
+    /// runs the task or takes this lock.
+    pub fn run_with_lock<T: Send + 'static>(
+        &self,
+        entity: Uuid,
+        lock: Arc<std::sync::Mutex<T>>,
+        task: impl Fn(&mut T) + Send + Sync + 'static,
+        retired: Option<Task>,
+    ) -> Result<TaskHandle> {
+        self.run(
+            entity,
+            move || {
+                let mut guard = lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                task(&mut *guard)
+            },
+            retired,
+        )
+    }
     pub fn run(
         &self,
         entity: Uuid,
@@ -166,6 +207,14 @@ impl EntityScheduler<'_> {
 pub struct BoundEntityScheduler<'a>(pub EntityScheduler<'a>, pub Uuid);
 
 impl BoundEntityScheduler<'_> {
+    pub fn run_with_lock<T: Send + 'static>(
+        &self,
+        lock: Arc<std::sync::Mutex<T>>,
+        task: impl Fn(&mut T) + Send + Sync + 'static,
+        retired: Option<Task>,
+    ) -> Result<TaskHandle> {
+        self.0.run_with_lock(self.1, lock, task, retired)
+    }
     pub fn run(
         &self,
         task: impl Fn() + Send + Sync + 'static,
@@ -230,6 +279,16 @@ impl AsyncScheduler<'_> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn region_boundaries_and_sync() {
+        let region = Owner::Region((1, 2), -1, 0);
+        for (delay, period) in [(0, 1), (1, 0), (u64::MAX, 1), (1, u64::MAX)] {
+            assert!(Schedule::new(region, delay, Some(period)).is_err());
+        }
+        assert!(Schedule::new(region, 1, Some(i64::MAX as u64)).is_ok());
+        assert!(ScheduledTask::for_owner(1, region, || false).is_sync());
+        assert!(!ScheduledTask::for_owner(1, Owner::Async, || false).is_sync());
+    }
     #[test]
     fn reject_zero_period_for_every_owner() {
         for owner in [

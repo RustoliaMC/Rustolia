@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Synchronous component adapter. A store serializes calls to its guest.
 //! Never retain a registry borrow across a user callback or a host import.
-use crate::{commands::*, events::*, player::Player, scheduler::*, *};
+use crate::{commands::*, events::*, scheduler::*, *};
 use std::{cell::RefCell, collections::BTreeMap, marker::PhantomData};
 pub mod wit {
     wit_bindgen::generate!({
@@ -10,7 +10,26 @@ pub mod wit {
         pub_export_macro: true,
     });
 }
+use crate as api;
+use wire::Request;
 use wit::rustolia::plugin as abi;
+pub mod extension {
+    wit_bindgen::generate!({
+        inline: "package rustolia:extensions;
+        world extended {
+            import subscribe-extended: func(subscription: list<u8>, handler: u64) -> result<_, string>;
+            import rustolia-call: func(request: list<u8>) -> result<list<u8>, string>;
+            export handle-extended-event: func(handler: u64, payload: list<u8>) -> result<list<u8>, string>;
+        }",
+        world: "extended",
+        pub_export_macro: true,
+    });
+}
+
+fn request<T: wire::Wire>(req: Request) -> Result<T> {
+    wire::decode(&extension::rustolia_call(&wire::encode(&req)?)?)
+}
+
 mod convert;
 use crate::wasm_tasks::{allocate, remove_task, teleport};
 use convert::*;
@@ -20,6 +39,9 @@ struct Registry {
     plugin: Option<Box<dyn RustoliaPlugin>>,
     listeners: BTreeMap<u64, Listener>,
     commands: BTreeMap<u64, CommandBuilder>,
+    subjects: BTreeMap<Uuid, Arc<std::sync::Mutex<permissions::PermissibleBase>>>,
+    defaults: BTreeMap<String, PermissionDefault>,
+    services: Arc<ServicesManager>,
 }
 thread_local! {
     static STATE: RefCell<Registry> = RefCell::default();
@@ -105,7 +127,7 @@ impl HostBridge for Bridge {
             ),
         };
         let handle = scheduled.inspect_err(|_| remove_task(id)).map_err(error)?;
-        Ok(TaskHandle::new(handle, move || {
+        Ok(TaskHandle::for_owner(handle, owner, move || {
             if cancel(handle) {
                 remove_task(id);
                 true
@@ -122,20 +144,23 @@ impl HostBridge for Bridge {
         Ok(())
     }
     fn register_events(&self, events: EventRegistry) -> Result {
-        let kinds = events
-            .0
-            .iter()
-            .map(|listener| event_kind(listener.kind))
-            .collect::<Result<Vec<_>>>()?;
-        for (listener, kind) in events.0.into_iter().zip(kinds) {
+        for listener in events.0 {
             let id = allocate();
-            abi::events::listen(
-                kind,
-                listener.priority.into(),
-                listener.ignore_cancelled,
-                id,
-            )
-            .map_err(error)?;
+            if let Ok(kind) = event_kind(listener.kind) {
+                abi::events::listen(
+                    kind,
+                    listener.priority.into(),
+                    listener.ignore_cancelled,
+                    id,
+                )
+                .map_err(error)?;
+            } else {
+                let sub = (
+                    listener.kind,
+                    (listener.priority, listener.ignore_cancelled),
+                );
+                extension::subscribe_extended(&wire::encode(&sub)?, id)?;
+            }
             STATE.with_borrow_mut(|r| r.listeners.insert(id, listener));
         }
         Ok(())
@@ -162,6 +187,17 @@ impl HostBridge for Bridge {
         abi::logging::info(message, &abi::logging::Fields::new())
     }
     fn has_permission(&self, player: Uuid, node: &str) -> bool {
+        use permissions::Permissible;
+        if let Some(subject) = STATE.with_borrow(|r| r.subjects.get(&player).cloned()) {
+            let op = self.is_op(player).unwrap_or(false);
+            let Ok(mut subject) = subject.try_lock() else {
+                return false;
+            };
+            subject.set_op(op);
+            if subject.is_permission_set(node) {
+                return subject.has_permission(node);
+            }
+        }
         abi::permissions::has_permission(player, node)
     }
     fn get_block(&self, world: Uuid, pos: world::BlockPos) -> Result<world::BlockState> {
@@ -215,6 +251,9 @@ impl HostBridge for Bridge {
     fn server_name(&self) -> Result<String> {
         Ok(abi::server::name())
     }
+    fn bukkit_version(&self) -> Result<String> {
+        Ok(format!("{}-R0.1-SNAPSHOT", self.minecraft_version()?))
+    }
     fn server_version(&self) -> Result<String> {
         Ok(abi::server::version())
     }
@@ -243,14 +282,14 @@ impl HostBridge for Bridge {
     // Text
     fn from_mini_message(&self, input: &str) -> Result<Component> {
         abi::text::from_mini_message(input)
-            .map(Into::into)
+            .map(component)
             .map_err(error)
     }
     fn to_mini_message(&self, value: &Component) -> Result<String> {
         Ok(abi::text::to_mini_message(&spans(value.clone())))
     }
     fn from_json(&self, input: &str) -> Result<Component> {
-        abi::text::from_json(input).map(Into::into).map_err(error)
+        abi::text::from_json(input).map(component).map_err(error)
     }
     fn to_json(&self, value: &Component) -> Result<String> {
         Ok(abi::text::to_json(&spans(value.clone())))
@@ -261,7 +300,44 @@ impl HostBridge for Bridge {
         Ok(abi::permissions::is_op(player))
     }
     fn register_permission(&self, node: &str, default: permissions::PermissionDefault) -> Result {
-        abi::permissions::register(node, default.into()).map_err(error)
+        abi::permissions::register(node, default.into()).map_err(error)?;
+        STATE.with_borrow_mut(|r| {
+            r.defaults.insert(node.into(), default);
+            for subject in r.subjects.values() {
+                if let Ok(mut s) = subject.try_lock() {
+                    s.register(permissions::Permission::new(node, default));
+                }
+            }
+        });
+        Ok(())
+    }
+    // A typed Rust value cannot cross the component boundary. Keep these
+    // services in the guest instance and release them on disable/reset.
+    fn services_manager(&self) -> Result<Arc<ServicesManager>> {
+        Ok(STATE.with_borrow(|r| r.services.clone()))
+    }
+    fn player_permissions(
+        &self,
+        p: Uuid,
+    ) -> Result<Arc<std::sync::Mutex<permissions::PermissibleBase>>> {
+        let op = self.is_op(p)?;
+        let online = self.online_players()?;
+        if !online.contains(&p) {
+            return Err("player retired".into());
+        }
+        Ok(STATE.with_borrow_mut(|r| {
+            r.subjects.retain(|id, _| online.contains(id));
+            r.subjects
+                .entry(p)
+                .or_insert_with(|| {
+                    let mut base = permissions::PermissibleBase::new(op);
+                    for (key, &default) in &r.defaults {
+                        base.register(permissions::Permission::new(key, default));
+                    }
+                    Arc::new(std::sync::Mutex::new(base))
+                })
+                .clone()
+        }))
     }
 
     // Player
@@ -527,6 +603,245 @@ impl HostBridge for Bridge {
         abi::boss_bar::remove(id).map_err(error)
     }
 
+    fn set_keep_spawn_in_memory(&self, w: Uuid, keep: bool) -> Result {
+        request(Request::KeepSpawn(w, keep))
+    }
+    fn unload_chunk_request(&self, w: Uuid, x: i32, z: i32) -> Result<bool> {
+        request(Request::Unload(w, x, z))
+    }
+    fn get_map(&self, id: i32) -> Result<Option<MapView>> {
+        request(Request::Map(id))
+    }
+    fn create_map(&self, w: Uuid) -> Result<MapView> {
+        request(Request::CreateMap(w))
+    }
+    fn send_map(&self, p: Uuid, id: i32) -> Result {
+        request(Request::SendMap(p, id))
+    }
+    fn default_gamemode(&self) -> Result<GameMode> {
+        request(Request::DefaultGameMode)
+    }
+    fn idle_timeout(&self) -> Result<u32> {
+        request(Request::IdleTimeout)
+    }
+    fn motd(&self) -> Result<Component> {
+        request(Request::Motd(None))
+    }
+    fn set_motd(&self, message: Component) -> Result {
+        request(Request::Motd(Some(message)))
+    }
+    fn resource_pack(&self) -> Result<Option<ResourcePack>> {
+        request(Request::Pack)
+    }
+    fn recipes(&self) -> Result<Vec<Recipe>> {
+        request(Request::Recipes(None))
+    }
+    fn recipes_for(&self, key: &NamespacedKey) -> Result<Vec<Recipe>> {
+        request(Request::Recipes(Some(key.clone())))
+    }
+    fn add_recipe(&self, r: Recipe) -> Result<bool> {
+        request(Request::AddRecipe(r))
+    }
+    fn has_recipe(&self, key: &NamespacedKey) -> Result<bool> {
+        request(Request::HasRecipe(key.clone()))
+    }
+    fn remove_recipe(&self, key: &NamespacedKey) -> Result<bool> {
+        request(Request::RemoveRecipe(key.clone()))
+    }
+    fn clear_recipes(&self) -> Result {
+        request(Request::ClearRecipes(false))
+    }
+    fn reset_recipes(&self) -> Result {
+        request(Request::ClearRecipes(true))
+    }
+    fn update_commands(&self, p: Uuid) -> Result {
+        request(Request::Commands(p))
+    }
+    fn is_blocking(&self, p: Uuid) -> Result<bool> {
+        request(Request::Blocking(p))
+    }
+    fn open_book(&self, p: Uuid, book: &ItemStack) -> Result {
+        request(Request::Book(p, book.clone()))
+    }
+    fn locate_nearest_poi(
+        &self,
+        w: Uuid,
+        origin: BlockPos,
+        key: &NamespacedKey,
+        r: u32,
+    ) -> Result<Option<BlockPos>> {
+        request(Request::Poi(w, origin, key.clone(), r))
+    }
+    fn locate_nearest_structure(
+        &self,
+        w: Uuid,
+        origin: BlockPos,
+        key: &NamespacedKey,
+        r: u32,
+        u: bool,
+    ) -> Result<Option<BlockPos>> {
+        request(Request::Structure(w, origin, key.clone(), r, u))
+    }
+    fn locate_nearest_raid(&self, w: Uuid, origin: BlockPos, r: u32) -> Result<Option<BlockPos>> {
+        request(Request::Raid(w, origin, r))
+    }
+    fn locate_nearest_biome(
+        &self,
+        w: Uuid,
+        pos: BlockPos,
+        kind: &NamespacedKey,
+        r: u32,
+    ) -> Result<Option<BlockPos>> {
+        request(Request::NearestBiome(w, pos, kind.clone(), r))
+    }
+    fn find_lightning_rod(&self, w: Uuid, pos: BlockPos) -> Result<Option<BlockPos>> {
+        request(Request::LightningRod(w, pos))
+    }
+    fn find_lightning_target(&self, w: Uuid, pos: BlockPos) -> Result<Option<BlockPos>> {
+        request(Request::LightningTarget(w, pos))
+    }
+    fn is_chunk_in_use(&self, w: Uuid, x: i32, z: i32) -> Result<bool> {
+        request(Request::ChunkInUse(w, x, z))
+    }
+    fn create_world(&self, name: &str) -> Result<Uuid> {
+        request(Request::WorldByName(name.into()))
+    }
+    fn set_spawn_flags(&self, w: Uuid, m: bool, a: bool) -> Result {
+        request(Request::SpawnFlags(w, m, a))
+    }
+    fn spawn_limit(&self, w: Uuid, c: SpawnCategory) -> Result<i32> {
+        request(Request::SpawnLimit(w, c, None))
+    }
+    fn set_spawn_limit(&self, w: Uuid, c: SpawnCategory, v: i32) -> Result {
+        request(Request::SpawnLimit(w, c, Some(v)))
+    }
+    fn ticks_per_spawn(&self, w: Uuid, c: SpawnCategory) -> Result<i32> {
+        request(Request::SpawnInterval(w, c, None))
+    }
+    fn set_ticks_per_spawn(&self, w: Uuid, c: SpawnCategory, v: i32) -> Result {
+        request(Request::SpawnInterval(w, c, Some(v)))
+    }
+    fn world_border_set_warning_time(&self, w: Uuid, v: i32) -> Result {
+        request(Request::BorderWarning(w, v))
+    }
+    fn set_allow_monster_spawning(&self, w: Uuid, v: bool) -> Result {
+        request(Request::SpawnMonsters(w, v))
+    }
+    fn spawn_radius(&self) -> Result<u32> {
+        request(Request::SpawnRadius(None))
+    }
+    fn set_spawn_radius(&self, v: u32) -> Result {
+        request(Request::SpawnRadius(Some(v)))
+    }
+    fn swing_hand(&self, p: Uuid, hand: EquipmentSlot) -> Result {
+        request(Request::Swing(p, hand))
+    }
+    fn health_scale(&self, p: Uuid) -> Result<f64> {
+        request(Request::Scale(p, None))
+    }
+    fn set_health_scale(&self, p: Uuid, v: f64) -> Result {
+        request(Request::Scale(p, Some(v)))
+    }
+    fn is_health_scaled(&self, p: Uuid) -> Result<bool> {
+        request(Request::Scaled(p, None))
+    }
+    fn set_health_scaled(&self, p: Uuid, v: bool) -> Result {
+        request(Request::Scaled(p, Some(v)))
+    }
+    fn is_sleeping_ignored(&self, p: Uuid) -> Result<bool> {
+        request(Request::IgnoreSleep(p, None))
+    }
+    fn set_sleeping_ignored(&self, p: Uuid, v: bool) -> Result {
+        request(Request::IgnoreSleep(p, Some(v)))
+    }
+    fn flying_fall_damage(&self, p: Uuid) -> Result<bool> {
+        request(Request::FlyingDamage(p, None))
+    }
+    fn set_flying_fall_damage(&self, p: Uuid, v: bool) -> Result {
+        request(Request::FlyingDamage(p, Some(v)))
+    }
+    fn has_seen_win_screen(&self, p: Uuid) -> Result<bool> {
+        request(Request::SeenWin(p, None))
+    }
+    fn set_has_seen_win_screen(&self, p: Uuid, v: bool) -> Result {
+        request(Request::SeenWin(p, Some(v)))
+    }
+    fn starvation_rate(&self, p: Uuid) -> Result<i32> {
+        request(Request::Starvation(p, None))
+    }
+    fn set_starvation_rate(&self, p: Uuid, v: i32) -> Result {
+        request(Request::Starvation(p, Some(v)))
+    }
+    fn last_death_location(&self, p: Uuid) -> Result<Option<Location>> {
+        request(Request::DeathLocation(p, None))
+    }
+    fn set_last_death_location(&self, p: Uuid, v: Option<Location>) -> Result {
+        request(Request::DeathLocation(p, Some(v)))
+    }
+    fn open_sign(&self, p: Uuid, pos: BlockPos, front: bool) -> Result {
+        request(Request::OpenSign(p, pos, front))
+    }
+    fn idle_duration(&self, p: Uuid) -> Result<std::time::Duration> {
+        request(Request::Idle(p, false)).map(std::time::Duration::from_millis)
+    }
+    fn reset_idle_duration(&self, p: Uuid) -> Result {
+        request(Request::Idle(p, true))
+    }
+    fn bed_location(&self, p: Uuid) -> Result<Option<Location>> {
+        request(Request::Bed(p))
+    }
+    fn sent_chunks(&self, p: Uuid) -> Result<Vec<(i32, i32)>> {
+        request(Request::SentChunks(p))
+    }
+    fn send_health_update(&self, p: Uuid) -> Result {
+        request(Request::Health(p))
+    }
+    fn send_op_level(&self, p: Uuid, level: u8) -> Result {
+        request(Request::OpLevel(p, level))
+    }
+    fn play_hurt_animation(&self, p: Uuid, yaw: f32) -> Result {
+        request(Request::Hurt(p, yaw))
+    }
+    fn look_at(&self, p: Uuid, v: Vector3) -> Result {
+        request(Request::Look(p, v))
+    }
+    fn open_virtual_sign(&self, p: Uuid, pos: BlockPos, front: bool) -> Result {
+        request(Request::Sign(p, pos, front))
+    }
+    fn arrows_stuck(&self, p: Uuid) -> Result<i32> {
+        request(Request::Arrows(p))
+    }
+    fn is_deeply_sleeping(&self, p: Uuid) -> Result<bool> {
+        request(Request::DeepSleep(p))
+    }
+    fn show_win_screen(&self, p: Uuid) -> Result {
+        request(Request::WinScreen(p))
+    }
+    fn plugin_channel(&self, c: &str, i: bool, r: bool) -> Result {
+        request(Request::Channel(c.into(), i, r))
+    }
+    fn send_plugin_message(&self, p: Uuid, c: &str, d: &[u8]) -> Result {
+        request(Request::Message(p, c.into(), d.to_vec()))
+    }
+    fn scheduler_metrics(&self) -> Result<SchedulerMetrics> {
+        request(Request::Metrics)
+    }
+    fn scoreboard_snapshot(&self, b: &str) -> Result<scoreboard::BoardSnapshot> {
+        request(Request::Board(b.into()))
+    }
+    fn register_scoreboard_objective(&self, b: &str, o: &scoreboard::Objective) -> Result {
+        request(Request::Objective(b.into(), o.clone()))
+    }
+    fn register_scoreboard_team(&self, b: &str, t: &str) -> Result {
+        request(Request::Team(b.into(), t.into()))
+    }
+    fn clear_scoreboard_slot(&self, b: &str, s: &str) -> Result {
+        request(Request::ClearSlot(b.into(), s.into()))
+    }
+    fn reset_scoreboard_scores(&self, b: &str, e: &str) -> Result {
+        request(Request::ResetScores(b.into(), e.into()))
+    }
+
     // Scoreboards
     fn assign_scoreboard(&self, player: Uuid, board: &str) -> Result {
         abi::scoreboard::assign(player, board).map_err(error)
@@ -575,6 +890,16 @@ impl<P: RustoliaPlugin + Default + 'static> Adapter<P> {
         result
     }
 }
+impl<P> extension::Guest for Adapter<P> {
+    fn handle_extended_event(id: u64, payload: Vec<u8>) -> Result<Vec<u8>> {
+        let mut event: Event = wire::decode(&payload)?;
+        let listener = STATE
+            .with_borrow(|r| r.listeners.get(&id).cloned())
+            .ok_or("unknown event listener")?;
+        listener.invoke(&mut event);
+        wire::encode(&event)
+    }
+}
 impl<P: RustoliaPlugin + Default + 'static> wit::Guest for Adapter<P> {
     fn metadata() -> abi::types::PluginMeta {
         Self::with_plugin(|p, _| p.metadata().into())
@@ -618,6 +943,7 @@ impl<P: RustoliaPlugin + Default + 'static> wit::Guest for Adapter<P> {
 macro_rules! register_plugin {
     ($plugin:ty) => {
         type RustoliaGuest = $crate::wasm::Adapter<$plugin>;
+        $crate::wasm::extension::export!(RustoliaGuest with_types_in $crate::wasm::extension);
         $crate::wasm::wit::export!(RustoliaGuest with_types_in $crate::wasm::wit);
     };
 }

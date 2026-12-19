@@ -65,7 +65,6 @@ macro_rules! metadata {
     };
 }
 metadata!(Sidecar);
-metadata!(abi::types::PluginMeta);
 
 impl Host {
     fn probe(&self, bytes: &[u8]) -> Result<PluginMeta> {

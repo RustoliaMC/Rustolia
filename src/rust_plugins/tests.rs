@@ -1295,6 +1295,7 @@ fn native_plugin_lifecycle_uses_live_world_and_shutdown_services() -> io::Result
     live.load(chunk).map_err(io::Error::other)?;
     *location.lock().unwrap() = Some((world, chunk));
     let server = ctx.server();
+    verify_native_api(&ctx, world).map_err(io::Error::other)?;
     let world_view = ctx.world(world);
     assert_eq!(
         delivered.try_recv().unwrap(),
@@ -1363,4 +1364,146 @@ fn native_plugin_lifecycle_uses_live_world_and_shutdown_services() -> io::Result
     local.shutdown_with(finalize)?;
     assert!(stopped.try_recv().unwrap());
     Ok(())
+}
+
+fn verify_native_api(
+    ctx: &rustolia_plugin_api::PluginContext,
+    world: Uuid,
+) -> rustolia_plugin_api::Result {
+    use rustolia_plugin_api::{
+        inventory::ItemStack, pdc::NamespacedKey, server::Recipe, text::Component,
+    };
+    let server = ctx.server();
+    let version = server.server_version_info()?;
+    assert!(!version.minecraft_version.is_empty());
+    assert!(!version.server_name.is_empty());
+    assert_eq!(server.create_world("minecraft:overworld")?, world);
+    assert!(server.create_world("unmounted:dimension").is_err());
+    assert!(server.create_inventory(8).is_err());
+    assert_eq!(server.create_inventory(54)?.0.len(), 54);
+    let map = server.create_map(world)?;
+    assert_eq!(server.get_map(map.id)?, Some(map));
+    let key = NamespacedKey::new("probe", "example")?;
+    let stone = NamespacedKey::new("minecraft", "stone")?;
+    let recipe = Recipe {
+        key: key.clone(),
+        ingredients: vec![stone.clone()],
+        result: ItemStack::new(stone.clone(), 1),
+    };
+    let before = server.recipes()?.len();
+    assert!(server.add_recipe(recipe.clone())?);
+    assert!(!server.add_recipe(recipe.clone())?);
+    assert!(server.has_recipe(&key)?);
+    assert!(server.recipes_for(&stone)?.iter().any(|r| r.key == key));
+    assert!(server.remove_recipe(&key)?);
+    assert!(!server.remove_recipe(&key)?);
+    assert!(server.add_recipe(recipe)?);
+    server.clear_recipes()?;
+    assert!(server.recipes()?.is_empty());
+    server.reset_recipes()?;
+    assert_eq!(server.recipes()?.len(), before);
+    assert!(!server.has_recipe(&key)?);
+    let messenger = server.messenger();
+    messenger.register_outgoing_plugin_channel("probe:hello")?;
+    messenger.register_incoming_plugin_channel("probe:hello")?;
+    messenger.unregister_outgoing_plugin_channel("probe:hello")?;
+    assert!(
+        messenger
+            .send_plugin_message((0, 0), "probe:hello", &[])
+            .unwrap_err()
+            .contains("unregistered")
+    );
+    messenger.unregister_incoming_plugin_channel("probe:hello")?;
+    let task = ctx
+        .asynchronous()
+        .run_delayed_ms(60000, || panic!("cancelled task ran"))?;
+    assert!(!task.is_sync());
+    assert_eq!(server.pending_tasks()?, 1);
+    assert!(task.cancel());
+    assert!(!task.cancel());
+    assert_eq!(server.pending_tasks()?, 0);
+    let board = ctx.scoreboard("probe");
+    let title = Component::text("Score");
+    let objective = board.register_objective("points", "dummy", title.clone())?;
+    assert!(board.register_objective("points", "dummy", title).is_err());
+    assert_eq!(board.get_objective("points")?.unwrap().name, objective.name);
+    assert_eq!(board.objectives_by_criteria("dummy")?.len(), 1);
+    board.register_team("red")?;
+    board.team("red", &["Alex".into()])?;
+    assert_eq!(board.player_team("Alex")?.unwrap().name, "red");
+    board.display_slot("points", "sidebar")?;
+    board.set_score("points", "Alex", 7)?;
+    assert_eq!(board.scores("Alex")?[0].value, 7);
+    board.reset_scores("Alex")?;
+    assert!(board.scores("Alex")?.is_empty());
+    board.clear_slot("sidebar")?;
+    board.remove()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn component_requests_validate_ownership_and_shared_settings() -> io::Result<()> {
+    use rustolia_plugin_api::{
+        server::{MapView, SchedulerMetrics},
+        text::Component,
+        wire::{Request, decode},
+        world::BlockPos,
+    };
+    use rustolia_wasm_host::extension::ExtendedBackend;
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("server.properties"),
+        "player-idle-timeout=17\nmotd=Lobby\n",
+    )?;
+    let server = LocalServer::start(root.path().join("world"), 0, Arc::new(registry()?))?;
+    let mut backend = backend(&server)?;
+    backend.configure(root.path());
+    let id = LiveServer::world_id(&server.world_access());
+    let call = |backend: &mut Backend, request| backend.extension(request).unwrap();
+    assert_eq!(
+        decode::<u32>(&call(&mut backend, Request::IdleTimeout)).unwrap(),
+        17
+    );
+    assert_eq!(
+        decode::<SchedulerMetrics>(&call(&mut backend, Request::Metrics)).unwrap(),
+        SchedulerMetrics::default()
+    );
+    let map = decode::<MapView>(&call(&mut backend, Request::CreateMap(id))).unwrap();
+    assert_eq!(
+        decode::<Option<MapView>>(&call(&mut backend, Request::Map(map.id))).unwrap(),
+        Some(map)
+    );
+    let text = Component::text("New MOTD").bold();
+    call(&mut backend, Request::Motd(Some(text.clone())));
+    assert_eq!(
+        call(&mut backend, Request::Motd(None)),
+        rustolia_plugin_api::wire::encode(&text).unwrap()
+    );
+    let pos = BlockPos { x: 0, y: 70, z: 0 };
+    assert!(backend.extension(Request::LightningRod(id, pos)).is_err());
+    assert!(backend.extension(Request::Health((0, 0))).is_err());
+    assert!(backend.extension(Request::BorderWarning(id, -1)).is_err());
+    assert!(
+        backend
+            .extension(Request::WorldByName("missing".into()))
+            .is_err()
+    );
+    call(&mut backend, Request::KeepSpawn(id, true));
+    assert!(
+        !server
+            .world_access()
+            .plugin_chunk_tickets(None)
+            .unwrap()
+            .is_empty()
+    );
+    backend.hud.cleanup_plugin(&backend.name, &backend.live);
+    assert!(
+        server
+            .world_access()
+            .plugin_chunk_tickets(None)
+            .unwrap()
+            .is_empty()
+    );
+    server.shutdown()
 }

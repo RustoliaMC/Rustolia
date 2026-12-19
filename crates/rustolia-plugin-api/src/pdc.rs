@@ -115,3 +115,13 @@ mod tests {
         assert!(!data.has(&key));
     }
 }
+impl From<Vec<u8>> for CompoundNbt {
+    fn from(v: Vec<u8>) -> Self {
+        Self(v)
+    }
+}
+impl From<CompoundNbt> for Vec<u8> {
+    fn from(v: CompoundNbt) -> Self {
+        v.0
+    }
+}
