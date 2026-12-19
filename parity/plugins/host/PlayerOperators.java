@@ -155,11 +155,11 @@ final class PlayerOperators {
         var online = online(uuid);
         if (online != null) return online;
         var offline = mock(OfflinePlayer.class, withSettings().stubOnly());
-        when(offline.getUniqueId()).thenReturn(uuid);
-        when(offline.getName()).thenReturn(name);
-        when(offline.isOnline()).thenAnswer(call -> online(uuid) != null);
-        when(offline.getPlayer()).thenAnswer(call -> online(uuid));
-        when(offline.isOp()).thenAnswer(call -> access(-1, uuid, -1));
+        doReturn(uuid).when(offline).getUniqueId();
+        doReturn(name).when(offline).getName();
+        doAnswer(call -> online(uuid) != null).when(offline).isOnline();
+        doAnswer(call -> online(uuid)).when(offline).getPlayer();
+        doAnswer(call -> access(-1, uuid, -1)).when(offline).isOp();
         doAnswer(call -> {
             boolean grant = call.getArgument(0);
             var current = online(uuid);

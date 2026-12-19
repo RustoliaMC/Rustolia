@@ -39,7 +39,7 @@ final class PlayerStatistics {
 
     void attach(Player player, int id) {
         var stats = mock(ServerStatsCounter.class, withSettings().stubOnly());
-        when(stats.getValue(any(Stat.class))).thenAnswer(call -> value(id, call.getArgument(0), -1));
+        doAnswer(call -> value(id, call.getArgument(0), -1)).when(stats).getValue(any(Stat.class));
         doAnswer(call -> {
             value(id, call.getArgument(1), call.getArgument(2));
             return null;

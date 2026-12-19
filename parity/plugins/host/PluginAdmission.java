@@ -214,7 +214,7 @@ final class PluginAdmission {
     }
 
     void bind(Server server) {
-        when(server.hasWhitelist()).thenAnswer(call -> control(RustApiBridge.AdmissionControl.HAS_WHITELIST, false));
+        doAnswer(call -> control(RustApiBridge.AdmissionControl.HAS_WHITELIST, false)).when(server).hasWhitelist();
         doAnswer(call -> {
             boolean enabled = call.getArgument(0);
             if (control(RustApiBridge.AdmissionControl.AVAILABLE, false)) {
@@ -223,7 +223,7 @@ final class PluginAdmission {
             }
             return null;
         }).when(server).setWhitelist(anyBoolean());
-        when(server.isWhitelistEnforced()).thenAnswer(call -> control(RustApiBridge.AdmissionControl.ENFORCED, false));
+        doAnswer(call -> control(RustApiBridge.AdmissionControl.ENFORCED, false)).when(server).isWhitelistEnforced();
         doAnswer(call -> {
             control(RustApiBridge.AdmissionControl.SET_ENFORCED, call.getArgument(0));
             return null;
@@ -233,14 +233,14 @@ final class PluginAdmission {
             return null;
         }).when(server).reloadWhitelist();
 
-        when(server.getWhitelistedPlayers()).thenAnswer(call -> offlineEntries(RustApiBridge.AdmissionList.WHITELIST));
-        when(server.getBannedPlayers()).thenAnswer(call -> offlineEntries(RustApiBridge.AdmissionList.PROFILE));
-        when(server.getIPBans()).thenAnswer(call -> {
+        doAnswer(call -> offlineEntries(RustApiBridge.AdmissionList.WHITELIST)).when(server).getWhitelistedPlayers();
+        doAnswer(call -> offlineEntries(RustApiBridge.AdmissionList.PROFILE)).when(server).getBannedPlayers();
+        doAnswer(call -> {
             var result = new HashSet<String>();
             for (var row : rows(RustApiBridge.AdmissionList.IP)) result.add(row.target());
             return result;
-        });
-        when(server.getBanList(nullable(BanList.Type.class))).thenAnswer(call -> {
+        }).when(server).getIPBans();
+        doAnswer(call -> {
             BanList.Type type = call.getArgument(0);
             Preconditions.checkArgument(type != null, "BanList.Type cannot be null");
             return switch (type) {
@@ -248,37 +248,37 @@ final class PluginAdmission {
                 case PROFILE -> banList(RustApiBridge.AdmissionList.PROFILE, ProfileBanList.class);
                 case IP -> banList(RustApiBridge.AdmissionList.IP, IpBanList.class);
             };
-        });
-        when(server.getBanList(nullable(BanListType.class))).thenAnswer(call -> {
+        }).when(server).getBanList(nullable(BanList.Type.class));
+        doAnswer(call -> {
             BanListType<?> type = call.getArgument(0);
             Preconditions.checkArgument(type != null, "BanList.BanType cannot be null");
             if (type == BanListType.IP) return banList(RustApiBridge.AdmissionList.IP, IpBanList.class);
             if (type == BanListType.PROFILE) return banList(RustApiBridge.AdmissionList.PROFILE, ProfileBanList.class);
             throw new IllegalArgumentException("Unknown BanListType: " + type);
-        });
+        }).when(server).getBanList(nullable(BanListType.class));
         bindIp(server);
-        when(server.getOfflinePlayerIfCached(nullable(String.class))).thenAnswer(call -> {
+        doAnswer(call -> {
             var target = cached(call.getArgument(0));
             return target == null ? null : offline(target, true);
-        });
-        when(server.getPlayerUniqueId(nullable(String.class))).thenAnswer(call -> {
+        }).when(server).getOfflinePlayerIfCached(nullable(String.class));
+        doAnswer(call -> {
             String name = call.getArgument(0);
             var target = cached(name);
             if (target != null) return target.uuid();
             return server.getServerConfig().isProxyOnlineMode() ? null : UUIDUtil.createOfflinePlayerUUID(name);
-        });
-        when(server.getOfflinePlayers()).thenAnswer(call -> offlinePlayers());
-        when(server.getOfflinePlayer(nullable(UUID.class))).thenAnswer(call -> {
+        }).when(server).getPlayerUniqueId(nullable(String.class));
+        doAnswer(call -> offlinePlayers()).when(server).getOfflinePlayers();
+        doAnswer(call -> {
             UUID id = call.getArgument(0);
             Preconditions.checkArgument(id != null, "UUID cannot be null");
             return offline(new Identity(id, ""), true);
-        });
-        when(server.getOfflinePlayer(nullable(String.class))).thenAnswer(call -> {
+        }).when(server).getOfflinePlayer(nullable(UUID.class));
+        doAnswer(call -> {
             String name = call.getArgument(0);
             Preconditions.checkArgument(name != null, "Name cannot be null");
             Preconditions.checkArgument(!name.isBlank(), "Name cannot be empty");
             return offline(named(name), true);
-        });
+        }).when(server).getOfflinePlayer(nullable(String.class));
     }
 
     private OfflinePlayer[] offlinePlayers() {
@@ -352,15 +352,15 @@ final class PluginAdmission {
     static io.papermc.paper.connection.PlayerLoginConnection loginConnection(CraftPlayerProfile profile,
             InetSocketAddress remote, InetSocketAddress virtualHost, boolean transferred) {
         var connection = mock(io.papermc.paper.connection.PlayerLoginConnection.class, withSettings().stubOnly());
-        when(connection.getAuthenticatedProfile()).thenReturn(profile);
-        when(connection.getUnsafeProfile()).thenReturn(profile);
-        when(connection.getAddress()).thenReturn(remote);
-        when(connection.getClientAddress()).thenReturn(remote);
-        when(connection.getVirtualHost()).thenReturn(virtualHost);
-        when(connection.isConnected()).thenReturn(true);
-        when(connection.isTransferred()).thenReturn(transferred);
-        when(connection.retrieveCookie(any(org.bukkit.NamespacedKey.class)))
-            .thenReturn(java.util.concurrent.CompletableFuture.completedFuture(null));
+        doReturn(profile).when(connection).getAuthenticatedProfile();
+        doReturn(profile).when(connection).getUnsafeProfile();
+        doReturn(remote).when(connection).getAddress();
+        doReturn(remote).when(connection).getClientAddress();
+        doReturn(virtualHost).when(connection).getVirtualHost();
+        doReturn(true).when(connection).isConnected();
+        doReturn(transferred).when(connection).isTransferred();
+        doReturn(java.util.concurrent.CompletableFuture.completedFuture(null))
+            .when(connection).retrieveCookie(any(org.bukkit.NamespacedKey.class));
         return connection;
     }
 

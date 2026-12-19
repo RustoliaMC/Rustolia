@@ -51,9 +51,9 @@ final class PluginScoreboards {
             setter.setAccessible(true);
             setter.invoke(null, config);
         }
-        when(server.getPlayerList()).thenReturn(playerList);
-        when(server.getAllLevels()).thenReturn(List.of());
-        when(playerList.getPlayers()).thenAnswer(call -> connections());
+        doReturn(playerList).when(server).getPlayerList();
+        doReturn(List.of()).when(server).getAllLevels();
+        doAnswer(call -> connections()).when(playerList).getPlayers();
         doCallRealMethod().when(playerList).updateEntireScoreboard(any(), any());
         manager = mock(CraftScoreboardManager.class, withSettings().stubOnly()
             .spiedInstance(new CraftScoreboardManager(server, new Board())).defaultAnswer(CALLS_REAL_METHODS));
@@ -100,7 +100,7 @@ final class PluginScoreboards {
     synchronized void attach(CraftPlayer player) {
         var connection = mock(ServerPlayer.class, withSettings().stubOnly());
         connection.connection = mock(ServerGamePacketListenerImpl.class, withSettings().stubOnly());
-        when(connection.getBukkitEntity()).thenReturn(player);
+        doReturn(player).when(connection).getBukkitEntity();
         doAnswer(call -> {
             changes.scoreboard(player.getEntityId(), call.getArgument(0));
             return null;

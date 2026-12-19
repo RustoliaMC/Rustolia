@@ -1,3 +1,5 @@
+import com.destroystokyo.paper.event.server.ServerTickEndEvent;
+import com.destroystokyo.paper.event.server.ServerTickStartEvent;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -627,10 +629,33 @@ public final class PluginLauncher extends LiveHost {
         return worldVisible;
     }
 
+    private void observeGlobalTick(LiveTickManager tickManager) {
+        boolean startListening = ServerTickStartEvent.getHandlerList().getRegisteredListeners().length > 0;
+        if (!startListening && ServerTickEndEvent.getHandlerList().getRegisteredListeners().length == 0) {
+            tickManager.observe();
+            return;
+        }
+
+        // The native queue calls us once per global tick, before it advances game clocks.
+        // The end event measures this Java callback, which has no native tick-end hook.
+        int tick = tickManager.nextObservedTick();
+        long started = System.nanoTime();
+        if (startListening) {
+            manager.callEvent(new ServerTickStartEvent(tick));
+        }
+        tickManager.observe();
+        if (ServerTickEndEvent.getHandlerList().getRegisteredListeners().length > 0) {
+            long budget = tickManager.isSprinting() ? 0 : (long) (1_000_000_000.0 / tickManager.getTickRate());
+            long elapsed = System.nanoTime() - started;
+            manager.callEvent(new ServerTickEndEvent(tick, elapsed / 1_000_000.0, budget - elapsed));
+        }
+    }
+
     private void startPlugins() {
         worlds.distances.attach(org.bukkit.Bukkit.getServer());
         limits.attach(Bukkit.getServer());
-        ((LiveTickManager) Bukkit.getServer().getServerTickManager()).startObserving();
+        var tickManager = (LiveTickManager) Bukkit.getServer().getServerTickManager();
+        scheduler.runAtFixedRate(consoleOwner, task -> observeGlobalTick(tickManager), 1, 1);
         if (probeApi) plugins.verifyActivePreflight();
         plugins.load(manager, commands.brigadier);
         plugins.enable(manager, PluginLoadOrder.STARTUP);

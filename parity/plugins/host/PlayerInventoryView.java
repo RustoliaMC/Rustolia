@@ -507,9 +507,9 @@ final class PlayerInventoryView {
         // EntityDeathEvent validates a proposed revive against the actual
         // maximum via AttributeInstance, including during event construction.
         var maximum = mock(org.bukkit.attribute.AttributeInstance.class, withSettings().stubOnly());
-        when(maximum.getValue()).thenAnswer(call -> (double) status(id).maxHealth());
-        when(maximum.getBaseValue()).thenAnswer(call -> (double) status(id).maxHealth());
-        when(maximum.getAttribute()).thenReturn(org.bukkit.attribute.Attribute.MAX_HEALTH);
+        doAnswer(call -> (double) status(id).maxHealth()).when(maximum).getValue();
+        doAnswer(call -> (double) status(id).maxHealth()).when(maximum).getBaseValue();
+        doReturn(org.bukkit.attribute.Attribute.MAX_HEALTH).when(maximum).getAttribute();
         doReturn(maximum).when(player).getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
         doAnswer(call -> status(id).health() <= 0).when(player).isDead();
         doAnswer(call -> status(id).food()).when(player).getFoodLevel();

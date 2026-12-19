@@ -24,8 +24,8 @@ final class ViewDistances {
 
     void attach(Server server) {
         // DedicatedServer reports the raw properties, independent of any world override.
-        when(server.getViewDistance()).thenAnswer(call -> (int) world.invokeExact(0, 3));
-        when(server.getSimulationDistance()).thenAnswer(call -> (int) world.invokeExact(0, 4));
+        doAnswer(call -> (int) world.invokeExact(0, 3)).when(server).getViewDistance();
+        doAnswer(call -> (int) world.invokeExact(0, 4)).when(server).getSimulationDistance();
     }
 
     @SuppressWarnings({"deprecation", "removal"})
