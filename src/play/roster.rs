@@ -721,9 +721,11 @@ impl PlayerEntities {
             && mailbox::Teleport::enqueue(&sender, to, location, cause, completion)
     }
 
-    // ChatEvents carries strings. A marker outside the accepted chat alphabet
-    // lets the signed delivery queue recover a rendered component.
-    const CHAT_COMPONENT_PREFIX: &str = "\0component:";
+    // ChatEvents uses markers outside the accepted chat alphabet to carry
+    // rendered components through its string interface.
+    pub(crate) const CHAT_COMPONENT_PREFIX: &str = "\0component:";
+    pub(crate) const CHAT_NBT_PREFIX: &str = "\0nbt:";
+    pub(crate) const MAX_ENCODED_CHAT_BYTES: usize = 256 * 1024;
 
     pub(crate) fn encode_chat_component(json: &str, fallback: String) -> String {
         if json.len() + Self::CHAT_COMPONENT_PREFIX.len() <= 8192 {
@@ -2688,15 +2690,31 @@ impl Slot {
     }
 
     pub fn queue_chat(&self, target: Option<i32>, mut delivery: crate::protocol::chat::Delivery) {
-        if let Some(crate::nbt::Tag::String(text)) = delivery.unsigned.as_deref()
-            && let Some(component) = text
-                .to_string_lossy()
-                .strip_prefix(PlayerEntities::CHAT_COMPONENT_PREFIX)
-            && let Ok(json) = serde_json::from_str(component)
-            && let Ok(component) = crate::chat::ComponentSerialization::from_json(&json)
-            && let Ok(tag) = crate::chat::ComponentSerialization::to_nbt(&component)
-        {
-            delivery.unsigned = Some(tag.into());
+        use crate::nbt::{self, Tag};
+
+        if let Some(Tag::String(text)) = delivery.unsigned.as_deref() {
+            let raw = text.to_string_lossy();
+            if let Some(encoded) = raw.strip_prefix(PlayerEntities::CHAT_NBT_PREFIX) {
+                let Ok(bytes) =
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+                else {
+                    return;
+                };
+                // The encoded line is already bounded. Dense NBT can exceed
+                // the default heap quota even within that wire size.
+                let Ok(tag @ (Tag::Compound(_) | Tag::String(_) | Tag::List(_))) =
+                    nbt::read_network(&bytes, nbt::Limits::uncompressed())
+                else {
+                    return;
+                };
+                delivery.unsigned = Some(tag.into());
+            } else if let Some(component) = raw.strip_prefix(PlayerEntities::CHAT_COMPONENT_PREFIX)
+                && let Ok(json) = serde_json::from_str(component)
+                && let Ok(component) = crate::chat::ComponentSerialization::from_json(&json)
+                && let Ok(tag) = crate::chat::ComponentSerialization::to_nbt(&component)
+            {
+                delivery.unsigned = Some(tag.into());
+            }
         }
         let peers = self.roster.peers.lock().unwrap();
         let enqueue = |id, peer: &Peer| {
@@ -3223,6 +3241,73 @@ mod tests {
         assert!(second.inbox.try_iter().eq(["new"]));
         drop(second);
         executor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn queued_network_nbt_chat_preserves_the_component_in_the_packet() -> io::Result<()> {
+        use crate::nbt::{self, Tag};
+        use crate::protocol::chat::{Bound, Delivery, LastSeen, Message};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let player = roster
+            .reserve(
+                &world,
+                &Profile {
+                    id: [1; 16],
+                    name: "Player".into(),
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        let component = nbt::snbt::value(&format!(
+            r##"{{text:"[Badge] 🌱",color:"#ff55aa",bold:1b,
+                hover_event:{{action:"show_text",value:"View profile"}},
+                click_event:{{action:"suggest_command",command:"/msg Player "}},
+                extra:[{{text:"{}",color:"#ff5599",italic:1b}}]}}"##,
+            "a".repeat(12 * 1024)
+        ))?;
+        let bytes = nbt::write_network(&component).map_err(io::Error::other)?;
+        let delivery = Delivery {
+            message: Arc::new(Message::unsigned(player.profile_id, "hello")),
+            unsigned: None,
+            bound: Arc::new(Bound::default()),
+        };
+        let queue_encoded = |encoded: &str| {
+            let text = format!("{}{encoded}", PlayerEntities::CHAT_NBT_PREFIX);
+            player.queue_chat(
+                Some(player.id),
+                Delivery {
+                    unsigned: Some(Tag::String(text.into()).into()),
+                    ..delivery.clone()
+                },
+            );
+        };
+        queue_encoded(&STANDARD.encode(&bytes));
+        let queued = player.chat_inbox.try_recv().unwrap();
+        assert_eq!(queued.unsigned.as_deref(), Some(&component));
+
+        let state = LastSeen::default();
+        let mut expected = delivery.packet(&state)?;
+        // Insert the component between the presence flag and the filter mask.
+        let flag = expected.len() - 2;
+        expected.splice(flag..flag + 1, std::iter::once(1).chain(bytes));
+        assert_eq!(queued.packet(&state)?, expected);
+
+        for malformed in [
+            "!".into(),
+            STANDARD.encode([1, 1]),
+            STANDARD.encode([8, 0, 0, 0]),
+        ] {
+            queue_encoded(&malformed);
+            assert!(player.chat_inbox.try_recv().is_err());
+        }
+
+        drop(player);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

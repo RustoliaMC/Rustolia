@@ -28,6 +28,7 @@ struct Exchange {
     output: Vec<String>,
     partial: Vec<u8>,
     bytes: usize,
+    chat_output: bool,
     packed_limit: usize,
     menu_reply: Option<Vec<u8>>,
 }
@@ -596,6 +597,7 @@ pub(super) fn exchange_bytes(
     }
     let length = input.len() as i32;
     FRAME.set(Some(Exchange {
+        chat_output: kind == 4,
         packed_limit: if kind == 34 {
             crate::live::growth::packed_limit(input.len())
         } else {
@@ -1195,16 +1197,24 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
                 reply.extend_from_slice(&word.to_be_bytes()[..count]);
                 return Some(0);
             }
-            // Only a final packed growth decision can exceed a message line.
+            let (line_limit, total_limit) = if frame.chat_output {
+                (256 * 1024, 2 * 1024 * 1024)
+            } else {
+                (8192, 65536)
+            };
+            // A packed growth decision may exceed the line limit if it is last.
             let size = frame.partial.len() + count;
             if count > 8
-                || (size > 8192
+                || (size > line_limit
                     && (size > frame.packed_limit
                         || !frame
                             .partial
                             .starts_with(crate::live::growth::PACKED.as_bytes())))
-                || frame.output.last().is_some_and(|line| line.len() > 8192)
-                || frame.bytes + count > 65536
+                || frame
+                    .output
+                    .last()
+                    .is_some_and(|line| line.len() > line_limit)
+                || frame.bytes + count > total_limit
                 || frame.output.len() >= 1000
             {
                 return None;
@@ -1363,6 +1373,47 @@ mod tests {
         for id in [0, 1, 3, 5] {
             assert!(chat(id, "input").is_empty());
         }
+    }
+
+    #[test]
+    fn chat_accepts_large_rendered_components_for_multiple_recipients() {
+        fn rendered_chat() -> String {
+            // An NBT compound with 12 KiB + 2 bytes of text, hex color and bold.
+            format!(
+                "\0nbt:CggABHRleHQwAkFB{}CAAFY29sb3IAByNmZjU1YWEBAARib2xkAQA=",
+                "QUFB".repeat(4096)
+            )
+        }
+
+        extern "C" fn dispatch(_: i32, _: i32, _: i32) -> i32 {
+            let rendered = rendered_chat();
+            for recipient in ["12", "23", "34", "45", "56"] {
+                for line in [recipient, rendered.as_str()] {
+                    for chunk in line.as_bytes().chunks(8) {
+                        let mut word = [0; 8];
+                        word[..chunk.len()].copy_from_slice(chunk);
+                        if rustolia_command_write(i64::from_be_bytes(word), chunk.len() as i32) != 0
+                        {
+                            return -1;
+                        }
+                    }
+                    if rustolia_command_write(0, 0) != 0 {
+                        return -1;
+                    }
+                }
+            }
+            1
+        }
+
+        let rendered = rendered_chat();
+        let recipients = [12, 23, 34, 45, 56];
+        assert!(rendered.len() > 8192);
+        assert!(rendered.len() * recipients.len() > 65536);
+        assert_eq!(
+            chat_provider(dispatch)(1, "input"),
+            recipients.map(|id| (id, rendered.clone()))
+        );
+        assert_eq!(exchange(dispatch, 1, 2, "input".into()), None);
     }
 
     #[test]

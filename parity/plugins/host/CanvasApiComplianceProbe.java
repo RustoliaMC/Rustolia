@@ -3,8 +3,11 @@ import com.destroystokyo.paper.event.entity.EntityPathfindEvent;
 import com.mojang.brigadier.context.StringRange;
 import com.mojang.brigadier.suggestion.Suggestion;
 import com.mojang.brigadier.suggestion.Suggestions;
+import io.netty.buffer.Unpooled;
+import io.papermc.paper.adventure.PaperAdventure;
 import io.papermc.paper.entity.LookAnchor;
 import io.papermc.paper.event.block.BlockBreakProgressUpdateEvent;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import io.papermc.paper.event.player.ChatEvent;
 import io.papermc.paper.event.player.PlayerServerFullCheckEvent;
 import io.papermc.paper.event.world.WorldGameRuleChangeEvent;
@@ -19,9 +22,8 @@ import java.lang.reflect.Modifier;
 import java.net.Socket;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.BitSet;
+import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -35,18 +37,23 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.object.ObjectContents;
 import net.kyori.adventure.util.TriState;
+import net.md_5.bungee.api.chat.TextComponent;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.LastSeenMessages;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.protocol.game.ClientboundCommandSuggestionsPacket;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
-import net.minecraft.network.protocol.game.ClientboundPlayerChatPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerLookAtPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
-import net.minecraft.network.protocol.game.ServerboundChatPacket;
 import net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.util.Mth;
@@ -100,6 +107,11 @@ public final class CanvasApiComplianceProbe {
     private static final String PLAYER = "CanvasCompliance";
     private static final String CHAT_INPUT = "canvas compliance chat";
     private static final String CHAT_OUTPUT = "canvas sync chat verified";
+    private static final String SPIGOT_BROADCAST = "Canvas Spigot broadcast";
+    private static final String SPIGOT_VARARGS_BROADCAST = "Canvas Spigot varargs broadcast";
+    private static final int CHAT_RGB = 0xFF55AA;
+    private static final String CHAT_HOVER = "Canvas chat tooltip";
+    private static final String CHAT_SUGGESTION = "/canvascompletions";
     private static final String COMPLETION_INPUT = "/canvascompletions sug";
     private static final NamespacedKey RECIPE = new NamespacedKey("canvas_probe", "stone_to_diamond");
 
@@ -134,7 +146,7 @@ public final class CanvasApiComplianceProbe {
     private static void verifyLiveHost(Path library) throws Exception {
         // The live host owns the bootstrap thread while the local client drives
         // API checks on the same global and entity schedulers plugins use.
-        var port = new CompletableFuture<Integer>();
+        var ready = new CompletableFuture<PluginLauncher>();
         var completed = new CompletableFuture<Void>();
         var capacityChecks = new AtomicInteger();
         var plugin = mock(Plugin.class);
@@ -158,8 +170,8 @@ public final class CanvasApiComplianceProbe {
                                 return true;
                             }
                         };
-                        if (Bukkit.getCommandMap().register("canvas_probe", command)) port.complete(Bukkit.getPort());
-                        else port.completeExceptionally(new AssertionError("Register suggestion fixture command"));
+                        if (Bukkit.getCommandMap().register("canvas_probe", command)) ready.complete(host);
+                        else ready.completeExceptionally(new AssertionError("Register suggestion fixture command"));
                     });
                     host.runSession();
                 } finally {
@@ -167,20 +179,20 @@ public final class CanvasApiComplianceProbe {
                 }
                 completed.complete(null);
             } catch (Throwable error) {
-                port.completeExceptionally(error);
+                ready.completeExceptionally(error);
                 completed.completeExceptionally(error);
             }
         });
 
         try {
-            int address = port.get(60, TimeUnit.SECONDS);
+            var host = ready.get(60, TimeUnit.SECONDS);
             var server = (CraftServer) Bukkit.getServer();
             check(server.isTickingWorlds(), "Worlds should be ticking after server load");
             verifyRegistries();
             // Paper's registry holders permit one registration per JVM.
             var client = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-                CanvasApiComplianceProbe.class.getName(), "--client", Integer.toString(address))
+                CanvasApiComplianceProbe.class.getName(), "--client", Integer.toString(server.getPort()))
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();
@@ -188,14 +200,15 @@ public final class CanvasApiComplianceProbe {
                 var player = awaitPlayer(server);
                 check(capacityChecks.get() == 1, "Server capacity event during live login");
                 verifyApi(server, player, (CraftWorld) player.getWorld(), plugin);
+                verifyRichChatComponent(host, server, player, plugin);
 
-                var listeners = registerClientChecks(player, plugin);
+                var suggestions = registerSuggestionCheck(player, plugin);
                 try {
                     connection.write(1);
                     connection.flush();
                     check(client.waitFor(20, TimeUnit.SECONDS) && client.exitValue() == 0, "Client routing checks");
                 } finally {
-                    for (var listener : listeners) HandlerList.unregisterAll(listener);
+                    HandlerList.unregisterAll(suggestions);
                 }
             } finally {
                 if (!client.waitFor(10, TimeUnit.SECONDS)) {
@@ -296,25 +309,104 @@ public final class CanvasApiComplianceProbe {
         async.get(10, TimeUnit.SECONDS);
     }
 
-    private static List<Listener> registerClientChecks(Player player, Plugin plugin) {
+    private static void verifyRichChatComponent(LiveHost host, Server server, CraftPlayer player, Plugin plugin) throws Exception {
+        var rgb = TextColor.color(CHAT_RGB);
+        var rich = Component.text(CHAT_OUTPUT, rgb, TextDecoration.BOLD)
+            .hoverEvent(HoverEvent.showText(Component.text(CHAT_HOVER, NamedTextColor.GOLD)))
+            .clickEvent(ClickEvent.suggestCommand(CHAT_SUGGESTION))
+            .append(Component.text(" badge", NamedTextColor.GOLD, TextDecoration.ITALIC));
+        var name = Component.text(player.getName(), rgb);
+        var legacyName = "§x§F§F§5§5§A§A" + player.getName();
+        var previousName = player.displayName();
+        var bridgeMessages = new ArrayList<Component>();
+        var bridge = server.createCommandSender(bridgeMessages::add);
+        var custom = listen(plugin, AsyncChatEvent.class, event -> {
+            if (event.getPlayer() != player || !event.message().equals(Component.text("custom rich chat"))) return;
+            check(event.viewers().stream().allMatch(Player.class::isInstance), "Initial chat viewers are players");
+            event.viewers().add(bridge);
+            event.renderer((source, displayName, message, viewer) -> viewer == player ? rich : displayName.append(rich));
+        });
         var legacy = listen(plugin, PlayerChatEvent.class, event -> {
             if (event.getPlayer() == player && event.getMessage().equals(CHAT_INPUT) && Bukkit.isGlobalTickThread()) {
-                event.setMessage("legacy chat verified");
+                event.setMessage("§x§F§F§5§5§A§Alegacy chat verified");
             }
         });
         var modern = listen(plugin, ChatEvent.class, event -> {
-            if (event.getPlayer() == player && event.message().equals(Component.text("legacy chat verified"))
+            if (event.getPlayer() == player && event.message().equals(Component.text("legacy chat verified", rgb))
                     && Bukkit.isGlobalTickThread()) {
-                event.message(Component.text(CHAT_OUTPUT));
+                event.message(rich);
             }
         });
-        var suggestions = listen(plugin, AsyncPlayerSendSuggestionsEvent.class, event -> {
+        try {
+            owned(player, plugin, () -> player.setDisplayName(legacyName));
+            check(player.displayName().equals(name)
+                && player.getDisplayName().regionMatches(true, 0, legacyName, 0, legacyName.length()),
+                "Spigot hex display name round trip");
+
+            // The TCP chat response requires the native NBT bridge. Exercise the same Java
+            // dispatch path directly so this check also runs against older host libraries.
+            var deliveries = host.commands.chat(player, CHAT_INPUT);
+            var expected = Component.translatable("chat.type.text", name, rich);
+            verifyChatDelivery(deliveries, player, expected, "<" + player.getName() + "> " + CHAT_OUTPUT + " badge");
+
+            verifyChatDelivery(ChatEvents.dispatch(host, player, "custom rich chat"), player, rich, CHAT_OUTPUT + " badge");
+            check(bridgeMessages.equals(List.of(name.append(rich))), "Viewer-specific chat reaches an added non-player audience");
+
+            var segment = "a".repeat(50_000);
+            var oversized = Component.text(segment, rgb)
+                .append(Component.text(segment, NamedTextColor.GOLD))
+                .append(Component.text(segment, rgb))
+                .append(Component.text(segment, NamedTextColor.GOLD));
+            check(new ChatEvents.Delivery(player.getEntityId(), oversized).encoded().equals(segment.repeat(4)),
+                "Chat beyond the NBT buffer falls back to plain text");
+        } finally {
+            HandlerList.unregisterAll(modern);
+            HandlerList.unregisterAll(legacy);
+            HandlerList.unregisterAll(custom);
+            owned(player, plugin, () -> player.displayName(previousName));
+        }
+
+        global(server, plugin, () -> {
+            server.spigot().broadcast(spigotMessage(SPIGOT_BROADCAST));
+            server.spigot().broadcast(spigotMessage(SPIGOT_VARARGS_BROADCAST), new TextComponent("!"));
+        });
+    }
+
+    private static void verifyChatDelivery(List<ChatEvents.Delivery> deliveries, Player player, Component expected,
+            String plainText) {
+        check(deliveries.size() == 1 && deliveries.getFirst().recipient() == player.getEntityId(), "Chat delivery recipient");
+        var delivery = deliveries.getFirst();
+        check(delivery.component().equals(expected), "Rendered chat component retains its full style");
+        var encoded = delivery.encoded();
+        check(encoded.startsWith("\0nbt:"), "Rich chat wire marker");
+        var data = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(Base64.getDecoder().decode(encoded.substring(5))),
+            CraftRegistry.getMinecraftRegistry());
+        try {
+            var decoded = ComponentSerialization.TRUSTED_STREAM_CODEC.decode(data);
+            check(!data.isReadable() && PaperAdventure.asAdventure(decoded).equals(expected), "Lossless chat NBT round trip");
+            check(decoded.getString().equals(plainText), "Decoded chat plain-text rendering");
+        } finally {
+            data.release();
+        }
+    }
+
+    private static TextComponent spigotMessage(String text) {
+        var message = new TextComponent(text);
+        message.setColor(net.md_5.bungee.api.ChatColor.of("#FF55AA"));
+        message.setHoverEvent(new net.md_5.bungee.api.chat.HoverEvent(net.md_5.bungee.api.chat.HoverEvent.Action.SHOW_TEXT,
+            new net.md_5.bungee.api.chat.hover.content.Text(CHAT_HOVER)));
+        message.setClickEvent(new net.md_5.bungee.api.chat.ClickEvent(net.md_5.bungee.api.chat.ClickEvent.Action.SUGGEST_COMMAND,
+            CHAT_SUGGESTION));
+        return message;
+    }
+
+    private static Listener registerSuggestionCheck(Player player, Plugin plugin) {
+        return listen(plugin, AsyncPlayerSendSuggestionsEvent.class, event -> {
             if (event.getPlayer() == player && event.getBuffer().equals(COMPLETION_INPUT)) {
                 var range = event.getSuggestions().getRange();
                 event.setSuggestions(new Suggestions(range, List.of(new Suggestion(range, "suggestion_verified"))));
             }
         });
-        return List.of(legacy, modern, suggestions);
     }
 
     private static void runClient(int port) throws Exception {
@@ -331,30 +423,43 @@ public final class CanvasApiComplianceProbe {
             }
             if (System.in.read() < 0) return;
             boolean receivedLook = false;
+            boolean receivedBroadcast = false;
+            boolean receivedVarargsBroadcast = false;
+            boolean receivedSuggestions = false;
             client.send(client.server, new ServerboundCommandSuggestionPacket(123, COMPLETION_INPUT));
-            while (true) {
+            while (!receivedSuggestions || !receivedBroadcast || !receivedVarargsBroadcast) {
                 var packet = client.receivePlayPacket();
                 if (packet instanceof ClientboundPlayerLookAtPacket look) {
                     receivedLook |= look.getFromAnchor() == net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.FEET;
                 }
+                if (packet instanceof ClientboundSystemChatPacket chat) {
+                    var message = chat.content();
+                    if (message.getString().equals(SPIGOT_BROADCAST)) {
+                        verifySpigotMessage(message, SPIGOT_BROADCAST);
+                        receivedBroadcast = true;
+                    } else if (message.getString().equals(SPIGOT_VARARGS_BROADCAST + "!")) {
+                        verifySpigotMessage(message, SPIGOT_VARARGS_BROADCAST);
+                        receivedVarargsBroadcast = true;
+                    }
+                }
                 if (packet instanceof ClientboundCommandSuggestionsPacket reply && reply.id() == 123) {
                     check(reply.suggestions().stream().map(entry -> entry.text()).toList().equals(List.of("suggestion_verified")),
                         "Suggestions listener changed the packet sent to the client");
-                    break;
+                    receivedSuggestions = true;
                 }
             }
             check(receivedLook, "Player lookAt packet");
-            client.send(client.server, new ServerboundChatPacket(CHAT_INPUT, Instant.now(), 0, Optional.empty(),
-                new LastSeenMessages.Update(0, new BitSet(), LastSeenMessages.Update.IGNORE_CHECKSUM)));
-            while (true) {
-                var packet = client.receivePlayPacket();
-                if (packet instanceof ClientboundPlayerChatPacket chat && chat.body().content().equals(CHAT_INPUT)) {
-                    check(chat.unsignedContent().orElseThrow().getString().contains(CHAT_OUTPUT), "Synchronous chat chain");
-                    break;
-                }
-                if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().contains(CHAT_OUTPUT)) break;
-            }
         }
+    }
+
+    private static void verifySpigotMessage(net.minecraft.network.chat.Component message, String text) {
+        var style = message.visit((format, part) -> part.equals(text) ? Optional.of(format) : Optional.empty(),
+            net.minecraft.network.chat.Style.EMPTY).orElseThrow();
+        check(style.getColor() != null && style.getColor().getValue() == CHAT_RGB, "Spigot broadcast hex color");
+        check(style.getHoverEvent() instanceof net.minecraft.network.chat.HoverEvent.ShowText hover
+            && hover.value().getString().equals(CHAT_HOVER), "Spigot broadcast hover event");
+        check(style.getClickEvent() instanceof net.minecraft.network.chat.ClickEvent.SuggestCommand click
+            && click.command().equals(CHAT_SUGGESTION), "Spigot broadcast click event");
     }
 
     private static void verifyRegistries() throws ReflectiveOperationException {
