@@ -573,6 +573,12 @@ impl<'a> Session<'a> {
         if world.shared_time && world.dimension() != BuiltinDimension::Overworld {
             cursor.manager = Some(time.clone());
         }
+        let mut stream = streaming::Stream::joining(settings.threshold);
+        stream.set_events(
+            settings.player_chunk_events.as_ref(),
+            slot.id,
+            world.dimension(),
+        );
         Self {
             conn,
             registry,
@@ -580,7 +586,7 @@ impl<'a> Session<'a> {
             worlds: None,
             slot,
             view,
-            stream: streaming::Stream::joining(settings.threshold),
+            stream,
             load_budget: Arc::new(world::streaming::Budget::new(settings.chunk_delivery)),
             delivery: streaming::delivery(settings),
             sent_distance: None,
@@ -749,7 +755,7 @@ impl<'a> Session<'a> {
             {
                 let stamp = world::streaming::Stamp::retained_core(&self.view, old, *revision);
                 if !self.stream.retain_core_column(anchor, old, radius, stamp) {
-                    self.conn.send(38, &old.packed().to_be_bytes())?;
+                    self.stream.forget(self.conn, old)?;
                 }
             }
             self.lights.remove(&old);
@@ -2188,6 +2194,7 @@ impl<'a> Session<'a> {
         }
         self.slot.require_location(center)?;
         self.stream.reset(self.conn, Some(self.view.center))?;
+        self.stream.set_dimension(self.world.dimension());
         self.view = view;
         self.lights.clear();
         self.revisions.clear();

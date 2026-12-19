@@ -452,6 +452,20 @@ impl Menu {
     pub fn container(&self) -> &[Option<Item>] {
         if self.is_crafting() { &[] } else { &self.top }
     }
+    pub(crate) fn is_craft_click(&self, click: &Click) -> bool {
+        self.is_crafting()
+            && click.slot == 0
+            && click.input != ContainerInput::QuickCraft
+            && self.top[0].is_some()
+    }
+
+    pub(crate) fn crafting_recipe_name(
+        &self,
+        book: &crate::crafting::RecipeBook,
+    ) -> Option<String> {
+        book.recipe_name(self.recipe_hint?)
+    }
+
     pub fn crafting(&self) -> &[Option<Item>] {
         if self.is_crafting() {
             &self.top[1..]
@@ -593,10 +607,7 @@ impl Menu {
             self.recipe_hint = None;
             self.scaled_map = None;
         }
-        result.craft_event = self.is_crafting()
-            && click.slot == 0
-            && click.input != ContainerInput::QuickCraft
-            && self.top[0].is_some();
+        result.craft_event = self.is_craft_click(click);
         let bundle = self.bundle_click(inventory, click, creative, registry, &mut result)?;
         if !bundle.handled()
             && self.is_crafting()

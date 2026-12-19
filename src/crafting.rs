@@ -586,6 +586,16 @@ impl RecipeBook {
             .map(|index| RecipeHint(self.generation, index))
     }
 
+    pub(crate) fn recipe_name(&self, hint: RecipeHint) -> Option<String> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.recipe_name(hint);
+        }
+        if hint.0 != self.generation {
+            return None;
+        }
+        self.recipes.get(hint.1).map(|recipe| recipe.name.clone())
+    }
+
     pub(crate) fn preview_known(
         &self,
         grid: &[Option<Item>],

@@ -59,7 +59,7 @@ final class PluginMenus {
         return action >= PULL && action <= DRAG;
     }
 
-    private static final class View extends CraftAbstractInventoryView {
+    static class View extends CraftAbstractInventoryView {
         final int token;
         final Player player;
         final Inventory top;
@@ -149,8 +149,7 @@ final class PluginMenus {
         int token = tokens.updateAndGet(value -> value == Integer.MAX_VALUE ? 1 : value + 1);
         var view = new View(token, player, inventory, title);
         var event = new InventoryOpenEvent(view);
-        host.manager.callEvent(event);
-        if (event.isCancelled() || active.get(id) != previous) return null;
+        if (!event.callEvent() || active.get(id) != previous) return null;
 
         var output = buffer();
         try {
@@ -192,7 +191,7 @@ final class PluginMenus {
         if (view.closing) return;
         view.closing = true;
         try {
-            host.manager.callEvent(new InventoryCloseEvent(view, reason));
+            new InventoryCloseEvent(view, reason).callEvent();
         } finally {
             if (view.getTopInventory() instanceof CraftInventory craft
                 && view.player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {

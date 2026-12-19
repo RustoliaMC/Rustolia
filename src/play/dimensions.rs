@@ -428,6 +428,12 @@ impl Worlds {
         result
     }
 
+    pub(super) fn notify_world_save(&self) {
+        for level in self.active_levels() {
+            level.world.notify_saved();
+        }
+    }
+
     pub fn flush_directories(&self) -> io::Result<()> {
         for entry in self.active_levels() {
             if entry.world.in_place_java() {

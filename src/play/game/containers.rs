@@ -23,6 +23,7 @@ struct SharedMenu {
 pub(super) struct Containers {
     pub(super) active: Menu,
     event_title: Option<String>,
+    event_menu: Option<([i32; 3], String)>,
     // InventoryMenu keeps its own state ID while a different container is
     // active. Its grid and cursor have already been returned on open.
     inventory_state: u16,
@@ -103,6 +104,7 @@ impl Default for Containers {
         Self {
             active: Menu::inventory(),
             event_title: None,
+            event_menu: None,
             inventory_state: 0,
             equipment_before: None,
             shared: None,
@@ -142,6 +144,52 @@ fn settle_menu(
     menu.set_selected(selected)?;
     let overflow = menu.close_with_returns(&mut inventory, registry, returned)?;
     Ok((inventory, overflow))
+}
+
+// Ordinals of Bukkit ClickType and InventoryAction for result-slot clicks.
+fn craft_click_codes(click: &Click, creative: bool) -> [i32; 2] {
+    use menu::ContainerInput::*;
+    match (click.input, click.button) {
+        (Pickup, 0) => [0, 1],
+        (Pickup, 1) => [2, 3],
+        (QuickMove, 0) => [1, 13],
+        (QuickMove, 1) => [3, 13],
+        (Swap, 0..=8) => [7, 15],
+        (Swap, 40) => [12, 15],
+        (Clone, 2) => [6, if creative { 16 } else { 0 }],
+        (Throw, 0) => [9, 12],
+        (Throw, 1) => [10, 11],
+        (PickupAll, _) => [8, 17],
+        _ => [-1, -1],
+    }
+}
+
+impl Session<'_> {
+    fn container_event(
+        &self,
+        action: ContainerAction,
+        pos: [i32; 3],
+        aux: [i32; 2],
+        metadata: &str,
+    ) -> io::Result<bool> {
+        let Some(handler) = self.world.container_events.clone() else {
+            return Ok(true);
+        };
+        let player = self.slot.id;
+        let world = self.world.dimension();
+        let metadata = metadata.to_owned();
+        self.slot.on_owner(&self.world.live, move || {
+            handler(ContainerEvent {
+                action,
+                player: Some(player),
+                world,
+                pos,
+                aux1: aux[0],
+                aux2: aux[1],
+                metadata: &metadata,
+            })
+        })
+    }
 }
 
 impl Player {
@@ -283,6 +331,7 @@ impl Player {
 
     pub(super) fn release_openers(&mut self, session: &Session<'_>) -> io::Result<()> {
         self.notify_plugin_menu_closed(session, plugin::DEATH)?;
+        self.notify_container_closed(session);
         self.release_menu_viewers(session)?;
         // Disconnect saves can only store personal slots. Normal death
         // already includes the transient stacks in its resolved drops.
@@ -323,6 +372,7 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         id: u8,
+        pos: [i32; 3],
         title: &str,
     ) -> io::Result<bool> {
         let event_title = if session.controls.is_some() {
@@ -339,10 +389,41 @@ impl Player {
         } else {
             None
         };
-        self.close_screen(session, true)?;
+        if !self.open_native_menu(session, id, pos, title)? {
+            return Ok(false);
+        }
         self.menus.event_title = event_title;
+        Ok(true)
+    }
+
+    fn open_native_menu(
+        &mut self,
+        session: &mut Session<'_>,
+        id: u8,
+        pos: [i32; 3],
+        title: &str,
+    ) -> io::Result<bool> {
+        if !session.container_event(ContainerAction::Open, pos, [i32::from(id), 0], title)? {
+            return Ok(false);
+        }
+        self.close_screen(session, true)?;
+        self.menus.event_menu = session
+            .world
+            .container_events
+            .as_ref()
+            .map(|_| (pos, title.to_owned()));
         self.menus.next_id = 1 + id % 100;
         Ok(true)
+    }
+
+    fn notify_container_closed(&mut self, session: &Session<'_>) {
+        let id = self.menus.active.id();
+        if let Some((pos, title)) = self.menus.event_menu.take()
+            && id != 0
+        {
+            let _ =
+                session.container_event(ContainerAction::Close, pos, [i32::from(id), 0], &title);
+        }
     }
 
     fn close_screen(&mut self, session: &mut Session<'_>, server: bool) -> io::Result<()> {
@@ -379,6 +460,7 @@ impl Player {
         self.release_menu_viewers(session)?;
         let id = self.menus.active.id();
         let title = self.menus.event_title.take();
+        self.notify_container_closed(session);
         self.menus.return_to_inventory();
         let lectern = self.menus.lectern.take();
         self.menus.shared = None;
@@ -492,7 +574,7 @@ impl Player {
         }
         let title = "Crafting";
         let packet = menu.open_packet(title, session.registry)?;
-        if !self.prepare_inventory_open(session, id, title)? {
+        if !self.prepare_inventory_open(session, id, pos, title)? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &packet)?;
@@ -583,7 +665,7 @@ impl Player {
             }
             _ => return Ok(false),
         };
-        if !self.prepare_inventory_open(session, id, title)? {
+        if !self.prepare_inventory_open(session, id, pos, title)? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &screen)?;
@@ -673,7 +755,12 @@ impl Player {
             Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_enchanting_packet(session.registry)?,
         };
-        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or("Enchanting"))? {
+        if !self.prepare_inventory_open(
+            session,
+            id,
+            pos,
+            label.as_deref().unwrap_or("Enchanting"),
+        )? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
@@ -798,6 +885,23 @@ impl Player {
         .is_none()
         {
             return self.sync_contents(session);
+        }
+        if let Some(pos) = self.menus.station
+            && let Some(offers) = self.menus.active.enchanting_data()
+        {
+            let index = button as usize;
+            let hint = session
+                .registry
+                .name(crate::enchantments::REGISTRY, offers[4 + index] as u32)
+                .unwrap_or_default();
+            if !session.container_event(
+                ContainerAction::Enchant,
+                pos,
+                [offers[index], button as i32],
+                hint,
+            )? {
+                return self.sync_contents(session);
+            }
         }
         let previous = std::mem::replace(&mut self.menus.active, active);
         self.experience = xp;
@@ -974,7 +1078,7 @@ impl Player {
         } else {
             menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?
         };
-        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or(title))? {
+        if !self.prepare_inventory_open(session, id, pos, label.as_deref().unwrap_or(title))? {
             return Ok(true);
         }
         let barrel = if grid.is_barrel() && self.abilities.mode != GameMode::Spectator {
@@ -1068,7 +1172,7 @@ impl Player {
             Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_hopper_packet(session.registry)?,
         };
-        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or("Hopper"))? {
+        if !self.prepare_inventory_open(session, id, pos, label.as_deref().unwrap_or("Hopper"))? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
@@ -1111,7 +1215,12 @@ impl Player {
             Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_brewing_packet(session.registry)?,
         };
-        if !self.prepare_inventory_open(session, id, label.as_deref().unwrap_or("Brewing Stand"))? {
+        if !self.prepare_inventory_open(
+            session,
+            id,
+            pos,
+            label.as_deref().unwrap_or("Brewing Stand"),
+        )? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
@@ -1160,7 +1269,7 @@ impl Player {
         };
         let title = label.as_deref().unwrap_or(title);
         let packet = menu.open_packet(title, session.registry)?;
-        if !self.prepare_inventory_open(session, id, title)? {
+        if !self.prepare_inventory_open(session, id, pos, title)? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &packet)?;
@@ -1601,13 +1710,34 @@ impl Player {
         {
             return self.resync_click(session, &click);
         }
+        // Taking a crafting result can allocate a map ID while evaluating the click.
+        // Ask before staging the click as well as before committing its inventory changes.
+        if session.world.container_events.is_some()
+            && self.menus.active.is_craft_click(&click)
+            && let Some(book) = &session.world.recipes
+        {
+            let pos = self
+                .menus
+                .station
+                .unwrap_or_else(|| self.pose.pos.map(|v| v.floor() as i32));
+            let recipe = self.menus.active.crafting_recipe_name(book);
+            if !session.container_event(
+                ContainerAction::Craft,
+                pos,
+                craft_click_codes(&click, creative),
+                recipe.as_deref().unwrap_or_default(),
+            )? {
+                self.menus.active.reset_drag();
+                return self.resync_click(session, &click);
+            }
+        }
         let mut inventory = self.inventory.clone();
         let mut active = self.menus.active.clone();
         active.set_selected(self.selected)?;
-        if active.is_enchanting()
-            && let Some(pos) = self.menus.station
-        {
-            active.set_bookshelves(Self::bookshelves(session, pos));
+        let enchanting = self.menus.station.filter(|_| active.is_enchanting());
+        let shelves = enchanting.map_or(0, |pos| Self::bookshelves(session, pos));
+        if enchanting.is_some() {
+            active.set_bookshelves(shelves);
         }
         let mut xp = self.experience;
         let mut changes = if active.is_anvil() {
@@ -1627,6 +1757,19 @@ impl Player {
             } else {
                 self.resync_click(session, &click)
             };
+        }
+
+        if let Some(pos) = enchanting
+            && active.container() != self.menus.active.container()
+            && let Some(input) = &active.container()[0]
+            && !session.container_event(
+                ContainerAction::PrepareEnchant,
+                pos,
+                [i32::from(shelves), 0],
+                &input.id,
+            )?
+        {
+            active.clear_enchanting_offers();
         }
 
         if self.menus.plugin.is_some()
@@ -1986,12 +2129,12 @@ fn hidden_inventory_updates_keep_their_own_state_across_screens() -> io::Result<
 
 #[cfg(test)]
 fn with_menu_session(
+    settings: &PlaySettings,
     test: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
-    let settings = PlaySettings::default();
-    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    let (mut world, executor) = World::configured(root.path(), settings)?;
     world.registry = Some(registry.clone());
     world.install_ground(
         root.path(),
@@ -2009,7 +2152,7 @@ fn with_menu_session(
     let slot = roster.reserve(&world, &profile)?.unwrap();
     let (view, _) = world.watch(world.spawn().chunk())?;
     let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
-    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, settings, view);
     let mut player = Player {
         pose: world.spawn(),
         waiting: false,
@@ -2022,8 +2165,56 @@ fn with_menu_session(
 
 #[test]
 #[ignore = "requires the vanilla registry snapshot"]
+fn container_events_cancel_open_and_notify_close_at_the_same_position() -> io::Result<()> {
+    let (send, receive) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(move |event| {
+            send.send((
+                event.action,
+                event.player,
+                event.world,
+                event.pos,
+                event.aux1,
+                event.metadata.to_owned(),
+            ))
+            .unwrap();
+            event.metadata != "Blocked"
+        })),
+        ..PlaySettings::default()
+    };
+    with_menu_session(&settings, |player, session| {
+        let pos = [-3, 72, 19];
+        let id = player.menus.next_id;
+        assert!(!player.prepare_inventory_open(session, id, pos, "Blocked")?);
+        assert_eq!(player.menus.active.id(), 0);
+        assert_eq!(player.menus.next_id, id);
+        assert!(player.prepare_inventory_open(session, id, pos, "Crafting")?);
+        player.menus.active = Menu::workbench(id)?;
+        player.close_screen(session, false)?;
+        assert_eq!(
+            receive.try_iter().collect::<Vec<_>>(),
+            [
+                (ContainerAction::Open, "Blocked"),
+                (ContainerAction::Open, "Crafting"),
+                (ContainerAction::Close, "Crafting"),
+            ]
+            .map(|(action, title)| (
+                action,
+                Some(session.slot.id),
+                session.world.dimension(),
+                pos,
+                i32::from(id),
+                title.to_owned()
+            ))
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
 fn full_chest_pickup_failed_throw_and_close_preserve_the_stack() -> io::Result<()> {
-    with_menu_session(|player, session| {
+    with_menu_session(&PlaySettings::default(), |player, session| {
         let stack = Item::new("diamond", 3)?;
         player.inventory[..36].fill(Some(Item::new("stone", 64)?));
         let before = player.inventory.clone();
@@ -2083,7 +2274,7 @@ fn full_chest_pickup_failed_throw_and_close_preserve_the_stack() -> io::Result<(
 #[test]
 #[ignore = "requires the vanilla registry snapshot"]
 fn beacon_selection_recovers_from_closed_menu_and_missing_payment() -> io::Result<()> {
-    with_menu_session(|player, session| {
+    with_menu_session(&PlaySettings::default(), |player, session| {
         let before = player.inventory.clone();
         let unknown = [1, 255, 255, 255, 255, 15, 0];
         player.select_beacon(session, &unknown)?;
@@ -2120,7 +2311,7 @@ fn beacon_selection_recovers_from_closed_menu_and_missing_payment() -> io::Resul
 #[test]
 #[ignore = "requires the vanilla registry snapshot"]
 fn rejected_creative_stack_proposals_leave_the_current_slot_intact() -> io::Result<()> {
-    with_menu_session(|player, session| {
+    with_menu_session(&PlaySettings::default(), |player, session| {
         let item = |name| session.registry.id("minecraft:item", name).unwrap() as usize;
         let component = |name| {
             session

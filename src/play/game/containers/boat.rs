@@ -160,8 +160,10 @@ impl Player {
             Menu::chest(id, 3, items)?
         };
         let packet = menu.open_with_title(title(&boat), session.registry)?;
-        self.close_screen(session, true)?;
-        self.menus.next_id = 1 + id % 100;
+        let pos = boat.pose.pos.map(|v| v.floor() as i32);
+        if !self.open_native_menu(session, id, pos, boat.name.as_deref().unwrap_or(boat.kind))? {
+            return Ok(true);
+        }
         session.conn.send(menu::OPEN_SCREEN, &packet)?;
         self.menus.boat = Some(Screen {
             id: boat.id,

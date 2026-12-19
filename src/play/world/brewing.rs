@@ -7,6 +7,8 @@ use crate::nbt::Tag;
 pub(super) struct Brewers {
     pub(super) tables: Arc<Brewing>,
     dirty: Arc<Dirty>,
+    world: crate::level::BuiltinDimension,
+    events: Option<ContainerEvents>,
 }
 
 #[derive(Default)]
@@ -98,7 +100,19 @@ impl Brewers {
                 let pos = *pos;
                 let [x, y, z] = pos;
                 let fuel = stand.slots()[4].as_ref().map(|item| item.count);
-                let step = stand.tick(&self.tables);
+                let step = stand.tick_with_event(&self.tables, |ingredient, fuel| {
+                    self.events.as_ref().is_none_or(|handler| {
+                        handler(ContainerEvent {
+                            action: ContainerAction::Brew,
+                            player: None,
+                            world: self.world,
+                            pos,
+                            aux1: fuel,
+                            aux2: 0,
+                            metadata: &ingredient.id,
+                        })
+                    })
+                });
                 let consumed = fuel != stand.slots()[4].as_ref().map(|item| item.count);
                 let mut published = loaded.chunk.write().unwrap();
                 let old = published
@@ -172,6 +186,8 @@ impl World {
         let _ = self.brewing.set(Brewers {
             tables,
             dirty: self.dirty.clone(),
+            world: self.dimension(),
+            events: self.container_events.clone(),
         });
     }
 

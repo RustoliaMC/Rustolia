@@ -86,8 +86,10 @@ impl Player {
         // ClientboundMountScreenOpenPacket writes two VarInts, then a fixed Int.
         bytes.push(mob.horse.chest_columns(mob.kind));
         bytes.extend(entity.to_be_bytes());
-        self.close_screen(session, true)?;
-        self.menus.next_id = 1 + id % 100;
+        let pos = mob.pose.pos.map(|v| v.floor() as i32);
+        if !self.open_native_menu(session, id, pos, mob.kind.id())? {
+            return Ok(true);
+        }
         session.conn.send(MOUNT_SCREEN_OPEN, &bytes)?;
         self.menus.horse = Some(Screen {
             id: entity,

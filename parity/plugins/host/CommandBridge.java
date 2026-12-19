@@ -1,5 +1,7 @@
 import com.destroystokyo.paper.ClientOption;
+import com.destroystokyo.paper.event.server.AsyncTabCompleteEvent;
 import com.google.common.base.Preconditions;
+import com.google.common.net.InetAddresses;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -7,11 +9,14 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.logging.Level;
@@ -29,6 +34,7 @@ import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.command.RemoteConsoleCommandSender;
 import org.bukkit.craftbukkit.potion.CraftPotionEffectType;
 import org.bukkit.craftbukkit.potion.CraftPotionUtil;
 import org.bukkit.damage.DamageSource;
@@ -40,6 +46,9 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.event.player.PlayerVelocityEvent;
+import org.bukkit.event.server.RemoteServerCommandEvent;
+import org.bukkit.event.server.ServerListPingEvent;
+import org.bukkit.event.server.TabCompleteEvent;
 import org.bukkit.util.Vector;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.potion.PotionEffect;
@@ -53,6 +62,7 @@ final class CommandBridge {
     private final LiveHost host;
     private final SimpleCommandMap map;
     private final Set<Command> builtinCommands;
+    final PaperBrigadierCommands brigadier;
     private final PlayerLocations locations;
     private final PlayerInventoryView inventory;
     final PluginMenus menus;
@@ -74,6 +84,7 @@ final class CommandBridge {
         this.host = host;
         this.map = map;
         builtinCommands = Set.copyOf(map.getKnownCommands().values());
+        brigadier = new PaperBrigadierCommands(map);
         locations = new PlayerLocations(symbols, host.worlds);
         inventory = new PlayerInventoryView(symbols, host.api);
         ender = new EnderInventory(symbols, arena);
@@ -435,19 +446,27 @@ final class CommandBridge {
         Preconditions.checkArgument(commandLine != null, "commandLine cannot be null");
         if (rawSender instanceof Player player) {
             if (!host.ownsEntity(player)) throw new IllegalStateException("Dispatching command async");
-        } else if (rawSender instanceof ConsoleCommandSender) {
+        } else if (rawSender instanceof ConsoleCommandSender || rawSender instanceof RemoteConsoleCommandSender) {
             if (!Bukkit.isGlobalTickThread()) throw new IllegalStateException("Dispatching command async");
         } else {
             throw new UnsupportedOperationException("Dispatching command for " + rawSender);
         }
 
-        String body = StringUtils.normalizeSpace(commandLine.trim());
-        if (body.startsWith("/")) body = body.substring(1).trim();
-        var command = registeredCommand(body);
-        if (command == null) return false;
         var previousEvent = host.enterEvent(true);
         try {
-            return execute(rawSender, body, command);
+            if (rawSender instanceof RemoteConsoleCommandSender) {
+                var event = new RemoteServerCommandEvent(rawSender, commandLine);
+                if (!event.callEvent()) return true;
+                commandLine = event.getCommand();
+            }
+            String body = commandLine.stripLeading();
+            if (body.startsWith("/")) body = body.substring(1).stripLeading();
+            var command = registeredCommand(body);
+            if (command == null) {
+                body = StringUtils.normalizeSpace(body);
+                command = registeredCommand(body);
+            }
+            return command != null && execute(rawSender, body, command);
         } finally {
             host.leaveEvent(previousEvent);
         }
@@ -467,21 +486,98 @@ final class CommandBridge {
     }
 
     private void logCommandFailure(Command command, CommandException error) {
-        var logger = command instanceof PluginIdentifiableCommand owned
+        var logger = command instanceof PluginIdentifiableCommand owned && owned.getPlugin() != null
             ? owned.getPlugin().getLogger() : Bukkit.getLogger();
         logger.log(Level.WARNING, "Plugin command failed", error);
     }
 
     private boolean execute(CommandSender sender, String body, Command command) {
         try {
+            if (brigadier.owns(command)) return brigadier.executeInput(sender, canonicalLabel(body, command));
             // Legacy PluginCommand checks permissions during execute.
             if (!(command instanceof PluginCommand) && !command.testPermission(sender)) return true;
-            return map.dispatch(sender, body);
+            return map.dispatch(sender, StringUtils.normalizeSpace(body));
         } catch (CommandException error) {
             logCommandFailure(command, error);
             sender.sendMessage("An internal error occurred while attempting to perform this command");
             return true;
         }
+    }
+
+    private static String canonicalLabel(String body, Command command) {
+        int space = body.indexOf(' ');
+        return space < 0 ? command.getLabel() : command.getLabel() + body.substring(space);
+    }
+
+    private List<String> tabComplete(CommandSender sender, String buffer, boolean explicit) {
+        String body = buffer.startsWith("/") ? buffer.substring(1) : buffer;
+        List<String> completions = null;
+        boolean handled = false;
+        if (AsyncTabCompleteEvent.getHandlerList().getRegisteredListeners().length != 0) {
+            var async = new AsyncTabCompleteEvent(sender, buffer, true, null);
+            var previous = host.enterEvent(false);
+            try {
+                host.manager.callEvent(async);
+            } finally {
+                host.leaveEvent(previous);
+            }
+            if (async.isCancelled()) return List.of();
+            handled = async.isHandled();
+            if (handled) completions = async.getCompletions();
+        }
+        if (!handled) {
+            var command = registeredCommand(body);
+            if (body.indexOf(' ') < 0) {
+                completions = map.tabComplete(sender, body);
+            } else if (command != null && command.testPermissionSilent(sender)) {
+                completions = brigadier.owns(command)
+                    ? brigadier.completeInput(sender, canonicalLabel(body, command))
+                    : map.tabComplete(sender, body);
+            }
+        }
+        if (TabCompleteEvent.getHandlerList().getRegisteredListeners().length == 0 && !explicit) return completions;
+
+        var sync = new TabCompleteEvent(sender, buffer, completions == null
+            ? new ArrayList<>() : new ArrayList<>(completions));
+        host.manager.callEvent(sync);
+        if (sync.isCancelled()) return List.of();
+        return completions == null && !explicit && sync.getCompletions().isEmpty() ? null : sync.getCompletions();
+    }
+
+    private int serverEvent(int id, int length) throws Throwable {
+        byte[] data = rawInput(length);
+        if (data[0] == 0) {
+            var sender = id == -1 ? Bukkit.getConsoleSender() : onlinePlayer(id);
+            if (sender == null) return 0;
+            String buffer = new String(data, 1, length - 1, StandardCharsets.UTF_8);
+            for (String completion : tabComplete(sender, buffer, true)) line(completion);
+            return 1;
+        }
+        if (data[0] != 1 || id != -1) return 0;
+        if (ServerListPingEvent.getHandlerList().getRegisteredListeners().length != 0) {
+            String address = new String(data, 1, length - 1, StandardCharsets.UTF_8);
+            var remote = InetAddresses.isInetAddress(address) ? InetAddresses.forString(address) : InetAddress.getLoopbackAddress();
+            var players = new ArrayList<>(host.onlinePlayers());
+            var event = new ServerListPingEvent("", new InetSocketAddress(remote, 0), Bukkit.getServer().motd(),
+                players.size(), Bukkit.getMaxPlayers()) {
+                @Override public int getNumPlayers() { return players.size(); }
+                @SuppressWarnings("removal")
+                @Override public java.util.Iterator<Player> iterator() { return players.iterator(); }
+            };
+            var previous = host.enterEvent(false);
+            try {
+                host.manager.callEvent(event);
+            } finally {
+                host.leaveEvent(previous);
+            }
+        }
+        line("allow");
+        return 1;
+    }
+
+    private Player onlinePlayer(int id) {
+        return id < 0 ? null : host.onlinePlayers().stream()
+            .filter(player -> player.getEntityId() == id).findFirst().orElse(null);
     }
 
     private static org.bukkit.Input movement(int bits) {
@@ -552,9 +648,45 @@ final class CommandBridge {
         // connection worker to a command sender or a primary tick thread.
         var previousEvent = host.enterEvent(action != 4);
         try {
-            if (action == MobDeathEvents.ACTION) {
-                if (id != -1 || length < 36 || length > PluginMenus.LIMIT) return 0;
-                return writeBinaryReply(MobDeathEvents.dispatch(host, rawInput(length), length));
+            if (action == MobDeathEvents.ACTION) { // World lifecycle shares opcode 253.
+                if (id != -1 || length < 11 || length > PluginMenus.LIMIT) return 0;
+                var data = rawInput(length);
+                boolean worldEvent = Byte.toUnsignedInt(data[0]) <= 4 && Byte.toUnsignedInt(data[1]) < 3;
+                if (length >= 36 && (!worldEvent || MobDeathEvents.matches(host, data))) {
+                    return writeBinaryReply(MobDeathEvents.dispatch(host, data, length));
+                }
+                if (!worldEvent || data[0] == 4 && length < 23) return 0;
+                var level = host.worlds.level(data[1]);
+                if (level != null) line(WorldLifecycleEvents.dispatch(host.manager, level.world, data, length));
+                else line("allow");
+                return 1;
+            }
+            if (action == 254) {
+                if (id < 0 || length != 10) return 0;
+                var data = rawInput(length);
+                var player = onlinePlayer(id);
+                var level = host.worlds.level(Byte.toUnsignedInt(data[1]));
+                line(player == null || level == null ? "allow"
+                    : WorldLifecycleEvents.dispatchPlayer(host.manager, level.world, player, data));
+                return 1;
+            }
+            if (action == 255) {
+                if (id < -1 || length < InventoryExtraEvents.HEADER || length > PluginMenus.LIMIT) return 0;
+                long header = (long) read.invokeExact(0);
+                int sub = (int) (header >>> 56);
+                if (!InventoryExtraEvents.listening(sub)) {
+                    line("allow");
+                    return 1;
+                }
+                var player = onlinePlayer(id);
+                var level = host.worlds.level((int) (header >>> 48) & 255);
+                line(level == null || InventoryExtraEvents.needsPlayer(sub) && player == null ? "allow"
+                    : InventoryExtraEvents.dispatch(host.manager, level.world, player, rawInput(length), length));
+                return 1;
+            }
+            if (action == 256) {
+                if (id < -1 || length < 1 || length > 8193) return 0;
+                return serverEvent(id, length);
             }
             if (PluginMenus.isCallback(action)) {
                 if (length < Integer.BYTES || length > PluginMenus.LIMIT) return 0;
@@ -980,8 +1112,7 @@ final class CommandBridge {
                 line(host.environment(action, rawInput(length), length));
                 return 1;
             }
-            var player = id < 0 ? null : host.onlinePlayers().stream()
-                .filter(p -> p.getEntityId() == id).findFirst().orElse(null);
+            var player = onlinePlayer(id);
             if (action == 175 || action == 176) {
                 if (id < -1 || length <= 101 || length > 256 * 1024 || action == 176 && id != -1) return 0;
                 var shooter = player != null && host.ownsEntity(player) ? player : null;
@@ -1393,12 +1524,12 @@ final class CommandBridge {
             }
             String body = input(length);
             var command = registeredCommand(body);
-            if (command == null) return 0;
-            if (action == 2) return execute(player, body, command) ? 1 : 0;
+            if (action == 2) return command != null && execute(player, body, command) ? 1 : 0;
             try {
                 if (action == 3) {
-                    var values = map.tabComplete(player, body);
-                    if (values != null) for (var value : values) line(value);
+                    var values = tabComplete(player, body.startsWith("/") ? body : "/" + body, false);
+                    if (values == null) return command == null ? 0 : 1;
+                    for (var value : values) line(value);
                     return 1;
                 }
                 return 0;

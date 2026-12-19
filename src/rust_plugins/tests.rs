@@ -304,6 +304,7 @@ fn play_settings_callbacks_preserve_event_decisions_and_chunk_transitions() {
             world,
             chunk,
             loaded,
+            flag: true,
         });
         assert_eq!(recv.try_recv().unwrap(), (world, chunk, loaded));
     }

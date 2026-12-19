@@ -126,6 +126,7 @@ pub(super) mod feedback;
 mod fire;
 pub(crate) mod fireballs;
 mod fishing;
+mod gameplay_events;
 pub(super) mod garden;
 pub(crate) mod growth;
 mod hoppers;
@@ -976,6 +977,13 @@ pub extern "C" fn rustolia_live_run_debug(
             })),
             ..base
         };
+        let gameplay_events = commands
+            .map(|dispatch| {
+                gameplay_events::Bridge::attach(&mut settings, dispatch, failed.clone())
+            })
+            .transpose()
+            .inspect_err(|error| eprintln!("Live gameplay event worker failed: {error}"))
+            .ok()?;
         load_gameplay(&mut settings, &registry, buckets.is_some())?;
         settings.apply_world(&config.worlds);
         let name = directory
@@ -1050,6 +1058,7 @@ pub extern "C" fn rustolia_live_run_debug(
         let mut finished = true;
         let shutdown = server
             .shutdown_with(|| {
+                drop(gameplay_events);
                 if let Some(finish) = finish
                     && registration.is_some()
                 {

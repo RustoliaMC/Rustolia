@@ -2360,6 +2360,7 @@ mod tests {
                 world: BuiltinDimension::Overworld,
                 chunk: super::super::ChunkPos::new(-3, 8),
                 loaded,
+                flag: true,
             };
             chunk_lifecycle(world, event, |kind, data| {
                 let (id, pos) = match (loaded, kind, &data) {

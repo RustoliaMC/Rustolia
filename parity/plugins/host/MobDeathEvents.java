@@ -48,6 +48,13 @@ final class MobDeathEvents {
         };
     }
 
+    static boolean matches(LiveHost host, byte[] payload) {
+        var input = java.nio.ByteBuffer.wrap(payload);
+        var entity = LiveHost.captured(host).liveEntity(input.getInt());
+        return entity instanceof LivingEntity
+            && entity.getUniqueId().equals(new UUID(input.getLong(), input.getLong()));
+    }
+
     static byte[] dispatch(LiveHost host, byte[] payload, int length) {
         var world = LiveHost.captured(host);
         var registry = CraftRegistry.getMinecraftRegistry();

@@ -1,0 +1,270 @@
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.MerchantContainer;
+import net.minecraft.world.inventory.ResultContainer;
+import net.minecraft.world.inventory.TransientCraftingContainer;
+import org.bukkit.Bukkit;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.BrewingStand;
+import org.bukkit.craftbukkit.inventory.*;
+import org.bukkit.enchantments.EnchantmentOffer;
+import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.block.CampfireStartEvent;
+import org.bukkit.event.enchantment.EnchantItemEvent;
+import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
+import org.bukkit.event.inventory.*;
+import org.bukkit.inventory.*;
+import org.bukkit.inventory.view.AnvilView;
+import org.bukkit.inventory.view.EnchantmentView;
+import org.bukkit.inventory.view.MerchantView;
+import org.bukkit.plugin.PluginManager;
+
+/** Action 255 converts the native notification into a Bukkit event and returns its veto. */
+final class InventoryExtraEvents {
+    static final int HEADER = 22;
+
+    private InventoryExtraEvents() {}
+
+    static boolean listening(int sub) {
+        HandlerList handlers = switch (sub) {
+            case 0 -> InventoryOpenEvent.getHandlerList();
+            case 1 -> InventoryCloseEvent.getHandlerList();
+            case 2 -> InventoryDragEvent.getHandlerList();
+            case 3 -> CraftItemEvent.getHandlerList();
+            case 4 -> PrepareItemCraftEvent.getHandlerList();
+            case 5 -> PrepareAnvilEvent.getHandlerList();
+            case 6 -> PrepareSmithingEvent.getHandlerList();
+            case 7 -> PrepareGrindstoneEvent.getHandlerList();
+            case 8 -> TradeSelectEvent.getHandlerList();
+            case 9 -> PrepareItemEnchantEvent.getHandlerList();
+            case 10 -> EnchantItemEvent.getHandlerList();
+            case 11 -> FurnaceBurnEvent.getHandlerList();
+            case 12 -> FurnaceSmeltEvent.getHandlerList();
+            case 13 -> FurnaceStartSmeltEvent.getHandlerList();
+            case 14 -> FurnaceExtractEvent.getHandlerList();
+            case 15 -> BrewEvent.getHandlerList();
+            case 16 -> BrewingStandFuelEvent.getHandlerList();
+            case 17 -> CampfireStartEvent.getHandlerList();
+            default -> null;
+        };
+        return handlers != null && handlers.getRegisteredListeners().length != 0;
+    }
+
+    static boolean needsPlayer(int sub) {
+        return sub <= 10 || sub == 14;
+    }
+
+    static String dispatch(PluginManager manager, World world, Player player, byte[] data, int length) {
+        var input = ByteBuffer.wrap(data, 0, length);
+        int sub = input.get();
+        input.get(); // The caller resolves the dimension before constructing Bukkit objects.
+        int x = input.getInt(), y = input.getInt(), z = input.getInt();
+        int aux1 = input.getInt(), aux2 = input.getInt();
+        // The optional key identifies an item, recipe or enchantment according to the subtype.
+        String meta = new String(data, HEADER, length - HEADER, StandardCharsets.UTF_8);
+        InventoryView view = needsPlayer(sub) ? player.getOpenInventory() : null;
+        Block block = sub >= 5 && sub != 8 ? world.getBlockAt(x, y, z) : null;
+        Event event = switch (sub) {
+            case 0 -> new InventoryOpenEvent(view);
+            case 1 -> new InventoryCloseEvent(view);
+            case 2 -> drag(view, aux1, aux2 != 0);
+            case 3, 4 -> craft(player, view, sub, aux1, aux2, meta);
+            case 5 -> {
+                var anvil = view instanceof AnvilView current ? current : new AnvilMenuView(player, block);
+                yield new PrepareAnvilEvent(anvil, anvil.getTopInventory().getResult());
+            }
+            case 6 -> {
+                var smithing = view.getTopInventory() instanceof SmithingInventory current ? current
+                    : new CraftInventorySmithing(block.getLocation(), new SimpleContainer(3), new ResultContainer());
+                yield new PrepareSmithingEvent(withTop(player, view, smithing), smithing.getResult());
+            }
+            case 7 -> {
+                var grindstone = view.getTopInventory() instanceof GrindstoneInventory current ? current
+                    : new CraftInventoryGrindstone(new SimpleContainer(2), new ResultContainer());
+                yield new PrepareGrindstoneEvent(withTop(player, view, grindstone), grindstone.getItem(2));
+            }
+            case 8 -> new TradeSelectEvent(view instanceof MerchantView current ? current : new TradeMenuView(player), aux1);
+            case 9, 10 -> enchant(player, view, block, sub, aux1, aux2, meta);
+            case 11 -> new FurnaceBurnEvent(block, item(meta), aux1);
+            case 12, 13, 17 -> cook(block, sub, aux1, aux2, meta);
+            case 14 -> new FurnaceExtractEvent(player, block, item(meta), aux1, aux2);
+            case 15 -> brew(block, aux1);
+            case 16 -> new BrewingStandFuelEvent(block, item(meta), aux1);
+            default -> null;
+        };
+        if (event == null) return "allow";
+        manager.callEvent(event);
+        return event instanceof org.bukkit.event.Cancellable cancellable && cancellable.isCancelled()
+            ? "cancel" : "allow";
+    }
+
+    private static InventoryDragEvent drag(InventoryView view, int slot, boolean right) {
+        var cursor = view.getCursor();
+        var item = slot >= 0 && slot < view.countSlots() ? view.getItem(slot) : null;
+        Map<Integer, ItemStack> slots = item == null ? Map.of() : Map.of(slot, item);
+        return new InventoryDragEvent(view, cursor, cursor == null ? ItemStack.empty() : cursor, right, slots);
+    }
+
+    private static Event craft(Player player, InventoryView view, int sub, int aux1, int aux2, String meta) {
+        var requested = recipe(meta);
+        var inventory = view.getTopInventory() instanceof CraftingInventory current ? current : crafting(view, requested);
+        view = withTop(player, view, inventory);
+        if (sub == 4) return new PrepareItemCraftEvent(inventory, view, aux1 != 0);
+        var recipe = requested == null ? inventory.getRecipe() : requested;
+        return new CraftItemEvent(recipe, view, InventoryType.SlotType.RESULT, 0,
+            enumValue(ClickType.values(), aux1, ClickType.UNKNOWN),
+            enumValue(InventoryAction.values(), aux2, InventoryAction.UNKNOWN));
+    }
+
+    private static CraftingInventory crafting(InventoryView view, Recipe recipe) {
+        var menu = new AbstractContainerMenu(null, -1) {
+            @Override public InventoryView getBukkitView() { return view; }
+            @Override public boolean stillValid(net.minecraft.world.entity.player.Player player) { return true; }
+            @Override public net.minecraft.world.item.ItemStack quickMoveStack(net.minecraft.world.entity.player.Player player, int slot) {
+                return net.minecraft.world.item.ItemStack.EMPTY;
+            }
+        };
+        int grid = view.getType() == InventoryType.WORKBENCH ? 3 : 2;
+        var inventory = new CraftInventoryCrafting(new TransientCraftingContainer(menu, grid, grid), new ResultContainer()) {
+            @Override public Recipe getRecipe() { return recipe; }
+        };
+        if (recipe != null) inventory.setResult(recipe.getResult());
+        return inventory;
+    }
+
+    private static <T> T enumValue(T[] values, int index, T fallback) {
+        return index >= 0 && index < values.length ? values[index] : fallback;
+    }
+
+    private static Event enchant(Player player, InventoryView view, Block block, int sub, int aux1, int aux2, String meta) {
+        var enchantmentView = view instanceof EnchantmentView current ? current : new EnchantmentMenuView(player);
+        var inventory = enchantmentView.getTopInventory();
+        var item = inventory.getItem();
+        if (item == null) item = ItemStack.empty();
+        var offers = enchantmentView.getOffers();
+        if (sub == 9) return new PrepareItemEnchantEvent(player, enchantmentView, block, item, offers, aux1);
+
+        var key = NamespacedKey.fromString(meta);
+        var offer = aux2 >= 0 && aux2 < offers.length ? offers[aux2] : null;
+        var hint = key != null ? Registry.ENCHANTMENT.get(key) : offer == null ? null : offer.getEnchantment();
+        int level = offer == null ? hint == null ? 0 : 1 : offer.getEnchantmentLevel();
+        return new EnchantItemEvent(player, enchantmentView, block, item, aux1,
+            hint == null ? Map.of() : Map.of(hint, level), hint, level, aux2);
+    }
+
+    private static Event cook(Block block, int sub, int aux1, int aux2, String meta) {
+        var recipe = recipe(meta) instanceof CookingRecipe<?> cooking ? cooking : null;
+        var source = recipe == null ? item(meta) : recipe.getInputChoice().getItemStack();
+        return switch (sub) {
+            case 12 -> new FurnaceSmeltEvent(block, source, recipe == null ? ItemStack.empty() : recipe.getResult(), recipe);
+            case 13 -> new FurnaceStartSmeltEvent(block, source, recipe, recipe == null ? aux1 : recipe.getCookingTime());
+            case 17 -> {
+                if (!(recipe instanceof CampfireRecipe campfire)) yield null;
+                var event = new CampfireStartEvent(block, source, campfire);
+                if (aux2 > 0) event.setTotalCookTime(aux2);
+                yield event;
+            }
+            default -> throw new AssertionError(sub);
+        };
+    }
+
+    private static BrewEvent brew(Block block, int fuel) {
+        BrewerInventory inventory;
+        try {
+            inventory = block.getState() instanceof BrewingStand stand ? stand.getInventory() : null;
+        } catch (UnsupportedOperationException unavailable) {
+            inventory = null;
+        }
+        if (inventory == null) {
+            inventory = new CraftInventoryBrewer(new SimpleContainer(5)) {
+                @Override public InventoryType getType() { return InventoryType.BREWING; }
+                @Override public org.bukkit.Location getLocation() { return block.getLocation(); }
+            };
+        }
+        var results = new ArrayList<ItemStack>(3);
+        for (int slot = 0; slot < 3; slot++) {
+            var item = inventory.getItem(slot);
+            results.add(item == null ? ItemStack.empty() : item.clone());
+        }
+        return new BrewEvent(block, inventory, results, fuel);
+    }
+
+    private static Recipe recipe(String meta) {
+        var key = NamespacedKey.fromString(meta);
+        return key == null ? null : Bukkit.getRecipe(key);
+    }
+
+    private static ItemStack item(String meta) {
+        var material = Material.matchMaterial(meta);
+        return material == null || !material.isItem() || material.isAir() ? ItemStack.empty() : ItemStack.of(material);
+    }
+
+    private static InventoryView withTop(Player player, InventoryView view, Inventory inventory) {
+        return inventory == view.getTopInventory() ? view : new PluginMenus.View(0, player, inventory, view.title());
+    }
+
+    private static final class AnvilMenuView extends PluginMenus.View implements AnvilView {
+        private int repairCost, materialCost, maximumCost = 40;
+        private boolean bypass;
+
+        AnvilMenuView(Player player, Block block) {
+            super(0, player, new CraftInventoryAnvil(block.getLocation(), new SimpleContainer(2), new ResultContainer()),
+                InventoryType.ANVIL.defaultTitle());
+        }
+
+        @Override public AnvilInventory getTopInventory() { return (AnvilInventory) super.getTopInventory(); }
+        @Override public String getRenameText() { return null; }
+        @Override public int getRepairItemCountCost() { return materialCost; }
+        @Override public int getRepairCost() { return repairCost; }
+        @Override public int getMaximumRepairCost() { return maximumCost; }
+        @Override public void setRepairItemCountCost(int value) { materialCost = value; }
+        @Override public void setRepairCost(int value) { repairCost = value; }
+        @Override public void setMaximumRepairCost(int value) { maximumCost = value; }
+        @Override public boolean bypassesEnchantmentLevelRestriction() { return bypass; }
+        @Override public void bypassEnchantmentLevelRestriction(boolean value) { bypass = value; }
+    }
+
+    private static final class EnchantmentMenuView extends PluginMenus.View implements EnchantmentView {
+        private EnchantmentOffer[] offers = new EnchantmentOffer[3];
+        private int seed;
+
+        EnchantmentMenuView(Player player) {
+            super(0, player, new CraftInventoryEnchanting(new SimpleContainer(2)), InventoryType.ENCHANTING.defaultTitle());
+        }
+
+        @Override public EnchantingInventory getTopInventory() { return (EnchantingInventory) super.getTopInventory(); }
+        @Override public int getEnchantmentSeed() { return seed; }
+        @Override public void setEnchantmentSeed(int value) { seed = value; }
+        @Override public EnchantmentOffer[] getOffers() { return offers.clone(); }
+        @Override public void setOffers(EnchantmentOffer[] value) {
+            if (value.length != 3) throw new IllegalArgumentException("Expected three enchantment offers");
+            offers = value.clone();
+        }
+    }
+
+    private static final class TradeMenuView extends PluginMenus.View implements MerchantView {
+        TradeMenuView(Player player) {
+            this(player, new CraftMerchantCustom().getMerchant());
+        }
+
+        private TradeMenuView(Player player, net.minecraft.world.item.trading.Merchant merchant) {
+            super(0, player, new CraftInventoryMerchant(merchant, new MerchantContainer(merchant)),
+                InventoryType.MERCHANT.defaultTitle());
+        }
+
+        @Override public MerchantInventory getTopInventory() { return (MerchantInventory) super.getTopInventory(); }
+        @Override public Merchant getMerchant() { return getTopInventory().getMerchant(); }
+        @Override public void updateRecipes() {}
+    }
+}

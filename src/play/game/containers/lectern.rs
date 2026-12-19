@@ -36,8 +36,9 @@ impl Player {
         };
         let id = self.menus.next_id;
         let menu = Menu::lectern(id, book)?;
-        self.close_screen(session, true)?;
-        self.menus.next_id = 1 + id % 100;
+        if !self.open_native_menu(session, id, pos, "Lectern")? {
+            return Ok(true);
+        }
         session.conn.send(
             menu::OPEN_SCREEN,
             &menu.open_lectern_packet(session.registry)?,

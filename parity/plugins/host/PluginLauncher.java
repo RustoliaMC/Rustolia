@@ -42,6 +42,7 @@ import org.bukkit.World;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionAttachment;
@@ -472,10 +473,15 @@ public final class PluginLauncher extends LiveHost {
     @SuppressWarnings("deprecation")
     private Runnable runConsoleCommand(String line) {
         var sender = Bukkit.getConsoleSender();
-        var label = StringUtils.normalizeSpace(line);
+        var event = new ServerCommandEvent(sender, line);
+        if (!event.callEvent()) return null;
+        String commandLine = event.getCommand();
+        var label = StringUtils.normalizeSpace(commandLine);
         if (label.startsWith("/")) label = label.substring(1).trim();
         label = label.toLowerCase(Locale.ROOT);
         switch (label) {
+            case "stop", "minecraft:stop" -> stop.countDown();
+            case "" -> {}
             case "plugins", "pl", "bukkit:plugins", "bukkit:pl" -> {
                 var names = Arrays.stream(manager.getPlugins()).filter(Plugin::isEnabled)
                     .map(Plugin::getName).sorted(String.CASE_INSENSITIVE_ORDER).toList();
@@ -516,9 +522,9 @@ public final class PluginLauncher extends LiveHost {
                 sender.sendMessage("Available console commands: " + String.join(", ", labels));
             }
             default -> {
-                if (!Bukkit.dispatchCommand(sender, line)) {
+                if (!Bukkit.dispatchCommand(sender, commandLine)) {
                     return () -> {
-                        String nativeOut = runNativeConsoleCommand(line);
+                        String nativeOut = runNativeConsoleCommand(commandLine);
                         if (nativeOut == null) {
                             sender.sendMessage("Unknown command. Type help for available commands.");
                         } else {
@@ -540,7 +546,6 @@ public final class PluginLauncher extends LiveHost {
                 String command = line.strip();
                 String label = command.startsWith("/") ? command.substring(1).strip() : command;
                 if (label.isEmpty()) continue;
-                if (label.equalsIgnoreCase("stop") || label.equalsIgnoreCase("minecraft:stop")) break;
                 var completed = new CountDownLatch(1);
                 var fallback = new AtomicReference<Runnable>();
                 scheduler.execute(consoleOwner, () -> {
@@ -579,14 +584,16 @@ public final class PluginLauncher extends LiveHost {
         limits.attach(Bukkit.getServer());
         ((LiveTickManager) Bukkit.getServer().getServerTickManager()).startObserving();
         if (probeApi) plugins.verifyActivePreflight();
-        plugins.load(manager);
+        plugins.load(manager, commands.brigadier);
         plugins.enable(manager, PluginLoadOrder.STARTUP);
         worldVisible = true;
         for (var world : worlds.list()) {
-            manager.callEvent(new WorldInitEvent(world));
+            new WorldInitEvent(world).callEvent();
             new WorldLoadEvent(world).callEvent();
         }
         plugins.enable(manager, PluginLoadOrder.POSTWORLD);
+        commands.brigadier.fire(Plugin.class);
+        commands.brigadier.publish();
         DefaultPermissions.registerCorePermissions();
         CraftDefaultPermissions.registerCorePermissions();
         manager.callEvent(new io.papermc.paper.threadedregions.RegionizedServerInitEvent());
