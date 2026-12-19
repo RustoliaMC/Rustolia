@@ -162,6 +162,39 @@ impl EntityScheduler<'_> {
         )
     }
 }
+/// Scheduler bound to an entity identity, including across region handoffs.
+pub struct BoundEntityScheduler<'a>(pub EntityScheduler<'a>, pub Uuid);
+
+impl BoundEntityScheduler<'_> {
+    pub fn run(
+        &self,
+        task: impl Fn() + Send + Sync + 'static,
+        retired: Option<Task>,
+    ) -> Result<TaskHandle> {
+        self.0.run(self.1, task, retired)
+    }
+
+    pub fn run_delayed(
+        &self,
+        delay: u64,
+        task: impl Fn() + Send + Sync + 'static,
+        retired: Option<Task>,
+    ) -> Result<TaskHandle> {
+        self.0.run_delayed(self.1, delay, task, retired)
+    }
+
+    pub fn run_at_fixed_rate(
+        &self,
+        delay: u64,
+        period: u64,
+        task: impl Fn() + Send + Sync + 'static,
+        retired: Option<Task>,
+    ) -> Result<TaskHandle> {
+        self.0
+            .run_at_fixed_rate(self.1, delay, period, task, retired)
+    }
+}
+
 pub struct AsyncScheduler<'a>(pub &'a dyn HostBridge);
 impl AsyncScheduler<'_> {
     pub fn run_now(&self, task: impl Fn() + Send + Sync + 'static) -> Result<TaskHandle> {

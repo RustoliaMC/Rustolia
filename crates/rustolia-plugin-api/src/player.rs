@@ -31,6 +31,17 @@ pub struct PlayerSnapshot {
     pub permissions: Vec<String>,
 }
 impl Player {
+    pub fn scheduler<'a>(
+        &self,
+        ctx: &'a PluginContext,
+    ) -> crate::scheduler::BoundEntityScheduler<'a> {
+        crate::scheduler::BoundEntityScheduler(ctx.entity(), self.id)
+    }
+
+    pub fn is_owned_by_current_region(&self, ctx: &PluginContext) -> Result<bool> {
+        ctx.is_owned_by_current_entity_region(self.id)
+    }
+
     pub fn send_message(&self, ctx: &PluginContext, message: Component) -> Result {
         ctx.0.send_message(self.id, message)
     }

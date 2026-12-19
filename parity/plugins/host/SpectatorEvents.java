@@ -63,7 +63,7 @@ final class SpectatorEvents {
                 copy.setPitch(where.getPitch());
                 yield copy.set(where.getX(), where.getY(), where.getZ());
             }
-            default -> EntityAdapterDefaults.read(proxy, method);
+            default -> EntityAdapterDefaults.read(proxy, method, args);
         });
     }
 

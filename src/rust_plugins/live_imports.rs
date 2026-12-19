@@ -41,7 +41,7 @@ pub(super) fn block_state([x, y, z]: [i32; 3], block: &crate::chunk::BlockState)
     }
 }
 
-fn namespaced(name: &str) -> NamespacedKey {
+pub(super) fn namespaced(name: &str) -> NamespacedKey {
     let (namespace, key) = name.split_once(':').unwrap_or(("minecraft", name));
     NamespacedKey {
         namespace: namespace.into(),
@@ -1526,3 +1526,10 @@ fn styled_item_spans_round_trip_through_inventory_and_drop_codecs() {
     assert_eq!(rich_text::to_plain(&snapshot.lore[0]), "First");
     assert_eq!(rich_text::to_json(&snapshot.lore[1]), expected_line);
 }
+
+#[path = "native.rs"]
+mod native;
+pub(super) use native::{NativeRuntime, location as native_location};
+
+#[cfg(test)]
+pub(super) use native::region_snapshot;

@@ -89,7 +89,7 @@ final class FishingEvents {
                 case "getHookedEntity" -> hooked ? target : null;
                 case "getWaitTime" -> wait;
                 case "getTimeUntilBite" -> approach;
-                default -> EntityAdapterDefaults.read(proxy, method);
+                default -> EntityAdapterDefaults.read(proxy, method, args);
             });
             current.set(hook);
             if (kind >= 11) {

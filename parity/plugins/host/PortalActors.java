@@ -62,7 +62,7 @@ final class PortalActors {
                 dest.setPitch(at.getPitch());
                 yield dest.set(at.getX(), at.getY(), at.getZ());
             }
-            default -> EntityAdapterDefaults.read(proxy, method);
+            default -> EntityAdapterDefaults.read(proxy, method, args);
         };
         var actor = kind == 0 ? RustWorld.adapter(ShulkerBullet.class, methods)
             : RustWorld.adapter(DragonFireball.class, methods);

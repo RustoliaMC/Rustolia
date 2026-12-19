@@ -1086,3 +1086,281 @@ fn damage_sources_accept_minecraft_keys_and_nonnegative_ids() {
         assert!(matches!(damage_source(bad), Err(Error::Invalid(_))));
     }
 }
+
+#[test]
+fn native_region_snapshot_and_owner_queries_follow_the_executor() -> io::Result<()> {
+    use crate::{scheduler::Scheduler, tick::TickRate};
+    use std::num::NonZeroUsize;
+
+    let chunk = ChunkPos::new(-33, 19);
+    let remote = ChunkPos::new(240, 240);
+    let mut scheduler = Scheduler::new(4, TickRate::default());
+    let id = scheduler.load(chunk).map_err(io::Error::other)?;
+    let executor = scheduler.start(
+        NonZeroUsize::MIN,
+        NonZeroUsize::new(64).unwrap(),
+        |_, _, _| {},
+        |_, _| {},
+    )?;
+    let live = executor.handle();
+    live.enable_region_reports();
+    assert!(!live.owns(chunk));
+    assert!(!live.owns_global());
+    let (send, recv) = mpsc::channel();
+    let owner = live.clone();
+    live.schedule(chunk, 1, None, move |_, _| {
+        let _ = send.send((
+            owner.owns(chunk),
+            owner.owns_area(
+                ChunkPos::new(chunk.x - 1, chunk.z - 1),
+                ChunkPos::new(chunk.x + 1, chunk.z + 1),
+            ),
+            owner.owns_area(chunk, remote),
+            owner.owns_global(),
+        ));
+    })
+    .map_err(|error| io::Error::other(format!("{error:?}")))?;
+    assert_eq!(
+        recv.recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?,
+        (true, true, false, false)
+    );
+    let (send, recv) = mpsc::channel();
+    let owner = live.clone();
+    live.schedule_global(1, None, move |_, _| {
+        let _ = send.send((owner.owns_global(), owner.owns(chunk)));
+    })
+    .map_err(|error| io::Error::other(format!("{error:?}")))?;
+    assert_eq!(
+        recv.recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?,
+        (true, false)
+    );
+    let world = (7, 8);
+    let sample =
+        live_imports::region_snapshot(world, &live, id, &mut live.region_chunks(id)).unwrap();
+    assert_eq!(sample.world, world);
+    assert_eq!(sample.region_id, id);
+    assert_eq!(sample.center_chunk, (chunk.x, chunk.z));
+    assert_eq!(sample.chunk_count, 1);
+    assert!(sample.current_tick > 0);
+    assert!(
+        sample
+            .tps
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0)
+    );
+    assert!(
+        sample
+            .mspt
+            .iter()
+            .all(|value| value.is_finite() && *value >= 0.0)
+    );
+    assert!(live_imports::region_snapshot(world, &live, u64::MAX, &mut []).is_none());
+    executor
+        .shutdown()
+        .map_err(|_| io::Error::other("executor failed"))?;
+    assert!(live.with_shutdown_region(id, || {
+        assert!(live.owns(chunk));
+        assert!(!live.owns(remote));
+    }));
+    assert!(!live.owns(chunk));
+    Ok(())
+}
+
+#[test]
+fn native_player_chunk_events_have_distinct_kinds_and_delivery_coordinates() {
+    use rustolia_plugin_api::events::*;
+
+    let player = (1, 2);
+    let world = (3, 4);
+    let chunk = (-30, 48);
+    let (send, recv) = mpsc::channel();
+    let mut listeners = EventRegistry::default();
+    let loaded = send.clone();
+    listeners.on_player_chunk_load(EventPriority::Normal, false, move |event| {
+        loaded
+            .send((event.player, event.world, event.chunk, true))
+            .unwrap();
+    });
+    listeners.on_player_chunk_unload(EventPriority::Normal, false, move |event| {
+        send.send((event.player, event.world, event.chunk, false))
+            .unwrap();
+    });
+    for loaded in [true, false] {
+        let mut event = gameplay::player_chunk_event(player, world, chunk, loaded);
+        listeners.dispatch(&mut event);
+        assert_eq!(recv.try_recv().unwrap(), (player, world, chunk, loaded));
+    }
+    assert!(recv.try_recv().is_err());
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn native_plugin_lifecycle_uses_live_world_and_shutdown_services() -> io::Result<()> {
+    use rustolia_plugin_api::{
+        self as api, PluginContext, RustoliaPlugin,
+        events::{EventKind, EventPriority, EventRegistry},
+        region::WorldUnloadResult,
+    };
+
+    struct Probe {
+        context: mpsc::Sender<PluginContext>,
+        events: mpsc::Sender<EventKind>,
+        shutdown: mpsc::Sender<bool>,
+        location: Arc<Mutex<Option<(Uuid, ChunkPos)>>>,
+    }
+
+    impl RustoliaPlugin for Probe {
+        fn metadata(&self) -> api::PluginMeta {
+            api::PluginMeta {
+                name: "Native lifecycle probe".into(),
+                folia_supported: true,
+                ..Default::default()
+            }
+        }
+
+        fn on_enable(&mut self, ctx: &PluginContext) -> api::Result {
+            let mut registry = EventRegistry::default();
+            let events = self.events.clone();
+            registry.on_regionized_server_init(EventPriority::Normal, false, move |_| {
+                events.send(EventKind::RegionizedServerInit).unwrap();
+            });
+            let events = self.events.clone();
+            registry.on_world_load(EventPriority::Normal, false, move |_| {
+                events.send(EventKind::WorldLoad).unwrap();
+            });
+            let events = self.events.clone();
+            registry.on_world_save(EventPriority::Normal, false, move |_| {
+                events.send(EventKind::WorldSave).unwrap();
+            });
+            ctx.register_events(registry)?;
+            self.context
+                .send(ctx.clone())
+                .map_err(|error| error.to_string())
+        }
+
+        fn on_disable(&mut self, ctx: &PluginContext) {
+            let Some((world, chunk)) = *self.location.lock().unwrap() else {
+                return;
+            };
+            let ctx = ctx.clone();
+            let proof = self.shutdown.clone();
+            ctx.server()
+                .shutdown_handler()
+                .run_shutdown_at(
+                    world,
+                    chunk.x,
+                    chunk.z,
+                    Arc::new({
+                        let ctx = ctx.clone();
+                        move || {
+                            proof
+                                .send(
+                                    ctx.server()
+                                        .is_owned_by_current_region(world, chunk.x, chunk.z)
+                                        .unwrap(),
+                                )
+                                .unwrap()
+                        }
+                    }),
+                )
+                .unwrap();
+        }
+    }
+
+    let root = tempfile::tempdir()?;
+    let (context, ctx) = mpsc::channel();
+    let (events, delivered) = mpsc::channel();
+    let (shutdown, stopped) = mpsc::channel();
+    let location = Arc::default();
+    let (local, finalize) = LocalServer::with_native_rust_plugins(
+        root.path(),
+        0,
+        Arc::new(registry()?),
+        PlaySettings::default(),
+        vec![Box::new(Probe {
+            context,
+            events,
+            shutdown,
+            location: Arc::clone(&location),
+        })],
+    )?;
+    let ctx = ctx.try_recv().map_err(io::Error::other)?;
+    let wait = Duration::from_secs(8);
+    let access = local.world_access();
+    let world = LiveServer::world_id(&access);
+    let chunk = ChunkPos::new(-64, 48);
+    let live = access.scheduler();
+    live.load(chunk).map_err(io::Error::other)?;
+    *location.lock().unwrap() = Some((world, chunk));
+    let server = ctx.server();
+    let world_view = ctx.world(world);
+    assert_eq!(
+        delivered.try_recv().unwrap(),
+        EventKind::RegionizedServerInit
+    );
+    assert!(
+        delivered
+            .try_iter()
+            .any(|event| event == EventKind::WorldLoad)
+    );
+    local.save_all(false)?;
+    assert_eq!(delivered.recv_timeout(wait).unwrap(), EventKind::WorldSave);
+    assert!(server.shutdown_handler().worlds().unwrap().contains(&world));
+    assert!(
+        !server
+            .is_owned_by_current_region(world, chunk.x, chunk.z)
+            .unwrap()
+    );
+    assert!(!server.is_owned_by_current_entity_region((0, 0)).unwrap());
+    assert!(
+        world_view
+            .regionizer()
+            .region_at(chunk.x, chunk.z)
+            .unwrap()
+            .is_some()
+    );
+    let ticks = server.tick_manager();
+    ticks.set_tick_rate(35.0).map_err(io::Error::other)?;
+    assert_eq!(ticks.tick_rate().unwrap(), 35.0);
+    assert!(ticks.set_tick_rate(f32::NAN).is_err());
+    ticks.set_frozen(true).map_err(io::Error::other)?;
+    let deadline = Instant::now() + wait;
+    while !ticks.is_frozen().unwrap() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let before = live.stats().game_time;
+    assert!(ticks.step_ticks(2).unwrap());
+    let deadline = Instant::now() + wait;
+    while live.stats().game_time < before + 2 || !ticks.is_frozen().unwrap() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!ticks.sprint_ticks(0).unwrap());
+    let seed = world_view.info().map_err(io::Error::other)?.seed;
+    assert_eq!(
+        world_view.is_slime_chunk(12, 12).unwrap(),
+        api::world::is_slime_chunk(seed, 12, 12)
+    );
+    assert_eq!(
+        world_view.entity_count().unwrap(),
+        access.plugin_entities(0).len()
+    );
+    let (send, recv) = mpsc::channel();
+    server
+        .unload_world_async(
+            (u64::MAX, u64::MAX),
+            false,
+            Arc::new(move |result| send.send(result).unwrap()),
+        )
+        .map_err(io::Error::other)?;
+    assert_eq!(
+        recv.recv_timeout(wait).unwrap(),
+        WorldUnloadResult::FailedNotFound
+    );
+    local.shutdown_with(finalize)?;
+    assert!(stopped.try_recv().unwrap());
+    Ok(())
+}

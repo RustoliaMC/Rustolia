@@ -48,11 +48,15 @@ final class BlockTileData {
     }
 
     private boolean write(int mode, CompoundTag fields) {
-        return api.writeTile(dimension, x, y, z, stateId, mode, LivePersistentData.encode(fields));
+        return write(mode, fields, stateId);
     }
 
-    boolean update(boolean force, boolean physics, CompoundTag fields) {
+    private boolean write(int mode, CompoundTag fields, int targetState) {
+        return api.writeTile(dimension, x, y, z, targetState, mode, LivePersistentData.encode(fields));
+    }
+
+    boolean update(boolean force, boolean physics, CompoundTag fields, int targetState) {
         if (detached) fields.put(PDC, captured);
-        return write((force ? 1 : 0) | (physics ? 0 : 2), fields);
+        return write((force ? 1 : 0) | (physics ? 0 : 2), fields, targetState);
     }
 }

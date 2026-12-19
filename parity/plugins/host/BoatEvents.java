@@ -388,7 +388,7 @@ final class BoatEvents {
                 target.setPitch(at.getPitch());
                 yield target.set(at.getX(), at.getY(), at.getZ());
             }
-            default -> EntityAdapterDefaults.read(proxy, method);
+            default -> EntityAdapterDefaults.read(proxy, method, args);
         });
     }
 }

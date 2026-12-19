@@ -230,6 +230,22 @@ pub struct PistonData {
     pub blocks: Vec<BlockPos>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeleportCause {
+    Command,
+    Plugin,
+    EnderPearl,
+    EndGateway,
+    Api(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalType {
+    Nether,
+    End,
+    EndGateway,
+}
+
 events!(
     PlayerJoin: PlayerJoinEvent { player: Player, message: Component },
     PlayerQuit: PlayerQuitEvent { player: Uuid, message: Component },
@@ -267,6 +283,27 @@ events!(
     PlayerBucketFill: PlayerBucketFillEvent(BucketData),
     BlockPistonExtend: BlockPistonExtendEvent(PistonData),
     BlockPistonRetract: BlockPistonRetractEvent(PistonData),
+    RegionizedServerInit: RegionizedServerInitEvent {},
+    WorldInit: WorldInitEvent { world: Uuid },
+    WorldSave: WorldSaveEvent { world: Uuid },
+    WorldUnloadAsync: WorldUnloadAsyncEvent { world: Uuid, save: bool },
+    PlayerSave: PlayerSaveEvent { player: Uuid, world: Uuid, quit: bool },
+    PlayerRespawnAsync: PlayerRespawnAsyncEvent(RespawnData),
+    EntityTeleportAsync: EntityTeleportAsyncEvent { entity: Uuid, from: Location, to: Location, cause: TeleportCause },
+    EntityPortalAsync: EntityPortalAsyncEvent {
+        entity: Uuid, from: Location, destination_world: Uuid, destination: Option<Location>, portal_type: PortalType
+    },
+    PlayerChunkLoad: PlayerChunkLoadEvent { player: Uuid, world: Uuid, chunk: (i32, i32) },
+    PlayerChunkUnload: PlayerChunkUnloadEvent { player: Uuid, world: Uuid, chunk: (i32, i32) },
+    CraftItem: CraftItemEvent { player: Uuid, world: Uuid, pos: BlockPos, recipe: String },
+    FurnaceSmelt: FurnaceSmeltEvent { world: Uuid, pos: BlockPos, recipe: String },
+    EnchantItem: EnchantItemEvent {
+        player: Uuid, world: Uuid, pos: BlockPos, cost: u32, offer: u32
+    },
+    PlayerExpChange: PlayerExpChangeEvent { player: Uuid, amount: i32 },
+    PlayerToggleFlight: PlayerToggleFlightEvent { player: Uuid, flying: bool },
+    EntityMount: EntityMountEvent { entity: Uuid, vehicle: Uuid },
+    EntityDismount: EntityDismountEvent { entity: Uuid, vehicle: Uuid },
 );
 
 #[derive(Clone)]
@@ -313,5 +350,77 @@ impl EventRegistry {
         for listener in &self.0 {
             listener.invoke(event)
         }
+    }
+}
+
+macro_rules! registration_helpers {
+    ($($method:ident: $event:ty),* $(,)?) => {
+        impl EventRegistry {
+            $(
+                pub fn $method(
+                    &mut self,
+                    priority: EventPriority,
+                    ignore_cancelled: bool,
+                    callback: impl Fn(&mut $event) + Send + Sync + 'static,
+                ) {
+                    self.listen(priority, ignore_cancelled, callback);
+                }
+            )*
+        }
+    };
+}
+
+registration_helpers!(
+    on_regionized_server_init: RegionizedServerInitEvent,
+    on_world_init: WorldInitEvent,
+    on_world_load: WorldLoadEvent,
+    on_world_save: WorldSaveEvent,
+    on_world_unload_async: WorldUnloadAsyncEvent,
+    on_player_save: PlayerSaveEvent,
+    on_player_respawn_async: PlayerRespawnAsyncEvent,
+    on_entity_teleport_async: EntityTeleportAsyncEvent,
+    on_entity_portal_async: EntityPortalAsyncEvent,
+    on_player_chunk_load: PlayerChunkLoadEvent,
+    on_player_chunk_unload: PlayerChunkUnloadEvent,
+    on_inventory_open: InventoryOpenEvent,
+    on_inventory_close: InventoryCloseEvent,
+    on_craft_item: CraftItemEvent,
+    on_furnace_smelt: FurnaceSmeltEvent,
+    on_enchant_item: EnchantItemEvent,
+    on_player_exp_change: PlayerExpChangeEvent,
+    on_player_toggle_sneak: PlayerToggleSneakEvent,
+    on_player_toggle_flight: PlayerToggleFlightEvent,
+    on_entity_mount: EntityMountEvent,
+    on_entity_dismount: EntityDismountEvent,
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_helpers_preserve_event_priority_cancellation_and_monitor_views() {
+        let mut registry = EventRegistry::default();
+        registry.on_player_exp_change(EventPriority::Highest, true, |_| {
+            panic!("cancelled event reached a listener configured to skip it");
+        });
+        registry.on_player_exp_change(EventPriority::Low, false, |event| {
+            event.amount *= 2;
+            event.set_cancelled(true);
+        });
+        registry.on_player_exp_change(EventPriority::Monitor, false, |event| {
+            assert_eq!(event.amount, 14);
+            event.amount = 0;
+            event.set_cancelled(false);
+        });
+        let mut event = Event::PlayerExpChange(PlayerExpChangeEvent {
+            player: (1, 3),
+            amount: 7,
+            cancelled: false,
+        });
+        registry.dispatch(&mut event);
+        let event = PlayerExpChangeEvent::downcast(&mut event).unwrap();
+        assert!(event.cancelled());
+        assert_eq!(event.amount, 14);
     }
 }

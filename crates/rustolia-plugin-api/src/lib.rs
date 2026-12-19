@@ -9,6 +9,7 @@ pub mod inventory;
 pub mod pdc;
 pub mod permissions;
 pub mod player;
+pub mod region;
 pub mod scheduler;
 pub mod scoreboard;
 pub mod server;
@@ -23,12 +24,13 @@ pub mod wasm;
 mod wasm_tasks;
 
 use commands::CommandBuilder;
-use entity::EntitySnapshot;
+use entity::{EntitySnapshot, EntityState};
 use events::EventRegistry;
 use inventory::{InventoryView, ItemStack};
 use pdc::{NamespacedKey, PdcTarget};
 use permissions::PermissionDefault;
 use player::{GameMode, PlayerSnapshot};
+use region::{ChunkRegion, RegionTickSnapshot, RegionizerConfig, WorldUnloadCallback};
 use scheduler::{Schedule, Task, TaskHandle};
 use scoreboard::TeamOptions;
 use std::sync::Arc;
@@ -67,8 +69,8 @@ pub fn unavailable<T>(operation: &str) -> Result<T> {
 }
 
 /// Host operations that default to `unavailable`, so small test bridges only
-/// override what they exercise. Every entry mirrors a function of the WIT
-/// surface. Invoke with a callback macro that receives the whole list.
+/// override what they exercise. Native extensions can be added independently
+/// of the component ABI.
 macro_rules! host_methods {
     ($callback:ident) => {
         $callback! {
@@ -81,6 +83,22 @@ macro_rules! host_methods {
             dispatch_command(command: &str) -> bool;
             data_folder() -> String;
             plugin_list() -> Vec<PluginMeta>;
+            is_owned_by_current_region(world: Uuid, cx: i32, cz: i32) -> bool;
+            is_owned_by_current_region_area(world: Uuid, cx: i32, cz: i32, radius: u32) -> bool;
+            is_owned_by_current_entity_region(entity: Uuid) -> bool;
+            is_global_tick_thread() -> bool;
+            region_tps(world: Uuid, cx: i32, cz: i32) -> Option<[f64; 5]>;
+            region_mspt(world: Uuid, cx: i32, cz: i32) -> Option<[f64; 5]>;
+            global_tps() -> [f64; 5];
+            current_tick() -> u64;
+            tick_rate() -> f32;
+            set_tick_rate(rate: f32) -> ();
+            is_frozen() -> bool;
+            set_frozen(frozen: bool) -> ();
+            step_ticks(ticks: u32) -> bool;
+            sprint_ticks(ticks: u32) -> bool;
+            run_shutdown_at(world: Uuid, cx: i32, cz: i32, task: Task) -> ();
+            unload_world_async(world: Uuid, save: bool, on_complete: WorldUnloadCallback) -> ();
             // Text
             from_mini_message(input: &str) -> Component;
             to_mini_message(value: &Component) -> String;
@@ -134,6 +152,17 @@ macro_rules! host_methods {
             close_menu(player: Uuid) -> ();
             // World
             world_info(world: Uuid) -> WorldInfo;
+            regionizer_config(world: Uuid) -> RegionizerConfig;
+            region_at(world: Uuid, cx: i32, cz: i32) -> Option<RegionTickSnapshot>;
+            all_regions(world: Uuid) -> Vec<RegionTickSnapshot>;
+            chunk_region(world: Uuid, region_id: u64) -> Option<ChunkRegion>;
+            propagate_save_all(world: Uuid, cx: i32, cz: i32, flush: bool) -> ();
+            is_chunk_loaded(world: Uuid, cx: i32, cz: i32) -> bool;
+            is_chunk_generated(world: Uuid, cx: i32, cz: i32) -> bool;
+            is_slime_chunk(world: Uuid, cx: i32, cz: i32) -> bool;
+            chunk_count(world: Uuid) -> usize;
+            entity_count(world: Uuid) -> usize;
+            save_world(world: Uuid) -> ();
             set_blocks(world: Uuid, states: &[BlockState], physics: bool) -> u32;
             get_highest_block_y(world: Uuid, x: i32, z: i32) -> i32;
             spawn_entity(world: Uuid, pos: Vector3, kind: &NamespacedKey) -> Uuid;
@@ -149,6 +178,8 @@ macro_rules! host_methods {
             spawn_particle_styled(world: Uuid, pos: Vector3, kind: &NamespacedKey, count: u32, options: &ParticleOptions) -> ();
             // Entity
             inspect_entity(entity: Uuid) -> EntitySnapshot;
+            entity_state(entity: Uuid) -> EntityState;
+            set_living_entity_health(entity: Uuid, health: f32) -> ();
             set_entity_velocity(entity: Uuid, velocity: Vector3) -> ();
             set_entity_custom_name(entity: Uuid, name: Option<Component>) -> ();
             teleport_entity_async(entity: Uuid, target: Location, on_complete: Option<Task>) -> ();

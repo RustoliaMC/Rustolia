@@ -375,7 +375,7 @@ final class MobSnapshot {
                         if (method.getName().equals("isAdult")) yield false;
                         if (method.getName().equals("isBaby")) yield true;
                     }
-                    if (details != null || ride == null) yield readDetail(proxy, method, details);
+                    if (details != null || ride == null) yield readDetail(proxy, method, details, args);
                     yield switch (method.getName()) {
                         case "hasSaddle" -> ride.saddled();
                         case "isAdult" -> !ride.baby();
@@ -437,12 +437,12 @@ final class MobSnapshot {
                     target.setPitch(pitch);
                     yield target.set(x, y, z);
                 }
-                default -> readDetail(proxy, method, details);
+                default -> readDetail(proxy, method, details, args);
             });
     }
 
     private static Object readDetail(Object proxy, java.lang.reflect.Method method,
-                                     java.util.function.Function<String, Object> details) {
+                                     java.util.function.Function<String, Object> details, Object[] args) {
         if (details != null) {
             try {
                 return details.apply(method.getName());
@@ -450,6 +450,6 @@ final class MobSnapshot {
                 // The type-specific snapshot does not supply this field.
             }
         }
-        return EntityAdapterDefaults.read(proxy, method);
+        return EntityAdapterDefaults.read(proxy, method, args);
     }
 }

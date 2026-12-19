@@ -15,7 +15,6 @@ import java.lang.invoke.MethodHandles;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -53,10 +52,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.clock.WorldClocks;
-import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.LeavesBlock;
-import net.minecraft.world.level.block.SpreadingSnowyBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -124,6 +120,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * read-only. Machine timers come from placed blocks.
  */
 final class RustWorld {
+    private final BlockTileStates tileStates = new BlockTileStates();
     private final MethodHandle chunkAt, get, set, action, machine, configFlags;
     private final boolean live;
     private final Map<Long, Long> inhabitedTimes = new ConcurrentHashMap<>();
@@ -1214,7 +1211,7 @@ final class RustWorld {
                     checkEntityWrite(api.editEntity(dimension, view.id(), field, (boolean) args[0] ? 1 : 0, null));
                     yield null;
                 }
-                default -> EntityAdapterDefaults.read(proxy, method);
+                default -> EntityAdapterDefaults.read(proxy, method, args);
                 };
             });
             entityHandles.put(initial.uuid(), new EntityReference(initial.uuid(), handle, collectedEntities));
@@ -1556,7 +1553,7 @@ final class RustWorld {
             try {
                 result.add(target.getState(detach));
             } catch (UnsupportedOperationException unavailable) {
-                result.add(snapshot(target, state, false, TileState.class, detach, null));
+                result.add(tileStates.create(target, state, detach, false, null, null, null));
             } catch (IllegalStateException retired) {
                 // A predicate can retire the view before its state is collected.
             }
@@ -1749,7 +1746,27 @@ final class RustWorld {
     }
 
     org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable) {
-        return snapshot(target, initial, mutable, org.bukkit.block.BlockState.class, false, null);
+        var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
+        var state = new CraftBlockState(null, pos, initial) {};
+        return adapter(org.bukkit.block.BlockState.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getX" -> pos.getX();
+            case "getY" -> pos.getY();
+            case "getZ" -> pos.getZ();
+            case "getWorld" -> world;
+            case "getLocation" -> location(pos.getX(), pos.getY(), pos.getZ(), args);
+            case "getChunk" -> target.getChunk();
+            case "getBlock" -> target;
+            case "isPlaced" -> true;
+            case "getType" -> state.getType();
+            case "getBlockData" -> state.getBlockData();
+            case "setType", "setBlockData" -> {
+                if (!mutable) throw new UnsupportedOperationException(method.toString());
+                if (args[0] instanceof Material type) state.setType(type);
+                else state.setBlockData((BlockData) args[0]);
+                yield null;
+            }
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
     }
 
     private record Timers(int time, int fuel, int total, double speed) {}
@@ -1758,7 +1775,9 @@ final class RustWorld {
         try (var arena = Arena.ofConfined()) {
             var result = (MemorySegment) machine.invokeExact((SegmentAllocator) arena,
                 target.getX(), target.getY(), target.getZ());
-            int id = checked(result.get(JAVA_INT, 0));
+            int id = result.get(JAVA_INT, 0);
+            if (id == -1) return null;
+            checked(id);
             var current = net.minecraft.world.level.block.Block.stateById(id);
             if (net.minecraft.world.level.block.Block.getId(current) != id || !current.is(initial.getBlock())) {
                 throw new IllegalStateException("Machine type changed");
@@ -1775,101 +1794,58 @@ final class RustWorld {
         return (flags & RustApiBridge.TILE_ENTITY_SNAPSHOTS) != 0;
     }
 
-    private org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable,
-            Class<? extends org.bukkit.block.BlockState> view, boolean detached, Timers captured) {
-        var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
-        var state = new CraftBlockState(null, pos, initial) {};
-        var beacon = detached && view == org.bukkit.block.Beacon.class ? BeaconEvents.snapshot(target) : null;
-        var container = BlockContainers.supports(initial.getBukkitMaterial())
-            ? new BlockContainers(api, dimension, target, initial, detached) : null;
-        var sign = org.bukkit.block.Sign.class.isAssignableFrom(view)
-            ? new BlockSigns(api, dimension, target, initial, detached) : null;
-        return adapter(view, (proxy, method, args) -> switch (method.getName()) {
-            case "getX" -> target.getX();
-            case "getY" -> target.getY();
-            case "getZ" -> target.getZ();
-            case "getWorld" -> world;
-            case "getLocation" -> location(target.getX(), target.getY(), target.getZ(), args);
-            case "getChunk" -> target.getChunk();
-            case "getBlock" -> target;
-            case "isPlaced" -> true;
-            case "isSnapshot" -> detached;
-            case "getInventory", "getBlockInventory", "getSnapshotInventory" -> {
-                if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.inventory((org.bukkit.block.Container) proxy, method.getName().equals("getSnapshotInventory"));
-            }
-            case "getPersistentDataContainer" -> {
-                if (sign != null) yield sign.persistentData();
-                if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.persistentData();
-            }
-            case "getSide" -> sign.side((org.bukkit.block.sign.Side) args[0]);
-            case "isWaxed" -> sign.isWaxed();
-            case "setWaxed" -> {
-                sign.setWaxed((boolean) args[0]);
-                yield null;
-            }
-            case "update" -> {
-                boolean force = args != null && (boolean) args[0];
-                if (sign != null) yield sign.update(force, args == null || args.length < 2 || (boolean) args[1]);
-                if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.update(force);
-            }
-            case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange" -> {
-                var current = detached ? beacon : BeaconEvents.snapshot(target);
-                if (current == null) throw new UnsupportedOperationException(method.toString());
-                yield current.property(method.getName());
-            }
-            case "isOminous" -> ((org.bukkit.block.data.type.TrialSpawner)
-                (detached ? state.getBlockData() : target.getBlockData())).isOminous();
-            case "getBrewingTime" -> (captured != null ? captured : timers(target, initial)).time();
-            case "getFuelLevel" -> (captured != null ? captured : timers(target, initial)).fuel();
-            case "getRecipeBrewTime", "getCookTimeTotal" -> (captured != null ? captured : timers(target, initial)).total();
-            case "getCookTime" -> (short) (captured != null ? captured : timers(target, initial)).time();
-            case "getBurnTime" -> (short) (captured != null ? captured : timers(target, initial)).fuel();
-            case "getCookSpeedMultiplier" -> (captured != null ? captured : timers(target, initial)).speed();
-            case "getType" -> state.getType();
-            case "getBlockData" -> state.getBlockData();
-            case "setType", "setBlockData" -> {
-                if (!mutable) throw new UnsupportedOperationException(method.toString());
-                if (args[0] instanceof Material type) state.setType(type);
-                else state.setBlockData((org.bukkit.block.data.BlockData) args[0]);
-                yield null;
-            }
-            default -> {
-                if (sign != null && method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
-                throw new UnsupportedOperationException(method.toString());
-            }
-        });
+    private org.bukkit.block.BlockState blockState(Block target, BlockState state, Object[] args) throws Throwable {
+        boolean tile = state.hasBlockEntity() || state.getBlock() instanceof net.minecraft.world.level.block.BedBlock;
+        boolean detached = tile && (!live || useSnapshot(args));
+        var material = state.getBukkitMaterial();
+        var container = live && BlockContainers.supports(material)
+            ? new BlockContainers(api, dimension, target, state, detached) : null;
+        var sign = live && BlockSigns.stateType(state) != null
+            ? new BlockSigns(api, dimension, target, state, detached) : null;
+        return tileStates.create(target, state, detached, live, container, sign,
+            live ? tileEventView(target, state, detached) : null, captured -> {
+                if (!live) return;
+                switch (captured) {
+                    case org.bukkit.block.Furnace furnace -> {
+                        var data = timers(target, state);
+                        if (data != null) {
+                            furnace.setBurnTime((short) data.fuel());
+                            furnace.setCookTime((short) data.time());
+                            furnace.setCookTimeTotal(data.total());
+                            furnace.setCookSpeedMultiplier(data.speed());
+                        }
+                    }
+                    case org.bukkit.block.BrewingStand stand -> {
+                        var data = timers(target, state);
+                        if (data != null) {
+                            stand.setBrewingTime(data.time());
+                            stand.setFuelLevel(data.fuel());
+                            stand.setRecipeBrewTime(data.total());
+                        }
+                    }
+                    case org.bukkit.block.Beacon beacon -> BlockTileStates.captureBeacon(captured, BeaconEvents.snapshot(target));
+                    case org.bukkit.block.Campfire fire -> {
+                        if (detached) BlockTileStates.captureCampfire(fire, CampfireEvents.snapshot(target));
+                    }
+                    default -> {}
+                }
+            });
     }
 
-    private static <T extends TileState> T eventTile(Block block, BlockState state, Class<T> type,
-            Supplier<T> source, boolean detached) {
-        T initial = source.get();
-        if (initial == null) return null;
-        T captured = detached && initial instanceof org.bukkit.block.Campfire fire
-            ? type.cast(CampfireEvents.detached(block, fire)) : initial;
-        return adapter(type, (proxy, method, args) -> {
-            if (method.getName().equals("isSnapshot")) return detached;
-            if (detached) {
-                switch (method.getName()) {
-                    case "getType": return state.getBukkitMaterial();
-                    case "getBlockData": return state.asBlockData();
-                    case "getSlot": return InteractEvents.slot((org.bukkit.block.data.Directional) state.asBlockData(),
-                        (org.bukkit.util.Vector) args[0]);
-                    case "setItem", "setCookTime", "setCookTimeTotal", "stopCooking", "startCooking":
-                        throw new UnsupportedOperationException(method.toString());
-                    default: break;
-                }
-            }
-            T current = detached ? captured : source.get();
-            if (current == null) throw new IllegalStateException("Block entity event view is unavailable");
-            try {
-                return method.invoke(current, args);
-            } catch (InvocationTargetException error) {
-                throw error.getCause();
-            }
-        });
+    private Supplier<? extends TileState> tileEventView(Block block, BlockState state, boolean detached) {
+        Supplier<? extends TileState> source = switch (state.getBukkitMaterial()) {
+            case CAMPFIRE, SOUL_CAMPFIRE -> () -> CampfireEvents.snapshot(block);
+            case CRAFTER -> () -> CrafterEvents.snapshot(block);
+            case DECORATED_POT -> () -> InteractEvents.pot(block);
+            case CHISELED_BOOKSHELF -> () -> InteractEvents.shelf(block);
+            case LECTERN -> () -> LecternEvents.snapshot(block);
+            default -> state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock
+                ? () -> InteractEvents.woodenShelf(block) : null;
+        };
+        if (!detached || source == null) return source;
+        if (state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE)) return null;
+        var snapshot = source.get();
+        return () -> snapshot;
     }
 
     @SuppressWarnings("removal")
@@ -1952,81 +1928,7 @@ final class RustWorld {
             }
             case "getType" -> read(x, y, z).getBukkitMaterial();
             case "getBlockData" -> read(x, y, z).asBlockData();
-            case "getState" -> {
-                var state = read(x, y, z);
-                if (live) {
-                    var target = (Block) proxy;
-                    boolean detach = state.hasBlockEntity() && useSnapshot(args);
-                    if (state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE)) {
-                        var fire = eventTile(target, state, org.bukkit.block.Campfire.class,
-                            () -> CampfireEvents.snapshot(target), detach);
-                        if (fire != null) yield fire;
-                    }
-                    if (state.is(Blocks.CRAFTER)) {
-                        var crafter = eventTile(target, state, org.bukkit.block.Crafter.class,
-                            () -> CrafterEvents.snapshot(target), detach);
-                        if (crafter != null) yield crafter;
-                    }
-                    if (state.is(Blocks.BEACON)) {
-                        yield snapshot(target, state, false, org.bukkit.block.Beacon.class, detach, null);
-                    }
-                    if (state.is(Blocks.TRIAL_SPAWNER) || state.is(Blocks.VAULT)) {
-                        yield snapshot(target, state, false, state.is(Blocks.TRIAL_SPAWNER)
-                            ? org.bukkit.block.TrialSpawner.class : org.bukkit.block.Vault.class, detach, null);
-                    }
-                    if (state.is(Blocks.DECORATED_POT)) {
-                        var pot = eventTile(target, state, org.bukkit.block.DecoratedPot.class,
-                            () -> InteractEvents.pot(target), detach);
-                        if (pot != null) yield pot;
-                    }
-                    if (state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock) {
-                        var shelf = eventTile(target, state, org.bukkit.block.Shelf.class,
-                            () -> InteractEvents.woodenShelf(target), detach);
-                        if (shelf != null) yield shelf;
-                    }
-                    if (state.is(Blocks.CHISELED_BOOKSHELF)) {
-                        var shelf = eventTile(target, state, org.bukkit.block.ChiseledBookshelf.class,
-                            () -> InteractEvents.shelf(target), detach);
-                        if (shelf != null) yield shelf;
-                    }
-                    if (state.is(Blocks.LECTERN)) {
-                        var lectern = eventTile(target, state, org.bukkit.block.Lectern.class,
-                            () -> LecternEvents.snapshot(target), detach);
-                        if (lectern != null) yield lectern;
-                    }
-                    var sign = BlockSigns.stateType(state);
-                    if (sign != null) {
-                        yield snapshot(target, state, false, sign, detach, null);
-                    }
-                    var storage = BlockContainers.stateType(state.getBukkitMaterial());
-                    if (storage != null) {
-                        yield snapshot(target, state, false, storage, detach, null);
-                    }
-                    Class<? extends org.bukkit.block.BlockState> type = switch (state.getBukkitMaterial()) {
-                        case BREWING_STAND -> org.bukkit.block.BrewingStand.class;
-                        case FURNACE -> org.bukkit.block.Furnace.class;
-                        case BLAST_FURNACE -> org.bukkit.block.BlastFurnace.class;
-                        case SMOKER -> org.bukkit.block.Smoker.class;
-                        default -> null;
-                    };
-                    if (type != null) {
-                        var data = timers(target, state);
-                        yield snapshot(target, state, false, type, detach, detach ? data : null);
-                    }
-                }
-                if (!(state.getBlock() instanceof AbstractCauldronBlock)
-                    && !(state.getBlock() instanceof LeavesBlock)
-                    && !(state.getBlock() instanceof SpreadingSnowyBlock)
-                    && !GrowthEvents.captures(x, y, z)
-                    && !PortalCreation.captures(world, x, y, z)
-                    && !FireEvents.captures(x, y, z)
-                    && !InteractEvents.captures((Block) proxy)
-                    && !state.isAir() && !state.is(Blocks.WATER)
-                    && !state.is(Blocks.SNOW) && !state.is(Blocks.ICE)) {
-                    throw new UnsupportedOperationException(method.toString());
-                }
-                yield snapshot((Block) proxy, state);
-            }
+            case "getState" -> blockState((Block) proxy, read(x, y, z), args);
             case "getRelative" -> {
                 if (args.length == 3) {
                     yield block(x + (int) args[0], y + (int) args[1], z + (int) args[2]);
@@ -2051,10 +1953,12 @@ final class RustWorld {
                     throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
                         : "Physics outside fixture scope");
                 }
+                var previous = read(x, y, z).getBukkitMaterial();
                 int id = net.minecraft.world.level.block.Block.getId(state);
                 int status = (int) set.invokeExact(x, y, z, id);
                 if (live && status == -1) throw new UnsupportedOperationException("Unavailable live block write");
                 checked(status);
+                if (previous != state.getBukkitMaterial()) tileStates.invalidate(pos);
                 yield null;
             }
             default -> throw new UnsupportedOperationException(method.toString());
@@ -2180,6 +2084,7 @@ final class RustWorld {
         var payloads = items.stream().map(CraftItemStack::asNMSCopy).map(PlayerInventoryView::stackPayload).toList();
         int air = net.minecraft.world.level.block.Block.getId(Blocks.AIR.defaultBlockState());
         if (api.blockSet(dimension, x, y, z, air) != 1) return false;
+        tileStates.invalidate(pos);
         for (var payload : payloads) {
             api.dropItem(dimension, x + 0.5, y + 0.5, z + 0.5, true, payload);
         }

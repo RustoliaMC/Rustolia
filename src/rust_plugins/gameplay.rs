@@ -2424,3 +2424,525 @@ mod tests {
         assert!(reply.hands.is_none());
     }
 }
+
+thread_local! {
+    static NATIVE_TERRAIN_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn in_native_terrain_event() -> bool {
+    NATIVE_TERRAIN_DEPTH.get() != 0
+}
+
+fn native_terrain_event(
+    runtime: &live_imports::NativeRuntime,
+    event: rustolia_plugin_api::events::Event,
+) -> rustolia_plugin_api::events::Event {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            NATIVE_TERRAIN_DEPTH.set(NATIVE_TERRAIN_DEPTH.get() - 1);
+        }
+    }
+
+    NATIVE_TERRAIN_DEPTH.set(NATIVE_TERRAIN_DEPTH.get() + 1);
+    let _reset = Reset;
+    runtime.event(event)
+}
+
+pub(super) fn install_native(
+    settings: &mut PlaySettings,
+    session: &Arc<OnceLock<Weak<live_imports::NativeRuntime>>>,
+) {
+    use rustolia_plugin_api::{events as native, player::Player, text::Component};
+
+    let session_ref = session.clone();
+    let prior = settings.player_events.take();
+    settings.player_events = Some(Arc::new(move |event| {
+        if let Some(prior) = &prior {
+            prior(event.clone());
+        }
+        let Some(runtime) = session_ref.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let player = uuid(event.uuid);
+        match event.kind {
+            PlayerEventKind::Join => {
+                runtime
+                    .logins
+                    .lock()
+                    .unwrap()
+                    .insert(event.id, (player, event.name.clone()));
+                if let Some(at) = runtime.player_location(event.id) {
+                    runtime.event(native::Event::PlayerJoin(native::PlayerJoinEvent {
+                        player: Player {
+                            id: player,
+                            name: event.name,
+                            location: at,
+                        },
+                        message: Component::default(),
+                        cancelled: false,
+                    }));
+                }
+            }
+            PlayerEventKind::Saved { quit } => {
+                if let Some(world) = runtime.player_world(event.id) {
+                    runtime.event(native::Event::PlayerSave(native::PlayerSaveEvent {
+                        player,
+                        world,
+                        quit,
+                        cancelled: false,
+                    }));
+                }
+            }
+            PlayerEventKind::Quit => {
+                runtime.event(native::Event::PlayerQuit(native::PlayerQuitEvent {
+                    player,
+                    message: Component::default(),
+                    cancelled: false,
+                }));
+                runtime.logins.lock().unwrap().remove(&event.id);
+            }
+            PlayerEventKind::Loaded { .. } => {}
+        }
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.chunk_lifecycle_events.take();
+    settings.chunk_lifecycle_events = Some(Arc::new(move |event| {
+        if let Some(prior) = &prior {
+            prior(event);
+        }
+        if let Some(runtime) = session_ref.get().and_then(Weak::upgrade)
+            && let Some(world) = runtime.world_id(event.world)
+        {
+            let chunk = (event.chunk.x, event.chunk.z);
+            let event = if event.loaded {
+                native::Event::ChunkLoad(native::ChunkLoadEvent {
+                    world,
+                    chunk,
+                    cancelled: false,
+                })
+            } else {
+                native::Event::ChunkUnload(native::ChunkUnloadEvent {
+                    world,
+                    chunk,
+                    cancelled: false,
+                })
+            };
+            native_terrain_event(&runtime, event);
+        }
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.player_chunk_events.take();
+    settings.player_chunk_events = Some(Arc::new(move |event| {
+        if let Some(prior) = &prior {
+            prior(event);
+        }
+        if let Some(runtime) = session_ref.get().and_then(Weak::upgrade)
+            && let Some(player) = runtime.player_id(event.player)
+            && let Some(world) = runtime.world_id(event.world)
+        {
+            let chunk = (event.chunk.x, event.chunk.z);
+            runtime.event(player_chunk_event(player, world, chunk, event.loaded));
+        }
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.world_save_events.take();
+    settings.world_save_events = Some(Arc::new(move |dimension| {
+        if let Some(prior) = &prior {
+            prior(dimension);
+        }
+        if let Some(runtime) = session_ref.get().and_then(Weak::upgrade)
+            && let Some(world) = runtime.world_id(dimension)
+        {
+            runtime.event(native::Event::WorldSave(native::WorldSaveEvent {
+                world,
+                cancelled: false,
+            }));
+        }
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.controls.take();
+    settings.controls = Some(Arc::new(move |id, action| {
+        let mut reply = prior
+            .as_ref()
+            .map_or_else(ControlReply::default, |prior| prior(id, action.clone()));
+        if let Some(runtime) = session_ref.get().and_then(Weak::upgrade)
+            && let Some(player) = runtime.player_id(id)
+        {
+            native_player_control(&runtime, id, player, action, &mut reply);
+        }
+        reply
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.container_events.take();
+    settings.container_events = Some(Arc::new(move |event| {
+        prior.as_ref().is_none_or(|callback| callback(event))
+            && session_ref
+                .get()
+                .and_then(Weak::upgrade)
+                .is_none_or(|runtime| native_container_event(&runtime, event))
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.ride_events.take();
+    settings.ride_events = Some(Arc::new(move |event| {
+        use crate::play::RideAction;
+        let native = session_ref
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|runtime| {
+                let entity = event
+                    .rider
+                    .as_ref()
+                    .map(|mob| uuid(mob.uuid))
+                    .or_else(|| runtime.player_id(event.entity_id))?;
+                let vehicle = uuid(event.animal_uuid);
+                let event = match event.action {
+                    RideAction::Mount => native::Event::EntityMount(native::EntityMountEvent {
+                        entity,
+                        vehicle,
+                        cancelled: false,
+                    }),
+                    RideAction::Dismount => {
+                        native::Event::EntityDismount(native::EntityDismountEvent {
+                            entity,
+                            vehicle,
+                            cancelled: false,
+                        })
+                    }
+                    _ => return None,
+                };
+                Some(native::Cancellable::cancelled(&native_terrain_event(
+                    &runtime, event,
+                )))
+            });
+        (!event.cancellable || native != Some(true))
+            && prior.as_ref().is_none_or(|callback| callback(event))
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.mob_portal_events.take();
+    settings.mob_portal_events = Some(Arc::new(move |event| {
+        let native = session_ref
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|runtime| {
+                let origin = runtime.world_id(event.from)?;
+                let destination_world = runtime.world_id(event.to)?;
+                let api = native::Event::EntityPortalAsync(native::EntityPortalAsyncEvent {
+                    entity: uuid(event.uuid),
+                    from: live_imports::native_location(origin, event.origin),
+                    destination_world,
+                    portal_type: if event.gateway.is_some() {
+                        native::PortalType::EndGateway
+                    } else if event.end {
+                        native::PortalType::End
+                    } else {
+                        native::PortalType::Nether
+                    },
+                    destination: event
+                        .gateway
+                        .map(|at| live_imports::native_location(destination_world, at)),
+                    cancelled: false,
+                });
+                Some((runtime, api))
+            });
+        let notify = event.action == crate::play::MobPortalAction::Transfer;
+        let mut decision = if let Some(prior) = &prior {
+            prior(event)?
+        } else {
+            crate::play::MobPortalDecision {
+                to: event.to,
+                destination: event.gateway,
+            }
+        };
+        if notify && let Some((runtime, mut api)) = native {
+            if let native::Event::EntityPortalAsync(proposal) = &mut api {
+                proposal.destination_world = runtime
+                    .world_id(decision.to)
+                    .unwrap_or(proposal.destination_world);
+                proposal.destination = decision
+                    .destination
+                    .map(|at| live_imports::native_location(proposal.destination_world, at));
+            }
+            if let native::Event::EntityPortalAsync(event) = native_terrain_event(&runtime, api) {
+                if event.cancelled {
+                    return None;
+                }
+                decision.to = runtime
+                    .dimension(event.destination_world)
+                    .unwrap_or(decision.to);
+                decision.destination = event.destination.map(native_position);
+            }
+        }
+        Some(decision)
+    }));
+
+    let session_ref = session.clone();
+    let prior = settings.plugin_commands.take();
+    settings.plugin_commands = Some(Arc::new(move |player, request| {
+        let native = session_ref
+            .get()
+            .and_then(Weak::upgrade)
+            .and_then(|runtime| runtime.player_command(player, &request));
+        if matches!(request, PluginCommand::Roots | PluginCommand::Help)
+            && let Some(mut labels) = native
+        {
+            if let Some(labels_before) = prior.as_ref().and_then(|prior| prior(player, request)) {
+                labels.extend(labels_before);
+                labels.sort_unstable();
+                labels.dedup();
+            }
+            return Some(labels);
+        }
+        native.or_else(|| prior.as_ref().and_then(|prior| prior(player, request)))
+    }));
+}
+
+pub(super) fn player_chunk_event(
+    player: Uuid,
+    world: Uuid,
+    chunk: (i32, i32),
+    loaded: bool,
+) -> rustolia_plugin_api::events::Event {
+    use rustolia_plugin_api::events::*;
+    if loaded {
+        Event::PlayerChunkLoad(PlayerChunkLoadEvent {
+            player,
+            world,
+            chunk,
+            cancelled: false,
+        })
+    } else {
+        Event::PlayerChunkUnload(PlayerChunkUnloadEvent {
+            player,
+            world,
+            chunk,
+            cancelled: false,
+        })
+    }
+}
+
+pub(super) fn native_position(position: rustolia_plugin_api::world::Location) -> PlayerLocation {
+    PlayerLocation {
+        pos: [position.x, position.y, position.z],
+        rotation: [position.yaw, position.pitch],
+    }
+}
+
+fn native_player_control(
+    runtime: &live_imports::NativeRuntime,
+    id: i32,
+    player: Uuid,
+    action: PlayerControl,
+    reply: &mut ControlReply,
+) {
+    use live_imports::native_location;
+    use rustolia_plugin_api::{events::*, text::Component};
+    let world = || runtime.player_world(id);
+    let cancelled = reply.cancelled;
+    let end_portal = matches!(action, PlayerControl::EndPortalTransfer { .. });
+    let teleport_dimension = match &action {
+        PlayerControl::WorldTeleport { destination, .. } => Some(*destination),
+        _ => None,
+    };
+    let event = match action {
+        PlayerControl::ToggleFlight(flying) => Event::PlayerToggleFlight(PlayerToggleFlightEvent {
+            player,
+            flying,
+            cancelled,
+        }),
+        PlayerControl::ToggleSneak(sneaking) => Event::PlayerToggleSneak(PlayerToggleSneakEvent {
+            data: ToggleSneakData { player, sneaking },
+            cancelled,
+        }),
+        PlayerControl::InventoryOpen { id, title } => Event::InventoryOpen(InventoryOpenEvent {
+            data: InventoryViewData {
+                player,
+                inventory: id,
+                title: Component::text(title),
+            },
+            cancelled,
+        }),
+        PlayerControl::InventoryClose { id, title } => {
+            runtime.event(Event::InventoryClose(InventoryCloseEvent {
+                data: InventoryViewData {
+                    player,
+                    inventory: id,
+                    title: Component::text(title),
+                },
+                cancelled,
+            }));
+            return;
+        }
+        PlayerControl::ExperienceChange { amount, .. } => {
+            let amount = reply.experience.unwrap_or(amount);
+            if let Event::PlayerExpChange(event) =
+                runtime.event(Event::PlayerExpChange(PlayerExpChangeEvent {
+                    player,
+                    amount,
+                    cancelled,
+                }))
+            {
+                reply.experience = Some(event.amount);
+                reply.cancelled |= event.cancelled;
+            }
+            return;
+        }
+        PlayerControl::Respawn {
+            dimension,
+            spawn,
+            source,
+            ..
+        } => {
+            if let Some(world) = runtime.world_id(dimension) {
+                let destination = native_location(world, reply.destination.unwrap_or(spawn));
+                if let Event::PlayerRespawnAsync(event) =
+                    runtime.event(Event::PlayerRespawnAsync(PlayerRespawnAsyncEvent {
+                        data: RespawnData {
+                            player,
+                            destination,
+                            is_bed: source == RespawnSource::Bed,
+                            is_anchor: source == RespawnSource::Anchor,
+                        },
+                        cancelled,
+                    }))
+                    && event.destination != destination
+                {
+                    reply.destination = Some(native_position(event.destination));
+                    reply.respawn_dimension = runtime.dimension(event.destination.world);
+                }
+            }
+            return;
+        }
+        PlayerControl::Teleport { from, to, cause }
+        | PlayerControl::WorldTeleport {
+            from, to, cause, ..
+        } => {
+            if let Some(origin) = world() {
+                let destination = reply
+                    .portal_destination
+                    .or(teleport_dimension)
+                    .and_then(|dimension| runtime.world_id(dimension))
+                    .unwrap_or(origin);
+                let cause = match cause {
+                    crate::play::TeleportCause::Command => TeleportCause::Command,
+                    crate::play::TeleportCause::Plugin => TeleportCause::Plugin,
+                    crate::play::TeleportCause::EnderPearl => TeleportCause::EnderPearl,
+                    crate::play::TeleportCause::EndGateway => TeleportCause::EndGateway,
+                    crate::play::TeleportCause::Api(cause) => TeleportCause::Api(cause),
+                };
+                let to = native_location(destination, reply.destination.unwrap_or(to));
+                if let Event::EntityTeleportAsync(event) =
+                    runtime.event(Event::EntityTeleportAsync(EntityTeleportAsyncEvent {
+                        entity: player,
+                        from: native_location(origin, from),
+                        to,
+                        cause,
+                        cancelled,
+                    }))
+                {
+                    reply.cancelled |= event.cancelled;
+                    if event.to != to
+                        && let Some(dimension) = runtime.dimension(event.to.world)
+                    {
+                        reply.destination = Some(native_position(event.to));
+                        reply.portal_destination = Some(dimension);
+                    }
+                }
+            }
+            return;
+        }
+        PlayerControl::PortalTransfer { from, to, .. }
+        | PlayerControl::EndPortalTransfer { from, to, .. } => {
+            let to = reply.portal_destination.unwrap_or(to);
+            if let Some((at, destination_world)) =
+                runtime.player_location(id).zip(runtime.world_id(to))
+                && let Some(origin) = runtime.world_id(from)
+                && let Event::EntityPortalAsync(event) =
+                    runtime.event(Event::EntityPortalAsync(EntityPortalAsyncEvent {
+                        entity: player,
+                        from: rustolia_plugin_api::world::Location {
+                            world: origin,
+                            ..at
+                        },
+                        destination_world,
+                        destination: None,
+                        portal_type: if end_portal {
+                            PortalType::End
+                        } else {
+                            PortalType::Nether
+                        },
+                        cancelled,
+                    }))
+            {
+                reply.portal_destination = runtime.dimension(event.destination_world);
+                reply.cancelled |= event.cancelled;
+            }
+            return;
+        }
+        PlayerControl::Move { from, to } => {
+            if let Some(world) = world()
+                && let Event::PlayerMove(event) =
+                    runtime.event(Event::PlayerMove(PlayerMoveEvent {
+                        player,
+                        from: native_location(world, from),
+                        to: native_location(world, reply.destination.unwrap_or(to)),
+                        cancelled,
+                    }))
+            {
+                reply.cancelled |= event.cancelled;
+                if event.to != native_location(world, to) {
+                    reply.destination = Some(native_position(event.to));
+                }
+            }
+            return;
+        }
+        _ => return,
+    };
+    reply.cancelled |= runtime.event(event).cancelled();
+}
+
+fn native_container_event(
+    runtime: &live_imports::NativeRuntime,
+    event: crate::play::ContainerEvent<'_>,
+) -> bool {
+    use crate::play::ContainerAction;
+    use rustolia_plugin_api::{events::*, world::BlockPos};
+    let Some(world) = runtime.world_id(event.world) else {
+        return true;
+    };
+    let [x, y, z] = event.pos;
+    let pos = BlockPos { x, y, z };
+    let player = event.player.and_then(|id| runtime.player_id(id));
+    let event = match (event.action, player) {
+        (ContainerAction::Craft, Some(player)) => Event::CraftItem(CraftItemEvent {
+            player,
+            world,
+            pos,
+            recipe: event.metadata.into(),
+            cancelled: false,
+        }),
+        (ContainerAction::FurnaceSmelt, _) => Event::FurnaceSmelt(FurnaceSmeltEvent {
+            world,
+            pos,
+            recipe: event.metadata.into(),
+            cancelled: false,
+        }),
+        (ContainerAction::Enchant, Some(player)) => Event::EnchantItem(EnchantItemEvent {
+            player,
+            world,
+            pos,
+            cost: event.aux1.max(0) as u32,
+            offer: event.aux2.max(0) as u32,
+            cancelled: false,
+        }),
+        _ => return true,
+    };
+    !native_terrain_event(runtime, event).cancelled()
+}

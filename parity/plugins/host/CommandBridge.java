@@ -337,11 +337,17 @@ final class CommandBridge {
         var personal = ender.view(player, id);
         when(player.getEnderChest()).thenReturn(personal);
         when(player.getCanPickupItems()).thenReturn(true);
-        when(player.getGameMode()).thenAnswer(call -> org.bukkit.GameMode.getByValue((int) state(id) & 255));
+        var gameModes = new GameModeHistory();
+        when(player.getGameMode()).thenAnswer(call -> gameModes.observe(org.bukkit.GameMode.getByValue((int) state(id) & 255)));
+        when(player.getPreviousGameMode()).thenAnswer(call -> {
+            player.getGameMode();
+            return gameModes.previous();
+        });
         doAnswer(call -> {
             org.bukkit.GameMode mode = call.getArgument(0);
             if (mode == null) throw new IllegalArgumentException("Game mode is required");
             if (!host.ownsEntity(player)) throw new IllegalStateException("Game mode change requires the player owner");
+            player.getGameMode();
             if (host.api.playerSetGameMode(id, mode.getValue()) <= 0) {
                 throw new IllegalStateException("Game mode change is unavailable");
             }
@@ -630,6 +636,23 @@ final class CommandBridge {
         line(event.isCancelled() ? "cancel" : "allow");
     }
 
+    private static final class GameModeHistory {
+        private volatile org.bukkit.GameMode previous;
+        private org.bukkit.GameMode current;
+
+        synchronized org.bukkit.GameMode observe(org.bukkit.GameMode mode) {
+            if (mode != null && mode != current) {
+                previous = current;
+                current = mode;
+            }
+            return mode;
+        }
+
+        org.bukkit.GameMode previous() {
+            return previous;
+        }
+    }
+
     private int writeBinaryReply(byte[] reply) throws Throwable {
         if (reply == null) return 0;
         var bytes = ByteBuffer.wrap(reply);
@@ -687,6 +710,30 @@ final class CommandBridge {
             if (action == 256) {
                 if (id < -1 || length < 1 || length > 8193) return 0;
                 return serverEvent(id, length);
+            }
+            if (action == PlayerEntityExtraEvents.ACTION) {
+                if (id < -1 || length < PlayerEntityExtraEvents.HEADER || length > PluginMenus.LIMIT) return 0;
+                long header = (long) read.invokeExact(0);
+                int sub = (int) (header >>> 56);
+                if (!PlayerEntityExtraEvents.listening(sub)) {
+                    line("allow");
+                    return 1;
+                }
+                var level = host.worlds.level((int) (header >>> 48) & 255);
+                String reply = "allow";
+                if (level != null) {
+                    // Chat decoration is asynchronous in Paper, even though the
+                    // callback waits for its reply before returning to Rust.
+                    var scope = sub == 13 ? host.enterEvent(false) : null;
+                    try {
+                        reply = PlayerEntityExtraEvents.dispatch(host.manager, level.world, level::liveEntity,
+                            id, rawInput(length), length);
+                    } finally {
+                        if (sub == 13) host.leaveEvent(scope);
+                    }
+                }
+                line(reply);
+                return 1;
             }
             if (PluginMenus.isCallback(action)) {
                 if (length < Integer.BYTES || length > PluginMenus.LIMIT) return 0;
@@ -1323,9 +1370,7 @@ final class CommandBridge {
                     case 83 -> RecipeEvents.slot(host, player, data, length);
                     case 41 -> {
                         if (!player.isSleeping() || player.getSleepTicks() != 100) yield "cancel";
-                        var event = new io.papermc.paper.event.player.PlayerDeepSleepEvent(player);
-                        host.manager.callEvent(event);
-                        yield event.isCancelled() ? "cancel" : "allow";
+                        yield PlayerEntityExtraEvents.deepSleep(host.manager, player) ? "allow" : "cancel";
                     }
                     default -> {
                         var levels = ByteBuffer.wrap(data);

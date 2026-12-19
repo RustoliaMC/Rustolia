@@ -397,7 +397,7 @@ final class AnimalEvents {
                 case "isLoveMode" -> ticks > 0;
                 case "getLoveModeTicks" -> ticks;
                 case "getBreedCause" -> cause;
-                default -> EntityAdapterDefaults.read(proxy, method);
+                default -> EntityAdapterDefaults.read(proxy, method, args);
             });
         var event = new EntityEnterLoveModeEvent(animal, player, 600);
         current.set(animal);

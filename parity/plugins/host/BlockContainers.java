@@ -72,13 +72,15 @@ final class BlockContainers {
         return new View(new SimpleContainer(size), holder, true);
     }
 
-    boolean update(boolean force) {
+    boolean update(boolean force, int targetState) {
         if (snapshot == null) {
-            return write(ALL_SLOTS, force ? 1 : 0, payload(new CraftInventory(read()).getContents()));
+            var contents = payload(new CraftInventory(read()).getContents());
+            return api.writeContainer(dimension, block.getX(), block.getY(), block.getZ(),
+                targetState, ALL_SLOTS, force ? 1 : 0, contents);
         }
         var fields = new CompoundTag();
         fields.putByteArray("inventory", payload(new CraftInventory(snapshot).getContents()));
-        return tile.update(force, true, fields);
+        return tile.update(force, true, fields, targetState);
     }
 
     private SimpleContainer read() {

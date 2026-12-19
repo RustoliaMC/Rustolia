@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.entity.EnderPearl;
 import org.bukkit.entity.EntityType;
 import java.util.UUID;
@@ -179,6 +180,8 @@ final class LiveGame extends LiveHost {
     static void attachPlayerMethods(LiveHost host, Player player) {
         var affectsSpawning = new AtomicBoolean(true);
         var packets = new PlayPackets(host.symbols);
+        attachPlayerState(host, player);
+        attachLivingMethods(host, player, packets);
         when(player.getType()).thenReturn(EntityType.PLAYER);
         when(player.getWidth()).thenAnswer(call -> player.getBoundingBox().getWidthX());
         when(player.getHeight()).thenAnswer(call -> player.getBoundingBox().getHeight());
@@ -193,13 +196,11 @@ final class LiveGame extends LiveHost {
             EntityAdapterDefaults.collidesAt(player, call.getArgument(0)));
         when(player.wouldCollideUsing(nullable(org.bukkit.util.BoundingBox.class))).thenAnswer(call ->
             EntityAdapterDefaults.collides(player, call.getArgument(0)));
-        when(player.getBodyYaw()).thenAnswer(call -> player.getLocation().getYaw());
         when(player.getCategory()).thenReturn(org.bukkit.entity.EntityCategory.NONE);
         when(player.isCollidable()).thenReturn(true);
         when(player.getCollidableExemptions()).thenReturn(java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet());
         when(player.getMaximumNoDamageTicks()).thenReturn(20);
         when(player.isGliding()).thenAnswer(call -> player.getPose() == org.bukkit.entity.Pose.FALL_FLYING);
-        when(player.isRiptiding()).thenAnswer(call -> player.getPose() == org.bukkit.entity.Pose.SPIN_ATTACK);
         when(player.getItemInUse()).thenAnswer(call -> player.isHandRaised() ? player.getActiveItem() : null);
         when(player.hasLineOfSight(nullable(org.bukkit.entity.Entity.class))).thenAnswer(call ->
             EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0)));
@@ -261,6 +262,135 @@ final class LiveGame extends LiveHost {
             for (var viewer : viewers) packets.send(viewer.getEntityId(), packet);
             return null;
         }).when(player).broadcastHurtAnimation(nullable(Collection.class));
+    }
+
+    private static void attachPlayerState(LiveHost host, Player player) {
+        var deathScreenScore = new java.util.concurrent.atomic.AtomicInteger();
+        var saturatedRegen = new java.util.concurrent.atomic.AtomicInteger(10);
+        var unsaturatedRegen = new java.util.concurrent.atomic.AtomicInteger(80);
+        var starvation = new java.util.concurrent.atomic.AtomicInteger(80);
+        when(player.getDeathScreenScore()).thenAnswer(call -> deathScreenScore.get());
+        doAnswer(call -> { deathScreenScore.set(call.getArgument(0)); return null; }).when(player).setDeathScreenScore(anyInt());
+        when(player.getSaturatedRegenRate()).thenAnswer(call -> saturatedRegen.get());
+        when(player.getUnsaturatedRegenRate()).thenAnswer(call -> unsaturatedRegen.get());
+        when(player.getStarvationRate()).thenAnswer(call -> starvation.get());
+        doAnswer(call -> setFoodRate(saturatedRegen, call.getArgument(0))).when(player).setSaturatedRegenRate(anyInt());
+        doAnswer(call -> setFoodRate(unsaturatedRegen, call.getArgument(0))).when(player).setUnsaturatedRegenRate(anyInt());
+        doAnswer(call -> breakBlock(host, player, call.getArgument(0))).when(player).breakBlock(nullable(org.bukkit.block.Block.class));
+        doCallRealMethod().when(player).boostElytra(nullable(org.bukkit.inventory.ItemStack.class));
+    }
+
+    private static Void setFoodRate(java.util.concurrent.atomic.AtomicInteger rate, int value) {
+        if (value < 0) throw new IllegalArgumentException("Negative food tick rate");
+        rate.set(value);
+        return null;
+    }
+
+    private static boolean breakBlock(LiveHost host, Player player, org.bukkit.block.Block block) {
+        if (block == null || block.getWorld() != player.getWorld()) {
+            throw new IllegalArgumentException("Block must be in the player's world");
+        }
+        if (!host.ownsEntity(player) || !host.owns(block.getWorld(), block.getX() >> 4, block.getZ() >> 4)) {
+            throw new IllegalStateException("Breaking a block requires the player and block owner");
+        }
+        var before = block.getBlockData();
+        var mode = player.getGameMode();
+        if (before.getMaterial().isAir() || mode == org.bukkit.GameMode.SPECTATOR) return false;
+        var tool = player.getInventory().getItemInMainHand();
+        var event = new org.bukkit.event.block.BlockBreakEvent(block, player);
+        host.manager.callEvent(event);
+        if (event.isCancelled() || !before.equals(block.getBlockData())) return false;
+        if (event.isDropItems() && mode != org.bukkit.GameMode.CREATIVE) return block.breakNaturally(tool);
+        block.setType(Material.AIR, false);
+        return true;
+    }
+
+    private static void attachLivingMethods(LiveHost host, Player player, PlayPackets packets) {
+        org.mockito.stubbing.Answer<Object> shared = call ->
+            EntityAdapterDefaults.living(player, call.getMethod().getName(), call.getArguments());
+        doAnswer(shared).when(player).getTargetEntity(anyInt(), anyBoolean());
+        doCallRealMethod().when(player).getTargetEntity(anyInt());
+        doAnswer(shared).when(player).getTargetEntityInfo(anyInt(), anyBoolean());
+        doCallRealMethod().when(player).getTargetEntityInfo(anyInt());
+        doAnswer(shared).when(player).getTargetBlockInfo(anyInt(),
+            nullable(com.destroystokyo.paper.block.TargetBlockInfo.FluidMode.class));
+        doCallRealMethod().when(player).getTargetBlockInfo(anyInt());
+        doAnswer(shared).when(player).getTargetBlockFace(anyInt(), nullable(org.bukkit.FluidCollisionMode.class));
+        doAnswer(shared).when(player).getTargetBlockFace(anyInt(),
+            nullable(com.destroystokyo.paper.block.TargetBlockInfo.FluidMode.class));
+        doCallRealMethod().when(player).getTargetBlockFace(anyInt());
+        doAnswer(shared).when(player).getLastTwoTargetBlocks(nullable(java.util.Set.class), anyInt());
+        doAnswer(shared).when(player).getMemory(any(org.bukkit.entity.memory.MemoryKey.class));
+        doAnswer(shared).when(player).setMemory(any(org.bukkit.entity.memory.MemoryKey.class), nullable(Object.class));
+        doAnswer(shared).when(player).getForwardsMovement();
+        doAnswer(shared).when(player).getSidewaysMovement();
+        doAnswer(shared).when(player).getUpwardsMovement();
+        doAnswer(shared).when(player).getBodyYaw();
+        doAnswer(shared).when(player).setBodyYaw(anyFloat());
+        doAnswer(shared).when(player).getHurtDirection();
+        doAnswer(shared).when(player).getNoActionTicks();
+        doAnswer(shared).when(player).setNoActionTicks(anyInt());
+        doAnswer(shared).when(player).getShieldBlockingDelay();
+        doAnswer(shared).when(player).setShieldBlockingDelay(anyInt());
+        doAnswer(shared).when(player).getArrowCooldown();
+        doAnswer(shared).when(player).setArrowCooldown(anyInt());
+        doCallRealMethod().when(player).getNextArrowRemoval();
+        doAnswer(shared).when(player).getBeeStingerCooldown();
+        doAnswer(shared).when(player).setBeeStingerCooldown(anyInt());
+        doCallRealMethod().when(player).getNextBeeStingerRemoval();
+        doAnswer(shared).when(player).getCombatTracker();
+        doAnswer(shared).when(player).getWaypointStyle();
+        doAnswer(shared).when(player).setWaypointStyle(nullable(net.kyori.adventure.key.Key.class));
+        doAnswer(shared).when(player).getWaypointColor();
+        doAnswer(shared).when(player).setWaypointColor(nullable(org.bukkit.Color.class));
+        doAnswer(shared).when(player).isClimbing();
+        doAnswer(shared).when(player).isJumping();
+        doAnswer(shared).when(player).setJumping(anyBoolean());
+        doAnswer(shared).when(player).canBreatheUnderwater();
+        doAnswer(shared).when(player).canUseEquipmentSlot(any(EquipmentSlot.class));
+        doAnswer(shared).when(player).getDeathSound();
+        doAnswer(shared).when(player).getHurtSound();
+        doAnswer(shared).when(player).getHurtSound(nullable(org.bukkit.damage.DamageSource.class));
+        doAnswer(shared).when(player).getEatingSound(any(org.bukkit.inventory.ItemStack.class));
+        doAnswer(shared).when(player).getDrinkingSound(any(org.bukkit.inventory.ItemStack.class));
+        doAnswer(shared).when(player).getFallDamageSound(anyInt());
+        doAnswer(shared).when(player).getFallDamageSoundBig();
+        doAnswer(shared).when(player).getFallDamageSoundSmall();
+        doAnswer(shared).when(player).getSoundVolume();
+        doAnswer(shared).when(player).getSoundPitch();
+        doAnswer(shared).when(player).damageItemStack(any(org.bukkit.inventory.ItemStack.class), anyInt());
+        doAnswer(shared).when(player).damageItemStack(any(EquipmentSlot.class), anyInt());
+        doAnswer(call -> {
+            org.bukkit.entity.Entity target = call.getArgument(0);
+            if (target == player || target.getWorld() != player.getWorld()
+                    || !(target instanceof org.bukkit.entity.Damageable damageable)) return null;
+            if (!host.ownsEntity(player) || !host.ownsEntity(target)) {
+                throw new IllegalStateException("Attacking requires the player and target owner");
+            }
+            float strength = player.getCooledAttackStrength(0.5F);
+            if (!AttackEvents.attack(host, player, target, strength).equals("cancel")) {
+                double damage = EntityAdapterDefaults.attackDamage(player) * (0.2 + 0.8 * strength * strength);
+                if (damage > 0) damageable.damage(damage, player);
+            }
+            return null;
+        }).when(player).attack(any(org.bukkit.entity.Entity.class));
+        doAnswer(shared).when(player).knockback(anyDouble(), anyDouble(), anyDouble());
+        doAnswer(call -> {
+            broadcastSlotBreak(packets, player, call.getArgument(0), player.getWorld().getPlayers());
+            return null;
+        }).when(player).broadcastSlotBreak(any(EquipmentSlot.class));
+        doAnswer(call -> {
+            broadcastSlotBreak(packets, player, call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(player).broadcastSlotBreak(any(EquipmentSlot.class), anyCollection());
+    }
+
+    private static void broadcastSlotBreak(PlayPackets packets, Player player, EquipmentSlot slot, Collection<Player> viewers) {
+        if (viewers.isEmpty() || !(player instanceof org.bukkit.craftbukkit.entity.CraftPlayer craft)) return;
+        byte type = net.minecraft.world.entity.LivingEntity.entityEventForEquipmentBreak(
+            org.bukkit.craftbukkit.CraftEquipmentSlot.getNMS(slot));
+        var packet = new net.minecraft.network.protocol.game.ClientboundEntityEventPacket(craft.getHandle(), type);
+        for (var viewer : viewers) packets.send(viewer.getEntityId(), packet);
     }
 
     private static double attackSpeed(Player player) {

@@ -64,7 +64,7 @@ final class FallingEvents {
                 copy.setPitch(at.getPitch());
                 yield copy.set(x, y, z);
             }
-            default -> EntityAdapterDefaults.read(proxy, method);
+            default -> EntityAdapterDefaults.read(proxy, method, args);
         };
         if (start != null) return RustWorld.adapter(FallingBlock.class, access);
         // CraftEventFactory requires a CraftEntity from the source handle.
