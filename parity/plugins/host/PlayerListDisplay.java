@@ -33,7 +33,7 @@ final class PlayerListDisplay {
     void attach(Player player) {
         var original = Component.text(player.getName());
         displayName = new DisplayName(original, null);
-        var legacy = LegacyComponentSerializer.legacySection();
+        var legacy = ChatEvents.LEGACY;
         doAnswer(c -> displayName.component()).when(player).displayName();
         doAnswer(c -> {
             var current = displayName;

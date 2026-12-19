@@ -8,7 +8,7 @@ use crate::protocol::chat::{
 use std::collections::HashMap;
 
 /// Called on the sender's connection worker, outside the roster lock and
-/// region owner. Return (recipient entity ID, plain rendered text) pairs.
+/// region owner. Return (recipient entity ID, rendered message) pairs.
 /// Returning no deliveries cancels this chat message.
 pub type ChatEvents = Arc<dyn Fn(i32, &str) -> Vec<(i32, String)> + Send + Sync>;
 
@@ -354,7 +354,14 @@ impl Session<'_> {
                     let rendered = callback(self.slot.id, text);
                     let bound = bound(self.registry, None, &name, None)?;
                     for (target, text) in rendered {
-                        if text.len() > 8192 {
+                        let limit = if text.starts_with(PlayerEntities::CHAT_NBT_PREFIX)
+                            || text.starts_with(PlayerEntities::CHAT_COMPONENT_PREFIX)
+                        {
+                            PlayerEntities::MAX_ENCODED_CHAT_BYTES
+                        } else {
+                            8192
+                        };
+                        if text.len() > limit {
                             continue;
                         }
                         let unsigned = Tag::String(text.into());

@@ -1,6 +1,7 @@
 import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler;
+import io.papermc.paper.adventure.PaperAdventure;
 import io.papermc.paper.datapack.PaperDatapackManager;
 import io.papermc.paper.math.Position;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
@@ -110,6 +111,7 @@ import org.bukkit.craftbukkit.map.CraftMapView;
 import org.bukkit.craftbukkit.structure.CraftStructureManager;
 import org.bukkit.craftbukkit.util.CraftIconCache;
 import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.util.CraftChatMessage;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftServerLinks;
 import org.bukkit.craftbukkit.CraftWorld;
@@ -193,11 +195,11 @@ public final class PluginProbe {
             @Override public void restart() { server.shutdown(); }
 
             @Override public void broadcast(BaseComponent component) {
-                server.broadcast(LegacyComponentSerializer.legacySection().deserialize(component.toLegacyText()));
+                server.broadcast(PaperAdventure.asAdventure(CraftChatMessage.bungeeToVanilla(new BaseComponent[] { component })));
             }
 
             @Override public void broadcast(BaseComponent... components) {
-                server.broadcast(LegacyComponentSerializer.legacySection().deserialize(BaseComponent.toLegacyText(components)));
+                server.broadcast(PaperAdventure.asAdventure(CraftChatMessage.bungeeToVanilla(components)));
             }
         };
         bindField(CraftServer.class, server, "spigot", spigot);

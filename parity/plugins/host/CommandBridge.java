@@ -34,7 +34,6 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.md_5.bungee.api.ChatMessageType;
 import net.md_5.bungee.api.chat.BaseComponent;
@@ -613,7 +612,7 @@ final class CommandBridge {
     }
 
     @SuppressWarnings("deprecation")
-    private List<ChatEvents.Delivery> chat(Player player, String text) {
+    List<ChatEvents.Delivery> chat(Player player, String text) {
         if (!PaperExtraEvents.listening(PlayerChatEvent.getHandlerList())
                 && !PaperExtraEvents.listening(ChatEvent.getHandlerList())) {
             return ChatEvents.dispatch(host, player, text);
@@ -671,7 +670,7 @@ final class CommandBridge {
     private void legacyChat(AsyncChatEvent async) {
         if (!PaperExtraEvents.listening(PlayerChatEvent.getHandlerList())) return;
         onChatOwner(() -> {
-            var serializer = LegacyComponentSerializer.legacySection();
+            var serializer = ChatEvents.LEGACY;
             var initial = serializer.serialize(async.message());
             var recipients = new LinkedHashSet<>(host.onlinePlayers());
             var event = PaperExtraEvents.playerChat(host.manager, async.getPlayer(), initial, DEFAULT_CHAT_FORMAT,
@@ -1388,7 +1387,7 @@ final class CommandBridge {
             if (action == 4) {
                 for (var delivery : chat(player, input(length))) {
                     line(Integer.toString(delivery.recipient()));
-                    line(delivery.text());
+                    line(delivery.encoded());
                 }
                 return 1;
             }

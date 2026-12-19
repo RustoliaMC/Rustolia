@@ -279,7 +279,9 @@ final class LiveGame extends LiveHost {
             } else {
                 CompletableFuture.runAsync(() -> {
                     for (var delivery : ChatEvents.dispatch(host, player, text)) {
-                        host.api.playerSendMessage(delivery.recipient(), delivery.text());
+                        var recipient = host.onlinePlayers().stream()
+                            .filter(viewer -> viewer.getEntityId() == delivery.recipient()).findFirst().orElse(null);
+                        if (recipient != null) recipient.sendMessage(delivery.component());
                     }
                 }).exceptionally(error -> {
                     Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Plugin chat failed", error);
