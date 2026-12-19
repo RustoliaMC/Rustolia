@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Virtual channel design adapted from PatchBukkit (https://github.com/Pumpkin-MC/PatchBukkit).
 
+import com.mojang.authlib.GameProfile;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelFuture;
@@ -24,10 +25,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import net.minecraft.SharedConstants;
 import net.minecraft.network.Connection;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.UnconfiguredPipelineHandler;
+import net.minecraft.network.Utf8String;
+import net.minecraft.network.VarInt;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -43,6 +47,7 @@ import static org.mockito.Mockito.*;
 
 final class VirtualChannelManager implements AutoCloseable {
     private static final int MAX_PACKET = 1024 * 1024;
+    private static final String LOGIN_SINK = "rustolia_login_sink";
     private final ServerConnectionListener listener;
     private final EmbeddedChannel serverChannel;
     private final DefaultEventLoop loop = new DefaultEventLoop(
@@ -72,7 +77,7 @@ final class VirtualChannelManager implements AutoCloseable {
         var serverField = net.minecraft.server.MinecraftServer.class.getDeclaredField("SERVER");
         serverField.setAccessible(true);
         serverField.set(null, server);
-        when(server.getConnection()).thenCallRealMethod();
+        doCallRealMethod().when(server).getConnection();
         listener = server.getConnection();
         var connectionField = net.minecraft.server.MinecraftServer.class.getDeclaredField("connection");
         connectionField.setAccessible(true);
@@ -93,14 +98,18 @@ final class VirtualChannelManager implements AutoCloseable {
         int id = player.getEntityId();
         var channel = new VirtualPlayerChannel(serverChannel, remote, packet -> send(id, packet));
         var handle = player.getHandle();
-        when(handle.getTextFilter()).thenReturn(TextFilter.DUMMY);
+        doReturn(TextFilter.DUMMY).when(handle).getTextFilter();
         boolean transferred = player.isTransferred();
         loop.submit(() -> {
             var connection = new Connection(PacketFlow.SERVERBOUND);
             var pipeline = channel.pipeline();
-            configure(pipeline, connection);
-            loop.register(channel).syncUninterruptibly();
             try {
+                configure(pipeline, connection);
+                channel.monitor(active -> enable(id, active));
+                // Packet plugins must install their initializers before channelRegistered fires.
+                serverChannel.writeInbound(channel);
+                loop.register(channel).syncUninterruptibly();
+                ChannelInitializeListenerHolder.callListeners(channel);
                 var server = listener.getServer();
                 var game = new ServerGamePacketListenerImpl(server, connection, handle,
                     CommonListenerCookie.createInitial(handle.getGameProfile(), transferred));
@@ -110,20 +119,62 @@ final class VirtualChannelManager implements AutoCloseable {
                     @Override public boolean canUseCommandBlocks() { return false; }
                 }), game);
                 connection.setupOutboundProtocol(GameProtocols.CLIENTBOUND_TEMPLATE.bind(registries));
+                if (channel.hasCustomHandlers()) {
+                    int protocolVersion = player.getProtocolVersion();
+                    if (protocolVersion <= 0) protocolVersion = SharedConstants.getProtocolVersion();
+                    simulateLoginLifecycle(channel, handle.getGameProfile(), protocolVersion);
+                }
                 listener.getConnections().add(connection);
                 channel.closeFuture().addListener(ignored -> listener.getConnections().remove(connection));
-                channel.monitor(active -> enable(id, active));
                 players.put(id, channel);
                 channel.closeFuture().addListener(ignored -> players.remove(id, channel));
-                // The Rust session is already in play when the owner publishes the join.
-                serverChannel.writeInbound(channel);
-                ChannelInitializeListenerHolder.callListeners(channel);
                 channel.refresh(active -> enable(id, active));
             } catch (Throwable failure) {
-                channel.close();
+                if (channel.isRegistered()) channel.close();
+                else channel.unsafe().closeForcibly();
                 throw failure;
             }
         }).syncUninterruptibly();
+    }
+
+    private static void simulateLoginLifecycle(VirtualPlayerChannel channel, GameProfile profile, int protocolVersion) {
+        // Rust has already completed login. Replay the transitions for packet plugins only.
+        var pipeline = channel.pipeline();
+        channel.setSuppressOutbound(true);
+        try {
+            String before = pipeline.context(HandlerNames.DECODER) != null
+                ? HandlerNames.DECODER : HandlerNames.PACKET_HANDLER;
+            pipeline.addBefore(before, LOGIN_SINK, new ChannelInboundHandlerAdapter() {
+                @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
+                    ReferenceCountUtil.release(message);
+                }
+            });
+
+            var handshake = VarInt.write(channel.alloc().buffer(), 0x00);
+            VarInt.write(handshake, protocolVersion);
+            Utf8String.write(handshake, "127.0.0.1", 255);
+            handshake.writeShort(25565);
+            VarInt.write(handshake, 2); // Login intention
+            pipeline.fireChannelRead(handshake);
+
+            var loginSuccess = VarInt.write(channel.alloc().buffer(), 0x02);
+            loginSuccess.writeLong(profile.id().getMostSignificantBits());
+            loginSuccess.writeLong(profile.id().getLeastSignificantBits());
+            Utf8String.write(loginSuccess, profile.name(), 16);
+            VarInt.write(loginSuccess, 0); // Profile properties
+            loginSuccess.writeLong(0L).writeLong(0L); // Session UUID
+            channel.writeAndFlush(loginSuccess);
+
+            pipeline.fireChannelRead(VarInt.write(channel.alloc().buffer(1), 0x03)); // Login acknowledged
+            channel.writeAndFlush(VarInt.write(channel.alloc().buffer(1), 0x03)); // Finish configuration
+            pipeline.fireChannelRead(VarInt.write(channel.alloc().buffer(1), 0x03)); // Configuration acknowledged
+        } finally {
+            try {
+                if (pipeline.context(LOGIN_SINK) != null) pipeline.remove(LOGIN_SINK);
+            } finally {
+                channel.setSuppressOutbound(false);
+            }
+        }
     }
 
     private static void configure(ChannelPipeline pipeline, Connection connection) {
@@ -149,7 +200,8 @@ final class VirtualChannelManager implements AutoCloseable {
 
     private void enable(int id, boolean active) {
         try {
-            int ignored = (int) setInterceptor.invokeExact(id, active ? callback : MemorySegment.NULL);
+            MemorySegment target = active ? callback : MemorySegment.NULL;
+            int ignored = (int) setInterceptor.invokeExact(id, target);
         } catch (Throwable failure) {
             Logger.getLogger("Rustolia").log(Level.WARNING, "Virtual packet interception registration failed", failure);
         }

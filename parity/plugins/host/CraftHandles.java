@@ -55,7 +55,9 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.ChatVisiblity;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
@@ -79,6 +81,7 @@ import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.craftbukkit.metadata.BlockMetadataStore;
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer;
 import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry;
@@ -138,6 +141,24 @@ final class CraftHandles {
         doAnswer(call -> player.getWorld() instanceof CraftWorld world ? world.getHandle() : null)
             .when(handle).level();
         doReturn(handle).when(player).getHandle();
+        doAnswer(call -> {
+            EquipmentSlot slot = call.getArgument(0);
+            if (slot == null) return ItemStack.EMPTY;
+            var inventory = player.getInventory();
+            if (inventory == null) return ItemStack.EMPTY;
+            var item = switch (slot) {
+                case MAINHAND -> inventory.getItemInMainHand();
+                case OFFHAND -> inventory.getItemInOffHand();
+                case HEAD -> inventory.getHelmet();
+                case CHEST -> inventory.getChestplate();
+                case LEGS -> inventory.getLeggings();
+                case FEET -> inventory.getBoots();
+                default -> null;
+            };
+            return item == null ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(item);
+        }).when(handle).getItemBySlot(nullable(EquipmentSlot.class));
+        doAnswer(call -> handle.getItemBySlot(EquipmentSlot.MAINHAND)).when(handle).getMainHandItem();
+        doAnswer(call -> handle.getItemBySlot(EquipmentSlot.OFFHAND)).when(handle).getOffhandItem();
         doReturn(server).when(player).getServer();
         doReturn(id).when(player).getEntityId();
         doReturn(profile.name()).when(player).getName();
