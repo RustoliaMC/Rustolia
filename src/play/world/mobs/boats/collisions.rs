@@ -4,6 +4,17 @@ use super::*;
 use crate::physics::sin_cos_degrees;
 use crate::play::{VehicleAction, VehicleEvent, VehicleSnapshot};
 
+const MAX_VEHICLE_COLLISIONS: usize = 8; // Paper max-entity-collisions default
+const MAX_CART_PUSH_SPEED: f64 = 50.;
+
+fn clamp_vehicle_motion(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-MAX_CART_PUSH_SPEED, MAX_CART_PUSH_SPEED)
+    } else {
+        0.
+    }
+}
+
 impl Boat {
     pub(in crate::play::world) fn snapshot(&self) -> VehicleSnapshot {
         VehicleSnapshot {
@@ -35,7 +46,7 @@ impl Boat {
                 let push = delta / len * (1. / len).min(1.) * f64::from(0.05f32);
                 velocity[axis] -= push;
                 if !self.occupied() {
-                    self.pose.motion[axis] += push;
+                    self.pose.motion[axis] = clamp_vehicle_motion(self.pose.motion[axis] + push);
                 }
             }
         }
@@ -74,17 +85,17 @@ impl Boat {
             // Furnace carts have priority even if they are out of fuel.
             match (self.engine.is_some(), other.engine.is_some()) {
                 (true, false) => {
-                    *b = *b * 0.2 + (*a + push);
-                    *a *= 0.95;
+                    *b = clamp_vehicle_motion(*b * 0.2 + (*a + push));
+                    *a = clamp_vehicle_motion(*a * 0.95);
                 }
                 (false, true) => {
-                    *a = *a * 0.2 + (*b - push);
-                    *b *= 0.95;
+                    *a = clamp_vehicle_motion(*a * 0.2 + (*b - push));
+                    *b = clamp_vehicle_motion(*b * 0.95);
                 }
                 _ => {
                     let average = (*a + *b) / 2.;
-                    *a = *a * 0.2 + (average - push);
-                    *b = *b * 0.2 + (average + push);
+                    *a = clamp_vehicle_motion(*a * 0.2 + (average - push));
+                    *b = clamp_vehicle_motion(*b * 0.2 + (average + push));
                 }
             }
         }
@@ -158,6 +169,7 @@ impl Simulation {
         );
         let mut index = HashMap::<ChunkPos, Vec<usize>>::new();
         let mut rules = Vec::with_capacity(vehicles.len());
+        let mut vehicle_hits = vec![0usize; vehicles.len()];
         for (i, cart) in vehicles.iter().enumerate() {
             index.entry(cart.pose.chunk()).or_default().push(i);
             rules.push(if teams.all().is_empty() {
@@ -264,14 +276,18 @@ impl Simulation {
                 }
             }
             let center = old.chunk();
-            for dz in -1..=1 {
+            'vehicle_scan: for dz in -1..=1 {
                 for dx in -1..=1 {
                     let key = ChunkPos::new(center.x + dx, center.z + dz);
                     let Some(indices) = index.get(&key) else {
                         continue;
                     };
                     for &j in indices {
+                        if vehicle_hits[i] >= MAX_VEHICLE_COLLISIONS {
+                            break 'vehicle_scan;
+                        }
                         if i == j
+                            || vehicle_hits[j] >= MAX_VEHICLE_COLLISIONS
                             || (j < i && starts[j].is_none())
                             || !nearby.intersects_entity(&vehicles[j].body())
                         {
@@ -288,6 +304,8 @@ impl Simulation {
                         {
                             continue;
                         }
+                        vehicle_hits[i] += 1;
+                        vehicle_hits[j] += 1;
                         let [source, target] = vehicles.get_disjoint_mut([i, j]).unwrap();
                         if !rail {
                             if (!target.is_cart() || target.pose.pos[1] <= source.pose.pos[1])
@@ -340,5 +358,75 @@ impl Simulation {
             player.publish();
         }
         Ok(starts)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_cart(id: i32, pos: [f64; 3], motion: [f64; 3], yaw: f32) -> Boat {
+        let mut boat = Boat::new(
+            id,
+            [id as u8; 16],
+            Boat::TNT_CART,
+            EntityPose {
+                pos,
+                motion,
+                rotation: [yaw, 0.],
+                grounded: true,
+            },
+        );
+        boat.ticks = 1;
+        boat
+    }
+
+    #[test]
+    fn stacked_minecart_collisions_stay_finite_and_bounded() {
+        let mut carts: Vec<Boat> = (0..49)
+            .map(|i| {
+                let pos = match i {
+                    2 => [5051.69, 64.0, -13795.52],
+                    4 => [5051.5, 64.0, -13795.465],
+                    11 => [5051.69, 64.0, -13795.408],
+                    _ => [5051.49, 64.0, -13795.3],
+                };
+                test_cart(i + 1, pos, [-0.05, 0.0, 0.05], -45.0)
+            })
+            .collect();
+
+        for _tick in 0..500 {
+            for i in 0..carts.len() {
+                for j in 0..carts.len() {
+                    if i == j {
+                        continue;
+                    }
+                    let [source, target] = carts.get_disjoint_mut([i, j]).unwrap();
+                    target.push_cart(source);
+                }
+            }
+            for cart in &carts {
+                cart.pose.validate().expect("minecart pose must stay finite");
+                for axis in [0, 2] {
+                    assert!(
+                        cart.pose.motion[axis].abs() <= MAX_CART_PUSH_SPEED,
+                        "velocity exceeded bound: {:?}",
+                        cart.pose.motion
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_minecart_push_matches_vanilla_formula() {
+        let mut a = test_cart(1, [0.0, 64.0, 0.0], [0.4, 0.0, 0.0], 0.0);
+        let mut b = test_cart(2, [0.5, 64.0, 0.0], [0.0, 0.0, 0.0], 0.0);
+        let (_, impulse) = radial(a.pose.pos, b.pose.pos).unwrap();
+        a.push_cart(&mut b);
+        assert!((a.pose.motion[0] - (0.4 * 0.2 + (0.2 - impulse[0]))).abs() < 1e-12);
+        assert!((b.pose.motion[0] - (0.2 + impulse[0])).abs() < 1e-12);
+        assert_eq!(a.pose.motion[2], 0.0);
+        assert_eq!(b.pose.motion[2], 0.0);
     }
 }

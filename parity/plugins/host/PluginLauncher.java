@@ -651,7 +651,7 @@ public final class PluginLauncher extends LiveHost {
     }
 
     private static void writeCrashLog(Throwable error) {
-        var logs = Path.of("logs");
+        var logs = PluginLibraries.serverRoot().resolve("logs");
         if (!java.nio.file.Files.isDirectory(logs)) return;
         var out = new java.io.StringWriter();
         out.write("[" + java.time.Instant.now() + "] RUSTOLIA FAILED " + error + System.lineSeparator());

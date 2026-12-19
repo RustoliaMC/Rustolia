@@ -433,10 +433,12 @@ impl Boat {
         if let Some(next) = Track::at(terrain, registry, self.pose.pos)? {
             let y = next.project(self.pose.pos)[1];
             let speed = horizontal(*v);
-            if speed > 0. {
+            if speed > 1e-7 {
                 let change = (speed + (old_y - y) * 0.05) / speed;
-                v[0] *= change;
-                v[2] *= change;
+                if change.is_finite() {
+                    v[0] *= change;
+                    v[2] *= change;
+                }
             }
             self.pose.pos[1] = y;
         }
