@@ -430,7 +430,11 @@ impl Simulation {
         };
         let id = match contact {
             Hit::Block([x, y, z], _) => {
-                let cell = &chunks[&ChunkPos::new(x >> 4, z >> 4)];
+                let Some(cell) = chunks.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+                    shot.hit = None;
+                    shot.arrow_drag();
+                    return Ok(None);
+                };
                 let chunk = cell.chunk.read().unwrap().clone();
                 if let Some(block) = chunk.block(x, y, z) {
                     let rod = *block.name() == "minecraft:lightning_rod";
@@ -443,7 +447,7 @@ impl Simulation {
                 return Ok(None);
             }
             Hit::Entity(id) => id,
-            Hit::Fuse => unreachable!(),
+            Hit::Fuse => return Ok(None),
         };
         // A trident stops looking for entity contacts after its first hit,
         // even on blocked damage. It continues moving and can lodge in terrain.
@@ -543,13 +547,14 @@ impl Simulation {
                 mob.ignite(100);
             }
             if hit.knockback > 0 {
-                let length = (x * x + z * z).sqrt();
-                if length >= 1e-5 {
+                let length = x.hypot(z);
+                if length.is_finite() && length >= 1e-5 {
                     let force = f64::from(hit.knockback) * 0.6 * mob.knockback_scale();
                     if force > 0. {
-                        mob.pose.motion[0] += x / length * force;
-                        mob.pose.motion[1] += 0.1;
-                        mob.pose.motion[2] += z / length * force;
+                        crate::drops::motion::push(
+                            &mut mob.pose.motion,
+                            [x / length * force, 0.1, z / length * force],
+                        );
                     }
                 }
             }

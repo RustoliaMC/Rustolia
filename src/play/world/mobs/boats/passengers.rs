@@ -1,5 +1,6 @@
 //! Minecart and boat automatic pickup. Keep only collision and seat data
 //! while callbacks run, then apply the changes to owner-local residents.
+use super::collisions::MAX_VEHICLE_COLLISIONS;
 use super::*;
 use crate::play::{HitMob, RideAction, VehicleAction};
 
@@ -68,6 +69,7 @@ struct Rider {
     cart: Option<i32>,
     can_board: bool,
     changed: bool,
+    collisions: usize,
 }
 
 impl Rider {
@@ -152,6 +154,8 @@ impl Riders {
                         cart: mob.brain.cart,
                         can_board: mob.brain.boarding_cooldown == 0,
                         changed: false,
+                        collisions: mob.brain.collisions.clamp(0, MAX_VEHICLE_COLLISIONS as i32)
+                            as usize,
                     },
                 );
             }
@@ -170,18 +174,27 @@ impl Riders {
         boat: &mut Boat,
         area: CollisionBox,
         allowed: impl Fn([u8; 16]) -> bool,
+        collisions: &mut usize,
     ) {
         for id in neighbors(boat.pose.chunk())
             .filter_map(|k| self.nearby.get(&k))
             .flatten()
         {
-            let rider = self.actors.get_mut(id).unwrap();
-            if rider.cart.is_some()
+            if *collisions == MAX_VEHICLE_COLLISIONS {
+                break;
+            }
+            let Some(rider) = self.actors.get_mut(id) else {
+                continue;
+            };
+            if rider.collisions == MAX_VEHICLE_COLLISIONS
+                || rider.cart.is_some()
                 || !area.intersects_entity(&rider.bounds)
                 || !allowed(rider.mob.uuid)
             {
                 continue;
             }
+            *collisions += 1;
+            rider.collisions += 1;
             // EntityTypeTags.CANNOT_BE_PUSHED_ONTO_BOATS. Unlike a fast
             // minecart, boarding a boat precedes any push collision event.
             let excluded = matches!(
@@ -231,17 +244,28 @@ impl Riders {
         cart: &mut Boat,
         area: CollisionBox,
         allowed: impl Fn([u8; 16]) -> bool,
+        collisions: &mut usize,
     ) {
         for id in neighbors(cart.pose.chunk())
             .filter_map(|k| self.nearby.get(&k))
             .flatten()
         {
-            let m = self.actors.get_mut(id).unwrap();
-            if m.cart.is_some()
+            if *collisions == MAX_VEHICLE_COLLISIONS {
+                break;
+            }
+            let Some(m) = self.actors.get_mut(id) else {
+                continue;
+            };
+            if m.collisions == MAX_VEHICLE_COLLISIONS
+                || m.cart.is_some()
                 || !area.intersects_entity(&m.bounds)
                 || !allowed(m.mob.uuid)
-                || !sim.cart_event(terrain, cart, || m.action(None, false))
             {
+                continue;
+            }
+            *collisions += 1;
+            m.collisions += 1;
+            if !sim.cart_event(terrain, cart, || m.action(None, false)) {
                 continue;
             }
             if cart.occupied() || m.kind == Kind::IronGolem {
@@ -281,7 +305,9 @@ impl Riders {
         let paired = cart.rear_occupant.is_some();
         let mut snapshots = [None, None];
         for (index, (id, _)) in cart.mob_seats().enumerate() {
-            let rider = self.actors.get_mut(id).unwrap();
+            let Some(rider) = self.actors.get_mut(id) else {
+                continue;
+            };
             let pos = if paired {
                 let offset = if index == 0 { 0.2 } else { -0.6 };
                 cart.seat_pos(offset + if rider.kind.farm_animal() { 0.2 } else { 0. })

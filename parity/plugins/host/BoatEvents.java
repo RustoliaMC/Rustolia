@@ -364,40 +364,7 @@ final class BoatEvents {
             case "getWoodType" -> CraftBoat.getTreeSpecies(holder.value());
             case "isValid", "isInWorld" -> placed && owns(proxy);
             case "isDead" -> false;
-            case "getTicksLived" -> 1;
             case "getFireTicks" -> fire;
-            case "getMaxFireTicks" -> 20;
-            case "isVisualFire" -> false;
-            case "getFreezeTicks" -> 0;
-            case "getMaxFreezeTicks" -> 140;
-            case "isFrozen" -> false;
-            case "getFallDistance" -> 0.0F;
-            case "isOnGround" -> false;
-            case "isSilent" -> false;
-            case "hasGravity" -> true;
-            case "isInvulnerable" -> false;
-            case "isGlowing" -> false;
-            case "isCustomNameVisible" -> false;
-            case "getCustomName", "customName" -> null;
-            case "getName" -> type.name();
-            case "getScoreboardTags" -> java.util.Set.of();
-            case "getChunk" -> at.getChunk();
-            case "getServer" -> org.bukkit.Bukkit.getServer();
-            case "getFacing" -> CraftBlock.notchToBlockFace(Direction.fromYRot(at.getYaw()));
-            case "getPose" -> org.bukkit.entity.Pose.STANDING;
-            case "getVehicle" -> null;
-            case "isInsideVehicle" -> false;
-            case "isPersistent" -> true;
-            case "fromMobSpawner" -> false;
-            case "getOrigin" -> null;
-            case "getMetadata" -> List.of();
-            case "hasMetadata" -> false;
-            case "getPortalCooldown" -> 0;
-            case "isSneaking", "isSprinting", "isSwimming", "isInWater", "isUnderWater",
-                "isInLava", "isInRain", "isInBubbleColumn" -> false;
-            case "getLastDamageCause" -> null;
-            case "getFuseTicks" -> -1;
-            case "isIgnited" -> false;
             case "isLeashed" -> leashed;
             case "getLeashHolder" -> {
                 if (leashHolder == null) throw new IllegalStateException("Leash holder unavailable");
@@ -421,7 +388,7 @@ final class BoatEvents {
                 target.setPitch(at.getPitch());
                 yield target.set(at.getX(), at.getY(), at.getZ());
             }
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         });
     }
 }

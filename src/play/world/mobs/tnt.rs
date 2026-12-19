@@ -83,8 +83,8 @@ impl Primed {
         };
         let body = self.body();
         let start = self.pose.pos;
-        let mut velocity = self.pose.motion;
-        velocity[1] -= 0.04;
+        let mut velocity = crate::drops::motion::bounded_motion(self.pose.motion);
+        velocity[1] = (velocity[1] - 0.04).max(-crate::drops::motion::MAX_COMPONENT);
         if move_guard::blocked(sim.guard_velocity(), start, velocity, |min, max| {
             live.owns_area(min, max)
         }) {
@@ -135,7 +135,7 @@ impl Primed {
                 velocity = water.push(velocity, false, sim.dimension.water_evaporates());
             }
         }
-        self.pose.motion = velocity;
+        self.pose.motion = crate::drops::motion::bounded_motion(velocity);
         Ok(())
     }
 }
@@ -300,6 +300,7 @@ impl Simulation {
                         .map(|(&p, l)| (p, l.chunk.read().unwrap().clone())),
                 );
             }
+            t.pose.motion = crate::drops::motion::bounded_motion(t.pose.motion);
             let start = t.pose.pos;
             t.move_tick(self, chunks, settings, live, &terrain, &lids)?;
             let removed = self.outside_world(t.pose.pos[1]) || t.pose.validate().is_err();
@@ -317,7 +318,7 @@ impl Simulation {
                 || settings
                     .height_limit
                     .is_some_and(|y| t.pose.pos[1] > f64::from(y));
-            t.fuse -= 1;
+            t.fuse = t.fuse.saturating_sub(1);
             {
                 let _publication = self.rewards.read().unwrap();
                 let mut all = self.tnt.lock().unwrap();
@@ -369,9 +370,12 @@ impl Simulation {
                 .unwrap_or(-1);
             let source = t.source(player);
             let pos = t.pose.pos.map(|n| n.floor() as i32);
+            let Some(data) = terrain.get(&t.pose.chunk()) else {
+                continue;
+            };
             let Some((radius, fire)) = self
-                .tnt_event(&terrain[&t.pose.chunk()], pos, TntAction::Prime(source))
-                .filter(|(r, _)| (0.0..=16.).contains(r))
+                .tnt_event(data, pos, TntAction::Prime(source))
+                .filter(|(r, _)| (0.0..=farming::blast::MAX_RADIUS).contains(r))
             else {
                 continue;
             };

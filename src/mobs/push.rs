@@ -3,7 +3,8 @@ use super::{Kind, Mob};
 use crate::config::EntityCollisionMode;
 use crate::region::ChunkPos;
 use crate::registry::CollisionBox;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Bound::{Excluded, Unbounded};
 
 const LIMIT: i32 = 8; // Paper maxEntityCollisions
 
@@ -17,7 +18,7 @@ fn push(source: &mut Mob, other: &mut Mob) {
     let dx = source.pose.pos[0] - other.pose.pos[0];
     let dz = source.pose.pos[2] - other.pose.pos[2];
     let distance = dx.abs().max(dz.abs());
-    if distance < f64::from(0.01f32) {
+    if !dx.is_finite() || !dz.is_finite() || distance < f64::from(0.01f32) {
         return;
     }
     let root = distance.sqrt();
@@ -33,10 +34,12 @@ fn push(source: &mut Mob, other: &mut Mob) {
     for (axis, delta) in [(0, dx), (2, dz)] {
         let impulse = delta / root * power * f64::from(0.05f32);
         if source_moves {
-            source.pose.motion[axis] += impulse;
+            source.pose.motion[axis] =
+                crate::drops::motion::finite_or_zero(source.pose.motion[axis]) + impulse;
         }
         if other_moves {
-            other.pose.motion[axis] -= impulse;
+            other.pose.motion[axis] =
+                crate::drops::motion::finite_or_zero(other.pose.motion[axis]) - impulse;
         }
     }
 }
@@ -64,6 +67,9 @@ pub(crate) fn push_groups(
     other_overlaps: impl Fn(ChunkPos, CollisionBox, usize) -> usize,
     mut crammed: impl FnMut(&mut Mob, u32) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    for mob in groups.values_mut().flatten() {
+        mob.brain.collisions = 0;
+    }
     if mode != EntityCollisionMode::Vanilla {
         return Ok(());
     }
@@ -107,22 +113,24 @@ pub(crate) fn push_groups(
     } else {
         3.
     };
-    let mut dense = HashMap::<_, Vec<usize>>::new();
+    let mut dense = HashMap::<_, BTreeSet<usize>>::new();
     for bin in bins.values().filter(|bin| bin.len() > LIMIT as usize) {
         for &i in bin {
             dense
                 .entry(cell(mobs[i].pose.pos, subdivisions))
                 .or_default()
-                .push(i);
+                .insert(i);
         }
     }
+    dense.retain(|_, occupants| occupants.len() > LIMIT as usize);
+    let mut available: HashMap<_, BTreeSet<_>> = bins
+        .iter()
+        .map(|(&key, indices)| (key, indices.iter().copied().collect()))
+        .collect();
     let limit = cramming_limit(max_cramming);
     let pushable: Vec<_> = mobs.iter().map(|mob| !mob.invulnerable).collect();
     for i in 0..mobs.len() {
         let pos = mobs[i].pose.pos;
-        let packed = dense
-            .get(&cell(pos, subdivisions))
-            .filter(|v| v.len() > LIMIT as usize);
         // A 1.4-wide spider can touch another body two bins away.
         let span = |axis: usize| {
             (bounds[i].min[axis] - max_radius).floor() as i32
@@ -153,27 +161,57 @@ pub(crate) fn push_groups(
                 }
             }
         }
-        let nearby = adjacent.filter_map(|key| bins.get(&key));
-        let candidates = packed
-            .into_iter()
-            .chain(nearby.take_while(|_| packed.is_none()));
-        let mut started = false;
-        for &j in candidates.flatten() {
-            if i == j || !bounds[i].intersects_entity(&bounds[j]) {
+        if mobs[i].brain.collisions >= LIMIT {
+            continue;
+        }
+        let packed_key = cell(pos, subdivisions);
+        let packed = dense.contains_key(&packed_key);
+        let cells = std::iter::once(packed_key)
+            .filter(|_| packed)
+            .chain(adjacent.filter(|_| !packed));
+        for key in cells {
+            let mut next = if packed {
+                &dense[&key]
+            } else if let Some(indices) = available.get(&key) {
+                indices
+            } else {
                 continue;
             }
-            let [source, other] = mobs.get_disjoint_mut([i, j]).unwrap();
-            if !started {
-                source.brain.collisions = (source.brain.collisions - LIMIT).max(0);
-                started = true;
+            .first()
+            .copied();
+            while let Some(j) = next {
+                next = if packed {
+                    &dense[&key]
+                } else {
+                    &available[&key]
+                }
+                .range((Excluded(j), Unbounded))
+                .next()
+                .copied();
+                if i == j || !bounds[i].intersects_entity(&bounds[j]) {
+                    continue;
+                }
+                let Ok([source, other]) = mobs.get_disjoint_mut([i, j]) else {
+                    continue;
+                };
+                source.brain.collisions += 1;
+                other.brain.collisions += 1;
+                push(source, other);
+                for (index, mob) in [(i, source), (j, other)] {
+                    if mob.brain.collisions == LIMIT {
+                        if let Some(bin) = available.get_mut(&cell(mob.pose.pos, 1.)) {
+                            bin.remove(&index);
+                        }
+                        if let Some(bin) = dense.get_mut(&cell(mob.pose.pos, subdivisions)) {
+                            bin.remove(&index);
+                        }
+                    }
+                }
+                if mobs[i].brain.collisions == LIMIT {
+                    break;
+                }
             }
-            if source.brain.collisions >= LIMIT {
-                break;
-            }
-            source.brain.collisions += 1;
-            other.brain.collisions = other.brain.collisions.wrapping_add(1);
-            push(source, other);
-            if source.brain.collisions >= LIMIT {
+            if mobs[i].brain.collisions == LIMIT {
                 break;
             }
         }
@@ -206,6 +244,7 @@ fn cramming_counts_overlaps_before_the_push_limit() -> std::io::Result<()> {
             |_, _| Ok(()),
         )?;
         for mob in &groups[&key] {
+            assert!(mob.brain.collisions <= LIMIT);
             assert_eq!(mob.health, if mob.id >= 100 { 10. } else { health });
             if mob.health == 4. {
                 assert_eq!(mob.damage_type, "minecraft:cramming");

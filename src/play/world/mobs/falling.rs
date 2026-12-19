@@ -244,7 +244,9 @@ impl Simulation {
         let range = self.dimension.build_range();
         let lids = chunks.piston_lid_obstacles(6);
         for (key, group) in groups {
-            let loaded = &chunks[&key];
+            let Some(loaded) = chunks.get(&key) else {
+                continue;
+            };
             if !self.gameplay_editable(loaded)
                 || loaded.writing.strong_count() != 0
                 || !live.owns(key)
@@ -257,23 +259,34 @@ impl Simulation {
             let mut next = Vec::with_capacity(group.len());
             let mut drops = Vec::new();
             let mut departures = Vec::new();
-            for mut fall in group.iter().cloned() {
+            for original in group.iter() {
+                let mut fall = original.clone();
                 if self.above_ceiling(fall.pose.pos[1]) {
                     continue;
                 }
-                let chunk = chunks[&key].chunk.read().unwrap().clone();
+                let Some(loaded) = chunks.get(&key) else {
+                    next.push(original.clone());
+                    continue;
+                };
+                let chunk = loaded.chunk.read().unwrap().clone();
                 let start = fall.pose.pos;
                 let Some(water) = fall.advance(self, live, &chunk, chunks, &lids)? else {
                     next.push(fall);
                     continue;
                 };
+                if fall.pose.validate().is_err() {
+                    continue;
+                }
                 let pos @ [x, y, z] = water.unwrap_or_else(|| fall.block_pos());
                 let landing = ChunkPos::new(x >> 4, z >> 4);
                 if fall.pose.grounded || water.is_some() {
                     let chunk = if landing == key {
                         chunk
+                    } else if let Some(loaded) = chunks.get(&landing) {
+                        loaded.chunk.read().unwrap().clone()
                     } else {
-                        chunks[&landing].chunk.read().unwrap().clone()
+                        next.push(original.clone());
+                        continue;
                     };
                     fall.reflect();
                     if chunk

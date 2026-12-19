@@ -44,6 +44,12 @@ type Goal = (Point, Point);
 fn difference(a: Point, b: Point) -> Point {
     std::array::from_fn(|axis| a[axis] - b[axis])
 }
+const MAX_LEAD_MOMENTUM: f64 = 180.;
+
+fn lead_momentum(momentum: f64) -> f64 {
+    crate::drops::motion::finite_or_zero(momentum).clamp(-MAX_LEAD_MOMENTUM, MAX_LEAD_MOMENTUM)
+}
+
 fn length(a: Point) -> f64 {
     a.into_iter().map(|v| v * v).sum::<f64>().sqrt()
 }
@@ -328,7 +334,7 @@ impl Simulation {
             return Ok(None);
         };
         let separation = distance(mob, &target);
-        if separation > mob.snap() {
+        if !separation.is_finite() || separation > mob.snap() {
             if let Some(drop) = self.lead_event(chunks, mob, Change::Distance, true) {
                 if drop {
                     drops.extend(lead_drop(chunks, ground, mob)?);
@@ -367,8 +373,10 @@ impl Simulation {
         } else {
             0.91
         };
-        mob.pose.rotation[0] = (f64::from(mob.pose.rotation[0]) - link.momentum) as f32;
-        link.momentum *= friction;
+        let yaw = crate::drops::motion::finite_or_zero(f64::from(mob.pose.rotation[0]));
+        let momentum = lead_momentum(link.momentum);
+        mob.pose.rotation[0] = (yaw - momentum) as f32;
+        link.momentum = lead_momentum(momentum * friction);
         mob.leash = Some(link);
 
         Ok(Some((target, elastic)))
@@ -412,7 +420,7 @@ fn spring(
         }
         let delta = difference(peer, std::array::from_fn(|i| mob.pose.pos[i] + arm[i]));
         let d = length(delta);
-        if d < slack {
+        if !d.is_finite() || d <= f64::EPSILON || d < slack {
             continue;
         }
         taut = true;
@@ -430,12 +438,44 @@ fn spring(
         return false;
     }
     let weight = 1. / points.len() as f64;
-    link.momentum += 10. * torque * weight;
-    for (axis, k) in [0.8, 0.2, 0.8].into_iter().enumerate() {
-        mob.pose.motion[axis] +=
-            force[axis] * weight * k + (velocity[axis] - mob.pose.motion[axis]) * 0.11;
-    }
+    link.momentum = lead_momentum(lead_momentum(link.momentum) + 10. * torque * weight);
+    let velocity = crate::drops::motion::bounded_motion(velocity);
+    mob.pose.motion = crate::drops::motion::bounded_motion(mob.pose.motion);
+    let impulse = std::array::from_fn(|i| {
+        force[i] * weight * [0.8, 0.2, 0.8][i] + (velocity[i] - mob.pose.motion[i]) * 0.11
+    });
+    crate::drops::motion::push(&mut mob.pose.motion, impulse);
     true
+}
+
+#[test]
+fn lead_spring_stays_finite_at_coincident_and_subnormal_anchors() {
+    let boat = Boat::new(1, [1; 16], "minecraft:oak_boat", EntityPose::default());
+    let mut mob = Endpoint::boat(&boat);
+    let [width, height] = mob.dimensions;
+    let mut holder = mob.target();
+    let mut link = Leash::new([2; 16], Some(2));
+    for x in [0., f64::from_bits(1)] {
+        let attachment = [x, height * 0.5, width * 0.5];
+        holder.body.min = attachment;
+        holder.body.max = attachment;
+        assert!(!spring(&mut mob, &holder, [0.; 3], &mut link, None));
+        assert_eq!(mob.pose.motion, [0.; 3]);
+        assert_eq!(link.momentum, 0.);
+    }
+    holder.body.min[0] = 10.;
+    holder.body.max[0] = 10.;
+    for _ in 0..50 {
+        assert!(spring(&mut mob, &holder, [f64::MAX; 3], &mut link, None));
+    }
+    assert!(mob.pose.validate().is_ok());
+    assert!(
+        mob.pose
+            .motion
+            .into_iter()
+            .all(|v| v.abs() <= crate::drops::motion::MAX_COMPONENT)
+    );
+    assert!(link.momentum.abs() <= MAX_LEAD_MOMENTUM);
 }
 
 impl Simulation {
@@ -641,7 +681,7 @@ impl World {
                 match action {
                     LeadUse::Attach => sim.lead_sound("minecraft:item.lead.tied", origin, 6),
                     LeadUse::Release => sim.lead_sound("minecraft:item.lead.untied", origin, 6),
-                    LeadUse::Denied(_) | LeadUse::Transfer | LeadUse::Cut => unreachable!(),
+                    LeadUse::Denied(_) | LeadUse::Transfer | LeadUse::Cut => {}
                 }
             }
             Ok(())

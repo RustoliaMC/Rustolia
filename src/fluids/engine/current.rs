@@ -18,17 +18,21 @@ struct Current {
 
 impl Current {
     fn add(&mut self, depth: f64, flow: [f64; 3]) {
+        if !depth.is_finite() || !flow.into_iter().all(f64::is_finite) {
+            return;
+        }
         self.height = self.height.max(depth);
         let factor = if self.height < 0.4 { self.height } else { 1. };
         for (sum, v) in self.flow.iter_mut().zip(flow) {
             *sum += v * factor;
         }
-        self.count += 1;
+        self.count = self.count.saturating_add(1);
     }
 
     fn push(&self, motion: &mut [f64; 3], player: bool, scale: f64) {
         let length_sq = |v: [f64; 3]| v.into_iter().map(|n| n * n).sum::<f64>();
-        if self.count == 0 || length_sq(self.flow) < f64::from(1.0e-5_f32) {
+        let flow_squared = length_sq(self.flow);
+        if self.count == 0 || !flow_squared.is_finite() || flow_squared < f64::from(1.0e-5_f32) {
             return;
         }
         let mut impulse = if player {
@@ -75,7 +79,8 @@ impl FluidContact {
         self.water.count != 0 || self.lava.count != 0
     }
 
-    pub fn push(&self, mut motion: [f64; 3], player: bool, fast_lava: bool) -> [f64; 3] {
+    pub fn push(&self, motion: [f64; 3], player: bool, fast_lava: bool) -> [f64; 3] {
+        let mut motion = motion.map(crate::drops::motion::finite_or_zero);
         self.water.push(&mut motion, player, 0.014);
         self.lava.push(
             &mut motion,
@@ -102,6 +107,11 @@ impl Fluids {
         let CollisionBox { min, max } = body.bounds;
         if !body.eye_y.is_finite() || (0..3).any(|i| !(0.002..=16.).contains(&(max[i] - min[i]))) {
             return Err(invalid("invalid fluid interaction bounds"));
+        }
+        // Neighbor probes need room for a block on all sides of the body.
+        let indexable = f64::from(i32::MIN + 2)..=f64::from(i32::MAX - 2);
+        if !min.into_iter().chain(max).all(|v| indexable.contains(&v)) {
+            return Err(invalid("fluid interaction outside block coordinate range"));
         }
         let start = min.map(|v| (v + 0.001).floor() as i32);
         let end = max.map(|v| ((v - 0.001).ceil() - 1.) as i32);
@@ -151,9 +161,9 @@ impl Fluids {
                     if x == center(0) && z == center(2) && body.eye_y >= f64::from(y) {
                         let covered = fluid.kind.source()
                             && view.adjacent(cell, UP).is_some_and(|above| {
-                                registry.block_metadata(above.id).unwrap().sturdy_faces
-                                    & (1 << DOWN)
-                                    != 0
+                                registry
+                                    .block_metadata(above.id)
+                                    .is_some_and(|meta| meta.sturdy_faces & (1 << DOWN) != 0)
                             });
                         let camera_top = if covered { f64::from(y + 1) } else { top };
                         current.eyes |= body.eye_y <= camera_top;

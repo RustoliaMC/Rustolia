@@ -112,7 +112,7 @@ final class DecorationEvents {
                     dest.setPitch(at.getPitch());
                     yield dest.set(at.getX(), at.getY(), at.getZ());
                 }
-                default -> throw new UnsupportedOperationException(method.toString());
+                default -> EntityAdapterDefaults.read(proxy, method);
             });
             current.set(painting);
             actor = painting;

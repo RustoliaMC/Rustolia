@@ -1,18 +1,24 @@
 //! Vehicles visit nearby actors in tick order. Mutate one owner-local vector
 //! in both directions so later ticks see earlier impulses before publication.
 use super::*;
+use crate::drops::motion::{MAX_COMPONENT, finite_or_zero};
 use crate::physics::sin_cos_degrees;
 use crate::play::{VehicleAction, VehicleEvent, VehicleSnapshot};
+use std::collections::BTreeSet;
+use std::ops::Bound::{Excluded, Unbounded};
 
-const MAX_VEHICLE_COLLISIONS: usize = 8; // Paper max-entity-collisions default
+pub(super) const MAX_VEHICLE_COLLISIONS: usize = 8; // Paper max-entity-collisions default
 const MAX_CART_PUSH_SPEED: f64 = 50.;
 
-fn clamp_vehicle_motion(value: f64) -> f64 {
-    if value.is_finite() {
-        value.clamp(-MAX_CART_PUSH_SPEED, MAX_CART_PUSH_SPEED)
-    } else {
-        0.
-    }
+pub(super) fn clamp_vehicle_motion(value: f64) -> f64 {
+    finite_or_zero(value).clamp(-MAX_CART_PUSH_SPEED, MAX_CART_PUSH_SPEED)
+}
+
+fn finite_pose(mut pose: EntityPose) -> EntityPose {
+    pose.pos = pose.pos.map(finite_or_zero);
+    pose.motion = pose.motion.map(finite_or_zero);
+    pose.rotation = pose.rotation.map(|v| if v.is_finite() { v } else { 0. });
+    pose
 }
 
 impl Boat {
@@ -21,9 +27,12 @@ impl Boat {
             id: self.id,
             uuid: self.uuid,
             kind: self.kind,
-            pose: self.pose,
+            pose: finite_pose(self.pose),
             passengers: self.passengers(),
-            occupant: self.occupant_snapshot(),
+            occupant: self.occupant_snapshot().map(|mut rider| {
+                rider.pose = finite_pose(rider.pose);
+                rider
+            }),
         }
     }
 
@@ -40,11 +49,11 @@ impl Boat {
         let dx = self.pose.pos[0] - pos[0];
         let dz = self.pose.pos[2] - pos[2];
         let d = dx.abs().max(dz.abs());
-        if d >= f64::from(0.01f32) {
+        if d.is_finite() && d >= f64::from(0.01f32) && dx.is_finite() && dz.is_finite() {
             let len = d.sqrt();
             for (axis, delta) in [(0, dx), (2, dz)] {
                 let push = delta / len * (1. / len).min(1.) * f64::from(0.05f32);
-                velocity[axis] -= push;
+                velocity[axis] = clamp_vehicle_motion(finite_or_zero(velocity[axis]) - push);
                 if !self.occupied() {
                     self.pose.motion[axis] = clamp_vehicle_motion(self.pose.motion[axis] + push);
                 }
@@ -82,6 +91,8 @@ impl Boat {
         for (axis, push) in [0, 2].into_iter().zip(impulse) {
             let a = &mut self.pose.motion[axis];
             let b = &mut other.pose.motion[axis];
+            *a = clamp_vehicle_motion(*a);
+            *b = clamp_vehicle_motion(*b);
             // Furnace carts have priority even if they are out of fuel.
             match (self.engine.is_some(), other.engine.is_some()) {
                 (true, false) => {
@@ -105,7 +116,7 @@ impl Boat {
 fn radial(from: [f64; 3], to: [f64; 3]) -> Option<([f64; 2], [f64; 2])> {
     let offset = [to[0] - from[0], to[2] - from[2]];
     let squared = offset[0] * offset[0] + offset[1] * offset[1];
-    if squared < f64::from(1e-4f32) {
+    if !squared.is_finite() || squared < f64::from(1e-4f32) {
         return None;
     }
     let distance = squared.sqrt();
@@ -167,11 +178,11 @@ impl Simulation {
             |key| terrain.contains_key(&key),
             &teams,
         );
-        let mut index = HashMap::<ChunkPos, Vec<usize>>::new();
+        let mut index = HashMap::<ChunkPos, BTreeSet<usize>>::new();
         let mut rules = Vec::with_capacity(vehicles.len());
         let mut vehicle_hits = vec![0usize; vehicles.len()];
         for (i, cart) in vehicles.iter().enumerate() {
-            index.entry(cart.pose.chunk()).or_default().push(i);
+            index.entry(cart.pose.chunk()).or_default().insert(i);
             rules.push(if teams.all().is_empty() {
                 None
             } else {
@@ -180,6 +191,9 @@ impl Simulation {
         }
         for i in 0..vehicles.len() {
             let cart = &mut vehicles[i];
+            cart.pose = finite_pose(cart.pose);
+            cart.pose.motion = cart.pose.motion.map(clamp_vehicle_motion);
+            cart.pose.motion[1] = cart.pose.motion[1].clamp(-MAX_COMPONENT, MAX_COMPONENT);
             let old = cart.pose;
             let before = cart.activations;
             let rail = cart.is_cart();
@@ -190,6 +204,9 @@ impl Simulation {
             }
             if self.outside_world(cart.pose.pos[1]) {
                 riders.release(self, terrain, cart, true)?;
+                if let Some(entries) = index.get_mut(&old.chunk()) {
+                    entries.remove(&i);
+                }
                 starts.push(None);
                 continue;
             }
@@ -201,6 +218,9 @@ impl Simulation {
                 self.cart_event(terrain, cart, || VehicleAction::Tick(old));
             }
             if exposure.removed(cart, old.pos, riders)? {
+                if let Some(entries) = index.get_mut(&old.chunk()) {
+                    entries.remove(&i);
+                }
                 starts.push(None);
                 continue;
             }
@@ -225,13 +245,26 @@ impl Simulation {
                 } else if bubble != cart.bubble_event.0 && cart.bubble_event.1 == 71 {
                     riders.release(self, terrain, cart, false)?;
                 } else {
-                    riders.boat_contacts(self, terrain, cart, nearby, allowed);
+                    riders.boat_contacts(
+                        self,
+                        terrain,
+                        cart,
+                        nearby,
+                        allowed,
+                        &mut vehicle_hits[i],
+                    );
                 }
             } else if fast {
-                riders.contacts(self, terrain, cart, nearby, allowed);
+                riders.contacts(self, terrain, cart, nearby, allowed, &mut vehicle_hits[i]);
             }
             riders.position(cart);
             for player in &mut players {
+                if vehicle_hits[i] >= MAX_VEHICLE_COLLISIONS {
+                    break;
+                }
+                if usize::from(player.hits) >= MAX_VEHICLE_COLLISIONS {
+                    continue;
+                }
                 let same = rules[i].is_some_and(|t| player.team.as_ref() == Some(&t.name));
                 if !nearby.intersects_entity(&player.body)
                     || !rail && player.body.min[1] > cart.pose.pos[1]
@@ -250,6 +283,8 @@ impl Simulation {
                 // A moving rideable cart calls Entity.push on the player,
                 // using the square root of max(|dx|, |dz|).
                 if (!rail || fast) && allowed(cart) {
+                    vehicle_hits[i] += 1;
+                    player.hits += 1;
                     cart.push_living(player.pos, &mut player.velocity);
                 }
                 // The player's own LivingEntity.doPush pass can start an
@@ -258,10 +293,12 @@ impl Simulation {
                     .reload
                     .get(self.collision_mode, |s| s.entity_collision_mode)
                     == crate::config::EntityCollisionMode::Vanilla
-                    && player.hits < 8
+                    && usize::from(player.hits) < MAX_VEHICLE_COLLISIONS
+                    && vehicle_hits[i] < MAX_VEHICLE_COLLISIONS
                     && cart.body().intersects_entity(&player.body)
                 {
                     player.hits += 1;
+                    vehicle_hits[i] += 1;
                     if !allowed(cart) {
                         continue;
                     }
@@ -269,8 +306,10 @@ impl Simulation {
                         cart.push_living(player.pos, &mut player.velocity);
                     } else if let Some((_, push)) = radial(cart.pose.pos, player.pos) {
                         for (axis, v) in [0, 2].into_iter().zip(push) {
-                            cart.pose.motion[axis] -= v;
-                            player.velocity[axis] += v / 4.;
+                            cart.pose.motion[axis] =
+                                clamp_vehicle_motion(cart.pose.motion[axis] - v);
+                            player.velocity[axis] =
+                                clamp_vehicle_motion(player.velocity[axis] + v / 4.);
                         }
                     }
                 }
@@ -279,18 +318,16 @@ impl Simulation {
             'vehicle_scan: for dz in -1..=1 {
                 for dx in -1..=1 {
                     let key = ChunkPos::new(center.x + dx, center.z + dz);
-                    let Some(indices) = index.get(&key) else {
+                    let Some(indices) = index.get_mut(&key) else {
                         continue;
                     };
-                    for &j in indices {
+                    let mut next = indices.first().copied();
+                    while let Some(j) = next {
                         if vehicle_hits[i] >= MAX_VEHICLE_COLLISIONS {
                             break 'vehicle_scan;
                         }
-                        if i == j
-                            || vehicle_hits[j] >= MAX_VEHICLE_COLLISIONS
-                            || (j < i && starts[j].is_none())
-                            || !nearby.intersects_entity(&vehicles[j].body())
-                        {
+                        next = indices.range((Excluded(j), Unbounded)).next().copied();
+                        if i == j || !nearby.intersects_entity(&vehicles[j].body()) {
                             continue;
                         }
                         if (!rail || fast)
@@ -304,9 +341,14 @@ impl Simulation {
                         {
                             continue;
                         }
+                        let Ok([source, target]) = vehicles.get_disjoint_mut([i, j]) else {
+                            continue;
+                        };
                         vehicle_hits[i] += 1;
                         vehicle_hits[j] += 1;
-                        let [source, target] = vehicles.get_disjoint_mut([i, j]).unwrap();
+                        if vehicle_hits[j] == MAX_VEHICLE_COLLISIONS {
+                            indices.remove(&j);
+                        }
                         if !rail {
                             if (!target.is_cart() || target.pose.pos[1] <= source.pose.pos[1])
                                 && self.cart_event(terrain, source, || {
@@ -346,6 +388,11 @@ impl Simulation {
                         }
                     }
                 }
+            }
+            if vehicle_hits[i] == MAX_VEHICLE_COLLISIONS
+                && let Some(entries) = index.get_mut(&center)
+            {
+                entries.remove(&i);
             }
             if rail {
                 self.cart_event(terrain, &vehicles[i], || VehicleAction::Tick(old));
@@ -406,7 +453,9 @@ mod tests {
                 }
             }
             for cart in &carts {
-                cart.pose.validate().expect("minecart pose must stay finite");
+                cart.pose
+                    .validate()
+                    .expect("minecart pose must stay finite");
                 for axis in [0, 2] {
                     assert!(
                         cart.pose.motion[axis].abs() <= MAX_CART_PUSH_SPEED,
@@ -416,6 +465,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn snapshot_repairs_non_finite_pose_components() {
+        let mut cart = test_cart(1, [f64::NAN, 64., 0.], [f64::INFINITY, 0., 1.], f32::NAN);
+        cart.occupant = Some(Box::new((
+            2,
+            crate::play::HitMob {
+                uuid: [2; 16],
+                kind: "minecraft:pig",
+                pose: cart.pose,
+                health: 10.,
+            },
+        )));
+        let snapshot = cart.snapshot();
+        assert_eq!(snapshot.pose.pos, [0., 64., 0.]);
+        assert_eq!(snapshot.pose.motion, [0., 0., 1.]);
+        assert_eq!(snapshot.pose.rotation, [0.; 2]);
+        assert_eq!(
+            snapshot.occupant.map(|rider| rider.pose),
+            Some(snapshot.pose)
+        );
     }
 
     #[test]

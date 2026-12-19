@@ -53,8 +53,9 @@ impl Simulation {
         if let Some(id) = self
             .registry
             .id("minecraft:sound_event", "minecraft:entity.tnt.primed")
+            && let Some(loaded) = chunks.get(&cell(origin.map(|v| v.floor() as i32)))
         {
-            chunks[&cell(origin.map(|v| v.floor() as i32))]
+            loaded
                 .effects
                 .sound_at(origin, id, crate::protocol::sound::BLOCKS, 1., 1., None);
         }
@@ -123,10 +124,10 @@ impl Simulation {
         old: &BlockState,
         player: Option<i32>,
     ) -> io::Result<()> {
-        chunks
-            .get_mut(&cell(pos))
-            .unwrap()
-            .publish(pos, old, &BlockState::new("minecraft:air"));
+        let Some(loaded) = chunks.get_mut(&cell(pos)) else {
+            return Ok(());
+        };
+        loaded.publish(pos, old, &BlockState::new("minecraft:air"));
         self.tnt_sound(chunks, pos, player);
         if let Some(flow) = flow {
             flow.notify(chunks, ground, pos)?;
@@ -211,7 +212,10 @@ impl World {
                 old = Some(pending.install(sim, chunks)?);
                 Ok(true)
             })?;
-            sim.notify_tnt(chunks, ground, flow.get(), pos, &old.unwrap(), Some(player))
+            if let Some(old) = old {
+                sim.notify_tnt(chunks, ground, flow.get(), pos, &old, Some(player))?;
+            }
+            Ok(())
         })
     }
 }

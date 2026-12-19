@@ -440,6 +440,12 @@ fn move_with_lids(
     // Jump Boost 255 yields 26.02 blocks, multiplied by 1.4285 on a dash.
     let max_rise = if mob.kind.camel() { 38. } else { 27. };
     let mut delta = pose.motion;
+    // Bound strip scans even when repeated impulses or custom movement
+    // attributes have accumulated an extreme horizontal component.
+    for axis in [0, 2] {
+        delta[axis] = crate::drops::motion::finite_or_zero(delta[axis]).clamp(-1024., 1024.);
+        pose.motion[axis] = delta[axis];
+    }
     // Modified jump strength, gravity and drag can exceed the ordinary
     // vertical scan budget. Keep each owner scan bounded for those mobs.
     let custom_vertical = [Key::Jump, Key::Gravity, Key::Drag, Key::Bounce]

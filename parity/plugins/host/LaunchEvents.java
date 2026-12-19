@@ -200,7 +200,7 @@ final class LaunchEvents {
                         velocity.copy(updated);
                         yield null;
                     }
-                    default -> throw new UnsupportedOperationException(method.toString());
+                    default -> EntityAdapterDefaults.read(proxy, method);
                 });
             if (phase != 0 || action == 67) {
                 if ((type != EntityType.SPLASH_POTION && type != EntityType.LINGERING_POTION)

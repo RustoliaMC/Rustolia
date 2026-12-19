@@ -53,10 +53,8 @@ final class FallingEvents {
             case "getPitch" -> at.getPitch();
             case "getVelocity" -> motion.clone();
             case "isOnGround" -> grounded == 1;
-            case "getOrigin" -> {
-                if (start == null) throw new UnsupportedOperationException(method.toString());
-                yield ticks == 0 ? null : new Location(world, start.getX() + .5, start.getY(), start.getZ() + .5);
-            }
+            case "getOrigin" -> start == null || ticks == 0 ? null
+                : new Location(world, start.getX() + .5, start.getY(), start.getZ() + .5);
             case "getLocation" -> {
                 if (args == null || args.length == 0) yield at.clone();
                 var copy = (Location) args[0];
@@ -66,7 +64,7 @@ final class FallingEvents {
                 copy.setPitch(at.getPitch());
                 yield copy.set(x, y, z);
             }
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         };
         if (start != null) return RustWorld.adapter(FallingBlock.class, access);
         // CraftEventFactory requires a CraftEntity from the source handle.

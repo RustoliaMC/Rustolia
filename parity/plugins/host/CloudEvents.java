@@ -103,7 +103,7 @@ final class CloudEvents {
                 yield null;
             }
             case "isDead" -> removed;
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         });
     }
 

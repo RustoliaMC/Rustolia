@@ -87,7 +87,7 @@ final class CushionEvents {
             case "getPassenger" -> passenger;
             case "getPassengers" -> passenger == null ? List.of() : List.of(passenger);
             case "isEmpty" -> rider < 0;
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         });
     }
 

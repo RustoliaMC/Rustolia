@@ -46,7 +46,7 @@ final class KnotEvents {
             }
             case "isValid", "isInWorld" -> live && current.get() == proxy;
             case "isDead" -> !live;
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         });
     }
 

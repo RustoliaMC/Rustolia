@@ -79,7 +79,9 @@ impl Simulation {
             else {
                 continue;
             };
-            let loaded = &chunks[&vehicle.pose.chunk()];
+            let Some(loaded) = chunks.get(&vehicle.pose.chunk()) else {
+                continue;
+            };
             let event = |boat: &Boat, damage: f32, destroy: bool| {
                 let Some(listener) = &self.boat_damage_events else {
                     return Some(damage);
@@ -195,7 +197,7 @@ impl VehicleHit {
         }
         let hull = &mut group[index];
         if let Some(damage) = damage {
-            hull.hurt_dir = -hull.hurt_dir;
+            hull.hurt_dir = hull.hurt_dir.wrapping_neg();
             hull.hurt_time = 10;
             hull.damage = damage;
         }
