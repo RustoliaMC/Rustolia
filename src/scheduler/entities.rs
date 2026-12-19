@@ -84,18 +84,24 @@ impl Entities {
             })
     }
 
-    pub(super) fn tick(&mut self, tick: Tick, results: &mut TickResults) {
-        let Some(active) = &self.active else { return };
+    pub(super) fn tick(&mut self, tick: Tick, results: &mut TickResults) -> u64 {
+        let Some(active) = &self.active else { return 0 };
+        let mut players_ns = 0;
         // A callback may register another idle scheduler during this pass.
         // That scheduler only participates in the next snapshot.
         active.snapshot(&mut self.snapshot);
         for &id in &self.snapshot {
             let entity = self.jobs.get_mut(&id).unwrap();
+            let player_start = entity.player.as_ref().map(|_| Instant::now());
             let action = entity.queue.run_due(tick);
+            if let Some(start) = player_start {
+                players_ns += start.elapsed().as_nanos() as u64;
+            }
             if !matches!(action, EntityAction::Stay) {
                 results.entities.push((id, action));
             }
         }
+        players_ns
     }
 }
 

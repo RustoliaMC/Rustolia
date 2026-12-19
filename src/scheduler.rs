@@ -174,13 +174,14 @@ impl Handle {
         &mut self,
         live: &TickWorld,
         rate: TickRate,
+        threshold: i64,
         visit: impl Fn(Tick, RegionDataMut<'_>),
         results: &mut TickResults,
     ) {
         let start = nanos(live.epoch);
-        let control = self
-            .schedule
-            .begin(&mut self.state, start, rate, live.overloaded_log_millis);
+        let phases = live.tick_phase_tracker();
+        let phase_tick = phases.begin_tick();
+        let control = self.schedule.begin(&mut self.state, start, rate, threshold);
         if let Some(missed) = control.overload_ns {
             live.warn_overload(Some(self.data.owner()), missed);
         }
@@ -197,6 +198,7 @@ impl Handle {
             start: control,
         };
         // MinecraftServer.tickServer runs these phases even when frozen.
+        let tasks_start = nanos(live.epoch);
         self.queue.drain_scoped(
             Some(&mut QueueScope {
                 live,
@@ -205,8 +207,13 @@ impl Handle {
             || live.run_world_task(),
         );
         results.released = self.tasks.run_due(tick);
-        self.entities.tick(tick, results);
+        let players_ns = self.entities.tick(tick, results);
         let now = nanos(live.epoch);
+        phases.record_phase(profiler::TickPhase::Players, players_ns);
+        phases.record_phase(
+            profiler::TickPhase::Tasks,
+            ((now - tasks_start) as u64).saturating_sub(players_ns),
+        );
         let requested = now >= self.next_bar && self.entities.subscribed();
         self.sample_bars(now, rate, requested);
         visit(tick, self.data.view());
@@ -214,6 +221,7 @@ impl Handle {
         self.schedule.advance(start, end, control.interval_ns);
         self.state.tick_end(end);
         self.timings.lock().unwrap().finish(end);
+        phase_tick.finish((end - start) as u64);
     }
 }
 

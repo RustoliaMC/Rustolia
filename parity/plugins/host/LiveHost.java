@@ -41,7 +41,7 @@ abstract class LiveHost {
     private final ThreadLocal<Boolean> inEvent = new ThreadLocal<>();
     final PaperPluginManagerImpl manager;
     final AtomicReference<Throwable> failure = new AtomicReference<>();
-    private final MethodHandle run, callbackWorld, status, consoleCommand;
+    private final MethodHandle run, callbackWorld, status, healthJson, consoleCommand;
     final MethodHandle breakRewards;
     private final MemorySegment client, edit, tasks, lifecycle, finish, buckets, signals, loginEvents;
     private final MethodHandle installLogin, loginWord;
@@ -69,6 +69,9 @@ abstract class LiveHost {
         entityTypes = new EntityTypeConversion(api);
         status = linker.downcallHandle(symbols.findOrThrow("rustolia_live_status"),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT));
+        healthJson = symbols.find("rustolia_live_health_json")
+            .map(symbol -> linker.downcallHandle(symbol, FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT)))
+            .orElse(null);
         consoleCommand = linker.downcallHandle(symbols.findOrThrow("rustolia_live_console_command"),
             FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT));
         callbackWorld = linker.downcallHandle(symbols.findOrThrow("rustolia_live_callback_dimension"),
@@ -153,6 +156,19 @@ abstract class LiveHost {
             return new String(buffer.asSlice(0, length).toArray(JAVA_BYTE), StandardCharsets.UTF_8);
         } catch (Throwable error) {
             throw new IllegalStateException("Could not read Rustolia status", error);
+        }
+    }
+
+    final String liveHealthJson() {
+        if (healthJson == null) return null;
+        try (var arena = Arena.ofConfined()) {
+            int capacity = 256 * 1024;
+            var buffer = arena.allocate(capacity);
+            int length = (int) healthJson.invokeExact(buffer, capacity);
+            if (length <= 0 || length > capacity) return null;
+            return new String(buffer.asSlice(0, length).toArray(JAVA_BYTE), StandardCharsets.UTF_8);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Could not read Rustolia health snapshot", error);
         }
     }
 

@@ -606,7 +606,7 @@ pub(super) fn exchange_bytes(
         input,
         ..Default::default()
     }));
-    let status = dispatch(id, kind, length);
+    let status = rustolia::scheduler::profiler::measure_jvm_bridge(|| dispatch(id, kind, length));
     let reply = FRAME.take()?;
     (status == 1 && reply.partial.is_empty()).then_some(reply.output)
 }
@@ -1134,7 +1134,7 @@ fn binary_exchange(dispatch: Dispatch, id: i32, action: i32, input: Vec<u8>) -> 
         menu_reply: Some(Vec::new()),
         ..Default::default()
     }));
-    let status = dispatch(id, action, length);
+    let status = rustolia::scheduler::profiler::measure_jvm_bridge(|| dispatch(id, action, length));
     let frame = FRAME.replace(outer)?;
     (status == 1).then_some(frame.menu_reply).flatten()
 }

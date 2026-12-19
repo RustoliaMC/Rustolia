@@ -343,7 +343,7 @@ pub extern "C" fn rustolia_plugin_schedule_global(
         let task = session
             .live
             .schedule_global(delay, (period != 0).then_some(period), move |_, tick| {
-                visit(id, tick.number);
+                rustolia::scheduler::profiler::measure_jvm_bridge(|| visit(id, tick.number));
             })
             .ok()?;
         session.handles.insert(id, (Owner::Global(owner), task));
@@ -442,7 +442,7 @@ pub extern "C" fn rustolia_plugin_schedule_world(
                 (period != 0).then_some(period),
                 move |_, tick| {
                     let _alive = &lifetime;
-                    visit(id, tick.number);
+                    rustolia::scheduler::profiler::measure_jvm_bridge(|| visit(id, tick.number));
                 },
             )
             .ok()?;

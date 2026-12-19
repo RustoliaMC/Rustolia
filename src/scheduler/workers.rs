@@ -6,6 +6,7 @@ pub(super) mod policy;
 mod telemetry;
 mod watchdog;
 
+use super::profiler::{TickPhase, TickPhaseTracker};
 use super::work::WorldTask;
 use super::*;
 use crate::global::{GlobalQueue, GlobalTick};
@@ -35,12 +36,6 @@ struct GlobalClock {
     state: TickState,
 }
 
-#[derive(Clone, Copy)]
-struct TickSample {
-    time_ns: i64,
-    completed: u64,
-}
-
 enum Job {
     Global(GlobalClock),
     Region(Box<Handle>, Option<ChunkPos>),
@@ -59,8 +54,8 @@ struct Batch {
     global: Option<GlobalClock>,
     stats: RuntimeStats,
     worker_target: usize,
-    tps_start: TickSample,
-    tps_next: TickSample,
+    // Published on completion so readers retain the history while a worker owns the clock.
+    global_timings: metrics::TickTimes,
     stopped: bool,
     result: thread::Result<()>,
 }
@@ -143,6 +138,7 @@ impl Batch {
 /// finishes before returning. An observed ID may retire before the next call.
 pub struct TickWorld {
     batch: Mutex<Batch>,
+    pub(crate) phases: Arc<TickPhaseTracker>,
     startup_thread: thread::ThreadId,
     started: AtomicBool,
     watchdog: FoliaWatchdogThread,
@@ -156,7 +152,6 @@ pub struct TickWorld {
     extended_reports: std::sync::atomic::AtomicBool,
     changed: Condvar,
     pub(super) epoch: Instant,
-    pub(super) overloaded_log_millis: i64,
     live_overloaded_log_millis: AtomicI64,
     queue_limit: usize,
     global: Option<(GlobalQueue, TickSender)>,
@@ -191,24 +186,23 @@ impl TickWorld {
     }
 
     fn new(world: Scheduler, limit: Option<NonZeroUsize>) -> Self {
-        let start = TickSample {
-            time_ns: nanos(world.epoch),
-            completed: 0,
-        };
+        let start = nanos(world.epoch);
+        let mut global_timings = metrics::TickTimes::default();
+        global_timings.extend_window();
         let clock = limit.map(|_| GlobalClock {
-            schedule: Schedule::new(start.time_ns, world.rate),
+            schedule: Schedule::new(start, world.rate),
             state: TickState::default(),
         });
         let queue_limit = limit.map_or(usize::MAX, NonZeroUsize::get);
         let watchdog_stopped = Arc::new(AtomicBool::new(false));
         Self {
+            phases: Arc::default(),
             startup_thread: thread::current().id(),
             started: AtomicBool::new(false),
             epoch: world.epoch,
             policy: SchedulerPolicy::Edf,
             run_tasks_buffer_nanos: 0,
             pool: None,
-            overloaded_log_millis: world.overloaded_log_millis,
             live_overloaded_log_millis: AtomicI64::new(world.overloaded_log_millis),
             changed: Condvar::new(),
             queue_limit,
@@ -230,8 +224,7 @@ impl TickWorld {
                 global: clock,
                 stats: RuntimeStats::default(),
                 worker_target: 0,
-                tps_start: start,
-                tps_next: start,
+                global_timings,
                 stopped: false,
                 result: Ok(()),
             }),
@@ -329,11 +322,7 @@ impl TickWorld {
                 visit(tick, self, data)
             };
             let threshold = self.live_overloaded_log_millis.load(Ordering::Relaxed);
-            if threshold == self.overloaded_log_millis {
-                handle.tick(self, rate, visit, &mut results);
-            } else {
-                handle.tick_with_live_threshold(self, rate, threshold, visit, &mut results);
-            }
+            handle.tick(self, rate, threshold, visit, &mut results);
         }));
         let mut batch = self.lock();
         // Even a failed tick must return its claim and completed task holds.
@@ -375,9 +364,14 @@ impl TickWorld {
         let _owner = GlobalOwner(GLOBAL_OWNER.replace(std::ptr::from_ref(self)));
         TickGuard::ensure_global_or_startup(self, "Cannot run global tick off its owner")
             .unwrap_or_else(|error| panic!("{error}"));
+        let phase_tick = self.phases.begin_tick();
+        let tasks_start = nanos(self.epoch);
         self.global.as_ref().unwrap().0.run_due(tick);
         visit(tick, self);
         let end = nanos(self.epoch);
+        self.phases
+            .record_phase(TickPhase::Tasks, (end - tasks_start) as u64);
+        phase_tick.finish((end - start) as u64);
         let periods = clock.schedule.advance(start, end, control.interval_ns);
         clock.state.tick_end(end);
         drop(watchdog);
@@ -386,15 +380,8 @@ impl TickWorld {
             batch.stats.game_time = batch.stats.game_time.wrapping_add(periods);
         }
         batch.stats.global_ticks += 1;
-        // Two alternating baselines keep roughly 5–10 seconds of history
-        // without storing individual ticks or reading another clock.
-        if end - batch.tps_next.time_ns >= 5_000_000_000 {
-            batch.tps_start = batch.tps_next;
-            batch.tps_next = TickSample {
-                time_ns: end,
-                completed: batch.stats.global_ticks,
-            };
-        }
+        batch.global_timings.begin(start, tick.number);
+        batch.global_timings.finish(end);
         batch.global = Some(clock);
     }
 
@@ -495,9 +482,12 @@ mod tests {
         let _east = batch.claim(Some(east));
         assert_eq!(batch.earliest(0), None);
         let rate = TickRate::from_config(20_000_000.0).unwrap();
-        let control = clock
-            .schedule
-            .begin(&mut clock.state, 174, rate, pool.overloaded_log_millis);
+        let control = clock.schedule.begin(
+            &mut clock.state,
+            174,
+            rate,
+            pool.overloaded_log_millis() as i64,
+        );
         assert_eq!(clock.schedule.advance(174, 176, control.interval_ns), 3);
         assert_eq!(clock.schedule.current, 1);
         batch.global = Some(clock);

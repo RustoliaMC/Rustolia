@@ -1,6 +1,6 @@
 use super::*;
 use crate::canvas_runtime::spark::plugin::{
-    AbstractFoliaChunkInfo, ChunkRegionCenter, FoliaTickStatistics,
+    AbstractFoliaChunkInfo, ChunkRegionCenter, FoliaTickStatistics, TpsWindow,
 };
 use crate::canvas_runtime::world::region_bar::RegionBarSample;
 use crate::scheduler::chunks::ENTITY_HOLD;
@@ -15,17 +15,18 @@ struct RegionSource {
     timings: Timings,
     players: usize,
     sprinting: bool,
+    frozen: bool,
 }
 
 impl RegionSource {
     fn read(world: &Scheduler, id: RegionId) -> Option<Self> {
-        let (deadline_ns, timings, players, sprinting) =
+        let (deadline_ns, timings, players, control) =
             if let Some(active) = world.in_flight.get(&id) {
                 (
                     active.deadline,
                     active.timings.clone(),
                     active.players + active.entities.players,
-                    active.control.is_sprinting(),
+                    active.control.clone(),
                 )
             } else {
                 let handle = world.handles.get(&id)?;
@@ -33,7 +34,7 @@ impl RegionSource {
                     handle.schedule.next,
                     handle.timings.clone(),
                     handle.entities.players,
-                    handle.state.is_sprinting(),
+                    handle.state.sender(),
                 )
             };
         Some(Self {
@@ -41,7 +42,8 @@ impl RegionSource {
             deadline_ns,
             timings,
             players,
-            sprinting,
+            sprinting: control.is_sprinting(),
+            frozen: control.is_frozen(),
         })
     }
 }
@@ -103,13 +105,29 @@ fn world_snapshot(
             .map(|(source, topology)| {
                 // Keep percentile sorting and chunk formatting outside both scheduler locks.
                 let (metrics, completed) =
-                    source.timings.lock().ok().map_or((None, None), |times| {
-                        let now = nanos(epoch);
-                        (
-                            times.report(now, rate, source.players, source.sprinting),
-                            Some(times.completed_ticks(now, rate)),
-                        )
-                    });
+                    source
+                        .timings
+                        .lock()
+                        .ok()
+                        .map_or(([None; 3], None), |times| {
+                            let now = nanos(epoch);
+                            let reports = [
+                                TpsWindow::FiveSeconds,
+                                TpsWindow::TenSeconds,
+                                TpsWindow::OneMinute,
+                            ]
+                            .map(|window| {
+                                times.window_report(
+                                    now,
+                                    rate,
+                                    source.players,
+                                    source.sprinting,
+                                    window.nanos(),
+                                )
+                            });
+                            (reports, Some(times.completed_ticks(now, rate)))
+                        });
+                let [metrics, metrics_15s, metrics_1m] = metrics;
                 let center = topology.center(source.id);
                 SparkRegionSnapshot {
                     id: source.id,
@@ -124,6 +142,10 @@ fn world_snapshot(
                     players: source.players,
                     tracked_entities: topology.tracked_entities,
                     metrics,
+                    metrics_15s,
+                    metrics_1m,
+                    sprinting: source.sprinting,
+                    frozen: source.frozen,
                     tick_statistics: completed.map_or_else(
                         || FoliaTickStatistics::for_handle(rate.tps(), |_| None),
                         |completed| completed.statistics(rate.tps()),
@@ -216,6 +238,11 @@ impl TickWorld {
             pending_tasks: runtime.pending + global_queue.pending(),
             target_tps: runtime.target_tps,
             global_tps: runtime.global_tps,
+            global_mspt: runtime.global_mspt,
+            global_util: runtime.global_util,
+            global_report_5s: runtime.global_report_5s,
+            global_report_15s: runtime.global_report_15s,
+            global_report_1m: runtime.global_report_1m,
             global_frozen: runtime.global_frozen,
             global_sprinting: runtime.global_sprinting,
             stopped: runtime.stopped,

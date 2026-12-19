@@ -21,6 +21,10 @@ impl TickWorld {
         let _ = self.watchdog_world_name.set(name.into());
     }
 
+    pub(crate) fn configured_world_name(&self) -> Option<&str> {
+        self.watchdog_world_name.get().map(AsRef::as_ref)
+    }
+
     pub(super) fn track_region_tick(
         &self,
         id: RegionId,

@@ -1486,6 +1486,25 @@ impl Drop for ServerWatchdog {
     }
 }
 
+/// Live scheduler health for the mounted levels and the published player roster.
+pub struct LiveHealthSnapshot {
+    pub worlds: Vec<WorldHealthSnapshot>,
+    pub players: Vec<PlayerSnapshot>,
+    pub phases: crate::scheduler::profiler::TickPhaseSnapshot,
+    pub stream_q_fg: usize,
+    pub stream_q_bg: usize,
+    pub gen_fg: usize,
+    pub gen_bg: usize,
+}
+
+pub struct WorldHealthSnapshot {
+    pub name: String,
+    pub dimension: crate::level::BuiltinDimension,
+    pub scheduler: crate::scheduler::profiler::SparkSnapshot,
+}
+
+pub type HealthReporter = Arc<dyn Fn() -> Option<LiveHealthSnapshot> + Send + Sync>;
+
 #[must_use]
 pub struct LocalServer {
     // Fields drop in declaration order. Join before releasing any server resources.
@@ -2139,6 +2158,66 @@ impl LocalServer {
         })
     }
 
+    pub fn health_reporter(&self) -> HealthReporter {
+        let worlds = Arc::downgrade(&self.worlds);
+        let roster = self.roster.clone();
+        Arc::new(move || {
+            let worlds = worlds.upgrade()?;
+            Self::collect_health(&worlds, &roster)
+        })
+    }
+
+    fn collect_health(worlds: &dimensions::Worlds, roster: &Roster) -> Option<LiveHealthSnapshot> {
+        let mut health = LiveHealthSnapshot {
+            worlds: Vec::new(),
+            players: roster.snapshots(),
+            phases: Default::default(),
+            stream_q_fg: 0,
+            stream_q_bg: 0,
+            gen_fg: 0,
+            gen_bg: 0,
+        };
+        for level in &worlds.levels {
+            let world = &level.world;
+            if !world.mount.is_active() {
+                continue;
+            }
+            let dimension = world.dimension();
+            let live = &world.live;
+            let scheduler = live.spark_snapshot()?;
+            if scheduler.stopped {
+                continue;
+            }
+            for player in health
+                .players
+                .iter_mut()
+                .filter(|player| player.dimension == dimension)
+            {
+                let [x, _, z] = player.pos;
+                let chunk =
+                    crate::region::ChunkPos::new(x.floor() as i32 >> 4, z.floor() as i32 >> 4);
+                if let Some(owner) = live.owner(chunk) {
+                    player.region = owner;
+                }
+            }
+            health.worlds.push(WorldHealthSnapshot {
+                name: live
+                    .configured_world_name()
+                    .unwrap_or(dimension.id())
+                    .to_owned(),
+                dimension,
+                scheduler,
+            });
+            health.phases.merge(live.tick_phase_tracker().snapshot());
+            let (stream_fg, stream_bg, gen_fg, gen_bg) = world.health_queues();
+            health.stream_q_fg += stream_fg;
+            health.stream_q_bg += stream_bg;
+            health.gen_fg += gen_fg;
+            health.gen_bg += gen_bg;
+        }
+        Some(health)
+    }
+
     fn format_status(
         worlds: &dimensions::Worlds,
         roster: &Roster,
@@ -2171,13 +2250,16 @@ impl LocalServer {
             let tps = runtime
                 .global_tps
                 .map_or_else(|| "warming up".into(), |rate| format!("{rate:.2}"));
+            let mspt = runtime
+                .global_mspt
+                .map_or_else(|| "warming up".into(), |ms| format!("{ms:.2}"));
             let diag = level.world.diagnostics();
             let autosave = diag
                 .autosave_active_ms
                 .map_or_else(|| "idle".to_string(), |ms| format!("{ms}ms"));
             let _ = write!(
                 report,
-                "\n  dim={dim} | tps={tps} | regions={} | workers={} | pending_tasks={} | stopped={} | chunks={} tiles={} win={} dirty={} | dispatch={}({}ms) stream_q={}/{} gen={}(fg={},bg={}) autosave={autosave}",
+                "\n  dim={dim} | tps={tps} | regions={} | workers={} | pending_tasks={} | stopped={} | chunks={} tiles={} win={} dirty={} | dispatch={}({}ms) stream_q={}/{} gen={}(fg={},bg={}) autosave={autosave} | mspt={mspt}",
                 runtime.regions,
                 runtime.workers,
                 runtime.pending,
