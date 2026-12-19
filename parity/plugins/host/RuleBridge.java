@@ -25,7 +25,7 @@ import org.bukkit.entity.Player;
 import static java.lang.foreign.ValueLayout.*;
 
 /** The Java registry supplies Bukkit identities, legacy wrappers, validation
- * and event objects. All current values and actual writes belong to Rust. */
+ * and event objects. Live values and writes belong to Rust. */
 final class RuleBridge {
     private final LiveHost host;
     private final List<GameRule<?>> keys = new ArrayList<>();
@@ -110,16 +110,13 @@ final class RuleBridge {
         return level;
     }
 
-    private static CommandSourceStack commandSource(Player actor) {
+    private CommandSourceStack commandSource(Player actor) {
         var sender = actor == null ? org.bukkit.Bukkit.getConsoleSender() : actor;
-        var location = actor == null ? null : actor.getLocation();
+        var location = actor == null ? host.blocks.world.getSpawnLocation() : actor.getLocation();
         return RustWorld.adapter(CommandSourceStack.class, (proxy, method, args) -> switch (method.getName()) {
             case "getSender" -> sender;
             case "getExecutor" -> actor;
-            case "getLocation" -> {
-                if (location == null) throw new UnsupportedOperationException("Console position unavailable");
-                yield location.clone();
-            }
+            case "getLocation" -> location.clone();
             case "getPlayerOrThrow" -> {
                 if (actor == null) throw net.minecraft.commands.CommandSourceStack.ERROR_NOT_PLAYER.create();
                 yield actor;
@@ -170,11 +167,12 @@ final class RuleBridge {
     }
 
     @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
-    Object invoke(int dimension, Method method, Object[] args) throws Throwable {
+    Object invoke(RustWorld world, int dimension, Method method, Object[] args) throws Throwable {
         var op = method.getName();
         if (op.equals("getDifficulty")) {
             var old = previous.get();
-            return old == null ? decodeDifficulty((int) difficulty.invokeExact()) : old;
+            if (old != null) return old;
+            return world.isLive() ? decodeDifficulty((int) difficulty.invokeExact()) : world.fixtureDifficulty();
         }
         if (op.equals("setDifficulty")) {
             var level = (Difficulty) args[0];
@@ -183,6 +181,10 @@ final class RuleBridge {
             settingDifficulty.set(true);
             try {
                 int status = host.api.setDifficulty(dimension, level.getValue());
+                if (!world.isLive()) {
+                    world.fixtureDifficulty(level);
+                    return null;
+                }
                 if (status == -2) throw new IllegalStateException("Difficulty changes require the global region owner");
                 if (status != 0) throw new UnsupportedOperationException("Difficulty changes are unavailable");
             } finally {

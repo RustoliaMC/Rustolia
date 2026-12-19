@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -128,6 +129,8 @@ final class RustWorld {
     private final BlockTileStates tileStates = new BlockTileStates();
     private final MethodHandle chunkAt, get, set, action, machine, configFlags;
     private final boolean live;
+    private volatile org.bukkit.Difficulty fixtureDifficulty = org.bukkit.Difficulty.NORMAL;
+
     private final Map<Long, Long> inhabitedTimes = new ConcurrentHashMap<>();
     private final WorldMetadata.Settings settings = new WorldMetadata.Settings();
     private volatile boolean autoSave = true;
@@ -232,6 +235,15 @@ final class RustWorld {
         this(symbols, clock, null, 0);
     }
 
+    boolean isLive() { return live; }
+
+    org.bukkit.Difficulty fixtureDifficulty() { return fixtureDifficulty; }
+
+    void fixtureDifficulty(org.bukkit.Difficulty value) {
+        if (value == null) throw new IllegalArgumentException("Difficulty is required");
+        fixtureDifficulty = value;
+    }
+
     static RustWorld live(SymbolLookup symbols, RustApiBridge api, int dimension) {
         return new RustWorld(symbols, null, api, dimension);
     }
@@ -273,8 +285,12 @@ final class RustWorld {
             default -> "overworld";
         });
         var levelName = System.getenv().getOrDefault("RUSTOLIA_PLUGIN_LEVEL_NAME", "fixture");
-        settings.hardcore = live && Boolean.parseBoolean(
-            PluginProbe.serverProperties(PluginLibraries.serverRoot()).getProperty("hardcore", "false"));
+        var properties = live ? PluginProbe.serverProperties(PluginLibraries.serverRoot()) : new java.util.Properties();
+        settings.hardcore = Boolean.parseBoolean(properties.getProperty("hardcore", "false"));
+        var worldType = switch (properties.getProperty("level-type", "minecraft:normal")) {
+            case "minecraft:flat", "flat" -> dimension == 0 ? WorldType.FLAT : WorldType.NORMAL;
+            default -> WorldType.NORMAL;
+        };
         var worldName = switch (dimension) {
             case 1 -> levelName + "_nether";
             case 2 -> levelName + "_the_end";
@@ -314,7 +330,7 @@ final class RustWorld {
             case "getLogicalHeight" -> dimension == 0 ? 384 : dimension == 1 ? 128 : 256;
             case "canGenerateStructures" -> true;
             case "hasBonusChest", "hasStructureAt" -> false;
-            case "getWorldType" -> WorldType.NORMAL;
+            case "getWorldType" -> worldType;
             case "getFeatureFlags" -> Set.of(FeatureFlag.VANILLA);
             case "getAllowAnimals" -> settings.animals != null ? settings.animals
                 : rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MOBS));
@@ -606,6 +622,17 @@ final class RustWorld {
             case "isDayTime", "hasStorm", "isThundering", "isClearWeather",
                  "getWeatherDuration", "getThunderDuration", "getClearWeatherDuration",
                  "setStorm", "setThundering", "setWeatherDuration", "setThunderDuration", "setClearWeatherDuration" -> {
+                if (!live) {
+                    switch (method.getName()) {
+                        case "isDayTime" -> {
+                            long time = Math.floorMod(((World) proxy).getTime(), 24_000L);
+                            yield time < 12_000L;
+                        }
+                        case "hasStorm", "isThundering" -> { yield false; }
+                        case "isClearWeather" -> { yield true; }
+                        case "getWeatherDuration", "getThunderDuration", "getClearWeatherDuration" -> { yield 0; }
+                    }
+                }
                 if (mounted == null) throw new UnsupportedOperationException(method.toString());
                 yield mounted.metadata.weather((World) proxy, dimension, method.getName(), args);
             }
@@ -625,17 +652,26 @@ final class RustWorld {
             }
             case "getGameRules", "getGameRuleValue", "getGameRuleDefault", "isGameRule",
                  "setGameRule", "setGameRuleValue", "getPVP", "setPVP", "getDifficulty", "setDifficulty" -> {
-                if (!live && method.getName().equals("getDifficulty")) yield org.bukkit.Difficulty.NORMAL;
+                if (!live && rules == null) {
+                    if (method.getName().equals("getDifficulty")) yield fixtureDifficulty;
+                    if (method.getName().equals("setDifficulty")) {
+                        fixtureDifficulty((org.bukkit.Difficulty) args[0]);
+                        yield null;
+                    }
+                }
                 if (rules == null) throw new UnsupportedOperationException(method.toString());
-                yield rules.invoke(dimension, method, args);
+                yield rules.invoke(this, dimension, method, args);
             }
             case "getTime", "getFullTime", "getDefaultClock", "setTime", "setFullTime", "getGameTime",
                  "isClockPaused", "setClockPaused", "getClockRate", "setClockRate",
                  "getSpawnLocation", "setSpawnLocation", "getSeed", "getUID" -> {
-                if (!live && (method.getName().equals("getTime") || method.getName().equals("getFullTime"))) {
-                    yield Objects.requireNonNullElse(clock.get(), 0L);
+                if (!live) {
+                    switch (method.getName()) {
+                        case "getTime", "getFullTime", "getGameTime" -> { yield Objects.requireNonNullElse(clock.get(), 0L); }
+                        case "getSeed" -> { yield 0L; }
+                        case "getSpawnLocation" -> { yield new Location((World) proxy, 0, 0, 0); }
+                    }
                 }
-                if (!live && method.getName().equals("getSeed")) yield 0L;
                 var snapshot = skipping.get();
                 if (snapshot != null && (args == null || snapshot.clock().equals(args[0]))) {
                     if (method.getName().equals("getDefaultClock")) yield snapshot.clock();
@@ -1188,8 +1224,9 @@ final class RustWorld {
             var entityType = type;
             Class<? extends Entity> entityClass = type.getEntityClass();
             if (entityClass == null) entityClass = Entity.class;
-            var lastDamage = new java.util.concurrent.atomic.AtomicReference<EntityDamageEvent>();
-            var binding = new java.util.concurrent.atomic.AtomicReference<>(new EntityBinding(this, initial));
+            var lastDamage = new AtomicReference<EntityDamageEvent>();
+            var binding = new AtomicReference<>(new EntityBinding(this, initial));
+            var dropChances = new EntityAdapterDefaults.DropChances();
             handle = adapter(entityClass, (proxy, method, args) -> {
                 var currentBinding = binding.get();
                 var level = currentBinding.level();
@@ -1220,7 +1257,7 @@ final class RustWorld {
                     if (Float.isNaN(view.maxHealth()) && entityType != EntityType.ARMOR_STAND) {
                         throw new UnsupportedOperationException(method.toString());
                     }
-                    yield level.equipment((LivingEntity) proxy);
+                    yield equipment((LivingEntity) proxy, binding, dropChances);
                 }
                 case "getHealth" -> {
                     if (MobDeathEvents.isDying(proxy)) yield 0.0;
@@ -1345,7 +1382,7 @@ final class RustWorld {
     }
 
     private CompletableFuture<Boolean> teleportAsync(Entity entity,
-            java.util.concurrent.atomic.AtomicReference<EntityBinding> binding, EntityBinding source, Location location) {
+            AtomicReference<EntityBinding> binding, EntityBinding source, Location location) {
         Preconditions.checkArgument(location != null, "location cannot be null");
         var target = location.clone();
         Preconditions.checkArgument(target.getWorld() != null, "Target world cannot be null");
@@ -1396,45 +1433,55 @@ final class RustWorld {
             case LEGS -> 3;
             case CHEST -> 4;
             case HEAD -> 5;
-            default -> throw new UnsupportedOperationException("Unsupported equipment slot: " + slot);
+            case BODY, SADDLE -> -1;
         };
     }
 
-    private EntityEquipment equipment(LivingEntity holder) {
-        int id = holder.getEntityId();
-        return adapter(EntityEquipment.class, (proxy, method, args) -> switch (method.getName()) {
-            case "getHolder" -> holder;
-            case "getItem" -> readEquipment(id, equipmentSlot((EquipmentSlot) args[0]));
-            case "setItem" -> {
-                writeEquipment(id, equipmentSlot((EquipmentSlot) args[0]), (ItemStack) args[1]);
-                yield null;
-            }
-            case "getArmorContents" -> new ItemStack[] {
-                readEquipment(id, 2), readEquipment(id, 3), readEquipment(id, 4), readEquipment(id, 5)
-            };
-            case "setArmorContents" -> {
-                var armor = (ItemStack[]) args[0];
-                for (int i = 0; i < 4; i++) writeEquipment(id, i + 2, armor != null && i < armor.length ? armor[i] : null);
-                yield null;
-            }
-            case "clear" -> {
-                for (int slot = 0; slot < 6; slot++) writeEquipment(id, slot, null);
-                yield null;
-            }
-            default -> {
-                int slot = switch (method.getName()) {
-                    case "getItemInHand", "setItemInHand", "getItemInMainHand", "setItemInMainHand" -> 0;
-                    case "getItemInOffHand", "setItemInOffHand" -> 1;
-                    case "getBoots", "setBoots" -> 2;
-                    case "getLeggings", "setLeggings" -> 3;
-                    case "getChestplate", "setChestplate" -> 4;
-                    case "getHelmet", "setHelmet" -> 5;
-                    default -> throw new UnsupportedOperationException(method.toString());
+    private EntityEquipment equipment(LivingEntity holder,
+            AtomicReference<EntityBinding> binding, EntityAdapterDefaults.DropChances dropChances) {
+        return adapter(EntityEquipment.class, (proxy, method, args) -> {
+            var current = binding.get();
+            var level = current.level();
+            int id = current.view().id();
+            return switch (method.getName()) {
+                case "getHolder" -> holder;
+                case "getItem" -> {
+                    int slot = equipmentSlot((EquipmentSlot) args[0]);
+                    yield slot < 0 ? null : level.readEquipment(id, slot);
+                }
+                case "setItem" -> {
+                    int slot = equipmentSlot((EquipmentSlot) args[0]);
+                    if (slot >= 0) level.writeEquipment(id, slot, (ItemStack) args[1]);
+                    yield null;
+                }
+                case "getArmorContents" -> new ItemStack[] {
+                    level.readEquipment(id, 2), level.readEquipment(id, 3), level.readEquipment(id, 4), level.readEquipment(id, 5)
                 };
-                if (args == null) yield readEquipment(id, slot);
-                writeEquipment(id, slot, (ItemStack) args[0]);
-                yield null;
-            }
+                case "setArmorContents" -> {
+                    var armor = (ItemStack[]) args[0];
+                    for (int i = 0; i < 4; i++) level.writeEquipment(id, i + 2, armor != null && i < armor.length ? armor[i] : null);
+                    yield null;
+                }
+                case "clear" -> {
+                    for (int slot = 0; slot < 6; slot++) level.writeEquipment(id, slot, null);
+                    yield null;
+                }
+                default -> {
+                    if (method.getName().endsWith("DropChance")) yield dropChances.invoke(method.getName(), args);
+                    int slot = switch (method.getName()) {
+                        case "getItemInHand", "setItemInHand", "getItemInMainHand", "setItemInMainHand" -> 0;
+                        case "getItemInOffHand", "setItemInOffHand" -> 1;
+                        case "getBoots", "setBoots" -> 2;
+                        case "getLeggings", "setLeggings" -> 3;
+                        case "getChestplate", "setChestplate" -> 4;
+                        case "getHelmet", "setHelmet" -> 5;
+                        default -> throw new UnsupportedOperationException(method.toString());
+                    };
+                    if (args == null) yield level.readEquipment(id, slot);
+                    level.writeEquipment(id, slot, (ItemStack) args[0]);
+                    yield null;
+                }
+            };
         });
     }
 
@@ -2229,7 +2276,7 @@ final class RustWorld {
 
     private synchronized net.minecraft.server.level.ServerLevel levelHandle(org.bukkit.craftbukkit.CraftWorld craft) {
         if (levelHandle == null) {
-            levelHandle = CraftHandles.level(craft, this::loadedBlockState,
+            levelHandle = CraftHandles.level(craft, this::loadedBlockState, this::skyLight,
                 () -> !live || mounted != null && mounted.level(dimension) == this, () -> border);
         }
         return levelHandle;

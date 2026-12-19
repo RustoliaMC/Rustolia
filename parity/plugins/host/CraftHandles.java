@@ -36,6 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.ToIntFunction;
 import java.util.function.Supplier;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
@@ -46,11 +48,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.ServerScoreboard;
 import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.FullChunkStatus;
 import net.minecraft.server.level.ParticleStatus;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.util.RandomSource;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
@@ -61,6 +66,15 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
+import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.gamerules.GameRule;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
@@ -69,6 +83,7 @@ import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.storage.RegionFileStorage;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import net.minecraft.world.level.chunk.storage.RegionStorageInfo;
+import net.minecraft.world.level.saveddata.WeatherData;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.ServerLevelData;
 import org.bukkit.Bukkit;
@@ -248,7 +263,7 @@ final class CraftHandles {
         return world;
     }
 
-    static ServerLevel level(CraftWorld world, Function<BlockPos, BlockState> block,
+    static ServerLevel level(CraftWorld world, Function<BlockPos, BlockState> block, ToIntFunction<BlockPos> skyLight,
                              BooleanSupplier worldAvailable, Supplier<org.bukkit.WorldBorder> liveBorder) {
         ResourceKey<Level> dimension = switch (world.getEnvironment()) {
             case NORMAL -> Level.OVERWORLD;
@@ -264,24 +279,68 @@ final class CraftHandles {
         var registries = CraftRegistry.getMinecraftRegistry();
         var dimensionType = registries == null ? null
             : registries.lookup(Registries.DIMENSION_TYPE).flatMap(registry -> registry.get(typeKey)).orElse(null);
-        var server = Bukkit.getServer() instanceof CraftServer craftServer ? craftServer.getServer() : null;
+        var craftServer = Bukkit.getServer() instanceof CraftServer craft ? craft : null;
+        var server = craftServer == null ? null : craftServer.getServer();
+        var gameRules = spy(new GameRules(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS));
+        doAnswer(call -> {
+            GameRule<?> rule = call.getArgument(0);
+            try {
+                var value = world.getGameRuleValue(org.bukkit.craftbukkit.CraftGameRule.minecraftToBukkit(rule));
+                return value == null ? call.callRealMethod() : value;
+            } catch (UnsupportedOperationException unavailable) {
+                return call.callRealMethod();
+            }
+        }).when(gameRules).get(any(GameRule.class));
+        doAnswer(call -> {
+            setGameRule(world, call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(gameRules).set(any(GameRule.class), any(), nullable(ServerLevel.class));
         var lootConfig = lootConfiguration(dimension);
         var regionAccess = new LevelRegionAccess(world, dimension);
         var border = worldBorder(worldAvailable.getAsBoolean() ? liveBorder.get() : null);
+        var weather = mock(WeatherData.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+            case "isRaining" -> world.hasStorm();
+            case "isThundering" -> world.isThundering();
+            case "getClearWeatherTime" -> world.getClearWeatherDuration();
+            case "getRainTime" -> world.getWeatherDuration();
+            case "getThunderTime" -> world.getThunderDuration();
+            case "toString" -> "WeatherData{" + world.getKey() + "}";
+            default -> throw new UnsupportedOperationException(call.getMethod().toString());
+        }));
         var data = mock(io.papermc.paper.world.saveddata.PaperLevelOverrides.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getLevelName" -> world.getName();
             case "isHardcore" -> world.isHardcore();
             case "getDifficulty" -> net.minecraft.world.Difficulty.valueOf(world.getDifficulty().name());
-            case "isRaining" -> world.hasStorm();
-            case "isThundering" -> world.isThundering();
+            case "isRaining" -> weather.isRaining();
+            case "isThundering" -> weather.isThundering();
             case "getGameTime" -> world.getGameTime();
+            case "getDayTime" -> world.getFullTime();
+            case "getClearWeatherTime" -> weather.getClearWeatherTime();
+            case "getRainTime" -> weather.getRainTime();
+            case "getThunderTime" -> weather.getThunderTime();
+            case "isDifficultyLocked" -> world.isHardcore();
+            case "getSpawnPos" -> respawn(world, dimension).pos();
             case "getRespawnData" -> respawn(world, dimension);
             case "toString" -> "PaperLevelOverrides{" + world.getKey() + "}";
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
         var chunks = mock(ServerChunkCache.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "hasChunk", "isChunkLoaded" -> world.isChunkLoaded(call.getArgument(0), call.getArgument(1));
-            case "getChunkIfLoadedImmediately" -> null;
+            case "getChunk", "getChunkNow", "getChunkAtImmediately", "getChunkAtIfCachedImmediately",
+                 "getChunkAtIfLoadedImmediately", "getChunkIfLoadedImmediately", "getChunkForLighting" ->
+                loadedChunk((ServerLevel) ((ServerChunkCache) call.getMock()).getLevel(),
+                    call.getArgument(0), call.getArgument(1));
+            case "getLoadedChunksCount", "getFullChunksCount" -> world.getLoadedChunks().length;
+            case "isPositionTicking" -> {
+                Object position = call.getArgument(0);
+                var pos = switch (position) {
+                    case Long chunkKey -> ChunkPos.unpack(chunkKey);
+                    case BlockPos blockPos -> ChunkPos.containing(blockPos);
+                    case Entity entity -> ChunkPos.containing(entity.blockPosition());
+                    default -> null;
+                };
+                yield pos != null && world.isChunkLoaded(pos.x(), pos.z());
+            }
             case "toString" -> "ServerChunkCache{" + world.getKey() + "}";
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
@@ -289,7 +348,18 @@ final class CraftHandles {
         // below can run, and no method executes against a real NMS level.
         var handle = mock(ServerLevel.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getWorld" -> world;
+            case "getCraftServer" -> craftServer;
+            case "getLevel" -> call.getMock();
             case "getServer" -> server;
+            case "getGameRules" -> gameRules;
+            case "getScoreboard" -> {
+                var manager = craftServer == null ? null : craftServer.getScoreboardManager();
+                var main = manager == null ? null : manager.getMainScoreboard();
+                if (main instanceof org.bukkit.craftbukkit.scoreboard.CraftScoreboard board
+                        && board.getHandle() instanceof ServerScoreboard nms) yield nms;
+                yield server == null ? null : server.getScoreboard();
+            }
+            case "recipeAccess" -> server == null ? null : server.getRecipeManager();
             case "isClientSide", "isDebug" -> false;
             case "getRandom" -> random;
             case "paperConfig" -> lootConfig;
@@ -297,8 +367,30 @@ final class CraftHandles {
             case "getDifficulty" -> net.minecraft.world.Difficulty.valueOf(world.getDifficulty().name());
             case "getSeaLevel" -> world.getSeaLevel();
             case "getLogicalHeight" -> world.getLogicalHeight();
-            case "getChunkIfLoadedImmediately" -> null;
-            case "getBlockEntity" -> call.getMethod().getReturnType() == Optional.class ? Optional.empty() : null;
+            case "getChunk", "getChunkAt", "getChunkIfLoaded", "getChunkIfLoadedImmediately", "getChunkForCollisions" -> {
+                var pos = call.getArguments().length == 1
+                    ? ChunkPos.containing(call.getArgument(0, BlockPos.class))
+                    : new ChunkPos(call.getArgument(0), call.getArgument(1));
+                yield loadedChunk((ServerLevel) call.getMock(), pos.x(), pos.z());
+            }
+            case "getBlockEntity" -> {
+                BlockPos pos = call.getArgument(0);
+                var state = block.apply(pos);
+                // The block type comes from the live read. The returned tile is detached
+                // from Rust's storage so NMS callers cannot write through the proxy.
+                BlockEntity tile = state != null && state.getBlock() instanceof EntityBlock entity
+                    ? entity.newBlockEntity(pos, state) : null;
+                if (call.getMethod().getReturnType() != Optional.class) yield tile;
+                BlockEntityType<?> type = call.getArgument(1);
+                yield tile != null && tile.getType() == type ? Optional.of(tile) : Optional.empty();
+            }
+            case "isLoaded", "hasChunkAt", "isLoadedAndInBounds" -> {
+                BlockPos pos = call.getArgument(0);
+                var level = (ServerLevel) call.getMock();
+                yield (!call.getMethod().getName().equals("isLoadedAndInBounds") || level.isInWorldBounds(pos))
+                    && world.isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4);
+            }
+            case "isPositionTickingWithEntitiesLoaded" -> chunks.isPositionTicking(call.getArgument(0, Long.class));
             case "isOutsideBuildHeight", "isInsideBuildHeight" -> {
                 Object position = call.getArgument(0);
                 int y = position instanceof BlockPos pos ? pos.getY() : (int) position;
@@ -315,8 +407,13 @@ final class CraftHandles {
             case "getMinY" -> minY;
             case "getMaxY" -> maxY;
             case "getHeight" -> {
-                if (call.getMethod().getParameterCount() != 0) throw new UnsupportedOperationException(call.getMethod().toString());
-                yield maxY - minY + 1;
+                if (call.getArguments().length == 0) yield maxY - minY + 1;
+                var type = call.getArgument(0, Heightmap.Types.class);
+                if (call.getArguments().length == 2) {
+                    BlockPos pos = call.getArgument(1);
+                    yield columnHeight(block, type, pos.getX(), pos.getZ(), minY, maxY);
+                }
+                yield columnHeight(block, type, call.getArgument(1), call.getArgument(2), minY, maxY);
             }
             case "getMinSectionY" -> minY >> 4;
             case "getMaxSectionY" -> maxY >> 4;
@@ -327,6 +424,23 @@ final class CraftHandles {
             case "getDayTime", "getDefaultClockTime" -> world.getFullTime();
             case "isRaining" -> world.hasStorm();
             case "isThundering" -> world.isThundering();
+            case "isFlat" -> world.getWorldType() == org.bukkit.WorldType.FLAT;
+            case "getMoonBrightness" -> moonBrightness(world.getFullTime());
+            case "getSkyDarken" -> skyDarken(world);
+            case "isDay" -> world.isDayTime();
+            case "isNight" -> !world.isDayTime();
+            case "getRainLevel" -> world.hasStorm() ? 1.0F : 0.0F;
+            case "getThunderLevel" -> world.hasStorm() && world.isThundering() ? 1.0F : 0.0F;
+            case "canSeeSky" -> skyLight.applyAsInt(call.getArgument(0)) == 15;
+            case "getBrightness" -> {
+                BlockPos pos = call.getArgument(1);
+                yield call.getArgument(0) == LightLayer.SKY ? skyLight.applyAsInt(pos) : blockBrightness(block, pos);
+            }
+            case "getRawBrightness", "getMaxLocalRawBrightness" -> {
+                BlockPos pos = call.getArgument(0);
+                int darken = call.getArguments().length == 2 ? call.getArgument(1) : skyDarken(world);
+                yield Math.max(skyLight.applyAsInt(pos) - darken, blockBrightness(block, pos));
+            }
             case "getSharedSpawnPos" -> respawn(world, dimension).pos();
             case "getRespawnData" -> respawn(world, dimension);
             case "getWorldBorder" -> {
@@ -336,18 +450,29 @@ final class CraftHandles {
                 LEVEL_WORLD_BORDER.setVolatile((ServerLevel) call.getMock(), snapshot);
                 yield snapshot;
             }
-            case "players" -> world.getPlayers().stream().map(player -> ((CraftPlayer) player).getHandle()).toList();
+            case "players", "getPlayers", "getLocalPlayers" -> {
+                Predicate<? super ServerPlayer> predicate = call.getArguments().length == 0 ? player -> true : call.getArgument(0);
+                int limit = call.getArguments().length == 2 ? call.getArgument(1) : Integer.MAX_VALUE;
+                yield world.getPlayers().stream().filter(CraftPlayer.class::isInstance).map(CraftPlayer.class::cast)
+                    .map(CraftPlayer::getHandle).filter(java.util.Objects::nonNull).filter(predicate)
+                    .limit(Math.max(0, limit)).toList();
+            }
             case "getBlockState" -> {
                 var state = block.apply(call.getArgument(0));
                 yield state == null ? Blocks.VOID_AIR.defaultBlockState() : state;
             }
             case "getBlockStateIfLoaded", "getBlockStateIfLoadedAndInBounds" -> block.apply(call.getArgument(0));
+            case "getFluidIfLoaded" -> {
+                var state = block.apply(call.getArgument(0));
+                yield state == null ? null : state.getFluidState();
+            }
             case "getFluidState", "isEmptyBlock" -> {
                 var state = block.apply(call.getArgument(0));
                 if (state == null) state = Blocks.VOID_AIR.defaultBlockState();
                 yield call.getMethod().getName().equals("getFluidState") ? state.getFluidState() : state.isAir();
             }
             case "getLevelData" -> data;
+            case "getWeatherData" -> weather;
             case "hasChunk" -> world.isChunkLoaded(call.getArgument(0), call.getArgument(1));
             case "getChunkSource" -> chunks;
             case "moonrise$getChunkTaskScheduler" -> regionAccess.scheduler();
@@ -391,11 +516,76 @@ final class CraftHandles {
         }
         LEVEL_WORLD_BORDER.setVolatile(handle, border);
         bindField(ServerChunkCache.class, chunks, "chunkMap", chunkMap);
-        if (Bukkit.getServer() instanceof CraftServer craftServer) {
-            bindField(CraftWorld.class, world, "server", craftServer);
-        }
+        if (craftServer != null) bindField(CraftWorld.class, world, "server", craftServer);
         bindField(CraftWorld.class, world, "world", handle);
         return handle;
+    }
+
+    private static <T> void setGameRule(CraftWorld world, GameRule<T> rule, Object value) {
+        world.setGameRule(org.bukkit.craftbukkit.CraftGameRule.minecraftToBukkit(rule), rule.valueClass().cast(value));
+    }
+
+    private static float moonBrightness(long ticks) {
+        return switch ((int) Math.floorMod(Math.floorDiv(ticks, 24_000L), 8L)) {
+            case 0 -> 1.0F;
+            case 1, 7 -> 0.75F;
+            case 2, 6 -> 0.5F;
+            case 3, 5 -> 0.25F;
+            default -> 0.0F;
+        };
+    }
+
+    private static int skyDarken(CraftWorld world) {
+        if (world.getEnvironment() != World.Environment.NORMAL) return 0;
+        double day = Math.floorMod(world.getTime() - 6_000, 24_000L) / 24_000.0;
+        double sun = (day * 2 + 0.5 - Math.cos(day * Math.PI) / 2) / 3;
+        double light = Mth.clamp(Math.cos(sun * 2 * Math.PI) * 2 + 0.2, 0, 1);
+        if (world.hasStorm()) light *= 11.0 / 16;
+        if (world.isThundering()) light *= 11.0 / 16;
+        return (int) ((1 - light) * 11);
+    }
+
+    private static int blockBrightness(Function<BlockPos, BlockState> blocks, BlockPos pos) {
+        var state = blocks.apply(pos);
+        return state == null ? 0 : state.getLightEmission();
+    }
+
+    private static int columnHeight(Function<BlockPos, BlockState> blocks, Heightmap.Types type,
+            int x, int z, int minY, int maxY) {
+        var opaque = type.isOpaque();
+        var pos = new BlockPos.MutableBlockPos();
+        for (int y = maxY; y >= minY; y--) {
+            var state = blocks.apply(pos.set(x, y, z));
+            if (state == null) return minY;
+            if (opaque.test(state)) return y + 1;
+        }
+        return minY;
+    }
+
+    private static LevelChunk loadedChunk(ServerLevel level, int x, int z) {
+        if (level == null || !level.hasChunk(x, z)) return null;
+        var pos = new ChunkPos(x, z);
+        // Views only query Rust-owned terrain. Even a required NMS lookup cannot
+        // synchronously create or load a chunk on a Java plugin callback.
+        return mock(LevelChunk.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
+            case "getLevel", "getHeightAccessorForGeneration" -> level;
+            case "getPos" -> pos;
+            case "getPersistedStatus", "getHighestGeneratedStatus" -> ChunkStatus.FULL;
+            case "getFullStatus" -> level.hasChunk(x, z) ? FullChunkStatus.ENTITY_TICKING : FullChunkStatus.INACCESSIBLE;
+            case "loaded", "isLoaded" -> level.hasChunk(x, z);
+            case "getMinY" -> level.getMinY();
+            case "getMaxY" -> level.getMaxY();
+            case "getHeight" -> call.getArguments().length == 0 ? level.getHeight()
+                : level.getHeight(call.getArgument(0), pos.getMinBlockX() + (call.getArgument(1, Integer.class) & 15),
+                    pos.getMinBlockZ() + (call.getArgument(2, Integer.class) & 15)) - 1;
+            case "getBlockState" -> call.getArguments().length == 1 ? level.getBlockState(call.getArgument(0))
+                : level.getBlockState(new BlockPos(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+            case "getFluidState" -> call.getArguments().length == 1 ? level.getFluidState(call.getArgument(0))
+                : level.getFluidState(new BlockPos(call.getArgument(0), call.getArgument(1), call.getArgument(2)));
+            case "getBlockEntity" -> level.getBlockEntity(call.getArgument(0));
+            case "toString" -> "LevelChunk{" + level.getWorld().getKey() + " " + pos + "}";
+            default -> throw new UnsupportedOperationException(call.getMethod().toString());
+        }));
     }
 
     private static WorldConfiguration lootConfiguration(ResourceKey<Level> dimension) {

@@ -183,65 +183,53 @@ final class CanvasRegions implements RegionThreadingTickManager, AutoCloseable {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     void bind(Server server) {
-        when(server.getTPS()).thenAnswer(c -> {
+        doAnswer(c -> {
             var values = LiveHost.readWords(tickMetrics, TickMetric.TPS.ordinal());
             return new double[] { Double.longBitsToDouble(values[0]), Double.longBitsToDouble(values[1]),
                 Double.longBitsToDouble(values[2]) };
-        });
-        when(server.getAverageTickTime()).thenAnswer(c -> getMSPT());
-        when(server.getTickTimes()).thenAnswer(c -> LiveHost.readWords(tickMetrics, TickMetric.HISTORY.ordinal()));
-        when(server.getServerShutdownHandler()).thenAnswer(c -> disabling() ? shutdown : null);
-        when(server.getRegionThreadingTickRateManager()).thenReturn(this);
-        when(server.getCurrentTick()).thenAnswer(c -> disabling() && !shutdown.running
-            ? 0 : (int) local().getCurrentTick());
-        when(server.isOwnedByCurrentRegion(any(World.class), any(io.papermc.paper.math.Position.class)))
-            .thenAnswer(c -> {
-                var pos = c.getArgument(1, io.papermc.paper.math.Position.class);
-                return worlds.owns(c.getArgument(0), pos.blockX() >> 4, pos.blockZ() >> 4);
-            });
-        when(server.isOwnedByCurrentRegion(any(World.class), any(io.papermc.paper.math.Position.class), anyInt()))
-            .thenAnswer(c -> {
-                var pos = c.getArgument(1, io.papermc.paper.math.Position.class);
-                return owns(c.getArgument(0), pos.blockX() >> 4, pos.blockZ() >> 4, c.getArgument(2));
-            });
-        when(server.isOwnedByCurrentRegion(any(Location.class), anyInt())).thenAnswer(c -> {
+        }).when(server).getTPS();
+        doAnswer(c -> getMSPT()).when(server).getAverageTickTime();
+        doAnswer(c -> LiveHost.readWords(tickMetrics, TickMetric.HISTORY.ordinal())).when(server).getTickTimes();
+        doAnswer(c -> disabling() ? shutdown : null).when(server).getServerShutdownHandler();
+        doReturn(this).when(server).getRegionThreadingTickRateManager();
+        doAnswer(c -> disabling() && !shutdown.running
+            ? 0 : (int) local().getCurrentTick()).when(server).getCurrentTick();
+        doAnswer(c -> {
+            var pos = c.getArgument(1, io.papermc.paper.math.Position.class);
+            return worlds.owns(c.getArgument(0), pos.blockX() >> 4, pos.blockZ() >> 4);
+        }).when(server).isOwnedByCurrentRegion(any(World.class), any(io.papermc.paper.math.Position.class));
+        doAnswer(c -> {
+            var pos = c.getArgument(1, io.papermc.paper.math.Position.class);
+            return owns(c.getArgument(0), pos.blockX() >> 4, pos.blockZ() >> 4, c.getArgument(2));
+        }).when(server).isOwnedByCurrentRegion(any(World.class), any(io.papermc.paper.math.Position.class), anyInt());
+        doAnswer(c -> {
             var at = c.getArgument(0, Location.class);
             return owns(at.getWorld(), at.getBlockX() >> 4, at.getBlockZ() >> 4, c.getArgument(1));
-        });
-        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt()))
-            .thenAnswer(c -> owns(c.getArgument(0), c.getArgument(1), c.getArgument(2), c.getArgument(3)));
-        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt(), anyInt()))
-            .thenAnswer(c -> owns(c.getArgument(0), c.getArgument(1), c.getArgument(2), c.getArgument(3), c.getArgument(4)));
-        when(server.isOwnedByCurrentRegion(any(World.class), any(org.bukkit.util.BoundingBox.class)))
-            .thenAnswer(c -> {
-                var box = c.getArgument(1, org.bukkit.util.BoundingBox.class);
-                return owns(c.getArgument(0), chunk(box.getMinX()), chunk(box.getMinZ()),
-                    chunk(box.getMaxX()), chunk(box.getMaxZ()));
-            });
-        when(server.isOwnedByCurrentRegion(any(Location.class), any(org.bukkit.util.Vector.class), anyInt()))
-            .thenAnswer(c -> {
-                var at = c.getArgument(0, Location.class);
-                var vector = c.getArgument(1, org.bukkit.util.Vector.class);
-                int x = chunk(at.getX()), z = chunk(at.getZ()), buffer = c.getArgument(2);
-                int endX = chunk(at.getX() + vector.getX()), endZ = chunk(at.getZ() + vector.getZ());
-                return owns(at.getWorld(), Math.min(x, endX) - buffer, Math.min(z, endZ) - buffer,
-                    Math.max(x, endX) + buffer, Math.max(z, endZ) + buffer);
-            });
-        when(server.createRegionizedData(any(java.util.function.BiFunction.class),
-            any(RegionTickData.IRegionizedData.IRegionizedCallback.class)))
-            .thenAnswer(c -> CanvasData.key(c.getArgument(0), c.getArgument(1)));
-        when(server.getLocalRegionizedData(any(RegionTickData.IRegionizedData.class)))
-            .thenAnswer(c -> local().getOrCreateFromIRegionizedData(c.getArgument(0)));
-        when(server.getRegionTPS(any(World.class), anyInt(), anyInt()))
-            .thenAnswer(c -> averages(c.getArgument(0), c.getArgument(1), c.getArgument(2), true));
-        when(server.getRegionAverageTickTimes(any(World.class), anyInt(), anyInt()))
-            .thenAnswer(c -> averages(c.getArgument(0), c.getArgument(1), c.getArgument(2), false));
-        when(server.getRegionTPS(any(Chunk.class))).thenAnswer(c -> averages(c.getArgument(0, Chunk.class), true));
-        when(server.getRegionTPS(any(Location.class))).thenAnswer(c -> averages(c.getArgument(0, Location.class), true));
-        when(server.getRegionAverageTickTimes(any(Chunk.class)))
-            .thenAnswer(c -> averages(c.getArgument(0, Chunk.class), false));
-        when(server.getRegionAverageTickTimes(any(Location.class)))
-            .thenAnswer(c -> averages(c.getArgument(0, Location.class), false));
+        }).when(server).isOwnedByCurrentRegion(any(Location.class), anyInt());
+        doAnswer(c -> owns(c.getArgument(0), c.getArgument(1), c.getArgument(2), c.getArgument(3))).when(server).isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt());
+        doAnswer(c -> owns(c.getArgument(0), c.getArgument(1), c.getArgument(2), c.getArgument(3), c.getArgument(4))).when(server).isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt(), anyInt());
+        doAnswer(c -> {
+            var box = c.getArgument(1, org.bukkit.util.BoundingBox.class);
+            return owns(c.getArgument(0), chunk(box.getMinX()), chunk(box.getMinZ()),
+                chunk(box.getMaxX()), chunk(box.getMaxZ()));
+        }).when(server).isOwnedByCurrentRegion(any(World.class), any(org.bukkit.util.BoundingBox.class));
+        doAnswer(c -> {
+            var at = c.getArgument(0, Location.class);
+            var vector = c.getArgument(1, org.bukkit.util.Vector.class);
+            int x = chunk(at.getX()), z = chunk(at.getZ()), buffer = c.getArgument(2);
+            int endX = chunk(at.getX() + vector.getX()), endZ = chunk(at.getZ() + vector.getZ());
+            return owns(at.getWorld(), Math.min(x, endX) - buffer, Math.min(z, endZ) - buffer,
+                Math.max(x, endX) + buffer, Math.max(z, endZ) + buffer);
+        }).when(server).isOwnedByCurrentRegion(any(Location.class), any(org.bukkit.util.Vector.class), anyInt());
+        doAnswer(c -> CanvasData.key(c.getArgument(0), c.getArgument(1))).when(server).createRegionizedData(any(java.util.function.BiFunction.class),
+            any(RegionTickData.IRegionizedData.IRegionizedCallback.class));
+        doAnswer(c -> local().getOrCreateFromIRegionizedData(c.getArgument(0))).when(server).getLocalRegionizedData(any(RegionTickData.IRegionizedData.class));
+        doAnswer(c -> averages(c.getArgument(0), c.getArgument(1), c.getArgument(2), true)).when(server).getRegionTPS(any(World.class), anyInt(), anyInt());
+        doAnswer(c -> averages(c.getArgument(0), c.getArgument(1), c.getArgument(2), false)).when(server).getRegionAverageTickTimes(any(World.class), anyInt(), anyInt());
+        doAnswer(c -> averages(c.getArgument(0, Chunk.class), true)).when(server).getRegionTPS(any(Chunk.class));
+        doAnswer(c -> averages(c.getArgument(0, Location.class), true)).when(server).getRegionTPS(any(Location.class));
+        doAnswer(c -> averages(c.getArgument(0, Chunk.class), false)).when(server).getRegionAverageTickTimes(any(Chunk.class));
+        doAnswer(c -> averages(c.getArgument(0, Location.class), false)).when(server).getRegionAverageTickTimes(any(Location.class));
     }
 
     private double getMSPT() throws Throwable {

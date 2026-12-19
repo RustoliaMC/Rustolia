@@ -14,16 +14,23 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import net.kyori.adventure.text.Component;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.block.BlockRedstoneEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.player.PlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import java.util.concurrent.atomic.AtomicReference;
+import org.bukkit.command.Command;
+import org.bukkit.command.PluginIdentifiableCommand;
 
 import static java.lang.foreign.ValueLayout.*;
 
@@ -47,6 +54,10 @@ abstract class LiveHost {
     final RustWorld blocks;
     final MountedWorlds worlds;
     final CommandBridge commands;
+    private final MemorySegment commandEvents;
+    private final MethodHandle baseCommand, commandRead, commandWrite;
+    private final Set<Command> builtinCommands;
+    private final ConcurrentHashMap<Integer, World> respawnOrigins = new ConcurrentHashMap<>();
 
     LiveHost(Arena arena, Path library, PaperPluginManagerImpl manager, org.bukkit.command.SimpleCommandMap map)
             throws ReflectiveOperationException {
@@ -69,6 +80,7 @@ abstract class LiveHost {
         worlds = scheduler.worlds;
         if (map != null) worlds.bindRules(new RuleBridge(this, symbols, arena));
         commands = map == null ? null : new CommandBridge(this, map, symbols, arena);
+        builtinCommands = map == null ? Set.of() : Set.copyOf(map.getKnownCommands().values());
         if (commands != null) commands.bind(org.bukkit.Bukkit.getServer());
         tasks = scheduler.liveTasks();
         run = linker.downcallHandle(symbols.findOrThrow("rustolia_live_run_debug"),
@@ -86,6 +98,14 @@ abstract class LiveHost {
             JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT); // face, hand, held and result item IDs
         var stopped = FunctionDescriptor.of(JAVA_INT);
         var lookup = MethodHandles.lookup();
+        var commandType = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+        baseCommand = commands == null ? null : linker.downcallHandle(commands.callback, commandType);
+        commandRead = commands == null ? null : linker.downcallHandle(symbols.findOrThrow("rustolia_command_read"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+        commandWrite = commands == null ? null : linker.downcallHandle(symbols.findOrThrow("rustolia_command_write"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_INT));
+        commandEvents = commands == null ? MemorySegment.NULL : linker.upcallStub(
+            lookup.findVirtual(LiveHost.class, "commandEvent", commandType.toMethodType()).bindTo(this), commandType, arena);
         finish = linker.upcallStub(lookup.findVirtual(LiveHost.class, "finishSession", stopped.toMethodType()).bindTo(this),
             stopped, arena);
         lifecycle = linker.upcallStub(lookup.findVirtual(LiveHost.class, "player", player.toMethodType()).bindTo(this),
@@ -215,6 +235,9 @@ abstract class LiveHost {
     abstract void onPlayer(String name, UUID uuid, int id, int x, int z, Lifecycle event);
     void onPlayerSave(int id, boolean quit) {}
     abstract List<Player> onlinePlayers();
+    Set<String> commandLabels(Player player) {
+        return PaperExtraEvents.commandLabels(manager, player);
+    }
     abstract void onServer(int port) throws Exception;
     void onStopped() {}
     abstract int onEdit(long nameHi, long nameLo, long uuidHi, long uuidLo,
@@ -259,6 +282,7 @@ abstract class LiveHost {
                 case 3 -> Lifecycle.LOAD_TIMEOUT;
                 default -> throw new IllegalArgumentException("Unknown player lifecycle event " + kind);
             };
+            if (event == Lifecycle.QUIT) respawnOrigins.remove(id);
             onPlayer(playerName(nameHi, nameLo), uuid, id, x, z, event);
             return 0;
         } catch (Throwable ex) {
@@ -276,6 +300,7 @@ abstract class LiveHost {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
+    @SuppressWarnings("removal")
     private int login(int id, int x, int z, int initial, int length) {
         boolean entered = false;
         var previousEvent = enterEvent(id != 0);
@@ -302,7 +327,7 @@ abstract class LiveHost {
                 int size = input.getInt();
                 profile.setProperty(new ProfileProperty(key, value, size < 0 ? null : loginText(input, size)));
             }
-            var message = Component.text(loginText(input, input.getInt()));
+            Component message = Component.text(loginText(input, input.getInt()));
             var virtualHost = InetSocketAddress.createUnresolved(hostname, port);
             var original = PlayerLoginEvent.Result.values()[initial];
             String hostAndPort = hostname + ":" + port;
@@ -325,6 +350,25 @@ abstract class LiveHost {
                     throw new IllegalStateException("Unexpected login owner");
                 }
                 var player = commands.admission.loginPlayer(id, profile, remote, virtualHost, world);
+                if (PaperExtraEvents.listening(PlayerPreLoginEvent.getHandlerList())) {
+                    var preLogin = new PlayerPreLoginEvent(name, address, uuid);
+                    preLogin.disallow(PlayerPreLoginEvent.Result.valueOf(original.name()), message);
+                    manager.callEvent(preLogin);
+                    original = PlayerLoginEvent.Result.valueOf(preLogin.getResult().name());
+                    message = preLogin.kickMessage();
+                }
+                if (PaperExtraEvents.listening(io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent.getHandlerList())) {
+                    var validation = new io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent(
+                        PluginAdmission.loginConnection(profile, remote, virtualHost, transferred),
+                        original == PlayerLoginEvent.Result.ALLOWED ? null : message);
+                    manager.callEvent(validation);
+                    if (validation.isAllowed()) {
+                        original = PlayerLoginEvent.Result.ALLOWED;
+                    } else {
+                        if (original == PlayerLoginEvent.Result.ALLOWED) original = PlayerLoginEvent.Result.KICK_OTHER;
+                        message = validation.getKickMessage();
+                    }
+                }
                 var event = new PlayerLoginEvent(player, hostAndPort, address, remote);
                 event.disallow(original, message);
                 manager.callEvent(event);
@@ -347,6 +391,138 @@ abstract class LiveHost {
             if (entered) {
                 scheduler.leave();
             }
+        }
+    }
+
+    // Extend the existing command exchange without changing any native callback slot.
+    private int commandEvent(int id, int action, int length) {
+        try {
+            if (action == 0 && length == 0 && PaperExtraEvents.listeningForCommands()) {
+                return sendCommandLabels(id);
+            }
+            if (action == 79 && length == 3 && WorldLifecycleEvents.listeningForPortalReady()) {
+                return preparePortal(id);
+            }
+            if (action >= 258 && action <= 265) return extraEvent(id, action, length);
+            int result = (int) baseCommand.invokeExact(id, action, length);
+            if (result == 1 && action == 29 && WorldLifecycleEvents.listeningForWorldChange()) {
+                var player = eventPlayer(id);
+                if (player != null) respawnOrigins.put(id, player.getWorld());
+            }
+            var respawnOrigin = action == 30 ? respawnOrigins.remove(id) : null;
+            if (result == 1 && (action == 30 && WorldLifecycleEvents.listeningForRespawn()
+                    || respawnOrigin != null && WorldLifecycleEvents.listeningForWorldChange()
+                    || (action == 80 || action == 200) && WorldLifecycleEvents.listeningForWorldChange())) {
+                if (!scheduler.enter()) return result;
+                var previous = enterEvent(true);
+                try {
+                    var player = eventPlayer(id);
+                    if (player != null && ownsEntity(player)) {
+                        WorldLifecycleEvents.afterTransfer(this, player, action, commandBytes(length), respawnOrigin);
+                    }
+                } finally {
+                    leaveEvent(previous);
+                    scheduler.leave();
+                }
+            }
+            return result;
+        } catch (Throwable error) {
+            failure.compareAndSet(null, error);
+            return -1;
+        }
+    }
+
+    private int preparePortal(int id) throws Throwable {
+        if (!scheduler.enter()) return 0;
+        var previous = enterEvent(true);
+        try {
+            var player = eventPlayer(id);
+            if (player == null || !ownsEntity(player)) return 0;
+            var data = commandBytes(3);
+            commandLine(WorldLifecycleEvents.preparePortal(this, player, data));
+            return 1;
+        } finally {
+            leaveEvent(previous);
+            scheduler.leave();
+        }
+    }
+
+    private Player eventPlayer(int id) {
+        for (var player : onlinePlayers()) {
+            if (player.getEntityId() == id) return player;
+        }
+        return null;
+    }
+
+    private int sendCommandLabels(int id) throws Throwable {
+        if (!scheduler.enter()) return 0;
+        var previous = enterEvent(true);
+        try {
+            var player = eventPlayer(id);
+            if (player == null) return 0;
+            var labels = commandLabels(player);
+            var map = org.bukkit.Bukkit.getCommandMap();
+            LinkedHashMap<String, Command> known;
+            synchronized (map) {
+                known = new LinkedHashMap<>(map.getKnownCommands());
+            }
+            for (var entry : known.entrySet()) {
+                if (!labels.contains(entry.getKey())) continue;
+                var command = entry.getValue();
+                boolean pluginCommand = command instanceof PluginIdentifiableCommand owned
+                    ? owned.getPlugin() != null && owned.getPlugin().isEnabled()
+                    : !builtinCommands.contains(command);
+                if (pluginCommand && command.testPermissionSilent(player)) commandLine(entry.getKey());
+            }
+            return 1;
+        } finally {
+            leaveEvent(previous);
+            scheduler.leave();
+        }
+    }
+
+    private byte[] commandBytes(int length) throws Throwable {
+        var payload = ByteBuffer.allocate(Math.ceilDiv(length, Long.BYTES) * Long.BYTES);
+        for (int offset = 0; offset < length; offset += Long.BYTES) {
+            payload.putLong((long) commandRead.invokeExact(offset));
+        }
+        return java.util.Arrays.copyOf(payload.array(), length);
+    }
+
+    private void commandLine(String reply) throws Throwable {
+        byte[] bytes = reply.getBytes(StandardCharsets.UTF_8);
+        for (int offset = 0; offset < bytes.length; offset += Long.BYTES) {
+            int count = Math.min(Long.BYTES, bytes.length - offset);
+            long word = 0;
+            for (int i = 0; i < count; i++) word |= Byte.toUnsignedLong(bytes[offset + i]) << (56 - i * 8);
+            if ((int) commandWrite.invokeExact(word, count) != 0) throw new IllegalStateException("Event response too large");
+        }
+        if ((int) commandWrite.invokeExact(0L, 0) != 0) throw new IllegalStateException("Event response rejected");
+    }
+
+    private int extraEvent(int id, int action, int length) throws Throwable {
+        if (length < 2 || length > PluginMenus.LIMIT || !scheduler.enter()) return 0;
+        var previous = enterEvent(true);
+        try {
+            long header = (long) commandRead.invokeExact(0);
+            int subtype = (int) (header >>> 56);
+            int dimension = (int) (header >>> 48) & 255;
+            if (!PaperExtraEvents.listening(action, subtype)) {
+                commandLine("allow");
+                return 1;
+            }
+            var level = worlds.level(dimension);
+            if (level == null) return 0;
+            String reply = PaperExtraEvents.dispatch(this, level, id, action, subtype,
+                ByteBuffer.wrap(commandBytes(length)).position(2));
+            if (reply == null) return 0;
+            commandLine(reply);
+            return 1;
+        } catch (java.nio.BufferUnderflowException invalid) {
+            return 0;
+        } finally {
+            leaveEvent(previous);
+            scheduler.leave();
         }
     }
 
@@ -526,7 +702,7 @@ abstract class LiveHost {
     }
 
     final void runSession() throws Throwable {
-        MemorySegment command = commands == null ? MemorySegment.NULL : commands.callback;
+        MemorySegment command = commandEvents;
         MemorySegment rules = blocks.rules == null ? MemorySegment.NULL : blocks.rules.callback;
         MemorySegment difficulty = blocks.rules == null ? MemorySegment.NULL : blocks.rules.difficultyCallback;
         int status = (int) run.invokeExact(client, edit, tasks, lifecycle, finish, command, rules, buckets, signals,

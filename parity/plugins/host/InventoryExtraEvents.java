@@ -21,6 +21,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.block.CampfireStartEvent;
+import org.bukkit.event.block.BrewingStartEvent;
+import io.papermc.paper.event.inventory.ItemCraftedEvent;
+import com.destroystokyo.paper.event.inventory.PrepareResultEvent;
 import org.bukkit.event.enchantment.EnchantItemEvent;
 import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
 import org.bukkit.event.inventory.*;
@@ -63,6 +66,80 @@ final class InventoryExtraEvents {
 
     static boolean needsPlayer(int sub) {
         return sub <= 10 || sub == 14;
+    }
+
+    static boolean listeningSupplemental(int sub) {
+        HandlerList handlers = switch (sub) {
+            case 0 -> InventoryCreativeEvent.getHandlerList();
+            case 1 -> SmithItemEvent.getHandlerList();
+            case 2 -> PrepareResultEvent.getHandlerList();
+            case 3 -> ItemCraftedEvent.getHandlerList();
+            case 4 -> BrewingStartEvent.getHandlerList();
+            default -> null;
+        };
+        return handlers != null && PaperExtraEvents.listening(handlers);
+    }
+
+    static String dispatchSupplemental(LiveHost host, RustWorld level, int id, int sub, ByteBuffer data) {
+        if (sub == 4) {
+            int x = data.getInt(), y = data.getInt(), z = data.getInt(), duration = data.getInt();
+            if (!host.owns(level.world, x >> 4, z >> 4)) return null;
+            var event = new BrewingStartEvent(level.world.getBlockAt(x, y, z), suppliedStack(data), duration);
+            host.manager.callEvent(event);
+            return "duration " + event.getBrewingTime();
+        }
+        if (!(level.liveEntity(id) instanceof Player player) || !host.ownsEntity(player)) return null;
+        if (sub == 3) {
+            host.manager.callEvent(new ItemCraftedEvent(player, suppliedStack(data)));
+            return "allow";
+        }
+        var view = player.getOpenInventory();
+        if (view == null) return null;
+        if (sub == 2) {
+            var event = new PrepareResultEvent(view, suppliedStack(data));
+            host.manager.callEvent(event);
+            return "item " + encodeStack(event.getResult());
+        }
+        int slot = data.getInt();
+        if (slot != -999 && (slot < 0 || slot >= view.countSlots())) return null;
+        if (sub == 0) {
+            var event = new InventoryCreativeEvent(view, view.getSlotType(slot), slot, suppliedStack(data));
+            host.manager.callEvent(event);
+            return event.isCancelled() ? "cancel" : "item " + encodeStack(event.getCursor());
+        }
+        if (sub != 1 || !(view.getTopInventory() instanceof SmithingInventory)) return null;
+        var event = new SmithItemEvent(view, view.getSlotType(slot), slot,
+            enumValue(ClickType.values(), data.getInt(), ClickType.UNKNOWN),
+            enumValue(InventoryAction.values(), data.getInt(), InventoryAction.UNKNOWN));
+        host.manager.callEvent(event);
+        return PaperExtraEvents.decision(event);
+    }
+
+    static ItemStack suppliedStack(ByteBuffer data) {
+        byte[] bytes = new byte[data.remaining()];
+        data.get(bytes);
+        var input = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(bytes),
+            org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            var stack = net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            if (input.isReadable()) throw new IllegalArgumentException("Trailing item payload");
+            return CraftItemStack.asBukkitCopy(stack);
+        } finally {
+            input.release();
+        }
+    }
+
+    private static String encodeStack(ItemStack item) {
+        var output = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
+            org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.encode(output, CraftItemStack.asNMSCopy(item));
+            byte[] bytes = new byte[output.readableBytes()];
+            output.readBytes(bytes);
+            return java.util.Base64.getEncoder().encodeToString(bytes);
+        } finally {
+            output.release();
+        }
     }
 
     static String dispatch(PluginManager manager, World world, Player player, byte[] data, int length) {

@@ -153,10 +153,12 @@ final class MobSnapshot {
             int hand = input.readUnsignedByte();
             var item = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
             if (hand > 2 || item.isEmpty() != (hand == 2)) return "unavailable";
+            var equipment = new java.util.concurrent.atomic.AtomicReference<org.bukkit.inventory.EntityEquipment>();
             var actor = animal(host, input, name -> {
                 if (!name.equals("getEquipment")) throw new UnsupportedOperationException(name);
-                return equipment(current.get(), hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND, item);
+                return equipment.get();
             });
+            equipment.set(equipment(actor, hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND, item));
             if (input.isReadable()) return "unavailable";
             current.set(actor);
             return resurrect(host, actor, hand);
@@ -167,6 +169,7 @@ final class MobSnapshot {
     }
 
     static org.bukkit.inventory.EntityEquipment equipment(Mob holder, EquipmentSlot hand, ItemStack sample) {
+        var chances = new EntityAdapterDefaults.DropChances();
         return RustWorld.adapter(org.bukkit.inventory.EntityEquipment.class, (proxy, method, args) ->
             switch (method.getName()) {
                 case "getHolder" -> holder;
@@ -175,7 +178,10 @@ final class MobSnapshot {
                 case "getItemInOffHand" -> CraftItemStack.asBukkitCopy(
                     hand == EquipmentSlot.OFF_HAND ? sample : ItemStack.EMPTY);
                 case "getItem" -> CraftItemStack.asBukkitCopy(args[0] == hand ? sample : ItemStack.EMPTY);
-                default -> throw new UnsupportedOperationException(method.toString());
+                default -> {
+                    if (method.getName().endsWith("DropChance")) yield chances.invoke(method.getName(), args);
+                    throw new UnsupportedOperationException(method.toString());
+                }
             });
     }
 

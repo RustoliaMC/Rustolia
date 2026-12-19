@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,7 +54,7 @@ import static org.mockito.Mockito.*;
 
 /** Opt-in local host. JARs run as trusted code with the user's full permissions. */
 public final class PluginLauncher extends LiveHost {
-    private record Actor(CraftPlayer player, AtomicBoolean online) {}
+    private record Actor(CraftPlayer player, AtomicBoolean online, AtomicReference<Set<String>> joinCommands) {}
 
     private final ConcurrentHashMap<Integer, Actor> actors = new ConcurrentHashMap<>();
     // Bukkit exposes one unmodifiable, live collection. An iterator remains
@@ -97,10 +98,10 @@ public final class PluginLauncher extends LiveHost {
         plugins = new PluginSet(api);
         worlds.bindRegions(regions);
         regions.bind(org.bukkit.Bukkit.getServer());
-        when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);
-        when(org.bukkit.Bukkit.getServer().isStopping()).thenAnswer(c -> stop.getCount() == 0);
-        when(consoleOwner.isEnabled()).thenReturn(true);
-        when(Bukkit.getServer().getServerTickManager()).thenReturn(new LiveTickManager(Bukkit.getServer(), consoleOwner));
+        doReturn(async).when(Bukkit.getServer()).getAsyncScheduler();
+        doAnswer(c -> stop.getCount() == 0).when(Bukkit.getServer()).isStopping();
+        doReturn(true).when(consoleOwner).isEnabled();
+        doReturn(new LiveTickManager(Bukkit.getServer(), consoleOwner)).when(Bukkit.getServer()).getServerTickManager();
         directory(Bukkit.getServer(), map);
         commands.admission.bind(org.bukkit.Bukkit.getServer());
         commands.channels.bind(org.bukkit.Bukkit.getServer());
@@ -108,20 +109,19 @@ public final class PluginLauncher extends LiveHost {
 
     @SuppressWarnings("deprecation")
     private void directory(org.bukkit.Server server, SimpleCommandMap map) {
-        when(server.dispatchCommand(nullable(CommandSender.class), nullable(String.class)))
-            .thenAnswer(call -> {
-                CommandSender sender = call.getArgument(0);
-                String line = call.getArgument(1);
-                if (commands.dispatchCommand(sender, line)) return true;
-                if (!(sender instanceof ConsoleCommandSender)) return false;
-                // The bridge handles enabled plugin commands. The console can
-                // also run built-ins registered directly in the Bukkit map.
-                String body = StringUtils.normalizeSpace(line);
-                if (body.startsWith("/")) body = body.substring(1).trim();
-                var registered = map.getCommand(body.split(" ", 2)[0].toLowerCase(Locale.ROOT));
-                return registered != null && !(registered instanceof PluginIdentifiableCommand)
-                    && map.dispatch(sender, body);
-            });
+        doAnswer(call -> {
+            CommandSender sender = call.getArgument(0);
+            String line = call.getArgument(1);
+            if (commands.dispatchCommand(sender, line)) return true;
+            if (!(sender instanceof ConsoleCommandSender)) return false;
+            // The bridge handles enabled plugin commands. The console can
+            // also run built-ins registered directly in the Bukkit map.
+            String body = StringUtils.normalizeSpace(line);
+            if (body.startsWith("/")) body = body.substring(1).trim();
+            var registered = map.getCommand(body.split(" ", 2)[0].toLowerCase(Locale.ROOT));
+            return registered != null && !(registered instanceof PluginIdentifiableCommand)
+                && map.dispatch(sender, body);
+        }).when(server).dispatchCommand(nullable(CommandSender.class), nullable(String.class));
         var console = server.getConsoleSender();
         doAnswer(call -> {
             Bootstrap.realStdoutPrintln(PlainTextComponentSerializer.plainText().serialize(call.<Component>getArgument(0)));
@@ -143,28 +143,28 @@ public final class PluginLauncher extends LiveHost {
         doAnswer(messages).when(console).sendMessage(nullable(UUID.class), any(String[].class));
         doAnswer(messages).when(console).sendRawMessage(anyString());
         doAnswer(messages).when(console).sendRawMessage(nullable(UUID.class), anyString());
-        when(server.selectEntities(nullable(CommandSender.class), nullable(String.class))).thenAnswer(call ->
-            selectEntities(server, call.getArgument(0), call.getArgument(1)));
-        when(server.createWorldBorder()).thenCallRealMethod();
+        doAnswer(call -> selectEntities(server, call.getArgument(0), call.getArgument(1)))
+            .when(server).selectEntities(nullable(CommandSender.class), nullable(String.class));
+        doCallRealMethod().when(server).createWorldBorder();
         commands.bossBars.bind(server);
-        when(server.getScoreboardManager()).thenReturn(commands.scoreboards.manager());
+        doReturn(commands.scoreboards.manager()).when(server).getScoreboardManager();
         doCallRealMethod().when(server).getScoreboardCriteria(nullable(String.class));
         var holder = org.bukkit.inventory.InventoryHolder.class;
         var type = org.bukkit.event.inventory.InventoryType.class;
         var component = net.kyori.adventure.text.Component.class;
         // CraftServer's implementations validate inputs and use CraftInventoryCreator.
-        when(server.createInventory(nullable(holder), anyInt())).thenCallRealMethod();
-        when(server.createInventory(nullable(holder), anyInt(), nullable(component))).thenCallRealMethod();
-        when(server.createInventory(nullable(holder), anyInt(), nullable(String.class))).thenCallRealMethod();
-        when(server.createInventory(nullable(holder), nullable(type))).thenCallRealMethod();
-        when(server.createInventory(nullable(holder), nullable(type), nullable(component))).thenCallRealMethod();
-        when(server.createInventory(nullable(holder), nullable(type), nullable(String.class))).thenCallRealMethod();
-        when(server.getOperators()).thenAnswer(call -> commands.operators.list());
+        doCallRealMethod().when(server).createInventory(nullable(holder), anyInt());
+        doCallRealMethod().when(server).createInventory(nullable(holder), anyInt(), nullable(component));
+        doCallRealMethod().when(server).createInventory(nullable(holder), anyInt(), nullable(String.class));
+        doCallRealMethod().when(server).createInventory(nullable(holder), nullable(type));
+        doCallRealMethod().when(server).createInventory(nullable(holder), nullable(type), nullable(component));
+        doCallRealMethod().when(server).createInventory(nullable(holder), nullable(type), nullable(String.class));
+        doAnswer(call -> commands.operators.list()).when(server).getOperators();
         doAnswer(call -> { stop.countDown(); return null; }).when(server).shutdown();
         doReturn(online).when(server).getOnlinePlayers();
         doAnswer(call -> advancements.get(call.getArgument(0)))
             .when(server).getAdvancement(nullable(org.bukkit.NamespacedKey.class));
-        when(server.advancementIterator()).thenAnswer(call -> advancements.iterator());
+        doAnswer(call -> advancements.iterator()).when(server).advancementIterator();
         doAnswer(call -> {
             String name = call.getArgument(0);
             if (name == null) throw new IllegalArgumentException("name cannot be null");
@@ -181,18 +181,18 @@ public final class PluginLauncher extends LiveHost {
             return null;
         }).when(server).unloadWorldAsync(nullable(String.class), anyBoolean(), org.mockito.ArgumentMatchers.any());
         doAnswer(call -> {
-            worlds.unload(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+            unloadWorld(call.getArgument(0), call.getArgument(1), call.getArgument(2));
             return null;
         }).when(server).unloadWorldAsync(nullable(org.bukkit.World.class), anyBoolean(), org.mockito.ArgumentMatchers.any());
-        when(server.getWorld(any(UUID.class))).thenAnswer(call -> worlds.byUid(call.getArgument(0), server.getWorlds()));
+        doAnswer(call -> worlds.byUid(call.getArgument(0), server.getWorlds())).when(server).getWorld(any(UUID.class));
         // CraftServer handles substring matches, permission subscriptions,
         // and BroadcastMessageEvent on this view.
-        when(server.matchPlayer(nullable(String.class))).thenCallRealMethod();
-        when(server.broadcastMessage(anyString())).thenCallRealMethod();
-        when(server.broadcast(anyString(), anyString())).thenCallRealMethod();
-        when(server.broadcast(any(net.kyori.adventure.text.Component.class))).thenCallRealMethod();
-        when(server.broadcast(any(net.kyori.adventure.text.Component.class), anyString())).thenCallRealMethod();
-        when(server.getEntity(nullable(UUID.class))).thenAnswer(call -> {
+        doCallRealMethod().when(server).matchPlayer(nullable(String.class));
+        doCallRealMethod().when(server).broadcastMessage(anyString());
+        doCallRealMethod().when(server).broadcast(anyString(), anyString());
+        doCallRealMethod().when(server).broadcast(any(net.kyori.adventure.text.Component.class));
+        doCallRealMethod().when(server).broadcast(any(net.kyori.adventure.text.Component.class), anyString());
+        doAnswer(call -> {
             UUID id = call.getArgument(0);
             if (id == null) throw new IllegalArgumentException("uuid cannot be null");
             var player = server.getPlayer(id);
@@ -213,7 +213,7 @@ public final class PluginLauncher extends LiveHost {
                 if (entity != null) return entity;
             }
             return null;
-        });
+        }).when(server).getEntity(nullable(UUID.class));
     }
 
     static List<Entity> selectEntities(org.bukkit.Server server, CommandSender sender, String selector) {
@@ -340,7 +340,8 @@ public final class PluginLauncher extends LiveHost {
         commands.attach(player);
         commands.admission.attach(player);
         LiveGame.attachPlayerMethods(this, player);
-        return new Actor(player, online);
+        PlayerEntityExtraEvents.bindSignOpen(manager, player);
+        return new Actor(player, online, new AtomicReference<>());
     }
 
     @Override boolean ownsEntity(Entity entity) {
@@ -416,9 +417,14 @@ public final class PluginLauncher extends LiveHost {
             if (event == Lifecycle.JOIN) {
                 if (probeApi && name.equals("BridgeProbe")) LiveApiProbe.verify(this, actor.player);
                 commands.channels.advertise(id);
+                PaperExtraEvents.beforeJoin(manager, actor.player);
             }
             if (event == Lifecycle.QUIT) commands.menus.disconnect(actor.player);
             notifyPlayer(actor.player, event);
+            if (event == Lifecycle.JOIN && PaperExtraEvents.listeningForCommands()) {
+                actor.joinCommands.set(PaperExtraEvents.commandLabels(manager, actor.player));
+            }
+            if (event == Lifecycle.QUIT) PaperExtraEvents.connectionClosed(manager, actor.player);
         } finally {
             if (event == Lifecycle.QUIT) {
                 actor.online.set(false);
@@ -432,6 +438,34 @@ public final class PluginLauncher extends LiveHost {
                 roster.remove(actor.player);
             }
         }
+    }
+
+    @Override Set<String> commandLabels(Player player) {
+        var actor = actors.get(player.getEntityId());
+        var labels = actor == null ? null : actor.joinCommands.getAndSet(null);
+        return labels == null ? super.commandLabels(player) : labels;
+    }
+
+    private void unloadWorld(World world, boolean save,
+            java.util.function.Consumer<io.canvasmc.canvas.WorldUnloadResult> callback) {
+        java.util.Objects.requireNonNull(world, "world");
+        java.util.Objects.requireNonNull(callback, "callback");
+        MountedWorlds.requireGlobal("Can only unload worlds on global tick");
+        if (!Bukkit.getServer().isStopping() && WorldLifecycleEvents.listeningForUnload()) {
+            int dimension;
+            try {
+                dimension = worlds.index(world);
+            } catch (IllegalArgumentException unavailable) {
+                worlds.unload(world, save, callback);
+                return;
+            }
+            if (api.unloadCheck(dimension) == io.canvasmc.canvas.WorldUnloadResult.SUCCESS.ordinal()
+                    && !WorldLifecycleEvents.allowUnload(manager, world)) {
+                callback.accept(io.canvasmc.canvas.WorldUnloadResult.FAIL_UNLOAD_EVENT);
+                return;
+            }
+        }
+        worlds.unload(world, save, callback);
     }
 
     @Override int onEdit(long nameHi, long nameLo, long uuidHi, long uuidLo,
@@ -529,10 +563,21 @@ public final class PluginLauncher extends LiveHost {
                     return () -> {
                         String nativeOut = runNativeConsoleCommand(commandLine);
                         if (nativeOut == null) {
-                            sender.sendMessage("Unknown command. Type help for available commands.");
+                            if (PaperExtraEvents.listening(org.bukkit.event.command.UnknownCommandEvent.getHandlerList())) {
+                                scheduler.execute(consoleOwner, () -> PaperExtraEvents.unknownConsoleCommand(manager, sender, commandLine));
+                            } else {
+                                sender.sendMessage("Unknown command. Type help for available commands.");
+                            }
                         } else {
                             for (String message : nativeOut.split("\n")) {
                                 if (!message.isEmpty()) sender.sendMessage(message);
+                            }
+                            String commandName = commandLine.strip().replaceFirst("^/", "").toLowerCase(Locale.ROOT);
+                            if ((commandName.equals("reload") || commandName.equals("minecraft:reload"))
+                                    && nativeOut.startsWith("Reloaded data packs.")
+                                    && WorldLifecycleEvents.listeningForReload()) {
+                                scheduler.execute(consoleOwner, () -> WorldLifecycleEvents.resourcesReloaded(manager,
+                                    io.papermc.paper.event.server.ServerResourcesReloadedEvent.Cause.COMMAND));
                             }
                         }
                     };
@@ -613,7 +658,7 @@ public final class PluginLauncher extends LiveHost {
     }
 
     private void runPlugins(int port) throws Exception {
-        when(org.bukkit.Bukkit.getServer().getPort()).thenReturn(port);
+        doReturn(port).when(Bukkit.getServer()).getPort();
         scheduler.startup(this::startPlugins);
         if (probeAdmission) {
             LiveApiProbe.verifyAdmission(this, port);
