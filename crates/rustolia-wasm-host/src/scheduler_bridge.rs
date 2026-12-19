@@ -21,6 +21,7 @@ pub struct Job {
 pub trait ServerBackend:
     Send
     + 'static
+    + crate::extension::ExtendedBackend
     + abi::types::Host
     + abi::logging::Host
     + abi::text::Host

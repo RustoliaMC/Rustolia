@@ -5,6 +5,9 @@ use std::sync::Arc;
 pub enum CommandSender {
     Player(Uuid),
     Console,
+    CommandBlock(Uuid, crate::world::BlockPos),
+    Entity(Uuid),
+    Custom(u64),
 }
 #[derive(Clone, Debug)]
 pub struct CommandContext {
@@ -16,7 +19,7 @@ impl CommandContext {
     pub fn reply(&self, ctx: &PluginContext, message: Component) -> Result {
         match self.sender {
             CommandSender::Player(id) => ctx.send_message(id, message),
-            CommandSender::Console => {
+            _ => {
                 use crate::text::Content;
                 let line: String = message
                     .0
@@ -55,7 +58,20 @@ pub struct Node {
     pub executable: bool,
 }
 type Executor = Arc<dyn Fn(&CommandContext) -> bool + Send + Sync>;
-type Completer = Arc<dyn Fn(&CommandContext) -> Vec<String> + Send + Sync>;
+#[derive(Clone, Debug)]
+pub struct Suggestion {
+    pub text: String,
+    pub tooltip: Option<Component>,
+}
+impl From<String> for Suggestion {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            tooltip: None,
+        }
+    }
+}
+type Completer = Arc<dyn Fn(&CommandContext) -> Vec<Suggestion> + Send + Sync>;
 /// A tree shares one executor and completer. Inspect args to distinguish branches.
 #[derive(Clone)]
 pub struct CommandBuilder {
@@ -116,6 +132,13 @@ impl CommandBuilder {
         mut self,
         f: impl Fn(&CommandContext) -> Vec<String> + Send + Sync + 'static,
     ) -> Self {
+        self.completer = Arc::new(move |ctx| f(ctx).into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn suggests_with_tooltips(
+        mut self,
+        f: impl Fn(&CommandContext) -> Vec<Suggestion> + Send + Sync + 'static,
+    ) -> Self {
         self.completer = Arc::new(f);
         self
     }
@@ -126,6 +149,63 @@ impl CommandBuilder {
         (self.executor)(ctx)
     }
     pub fn complete(&self, ctx: &CommandContext) -> Vec<String> {
+        self.suggestions(ctx).into_iter().map(|s| s.text).collect()
+    }
+    pub fn suggestions(&self, ctx: &CommandContext) -> Vec<Suggestion> {
         (self.completer)(ctx)
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct CommandMap(std::collections::BTreeMap<String, CommandBuilder>);
+impl CommandMap {
+    pub fn register(&mut self, command: CommandBuilder) -> Result {
+        let name = command.nodes()[0].name.to_ascii_lowercase();
+        if name.is_empty() || name.chars().any(|c| c.is_whitespace() || c == '/') {
+            return Err("invalid command label".into());
+        }
+        if self.0.contains_key(&name) {
+            return Err("duplicate command".into());
+        }
+        self.0.insert(name, command);
+        Ok(())
+    }
+    pub fn get_command(&self, label: &str) -> Option<&CommandBuilder> {
+        self.0.get(&label.to_ascii_lowercase())
+    }
+    pub fn lookup(&self, label: &str) -> Option<&CommandBuilder> {
+        self.get_command(label)
+    }
+    pub fn unregister(&mut self, label: &str) -> Option<CommandBuilder> {
+        self.0.remove(&label.to_ascii_lowercase())
+    }
+    pub fn update_commands(&self, ctx: &PluginContext, player: Uuid) -> Result {
+        ctx.update_commands(player)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lookup_keeps_rich_completions() {
+        let mut map = CommandMap::default();
+        map.register(CommandBuilder::literal("Demo").suggests_with_tooltips(|_| {
+            vec![Suggestion {
+                text: "go".into(),
+                tooltip: Some(Component::text("Start")),
+            }]
+        }))
+        .unwrap();
+        assert!(map.register(CommandBuilder::literal("demo")).is_err());
+        let ctx = CommandContext {
+            sender: CommandSender::Custom(42),
+            label: "demo".into(),
+            args: vec![],
+        };
+        let command = map.lookup("DEMO").unwrap();
+        assert!(command.suggestions(&ctx)[0].tooltip.is_some());
+        assert_eq!(command.complete(&ctx), ["go"]);
+        assert!(map.unregister("demo").is_some());
+        assert!(map.lookup("Demo").is_none());
     }
 }

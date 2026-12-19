@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #![forbid(unsafe_code)]
 //! Wave 1 component boundary. Each store owns one plugin-scoped backend.
+// The guest and host generate distinct bindings from the same component
+// schema. Compile the same typed payload conversions against both.
+use rustolia_plugin_api as api;
 pub mod command_bridge;
+#[path = "../../rustolia-plugin-api/src/wasm/convert.rs"]
+pub mod convert;
 pub mod discovery;
 pub mod event_bridge;
+pub mod extension;
 pub mod host_state;
 pub mod lifecycle;
 pub mod scheduler_bridge;
@@ -50,12 +56,14 @@ impl Host {
     ) -> Result<lifecycle::Instance<B>> {
         let component = Component::from_binary(&self.0, &candidate.bytes)?;
         let mut state = HostState::new(root, &candidate.metadata.name, backend)?;
+        state.backend.configure(root);
         state.begin_startup();
         let mut store = Store::new(&self.0, state);
         store.limiter(|s| &mut s.limits);
         store.set_fuel(FUEL)?;
         let mut linker = Linker::<HostState<B>>::new(&self.0);
         link_wasi(&mut linker)?;
+        extension::link(&mut linker)?;
         macro_rules! services {
             ($($name:ident),*) => {
                 $(
@@ -91,8 +99,7 @@ impl Host {
             .instantiate_pre(&component)
             .and_then(bindings::RuntimePre::new)
             .inspect_err(|_| store.data_mut().backend.shutdown())?;
-        let guest = pre
-            .instantiate(&mut store)
+        let guest = lifecycle::instantiate(&pre, &mut store)
             .inspect_err(|_| store.data_mut().backend.shutdown())?;
         Ok(lifecycle::Instance::new(store, guest, pre))
     }

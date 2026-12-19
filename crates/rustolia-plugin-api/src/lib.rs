@@ -14,6 +14,8 @@ pub mod scheduler;
 pub mod scoreboard;
 pub mod server;
 pub mod text;
+#[doc(hidden)]
+pub mod wire;
 pub mod world;
 
 #[cfg(all(feature = "wasm", target_arch = "wasm32"))]
@@ -26,15 +28,20 @@ mod wasm_tasks;
 use commands::CommandBuilder;
 use entity::{EntitySnapshot, EntityState};
 use events::EventRegistry;
-use inventory::{InventoryView, ItemStack};
+use inventory::{EquipmentSlot, InventoryView, ItemStack};
 use pdc::{NamespacedKey, PdcTarget};
 use permissions::PermissionDefault;
 use player::{GameMode, PlayerSnapshot};
+use player::{PlayerProfile, Workstation};
 use region::{ChunkRegion, RegionTickSnapshot, RegionizerConfig, WorldUnloadCallback};
 use scheduler::{Schedule, Task, TaskHandle};
 use scoreboard::TeamOptions;
+use server::{
+    DatapackManager, MapView, Recipe, ResourcePack, SchedulerMetrics, ServerConfig, ServicesManager,
+};
 use std::sync::Arc;
 use text::Component;
+use world::SpawnCategory;
 use world::{BlockPos, BlockState, Location, ParticleOptions, Vector3, WorldInfo};
 
 pub type Result<T = ()> = std::result::Result<T, String>;
@@ -75,7 +82,36 @@ macro_rules! host_methods {
     ($callback:ident) => {
         $callback! {
             // Server
+            create_world(name:&str) -> Uuid;
+            reload_data() -> ();
+            update_resources() -> ();
+            save_players() -> ();
+            recipes() -> Vec<Recipe>;
+            add_recipe(recipe:Recipe) -> bool;
+            remove_recipe(key:&NamespacedKey) -> bool;
+            has_recipe(key:&NamespacedKey) -> bool;
+            recipes_for(result:&NamespacedKey) -> Vec<Recipe>;
+            clear_recipes() -> ();
+            reset_recipes() -> ();
+            get_map(id:i32) -> Option<MapView>;
+            create_map(world:Uuid) -> MapView;
+            services_manager() -> Arc<ServicesManager>;
+            datapack_manager() -> DatapackManager;
+            resource_pack() -> Option<ResourcePack>;
+            scheduler_metrics() -> SchedulerMetrics;
+            default_gamemode() -> GameMode;
+            set_default_gamemode(mode:GameMode) -> ();
+            idle_timeout() -> u32;
+            set_idle_timeout(minutes:u32) -> ();
+            spawn_radius() -> u32;
+            set_spawn_radius(radius:u32) -> ();
+            motd() -> Component;
+            set_motd(message:Component) -> ();
+            spigot_config() -> ServerConfig;
+            paper_config() -> ServerConfig;
+            bukkit_config() -> ServerConfig;
             server_name() -> String;
+            bukkit_version() -> String;
             server_version() -> String;
             minecraft_version() -> String;
             online_players() -> Vec<Uuid>;
@@ -108,6 +144,50 @@ macro_rules! host_methods {
             is_op(player: Uuid) -> bool;
             register_permission(node: &str, default: PermissionDefault) -> ();
             // Player
+            health_scale(player:Uuid) -> f64;
+            set_health_scale(player:Uuid,scale:f64) -> ();
+            is_health_scaled(player:Uuid) -> bool;
+            set_health_scaled(player:Uuid,scaled:bool) -> ();
+            send_health_update(player:Uuid) -> ();
+            send_op_level(player:Uuid,level:u8) -> ();
+            send_map(player:Uuid,map:i32) -> ();
+            open_book(player:Uuid,book:&ItemStack) -> ();
+            open_sign(player:Uuid,pos:BlockPos,front:bool) -> ();
+            open_virtual_sign(player:Uuid,pos:BlockPos,front:bool) -> ();
+            open_merchant(player:Uuid,merchant:Uuid,force:bool) -> Option<u64>;
+            look_at(player:Uuid,target:Vector3) -> ();
+            set_sneaking(player:Uuid,sneaking:bool) -> ();
+            set_sprinting(player:Uuid,sprinting:bool) -> ();
+            is_sleeping_ignored(player:Uuid) -> bool;
+            set_sleeping_ignored(player:Uuid,ignored:bool) -> ();
+            idle_duration(player:Uuid) -> std::time::Duration;
+            reset_idle_duration(player:Uuid) -> ();
+            reset_cooldown(player:Uuid) -> ();
+            reset_flying_ticks(player:Uuid) -> ();
+            flying_fall_damage(player:Uuid) -> bool;
+            set_flying_fall_damage(player:Uuid,enabled:bool) -> ();
+            has_seen_win_screen(player:Uuid) -> bool;
+            set_has_seen_win_screen(player:Uuid,seen:bool) -> ();
+            show_win_screen(player:Uuid) -> ();
+            set_player_profile(player:Uuid,profile:PlayerProfile) -> ();
+            save_data(player:Uuid) -> ();
+            update_commands(player:Uuid) -> ();
+            sent_chunks(player:Uuid) -> Vec<(i32,i32)>;
+            attack_cooldown(player:Uuid) -> f32;
+            can_critical_attack(player:Uuid,target:Uuid) -> bool;
+            is_blocking(player:Uuid) -> bool;
+            is_deeply_sleeping(player:Uuid) -> bool;
+            bed_location(player:Uuid) -> Option<Location>;
+            last_death_location(player:Uuid) -> Option<Location>;
+            set_last_death_location(player:Uuid,location:Option<Location>) -> ();
+            item_on_cursor(player:Uuid) -> Option<ItemStack>;
+            set_item_on_cursor(player:Uuid,stack:Option<ItemStack>) -> ();
+            starvation_rate(player:Uuid) -> i32;
+            set_starvation_rate(player:Uuid,ticks:i32) -> ();
+            arrows_stuck(player:Uuid) -> i32;
+            set_arrows_stuck(player:Uuid,count:i32) -> ();
+            play_hurt_animation(player:Uuid,yaw:f32) -> ();
+            swing_hand(player:Uuid,hand:EquipmentSlot) -> ();
             inspect_player(player: Uuid) -> PlayerSnapshot;
             send_action_bar(player: Uuid, message: Component) -> ();
             send_title(player: Uuid, title: Component, subtitle: Component) -> ();
@@ -151,6 +231,27 @@ macro_rules! host_methods {
             open_menu(player: Uuid, title: Component, rows: u8, items: &[(u32, ItemStack)]) -> u64;
             close_menu(player: Uuid) -> ();
             // World
+            spawn_limit(world:Uuid,category:SpawnCategory) -> i32;
+            set_spawn_limit(world:Uuid,category:SpawnCategory,value:i32) -> ();
+            ticks_per_spawn(world:Uuid,category:SpawnCategory) -> i32;
+            set_ticks_per_spawn(world:Uuid,category:SpawnCategory,value:i32) -> ();
+            set_spawn_flags(world:Uuid,monsters:bool,animals:bool) -> ();
+            set_allow_monster_spawning(world:Uuid,allow:bool) -> ();
+            set_hardcore(world:Uuid,hardcore:bool) -> ();
+            set_keep_spawn_in_memory(world:Uuid,keep:bool) -> ();
+            is_chunk_in_use(world:Uuid,cx:i32,cz:i32) -> bool;
+            refresh_chunk(world:Uuid,cx:i32,cz:i32) -> bool;
+            unload_chunk_request(world:Uuid,cx:i32,cz:i32) -> bool;
+            locate_nearest_structure(world:Uuid,origin:BlockPos,kind:&NamespacedKey,radius:u32,unexplored:bool) -> Option<BlockPos>;
+            locate_nearest_biome(world:Uuid,origin:BlockPos,kind:&NamespacedKey,radius:u32) -> Option<BlockPos>;
+            locate_nearest_poi(world:Uuid,origin:BlockPos,kind:&NamespacedKey,radius:u32) -> Option<BlockPos>;
+            locate_nearest_raid(world:Uuid,origin:BlockPos,radius:u32) -> Option<BlockPos>;
+            find_lightning_rod(world:Uuid,origin:BlockPos) -> Option<BlockPos>;
+            find_lightning_target(world:Uuid,origin:BlockPos) -> Option<BlockPos>;
+            spawn_arrow(world:Uuid,pos:Vector3,direction:Vector3,speed:f32,spread:f32) -> Uuid;
+            spawn_falling_block(world:Uuid,pos:Vector3,block:&BlockState) -> Uuid;
+            generate_tree(world:Uuid,pos:BlockPos,kind:&NamespacedKey) -> bool;
+            world_border_set_warning_time(world:Uuid,seconds:i32) -> ();
             world_info(world: Uuid) -> WorldInfo;
             regionizer_config(world: Uuid) -> RegionizerConfig;
             region_at(world: Uuid, cx: i32, cz: i32) -> Option<RegionTickSnapshot>;
@@ -197,6 +298,15 @@ macro_rules! host_methods {
             hide_boss_bar(id: &str, player: Uuid) -> ();
             remove_boss_bar(id: &str) -> ();
             // Scoreboards
+            scoreboard_snapshot(board:&str) -> scoreboard::BoardSnapshot;
+            register_scoreboard_objective(board:&str,objective:&scoreboard::Objective) -> ();
+            register_scoreboard_team(board:&str,name:&str) -> ();
+            clear_scoreboard_slot(board:&str,slot:&str) -> ();
+            reset_scoreboard_scores(board:&str,entry:&str) -> ();
+            plugin_channel(channel:&str,incoming:bool,register:bool) -> ();
+            send_plugin_message(player:Uuid,channel:&str,data:&[u8]) -> ();
+            open_workstation(player:Uuid,kind:Workstation,at:Option<Location>,force:bool) -> Option<u64>;
+            player_permissions(player:Uuid) -> Arc<std::sync::Mutex<permissions::PermissibleBase>>;
             assign_scoreboard(player: Uuid, board: &str) -> ();
             set_scoreboard_objective(board: &str, name: &str, title: Component) -> ();
             set_scoreboard_display_slot(board: &str, objective: &str, slot: &str) -> ();
@@ -397,3 +507,6 @@ macro_rules! register_plugin {
         }
     };
 }
+
+#[cfg(test)]
+mod bridge_tests;

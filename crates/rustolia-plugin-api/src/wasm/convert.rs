@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use super::*;
-use crate::{
+use super::{abi, api};
+use abi::{command as c, events as e, text as t, types as ty};
+use api::{
+    PluginMeta, Result,
+    commands::*,
     entity::EntitySnapshot,
+    events::*,
     inventory::{InventoryView, ItemStack},
+    pdc,
     pdc::PersistentDataContainer,
     permissions::PermissionDefault,
+    player::Player,
     player::{GameMode, PlayerSnapshot, PotionEffect},
     scoreboard::TeamOptions,
+    text::{self, Component},
+    unavailable,
+    world::ParticleOptions,
     world::{BlockPos, BlockState, Border, Difficulty, Location, Vector3, Weather, WorldInfo},
 };
-use abi::{command as c, events as e, text as t, types as ty};
 macro_rules! same_fields {
     ($src:ty, $dst:ty, $($field:ident),*) => {
         impl From<$src> for $dst {
@@ -79,6 +87,12 @@ macro_rules! convert_field {
     ($v:expr, one) => {
         $v.into()
     };
+    ($v:expr, component) => {
+        $v.convert_text()
+    };
+    ($v:expr, optional_component) => {
+        $v.map(ConvertText::convert_text)
+    };
     ($v:expr, opt) => {
         $v.map(Into::into)
     };
@@ -143,7 +157,7 @@ impl From<c::CommandSender> for CommandSender {
         }
     }
 }
-pub(super) fn node(n: &Node) -> c::Node {
+pub fn node(n: &Node) -> c::Node {
     c::Node {
         parent: n.parent,
         name: n.name.clone(),
@@ -186,7 +200,7 @@ cases!(
     Highest,
     Monitor
 );
-pub(super) fn event_kind(kind: EventKind) -> Result<e::EventKind> {
+pub fn event_kind(kind: EventKind) -> Result<e::EventKind> {
     Ok(match kind {
         EventKind::PlayerJoin => e::EventKind::PlayerJoin,
         EventKind::PlayerQuit => e::EventKind::PlayerQuit,
@@ -243,16 +257,6 @@ macro_rules! variants {
             }
         }
     };
-}
-impl From<Vec<u8>> for pdc::CompoundNbt {
-    fn from(v: Vec<u8>) -> Self {
-        Self(v)
-    }
-}
-impl From<pdc::CompoundNbt> for Vec<u8> {
-    fn from(v: pdc::CompoundNbt) -> Self {
-        v.0
-    }
 }
 variants!(
     pdc::Value,
@@ -311,8 +315,8 @@ impl From<abi::item::ItemStack> for ItemStack {
         Self {
             material: v.material.into(),
             count: v.count,
-            display_name: v.display_name.map(Into::into),
-            lore: v.lore.into_iter().map(Into::into).collect(),
+            display_name: v.display_name.map(ConvertText::convert_text),
+            lore: v.lore.into_iter().map(ConvertText::convert_text).collect(),
             custom_model_data: v.custom_model_data,
             damage: v.damage,
             unbreakable: v.unbreakable,
@@ -334,9 +338,12 @@ impl From<abi::item::ItemStack> for ItemStack {
         }
     }
 }
-impl From<Component> for Vec<t::Span> {
-    fn from(v: Component) -> Self {
-        spans(v)
+trait ConvertText<T> {
+    fn convert_text(self) -> T;
+}
+impl ConvertText<Vec<t::Span>> for Component {
+    fn convert_text(self) -> Vec<t::Span> {
+        spans(self)
     }
 }
 records!(PotionEffect, ty::PotionEffect, {
@@ -347,11 +354,11 @@ records!(PlayerSnapshot, abi::player::Snapshot, {
     inventory: one, ping: one, permissions: one
 });
 records!(InventoryView, abi::inventory::View, {
-    id: one, title: one, size: one, viewers: one
+    id: one, title: component, size: one, viewers: one
 });
 records!(EntitySnapshot, abi::entity::Snapshot, {
     id: one, unique_id: one, kind: one, position: one, velocity: one,
-    custom_name: opt, pdc: one
+    custom_name: optional_component, pdc: one
 });
 records!(ParticleOptions, abi::world::ParticleOptions, {
     offset: one, speed: one, color: one, scale: one, block: opt, item: opt
@@ -361,7 +368,7 @@ records!(WorldInfo, abi::world::WorldInfo, {
     boundary: one, rules: one, level: one
 });
 records!(TeamOptions, abi::scoreboard::TeamOptions, {
-    color: one, prefix: opt, suffix: opt, friendly_fire: one,
+    color: one, prefix: optional_component, suffix: optional_component, friendly_fire: one,
     see_friendly_invisibles: one, nametag_visibility: one, collision_rule: one
 });
 records!(EntityInteraction, e::EntityInteraction, {
@@ -377,7 +384,7 @@ records!(DamageData, e::DamageData, {
 });
 records!(DeathData, e::DeathData, {
     entity: one, is_player: one, killer: one, keep_inventory: one,
-    drop_exp: one, message: opt
+    drop_exp: one, message: optional_component
 });
 records!(RespawnData, e::RespawnData, {
     player: one, destination: one, is_bed: one, is_anchor: one
@@ -405,7 +412,7 @@ records!(InventoryClickData, e::InventoryClickData, {
     clicked: opt, cursor: opt
 });
 records!(InventoryViewData, e::InventoryViewData, {
-    player: one, inventory: one, title: one
+    player: one, inventory: one, title: component
 });
 records!(ExplodeData, e::ExplodeData, {
     source: one, world: one, at: one, blocks: vec, yield_: one
@@ -419,17 +426,41 @@ records!(BucketData, e::BucketData, {
 records!(PistonData, e::PistonData, {
     world: one, pos: one, direction: one, blocks: vec
 });
+fn decoration_pairs() -> [(text::Decorations, t::Decorations); 5] {
+    [
+        (text::Decorations::BOLD, t::Decorations::BOLD),
+        (text::Decorations::ITALIC, t::Decorations::ITALIC),
+        (text::Decorations::UNDERLINED, t::Decorations::UNDERLINED),
+        (
+            text::Decorations::STRIKETHROUGH,
+            t::Decorations::STRIKETHROUGH,
+        ),
+        (text::Decorations::OBFUSCATED, t::Decorations::OBFUSCATED),
+    ]
+}
 impl From<text::Decorations> for t::Decorations {
     fn from(flags: text::Decorations) -> Self {
-        Self::from_bits_truncate(flags.bits())
+        let mut result = Self::empty();
+        for (src, dst) in decoration_pairs() {
+            if flags.contains(src) {
+                result = result | dst;
+            }
+        }
+        result
     }
 }
 impl From<t::Decorations> for text::Decorations {
     fn from(flags: t::Decorations) -> Self {
-        Self::from_bits_truncate(flags.bits())
+        let mut result = Self::empty();
+        for (src, dst) in decoration_pairs() {
+            if flags.contains(dst) {
+                result = result | src;
+            }
+        }
+        result
     }
 }
-pub(super) fn spans(message: Component) -> Vec<t::Span> {
+pub fn spans(message: Component) -> Vec<t::Span> {
     message
         .0
         .into_iter()
@@ -446,10 +477,10 @@ pub(super) fn spans(message: Component) -> Vec<t::Span> {
         })
         .collect()
 }
-impl From<Vec<t::Span>> for Component {
-    fn from(v: Vec<t::Span>) -> Self {
-        Self(
-            v.into_iter()
+impl ConvertText<Component> for Vec<t::Span> {
+    fn convert_text(self) -> Component {
+        Component(
+            self.into_iter()
                 .map(|s| text::Span {
                     value: match s.value {
                         t::Content::Plain(s) => text::Content::Plain(s),
@@ -477,7 +508,7 @@ impl From<e::Event> for Event {
                     name: j.name,
                     location: j.at.into(),
                 },
-                message: j.message.into(),
+                message: j.message.convert_text(),
                 cancelled,
             }),
             W::PlayerInteractEntity(i) => Self::PlayerInteractEntity(EntityInteractionEvent {
@@ -490,12 +521,12 @@ impl From<e::Event> for Event {
             }),
             W::PlayerQuit((player, message)) => Self::PlayerQuit(PlayerQuitEvent {
                 player,
-                message: message.into(),
+                message: message.convert_text(),
                 cancelled,
             }),
             W::PlayerChat((player, message)) => Self::PlayerChat(PlayerChatEvent {
                 player,
-                message: message.into(),
+                message: message.convert_text(),
                 cancelled,
             }),
             W::PlayerMove((player, from, to)) => Self::PlayerMove(PlayerMoveEvent {
@@ -546,7 +577,7 @@ impl From<e::Event> for Event {
                 cancelled,
             }),
             W::ServerListPing((motd, max_players)) => Self::ServerListPing(ServerListPingEvent {
-                motd: motd.into(),
+                motd: motd.convert_text(),
                 max_players,
                 cancelled,
             }),
@@ -701,7 +732,7 @@ mod tests {
 
     #[test]
     fn item_metadata_and_decorations_round_trip() {
-        let key = |name| NamespacedKey::new("minecraft", name).unwrap();
+        let key = |name| pdc::NamespacedKey::new("minecraft", name).unwrap();
         let mut stack = ItemStack::new(key("potion"), 1);
         stack.display_name = Some(Component::text("Speed").bold().not_italic());
         stack.damage = Some(2);
@@ -729,4 +760,8 @@ mod tests {
         assert_eq!(name.0[0].style, text::Decorations::BOLD);
         assert_eq!(name.0[0].unset, text::Decorations::ITALIC);
     }
+}
+
+pub fn component(spans: Vec<t::Span>) -> Component {
+    spans.convert_text()
 }

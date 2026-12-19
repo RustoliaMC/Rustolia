@@ -36,7 +36,7 @@ impl FuelStreak {
 }
 
 pub struct Instance<B: ServerBackend> {
-    store: Option<Store<HostState<B>>>,
+    pub(crate) store: Option<Store<HostState<B>>>,
     pre: RuntimePre<HostState<B>>,
     guest: Runtime,
     phase: Phase,
@@ -77,7 +77,7 @@ impl<B: ServerBackend> Instance<B> {
         let store = self.store.insert(Store::new(self.pre.engine(), state));
         store.limiter(|s| &mut s.limits);
         store.set_fuel(crate::FUEL)?;
-        self.guest = self.pre.instantiate(&mut *store)?;
+        self.guest = instantiate(&self.pre, store)?;
         if matches!(self.phase, Phase::Loaded | Phase::Enabled) {
             store.set_fuel(crate::FUEL)?;
             self.guest.call_on_load(&mut *store)?.map_err(Error::msg)?;
@@ -173,7 +173,14 @@ impl<B: ServerBackend> Instance<B> {
                 .repeating
                 .retain(|_, job| job.handler != handler && job.retired != Some(handler));
         }
-        self.dispatch(|g, s| g.call_handle_task(s, handler, finished))
+        self.dispatch(|g, s| {
+            // A store runs a single callback at a time. Repeating jobs
+            // retain their registration while their handler runs.
+            s.data_mut().extensions.running_task = Some(!finished);
+            let result = g.call_handle_task(&mut *s, handler, finished);
+            s.data_mut().extensions.running_task = None;
+            result
+        })
     }
 }
 impl<B: ServerBackend> Drop for Instance<B> {
@@ -231,4 +238,15 @@ impl<P: RustoliaPlugin> Drop for Native<P> {
     fn drop(&mut self) {
         self.disable()
     }
+}
+
+pub(crate) fn instantiate<B: ServerBackend>(
+    pre: &RuntimePre<HostState<B>>,
+    store: &mut Store<HostState<B>>,
+) -> Result<Runtime> {
+    let instance = pre.instance_pre().instantiate(&mut *store)?;
+    store.data_mut().extensions.callback = instance
+        .get_typed_func(&mut *store, "handle-extended-event")
+        .ok();
+    Runtime::new(store, &instance)
 }

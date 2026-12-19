@@ -47,8 +47,13 @@ struct NativeWorld {
 
 pub(in crate::rust_plugins) struct NativeRuntime {
     worlds: BTreeMap<Uuid, NativeWorld>,
+    settings: Mutex<NativeSettings>,
+    pub(in crate::rust_plugins) login_hook: AtomicBool,
+    services: Arc<ServicesManager>,
+    tasks: Tasks,
+    pub(in crate::rust_plugins) hud: hud::HudState,
     primary: Arc<TickWorld>,
-    players: PlayerEntities,
+    pub(in crate::rust_plugins) players: PlayerEntities,
     registry: Arc<crate::registry::RegistrySnapshot>,
     unload: crate::play::WorldUnloadAccess,
     region_saves: Box<RegionSaves>,
@@ -73,8 +78,24 @@ impl LocalServer {
         super::gameplay::install_native(settings, &session);
         settings.player_details = true;
         let operators = settings.operators.clone();
+        let mut config = NativeSettings::from_play(settings);
+        let recipes = settings.recipes.clone();
         move |server, plugins| {
-            let runtime = NativeRuntime::new(server, registry, operators);
+            config.packs = packs(&server.datapack_list());
+            if let Some(book) = recipes {
+                let packs = server.world_access().datapacks();
+                for display in book.displays() {
+                    let id = &display.recipe;
+                    if let Some(recipe) = packs
+                        .recipe_json(id)
+                        .and_then(|json| recipe_from_json(id, json))
+                    {
+                        config.base_recipes.insert(recipe.key.clone(), recipe);
+                    }
+                }
+                config.recipes = config.base_recipes.clone();
+            }
+            let runtime = NativeRuntime::new(server, registry, operators, config);
             let _ = session.set(Arc::downgrade(&runtime));
             let session = NativeSession::enable(runtime, plugins).map_err(io::Error::other)?;
             Ok(Box::new(move || drop(session)))
@@ -124,6 +145,10 @@ impl NativeSession {
                 listeners: Mutex::default(),
                 commands: Mutex::default(),
                 permissions: Mutex::default(),
+                subjects: Default::default(),
+                ticket_id: allocate_ticket(),
+                spawn_tickets: Default::default(),
+                channels: Default::default(),
                 active: Arc::new(AtomicBool::new(true)),
                 next_task: AtomicU64::new(0),
             });
@@ -146,7 +171,39 @@ impl NativeSession {
                 .map(|(_, bridge)| Arc::downgrade(bridge)),
         );
         session.runtime.start_global_history()?;
+        if session.plugins.iter().any(|(_, bridge)| {
+            bridge.listeners.lock().unwrap().0.iter().any(|l| {
+                matches!(
+                    l.kind,
+                    events::EventKind::AsyncPlayerPreLogin
+                        | events::EventKind::ProfileWhitelistVerify
+                        | events::EventKind::PlayerLogin
+                )
+            })
+        }) {
+            let weak = Arc::downgrade(&session.runtime);
+            let installed = crate::play::install_login_events(
+                &session.runtime.primary,
+                Arc::new(move |input| {
+                    let Some(runtime) = weak.upgrade() else {
+                        return Ok(input.denial);
+                    };
+                    Ok(runtime.admit(input))
+                }),
+            );
+            session
+                .runtime
+                .login_hook
+                .store(installed, Ordering::Release);
+        }
         let runtime = &session.runtime;
+        let packs = runtime.settings.lock().unwrap().packs.available_packs();
+        runtime.event(Event::LifecycleDatapackDiscovery(
+            events::LifecycleDatapackDiscoveryEvent {
+                packs,
+                cancelled: false,
+            },
+        ));
         for world in runtime.world_ids() {
             runtime.event(Event::WorldInit(events::WorldInitEvent {
                 world,
@@ -185,8 +242,15 @@ impl Drop for NativeSession {
             }
             bridge.listeners.lock().unwrap().0.clear();
             bridge.commands.lock().unwrap().clear();
+            for world in self.runtime.worlds.values() {
+                world.access.remove_plugin_chunk_tickets(bridge.ticket_id);
+            }
+            self.runtime
+                .hud
+                .cleanup(&bridge.meta.name, self.runtime.as_ref());
         }
         *self.runtime.shutdown_thread.lock().unwrap() = None;
+        self.runtime.services.clear();
         self.runtime.pool.close();
     }
 }
@@ -196,6 +260,7 @@ impl NativeRuntime {
         server: &LocalServer,
         registry: Arc<crate::registry::RegistrySnapshot>,
         operators: Option<Arc<crate::play::Operators>>,
+        settings: NativeSettings,
     ) -> Arc<Self> {
         let primary = server.world_access().scheduler();
         let worlds = server
@@ -212,6 +277,11 @@ impl NativeRuntime {
             .collect();
         Arc::new(Self {
             worlds,
+            settings: Mutex::new(settings),
+            login_hook: AtomicBool::new(false),
+            services: Arc::default(),
+            tasks: Default::default(),
+            hud: Default::default(),
             primary,
             players: server.player_entities(),
             registry,
@@ -357,6 +427,14 @@ impl NativeRuntime {
                     .0
                     .iter()
                     .filter(|listener| listener.kind == event.kind())
+                    .filter(|_| match &event {
+                        Event::PluginMessage(e) => plugin
+                            .channels
+                            .lock()
+                            .unwrap()
+                            .contains(&(true, e.channel.clone())),
+                        _ => true,
+                    })
                     .cloned()
                     .map(|listener| (plugin, listener))
                     .collect::<Vec<_>>()
@@ -371,6 +449,13 @@ impl NativeRuntime {
                 .is_err()
             {
                 eprintln!("[{}] native event listener panicked", plugin.meta.name);
+                if !matches!(event, Event::ServerException(_)) {
+                    self.event(Event::ServerException(events::ServerExceptionEvent {
+                        message: "native event listener panicked".into(),
+                        plugin: Some(plugin.meta.name.clone()),
+                        cancelled: false,
+                    }));
+                }
             }
         }
         event
@@ -384,8 +469,18 @@ impl NativeRuntime {
                     handle.cancel();
                     return;
                 };
-                let mut history = runtime.global_history.lock().unwrap();
                 let now = Instant::now();
+                if runtime.login_hook.load(Ordering::Acquire) {
+                    // install_login_events pauses startup watchdog accounting
+                    // until the first owner dispatch observes the global flags.
+                    runtime.primary.owned_tick_flags(None);
+                }
+                let tick = runtime.primary.stats().global_ticks.saturating_add(1);
+                runtime.event(Event::ServerTickStart(events::ServerTickStartEvent {
+                    tick,
+                    cancelled: false,
+                }));
+                let mut history = runtime.global_history.lock().unwrap();
                 if history
                     .back()
                     .is_none_or(|(sample, _)| now.duration_since(*sample) >= Duration::from_secs(1))
@@ -395,6 +490,15 @@ impl NativeRuntime {
                         history.pop_front();
                     }
                 }
+                drop(history);
+                let elapsed = now.elapsed().as_secs_f64();
+                runtime.event(Event::ServerTickEnd(events::ServerTickEndEvent {
+                    tick,
+                    duration_ms: elapsed * 1000.,
+                    remaining_ns: ((1. / f64::from(runtime.primary.tick_rate().tps()) - elapsed)
+                        * 1e9) as i64,
+                    cancelled: false,
+                }));
             })
             .map_err(debug_error)?;
         Ok(())
@@ -592,6 +696,10 @@ struct NativeBridge {
     meta: api::PluginMeta,
     listeners: Mutex<EventRegistry>,
     commands: Mutex<Vec<NativeCommand>>,
+    subjects: Mutex<BTreeMap<Uuid, Subject>>,
+    ticket_id: u32,
+    spawn_tickets: Mutex<BTreeMap<Uuid, ChunkPos>>,
+    channels: Mutex<BTreeSet<(bool, String)>>,
     permissions: Mutex<BTreeMap<String, super::abi::permissions::PermissionDefault>>,
     active: Arc<AtomicBool>,
     next_task: AtomicU64,
@@ -712,8 +820,711 @@ impl NativeBridge {
     }
 }
 
+include!("native_api.rs");
+
 impl HostBridge for NativeBridge {
+    fn bukkit_version(&self) -> Result<String> {
+        Ok(format!("{}-R0.1-SNAPSHOT", self.minecraft_version()?))
+    }
+    fn services_manager(&self) -> Result<Arc<ServicesManager>> {
+        Ok(self.runtime.services.clone())
+    }
+    fn reload_data(&self) -> Result {
+        let lines = self.console("reload")?;
+        if lines
+            .iter()
+            .any(|line| line.starts_with("Enabled data packs"))
+        {
+            self.runtime.settings.lock().unwrap().packs = packs(&lines.join("\n"));
+        }
+        self.runtime.event(Event::ServerResourcesReloaded(
+            events::ServerResourcesReloadedEvent {
+                cause: "plugin".into(),
+                cancelled: false,
+            },
+        ));
+        Ok(())
+    }
+    fn save_players(&self) -> Result {
+        self.console("save-all").map(drop)
+    }
+    fn datapack_manager(&self) -> Result<DatapackManager> {
+        Ok(self.runtime.settings.lock().unwrap().packs.clone())
+    }
+    fn default_gamemode(&self) -> Result<GameMode> {
+        Ok(self.runtime.settings.lock().unwrap().default_mode)
+    }
+    fn set_default_gamemode(&self, value: GameMode) -> Result {
+        self.console(&format!(
+            "defaultgamemode {}",
+            format!("{value:?}").to_ascii_lowercase()
+        ))?;
+        self.runtime.settings.lock().unwrap().default_mode = value;
+        Ok(())
+    }
+    fn idle_timeout(&self) -> Result<u32> {
+        Ok(self.runtime.settings.lock().unwrap().idle)
+    }
+    fn set_idle_timeout(&self, minutes: u32) -> Result {
+        let value = i32::try_from(minutes).map_err(debug_error)?;
+        self.console(&format!("setidletimeout {value}"))?;
+        self.runtime.settings.lock().unwrap().idle = minutes;
+        Ok(())
+    }
+    fn spawn_radius(&self) -> Result<u32> {
+        Ok(self
+            .primary_rules()?
+            .read()
+            .ok_or("game rules unavailable")?
+            .respawn_radius as u32)
+    }
+    fn set_spawn_radius(&self, radius: u32) -> Result {
+        self.primary_rules()?
+            .set(
+                crate::gamerules::Rule::RespawnRadius,
+                crate::gamerules::Value::Int(i32::try_from(radius).map_err(debug_error)?),
+            )
+            .map_err(debug_error)?
+            .then_some(())
+            .ok_or("spawn radius change rejected".into())
+    }
+    fn motd(&self) -> Result<Component> {
+        match self.runtime.motd_override() {
+            Some(v) => Ok(v),
+            None => Ok(Component::text(self.properties()?.motd.clone())),
+        }
+    }
+    fn set_motd(&self, motd: Component) -> Result {
+        self.runtime.settings.lock().unwrap().motd = Some(motd);
+        Ok(())
+    }
+    fn spigot_config(&self) -> Result<String> {
+        self.config("spigot.yml")
+    }
+    fn paper_config(&self) -> Result<String> {
+        self.config("config/paper-global.yml")
+    }
+    fn bukkit_config(&self) -> Result<String> {
+        self.config("bukkit.yml")
+    }
+    fn resource_pack(&self) -> Result<Option<ResourcePack>> {
+        resource_pack(&self.properties()?)
+    }
+    fn recipes(&self) -> Result<Vec<Recipe>> {
+        Ok(self
+            .runtime
+            .settings
+            .lock()
+            .unwrap()
+            .recipes
+            .values()
+            .cloned()
+            .collect())
+    }
+    fn add_recipe(&self, recipe: Recipe) -> Result<bool> {
+        pdc_key(&recipe.key)?;
+        if recipe.result.count == 0 || recipe.ingredients.is_empty() {
+            return Err("recipe needs ingredients and a result".into());
+        }
+        let mut settings = self.runtime.settings.lock().unwrap();
+        if settings.recipes.contains_key(&recipe.key) {
+            return Ok(false);
+        }
+        settings.recipes.insert(recipe.key.clone(), recipe);
+        Ok(true)
+    }
+    fn has_recipe(&self, key: &NamespacedKey) -> Result<bool> {
+        Ok(self
+            .runtime
+            .settings
+            .lock()
+            .unwrap()
+            .recipes
+            .contains_key(key))
+    }
+    fn remove_recipe(&self, key: &NamespacedKey) -> Result<bool> {
+        Ok(self
+            .runtime
+            .settings
+            .lock()
+            .unwrap()
+            .recipes
+            .remove(key)
+            .is_some())
+    }
+    fn recipes_for(&self, key: &NamespacedKey) -> Result<Vec<Recipe>> {
+        Ok(self
+            .recipes()?
+            .into_iter()
+            .filter(|r| r.result.material == *key)
+            .collect())
+    }
+    fn clear_recipes(&self) -> Result {
+        self.runtime.settings.lock().unwrap().recipes.clear();
+        Ok(())
+    }
+    fn reset_recipes(&self) -> Result {
+        let mut settings = self.runtime.settings.lock().unwrap();
+        settings.recipes = settings.base_recipes.clone();
+        Ok(())
+    }
+    fn create_world(&self, name: &str) -> Result<Uuid> {
+        self.runtime
+            .worlds
+            .iter()
+            .find_map(|(&id, w)| {
+                let dim = w.access.dimension().id();
+                (name == dim || name == dim.trim_start_matches("minecraft:")).then_some(id)
+            })
+            .ok_or_else(|| "the play server cannot mount a new dimension at runtime".into())
+    }
+    fn is_blocking(&self, player: Uuid) -> Result<bool> {
+        blocking(&self.runtime.players, self.owned_login(player)?)
+    }
+    fn open_book(&self, player: Uuid, book: &ItemStack) -> Result {
+        open_book(
+            &self.runtime.players,
+            &self.runtime.registry,
+            self.owned_login(player)?,
+            book,
+        )
+    }
+    fn set_keep_spawn_in_memory(&self, world: Uuid, keep: bool) -> Result {
+        let access = &self.world(world)?.access;
+        keep_spawn(
+            access,
+            world,
+            keep,
+            self.ticket_id,
+            &mut self.spawn_tickets.lock().unwrap(),
+        )
+    }
+    fn unload_chunk_request(&self, world: Uuid, x: i32, z: i32) -> Result<bool> {
+        if self.is_chunk_in_use(world, x, z)? {
+            return Ok(false);
+        }
+        request_unload(&self.world(world)?.access, ChunkPos::new(x, z))
+    }
+    fn locate_nearest_poi(
+        &self,
+        world: Uuid,
+        origin: BlockPos,
+        kind: &NamespacedKey,
+        radius: u32,
+    ) -> Result<Option<BlockPos>> {
+        nearest_poi(&self.world(world)?.access, origin, radius, kind, false)
+    }
+    fn locate_nearest_structure(
+        &self,
+        world: Uuid,
+        origin: BlockPos,
+        kind: &NamespacedKey,
+        radius: u32,
+        unexplored: bool,
+    ) -> Result<Option<BlockPos>> {
+        nearest_structure(&self.world(world)?.access, origin, kind, radius, unexplored)
+    }
+    fn locate_nearest_raid(
+        &self,
+        world: Uuid,
+        origin: BlockPos,
+        radius: u32,
+    ) -> Result<Option<BlockPos>> {
+        self.world(world)?;
+        Ok(nearest_raid(&self.runtime.hud, world, origin, radius))
+    }
+    fn locate_nearest_biome(
+        &self,
+        world: Uuid,
+        origin: BlockPos,
+        kind: &NamespacedKey,
+        radius: u32,
+    ) -> Result<Option<BlockPos>> {
+        nearest(&self.world(world)?.access, origin, radius, Some(kind))
+    }
+    fn find_lightning_rod(&self, world: Uuid, origin: BlockPos) -> Result<Option<BlockPos>> {
+        nearest(&self.world(world)?.access, origin, 128, None)
+    }
+    fn find_lightning_target(&self, world: Uuid, origin: BlockPos) -> Result<Option<BlockPos>> {
+        lightning_target(&self.world(world)?.access, origin)
+    }
+    fn get_map(&self, id: i32) -> Result<Option<MapView>> {
+        Ok(self
+            .runtime
+            .settings
+            .lock()
+            .unwrap()
+            .maps
+            .get(&id)
+            .map(|&world| MapView { id, world }))
+    }
+    fn create_map(&self, world: Uuid) -> Result<MapView> {
+        self.world(world)?;
+        let id = {
+            let mut state = self.runtime.settings.lock().unwrap();
+            let id = i32::MAX
+                .checked_sub(i32::try_from(state.maps.len()).map_err(debug_error)?)
+                .ok_or("map IDs exhausted")?;
+            state.maps.insert(id, world);
+            id
+        };
+        self.runtime
+            .event(Event::MapInitialize(events::MapInitializeEvent {
+                map: id,
+                world,
+                cancelled: false,
+            }));
+        Ok(MapView { id, world })
+    }
+    fn send_map(&self, player: Uuid, map: i32) -> Result {
+        let id = self.owned_login(player)?;
+        self.get_map(map)?.ok_or("unknown map")?;
+        let mut packet = vec![52];
+        crate::protocol::put_varint(&mut packet, map as usize);
+        packet.extend([0, 0, 0, 0]);
+        send_packet(&self.runtime.players, id, packet)
+    }
+    fn plugin_channel(&self, channel: &str, incoming: bool, register: bool) -> Result {
+        validate_channel(channel)?;
+        let mut channels = self.channels.lock().unwrap();
+        let key = (incoming, channel.to_owned());
+        if register {
+            if channels.len() >= super::MAX_REGISTRATIONS {
+                return Err("too many plugin channels".into());
+            }
+            channels.insert(key);
+        } else {
+            channels.remove(&key);
+        }
+        Ok(())
+    }
+    fn send_plugin_message(&self, player: Uuid, channel: &str, data: &[u8]) -> Result {
+        if !self
+            .channels
+            .lock()
+            .unwrap()
+            .contains(&(false, channel.to_owned()))
+        {
+            return Err("unregistered outgoing channel".into());
+        }
+        self.runtime
+            .players
+            .send_payload(self.owned_login(player)?, channel, data)
+            .then_some(())
+            .ok_or("plugin payload rejected".into())
+    }
+
+    fn player_permissions(&self, player: Uuid) -> Result<Subject> {
+        self.owned_login(player)?;
+        let mut subjects = self.subjects.lock().unwrap();
+        let op = self.is_op(player)?;
+        let subject = subjects.entry(player).or_insert_with(|| {
+            let mut base = PermissibleBase::new(op);
+            for (name, default) in self.permissions.lock().unwrap().iter() {
+                base.register(api::permissions::Permission::new(name, (*default).into()));
+            }
+            Arc::new(Mutex::new(base))
+        });
+        Ok(subject.clone())
+    }
+    fn inspect_player(&self, player: Uuid) -> Result<PlayerSnapshot> {
+        let id = self.owned_login(player)?;
+        let name = self
+            .runtime
+            .logins
+            .lock()
+            .unwrap()
+            .get(&id)
+            .ok_or("player retired")?
+            .1
+            .clone();
+        let players = &self.runtime.players;
+        let state = players.state(id).ok_or("player retired")?;
+        let d = players.details(id).ok_or("player details unavailable")?;
+        let permissions = self
+            .player_permissions(player)?
+            .lock()
+            .unwrap()
+            .effective_permissions()
+            .iter()
+            .filter(|(_, v)| **v)
+            .map(|(n, _)| n.clone())
+            .collect();
+        Ok(PlayerSnapshot {
+            name,
+            id: player,
+            mode: mode(state.mode),
+            health: d.vitals.health,
+            food: d.vitals.food.max(0) as u32,
+            saturation: d.vitals.saturation,
+            exp: d.experience.progress,
+            exp_level: d.experience.level.max(0) as u32,
+            total_exp: d.experience.total.max(0) as u32,
+            inventory: id as u64,
+            ping: players.ping(id).unwrap_or_default().max(0) as u32,
+            permissions,
+        })
+    }
+    fn sent_chunks(&self, player: Uuid) -> Result<Vec<(i32, i32)>> {
+        let world = self
+            .runtime
+            .player_world(self.owned_login(player)?)
+            .ok_or("world unavailable")?;
+        self.with_login(player, |s| {
+            s.chunks
+                .iter()
+                .filter(|(w, _, _)| *w == world)
+                .map(|(_, x, z)| (*x, *z))
+                .collect()
+        })
+    }
+    fn health_scale(&self, player: Uuid) -> Result<f64> {
+        self.with_login(player, |s| s.scale.unwrap_or(20.))
+    }
+    fn is_health_scaled(&self, player: Uuid) -> Result<bool> {
+        self.with_login(player, |s| s.scaled)
+    }
+    fn set_health_scale(&self, player: Uuid, scale: f64) -> Result {
+        if !scale.is_finite() || scale <= 0. || scale > f32::MAX as f64 {
+            return Err("invalid health scale".into());
+        }
+        self.with_login(player, |s| {
+            s.scale = Some(scale);
+            s.scaled = true;
+        })?;
+        self.send_health_update(player)
+    }
+    fn set_health_scaled(&self, player: Uuid, scaled: bool) -> Result {
+        self.with_login(player, |s| s.scaled = scaled)?;
+        self.send_health_update(player)
+    }
+    fn send_health_update(&self, player: Uuid) -> Result {
+        let id = self.owned_login(player)?;
+        let scale = self.with_login(player, |s| {
+            s.scaled.then_some(s.scale.unwrap_or(20.) as f32)
+        })?;
+        send_health(&self.runtime.players, id, scale)
+    }
+    fn send_op_level(&self, player: Uuid, level: u8) -> Result {
+        send_op(&self.runtime.players, self.owned_login(player)?, level)
+    }
+    fn play_hurt_animation(&self, player: Uuid, yaw: f32) -> Result {
+        hurt(&self.runtime.players, self.owned_login(player)?, yaw)
+    }
+    fn swing_hand(&self, player: Uuid, hand: EquipmentSlot) -> Result {
+        if !matches!(hand, EquipmentSlot::MainHand | EquipmentSlot::OffHand) {
+            return Err("expected hand slot".into());
+        }
+        self.runtime
+            .players
+            .plugin_swing_player(self.owned_login(player)?, hand == EquipmentSlot::OffHand)
+            .map_err(debug_error)
+    }
+    fn look_at(&self, player: Uuid, target: Vector3) -> Result {
+        look(&self.runtime.players, self.owned_login(player)?, target)
+    }
+    fn open_virtual_sign(&self, player: Uuid, pos: BlockPos, front: bool) -> Result {
+        let id = self.owned_login(player)?;
+        let world = self.runtime.player_world(id).ok_or("world unavailable")?;
+        if events::Cancellable::cancelled(&self.runtime.event(Event::PlayerSignOpen(
+            events::PlayerSignOpenEvent {
+                player,
+                world,
+                pos,
+                front,
+                cancelled: false,
+            },
+        ))) {
+            return Err("sign open cancelled".into());
+        }
+        sign(&self.runtime.players, id, pos, front)
+    }
+    fn open_sign(&self, player: Uuid, pos: BlockPos, front: bool) -> Result {
+        let world = self
+            .runtime
+            .player_world(self.owned_login(player)?)
+            .ok_or("world unavailable")?;
+        if !self.get_block(world, pos)?.material.key.ends_with("_sign") {
+            return Err("expected a sign".into());
+        }
+        self.open_virtual_sign(player, pos, front)
+    }
+    fn is_sleeping_ignored(&self, player: Uuid) -> Result<bool> {
+        self.with_login(player, |s| s.ignore_sleep)
+    }
+    fn set_sleeping_ignored(&self, player: Uuid, ignored: bool) -> Result {
+        self.with_login(player, |s| s.ignore_sleep = ignored)
+    }
+    fn is_deeply_sleeping(&self, player: Uuid) -> Result<bool> {
+        Ok(self
+            .runtime
+            .players
+            .details(self.owned_login(player)?)
+            .ok_or("details unavailable")?
+            .sleep_ticks
+            >= 100)
+    }
+    fn bed_location(&self, player: Uuid) -> Result<Option<Location>> {
+        self.with_login(player, |s| s.bed)
+    }
+    fn last_death_location(&self, player: Uuid) -> Result<Option<Location>> {
+        self.with_login(player, |s| s.death)
+    }
+    fn set_last_death_location(&self, player: Uuid, location: Option<Location>) -> Result {
+        if let Some(at) = location {
+            self.world(at.world)?;
+            if !super::gameplay::native_position(at).valid() {
+                return Err("invalid death location".into());
+            }
+        }
+        self.with_login(player, |s| s.death = location)
+    }
+    fn arrows_stuck(&self, player: Uuid) -> Result<i32> {
+        Ok(self
+            .runtime
+            .players
+            .living_state(self.owned_login(player)?)
+            .ok_or("living state unavailable")?
+            .arrows)
+    }
+    fn idle_duration(&self, player: Uuid) -> Result<Duration> {
+        self.with_login(player, |s| {
+            s.last_active.get_or_insert_with(Instant::now).elapsed()
+        })
+    }
+    fn reset_idle_duration(&self, player: Uuid) -> Result {
+        self.with_login(player, |s| s.last_active = Some(Instant::now()))
+    }
+    fn flying_fall_damage(&self, player: Uuid) -> Result<bool> {
+        self.with_login(player, |s| s.flying_damage)
+    }
+    fn set_flying_fall_damage(&self, player: Uuid, enabled: bool) -> Result {
+        self.with_login(player, |s| s.flying_damage = enabled)
+    }
+    fn has_seen_win_screen(&self, player: Uuid) -> Result<bool> {
+        self.with_login(player, |s| s.seen_win)
+    }
+    fn set_has_seen_win_screen(&self, player: Uuid, seen: bool) -> Result {
+        self.with_login(player, |s| s.seen_win = seen)
+    }
+    fn show_win_screen(&self, player: Uuid) -> Result {
+        send_packet(
+            &self.runtime.players,
+            self.owned_login(player)?,
+            vec![39, 4, 0, 0, 0, 0],
+        )?;
+        self.set_has_seen_win_screen(player, true)
+    }
+    fn starvation_rate(&self, player: Uuid) -> Result<i32> {
+        self.with_login(player, |s| s.starvation.unwrap_or(80))
+    }
+    fn set_starvation_rate(&self, player: Uuid, ticks: i32) -> Result {
+        if ticks <= 0 {
+            return Err("expected positive starvation rate".into());
+        }
+        self.with_login(player, |s| s.starvation = Some(ticks))
+    }
+    fn spawn_limit(&self, world: Uuid, category: SpawnCategory) -> Result<i32> {
+        self.world(world)?
+            .access
+            .spawn_limit(category.name())
+            .ok_or("spawn limits unavailable".into())
+    }
+    fn set_spawn_limit(&self, world: Uuid, category: SpawnCategory, value: i32) -> Result {
+        self.world(world)?
+            .access
+            .set_spawn_limit(category.name(), value)
+            .then_some(())
+            .ok_or("invalid or unavailable spawn limit".into())
+    }
+    fn ticks_per_spawn(&self, world: Uuid, category: SpawnCategory) -> Result<i32> {
+        self.world(world)?
+            .access
+            .spawn_interval(category.name())
+            .ok_or("spawn intervals unavailable".into())
+    }
+    fn set_ticks_per_spawn(&self, world: Uuid, category: SpawnCategory, value: i32) -> Result {
+        self.world(world)?
+            .access
+            .set_spawn_interval(category.name(), value)
+            .then_some(())
+            .ok_or("invalid or unavailable spawn interval".into())
+    }
+    fn set_allow_monster_spawning(&self, world: Uuid, enabled: bool) -> Result {
+        self.world(world)?
+            .rules
+            .set(
+                crate::gamerules::Rule::SpawnMonsters,
+                crate::gamerules::Value::Bool(enabled),
+            )
+            .map_err(debug_error)?
+            .then_some(())
+            .ok_or("spawn change rejected".into())
+    }
+    fn set_spawn_flags(&self, world: Uuid, monsters: bool, animals: bool) -> Result {
+        let level = self.world(world)?;
+        spawn_flags(&level.rules, &level.access, monsters, animals)
+    }
+    fn is_chunk_in_use(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        let access = &self.world(world)?.access;
+        let pos = ChunkPos::new(cx, cz);
+        Ok(
+            access.scheduler().ticket_level(pos) <= crate::ticket::FULL_CHUNK_LEVEL
+                || access.is_chunk_force_loaded(pos).unwrap_or(false)
+                || access
+                    .plugin_chunk_tickets(Some(pos))
+                    .is_some_and(|t| !t.is_empty())
+                || self
+                    .runtime
+                    .hud
+                    .states
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|s| s.chunks.contains(&(world, cx, cz))),
+        )
+    }
+    fn world_border_set_warning_time(&self, world: Uuid, seconds: i32) -> Result {
+        if seconds < 0 {
+            return Err("negative warning time".into());
+        }
+        self.world(world)?
+            .access
+            .apply_border(crate::play::BorderEdit::WarningTime(seconds))
+            .then_some(())
+            .ok_or("border change rejected".into())
+    }
+    fn drop_item(&self, world: Uuid, pos: Vector3, stack: &ItemStack) -> Result<Uuid> {
+        if super::gameplay::in_native_terrain_event() {
+            return Err("cannot drop during a terrain callback".into());
+        }
+        let access = &self.world(world)?.access;
+        let item = live_imports::item_from_abi(&self.runtime.registry, stack.clone().into())
+            .map_err(debug_error)?;
+        let id = access
+            .plugin_drop_item([pos.x, pos.y, pos.z], item, false)
+            .map_err(debug_error)?;
+        let entity = live_imports::spawned_uuid(access, id).map_err(debug_error)?;
+        let event = self.runtime.event(Event::ItemSpawn(events::ItemSpawnEvent {
+            entity,
+            at: Location {
+                world,
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+                yaw: 0.,
+                pitch: 0.,
+            },
+            stack: stack.clone(),
+            cancelled: false,
+        }));
+        if events::Cancellable::cancelled(&event) {
+            access.plugin_remove_entity(id).map_err(debug_error)?;
+            return Err("item spawn cancelled".into());
+        }
+        Ok(entity)
+    }
+    fn assign_scoreboard(&self, player: Uuid, board: &str) -> Result {
+        self.runtime
+            .hud
+            .assign(
+                self.runtime.as_ref(),
+                self.owned_login(player)?,
+                self.board_key(board),
+            )
+            .map_err(debug_error)
+    }
+    fn scoreboard_snapshot(&self, board: &str) -> Result<BoardSnapshot> {
+        self.runtime
+            .hud
+            .snapshot(self.board_key(board))
+            .map_err(debug_error)
+    }
+    fn register_scoreboard_objective(&self, board: &str, objective: &Objective) -> Result {
+        self.edit_board(board, true, |b| b.register_objective(objective))
+    }
+    fn register_scoreboard_team(&self, board: &str, name: &str) -> Result {
+        self.edit_board(board, true, |b| b.register_team(name))
+    }
+    fn set_scoreboard_objective(&self, board: &str, name: &str, title: Component) -> Result {
+        self.edit_board(board, true, |b| {
+            b.objective(name.into(), convert::spans(title))
+        })
+    }
+    fn set_scoreboard_display_slot(&self, board: &str, objective: &str, slot: &str) -> Result {
+        self.edit_board(board, false, |b| b.slot(objective.into(), slot))
+    }
+    fn clear_scoreboard_slot(&self, board: &str, slot: &str) -> Result {
+        self.edit_board(board, false, |b| b.clear_slot(slot))
+    }
+    fn set_score(&self, board: &str, objective: &str, entry: &str, value: i32) -> Result {
+        self.edit_board(board, false, |b| {
+            b.score(objective.into(), entry.into(), Some(value))
+        })
+    }
+    fn reset_score(&self, board: &str, objective: &str, entry: &str) -> Result {
+        self.edit_board(board, false, |b| {
+            b.score(objective.into(), entry.into(), None)
+        })
+    }
+    fn reset_scoreboard_scores(&self, board: &str, entry: &str) -> Result {
+        self.edit_board(board, false, |b| b.reset_scores(entry))
+    }
+    fn clear_objective(&self, board: &str, objective: &str) -> Result {
+        self.edit_board(board, false, |b| b.clear(objective))
+    }
+    fn set_scoreboard_team(&self, board: &str, name: &str, members: &[String]) -> Result {
+        self.configure_scoreboard_team(board, name, &TeamOptions::default(), members)
+    }
+    fn configure_scoreboard_team(
+        &self,
+        board: &str,
+        name: &str,
+        options: &TeamOptions,
+        members: &[String],
+    ) -> Result {
+        self.edit_board(board, true, |b| {
+            b.team(name.into(), options.clone().into(), members.to_vec())
+        })
+    }
+    fn remove_scoreboard(&self, board: &str) -> Result {
+        self.runtime
+            .hud
+            .remove_board(self.runtime.as_ref(), self.board_key(board))
+            .map_err(debug_error)
+    }
+    fn update_commands(&self, player: Uuid) -> Result {
+        let id = self.owned_login(player)?;
+        let labels = self
+            .runtime
+            .player_command(id, &crate::play::PluginCommand::Roots)
+            .unwrap_or_default();
+        let labels = self.runtime.command_labels(id, labels);
+        send_commands(
+            &self.runtime.players,
+            id,
+            &labels,
+            self.is_op(player)? || self.runtime.operators.is_none(),
+        )
+    }
+    fn update_resources(&self) -> Result {
+        for player in self.online_players()? {
+            let id = self.player(player)?;
+            self.runtime
+                .players
+                .plugin_update_inventory(id)
+                .map_err(debug_error)?;
+            self.update_commands(player)?;
+        }
+        Ok(())
+    }
+    fn scheduler_metrics(&self) -> Result<SchedulerMetrics> {
+        Ok(self.runtime.tasks.metrics())
+    }
+
     fn schedule(&self, request: Schedule, task: Task, retired: Option<Task>) -> Result<TaskHandle> {
+        Schedule::new(request.owner, request.delay, request.period)?;
+        let task = self.runtime.tasks.track(task);
         let id = self.next_task.fetch_add(1, Ordering::Relaxed);
         if !self.active.load(Ordering::Acquire) || request.period == Some(0) {
             return Err("inactive plugin or zero task period".into());
@@ -727,7 +1538,10 @@ impl HostBridge for NativeBridge {
                 state: Mutex::default(),
             });
             pending.arm(Duration::from_millis(request.delay))?;
-            return Ok(TaskHandle::new(id, move || pending.cancel()));
+            let pending = Arc::downgrade(&pending);
+            return Ok(TaskHandle::for_owner(id, request.owner, move || {
+                pending.upgrade().is_some_and(|task| task.cancel())
+            }));
         }
         let delay = i64::try_from(request.delay.max(1)).map_err(debug_error)?;
         let period = request
@@ -754,7 +1568,10 @@ impl HostBridge for NativeBridge {
                         state: Mutex::default(),
                     });
                     pending.arm(&world.scheduler(), view.pose.chunk(), delay)?;
-                    return Ok(TaskHandle::new(id, move || pending.cancel()));
+                    let pending = Arc::downgrade(&pending);
+                    return Ok(TaskHandle::for_owner(id, request.owner, move || {
+                        pending.upgrade().is_some_and(|task| task.cancel())
+                    }));
                 }
             }
             _ => None,
@@ -851,6 +1668,14 @@ impl HostBridge for NativeBridge {
     }
 
     fn has_permission(&self, player: Uuid, node: &str) -> bool {
+        let subject = self.subjects.lock().unwrap().get(&player).cloned();
+        if let Some(subject) = subject {
+            let Ok(mut permissions) = subject.try_lock() else {
+                return false;
+            };
+            permissions.set_op(self.is_op(player).unwrap_or(false));
+            return permissions.has_permission(node);
+        }
         let default = super::permission_default(&self.permissions.lock().unwrap(), node);
         super::permission_allows(default, self.is_op(player).unwrap_or(false))
     }
@@ -878,7 +1703,14 @@ impl HostBridge for NativeBridge {
             Native::Nobody => Abi::Nobody,
         };
         super::register_permission(&mut self.permissions.lock().unwrap(), node, default)
-            .map_err(debug_error)
+            .map_err(debug_error)?;
+        for subject in self.subjects.lock().unwrap().values() {
+            subject
+                .lock()
+                .unwrap()
+                .register(api::permissions::Permission::new(node, default.into()));
+        }
+        Ok(())
     }
 
     fn get_block(&self, world: Uuid, pos: BlockPos) -> Result<BlockState> {
@@ -980,7 +1812,19 @@ impl HostBridge for NativeBridge {
     }
 
     fn dispatch_command(&self, command: &str) -> Result<bool> {
-        Ok((self.runtime.commands)(command).is_some())
+        let Event::ServerCommand(event) =
+            self.runtime
+                .event(Event::ServerCommand(events::ServerCommandEvent {
+                    command: command.into(),
+                    cancelled: false,
+                }))
+        else {
+            return Ok(false);
+        };
+        if event.cancelled || !super::gameplay::valid_command(&event.command) {
+            return Ok(false);
+        }
+        Ok((self.runtime.commands)(&event.command).is_some())
     }
 
     fn plugin_list(&self) -> Result<Vec<api::PluginMeta>> {
@@ -1200,6 +2044,17 @@ impl HostBridge for NativeBridge {
                 use events::Cancellable as _;
                 if runtime
                     .event(Event::WorldUnloadAsync(events::WorldUnloadAsyncEvent {
+                        world,
+                        save,
+                        cancelled: false,
+                    }))
+                    .cancelled()
+                {
+                    complete(WorldUnloadResult::FailedUnsupported);
+                    return;
+                }
+                if runtime
+                    .event(Event::WorldUnload(events::WorldUnloadEvent {
                         world,
                         save,
                         cancelled: false,
@@ -1511,7 +2366,7 @@ impl HostBridge for NativeBridge {
     }
 
     fn remove_entity(&self, entity: Uuid) -> Result<()> {
-        let (_, world, view) = self
+        let (world_id, world, view) = self
             .runtime
             .mob(entity)
             .ok_or_else(|| "entity unavailable".to_owned())?;
@@ -1519,7 +2374,21 @@ impl HostBridge for NativeBridge {
             .plugin_remove_entity(view.id)
             .map_err(debug_error)?
             .then_some(())
-            .ok_or_else(|| "entity removal was rejected".into())
+            .ok_or("entity removal was rejected")?;
+        self.runtime
+            .event(Event::EntityRemove(events::EntityRemoveEvent {
+                entity,
+                cause: "plugin".into(),
+                cancelled: false,
+            }));
+        self.runtime.event(Event::EntityRemoveFromWorld(
+            events::EntityRemoveFromWorldEvent {
+                entity,
+                world: world_id,
+                cancelled: false,
+            },
+        ));
+        Ok(())
     }
 
     fn teleport_entity_async(

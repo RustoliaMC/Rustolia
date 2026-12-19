@@ -11,6 +11,7 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
 
 pub struct HostState<B> {
     pub(crate) backend: B,
+    pub(crate) extensions: crate::extension::Extensions,
     pub(crate) startup: Startup,
     pub(crate) repeating: BTreeMap<u64, Job>,
     data_dir: Option<(PathBuf, String)>,
@@ -113,6 +114,7 @@ impl<B> HostState<B> {
         self.wasi = builder.build();
         self.table = ResourceTable::new();
         self.limits = crate::limits();
+        self.extensions = Default::default();
         self.begin_startup();
         Ok(())
     }
@@ -129,6 +131,7 @@ impl<B> HostState<B> {
     fn build(mut builder: wasmtime_wasi::WasiCtxBuilder, backend: B) -> Self {
         Self {
             backend,
+            extensions: Default::default(),
             startup: Startup::default(),
             repeating: BTreeMap::new(),
             data_dir: None,

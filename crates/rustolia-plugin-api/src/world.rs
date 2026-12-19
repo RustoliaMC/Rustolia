@@ -316,3 +316,69 @@ mod tests {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnCategory {
+    Monster,
+    Animal,
+    WaterAnimal,
+    WaterAmbient,
+    WaterUndergroundCreature,
+    Ambient,
+    Axolotl,
+}
+macro_rules! spawn_categories {
+    ($($kind:ident: $name:literal, $get:ident, $set:ident, $ticks:ident, $set_ticks:ident;)*)=>{
+        impl SpawnCategory {
+            pub fn name(self)->&'static str {match self {$(Self::$kind=>$name,)*}}
+        }
+        impl World<'_> {
+            $(pub fn $get(&self)->Result<i32>{self.spawn_limit(SpawnCategory::$kind)}
+            pub fn $set(&self,value:i32)->Result{self.set_spawn_limit(SpawnCategory::$kind,value)}
+            pub fn $ticks(&self)->Result<i32>{self.ticks_per_spawn(SpawnCategory::$kind)}
+            pub fn $set_ticks(&self,value:i32)->Result{self.set_ticks_per_spawn(SpawnCategory::$kind,value)})*
+        }
+    }
+}
+spawn_categories! {
+    Monster: "monster", monster_spawn_limit,set_monster_spawn_limit,ticks_per_monster_spawns,set_ticks_per_monster_spawns;
+    Animal: "animal", animal_spawn_limit,set_animal_spawn_limit,ticks_per_animal_spawns,set_ticks_per_animal_spawns;
+    WaterAnimal: "water_animal", water_animal_spawn_limit,set_water_animal_spawn_limit,ticks_per_water_animal_spawns,set_ticks_per_water_animal_spawns;
+    WaterAmbient: "water_ambient", water_ambient_spawn_limit,set_water_ambient_spawn_limit,ticks_per_water_ambient_spawns,set_ticks_per_water_ambient_spawns;
+    WaterUndergroundCreature: "water_underground_creature", water_underground_creature_spawn_limit,set_water_underground_creature_spawn_limit,ticks_per_water_underground_creature_spawns,set_ticks_per_water_underground_creature_spawns;
+    Ambient: "ambient", ambient_spawn_limit,set_ambient_spawn_limit,ticks_per_ambient_spawns,set_ticks_per_ambient_spawns;
+    Axolotl: "axolotl", axolotl_spawn_limit,set_axolotl_spawn_limit,ticks_per_axolotl_spawns,set_ticks_per_axolotl_spawns;
+}
+
+macro_rules! world_methods {
+    ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty;)*)=>{
+        impl World<'_> {
+            $(pub fn $name(&self  $(, $arg:$ty)*)->Result<$ret>{
+                self.host.$name(self.id $(, $arg)*)
+            })*
+        }
+    }
+}
+world_methods! {
+    spawn_limit(category:SpawnCategory) -> i32;
+    set_spawn_limit(category:SpawnCategory,value:i32) -> ();
+    ticks_per_spawn(category:SpawnCategory) -> i32;
+    set_ticks_per_spawn(category:SpawnCategory,value:i32) -> ();
+    set_spawn_flags(monsters:bool,animals:bool) -> ();
+    set_allow_monster_spawning(allow:bool) -> ();
+    set_hardcore(hardcore:bool) -> ();
+    set_keep_spawn_in_memory(keep:bool) -> ();
+    is_chunk_in_use(cx:i32,cz:i32) -> bool;
+    refresh_chunk(cx:i32,cz:i32) -> bool;
+    unload_chunk_request(cx:i32,cz:i32) -> bool;
+    locate_nearest_structure(origin:BlockPos,kind:&NamespacedKey,radius:u32,unexplored:bool) -> Option<BlockPos>;
+    locate_nearest_biome(origin:BlockPos,kind:&NamespacedKey,radius:u32) -> Option<BlockPos>;
+    locate_nearest_poi(origin:BlockPos,kind:&NamespacedKey,radius:u32) -> Option<BlockPos>;
+    locate_nearest_raid(origin:BlockPos,radius:u32) -> Option<BlockPos>;
+    find_lightning_rod(origin:BlockPos) -> Option<BlockPos>;
+    find_lightning_target(origin:BlockPos) -> Option<BlockPos>;
+    spawn_arrow(pos:Vector3,direction:Vector3,speed:f32,spread:f32) -> Uuid;
+    spawn_falling_block(pos:Vector3,block:&BlockState) -> Uuid;
+    generate_tree(pos:BlockPos,kind:&NamespacedKey) -> bool;
+    world_border_set_warning_time(seconds:i32) -> ();
+}
