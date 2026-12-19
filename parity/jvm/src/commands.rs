@@ -571,7 +571,8 @@ pub(super) fn exchange_bytes(
         | 209..=212
         | 218..=221
         | 223
-        | 227 => 256 * 1024, // Whole inventories, including component-bearing stacks.
+        | 227
+        | 255 => 256 * 1024, // Whole inventories, including component-bearing stacks.
         34 => crate::live::growth::MAX_INPUT,
         78 => crate::live::portal_creation::MAX_INPUT,
         84 => crate::live::explosion::MAX_INPUT,
@@ -599,6 +600,66 @@ pub(super) fn exchange_bytes(
     let status = dispatch(id, kind, length);
     let reply = FRAME.take()?;
     (status == 1 && reply.partial.is_empty()).then_some(reply.output)
+}
+
+fn chunk_header(sub: u8, world: rustolia::level::BuiltinDimension, x: i32, z: i32) -> [u8; 10] {
+    let mut header = [
+        sub,
+        crate::live::dimensions::code(world),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ];
+    header[2..6].copy_from_slice(&x.to_be_bytes());
+    header[6..10].copy_from_slice(&z.to_be_bytes());
+    header
+}
+
+pub(super) fn chunk_lifecycle(dispatch: Dispatch, event: rustolia::play::ChunkLifecycleEvent) {
+    let mut payload = chunk_header(
+        u8::from(!event.loaded),
+        event.world,
+        event.chunk.x,
+        event.chunk.z,
+    )
+    .to_vec();
+    payload.push(u8::from(event.flag));
+    exchange_bytes(dispatch, -1, 253, payload);
+}
+
+pub(super) fn world_save(dispatch: Dispatch, world: rustolia::level::BuiltinDimension) {
+    let mut payload = chunk_header(3, world, 0, 0).to_vec();
+    payload.push(0);
+    exchange_bytes(dispatch, -1, 253, payload);
+}
+
+pub(super) fn player_chunk(dispatch: Dispatch, event: rustolia::play::PlayerChunkEvent) {
+    let payload = chunk_header(
+        u8::from(!event.loaded),
+        event.world,
+        event.chunk.x,
+        event.chunk.z,
+    );
+    exchange_bytes(dispatch, event.player, 254, payload.to_vec());
+}
+
+pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEvent<'_>) -> bool {
+    let mut payload = Vec::with_capacity(22 + event.metadata.len());
+    payload.extend([
+        event.action as u8,
+        crate::live::dimensions::code(event.world),
+    ]);
+    for field in event.pos.into_iter().chain([event.aux1, event.aux2]) {
+        payload.extend(field.to_be_bytes());
+    }
+    payload.extend_from_slice(event.metadata.as_bytes());
+    exchange_bytes(dispatch, event.player.unwrap_or(-1), 255, payload)
+        .is_none_or(|lines| !lines.iter().any(|line| line == "cancel"))
 }
 
 /// Menu callbacks exchange binary stack payloads on the command channel.
@@ -725,6 +786,101 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_two_events_dispatch_exact_bytes_and_honor_cancel() {
+        use rustolia::level::BuiltinDimension::{End, Nether, Overworld};
+        use rustolia::play::{
+            ChunkLifecycleEvent, ContainerAction, ContainerEvent, PlayerChunkEvent,
+        };
+        use rustolia::region::ChunkPos;
+
+        thread_local! {
+            static CALLS: RefCell<Vec<(i32, i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+        }
+
+        extern "C" fn dispatch(id: i32, action: i32, length: i32) -> i32 {
+            let mut bytes = Vec::new();
+            for offset in (0..length).step_by(8) {
+                let word = rustolia_command_read(offset).to_be_bytes();
+                bytes.extend_from_slice(&word[..(length - offset).min(8) as usize]);
+            }
+            CALLS.with_borrow_mut(|calls| calls.push((id, action, bytes)));
+            if action == 255 && id == 42 {
+                let _ = rustolia_command_write(i64::from_be_bytes(*b"cancel\0\0"), 6);
+                let _ = rustolia_command_write(0, 0);
+            }
+            1
+        }
+
+        let chunk = ChunkPos::new(-2, 0x10203);
+        chunk_lifecycle(
+            dispatch,
+            ChunkLifecycleEvent {
+                world: Nether,
+                chunk,
+                loaded: true,
+                flag: true,
+            },
+        );
+        chunk_lifecycle(
+            dispatch,
+            ChunkLifecycleEvent {
+                world: End,
+                chunk,
+                loaded: false,
+                flag: false,
+            },
+        );
+        world_save(dispatch, Overworld);
+        for loaded in [true, false] {
+            player_chunk(
+                dispatch,
+                PlayerChunkEvent {
+                    player: 42,
+                    world: End,
+                    chunk,
+                    loaded,
+                },
+            );
+        }
+        let event = ContainerEvent {
+            action: ContainerAction::Open,
+            player: Some(42),
+            world: Nether,
+            pos: [-2, 64, 0x10203],
+            aux1: 5,
+            aux2: -1,
+            metadata: "Café",
+        };
+        assert!(!container(dispatch, event));
+        assert!(container(
+            dispatch,
+            ContainerEvent {
+                action: ContainerAction::Brew,
+                player: None,
+                ..event
+            }
+        ));
+        let mut open = vec![
+            0, 1, 255, 255, 255, 254, 0, 0, 0, 64, 0, 1, 2, 3, 0, 0, 0, 5, 255, 255, 255, 255,
+        ];
+        open.extend_from_slice("Café".as_bytes());
+        let mut brew = open.clone();
+        brew[0] = 15;
+        assert_eq!(
+            CALLS.take(),
+            [
+                (-1, 253, vec![0, 1, 255, 255, 255, 254, 0, 1, 2, 3, 1]),
+                (-1, 253, vec![1, 2, 255, 255, 255, 254, 0, 1, 2, 3, 0]),
+                (-1, 253, vec![3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+                (42, 254, vec![0, 2, 255, 255, 255, 254, 0, 1, 2, 3]),
+                (42, 254, vec![1, 2, 255, 255, 255, 254, 0, 1, 2, 3]),
+                (42, 255, open),
+                (-1, 255, brew),
+            ]
+        );
+    }
 
     #[test]
     fn bed_failure_overlay_requires_one_complete_component() {

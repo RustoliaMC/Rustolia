@@ -7,6 +7,8 @@ use crate::nbt::Tag;
 pub(super) struct Cooking {
     pub(super) tables: Arc<Furnaces>,
     dirty: Arc<Dirty>,
+    world: crate::level::BuiltinDimension,
+    events: Option<ContainerEvents>,
 }
 
 impl Cooking {
@@ -98,7 +100,19 @@ impl Cooking {
                 let (pos, furnace) = &mut active[index];
                 let [x, y, z] = *pos;
                 let before = furnace.data();
-                let step = furnace.tick(&self.tables);
+                let step = furnace.tick_with_events(&self.tables, |action, metadata, amount| {
+                    self.events.as_ref().is_none_or(|handler| {
+                        handler(ContainerEvent {
+                            action,
+                            player: None,
+                            world: self.world,
+                            pos: *pos,
+                            aux1: amount,
+                            aux2: 0,
+                            metadata,
+                        })
+                    })
+                });
                 let lit = if furnace.is_lit() { "true" } else { "false" };
                 let reconcile_lit = ground.in_place_java
                     && loaded
@@ -171,6 +185,8 @@ impl World {
         let _ = self.cooking.set(Cooking {
             tables,
             dirty: self.dirty.clone(),
+            world: self.dimension(),
+            events: self.container_events.clone(),
         });
     }
 

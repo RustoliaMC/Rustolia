@@ -1,5 +1,6 @@
 import com.destroystokyo.paper.utils.PaperPluginLogger;
 import com.google.common.io.Closer;
+import io.papermc.paper.plugin.bootstrap.BootstrapContext;
 import io.papermc.paper.plugin.bootstrap.PluginBootstrapContextImpl;
 import io.papermc.paper.plugin.bootstrap.PluginProviderContextImpl;
 import io.papermc.paper.plugin.configuration.PluginMeta;
@@ -244,6 +245,10 @@ final class PluginSet implements AutoCloseable {
     }
 
     void load(PaperPluginManagerImpl manager) {
+        load(manager, null);
+    }
+
+    void load(PaperPluginManagerImpl manager, PaperBrigadierCommands commands) {
         if (order.isEmpty()) return;
         // Both providers pass this root's per-plugin folder to JavaPlugin.init,
         // which uses it for getConfig(), reloadConfig() and saveDefaultConfig().
@@ -295,6 +300,7 @@ final class PluginSet implements AutoCloseable {
             context.lockLifecycleEventRegistration();
             bootstrapProviders.put(candidate, provider);
         }
+        if (commands != null && !bootstrapProviders.isEmpty()) commands.fire(BootstrapContext.class);
         for (var candidate : order) {
             try {
                 var parent = parents.get(candidate);

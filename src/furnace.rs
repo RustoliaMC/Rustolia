@@ -462,6 +462,15 @@ impl Furnace {
     /// AbstractFurnaceBlockEntity.serverTick with default event outcomes.
     /// Canvas permits sleeping when unlit and cooled. Wake on slot changes.
     pub fn tick(&mut self, tables: &Furnaces) -> Tick {
+        self.tick_with_events(tables, |_, _, _| true)
+    }
+
+    pub(crate) fn tick_with_events(
+        &mut self,
+        tables: &Furnaces,
+        mut allow: impl FnMut(crate::play::ContainerAction, &str, i32) -> bool,
+    ) -> Tick {
+        use crate::play::ContainerAction;
         let active = tables.active_datapacks();
         let tables = active.as_deref().unwrap_or(tables);
         let mut update = Tick::default();
@@ -476,8 +485,17 @@ impl Furnace {
                         if !self.is_lit() {
                             let fuel = self.slots[1]
                                 .as_ref()
-                                .and_then(|item| tables.fuel(self.kind, item));
-                            self.light(&recipe, fuel, &mut update);
+                                .and_then(|item| Some((item, tables.fuel(self.kind, item)?)));
+                            if let Some((item, fuel)) = fuel
+                                && fuel.ticks > 0
+                                && !allow(ContainerAction::FurnaceBurn, &item.id, fuel.ticks)
+                            {
+                                self.cooking = 0;
+                                update.lit_changed = was_lit;
+                                // A veto can be lifted by a listener on a later tick.
+                                return update;
+                            }
+                            self.light(&recipe, fuel.map(|(_, fuel)| fuel), &mut update);
                         }
                         if self.is_lit() {
                             if self.cooking == 0 {
@@ -485,9 +503,12 @@ impl Furnace {
                             }
                             self.cooking = self.cooking.saturating_add(1);
                             if self.cooking >= self.cooking_total {
-                                self.cook(&recipe);
-                                update.cooked = true;
-                                update.slots_changed = true;
+                                self.cooking = 0;
+                                if allow(ContainerAction::FurnaceSmelt, &recipe.id, recipe.ticks) {
+                                    self.cook(&recipe);
+                                    update.cooked = true;
+                                    update.slots_changed = true;
+                                }
                             }
                         } else {
                             self.cooking = 0;
@@ -599,4 +620,68 @@ impl Furnace {
                     )
             })
     }
+}
+
+#[test]
+fn container_events_veto_furnace_ignition_and_smelting() -> io::Result<()> {
+    use crate::play::ContainerAction;
+
+    let mut tables = Furnaces::default();
+    let kind = FurnaceKind::Furnace;
+    let input = Item::new("raw_iron", 1)?;
+    let fuel = Item::new("coal", 1)?;
+    let output = Item::new("iron_ingot", 1)?;
+    tables.kinds[0].recipes.insert(
+        input.id.clone(),
+        Recipe {
+            id: "minecraft:iron_ingot".into(),
+            output: output.clone(),
+            ticks: 1,
+            experience: 0.,
+            limit: 64,
+        },
+    );
+    tables.kinds[0].fuels.insert(
+        fuel.id.clone(),
+        Fuel {
+            ticks: 4,
+            speed: 1.,
+            remainder: None,
+        },
+    );
+    let mut furnace = Furnace::new(kind);
+    furnace.slots = [Some(input.clone()), Some(fuel.clone()), None];
+    let mut calls = Vec::new();
+    furnace.tick_with_events(&tables, |action, item, amount| {
+        calls.push((action, item.to_owned(), amount));
+        false
+    });
+    assert_eq!(calls, [(ContainerAction::FurnaceBurn, fuel.id.clone(), 4)]);
+    assert_eq!(
+        furnace.slots(),
+        &[Some(input.clone()), Some(fuel.clone()), None]
+    );
+    assert!(!furnace.is_lit());
+
+    calls.clear();
+    let tick = furnace.tick_with_events(&tables, |action, item, amount| {
+        calls.push((action, item.to_owned(), amount));
+        action == ContainerAction::FurnaceBurn
+    });
+    assert_eq!(
+        calls,
+        [
+            (ContainerAction::FurnaceBurn, fuel.id, 4),
+            (
+                ContainerAction::FurnaceSmelt,
+                "minecraft:iron_ingot".into(),
+                1
+            )
+        ]
+    );
+    assert!(!tick.cooked);
+    assert_eq!(furnace.slots(), &[Some(input), None, None]);
+    assert!(furnace.tick(&tables).cooked);
+    assert_eq!(furnace.slots(), &[None, None, Some(output)]);
+    Ok(())
 }

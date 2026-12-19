@@ -263,7 +263,7 @@ final class EffectEvents {
                 target.setPitch(pos.getPitch());
                 yield target.set(pos.getX(), pos.getY(), pos.getZ());
             }
-            default -> EntityAdapterDefaults.read(proxy, method);
+            default -> EntityAdapterDefaults.read(proxy, method, args);
         });
     }
 

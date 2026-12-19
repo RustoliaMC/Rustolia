@@ -111,7 +111,33 @@ fn visible(center: ChunkPos, p: ChunkPos, radius: u8) -> bool {
     x.max(z) <= r + 1 && x.saturating_sub(2).pow(2) + z.saturating_sub(2).pow(2) < r * r
 }
 
+struct ChunkEvents {
+    handler: PlayerChunkEvents,
+    player: i32,
+    world: crate::level::BuiltinDimension,
+}
+
+impl ChunkEvents {
+    fn notify(&self, chunk: ChunkPos, loaded: bool) {
+        (self.handler)(PlayerChunkEvent {
+            player: self.player,
+            world: self.world,
+            chunk,
+            loaded,
+        });
+    }
+}
+
+fn forget(conn: &mut Socket, pos: ChunkPos, events: Option<&ChunkEvents>) -> io::Result<()> {
+    conn.send(38, &pos.packed().to_be_bytes())?;
+    if let Some(events) = events {
+        events.notify(pos, false);
+    }
+    Ok(())
+}
+
 pub(super) struct Stream {
+    events: Option<ChunkEvents>,
     send_limit: Limiter,
     pub(super) fringe: world::streaming::Fringe,
     location: Option<(ChunkPos, u8, Load)>,
@@ -140,6 +166,7 @@ pub(super) struct Stream {
 impl Default for Stream {
     fn default() -> Self {
         Self {
+            events: None,
             fringe: Default::default(),
             send_limit: Limiter::default(),
             location: None,
@@ -211,6 +238,36 @@ impl Stream {
         self.sent.keys().copied()
     }
 
+    pub(super) fn set_events(
+        &mut self,
+        handler: Option<&PlayerChunkEvents>,
+        player: i32,
+        world: crate::level::BuiltinDimension,
+    ) {
+        self.events = handler.map(|handler| ChunkEvents {
+            handler: handler.clone(),
+            player,
+            world,
+        });
+    }
+
+    pub(super) fn set_dimension(&mut self, world: crate::level::BuiltinDimension) {
+        if let Some(events) = &mut self.events {
+            events.world = world;
+        }
+    }
+
+    pub(super) fn forget(&self, conn: &mut Socket, pos: ChunkPos) -> io::Result<()> {
+        forget(conn, pos, self.events.as_ref())
+    }
+
+    fn sent_outer(&mut self, pos: ChunkPos, stamp: Stamp) {
+        self.sent.insert(pos, stamp);
+        if let Some(events) = &self.events {
+            events.notify(pos, true);
+        }
+    }
+
     pub(super) fn reset(&mut self, conn: &mut Socket, core: Option<ChunkPos>) -> io::Result<()> {
         // Retained columns can overlap the old synchronous view.
         let forget = self
@@ -220,7 +277,7 @@ impl Stream {
             .chain(core.into_iter().flat_map(world::grid))
             .collect::<BTreeSet<_>>();
         for pos in forget {
-            conn.send(38, &pos.packed().to_be_bytes())?;
+            self.forget(conn, pos)?;
         }
         *self = Self {
             rate: self.rate,
@@ -229,6 +286,7 @@ impl Stream {
             blocked_since: self.blocked_since,
             last_stall_warn: self.last_stall_warn,
             compression: self.compression,
+            events: self.events.take(),
             ..Self::default()
         };
         Ok(())
@@ -264,7 +322,7 @@ impl Stream {
         for (p, _) in self.sent.extract_if(|p, _| !outer(*p)) {
             // Promoted columns receive the authoritative snapshot immediately.
             if !world::visible(center, p) {
-                conn.send(38, &p.packed().to_be_bytes())?;
+                forget(conn, p, self.events.as_ref())?;
             }
         }
         for stamp in self.sent.values_mut() {
@@ -753,7 +811,7 @@ impl Session<'_> {
         if radius == 0 {
             self.stream.reset(self.conn, None)?;
             for pos in self.lights.keys() {
-                self.conn.send(38, &pos.packed().to_be_bytes())?;
+                self.stream.forget(self.conn, *pos)?;
             }
             self.lights.clear();
             self.revisions.clear();
@@ -911,7 +969,7 @@ impl Session<'_> {
                     for (column, _) in prepared {
                         self.stream.failures.remove(&column.pos);
                         self.stream.light_failures.remove(&column.pos);
-                        self.stream.sent.insert(column.pos, column.stamp);
+                        self.stream.sent_outer(column.pos, column.stamp);
                     }
                 }
             }

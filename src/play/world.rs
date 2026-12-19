@@ -1270,12 +1270,13 @@ impl RegionEvents {
         )
     }
 
-    fn chunk(&self, chunk: ChunkPos, loaded: bool) {
+    fn chunk(&self, chunk: ChunkPos, loaded: bool, flag: bool) {
         if let Some(handler) = &self.lifecycle {
             handler(ChunkLifecycleEvent {
                 world: self.world,
                 chunk,
                 loaded,
+                flag,
             });
         }
     }
@@ -1728,6 +1729,8 @@ pub(super) struct World {
     pub difficulty_events: Option<super::DifficultyEvents>,
     pub events: Option<BlockEvents>,
     region_events: Option<Arc<RegionEvents>>,
+    world_save_events: Option<WorldSaveEvents>,
+    pub(super) container_events: Option<ContainerEvents>,
     block_from_to_events: Option<BlockFromToEvents>,
     pub break_events: Option<BreakEvents>,
     pub block_drop_events: Option<BlockDropEvents>,
@@ -2095,13 +2098,13 @@ impl World {
                         if let Some(events) = &value.events
                             && events.lifecycle.is_some()
                         {
-                            unloaded.push((key, events.clone()));
+                            unloaded.push((key, events.clone(), value.editable));
                         }
                     }
                     retained
                 });
-                for (key, events) in unloaded {
-                    events.chunk(key, false);
+                for (key, events, save) in unloaded {
+                    events.chunk(key, false, save);
                 }
                 if tick.runs_game_elements
                     && let Some(ground) = items.get()
@@ -2424,6 +2427,8 @@ impl World {
                 difficulty_events: None,
                 events: None,
                 region_events: RegionEvents::new(save.dimension(), settings),
+                world_save_events: settings.world_save_events.clone(),
+                container_events: settings.container_events.clone(),
                 block_from_to_events: settings.block_from_to_events.clone(),
                 break_events: None,
                 block_drop_events: None,
@@ -2501,6 +2506,8 @@ impl World {
 
     pub(super) fn install_engine_events(&mut self, settings: &PlaySettings) {
         self.region_events = RegionEvents::new(self.dimension(), settings);
+        self.world_save_events = settings.world_save_events.clone();
+        self.container_events = settings.container_events.clone();
         self.block_from_to_events = settings.block_from_to_events.clone();
     }
 
@@ -3279,7 +3286,7 @@ impl World {
                 let entry = chunks.entry(pos);
                 let fresh = matches!(&entry, std::collections::hash_map::Entry::Vacant(_));
                 if fresh && events.as_ref().is_some_and(|e| e.lifecycle.is_some()) {
-                    activated.push(pos);
+                    activated.push((pos, prepared.generated && dirty.pending(pos).is_none()));
                 }
                 let loaded = entry.or_insert_with(|| Loaded {
                     events: events.clone(),
@@ -3337,8 +3344,8 @@ impl World {
             }
             drop(index);
             if let Some(events) = &events {
-                for pos in activated {
-                    events.chunk(pos, true);
+                for (pos, generated) in activated {
+                    events.chunk(pos, true, generated);
                 }
             }
             if !matches!(activation, Activation::Plugin { .. })
@@ -5502,7 +5509,13 @@ fn chunk_lifecycle_tracks_residency_across_overlapping_views() -> io::Result<()>
     let settings = PlaySettings {
         chunk_lifecycle_events: Some(Arc::new(move |event| {
             if event.chunk == CENTER {
-                let _ = send.send((event.world, event.loaded, TickWorld::is_worker()));
+                let _ = send.send((
+                    event.world,
+                    event.chunk,
+                    event.loaded,
+                    event.flag,
+                    TickWorld::is_worker(),
+                ));
             }
         })),
         ..PlaySettings::default()
@@ -5514,7 +5527,7 @@ fn chunk_lifecycle_tracks_residency_across_overlapping_views() -> io::Result<()>
         recv.recv_timeout(Duration::from_secs(10))
             .map_err(io::Error::other)
     };
-    assert_eq!(next()?, (world.dimension(), true, true));
+    assert_eq!(next()?, (world.dimension(), CENTER, true, false, true));
     drop(first);
     world.call(second.center, |_| ())?;
     assert!(recv.try_recv().is_err());
@@ -5524,7 +5537,7 @@ fn chunk_lifecycle_tracks_residency_across_overlapping_views() -> io::Result<()>
         CENTER.z,
     ))?;
     drop(second);
-    assert_eq!(next()?, (world.dimension(), false, true));
+    assert_eq!(next()?, (world.dimension(), CENTER, false, true, true));
     drop(outer);
     executor.shutdown().unwrap();
     Ok(())

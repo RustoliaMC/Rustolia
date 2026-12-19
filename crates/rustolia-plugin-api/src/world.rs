@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-use crate::{Uuid, pdc::NamespacedKey};
+use crate::{HostBridge, Result, Uuid, pdc::NamespacedKey, region::WorldRegionizer};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Location {
     pub world: Uuid,
@@ -98,6 +98,55 @@ impl crate::PluginContext {
 }
 
 impl World<'_> {
+    pub fn regionizer(&self) -> WorldRegionizer<'_> {
+        WorldRegionizer {
+            host: self.host,
+            world: self.id,
+        }
+    }
+
+    pub fn chunk(&self, x: i32, z: i32) -> Chunk<'_> {
+        Chunk {
+            world: self.id,
+            x,
+            z,
+            host: self.host,
+        }
+    }
+
+    pub fn block(&self, pos: BlockPos) -> Block<'_> {
+        Block {
+            world: self.id,
+            pos,
+            host: self.host,
+        }
+    }
+
+    pub fn is_chunk_loaded(&self, cx: i32, cz: i32) -> Result<bool> {
+        self.host.is_chunk_loaded(self.id, cx, cz)
+    }
+
+    pub fn is_chunk_generated(&self, cx: i32, cz: i32) -> Result<bool> {
+        self.host.is_chunk_generated(self.id, cx, cz)
+    }
+
+    pub fn is_slime_chunk(&self, cx: i32, cz: i32) -> Result<bool> {
+        Ok(is_slime_chunk(self.info()?.seed, cx, cz))
+    }
+
+    pub fn chunk_count(&self) -> Result<usize> {
+        self.host.chunk_count(self.id)
+    }
+
+    pub fn entity_count(&self) -> Result<usize> {
+        self.host.entity_count(self.id)
+    }
+
+    /// Request a world save through the host.
+    pub fn save(&self) -> Result {
+        self.host.save_world(self.id)
+    }
+
     pub fn info(&self) -> crate::Result<WorldInfo> {
         self.host.world_info(self.id)
     }
@@ -156,5 +205,114 @@ impl World<'_> {
 
     pub fn spawn_particle(&self, pos: Vector3, kind: &NamespacedKey, count: u32) -> crate::Result {
         self.host.spawn_particle(self.id, pos, kind, count)
+    }
+}
+
+/// Test a chunk with vanilla's Java integer promotion and legacy RNG.
+pub fn is_slime_chunk(seed: i64, cx: i32, cz: i32) -> bool {
+    let seed = seed
+        .wrapping_add(i64::from(cx.wrapping_mul(cx).wrapping_mul(4_987_142)))
+        .wrapping_add(i64::from(cx.wrapping_mul(5_947_611)))
+        .wrapping_add(i64::from(cz.wrapping_mul(cz)) * 4_392_871)
+        .wrapping_add(i64::from(cz.wrapping_mul(389_711)))
+        ^ 987_234_911;
+    const MULTIPLIER: u64 = 0x5deece66d;
+    const MASK: u64 = (1 << 48) - 1;
+    let mut rng = (seed as u64 ^ MULTIPLIER) & MASK;
+    loop {
+        rng = rng.wrapping_mul(MULTIPLIER).wrapping_add(11) & MASK;
+        let bits = (rng >> 17) as i32;
+        let value = bits % 10;
+        if bits.wrapping_sub(value).wrapping_add(9) >= 0 {
+            return value == 0;
+        }
+    }
+}
+
+pub struct Chunk<'a> {
+    pub world: Uuid,
+    pub x: i32,
+    pub z: i32,
+    host: &'a dyn HostBridge,
+}
+
+impl Chunk<'_> {
+    pub fn is_loaded(&self) -> Result<bool> {
+        self.host.is_chunk_loaded(self.world, self.x, self.z)
+    }
+
+    pub fn is_generated(&self) -> Result<bool> {
+        self.host.is_chunk_generated(self.world, self.x, self.z)
+    }
+
+    pub fn is_slime_chunk(&self) -> Result<bool> {
+        Ok(is_slime_chunk(
+            self.host.world_info(self.world)?.seed,
+            self.x,
+            self.z,
+        ))
+    }
+
+    pub fn region(&self) -> Result<Option<crate::region::RegionTickSnapshot>> {
+        self.host.region_at(self.world, self.x, self.z)
+    }
+
+    pub fn block(&self, x: u8, y: i32, z: u8) -> Result<Block<'_>> {
+        fn coordinate(chunk: i32, local: u8) -> Result<i32> {
+            if local >= 16 {
+                return Err("chunk-local coordinates must be below 16".into());
+            }
+            chunk
+                .checked_mul(16)
+                .and_then(|base| base.checked_add(i32::from(local)))
+                .ok_or_else(|| "block coordinate overflow".into())
+        }
+        Ok(Block {
+            world: self.world,
+            pos: BlockPos {
+                x: coordinate(self.x, x)?,
+                y,
+                z: coordinate(self.z, z)?,
+            },
+            host: self.host,
+        })
+    }
+}
+
+pub struct Block<'a> {
+    pub world: Uuid,
+    pub pos: BlockPos,
+    host: &'a dyn HostBridge,
+}
+
+impl Block<'_> {
+    pub fn state(&self) -> Result<BlockState> {
+        self.host.get_block(self.world, self.pos)
+    }
+
+    pub fn set_state(&self, mut state: BlockState, physics: bool) -> Result {
+        state.pos = self.pos;
+        self.host.set_block(self.world, state, physics)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_slime_chunk;
+
+    #[test]
+    fn slime_chunks_match_java_integer_arithmetic() {
+        assert!(is_slime_chunk(42, 12, 12));
+        for (seed, x, z) in [
+            (0, 0, 0),
+            (0, 1, 0),
+            (0, -1, 0),
+            (42, 123, -487),
+            (123_456_789, -1024, 2048),
+            (i64::MAX, i32::MAX, i32::MIN),
+            (i64::MIN, i32::MIN, i32::MAX),
+        ] {
+            assert!(!is_slime_chunk(seed, x, z), "{seed} ({x}, {z})");
+        }
     }
 }

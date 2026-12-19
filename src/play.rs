@@ -21,6 +21,10 @@ pub use events::{
     BlockFromToEvent, BlockFromToEvents, ChunkLifecycleEvent, ChunkLifecycleEvents, MobDamageEvent,
     MobDamageEvents, ServerListPingEvent, ServerListPingEvents,
 };
+pub use events::{
+    ContainerAction, ContainerEvent, ContainerEvents, PlayerChunkEvent, PlayerChunkEvents,
+    WorldSaveEvents,
+};
 pub use events::{CopperSortEvent, CopperSortEvents};
 pub use events::{CureEffectEvent, CureEffectEvents};
 pub use events::{GolemEvent, GolemEvents, MobRegainEvent, MobRegainEvents};
@@ -360,6 +364,9 @@ pub struct PlaySettings {
     pub mob_damage_events: Option<MobDamageEvents>,
     pub server_list_ping_events: Option<ServerListPingEvents>,
     pub chunk_lifecycle_events: Option<ChunkLifecycleEvents>,
+    pub player_chunk_events: Option<PlayerChunkEvents>,
+    pub world_save_events: Option<WorldSaveEvents>,
+    pub container_events: Option<ContainerEvents>,
     pub mob_death_events: Option<MobDeathEvents>,
     pub armor_stand_events: Option<ArmorStandEvents>,
     pub wolf_events: Option<WolfEvents>,
@@ -622,6 +629,9 @@ impl Default for PlaySettings {
             mob_damage_events: None,
             server_list_ping_events: None,
             chunk_lifecycle_events: None,
+            player_chunk_events: None,
+            world_save_events: None,
+            container_events: None,
             mob_death_events: None,
             armor_stand_events: None,
             wolf_events: None,
@@ -849,6 +859,9 @@ impl PlaySettings {
             mob_damage_events: None,
             server_list_ping_events: None,
             chunk_lifecycle_events: None,
+            player_chunk_events: None,
+            world_save_events: None,
+            container_events: None,
             mob_death_events: None,
             armor_stand_events: None,
             wolf_events: None,
@@ -2281,6 +2294,9 @@ impl LocalServer {
         if flush && cfg!(unix) {
             self.worlds.flush_directories()?;
         }
+        drop(_pause);
+        drop(_disk);
+        self.worlds.notify_world_save();
         Ok(())
     }
 

@@ -64,6 +64,12 @@ impl Menu {
         Ok(())
     }
 
+    pub(crate) fn clear_enchanting_offers(&mut self) {
+        if let Some(table) = &mut self.table {
+            table.offers = std::array::from_fn(|_| Offer::default());
+        }
+    }
+
     pub fn enchanting_data(&self) -> Option<[i32; 10]> {
         let table = self.table.as_ref()?;
         let mut data = [-1; 10];

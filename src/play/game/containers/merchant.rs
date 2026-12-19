@@ -86,8 +86,10 @@ impl Player {
                 let screen = Menu::merchant(id, *merchant)?;
                 let open = screen.open_merchant_packet(session.registry)?;
                 let offers = screen.trade_packet(session.registry)?;
-                self.close_screen(session, true)?;
-                self.menus.next_id = 1 + id % 100;
+                let pos = self.pose.pos.map(|v| v.floor() as i32);
+                if !self.open_native_menu(session, id, pos, "Merchant")? {
+                    return Ok(());
+                }
                 session.conn.send(menu::OPEN_SCREEN, &open)?;
                 self.menus.active = screen;
                 self.sync_contents(session)?;

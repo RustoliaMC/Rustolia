@@ -578,3 +578,43 @@ fn sustained_high_speed_flight_streams_across_regions_with_concurrent_autosave()
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+fn player_chunk_events_match_outer_delivery_and_forget_packet() -> io::Result<()> {
+    use crate::level::BuiltinDimension::Nether;
+
+    let root = tempfile::tempdir()?;
+    let (world, executor) = World::open(root.path(), TickRate::default())?;
+    let pos = ChunkPos::new(-19, 42);
+    let stamp = world::streaming::outer_stamp(&world, pos)?;
+    let (send, receive) = std::sync::mpsc::channel();
+    let events: PlayerChunkEvents = Arc::new(move |event| send.send(event).unwrap());
+    let mut stream = Stream::default();
+    stream.set_events(Some(&events), 17, Nether);
+
+    stream.sent_outer(pos, stamp);
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    stream.reset(&mut conn, None)?;
+    let transport::Transport::Memory(bytes) = conn.stream() else {
+        unreachable!()
+    };
+    let mut client = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+    assert_eq!(
+        client.receive()?,
+        Packet {
+            id: 38,
+            payload: pos.packed().to_be_bytes().to_vec(),
+        }
+    );
+    assert_eq!(
+        receive.try_iter().collect::<Vec<_>>(),
+        [true, false].map(|loaded| PlayerChunkEvent {
+            player: 17,
+            world: Nether,
+            chunk: pos,
+            loaded,
+        })
+    );
+    executor.shutdown().unwrap();
+    Ok(())
+}

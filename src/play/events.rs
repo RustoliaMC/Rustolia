@@ -48,9 +48,50 @@ pub struct ChunkLifecycleEvent {
     pub world: crate::level::BuiltinDimension,
     pub chunk: ChunkPos,
     pub loaded: bool,
+    /// Whether this load generated the chunk, or this unload retains it for saving.
+    pub flag: bool,
 }
 
 pub type ChunkLifecycleEvents = Arc<dyn Fn(ChunkLifecycleEvent) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerChunkEvent {
+    pub player: i32,
+    pub world: crate::level::BuiltinDimension,
+    pub chunk: ChunkPos,
+    pub loaded: bool,
+}
+
+pub type PlayerChunkEvents = Arc<dyn Fn(PlayerChunkEvent) + Send + Sync>;
+
+pub type WorldSaveEvents = Arc<dyn Fn(crate::level::BuiltinDimension) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ContainerAction {
+    Open = 0,
+    Close = 1,
+    Craft = 3,
+    PrepareEnchant = 9,
+    Enchant = 10,
+    FurnaceBurn = 11,
+    FurnaceSmelt = 12,
+    Brew = 15,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContainerEvent<'a> {
+    pub action: ContainerAction,
+    pub player: Option<i32>,
+    pub world: crate::level::BuiltinDimension,
+    pub pos: [i32; 3],
+    pub aux1: i32,
+    pub aux2: i32,
+    pub metadata: &'a str,
+}
+
+/// False vetoes a cancelable action before its staged changes are committed.
+pub type ContainerEvents = Arc<dyn Fn(ContainerEvent<'_>) -> bool + Send + Sync>;
 
 mod raid;
 pub use raid::{RaidAction, RaidEvent, RaidEvents, RaidStatus};

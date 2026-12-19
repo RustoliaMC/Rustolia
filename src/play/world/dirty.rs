@@ -194,6 +194,12 @@ impl Pending {
 }
 
 impl World {
+    pub(in crate::play) fn notify_saved(&self) {
+        if let Some(notify) = &self.world_save_events {
+            notify(self.dimension());
+        }
+    }
+
     pub(in crate::play) fn save_chunks(&self) -> io::Result<()> {
         self.save_chunks_with(|_, written| {
             self.write_chunk_checkpoint(written)?;

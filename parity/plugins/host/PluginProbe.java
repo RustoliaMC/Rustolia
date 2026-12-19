@@ -2,6 +2,7 @@ import ca.spottedleaf.moonrise.common.util.TickThread;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManager;
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler;
 import io.papermc.paper.datapack.PaperDatapackManager;
+import io.papermc.paper.math.Position;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.plugin.provider.type.spigot.SpigotPluginProvider;
 import io.papermc.paper.threadedregions.RegionizedServer;
@@ -27,6 +28,8 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -52,6 +55,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.PalettedContainer;
 import net.minecraft.world.level.chunk.Strategy;
 import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.Recipe;
+import org.bukkit.util.BoundingBox;
+import org.bukkit.util.Vector;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.UnsafeValues;
@@ -147,7 +157,9 @@ public final class PluginProbe {
         when(server.getUnsafe()).thenReturn(unsafe);
         when(server.getLogger()).thenReturn(Logger.getLogger("Rustolia"));
         when(server.getWarningState()).thenReturn(org.bukkit.Warning.WarningState.DEFAULT);
-        bindServerDirectory();
+        bindServerDirectory(dedicated);
+        bindRecipes(dedicated, registries);
+        PluginAdmission.bindProfiles(server);
         when(server.getPluginManager()).thenCallRealMethod();
         when(server.getScheduler()).thenReturn(new FoliaBukkitScheduler());
         when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
@@ -181,6 +193,35 @@ public final class PluginProbe {
             org.bukkit.Location location = call.getArgument(0);
             return owns(location.getWorld(), location.getBlockX() >> 4, location.getBlockZ() >> 4);
         });
+        when(server.isOwnedByCurrentRegion(any(World.class), any(Position.class))).thenAnswer(call -> {
+            Position position = call.getArgument(1);
+            return owns(call.getArgument(0), position.blockX() >> 4, position.blockZ() >> 4);
+        });
+        when(server.isOwnedByCurrentRegion(any(World.class), any(Position.class), anyInt())).thenAnswer(call -> {
+            Position position = call.getArgument(1);
+            return ownsRadius(call.getArgument(0), position.blockX() >> 4, position.blockZ() >> 4, call.getArgument(2));
+        });
+        when(server.isOwnedByCurrentRegion(any(Location.class), anyInt())).thenAnswer(call -> {
+            Location position = call.getArgument(0);
+            return ownsRadius(position.getWorld(), position.getBlockX() >> 4, position.getBlockZ() >> 4, call.getArgument(1));
+        });
+        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt())).thenAnswer(call ->
+            ownsRadius(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3)));
+        when(server.isOwnedByCurrentRegion(any(World.class), anyInt(), anyInt(), anyInt(), anyInt())).thenAnswer(call ->
+            ownsArea(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4)));
+        when(server.isOwnedByCurrentRegion(any(World.class), any(BoundingBox.class))).thenAnswer(call -> {
+            BoundingBox box = call.getArgument(1);
+            return ownsArea(call.getArgument(0), chunk(box.getMinX()), chunk(box.getMinZ()),
+                chunk(box.getMaxX()), chunk(box.getMaxZ()));
+        });
+        when(server.isOwnedByCurrentRegion(any(Location.class), any(Vector.class), anyInt())).thenAnswer(call -> {
+            Location from = call.getArgument(0);
+            Vector delta = call.getArgument(1);
+            int x = from.getBlockX() >> 4, z = from.getBlockZ() >> 4, radius = call.getArgument(2);
+            int endX = chunk(from.getX() + delta.getX()), endZ = chunk(from.getZ() + delta.getZ());
+            return radius >= 0 && ownsArea(from.getWorld(), (long) Math.min(x, endX) - radius,
+                (long) Math.min(z, endZ) - radius, (long) Math.max(x, endX) + radius, (long) Math.max(z, endZ) + radius);
+        });
         when(server.isOwnedByCurrentRegion(any(org.bukkit.block.Block.class))).thenCallRealMethod();
         when(server.isOwnedByCurrentRegion(any(org.bukkit.entity.Entity.class))).thenAnswer(call ->
             live != null && live.ownsEntity(call.getArgument(0)));
@@ -199,8 +240,8 @@ public final class PluginProbe {
         Bukkit.setServer(server);
     }
 
-    @SuppressWarnings("deprecation")
-    private void bindServerDirectory() {
+    @SuppressWarnings({"deprecation", "removal"})
+    private void bindServerDirectory(net.minecraft.server.dedicated.DedicatedServer dedicated) throws Exception {
         var version = SharedConstants.getCurrentVersion().name();
         when(server.getName()).thenReturn("Rustolia");
         when(server.getVersion()).thenReturn("Rustolia (MC: " + version + ")");
@@ -215,7 +256,7 @@ public final class PluginProbe {
         when(server.getUpdateFolder()).thenReturn("update");
         when(server.getUpdateFolderFile()).thenReturn(new File(plugins, "update"));
 
-        var properties = dedicatedRoot == null ? new Properties() : serverProperties(root);
+        var properties = serverProperties(root);
         when(server.getIp()).thenReturn(properties.getProperty("server-ip", ""));
         when(server.getOnlineMode()).thenReturn(Boolean.parseBoolean(
             properties.getProperty("online-mode", dedicatedRoot == null ? "false" : "true")));
@@ -225,6 +266,208 @@ public final class PluginProbe {
         var motd = legacy.deserialize(properties.getProperty("motd", "A Minecraft Server"));
         when(server.getMotd()).thenReturn(legacy.serialize(motd));
         when(server.motd()).thenReturn(motd);
+        var settings = YamlConfiguration.loadConfiguration(root.resolve("bukkit.yml").toFile());
+        var commands = YamlConfiguration.loadConfiguration(root.resolve("commands.yml").toFile());
+        var paper = YamlConfiguration.loadConfiguration(root.resolve("config/paper-global.yml").toFile());
+        var spigot = YamlConfiguration.loadConfiguration(root.resolve("spigot.yml").toFile());
+        field(server, "configuration", settings);
+        field(server, "commandsConfiguration", commands);
+        settings.addDefault("settings.shutdown-message", "Server closed");
+        var gameMode = new AtomicReference<>(gameMode(properties));
+        var spawnRadius = new AtomicInteger(integer(properties, "spawn-protection", 16));
+        var idle = new AtomicInteger(integer(properties, "player-idle-timeout", 0));
+        var pause = new AtomicInteger(integer(properties, "pause-when-empty-seconds", 60));
+        var respawn = new AtomicReference<World>();
+        when(server.getPort()).thenReturn(integer(properties, "server-port", 25565));
+        when(server.isHardcore()).thenReturn(flag(properties, "hardcore", false));
+        when(server.getAllowFlight()).thenReturn(flag(properties, "allow-flight", false));
+        when(server.getDefaultGameMode()).thenAnswer(call -> gameMode.get());
+        doAnswer(call -> { gameMode.set(java.util.Objects.requireNonNull(call.getArgument(0))); return null; })
+            .when(server).setDefaultGameMode(nullable(GameMode.class));
+        when(server.forcesDefaultGameMode()).thenReturn(flag(properties, "force-gamemode", false));
+        when(server.getGenerateStructures()).thenReturn(flag(properties, "generate-structures", true));
+        when(server.getMaxWorldSize()).thenReturn(29999984);
+        when(server.getSpawnRadius()).thenAnswer(call -> spawnRadius.get());
+        doAnswer(call -> { spawnRadius.set(call.getArgument(0)); return null; }).when(server).setSpawnRadius(anyInt());
+        when(server.getIdleTimeout()).thenAnswer(call -> idle.get());
+        doAnswer(call -> { idle.set(call.getArgument(0)); return null; }).when(server).setIdleTimeout(anyInt());
+        when(server.getViewDistance()).thenReturn(integer(properties, "view-distance", 10));
+        when(server.getSimulationDistance()).thenReturn(integer(properties, "simulation-distance", 10));
+        when(server.getMaxChainedNeighborUpdates()).thenReturn(integer(properties, "max-chained-neighbor-updates", 1000000));
+        when(server.getPauseWhenEmptyTime()).thenAnswer(call -> pause.get());
+        doAnswer(call -> { pause.set(call.getArgument(0)); return null; }).when(server).setPauseWhenEmptyTime(anyInt());
+        doAnswer(call -> {
+            ((LiveTickManager) server.getServerTickManager()).allowPausing(call.getArgument(0), call.getArgument(1));
+            return null;
+        }).when(server).allowPausing(nullable(Plugin.class), anyBoolean());
+        when(server.isTickingWorlds()).thenAnswer(call -> live != null && server.isPrimaryThread() && !server.isGlobalTickThread());
+        when(server.isAcceptingTransfers()).thenReturn(flag(properties, "accepts-transfers", false));
+        when(server.isEnforcingSecureProfiles()).thenAnswer(call -> server.getOnlineMode()
+            && flag(properties, "enforce-secure-profile", true));
+        when(server.isLoggingIPs()).thenReturn(flag(properties, "log-ips", true));
+        when(server.getHideOnlinePlayers()).thenReturn(flag(properties, "hide-online-players", false));
+        when(server.getConnectionThrottle()).thenAnswer(call -> settings.getLong("settings.connection-throttle", 4000L));
+        when(server.getWorldType()).thenReturn(properties.getProperty("level-type", "minecraft:normal"));
+        doCallRealMethod().when(server).getShutdownMessage();
+        doCallRealMethod().when(server).shutdownMessage();
+        when(server.getLevelDirectory()).thenReturn(root);
+        when(server.getPermissionMessage()).thenAnswer(call -> {
+            var message = server.permissionMessage();
+            return message == null ? null : LegacyComponentSerializer.legacyAmpersand().serialize(message);
+        });
+        doCallRealMethod().when(server).sendPlainMessage(anyString());
+        doCallRealMethod().when(server).sendRichMessage(anyString());
+        doCallRealMethod().when(server).sendRichMessage(anyString(), any(net.kyori.adventure.text.minimessage.tag.resolver.TagResolver[].class));
+        doAnswer(call -> {
+            var console = server.getConsoleSender();
+            if (console != null) console.sendMessage(call.<Component>getArgument(0));
+            return null;
+        }).when(server).sendMessage(any(Component.class));
+        var pack = resourcePack(properties);
+        when(dedicated.getServerResourcePack()).thenReturn(java.util.Optional.ofNullable(pack));
+        doCallRealMethod().when(server).getServerResourcePack();
+        doCallRealMethod().when(server).getResourcePack();
+        doCallRealMethod().when(server).getResourcePackHash();
+        doCallRealMethod().when(server).getResourcePackPrompt();
+        doCallRealMethod().when(server).isResourcePackRequired();
+        when(server.getInitialEnabledPacks()).thenReturn(packList(properties, "initial-enabled-packs", "vanilla"));
+        when(server.getInitialDisabledPacks()).thenReturn(packList(properties, "initial-disabled-packs", ""));
+        var help = new org.bukkit.craftbukkit.help.SimpleHelpMap(server);
+        when(server.getHelpMap()).thenReturn(help);
+        doAnswer(call -> {
+            reloadPermissions(root, settings);
+            return null;
+        }).when(server).reloadPermissions();
+        doCallRealMethod().when(server).getCommandAliases();
+        when(server.reloadCommandAliases()).thenAnswer(call -> reloadAliases(root));
+        when(server.suggestPlayerNamesWhenNullTabCompletions()).thenAnswer(call ->
+            io.papermc.paper.configuration.GlobalConfiguration.get().commands.suggestPlayerNamesWhenNullTabCompletions);
+        doCallRealMethod().when(server).shouldSendChatPreviews();
+        when(server.getServerLinks()).thenReturn(new org.bukkit.craftbukkit.CraftServerLinks(net.minecraft.server.ServerLinks.EMPTY));
+        when(server.getPotionBrewer()).thenReturn(new io.papermc.paper.potion.PaperPotionBrewer(dedicated));
+        when(server.getMobGoals()).thenReturn(new com.destroystokyo.paper.entity.ai.PaperMobGoals());
+        when(server.getRespawnWorld()).thenAnswer(call -> {
+            var configured = respawn.get();
+            return configured != null && server.getWorlds().contains(configured) ? configured : visibleWorld();
+        });
+        doAnswer(call -> { respawn.set(java.util.Objects.requireNonNull(call.getArgument(0))); return null; })
+            .when(server).setRespawnWorld(nullable(World.class));
+        doAnswer(call -> {
+            if (live != null) {
+                if (server.isPrimaryThread()) {
+                    var session = live;
+                    java.util.concurrent.CompletableFuture.runAsync(() -> session.runNativeConsoleCommand("save-all"));
+                } else {
+                    live.runNativeConsoleCommand("save-all");
+                }
+            }
+            return null;
+        }).when(server).savePlayers();
+        when(server.getServerConfig()).thenReturn(new io.papermc.paper.configuration.ServerConfiguration() {
+            @Override public boolean isProxyOnlineMode() {
+                return server.getOnlineMode()
+                    || paper.getBoolean("proxies.velocity.enabled") && paper.getBoolean("proxies.velocity.online-mode", true)
+                    || spigot.getBoolean("settings.bungeecord") && paper.getBoolean("proxies.bungee-cord.online-mode", true);
+            }
+            @Override public boolean isProxyEnabled() {
+                return paper.getBoolean("proxies.velocity.enabled") || spigot.getBoolean("settings.bungeecord");
+            }
+        });
+        doCallRealMethod().when(server).createMerchant(nullable(Component.class));
+        doCallRealMethod().when(server).createMerchant(nullable(String.class));
+        doCallRealMethod().when(server).createMerchant();
+        when(server.getServerTickManager()).thenReturn(new LiveTickManager(server, null));
+        when(server.isPaused()).thenAnswer(call -> ((LiveTickManager) server.getServerTickManager()).isPaused());
+    }
+
+    private static GameMode gameMode(Properties properties) {
+        var value = properties.getProperty("gamemode", "survival").strip();
+        try {
+            return GameMode.valueOf(value.toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            return switch (value) {
+                case "1" -> GameMode.CREATIVE;
+                case "2" -> GameMode.ADVENTURE;
+                case "3" -> GameMode.SPECTATOR;
+                default -> GameMode.SURVIVAL;
+            };
+        }
+    }
+
+    private static boolean flag(Properties properties, String key, boolean fallback) {
+        return Boolean.parseBoolean(properties.getProperty(key, Boolean.toString(fallback)));
+    }
+
+    private static int integer(Properties properties, String key, int fallback) {
+        try {
+            return Integer.parseInt(properties.getProperty(key, "").trim());
+        } catch (NumberFormatException invalid) {
+            return fallback;
+        }
+    }
+
+    private static List<String> packList(Properties properties, String key, String fallback) {
+        return java.util.Arrays.stream(properties.getProperty(key, fallback).split(","))
+            .map(String::trim).filter(value -> !value.isEmpty()).toList();
+    }
+
+    private static net.minecraft.server.MinecraftServer.ServerResourcePackInfo resourcePack(Properties properties) {
+        var url = properties.getProperty("resource-pack", "");
+        if (url.isEmpty()) return null;
+        var configured = properties.getProperty("resource-pack-id", "");
+        UUID id;
+        try {
+            id = UUID.fromString(configured);
+        } catch (IllegalArgumentException invalid) {
+            id = UUID.nameUUIDFromBytes(url.getBytes(StandardCharsets.UTF_8));
+        }
+        var hash = properties.getProperty("resource-pack-sha1", properties.getProperty("resource-pack-hash", ""));
+        var prompt = properties.getProperty("resource-pack-prompt", "");
+        return new net.minecraft.server.MinecraftServer.ServerResourcePackInfo(id, url, hash,
+            flag(properties, "require-resource-pack", false), prompt.isBlank() ? null
+                : io.papermc.paper.adventure.PaperAdventure.asVanilla(
+                    net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson().deserialize(prompt)));
+    }
+
+    private void reloadPermissions(Path root, YamlConfiguration settings) {
+        if (manager == null) return;
+        manager.clearPermissions();
+        var file = root.resolve(settings.getString("settings.permissions-file", "permissions.yml")).toFile();
+        var custom = YamlConfiguration.loadConfiguration(file);
+        manager.addPermissions(org.bukkit.permissions.Permission.loadPermissions(custom.getValues(false),
+            "Permission node '%s' in " + file + " is invalid", org.bukkit.permissions.PermissionDefault.OP));
+        for (var plugin : manager.getPlugins()) {
+            for (var permission : plugin.getPluginMeta().getPermissions()) {
+                if (manager.getPermission(permission.getName()) == null) manager.addPermission(permission);
+            }
+        }
+        org.bukkit.util.permissions.DefaultPermissions.registerCorePermissions();
+        org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions.registerCorePermissions();
+        for (var player : server.getOnlinePlayers()) player.recalculatePermissions();
+    }
+
+    private boolean reloadAliases(Path root) throws Exception {
+        var file = root.resolve("commands.yml").toFile();
+        if (!file.isFile()) return false;
+        var next = new YamlConfiguration();
+        try {
+            next.load(file);
+        } catch (IOException | org.bukkit.configuration.InvalidConfigurationException error) {
+            server.getLogger().warning("Could not reload " + file + ": " + error.getMessage());
+            return false;
+        }
+        var map = server.getCommandMap();
+        if (map != null) {
+            for (var key : server.getCommandAliases().keySet()) {
+                var name = key.toLowerCase(java.util.Locale.ROOT);
+                if (map.getKnownCommands().get(name) instanceof org.bukkit.command.FormattedCommandAlias) {
+                    map.getKnownCommands().remove(name);
+                }
+            }
+        }
+        field(server, "commandsConfiguration", next);
+        if (map != null) map.registerServerAliases();
+        return true;
     }
 
     static Properties serverProperties(Path root) {
@@ -244,6 +487,95 @@ public final class PluginProbe {
             throw new IllegalStateException("Could not read server.properties in " + root, error);
         }
         return properties;
+    }
+
+    private static int chunk(double coordinate) {
+        return org.bukkit.Location.locToBlock(coordinate) >> 4;
+    }
+
+    private boolean ownsRadius(World target, int x, int z, int radius) {
+        return radius >= 0 && ownsArea(target, (long) x - radius, (long) z - radius, (long) x + radius, (long) z + radius);
+    }
+
+    private boolean ownsArea(World target, long minX, long minZ, long maxX, long maxZ) {
+        if (target == null || minX > maxX || minZ > maxZ || minX < Integer.MIN_VALUE || minZ < Integer.MIN_VALUE
+            || maxX > Integer.MAX_VALUE || maxZ > Integer.MAX_VALUE) return false;
+        for (long x = minX; x <= maxX; x++) {
+            for (long z = minZ; z <= maxZ; z++) {
+                if (!owns(target, (int) x, (int) z)) return false;
+            }
+        }
+        return true;
+    }
+
+    private void bindRecipes(net.minecraft.server.dedicated.DedicatedServer dedicated,
+                             net.minecraft.core.RegistryAccess registries) {
+        var recipes = new net.minecraft.world.item.crafting.RecipeManager(registries);
+        var registry = registries.lookup(net.minecraft.core.registries.Registries.RECIPE);
+        Runnable reset = () -> {
+            recipes.recipes = registry.map(net.minecraft.world.item.crafting.RecipeMap::create)
+                .orElseGet(net.minecraft.world.item.crafting.RecipeMap::createEmpty);
+            recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+        };
+        reset.run();
+        when(dedicated.getRecipeManager()).thenReturn(recipes);
+        when(server.addRecipe(nullable(Recipe.class))).thenAnswer(call -> server.addRecipe(call.getArgument(0), false));
+        when(server.addRecipe(nullable(Recipe.class), anyBoolean())).thenAnswer(call -> {
+            Recipe recipe = call.getArgument(0);
+            com.google.common.base.Preconditions.checkArgument(recipe != null, "recipe cannot be null");
+            var craft = org.bukkit.craftbukkit.inventory.CraftRecipe.fromBukkitRecipe(recipe);
+            if (craft == null) return false;
+            synchronized (recipes) {
+                var holder = craft.toMinecraftRecipe();
+                if (recipes.byKey(holder.id()).isPresent()) return false;
+                recipes.recipes.addRecipe(holder.asRuntimeAddedRecipe());
+                recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                return true;
+            }
+        });
+        doAnswer(call -> { synchronized (recipes) { return call.callRealMethod(); } })
+            .when(server).getRecipe(nullable(NamespacedKey.class));
+        doAnswer(call -> { synchronized (recipes) { return call.callRealMethod(); } })
+            .when(server).hasRecipe(nullable(NamespacedKey.class));
+        doCallRealMethod().when(server).getRecipesFor(nullable(ItemStack.class));
+        when(server.recipeIterator()).thenAnswer(call -> {
+            synchronized (recipes) {
+                var snapshot = List.copyOf(recipes.getRecipes()).iterator();
+                return new java.util.Iterator<Recipe>() {
+                    private net.minecraft.world.item.crafting.RecipeHolder<?> current;
+                    @Override public boolean hasNext() { return snapshot.hasNext(); }
+                    @Override public Recipe next() {
+                        current = snapshot.next();
+                        return current.toBukkitRecipe();
+                    }
+                    @Override public void remove() {
+                        if (current == null) throw new IllegalStateException();
+                        server.removeRecipe(org.bukkit.craftbukkit.util.CraftNamespacedKey.fromMinecraft(current.id().identifier()));
+                        current = null;
+                    }
+                };
+            }
+        });
+        when(server.removeRecipe(nullable(NamespacedKey.class))).thenAnswer(call -> server.removeRecipe(call.getArgument(0), false));
+        when(server.removeRecipe(nullable(NamespacedKey.class), anyBoolean())).thenAnswer(call -> {
+            NamespacedKey key = call.getArgument(0);
+            com.google.common.base.Preconditions.checkArgument(key != null, "recipeKey cannot be null");
+            synchronized (recipes) {
+                var id = org.bukkit.craftbukkit.util.CraftNamespacedKey.toResourceKey(
+                    net.minecraft.core.registries.Registries.RECIPE, key);
+                boolean removed = recipes.recipes.removeRecipe(id);
+                if (removed) recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+                return removed;
+            }
+        });
+        doAnswer(call -> {
+            synchronized (recipes) {
+                recipes.recipes = net.minecraft.world.item.crafting.RecipeMap.createEmpty();
+                recipes.finalizeRecipeLoading(net.minecraft.world.flag.FeatureFlags.DEFAULT_FLAGS);
+            }
+            return null;
+        }).when(server).clearRecipes();
+        doAnswer(call -> { synchronized (recipes) { reset.run(); } return null; }).when(server).resetRecipes();
     }
 
     private boolean owns(World target, int x, int z) {

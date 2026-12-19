@@ -103,7 +103,7 @@ final class CloudEvents {
                 yield null;
             }
             case "isDead" -> removed;
-            default -> EntityAdapterDefaults.read(proxy, method);
+            default -> EntityAdapterDefaults.read(proxy, method, args);
         });
     }
 

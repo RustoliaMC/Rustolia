@@ -59,9 +59,10 @@ impl Player {
         let Some((beacon, label)) = current(session, pos)? else {
             return Ok(false);
         };
-        self.close_screen(session, true)?;
         let id = self.menus.next_id;
-        self.menus.next_id = 1 + id % 100;
+        if !self.open_native_menu(session, id, pos, label.as_deref().unwrap_or("Beacon"))? {
+            return Ok(true);
+        }
         let screen = Menu::beacon(id)?;
         let open = match label {
             Some(name) => screen.open_packet(&name, session.registry)?,

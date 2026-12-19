@@ -1,6 +1,5 @@
 import io.papermc.paper.adventure.PaperAdventure;
 import io.papermc.paper.chat.ChatRenderer;
-import io.papermc.paper.event.player.AsyncChatDecorateEvent;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -21,9 +20,7 @@ final class ChatEvents {
     @SuppressWarnings("deprecation")
     static List<Delivery> dispatch(LiveHost host, Player sender, String input) {
         var original = Component.text(input);
-        var decoration = new AsyncChatDecorateEvent(sender, original);
-        host.manager.callEvent(decoration);
-        Component decorated = decoration.isCancelled() ? original : decoration.result();
+        Component decorated = PlayerEntityExtraEvents.decorate(host.manager, sender, original);
         var unsigned = PlayerChatMessage.unsigned(sender.getUniqueId(), input);
         if (!decorated.equals(original)) unsigned = unsigned.withUnsignedContent(PaperAdventure.asVanilla(decorated));
 

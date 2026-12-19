@@ -93,6 +93,14 @@ impl BrewingStand {
     }
 
     pub fn tick(&mut self, tables: &Brewing) -> Tick {
+        self.tick_with_event(tables, |_, _| true)
+    }
+
+    pub(crate) fn tick_with_event(
+        &mut self,
+        tables: &Brewing,
+        allow: impl FnOnce(&Item, i32) -> bool,
+    ) -> Tick {
         let mut step = Tick::default();
         if self.data[1] == 0
             && let Some(fuel) = self.slots[4].as_ref().and_then(|i| tables.fuels.get(&i.id))
@@ -112,7 +120,10 @@ impl BrewingStand {
             step.changed = true;
             // The finishing tick checks matching recipes before testing for
             // an ingredient change. An interrupted batch never refunds fuel.
-            if self.data[0] == 0 && brewable {
+            if self.data[0] == 0
+                && brewable
+                && ingredient.is_some_and(|item| allow(item, self.data[1]))
+            {
                 for (slot, result) in self.slots[..3].iter_mut().zip(results) {
                     if let Some(stack) = result {
                         *slot = Some(stack.clone());
@@ -138,4 +149,34 @@ impl BrewingStand {
         step.sleeping = !step.changed;
         step
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla brewing and registry snapshots"]
+fn container_events_veto_completed_brewing() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let tables = Brewing::load(VANILLA_BREWING, &registry)?;
+    let mut potion = Item::new("potion", 1)?;
+    potion.set_potion("awkward", &registry)?;
+    let ingredient = Item::new("sugar", 1)?;
+    let before = BrewingStand {
+        slots: [Some(potion), None, None, Some(ingredient.clone()), None],
+        data: [1, 4, 400, 20],
+        ingredient: Some(ingredient.id.clone()),
+        ..Default::default()
+    };
+    let mut stand = before.clone();
+    let mut called = false;
+    let step = stand.tick_with_event(&tables, |item, fuel| {
+        assert_eq!((item, fuel), (&ingredient, 4));
+        called = true;
+        false
+    });
+    assert!(called);
+    assert!(!step.completed);
+    assert!(step.dropped.is_empty());
+    assert_eq!(stand.slots(), before.slots());
+    assert_eq!(stand.data()[0], 0);
+    assert!(before.clone().tick(&tables).completed);
+    Ok(())
 }

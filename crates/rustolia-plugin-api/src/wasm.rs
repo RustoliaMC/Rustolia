@@ -122,10 +122,15 @@ impl HostBridge for Bridge {
         Ok(())
     }
     fn register_events(&self, events: EventRegistry) -> Result {
-        for listener in events.0 {
+        let kinds = events
+            .0
+            .iter()
+            .map(|listener| event_kind(listener.kind))
+            .collect::<Result<Vec<_>>>()?;
+        for (listener, kind) in events.0.into_iter().zip(kinds) {
             let id = allocate();
             abi::events::listen(
-                listener.kind.into(),
+                kind,
                 listener.priority.into(),
                 listener.ignore_cancelled,
                 id,
@@ -602,11 +607,11 @@ impl<P: RustoliaPlugin + Default + 'static> wit::Guest for Adapter<P> {
             .unwrap_or_default()
     }
     fn handle_event(handler: u64, input: abi::events::Event) -> abi::events::Event {
-        let mut event: Event = input.into();
+        let mut event: Event = input.clone().into();
         if let Some(listener) = STATE.with_borrow(|r| r.listeners.get(&handler).cloned()) {
             listener.invoke(&mut event)
         }
-        event.into()
+        event.try_into().unwrap_or(input)
     }
 }
 #[macro_export]

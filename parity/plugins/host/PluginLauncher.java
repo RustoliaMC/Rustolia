@@ -38,9 +38,11 @@ import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.craftbukkit.util.permissions.CraftDefaultPermissions;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.World;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.event.world.WorldInitEvent;
 import org.bukkit.event.world.WorldLoadEvent;
+import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionAttachment;
@@ -98,6 +100,7 @@ public final class PluginLauncher extends LiveHost {
         when(org.bukkit.Bukkit.getServer().getAsyncScheduler()).thenReturn(async);
         when(org.bukkit.Bukkit.getServer().isStopping()).thenAnswer(c -> stop.getCount() == 0);
         when(consoleOwner.isEnabled()).thenReturn(true);
+        when(Bukkit.getServer().getServerTickManager()).thenReturn(new LiveTickManager(Bukkit.getServer(), consoleOwner));
         directory(Bukkit.getServer(), map);
         commands.admission.bind(org.bukkit.Bukkit.getServer());
         commands.channels.bind(org.bukkit.Bukkit.getServer());
@@ -140,6 +143,8 @@ public final class PluginLauncher extends LiveHost {
         doAnswer(messages).when(console).sendMessage(nullable(UUID.class), any(String[].class));
         doAnswer(messages).when(console).sendRawMessage(anyString());
         doAnswer(messages).when(console).sendRawMessage(nullable(UUID.class), anyString());
+        when(server.selectEntities(nullable(CommandSender.class), nullable(String.class))).thenAnswer(call ->
+            selectEntities(server, call.getArgument(0), call.getArgument(1)));
         when(server.createWorldBorder()).thenCallRealMethod();
         commands.bossBars.bind(server);
         when(server.getScoreboardManager()).thenReturn(commands.scoreboards.manager());
@@ -211,6 +216,79 @@ public final class PluginLauncher extends LiveHost {
         });
     }
 
+    static List<Entity> selectEntities(org.bukkit.Server server, CommandSender sender, String selector) {
+        java.util.Objects.requireNonNull(sender, "sender");
+        java.util.Objects.requireNonNull(selector, "selector");
+        if (!selector.startsWith("@")) {
+            var exact = server.getPlayerExact(selector);
+            return exact == null ? List.of() : List.of(exact);
+        }
+
+        var reader = new com.mojang.brigadier.StringReader(selector);
+        net.minecraft.commands.arguments.selector.EntitySelector query;
+        try {
+            query = new net.minecraft.commands.arguments.selector.EntitySelectorParser(reader, true).parse();
+            if (reader.canRead()) throw new IllegalArgumentException("Invalid entity selector: " + selector);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException error) {
+            throw new IllegalArgumentException("Invalid entity selector: " + selector, error);
+        }
+        var origin = sender instanceof Entity entity ? entity.getLocation()
+            : sender instanceof org.bukkit.command.BlockCommandSender block ? block.getBlock().getLocation().add(.5, .5, .5)
+            : server.getWorlds().stream().findFirst().map(World::getSpawnLocation).orElse(null);
+        var candidates = new java.util.LinkedHashMap<UUID, Entity>();
+        char kind = selector.charAt(1);
+        if (kind == 's') {
+            if (sender instanceof Entity entity) candidates.put(entity.getUniqueId(), entity);
+        } else {
+            for (var player : server.getOnlinePlayers()) candidates.put(player.getUniqueId(), player);
+            if (kind == 'e') {
+                for (var world : server.getWorlds()) {
+                    for (var entity : world.getEntities()) candidates.putIfAbsent(entity.getUniqueId(), entity);
+                }
+            }
+        }
+
+        // Canvas's parser validates the syntax. Apply the options supported by the live Bukkit views.
+        java.util.function.Predicate<Entity> filter = entity -> true;
+        int start = selector.indexOf('[');
+        if (start >= 0) {
+            for (String field : selector.substring(start + 1, selector.length() - 1).split(",")) {
+                if (field.isBlank()) continue;
+                var option = field.trim().split("\\s*=\\s*", 2);
+                filter = filter.and(switch (option[0]) {
+                    case "type" -> {
+                        boolean negate = option[1].startsWith("!");
+                        var key = org.bukkit.NamespacedKey.fromString(negate ? option[1].substring(1) : option[1]);
+                        yield entity -> negate != entity.getType().getKey().equals(key);
+                    }
+                    case "distance" -> {
+                        var range = option[1].split("\\.\\.", -1);
+                        double min = range[0].isEmpty() ? 0 : Double.parseDouble(range[0]);
+                        double max = range.length == 1 ? min
+                            : range[1].isEmpty() ? Double.POSITIVE_INFINITY : Double.parseDouble(range[1]);
+                        yield entity -> origin != null && entity.getWorld() == origin.getWorld()
+                            && distanceSquared(origin, entity) >= min * min && distanceSquared(origin, entity) <= max * max;
+                    }
+                    case "limit" -> entity -> true;
+                    default -> throw new IllegalArgumentException("Unsupported selector option: " + option[0]);
+                });
+            }
+        }
+        var matches = new java.util.ArrayList<>(candidates.values().stream().filter(filter).toList());
+        if (kind == 'p' && origin != null) {
+            matches.sort(java.util.Comparator.comparingDouble(entity -> distanceSquared(origin, entity)));
+        } else if (kind == 'r') {
+            java.util.Collections.shuffle(matches);
+        }
+        return List.copyOf(matches.subList(0, Math.min(matches.size(), query.getMaxResults())));
+    }
+
+    private static double distanceSquared(org.bukkit.Location origin, Entity entity) {
+        var at = entity.getLocation();
+        return at == null || at.getWorld() != origin.getWorld()
+            ? Double.POSITIVE_INFINITY : at.distanceSquared(origin);
+    }
+
     private Actor actor(int id, String name, UUID uuid) {
         var player = CraftHandles.player(id, new com.mojang.authlib.GameProfile(uuid, name));
         var tasks = scheduler.entity(id);
@@ -257,6 +335,8 @@ public final class PluginLauncher extends LiveHost {
         doCallRealMethod().when(player).addAttachment(nullable(Plugin.class), nullable(String.class), anyBoolean(), anyInt());
         doCallRealMethod().when(player).removeAttachment(nullable(PermissionAttachment.class));
         commands.attach(player);
+        commands.admission.attach(player);
+        LiveGame.attachPlayerMethods(this, player);
         return new Actor(player, online);
     }
 
@@ -328,6 +408,7 @@ public final class PluginLauncher extends LiveHost {
         var actor = actors.get(id);
         if (actor == null) return;
         if (event == Lifecycle.JOIN) roster.add(actor.player);
+        if (event == Lifecycle.QUIT) commands.admission.markSeen(actor.player);
         try {
             if (event == Lifecycle.JOIN) {
                 if (probeApi && name.equals("BridgeProbe")) LiveApiProbe.verify(this, actor.player);
@@ -392,10 +473,15 @@ public final class PluginLauncher extends LiveHost {
     @SuppressWarnings("deprecation")
     private Runnable runConsoleCommand(String line) {
         var sender = Bukkit.getConsoleSender();
-        var label = StringUtils.normalizeSpace(line);
+        var event = new ServerCommandEvent(sender, line);
+        if (!event.callEvent()) return null;
+        String commandLine = event.getCommand();
+        var label = StringUtils.normalizeSpace(commandLine);
         if (label.startsWith("/")) label = label.substring(1).trim();
         label = label.toLowerCase(Locale.ROOT);
         switch (label) {
+            case "stop", "minecraft:stop" -> stop.countDown();
+            case "" -> {}
             case "plugins", "pl", "bukkit:plugins", "bukkit:pl" -> {
                 var names = Arrays.stream(manager.getPlugins()).filter(Plugin::isEnabled)
                     .map(Plugin::getName).sorted(String.CASE_INSENSITIVE_ORDER).toList();
@@ -436,9 +522,9 @@ public final class PluginLauncher extends LiveHost {
                 sender.sendMessage("Available console commands: " + String.join(", ", labels));
             }
             default -> {
-                if (!Bukkit.dispatchCommand(sender, line)) {
+                if (!Bukkit.dispatchCommand(sender, commandLine)) {
                     return () -> {
-                        String nativeOut = runNativeConsoleCommand(line);
+                        String nativeOut = runNativeConsoleCommand(commandLine);
                         if (nativeOut == null) {
                             sender.sendMessage("Unknown command. Type help for available commands.");
                         } else {
@@ -460,7 +546,6 @@ public final class PluginLauncher extends LiveHost {
                 String command = line.strip();
                 String label = command.startsWith("/") ? command.substring(1).strip() : command;
                 if (label.isEmpty()) continue;
-                if (label.equalsIgnoreCase("stop") || label.equalsIgnoreCase("minecraft:stop")) break;
                 var completed = new CountDownLatch(1);
                 var fallback = new AtomicReference<Runnable>();
                 scheduler.execute(consoleOwner, () -> {
@@ -496,18 +581,22 @@ public final class PluginLauncher extends LiveHost {
 
     private void startPlugins() {
         worlds.distances.attach(org.bukkit.Bukkit.getServer());
-        limits.attach(org.bukkit.Bukkit.getServer());
+        limits.attach(Bukkit.getServer());
+        ((LiveTickManager) Bukkit.getServer().getServerTickManager()).startObserving();
         if (probeApi) plugins.verifyActivePreflight();
-        plugins.load(manager);
+        plugins.load(manager, commands.brigadier);
         plugins.enable(manager, PluginLoadOrder.STARTUP);
         worldVisible = true;
         for (var world : worlds.list()) {
-            manager.callEvent(new WorldInitEvent(world));
+            new WorldInitEvent(world).callEvent();
             new WorldLoadEvent(world).callEvent();
         }
         plugins.enable(manager, PluginLoadOrder.POSTWORLD);
+        commands.brigadier.fire(Plugin.class);
+        commands.brigadier.publish();
         DefaultPermissions.registerCorePermissions();
         CraftDefaultPermissions.registerCorePermissions();
+        manager.callEvent(new io.papermc.paper.threadedregions.RegionizedServerInitEvent());
         manager.callEvent(new ServerLoadEvent(ServerLoadEvent.LoadType.STARTUP));
         ready = true;
     }

@@ -230,7 +230,36 @@ impl SaveContext {
                 start.elapsed().as_secs_f64()
             ));
         }
+        self.worlds.notify_world_save();
         sink.message("Saved the game");
         Ok(())
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn world_save_events_fire_once_after_each_completed_save_all() -> io::Result<()> {
+    struct Sink;
+
+    impl SaveAllSink for Sink {
+        fn message(&mut self, _: &str) {}
+        fn failure(&mut self, _: &str, _: &io::Error) {}
+    }
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(crate::registry::RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?);
+    let (send, receive) = mpsc::channel();
+    let settings = crate::play::PlaySettings {
+        world_save_events: Some(Arc::new(move |world| send.send(world).unwrap())),
+        ..Default::default()
+    };
+    let server = LocalServer::with_settings(root.path(), 0, registry, settings)?;
+    assert!(receive.try_recv().is_err());
+    server.save_all_console(true, false)?;
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), server.dimensions());
+    server.save_all_async(true, false, Sink).wait()?;
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), server.dimensions());
+    server.shutdown()
 }

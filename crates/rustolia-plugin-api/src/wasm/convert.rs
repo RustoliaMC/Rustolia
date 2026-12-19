@@ -186,46 +186,48 @@ cases!(
     Highest,
     Monitor
 );
-cases!(
-    EventKind,
-    e::EventKind,
-    PlayerJoin,
-    PlayerQuit,
-    PlayerChat,
-    PlayerMove,
-    PlayerCommandPreprocess,
-    ServerCommand,
-    ServerReady,
-    BlockBreak,
-    BlockPlace,
-    PlayerInteract,
-    PlayerInteractEntity,
-    EntityDamage,
-    EntityDeath,
-    WorldLoad,
-    ChunkLoad,
-    ChunkUnload,
-    ServerListPing,
-    PlayerRespawn,
-    ProjectileLaunch,
-    ProjectileHit,
-    PlayerDropItem,
-    PlayerPickupItem,
-    PlayerSwapHandItems,
-    PlayerItemHeld,
-    PlayerToggleSneak,
-    FoodLevelChange,
-    InventoryClick,
-    InventoryOpen,
-    InventoryClose,
-    EntityExplode,
-    BlockExplode,
-    BlockFromTo,
-    PlayerBucketEmpty,
-    PlayerBucketFill,
-    BlockPistonExtend,
-    BlockPistonRetract
-);
+pub(super) fn event_kind(kind: EventKind) -> Result<e::EventKind> {
+    Ok(match kind {
+        EventKind::PlayerJoin => e::EventKind::PlayerJoin,
+        EventKind::PlayerQuit => e::EventKind::PlayerQuit,
+        EventKind::PlayerChat => e::EventKind::PlayerChat,
+        EventKind::PlayerMove => e::EventKind::PlayerMove,
+        EventKind::PlayerCommandPreprocess => e::EventKind::PlayerCommandPreprocess,
+        EventKind::ServerCommand => e::EventKind::ServerCommand,
+        EventKind::ServerReady => e::EventKind::ServerReady,
+        EventKind::BlockBreak => e::EventKind::BlockBreak,
+        EventKind::BlockPlace => e::EventKind::BlockPlace,
+        EventKind::PlayerInteract => e::EventKind::PlayerInteract,
+        EventKind::PlayerInteractEntity => e::EventKind::PlayerInteractEntity,
+        EventKind::EntityDamage => e::EventKind::EntityDamage,
+        EventKind::EntityDeath => e::EventKind::EntityDeath,
+        EventKind::WorldLoad => e::EventKind::WorldLoad,
+        EventKind::ChunkLoad => e::EventKind::ChunkLoad,
+        EventKind::ChunkUnload => e::EventKind::ChunkUnload,
+        EventKind::ServerListPing => e::EventKind::ServerListPing,
+        EventKind::PlayerRespawn => e::EventKind::PlayerRespawn,
+        EventKind::ProjectileLaunch => e::EventKind::ProjectileLaunch,
+        EventKind::ProjectileHit => e::EventKind::ProjectileHit,
+        EventKind::PlayerDropItem => e::EventKind::PlayerDropItem,
+        EventKind::PlayerPickupItem => e::EventKind::PlayerPickupItem,
+        EventKind::PlayerSwapHandItems => e::EventKind::PlayerSwapHandItems,
+        EventKind::PlayerItemHeld => e::EventKind::PlayerItemHeld,
+        EventKind::PlayerToggleSneak => e::EventKind::PlayerToggleSneak,
+        EventKind::FoodLevelChange => e::EventKind::FoodLevelChange,
+        EventKind::InventoryClick => e::EventKind::InventoryClick,
+        EventKind::InventoryOpen => e::EventKind::InventoryOpen,
+        EventKind::InventoryClose => e::EventKind::InventoryClose,
+        EventKind::EntityExplode => e::EventKind::EntityExplode,
+        EventKind::BlockExplode => e::EventKind::BlockExplode,
+        EventKind::BlockFromTo => e::EventKind::BlockFromTo,
+        EventKind::PlayerBucketEmpty => e::EventKind::PlayerBucketEmpty,
+        EventKind::PlayerBucketFill => e::EventKind::PlayerBucketFill,
+        EventKind::BlockPistonExtend => e::EventKind::BlockPistonExtend,
+        EventKind::BlockPistonRetract => e::EventKind::BlockPistonRetract,
+        _ => return unavailable("native event registration"),
+    })
+}
+
 macro_rules! variants {
     ($src:ty, $dst:ty, $($case:ident),*) => {
         impl From<$src> for $dst {
@@ -627,8 +629,10 @@ impl From<e::Event> for Event {
         }
     }
 }
-impl From<Event> for e::Event {
-    fn from(event: Event) -> Self {
+impl TryFrom<Event> for e::Event {
+    type Error = String;
+
+    fn try_from(event: Event) -> Result<Self> {
         use e::Payload as W;
         let cancelled = event.cancelled();
         let data = match event {
@@ -685,8 +689,9 @@ impl From<Event> for e::Event {
             Event::PlayerBucketFill(v) => W::PlayerBucketFill(v.data.into()),
             Event::BlockPistonExtend(v) => W::BlockPistonExtend(v.data.into()),
             Event::BlockPistonRetract(v) => W::BlockPistonRetract(v.data.into()),
+            _ => return unavailable("native event conversion"),
         };
-        Self { data, cancelled }
+        Ok(Self { data, cancelled })
     }
 }
 

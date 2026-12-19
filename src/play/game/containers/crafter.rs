@@ -33,8 +33,9 @@ impl Player {
             session.registry,
             session.world.maps.clone(),
         )?;
-        self.close_screen(session, true)?;
-        self.menus.next_id = 1 + id % 100;
+        if !self.open_native_menu(session, id, pos, label.as_deref().unwrap_or("Crafter"))? {
+            return Ok(true);
+        }
         let open = match label {
             Some(name) => active.open_packet(&name, session.registry)?,
             None => active.open_crafter_packet(session.registry)?,

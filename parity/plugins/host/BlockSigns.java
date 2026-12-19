@@ -68,12 +68,12 @@ final class BlockSigns {
         }
     }
 
-    boolean update(boolean force, boolean physics) {
+    boolean update(boolean force, boolean physics, int stateId) {
         var ops = CraftRegistry.getMinecraftRegistry().createSerializationContext(NbtOps.INSTANCE);
         var fields = new CompoundTag();
         fields.put("front_text", SignText.CODEC.encodeStart(ops, front.applyLegacyStringToSignSide()).getOrThrow());
         fields.put("back_text", SignText.CODEC.encodeStart(ops, back.applyLegacyStringToSignSide()).getOrThrow());
         if (detached) fields.putBoolean("is_waxed", waxed);
-        return tile.update(force, physics, fields);
+        return tile.update(force, physics, fields, stateId);
     }
 }

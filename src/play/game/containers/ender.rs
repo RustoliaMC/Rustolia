@@ -65,8 +65,13 @@ impl Player {
         let Some(rows) = rows(session)? else {
             return Ok(true);
         };
-        self.close_screen(session, true)?;
+        let id = self.menus.next_id;
+        if !self.open_native_menu(session, id, pos, "Ender Chest")? {
+            return Ok(true);
+        }
         let Some(snapshot) = self.ender.open(rows, pos, session.registry) else {
+            self.menus.next_id = id;
+            self.menus.event_menu = None;
             return Ok(true);
         };
         if self.abilities.mode != GameMode::Spectator {
@@ -75,14 +80,14 @@ impl Player {
                 .open_lid((&session.view, session.slot.id), world::OpenLid::Ender(pos))?
             else {
                 self.ender.close();
+                self.menus.next_id = id;
+                self.menus.event_menu = None;
                 return Ok(false);
             };
             self.menus.lid = Some(viewer);
             session.flush_effects(true)?;
         }
-        let id = self.menus.next_id;
         let menu = Menu::chest(id, rows.visible, snapshot.slots)?;
-        self.menus.next_id = 1 + id % 100;
         self.menus.ender = Some(Screen {
             pos,
             revision: snapshot.revision,

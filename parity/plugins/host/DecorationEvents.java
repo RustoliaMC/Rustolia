@@ -112,7 +112,7 @@ final class DecorationEvents {
                     dest.setPitch(at.getPitch());
                     yield dest.set(at.getX(), at.getY(), at.getZ());
                 }
-                default -> EntityAdapterDefaults.read(proxy, method);
+                default -> EntityAdapterDefaults.read(proxy, method, args);
             });
             current.set(painting);
             actor = painting;

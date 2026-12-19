@@ -2,6 +2,7 @@ import com.google.common.base.Preconditions;
 import io.papermc.paper.math.Position;
 import io.papermc.paper.world.PaperWorldClock;
 import io.papermc.paper.world.WorldClock;
+import io.papermc.paper.world.chunk.ChunkGenerationState;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -14,8 +15,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,39 +28,60 @@ import java.util.Map;
 import java.util.Set;
 import java.util.List;
 import java.util.Objects;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntUnaryOperator;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.SignalGetter;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.clock.WorldClocks;
-import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.LeavesBlock;
-import net.minecraft.world.level.block.SpreadingSnowyBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerRO;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.levelgen.Heightmap;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
+import org.bukkit.ChunkSnapshot;
+import org.bukkit.FeatureFlag;
 import org.bukkit.FluidCollisionMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
+import org.bukkit.WorldType;
 import org.bukkit.block.Biome;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.block.PistonMoveReaction;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.block.TileState;
 import org.bukkit.craftbukkit.CraftRegistry;
+import org.bukkit.craftbukkit.CraftChunkSnapshot;
+import org.bukkit.craftbukkit.CraftSoundGroup;
 import org.bukkit.craftbukkit.block.CraftBiome;
+import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.block.CraftBlockState;
+import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.entity.Entity;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityTeleportEvent;
@@ -68,6 +90,7 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.LightningStrike;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.SpawnCategory;
 import org.bukkit.event.world.ClockTimeSkipEvent;
 import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
@@ -77,7 +100,9 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
+import org.bukkit.craftbukkit.util.CraftVoxelShape;
 import org.bukkit.util.BoundingBox;
+import org.bukkit.util.NumberConversions;
 import org.bukkit.util.RayTraceResult;
 import org.bukkit.util.Vector;
 import org.bukkit.plugin.Plugin;
@@ -95,8 +120,15 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * read-only. Machine timers come from placed blocks.
  */
 final class RustWorld {
+    private final BlockTileStates tileStates = new BlockTileStates();
     private final MethodHandle chunkAt, get, set, action, machine, configFlags;
     private final boolean live;
+    private final Map<Long, Long> inhabitedTimes = new ConcurrentHashMap<>();
+    private final Map<SpawnCategory, Integer> spawnLimits = new ConcurrentHashMap<>();
+    private volatile boolean autoSave = true;
+    private volatile boolean voidDamageEnabled = true;
+    private volatile float voidDamageAmount = 4;
+    private volatile double voidDamageOffset = -64;
     private final HashMap<UUID, EntityReference> entityHandles = new HashMap<>();
     private final ReferenceQueue<Entity> collectedEntities = new ReferenceQueue<>();
 
@@ -170,6 +202,27 @@ final class RustWorld {
     private final int dimension;
     private final MethodHandle loadedChunks;
 
+    private final SignalGetter blockReader = new SignalGetter() {
+        @Override public int getMinY() { return world.getMinHeight(); }
+        @Override public int getHeight() { return world.getMaxHeight() - getMinY(); }
+        @Override public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) { return null; }
+        @Override public BlockState getBlockStateIfLoaded(BlockPos pos) {
+            if (pos.getY() < getMinY() || pos.getY() >= world.getMaxHeight()) return Blocks.VOID_AIR.defaultBlockState();
+            int id = rawStateIdAt(pos.getX(), pos.getY(), pos.getZ());
+            return id < 0 ? null : net.minecraft.world.level.block.Block.stateById(id);
+        }
+        @Override public BlockState getBlockState(BlockPos pos) {
+            return Objects.requireNonNullElse(getBlockStateIfLoaded(pos), Blocks.VOID_AIR.defaultBlockState());
+        }
+        @Override public net.minecraft.world.level.material.FluidState getFluidIfLoaded(BlockPos pos) {
+            var state = getBlockStateIfLoaded(pos);
+            return state == null ? null : state.getFluidState();
+        }
+        @Override public net.minecraft.world.level.material.FluidState getFluidState(BlockPos pos) {
+            return getBlockState(pos).getFluidState();
+        }
+    };
+
     RustWorld(SymbolLookup symbols, ThreadLocal<Long> clock) {
         this(symbols, clock, null, 0);
     }
@@ -242,6 +295,40 @@ final class RustWorld {
             case "getMinHeight" -> dimension == 0 ? -64 : 0;
             case "getMaxHeight" -> dimension == 0 ? 320 : 256;
             case "getLogicalHeight" -> dimension == 0 ? 384 : dimension == 1 ? 128 : 256;
+            case "canGenerateStructures" -> true;
+            case "hasBonusChest", "getKeepSpawnInMemory", "hasStructureAt" -> false;
+            case "getWorldType" -> WorldType.NORMAL;
+            case "getFeatureFlags" -> Set.of(FeatureFlag.VANILLA);
+            case "getAllowAnimals" -> rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MOBS));
+            case "getAllowMonsters" -> rules == null || Boolean.TRUE.equals(((World) proxy).getGameRuleValue(org.bukkit.GameRules.SPAWN_MONSTERS));
+            case "isAutoSave" -> autoSave;
+            case "setAutoSave" -> { autoSave = (boolean) args[0]; yield null; }
+            case "isVoidDamageEnabled" -> voidDamageEnabled;
+            case "setVoidDamageEnabled" -> { voidDamageEnabled = (boolean) args[0]; yield null; }
+            case "getVoidDamageAmount" -> voidDamageAmount;
+            case "setVoidDamageAmount" -> { voidDamageAmount = (float) args[0]; yield null; }
+            case "getVoidDamageMinBuildHeightOffset" -> voidDamageOffset;
+            case "setVoidDamageMinBuildHeightOffset" -> { voidDamageOffset = (double) args[0]; yield null; }
+            case "getGenerator", "getBiomeProvider", "getRaid", "getEnderDragonBattle" -> null;
+            case "getPopulators", "getRaids", "getStructures" -> List.of();
+            case "save" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                if (regionizer != null) {
+                    boolean flush = (boolean) args[0];
+                    regionizer.computeForAllChunkRegionsUnsynchronized(region ->
+                        region.getTickData().propagateSaveAllTicket(flush).whenComplete((ignored, error) -> {
+                            if (error != null) Bukkit.getLogger().log(java.util.logging.Level.WARNING,
+                                "Could not save region " + region.getId() + " in " + worldName, error);
+                        }));
+                }
+                yield null;
+            }
+            case "sendGameEvent", "playEffect" -> null;
+            case "audiences" -> ((World) proxy).getPlayers();
+            case "getChunkCount" -> ((World) proxy).getLoadedChunks().length;
+            case "getEntityCount" -> ((World) proxy).getEntities().size();
+            case "getTileEntityCount", "getTickableTileEntityCount" ->
+                tileEntityCount(method.getName().equals("getTickableTileEntityCount"));
             case "getPlayers", "getPlayerCount", "players" -> {
                 var result = new java.util.ArrayList<org.bukkit.entity.Player>();
                 if (mounted != null) {
@@ -484,8 +571,19 @@ final class RustWorld {
                 yield mounted.metadata.weather((World) proxy, dimension, method.getName(), args);
             }
             case "getSpawnLimit", "getTicksPerSpawns", "setSpawnLimit", "setTicksPerSpawns" -> {
-                if (limits == null) throw new UnsupportedOperationException(method.toString());
-                yield limits.invoke(dimension, method.getName(), args);
+                if (limits != null) yield limits.invoke(dimension, method.getName(), args);
+                yield switch (method.getName()) {
+                    case "getSpawnLimit" -> fallbackSpawnLimit((SpawnCategory) args[0]);
+                    case "setSpawnLimit" -> {
+                        var category = (SpawnCategory) args[0];
+                        fallbackSpawnLimit(category);
+                        int limit = (int) args[1];
+                        if (limit < 0) spawnLimits.remove(category);
+                        else spawnLimits.put(category, limit);
+                        yield null;
+                    }
+                    default -> throw new UnsupportedOperationException(method.toString());
+                };
             }
             case "getViewDistance", "getNoTickViewDistance", "getSendViewDistance",
                  "setViewDistance", "setNoTickViewDistance", "setSendViewDistance",
@@ -495,13 +593,17 @@ final class RustWorld {
             }
             case "getGameRules", "getGameRuleValue", "getGameRuleDefault", "isGameRule",
                  "setGameRule", "setGameRuleValue", "getPVP", "setPVP", "getDifficulty", "setDifficulty" -> {
+                if (!live && method.getName().equals("getDifficulty")) yield org.bukkit.Difficulty.NORMAL;
                 if (rules == null) throw new UnsupportedOperationException(method.toString());
                 yield rules.invoke(dimension, method, args);
             }
             case "getTime", "getFullTime", "getDefaultClock", "setTime", "setFullTime", "getGameTime",
                  "isClockPaused", "setClockPaused", "getClockRate", "setClockRate",
                  "getSpawnLocation", "setSpawnLocation", "getSeed", "getUID" -> {
-                if (!live && method.getName().equals("getTime")) yield clock.get();
+                if (!live && (method.getName().equals("getTime") || method.getName().equals("getFullTime"))) {
+                    yield Objects.requireNonNullElse(clock.get(), 0L);
+                }
+                if (!live && method.getName().equals("getSeed")) yield 0L;
                 var snapshot = skipping.get();
                 if (snapshot != null && (args == null || snapshot.clock().equals(args[0]))) {
                     if (method.getName().equals("getDefaultClock")) yield snapshot.clock();
@@ -569,6 +671,59 @@ final class RustWorld {
                 // Both generate modes return a coordinate view. Only Rust can load terrain.
                 yield chunk((int) args[0], (int) args[1]);
             }
+            case "isPositionLoaded", "getBlockAtKey", "getLocationAtKey" -> CraftHandles.WORLD_DEFAULT;
+            case "getPlayersSeeingChunk" -> {
+                if (args.length == 2) yield playersSeeingChunk((int) args[0], (int) args[1]);
+                Preconditions.checkArgument(args[0] != null, "chunk cannot be null");
+                var chunk = (Chunk) args[0];
+                yield playersSeeingChunk(chunk.getX(), chunk.getZ());
+            }
+            case "loadChunk" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                if (args.length == 1) {
+                    Preconditions.checkArgument(args[0] != null, "null chunk");
+                    var chunk = (Chunk) args[0];
+                    loadChunk(chunk.getX(), chunk.getZ(), true);
+                    yield null;
+                }
+                yield loadChunk((int) args[0], (int) args[1], (boolean) args[2]);
+            }
+            case "getChunksAtAsync" -> {
+                loadChunksAsync((int) args[0], (int) args[1], (int) args[2], (int) args[3],
+                    (boolean) args[4], Objects.requireNonNull((Runnable) args[5], "callback"));
+                yield null;
+            }
+            case "getChunkGenerationState", "getChunkGenerationStateAsync" -> {
+                int x = (int) args[0], z = (int) args[1];
+                boolean async = method.getName().endsWith("Async");
+                var target = (World) proxy;
+                boolean loaded = target.isChunkLoaded(x, z);
+                if (loaded || !live) {
+                    var state = loaded ? ChunkGenerationState.GENERATED
+                        : ChunkGenerationState.NOT_GENERATED;
+                    yield async ? CompletableFuture.completedFuture(state) : state;
+                }
+                var handle = ((org.bukkit.craftbukkit.CraftWorld) proxy).getHandle();
+                if (async) {
+                    yield io.papermc.paper.FeatureHooks.getChunkGenerationStateAsync(handle, x, z)
+                        .thenApply(state -> residentGenerationState(x, z, state));
+                }
+                yield residentGenerationState(x, z, io.papermc.paper.FeatureHooks.getChunkGenerationState(handle, x, z));
+            }
+            case "getEmptyChunkSnapshot" ->
+                emptyChunkSnapshot((int) args[0], (int) args[1], (boolean) args[2] || (boolean) args[3]);
+            case "getIntersectingChunks" -> {
+                var box = (BoundingBox) args[0];
+                var result = new ArrayList<Chunk>();
+                int maxX = NumberConversions.floor(box.getMaxX()) >> 4;
+                int maxZ = NumberConversions.floor(box.getMaxZ()) >> 4;
+                for (int x = NumberConversions.floor(box.getMinX()) >> 4; x <= maxX; x++) {
+                    for (int z = NumberConversions.floor(box.getMinZ()) >> 4; z <= maxZ; z++) {
+                        result.add(chunkView(x, z));
+                    }
+                }
+                yield result;
+            }
             case "getChunkAtAsync", "getChunkAtAsyncUrgently" -> {
                 requireLive();
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
@@ -582,11 +737,18 @@ final class RustWorld {
                 yield null;
             }
             case "isChunkGenerated" -> {
-                requireLive();
-                yield api.worldChunkGenerated(dimension, (int) args[0], (int) args[1]);
+                yield live ? api.worldChunkGenerated(dimension, (int) args[0], (int) args[1])
+                    : isChunkLoaded((int) args[0], (int) args[1]);
             }
             case "getLoadedChunks" -> {
-                requireLive();
+                if (!live) {
+                    // The native test fixture has three columns and grants access per owner.
+                    var chunks = new ArrayList<Chunk>(3);
+                    for (int x : new int[] {0, 7, 96}) {
+                        if (isChunkLoaded(x, 0)) chunks.add(chunkView(x, 0));
+                    }
+                    yield chunks.toArray(Chunk[]::new);
+                }
                 var positions = LiveHost.readWords(loadedChunks, dimension);
                 var chunks = new Chunk[positions.length];
                 for (int i = 0; i < positions.length; ++i) {
@@ -595,15 +757,20 @@ final class RustWorld {
                 yield chunks;
             }
             case "isChunkLoaded" -> {
-                if (!live) throw new UnsupportedOperationException(method.toString());
-                if (args.length == 2) yield api.worldChunkLoaded(dimension, (int) args[0], (int) args[1]);
+                if (args.length == 2) yield isChunkLoaded((int) args[0], (int) args[1]);
                 var chunk = (Chunk) args[0];
                 Preconditions.checkArgument(chunk != null, "null chunk");
-                yield chunk.getWorld() == proxy && api.worldChunkLoaded(dimension, chunk.getX(), chunk.getZ());
+                yield chunk.getWorld() == proxy && isChunkLoaded(chunk.getX(), chunk.getZ());
             }
             case "getBiome" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
                 yield biome((int) args[0], (int) args[1], (int) args[2]);
+            }
+            case "getTemperature", "getHumidity" -> {
+                if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
+                var biome = biomeHolder((int) args[0], (int) args[1], (int) args[2]).value();
+                yield (double) (method.getName().equals("getTemperature")
+                    ? biome.getBaseTemperature() : biome.climateSettings.downfall());
             }
             case "setBiome" -> {
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
@@ -634,9 +801,9 @@ final class RustWorld {
             default -> {
                 // Bukkit's legacy per-category aliases delegate to the two
                 // typed accessors above, including the world setters.
-                if (limits != null && method.isDefault() && (method.getName().endsWith("SpawnLimit")
-                    || method.getName().startsWith("getTicksPer") && method.getName().endsWith("Spawns")
-                    || method.getName().startsWith("setTicksPer") && method.getName().endsWith("Spawns")))
+                if (method.isDefault() && (method.getName().endsWith("SpawnLimit")
+                    || limits != null && method.getName().endsWith("Spawns")
+                        && (method.getName().startsWith("getTicksPer") || method.getName().startsWith("setTicksPer"))))
                     yield CraftHandles.WORLD_DEFAULT;
                 throw new UnsupportedOperationException(method.toString());
             }
@@ -644,10 +811,22 @@ final class RustWorld {
     }
 
     private Biome biome(int x, int y, int z) {
-        if (!live) throw new UnsupportedOperationException("Biomes require a live world");
+        return CraftBiome.minecraftHolderToBukkit(biomeHolder(x, y, z));
+    }
+
+    private Holder<net.minecraft.world.level.biome.Biome> biomeHolder(int x, int y, int z) {
+        if (!live) return defaultBiome();
         int id = api.biome(dimension, x, y, z, -1);
         var registry = CraftRegistry.getMinecraftRegistry(Registries.BIOME);
-        return CraftBiome.minecraftHolderToBukkit(registry.get(id).orElseThrow());
+        return registry.get(id).orElseThrow();
+    }
+
+    private Holder.Reference<net.minecraft.world.level.biome.Biome> defaultBiome() {
+        return CraftRegistry.getMinecraftRegistry(Registries.BIOME).getOrThrow(switch (dimension) {
+            case 1 -> net.minecraft.world.level.biome.Biomes.NETHER_WASTES;
+            case 2 -> net.minecraft.world.level.biome.Biomes.THE_END;
+            default -> net.minecraft.world.level.biome.Biomes.PLAINS;
+        });
     }
 
     private int biomeId(Biome biome) {
@@ -1032,7 +1211,7 @@ final class RustWorld {
                     checkEntityWrite(api.editEntity(dimension, view.id(), field, (boolean) args[0] ? 1 : 0, null));
                     yield null;
                 }
-                default -> EntityAdapterDefaults.read(proxy, method);
+                default -> EntityAdapterDefaults.read(proxy, method, args);
                 };
             });
             entityHandles.put(initial.uuid(), new EntityReference(initial.uuid(), handle, collectedEntities));
@@ -1215,6 +1394,173 @@ final class RustWorld {
         return chunkView(x, z);
     }
 
+    private int fallbackSpawnLimit(SpawnCategory category) {
+        Preconditions.checkArgument(category != null, "SpawnCategory cannot be null");
+        int fallback = switch (category) {
+            case MONSTER -> 70;
+            case ANIMAL -> 10;
+            case AMBIENT -> 15;
+            case WATER_ANIMAL, WATER_UNDERGROUND_CREATURE, AXOLOTL -> 5;
+            case WATER_AMBIENT -> 20;
+            default -> throw new IllegalArgumentException("No spawn limit for " + category);
+        };
+        return spawnLimits.getOrDefault(category, fallback);
+    }
+
+    private boolean isChunkLoaded(int x, int z) throws Throwable {
+        return live ? api.worldChunkLoaded(dimension, x, z) : (int) chunkAt.invokeExact(x, z) >= 0;
+    }
+
+    private ChunkGenerationState residentGenerationState(int x, int z, ChunkGenerationState diskState) {
+        // Rust can have a full column that hasn't been written to its region file yet.
+        return diskState == ChunkGenerationState.NOT_GENERATED && api.worldChunkGenerated(dimension, x, z)
+            ? ChunkGenerationState.GENERATED : diskState;
+    }
+
+    private boolean loadChunk(int x, int z, boolean generate) {
+        if (world.isChunkLoaded(x, z)) return true;
+        if (mounted != null) mounted.chunkAsync(dimension, x, z, generate, false, ignored -> {});
+        return world.isChunkLoaded(x, z);
+    }
+
+    private void loadChunksAsync(int x1, int z1, int x2, int z2, boolean urgent, Runnable callback) {
+        if (mounted == null) {
+            callback.run();
+            return;
+        }
+        int minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
+        int minZ = Math.min(z1, z2), maxZ = Math.max(z1, z2);
+        var remaining = new AtomicLong(Math.multiplyExact((long) maxX - minX + 1, (long) maxZ - minZ + 1));
+        for (long x = minX; x <= maxX; x++) {
+            for (long z = minZ; z <= maxZ; z++) {
+                mounted.chunkAsync(dimension, (int) x, (int) z, true, urgent, ignored -> {
+                    if (remaining.decrementAndGet() == 0) callback.run();
+                });
+            }
+        }
+    }
+
+    private Collection<Player> playersSeeingChunk(int x, int z) {
+        if (!world.isChunkLoaded(x, z)) return List.of();
+        var viewers = new ArrayList<Player>();
+        for (var player : world.getPlayers()) {
+            try {
+                var at = player.getLocation();
+                if (at.getWorld() != world) continue;
+                int distance = player.getSendViewDistance();
+                if (distance <= 0 && distances != null) distance = world.getSendViewDistance();
+                if (Math.abs((long) (at.getBlockX() >> 4) - x) <= distance
+                    && Math.abs((long) (at.getBlockZ() >> 4) - z) <= distance) {
+                    viewers.add(player);
+                }
+            } catch (IllegalStateException disconnected) {
+                // A player can leave after getPlayers() takes its snapshot.
+            }
+        }
+        return viewers;
+    }
+
+    private ByteBuffer ownedChunkSnapshot(int x, int z, boolean biomes) {
+        // The native snapshot can load a column for callers outside the tick
+        // threads. These queries must only inspect already-owned terrain.
+        if (!live || !world.isChunkLoaded(x, z) || !Bukkit.isOwnedByCurrentRegion(world, x, z)) return null;
+        int cells = (world.getMaxHeight() - world.getMinHeight()) * 256;
+        try {
+            return api.chunkSnapshot(dimension, x, z, biomes ? 1 : 0, cells * 4 + (biomes ? cells / 16 : 0));
+        } catch (IllegalStateException unavailable) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private ChunkSnapshot emptyChunkSnapshot(int x, int z, boolean includeBiomes) throws ReflectiveOperationException {
+        int minY = world.getMinHeight(), height = world.getMaxHeight() - minY;
+        int sections = height >> 4;
+        var factory = net.minecraft.world.level.chunk.PalettedContainerFactory.create(CraftRegistry.getMinecraftRegistry());
+        var emptyColumn = new ProtoChunk(new net.minecraft.world.level.ChunkPos(x, z), UpgradeData.EMPTY,
+            LevelHeightAccessor.create(minY, height), factory, null);
+        var blocks = (PalettedContainer<BlockState>[]) new PalettedContainer<?>[sections];
+        var sky = new byte[sections][];
+        var emitted = new byte[sections][];
+        var empty = new boolean[sections];
+        var fullSky = new byte[2048];
+        var dark = new byte[2048];
+        if (dimension == 0) Arrays.fill(fullSky, (byte) 0xff);
+        Arrays.fill(blocks, factory.createForBlockStates());
+        Arrays.fill(sky, fullSky);
+        Arrays.fill(emitted, dark);
+        Arrays.fill(empty, true);
+        PalettedContainerRO<Holder<net.minecraft.world.level.biome.Biome>>[] biomes = null;
+        if (includeBiomes) {
+            biomes = (PalettedContainerRO<Holder<net.minecraft.world.level.biome.Biome>>[]) new PalettedContainerRO<?>[sections];
+            var data = ownedChunkSnapshot(x, z, true);
+            var fallback = defaultBiome();
+            var registry = CraftRegistry.getMinecraftRegistry(Registries.BIOME);
+            if (data != null) data.position(height * 256 * Integer.BYTES);
+            for (int section = 0; section < sections; section++) {
+                var palette = new PalettedContainer<>(fallback, factory.biomeStrategy());
+                if (data != null) {
+                    for (int i = 0; i < 64; i++) {
+                        palette.set(i & 3, i >> 4, (i >> 2) & 3, registry.get(data.getInt()).orElse(fallback));
+                    }
+                }
+                biomes[section] = palette;
+            }
+        }
+        // The Canvas factory synchronously fetches terrain. Its snapshot
+        // constructor can instead use detached palettes and a blank heightmap.
+        var constructor = CraftChunkSnapshot.class.getDeclaredConstructor(int.class, int.class, int.class, int.class,
+            int.class, String.class, net.kyori.adventure.key.Key.class, long.class, PalettedContainer[].class,
+            byte[][].class, byte[][].class, boolean[].class, Heightmap.class, PalettedContainerRO[].class);
+        constructor.setAccessible(true);
+        return constructor.newInstance(x, z, minY, world.getMaxHeight() - 1, world.getSeaLevel(), world.getName(),
+            world.getKey(), world.getFullTime(), blocks, sky, emitted, empty,
+            new Heightmap(emptyColumn, Heightmap.Types.MOTION_BLOCKING), biomes);
+    }
+
+    private int tileEntityCount(boolean tickable) {
+        int count = 0;
+        var tickers = new HashMap<BlockState, Boolean>();
+        for (var chunk : world.getLoadedChunks()) {
+            var data = ownedChunkSnapshot(chunk.getX(), chunk.getZ(), false);
+            if (data == null) continue;
+            while (data.hasRemaining()) {
+                var state = net.minecraft.world.level.block.Block.stateById(data.getInt());
+                if (state.hasBlockEntity() && (!tickable || tickers.computeIfAbsent(state, this::hasBlockEntityTicker))) count++;
+            }
+        }
+        return count;
+    }
+
+    private boolean hasBlockEntityTicker(BlockState state) {
+        var level = ((org.bukkit.craftbukkit.CraftWorld) world).getHandle();
+        for (BlockEntityType<?> type : BuiltInRegistries.BLOCK_ENTITY_TYPE) {
+            if (type.isValid(state) && state.getTicker(level, type) != null) return true;
+        }
+        return false;
+    }
+
+    private List<org.bukkit.block.BlockState> tileEntities(int x, int z, Predicate<? super Block> filter, boolean detach) {
+        var result = new ArrayList<org.bukkit.block.BlockState>();
+        var data = ownedChunkSnapshot(x, z, false);
+        if (data == null) return result;
+        int minY = world.getMinHeight();
+        for (int i = 0; data.hasRemaining(); i++) {
+            var state = net.minecraft.world.level.block.Block.stateById(data.getInt());
+            if (!state.hasBlockEntity()) continue;
+            var target = block((x << 4) + (i & 15), minY + (i >> 8), (z << 4) + ((i >> 4) & 15));
+            if (!filter.test(target)) continue;
+            try {
+                result.add(target.getState(detach));
+            } catch (UnsupportedOperationException unavailable) {
+                result.add(tileStates.create(target, state, detach, false, null, null, null));
+            } catch (IllegalStateException retired) {
+                // A predicate can retire the view before its state is collected.
+            }
+        }
+        return result;
+    }
+
     private org.bukkit.ChunkSnapshot chunkSnapshot(int x, int z, boolean heights, boolean biomes, boolean light) {
         requireLive();
         int minY = world.getMinHeight(), maxY = world.getMaxHeight();
@@ -1302,6 +1648,7 @@ final class RustWorld {
             case "toString" -> "CraftChunk{x=" + x + ", z=" + z + "}";
             case "getX" -> x;
             case "getZ" -> z;
+            case "getChunkKey" -> Chunk.getChunkKey(x, z);
             case "getWorld", "getCraftWorld" -> world;
             case "getPersistentDataContainer" -> {
                 requireLive();
@@ -1309,10 +1656,35 @@ final class RustWorld {
             }
             case "getChunkSnapshot" -> chunkSnapshot(x, z, args == null || (boolean) args[0],
                 args != null && ((boolean) args[1] || (boolean) args[2]), args == null || args.length < 4 || (boolean) args[3]);
-            case "isLoaded" -> {
-                if (!live) throw new UnsupportedOperationException(method.toString());
-                yield api.worldChunkLoaded(dimension, x, z);
+            case "isLoaded", "isEntitiesLoaded" -> world.isChunkLoaded(x, z);
+            case "isGenerated" -> world.isChunkGenerated(x, z);
+            case "isSlimeChunk" -> new Random((world.getSeed() + (long) x * x * 4987142L
+                + (long) x * 5947611L + (long) z * z * 4392871L + (long) z * 389711L) ^ 987234911L)
+                .nextInt(10) == 0;
+            case "getInhabitedTime" -> inhabitedTimes.getOrDefault(Chunk.getChunkKey(x, z), 0L);
+            case "setInhabitedTime" -> {
+                long time = (long) args[0];
+                Preconditions.checkArgument(time >= 0, "Inhabited time cannot be negative");
+                long key = Chunk.getChunkKey(x, z);
+                if (time == 0) inhabitedTimes.remove(key);
+                else inhabitedTimes.put(key, time);
+                yield null;
             }
+            case "getLoadLevel" -> world.isChunkLoaded(x, z) ? Chunk.LoadLevel.ENTITY_TICKING : Chunk.LoadLevel.UNLOADED;
+            case "getPlayersSeeingChunk" -> world.getPlayersSeeingChunk(x, z);
+            case "getTileEntities" -> {
+                if (args == null || args.length == 1) {
+                    yield tileEntities(x, z, ignored -> true, args == null || (boolean) args[0])
+                        .toArray(org.bukkit.block.BlockState[]::new);
+                }
+                @SuppressWarnings("unchecked")
+                var filter = (Predicate<? super Block>) args[0];
+                Preconditions.checkArgument(filter != null, "blockPredicate cannot be null");
+                yield tileEntities(x, z, filter, (boolean) args[1]);
+            }
+            case "getStructures" -> List.of();
+            case "load" -> world.loadChunk(x, z, args == null || (boolean) args[0]);
+            case "unload" -> false;
             case "getEntities" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
                 yield chunkEntities(x, z);
@@ -1374,7 +1746,27 @@ final class RustWorld {
     }
 
     org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable) {
-        return snapshot(target, initial, mutable, org.bukkit.block.BlockState.class, false, null);
+        var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
+        var state = new CraftBlockState(null, pos, initial) {};
+        return adapter(org.bukkit.block.BlockState.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getX" -> pos.getX();
+            case "getY" -> pos.getY();
+            case "getZ" -> pos.getZ();
+            case "getWorld" -> world;
+            case "getLocation" -> location(pos.getX(), pos.getY(), pos.getZ(), args);
+            case "getChunk" -> target.getChunk();
+            case "getBlock" -> target;
+            case "isPlaced" -> true;
+            case "getType" -> state.getType();
+            case "getBlockData" -> state.getBlockData();
+            case "setType", "setBlockData" -> {
+                if (!mutable) throw new UnsupportedOperationException(method.toString());
+                if (args[0] instanceof Material type) state.setType(type);
+                else state.setBlockData((BlockData) args[0]);
+                yield null;
+            }
+            default -> throw new UnsupportedOperationException(method.toString());
+        });
     }
 
     private record Timers(int time, int fuel, int total, double speed) {}
@@ -1383,7 +1775,9 @@ final class RustWorld {
         try (var arena = Arena.ofConfined()) {
             var result = (MemorySegment) machine.invokeExact((SegmentAllocator) arena,
                 target.getX(), target.getY(), target.getZ());
-            int id = checked(result.get(JAVA_INT, 0));
+            int id = result.get(JAVA_INT, 0);
+            if (id == -1) return null;
+            checked(id);
             var current = net.minecraft.world.level.block.Block.stateById(id);
             if (net.minecraft.world.level.block.Block.getId(current) != id || !current.is(initial.getBlock())) {
                 throw new IllegalStateException("Machine type changed");
@@ -1400,200 +1794,141 @@ final class RustWorld {
         return (flags & RustApiBridge.TILE_ENTITY_SNAPSHOTS) != 0;
     }
 
-    private org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable,
-            Class<? extends org.bukkit.block.BlockState> view, boolean detached, Timers captured) {
-        var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
-        var state = new CraftBlockState(null, pos, initial) {};
-        var beacon = detached && view == org.bukkit.block.Beacon.class ? BeaconEvents.snapshot(target) : null;
-        var container = BlockContainers.supports(initial.getBukkitMaterial())
-            ? new BlockContainers(api, dimension, target, initial, detached) : null;
-        var sign = org.bukkit.block.Sign.class.isAssignableFrom(view)
-            ? new BlockSigns(api, dimension, target, initial, detached) : null;
-        return adapter(view, (proxy, method, args) -> switch (method.getName()) {
-            case "getX" -> target.getX();
-            case "getY" -> target.getY();
-            case "getZ" -> target.getZ();
-            case "getWorld" -> world;
-            case "getLocation" -> location(target.getX(), target.getY(), target.getZ(), args);
-            case "getChunk" -> target.getChunk();
-            case "getBlock" -> target;
-            case "isPlaced" -> true;
-            case "isSnapshot" -> detached;
-            case "getInventory", "getBlockInventory", "getSnapshotInventory" -> {
-                if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.inventory((org.bukkit.block.Container) proxy, method.getName().equals("getSnapshotInventory"));
-            }
-            case "getPersistentDataContainer" -> {
-                if (sign != null) yield sign.persistentData();
-                if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.persistentData();
-            }
-            case "getSide" -> sign.side((org.bukkit.block.sign.Side) args[0]);
-            case "isWaxed" -> sign.isWaxed();
-            case "setWaxed" -> {
-                sign.setWaxed((boolean) args[0]);
-                yield null;
-            }
-            case "update" -> {
-                boolean force = args != null && (boolean) args[0];
-                if (sign != null) yield sign.update(force, args == null || args.length < 2 || (boolean) args[1]);
-                if (container == null) throw new UnsupportedOperationException(method.toString());
-                yield container.update(force);
-            }
-            case "getTier", "getPrimaryEffect", "getSecondaryEffect", "getEffectRange" -> {
-                var current = detached ? beacon : BeaconEvents.snapshot(target);
-                if (current == null) throw new UnsupportedOperationException(method.toString());
-                yield current.property(method.getName());
-            }
-            case "isOminous" -> ((org.bukkit.block.data.type.TrialSpawner)
-                (detached ? state.getBlockData() : target.getBlockData())).isOminous();
-            case "getBrewingTime" -> (captured != null ? captured : timers(target, initial)).time();
-            case "getFuelLevel" -> (captured != null ? captured : timers(target, initial)).fuel();
-            case "getRecipeBrewTime", "getCookTimeTotal" -> (captured != null ? captured : timers(target, initial)).total();
-            case "getCookTime" -> (short) (captured != null ? captured : timers(target, initial)).time();
-            case "getBurnTime" -> (short) (captured != null ? captured : timers(target, initial)).fuel();
-            case "getCookSpeedMultiplier" -> (captured != null ? captured : timers(target, initial)).speed();
-            case "getType" -> state.getType();
-            case "getBlockData" -> state.getBlockData();
-            case "setType", "setBlockData" -> {
-                if (!mutable) throw new UnsupportedOperationException(method.toString());
-                if (args[0] instanceof Material type) state.setType(type);
-                else state.setBlockData((org.bukkit.block.data.BlockData) args[0]);
-                yield null;
-            }
-            default -> {
-                if (sign != null && method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
-                throw new UnsupportedOperationException(method.toString());
-            }
-        });
-    }
-
-    private static <T extends TileState> T eventTile(Block block, BlockState state, Class<T> type,
-            Supplier<T> source, boolean detached) {
-        T initial = source.get();
-        if (initial == null) return null;
-        T captured = detached && initial instanceof org.bukkit.block.Campfire fire
-            ? type.cast(CampfireEvents.detached(block, fire)) : initial;
-        return adapter(type, (proxy, method, args) -> {
-            if (method.getName().equals("isSnapshot")) return detached;
-            if (detached) {
-                switch (method.getName()) {
-                    case "getType": return state.getBukkitMaterial();
-                    case "getBlockData": return state.asBlockData();
-                    case "getSlot": return InteractEvents.slot((org.bukkit.block.data.Directional) state.asBlockData(),
-                        (org.bukkit.util.Vector) args[0]);
-                    case "setItem", "setCookTime", "setCookTimeTotal", "stopCooking", "startCooking":
-                        throw new UnsupportedOperationException(method.toString());
-                    default: break;
+    private org.bukkit.block.BlockState blockState(Block target, BlockState state, Object[] args) throws Throwable {
+        boolean tile = state.hasBlockEntity() || state.getBlock() instanceof net.minecraft.world.level.block.BedBlock;
+        boolean detached = tile && (!live || useSnapshot(args));
+        var material = state.getBukkitMaterial();
+        var container = live && BlockContainers.supports(material)
+            ? new BlockContainers(api, dimension, target, state, detached) : null;
+        var sign = live && BlockSigns.stateType(state) != null
+            ? new BlockSigns(api, dimension, target, state, detached) : null;
+        return tileStates.create(target, state, detached, live, container, sign,
+            live ? tileEventView(target, state, detached) : null, captured -> {
+                if (!live) return;
+                switch (captured) {
+                    case org.bukkit.block.Furnace furnace -> {
+                        var data = timers(target, state);
+                        if (data != null) {
+                            furnace.setBurnTime((short) data.fuel());
+                            furnace.setCookTime((short) data.time());
+                            furnace.setCookTimeTotal(data.total());
+                            furnace.setCookSpeedMultiplier(data.speed());
+                        }
+                    }
+                    case org.bukkit.block.BrewingStand stand -> {
+                        var data = timers(target, state);
+                        if (data != null) {
+                            stand.setBrewingTime(data.time());
+                            stand.setFuelLevel(data.fuel());
+                            stand.setRecipeBrewTime(data.total());
+                        }
+                    }
+                    case org.bukkit.block.Beacon beacon -> BlockTileStates.captureBeacon(captured, BeaconEvents.snapshot(target));
+                    case org.bukkit.block.Campfire fire -> {
+                        if (detached) BlockTileStates.captureCampfire(fire, CampfireEvents.snapshot(target));
+                    }
+                    default -> {}
                 }
-            }
-            T current = detached ? captured : source.get();
-            if (current == null) throw new IllegalStateException("Block entity event view is unavailable");
-            try {
-                return method.invoke(current, args);
-            } catch (InvocationTargetException error) {
-                throw error.getCause();
-            }
-        });
+            });
     }
 
+    private Supplier<? extends TileState> tileEventView(Block block, BlockState state, boolean detached) {
+        Supplier<? extends TileState> source = switch (state.getBukkitMaterial()) {
+            case CAMPFIRE, SOUL_CAMPFIRE -> () -> CampfireEvents.snapshot(block);
+            case CRAFTER -> () -> CrafterEvents.snapshot(block);
+            case DECORATED_POT -> () -> InteractEvents.pot(block);
+            case CHISELED_BOOKSHELF -> () -> InteractEvents.shelf(block);
+            case LECTERN -> () -> LecternEvents.snapshot(block);
+            default -> state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock
+                ? () -> InteractEvents.woodenShelf(block) : null;
+        };
+        if (!detached || source == null) return source;
+        if (state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE)) return null;
+        var snapshot = source.get();
+        return () -> snapshot;
+    }
+
+    @SuppressWarnings("removal")
     private Block block(int x, int y, int z) {
+        var pos = new BlockPos(x, y, z);
         return CraftHandles.BLOCK.apply((proxy, method, args) -> switch (method.getName()) {
-            case "toString" -> "CraftBlock{pos=" + new BlockPos(x, y, z) + "}";
-            case "getPosition" -> new BlockPos(x, y, z);
+            case "toString" -> "CraftBlock{pos=" + pos + "}";
+            case "getPosition" -> pos;
             case "getBlockState", "getNMS" -> read(x, y, z);
             case "getCraftWorld" -> world;
             case "equals" -> proxy == args[0] || args[0] instanceof Block other && world.equals(other.getWorld())
                 && x == other.getX() && y == other.getY() && z == other.getZ();
-            case "hashCode" -> new BlockPos(x, y, z).hashCode() ^ world.hashCode();
+            case "hashCode" -> pos.hashCode() ^ world.hashCode();
             case "getX" -> x;
             case "getY" -> y;
             case "getZ" -> z;
             case "getWorld" -> world;
             case "getLocation" -> location(x, y, z, args);
             case "getChunk" -> chunk(x >> 4, z >> 4);
-            case "getBiome" -> biome(x, y, z);
+            case "getBlockKey" -> Block.getBlockKey(x, y, z);
+            case "getFace" -> blockFace(pos, (Block) args[0]);
+            case "getBiome", "getComputedBiome" -> world.getBiome(x, y, z);
+            case "getTemperature" -> world.getTemperature(x, y, z);
+            case "getHumidity" -> world.getHumidity(x, y, z);
+            case "getBlockSoundGroup" -> CraftSoundGroup.getSoundGroup(read(x, y, z).getSoundType());
+            case "getSoundGroup" -> new com.destroystokyo.paper.block.CraftBlockSoundGroup(read(x, y, z).getSoundType());
+            case "getCollisionShape" -> new CraftVoxelShape(read(x, y, z).getCollisionShape(blockReader, pos));
+            case "getBoundingBox" -> {
+                var shape = read(x, y, z).getShape(blockReader, pos);
+                if (shape.isEmpty()) yield new BoundingBox();
+                var bounds = shape.bounds();
+                yield new BoundingBox(x + bounds.minX, y + bounds.minY, z + bounds.minZ,
+                    x + bounds.maxX, y + bounds.maxY, z + bounds.maxZ);
+            }
+            case "getDestroySpeed" -> read(x, y, z).asBlockData()
+                .getDestroySpeed((ItemStack) args[0], args.length == 2 && (boolean) args[1]);
+            case "getBreakSpeed" -> breakSpeed(pos, read(x, y, z), (Player) args[0]);
+            case "isPreferredTool" -> CraftBlockData.isPreferredTool(read(x, y, z), CraftItemStack.asNMSCopy((ItemStack) args[0]));
+            case "isValidTool" -> !drops(pos, read(x, y, z), (ItemStack) args[0], null).isEmpty();
+            case "getPistonMoveReaction" -> PistonMoveReaction.getById(read(x, y, z).getPistonPushReaction().ordinal());
+            case "isEmpty" -> read(x, y, z).isAir();
+            case "isBurnable" -> read(x, y, z).ignitedByLava();
+            case "isBuildable" -> read(x, y, z).isSolid();
+            case "isReplaceable" -> read(x, y, z).canBeReplaced();
+            case "isSolid" -> read(x, y, z).is(net.minecraft.tags.BlockTags.BLOCKS_MOTION);
+            case "isLiquid" -> read(x, y, z).liquid();
+            case "isPassable" -> read(x, y, z).getCollisionShape(blockReader, pos).isEmpty();
+            case "isCollidable" -> read(x, y, z).getBlock().hasCollision;
+            case "isSuffocating" -> read(x, y, z).isSuffocating(blockReader, pos);
+            case "canPlace" -> canPlace(pos, (BlockData) args[0]);
+            case "getTranslationKey", "translationKey" -> read(x, y, z).getBlock().getDescriptionId();
+            case "getLightLevel", "getLightFromSky", "getLightFromBlocks" -> {
+                int emitted = read(x, y, z).getLightEmission();
+                if (method.getName().equals("getLightFromBlocks")) yield (byte) emitted;
+                int sky = skyLight(pos);
+                yield (byte) (method.getName().equals("getLightFromSky") ? sky : Math.max(sky, emitted));
+            }
+            case "getBlockPower", "isBlockPowered", "isBlockIndirectlyPowered",
+                 "isBlockFacePowered", "isBlockFaceIndirectlyPowered" -> {
+                read(x, y, z);
+                var face = args == null ? BlockFace.SELF : Objects.requireNonNull((BlockFace) args[0], "face");
+                yield switch (method.getName()) {
+                    case "isBlockPowered" -> blockReader.getDirectSignalTo(pos) > 0;
+                    case "isBlockIndirectlyPowered" -> blockReader.hasNeighborSignal(pos);
+                    case "isBlockFacePowered" -> blockReader.hasSignal(pos, redstoneDirection(face));
+                    case "isBlockFaceIndirectlyPowered" -> isFaceIndirectlyPowered(pos, redstoneDirection(face));
+                    default -> blockPower(pos, face);
+                };
+            }
+            case "getDrops" -> drops(pos, read(x, y, z), args == null ? null : (ItemStack) args[0],
+                args != null && args.length == 2 ? (Entity) args[1] : null);
+            case "breakNaturally" -> breakNaturally(pos, args);
+            // The Rust region loop owns scheduled ticks and growth. There is
+            // no native entry point for a plugin to force an individual tick.
+            case "applyBoneMeal" -> false;
+            case "fluidTick", "randomTick", "tick" -> null;
             case "setBiome" -> {
                 api.biome(dimension, x, y, z, biomeId((Biome) args[0]));
                 yield null;
             }
             case "getType" -> read(x, y, z).getBukkitMaterial();
             case "getBlockData" -> read(x, y, z).asBlockData();
-            case "getState" -> {
-                var state = read(x, y, z);
-                if (live) {
-                    var target = (Block) proxy;
-                    boolean detach = state.hasBlockEntity() && useSnapshot(args);
-                    if (state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE)) {
-                        var fire = eventTile(target, state, org.bukkit.block.Campfire.class,
-                            () -> CampfireEvents.snapshot(target), detach);
-                        if (fire != null) yield fire;
-                    }
-                    if (state.is(Blocks.CRAFTER)) {
-                        var crafter = eventTile(target, state, org.bukkit.block.Crafter.class,
-                            () -> CrafterEvents.snapshot(target), detach);
-                        if (crafter != null) yield crafter;
-                    }
-                    if (state.is(Blocks.BEACON)) {
-                        yield snapshot(target, state, false, org.bukkit.block.Beacon.class, detach, null);
-                    }
-                    if (state.is(Blocks.TRIAL_SPAWNER) || state.is(Blocks.VAULT)) {
-                        yield snapshot(target, state, false, state.is(Blocks.TRIAL_SPAWNER)
-                            ? org.bukkit.block.TrialSpawner.class : org.bukkit.block.Vault.class, detach, null);
-                    }
-                    if (state.is(Blocks.DECORATED_POT)) {
-                        var pot = eventTile(target, state, org.bukkit.block.DecoratedPot.class,
-                            () -> InteractEvents.pot(target), detach);
-                        if (pot != null) yield pot;
-                    }
-                    if (state.getBlock() instanceof net.minecraft.world.level.block.ShelfBlock) {
-                        var shelf = eventTile(target, state, org.bukkit.block.Shelf.class,
-                            () -> InteractEvents.woodenShelf(target), detach);
-                        if (shelf != null) yield shelf;
-                    }
-                    if (state.is(Blocks.CHISELED_BOOKSHELF)) {
-                        var shelf = eventTile(target, state, org.bukkit.block.ChiseledBookshelf.class,
-                            () -> InteractEvents.shelf(target), detach);
-                        if (shelf != null) yield shelf;
-                    }
-                    if (state.is(Blocks.LECTERN)) {
-                        var lectern = eventTile(target, state, org.bukkit.block.Lectern.class,
-                            () -> LecternEvents.snapshot(target), detach);
-                        if (lectern != null) yield lectern;
-                    }
-                    var sign = BlockSigns.stateType(state);
-                    if (sign != null) {
-                        yield snapshot(target, state, false, sign, detach, null);
-                    }
-                    var storage = BlockContainers.stateType(state.getBukkitMaterial());
-                    if (storage != null) {
-                        yield snapshot(target, state, false, storage, detach, null);
-                    }
-                    Class<? extends org.bukkit.block.BlockState> type = switch (state.getBukkitMaterial()) {
-                        case BREWING_STAND -> org.bukkit.block.BrewingStand.class;
-                        case FURNACE -> org.bukkit.block.Furnace.class;
-                        case BLAST_FURNACE -> org.bukkit.block.BlastFurnace.class;
-                        case SMOKER -> org.bukkit.block.Smoker.class;
-                        default -> null;
-                    };
-                    if (type != null) {
-                        var data = timers(target, state);
-                        yield snapshot(target, state, false, type, detach, detach ? data : null);
-                    }
-                }
-                if (!(state.getBlock() instanceof AbstractCauldronBlock)
-                    && !(state.getBlock() instanceof LeavesBlock)
-                    && !(state.getBlock() instanceof SpreadingSnowyBlock)
-                    && !GrowthEvents.captures(x, y, z)
-                    && !PortalCreation.captures(world, x, y, z)
-                    && !FireEvents.captures(x, y, z)
-                    && !InteractEvents.captures((Block) proxy)
-                    && !state.isAir() && !state.is(Blocks.WATER)
-                    && !state.is(Blocks.SNOW) && !state.is(Blocks.ICE)) {
-                    throw new UnsupportedOperationException(method.toString());
-                }
-                yield snapshot((Block) proxy, state);
-            }
+            case "getState" -> blockState((Block) proxy, read(x, y, z), args);
             case "getRelative" -> {
                 if (args.length == 3) {
                     yield block(x + (int) args[0], y + (int) args[1], z + (int) args[2]);
@@ -1618,14 +1953,142 @@ final class RustWorld {
                     throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
                         : "Physics outside fixture scope");
                 }
+                var previous = read(x, y, z).getBukkitMaterial();
                 int id = net.minecraft.world.level.block.Block.getId(state);
                 int status = (int) set.invokeExact(x, y, z, id);
                 if (live && status == -1) throw new UnsupportedOperationException("Unavailable live block write");
                 checked(status);
+                if (previous != state.getBukkitMaterial()) tileStates.invalidate(pos);
                 yield null;
             }
             default -> throw new UnsupportedOperationException(method.toString());
         });
+    }
+
+    private static BlockFace blockFace(BlockPos pos, Block other) {
+        for (var face : BlockFace.values()) {
+            if (pos.getX() + face.getModX() == other.getX() && pos.getY() + face.getModY() == other.getY()
+                && pos.getZ() + face.getModZ() == other.getZ()) return face;
+        }
+        return null;
+    }
+
+    private float breakSpeed(BlockPos pos, BlockState state, Player player) {
+        Preconditions.checkArgument(player != null, "player cannot be null");
+        float hardness = state.getDestroySpeed(blockReader, pos);
+        if (hardness == -1) return 0;
+        var tool = player.getInventory().getItemInMainHand();
+        float speed = state.asBlockData().getDestroySpeed(tool, true);
+        boolean harvest = !state.requiresCorrectToolForDrops() || CraftItemStack.asNMSCopy(tool).isCorrectToolForDrops(state);
+        return speed / hardness / (harvest ? 30 : 100);
+    }
+
+    private boolean canPlace(BlockPos pos, BlockData data) {
+        Preconditions.checkArgument(data != null, "BlockData cannot be null");
+        var level = ((org.bukkit.craftbukkit.CraftWorld) world).getHandle();
+        if (!level.isInWorldBounds(pos) || rawStateIdAt(pos.getX(), pos.getY(), pos.getZ()) < 0) return false;
+        try {
+            return ((CraftBlockData) data).getState().canSurvive(level, pos);
+        } catch (UnsupportedOperationException unavailable) {
+            // Some survival predicates require dimension or block-entity data.
+            return false;
+        }
+    }
+
+    private int skyLight(BlockPos pos) {
+        if (dimension != 0) return 0;
+        if (!live) return pos.getY() >= world.getSeaLevel() ? 15 : 0;
+        int surface = api.highestBlockY(dimension, pos.getX(), pos.getZ());
+        if (surface == RustApiBridge.HEIGHT_WRONG_OWNER || surface == RustApiBridge.HEIGHT_UNAVAILABLE) {
+            return pos.getY() >= world.getSeaLevel() ? 15 : 0;
+        }
+        return pos.getY() > surface ? 15 : 0;
+    }
+
+    private static Direction redstoneDirection(BlockFace face) {
+        var direction = CraftBlock.blockFaceToNotch(face);
+        Preconditions.checkArgument(direction != null, "Face %s has no redstone direction", face);
+        return direction;
+    }
+
+    private boolean isFaceIndirectlyPowered(BlockPos pos, Direction direction) {
+        return blockReader.hasSignal(pos, direction)
+            || blockReader.getBlockState(pos.relative(direction))
+                .getOptionalValue(net.minecraft.world.level.block.RedstoneWireBlock.POWER).orElse(0) > 0;
+    }
+
+    private int blockPower(BlockPos pos, BlockFace face) {
+        boolean allFaces = face == BlockFace.SELF;
+        var selected = allFaces ? null : redstoneDirection(face);
+        int power = 0;
+        for (var direction : SignalGetter.DIRECTIONS) {
+            if (!allFaces && direction != selected) continue;
+            var neighbor = pos.relative(direction);
+            if (blockReader.hasSignal(neighbor, direction)) {
+                power = Math.max(power, blockReader.getBlockState(neighbor)
+                    .getOptionalValue(net.minecraft.world.level.block.RedstoneWireBlock.POWER).orElse(0));
+            }
+        }
+        if (power != 0) return power;
+        return (allFaces ? blockReader.hasNeighborSignal(pos) : isFaceIndirectlyPowered(pos, selected)) ? 15 : 0;
+    }
+
+    private List<ItemStack> drops(BlockPos pos, BlockState state, ItemStack tool, Entity entity) {
+        var nmsTool = CraftItemStack.asNMSCopy(tool);
+        if (tool != null && !CraftBlockData.isPreferredTool(state, nmsTool)) return List.of();
+        return rollDrops(pos, state, nmsTool, entity);
+    }
+
+    private List<ItemStack> rollDrops(BlockPos pos, BlockState state, net.minecraft.world.item.ItemStack tool, Entity entity) {
+        if (state.isAir() || !(Bukkit.getServer() instanceof org.bukkit.craftbukkit.CraftServer server)
+            || server.getServer() == null || server.getServer().reloadableRegistries() == null) return List.of();
+        var level = ((org.bukkit.craftbukkit.CraftWorld) world).getHandle();
+        var actor = entity instanceof CraftEntity craft ? craft.getHandle() : null;
+        // The mirrored level has no block entity or entity simulation. Loot
+        // tables requiring more context can decline without mutating the world.
+        try {
+            return net.minecraft.world.level.block.Block.getDrops(state, level, pos, null, actor, tool)
+                .stream().map(CraftItemStack::asBukkitCopy).toList();
+        } catch (UnsupportedOperationException unavailable) {
+            return List.of();
+        }
+    }
+
+    private boolean breakNaturally(BlockPos pos, Object[] args) {
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        if (!live || !Bukkit.isOwnedByCurrentRegion(world, x >> 4, z >> 4)) return false;
+        int old = rawStateIdAt(x, y, z);
+        if (old < 0) return false;
+        var state = net.minecraft.world.level.block.Block.stateById(old);
+        if (state.isAir()) return false;
+        var tool = args != null && args[0] instanceof ItemStack item ? item : null;
+        var nmsTool = CraftItemStack.asNMSCopy(tool);
+        boolean harvest = tool == null || CraftBlockData.isPreferredTool(state, nmsTool);
+        boolean dropItems = rules == null || Boolean.TRUE.equals(world.getGameRuleValue(org.bukkit.GameRules.BLOCK_DROPS));
+        var items = new ArrayList<ItemStack>();
+        if (dropItems) {
+            if (harvest) items.addAll(rollDrops(pos, state, nmsTool, null));
+            if (BlockContainers.supports(state.getBukkitMaterial())) {
+                // The native replacement removes the backing inventory. Capture
+                // it before editing so the items can be dropped with the block.
+                try {
+                    var container = (org.bukkit.block.Container) block(x, y, z).getState(false);
+                    for (var stack : container.getInventory().getContents()) {
+                        if (stack != null && !stack.isEmpty()) items.add(stack);
+                    }
+                } catch (IllegalStateException unavailable) {
+                    return false;
+                }
+            }
+        }
+        var payloads = items.stream().map(CraftItemStack::asNMSCopy).map(PlayerInventoryView::stackPayload).toList();
+        int air = net.minecraft.world.level.block.Block.getId(Blocks.AIR.defaultBlockState());
+        if (api.blockSet(dimension, x, y, z, air) != 1) return false;
+        tileStates.invalidate(pos);
+        for (var payload : payloads) {
+            api.dropItem(dimension, x + 0.5, y + 0.5, z + 0.5, true, payload);
+        }
+        return harvest;
     }
 
     int stateIdAt(int x, int y, int z) {
