@@ -87,6 +87,18 @@ fn pose(pos: [f64; 3], fields: &mut Compound) -> io::Result<EntityPose> {
     Ok(pose)
 }
 
+fn hanging_defaults(fields: &mut Compound, pose: EntityPose, facing: &str, default: i8) {
+    if fields.get("block_pos").is_none() {
+        fields.insert(
+            "block_pos",
+            Tag::IntArray(pose.pos.map(|n| n.floor() as i32).to_vec()),
+        );
+    }
+    if fields.get(facing).is_none() {
+        fields.insert(facing, Tag::Byte(default));
+    }
+}
+
 fn gear(fields: &mut Compound, registry: &RegistrySnapshot) -> io::Result<()> {
     let Some(value) = fields.get_mut("equipment") else {
         return Ok(());
@@ -456,6 +468,18 @@ impl Simulation {
         let mut record = if let Some(kind) = Kind::from_id(name) {
             self.summon_mob(kind, at, &data, Some(uuid))?.save()
         } else {
+            match name {
+                "minecraft:item_frame" | "minecraft:glow_item_frame" => {
+                    hanging_defaults(&mut data, at, "Facing", 3);
+                }
+                "minecraft:painting" => {
+                    hanging_defaults(&mut data, at, "facing", 0);
+                    if data.get("variant").is_none() {
+                        data.insert("variant", Tag::String("minecraft:kebab".into()));
+                    }
+                }
+                _ => {}
+            }
             if let Some(item) = data.get_mut("Item")
                 && let Tag::Compound(raw) = item
             {
@@ -588,6 +612,88 @@ impl Simulation {
                 Ok(SummonOutcome::Spawned(id))
             });
         }
+        if name == tnt::ID {
+            let fuse = objects::int(&mut fields, "fuse", 80)?;
+            let radius = fields
+                .remove("explosion_power")
+                .as_ref()
+                .map_or(Ok(f64::from(tnt::POWER)), number)?;
+            if !(1..=i32::from(i16::MAX)).contains(&fuse) || !(0.0..=16.0).contains(&radius) {
+                return Err(invalid("invalid summoned TNT fuse or power"));
+            }
+            let actor = tnt::Primed {
+                id: self.allocate()?,
+                uuid: uuid.map_or_else(identity::fresh, Ok)?,
+                pose,
+                fuse,
+                radius: radius as f32,
+                owner: None,
+                ticks: 0,
+                portal_cooldown: 0,
+                used_portal: false,
+                precise: false,
+            };
+            return self.publish_summon(ground, uuid, None, || {
+                self.publish_tnt(vec![actor]);
+                Ok(SummonOutcome::Spawned(actor.id))
+            });
+        }
+        if name == "minecraft:falling_block" {
+            let state = match fields.remove("BlockState") {
+                None => BlockState::new("minecraft:sand"),
+                Some(Tag::Compound(block)) => {
+                    BlockState::from_nbt(block).map_err(io::Error::other)?
+                }
+                _ => return Err(invalid("invalid summoned falling block state")),
+            };
+            if self
+                .registry
+                .chunk_metadata(&state)
+                .is_none_or(|meta| meta.is_air || meta.has_block_entity)
+            {
+                return Err(invalid("unsupported summoned falling block state"));
+            }
+            let ticks = objects::int(&mut fields, "Time", 0)?;
+            let hurt = fields
+                .remove("FallHurtAmount")
+                .as_ref()
+                .map_or(Ok(2.), number)?;
+            if !(0..=600).contains(&ticks) || !(0.0..=384.0).contains(&hurt) {
+                return Err(invalid("invalid summoned falling block time or damage"));
+            }
+            let actor = Falling {
+                id: self.allocate()?,
+                uuid: uuid.map_or_else(identity::fresh, Ok)?,
+                pose,
+                state,
+                start: pose.pos.map(|n| n.floor() as i32),
+                ticks,
+                precise: false,
+                landing: Default::default(),
+                portal_cooldown: 0,
+                distance: 0.,
+                hurt: if flag(&mut fields, "HurtEntities")? {
+                    hurt as f32
+                } else {
+                    0.
+                },
+            };
+            if !self.in_place_java {
+                actor.save()?;
+            }
+            let id = actor.id;
+            return self.publish_summon(ground, uuid, None, || {
+                self.publish_falls(vec![actor]);
+                Ok(SummonOutcome::Spawned(id))
+            });
+        }
+        if name == "minecraft:lightning_bolt" {
+            let effect_only = flag(&mut fields, "visualOnly")?;
+            return self.publish_summon(ground, uuid, None, || {
+                self.publish_lightning(chunks, pose.pos, LightningAction::Command, effect_only)
+                    .map(SummonOutcome::Spawned)
+            });
+        }
         if let Some(mut kind) = Projectile::command(name) {
             if let Projectile::LargeFireball { incendiary, .. } = &mut kind {
                 *incendiary = self.clock.rules().mob_griefing;
@@ -676,7 +782,11 @@ impl Simulation {
 pub(crate) fn can_summon(name: &str) -> bool {
     matches!(
         name,
-        "minecraft:lightning_bolt" | "minecraft:item" | "minecraft:experience_orb"
+        "minecraft:lightning_bolt"
+            | "minecraft:item"
+            | "minecraft:experience_orb"
+            | tnt::ID
+            | "minecraft:falling_block"
     ) || JavaTree::supports(name)
         || Projectile::command(name).is_some()
 }
@@ -691,7 +801,7 @@ impl World {
         let name = entity.id.as_str();
         let living_mob = Kind::from_id(name).is_some();
         let mounted = self.in_place_java();
-        if self.copied() && !(mounted && JavaTree::supports(name))
+        if self.staged_copy()
             || !game::allowed(pos)
             || !self
                 .dimension()
@@ -704,9 +814,6 @@ impl World {
             return self.summon(view, name, pos);
         }
         let mut data = entity.data.as_deref().cloned().unwrap_or_default();
-        if name == "minecraft:lightning_bolt" && data.is_empty() {
-            return self.summon_lightning(view, pos);
-        }
         let pose = pose(pos, &mut data)?;
         let key = pose.chunk();
         if !visible(view.center, key) {
@@ -718,9 +825,9 @@ impl World {
         let name = entity.id.clone();
         self.call(view.center, move |chunks| {
             if !live.owns(key)
-                || chunks.get(&key).is_none_or(|c| {
-                    !c.editable || !mounted && c.copied || c.writing.strong_count() != 0
-                })
+                || chunks
+                    .get(&key)
+                    .is_none_or(|c| !c.editable || c.copied || c.writing.strong_count() != 0)
                 || ground.get().is_some_and(|g| !g.writable_entities(key))
             {
                 return Err(invalid("summon position is not writable"));
@@ -728,7 +835,10 @@ impl World {
             let sim = simulation
                 .get()
                 .ok_or_else(|| invalid("mob simulation unavailable"))?;
-            if mounted && (!living_mob || data.get("Passengers").is_some()) {
+            if mounted
+                && JavaTree::supports(&name)
+                && (!living_mob || data.get("Passengers").is_some())
+            {
                 let ground = ground
                     .get()
                     .ok_or_else(|| invalid("missing Java entity store"))?;

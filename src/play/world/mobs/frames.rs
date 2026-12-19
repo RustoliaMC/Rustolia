@@ -160,7 +160,10 @@ impl Simulation {
             return Ok(Vec::new());
         }
         let mut plan = Vec::new();
-        for entry in prepared.iter().filter(|c| c.editable) {
+        for entry in prepared
+            .iter()
+            .filter(|c| c.editable && (!self.in_place_java || c.generated))
+        {
             for (pos, face) in entry.data.ship_frames()? {
                 if self.frames.lock().unwrap().contains_key(&(pos, face)) {
                     continue;

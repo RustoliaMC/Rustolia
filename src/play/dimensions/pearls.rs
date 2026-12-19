@@ -49,7 +49,7 @@ impl MigrationHost for StartupMigration {
 impl Pearls {
     pub(super) fn open(levels: &[Mounted]) -> io::Result<Option<Self>> {
         let primary = &levels[0];
-        if primary.world.copied() {
+        if primary.world.staged_copy() {
             return Ok(None);
         }
         Self::open_saved(levels, &FILE_MIGRATION).map(Some)

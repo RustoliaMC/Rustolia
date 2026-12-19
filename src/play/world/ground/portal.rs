@@ -163,7 +163,7 @@ impl World {
         token: Arc<()>,
         original: Arc<Resident>,
     ) -> io::Result<()> {
-        let Some(ground) = self.ground.get().filter(|g| g.copied.is_none()) else {
+        let Some(ground) = self.ground.get().filter(|_| !self.staged_copy()) else {
             return Ok(());
         };
         // Restore health, age, pickup delay, owner, thrower, metadata and UUID
@@ -234,6 +234,13 @@ impl GroundArrival {
             return Ok(None);
         };
         let uuid = self.item.uuid();
+        let key = match &self.item {
+            Resident::Item(item) => item.chunk(),
+            Resident::Orb(orb) => orb.tracking_pose().pose.chunk(),
+        };
+        if !ground.can_store(chunks, key) {
+            return Ok(None);
+        }
         let radius = ground.settings.merge_radius + 0.25;
         let [x, _, z] = match &self.item {
             Resident::Item(item) => item.pos(),
@@ -288,7 +295,11 @@ impl GroundArrival {
             chunks
                 .iter()
                 .filter(|(key, cell)| {
-                    cell.editable && !cell.copied && within(x, key.x) && within(z, key.z)
+                    cell.editable
+                        && !cell.copied
+                        && ground.writable_entities(**key)
+                        && within(x, key.x)
+                        && within(z, key.z)
                 })
                 .filter_map(|(key, _)| state.items.get(key).map(|group| (*key, group.clone())))
                 .collect()

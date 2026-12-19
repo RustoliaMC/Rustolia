@@ -31,7 +31,7 @@ impl World {
         access: impl FnOnce(&mut Mob) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
         const LOST: &str = "No entity was found";
-        if write && self.copied() {
+        if write && self.staged_copy() {
             return Err(invalid("Cannot edit attributes on a copied world"));
         }
         let key = EntityPose {

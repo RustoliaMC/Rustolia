@@ -55,7 +55,7 @@ impl World {
         let table = match source {
             Table::Named(id) => id.as_str(),
             Table::Inline(inline) => {
-                if self.copied() {
+                if self.staged_copy() {
                     return Err(invalid("cannot roll copied world loot"));
                 }
                 if let Some(id) = &inline.sequence {
@@ -237,7 +237,7 @@ impl World {
     }
 
     pub(in crate::play) fn spawn_loot(&self, pos: [f64; 3], items: Vec<Item>) -> io::Result<()> {
-        if self.copied() {
+        if self.staged_copy() {
             return Err(invalid("Cannot spawn items in a copied world"));
         }
         if pos.iter().any(|v| !v.is_finite())

@@ -83,7 +83,7 @@ impl WorldAccess {
 
 impl World {
     pub(in crate::play) fn fill_biomes(&self, request: FillBiome) -> Result<usize, FillError> {
-        self.fill_bounds(request.from, request.to)?;
+        self.edit_bounds(request.from, request.to)?;
         let (min, max) = request.bounds();
         let center = chunk(min);
         let loaded = |key| {

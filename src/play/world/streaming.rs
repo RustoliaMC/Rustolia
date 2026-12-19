@@ -980,10 +980,13 @@ fn stored_light(chunk: &ChunkData, sections: u16, skylight: bool) -> Option<Ligh
             .filter(|_| skylight);
         (sky, block)
     });
-    let complete = layers
-        .clone()
-        .all(|(sky, block)| block.is_some() && (!skylight || sky.is_some()));
-    if !complete && !chunk.is_lit() {
+    // Vanilla's lit flag and the current Starlight marker both allow
+    // sparse layers. Older or unmarked chunks need all their arrays.
+    if !chunk.is_lit()
+        && !layers
+            .clone()
+            .all(|(sky, block)| block.is_some() && (!skylight || sky.is_some()))
+    {
         return None;
     }
     Some(LightPacket::from_layers(chunk.pos(), layers))
@@ -1282,7 +1285,14 @@ impl World {
             if cancelled() {
                 return Ok(None);
             }
-            if let Err(error) = self.persist_stream_light(request.center, &mut chunks, &lights) {
+            let missing = lights.iter().filter(|light| {
+                request
+                    .wanted
+                    .iter()
+                    .zip(&packets_light)
+                    .any(|(&pos, packet)| pos == light.pos() && packet.is_none())
+            });
+            if let Err(error) = self.persist_stream_light(request.center, &mut chunks, missing) {
                 // Persisting newly computed light is an optimization; a transient
                 // owner split or timeout must not drop already-computed outer chunks.
                 crate::util_runtime::eventlog::log_warn(&format!(
@@ -1403,6 +1413,34 @@ pub(in crate::play) use tests::{outer_stamp, test_column};
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn stored_light_accepts_sparse_vanilla_and_complete_older_starlight() {
+        use crate::nbt::Tag;
+
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk = ChunkData::new_flat(pos, 0, 1, &[], "minecraft:plains").unwrap();
+        chunk
+            .set_section_light(0, None, Some(vec![0xff; 2048]))
+            .unwrap();
+        let mut vanilla = chunk.to_nbt();
+        vanilla.insert("isLightOn", Tag::Byte(1));
+        let vanilla = ChunkData::from_nbt(vanilla).unwrap();
+        assert!(stored_light(&vanilla, 1, true).is_some());
+
+        let older_starlight = |chunk: &ChunkData| {
+            let mut nbt = chunk.to_nbt();
+            nbt.insert("starlight.light_version", Tag::Int(10));
+            ChunkData::from_nbt(nbt).unwrap()
+        };
+        assert!(stored_light(&older_starlight(&chunk), 1, true).is_none());
+        for y in -1..=1 {
+            chunk
+                .set_section_light(y, Some(vec![0; 2048]), Some(vec![0xff; 2048]))
+                .unwrap();
+        }
+        assert!(stored_light(&older_starlight(&chunk), 1, true).is_some());
+    }
 
     fn terrain_request(center: ChunkPos, tile: Arc<Mutex<()>>) -> (Job, Request) {
         let (job, reply) = Job::test_channel(center, vec![center]);

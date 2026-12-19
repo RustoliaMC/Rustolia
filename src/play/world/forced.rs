@@ -145,6 +145,9 @@ impl World {
         self: &Arc<Self>,
         command: Force,
     ) -> io::Result<Vec<ChunkPos>> {
+        if self.staged_copy() {
+            return Err(invalid("cannot force chunks in a staged copy"));
+        }
         if TickWorld::is_worker() || self.live.is_stopped() {
             return Err(io::Error::other(
                 "forced chunk commands need an active command worker",

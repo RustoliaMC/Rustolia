@@ -123,7 +123,7 @@ impl World {
         token: Arc<()>,
         original: Flight,
     ) -> io::Result<()> {
-        let Some(sim) = self.mobs.get().filter(|_| !self.copied()) else {
+        let Some(sim) = self.mobs.get().filter(|_| !self.staged_copy()) else {
             return Ok(());
         };
         // A same-world gateway moves the existing projectile. Changing

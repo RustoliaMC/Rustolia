@@ -47,7 +47,7 @@ impl Worker {
     ) -> io::Result<Option<Self>> {
         let destinations: Arc<[_]> = levels
             .iter()
-            .filter(|level| !level.world.copied())
+            .filter(|level| !level.world.staged_copy())
             .map(|level| (level.world.dimension(), Arc::downgrade(&level.world)))
             .collect();
         // A single generated dimension may still have linked gateways.

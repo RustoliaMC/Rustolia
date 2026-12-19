@@ -15,7 +15,7 @@ pub(in crate::play) struct PearlLog {
 
 impl World {
     pub(in crate::play) fn pearl_log(&self, shooter: Uuid, enabled: bool) -> PearlLog {
-        let shooter = (enabled && !self.copied()).then_some(shooter);
+        let shooter = (enabled && !self.staged_copy()).then_some(shooter);
         PearlLog {
             shooter,
             pending: shooter

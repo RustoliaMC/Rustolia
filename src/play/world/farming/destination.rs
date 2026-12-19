@@ -79,7 +79,7 @@ impl World {
             return Ok(false);
         };
         let dirty = self.dirty.clone();
-        let copied = self.copied();
+        let copied = self.staged_copy();
         let mut touched = Vec::new();
         for &(pos, _) in &blocks {
             let key = cell(pos);

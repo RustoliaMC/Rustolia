@@ -22,7 +22,7 @@ impl Player {
         let Some((exit, exact)) = entry.exit else {
             // Folia starts the exit search and returns false. Completing
             // the search links the blocks, never teleports this attempt.
-            if session.world.dimension() == BuiltinDimension::End && !session.world.copied() {
+            if session.world.dimension() == BuiltinDimension::End && !session.world.staged_copy() {
                 if let Some(mounted) = session.worlds.and_then(|w| w.get(BuiltinDimension::End)) {
                     mounted.world.queue_gateway(entry.from, &session.view)?;
                 } else {

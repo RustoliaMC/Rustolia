@@ -83,11 +83,12 @@ impl Brewers {
             {
                 continue;
             }
+            let copied = loaded.copied || ground.in_place_java;
             if !loaded.stands.current {
                 loaded.stands.refresh(
                     &loaded.chunk.read().unwrap(),
                     &ground.registry,
-                    loaded.copied.then_some(self.tables.as_ref()),
+                    copied.then_some(self.tables.as_ref()),
                 )?;
             }
             let mut changed = false;
@@ -106,7 +107,7 @@ impl Brewers {
                 let mut update = None;
                 let bottles = stand.bottles();
                 // Java's bare default state already has all three flags false.
-                if !loaded.copied || old.properties().is_some() || bottles.contains(&true) {
+                if !copied || old.properties().is_some() || bottles.contains(&true) {
                     for (i, present) in bottles.into_iter().enumerate() {
                         let key = ["has_bottle_0", "has_bottle_1", "has_bottle_2"][i];
                         let value = if present { "true" } else { "false" };
@@ -125,7 +126,7 @@ impl Brewers {
                         data.set_brewing_stand(x, y, z, stand, &ground.registry)?;
                     }
                     let transition = if let Some(state) = update {
-                        let previous = if loaded.copied {
+                        let previous = if copied {
                             data.set_copied_machine_state(pos, &state)?
                         } else {
                             data.set_block(x, y, z, state.clone())

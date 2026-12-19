@@ -664,6 +664,195 @@ mod tests {
     }
 
     #[test]
+    fn mounted_java_and_staged_copy_advertise_different_commands() -> io::Result<()> {
+        use crate::commands::CommandKind::*;
+        use crate::play::game::command::available;
+
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        fs::create_dir(&source)?;
+        let region = crate::play::world::tests::java_world(&source);
+        let staged = temp.path().join("staged");
+        crate::level::copy_world(&source, &staged)?;
+        let (copy, copy_executor) = World::open(&staged, PlaySettings::default().rate)?;
+        fs::rename(region, source.join("region"))?;
+        let (java, java_executor) =
+            World::open_java(MountedJava::primary(&source)?, &PlaySettings::default())?;
+        assert!(copy.copied() && copy.staged_copy());
+        assert!(java.copied() && java.in_place_java());
+        let staged_commands = available(&copy, Some(4), true);
+        let java_commands = available(&java, Some(4), true);
+        for kind in [Summon, ForceLoad, Fill, FillBiome, Place, Clone] {
+            assert!(java_commands.contains(kind));
+            assert!(!staged_commands.contains(kind));
+        }
+        for kind in [
+            SaveAll,
+            Advancement,
+            DataPack,
+            Reload,
+            Data,
+            Attribute,
+            Ride,
+            Locate,
+            Item,
+            Loot,
+            Spectate,
+            Waypoint,
+            CanvasHelp,
+            CanvasReload,
+        ] {
+            assert!(java_commands.contains(kind));
+        }
+        copy_executor.shutdown().unwrap();
+        java_executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn mounted_java_executes_live_commands() -> io::Result<()> {
+        use crate::attributes::Key;
+        use crate::commands::{Command, data::Selector};
+        use crate::play::game::command::available;
+
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let region = root.join("region");
+        fs::rename(crate::play::world::tests::java_world(root), &region)?;
+        let settings = PlaySettings::default();
+        let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+            VANILLA_SNAPSHOT,
+        ))?);
+        let key = ChunkPos::new(-1, 0);
+        let chest = [-9, 64, 8];
+        let mut chunk = storage::flat_chunk(key);
+        chunk
+            .set_block(
+                chest[0],
+                chest[1],
+                chest[2],
+                BlockState::new("minecraft:chest"),
+            )
+            .map_err(io::Error::other)?;
+        chunk.set_chest(chest[0], chest[1], chest[2], &vec![None; 27], &registry)?;
+        write_record(&region, key, &chunk.into_nbt())?;
+        let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
+        world.registry = Some(registry.clone());
+        world.time = Some(crate::play::time::Time::start(
+            root, &registry, &world, None,
+        )?);
+        world.install_ground(
+            root,
+            registry.clone(),
+            settings.drop_settings,
+            settings.orb_settings,
+        )?;
+        let roster = crate::play::Roster::default();
+        world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+        let world = Arc::new(world);
+        let (view, _) = world.watch(key)?;
+        let control = world.live.control(key).unwrap();
+        control.post(crate::tick::Action::Pause).unwrap();
+        world.call(key, |_| ())?;
+        world.call(key, |_| ())?;
+        assert!(control.is_frozen());
+
+        let origin = [-6.5, 64., 8.5];
+        let commands = available(&world, Some(4), true);
+        let parse = |text: &str| commands.parse(text, origin, &registry).unwrap();
+        let summon = |text| {
+            let Command::Summon { entity, pos } = parse(text) else {
+                panic!("expected summon");
+            };
+            world.summon_command(&view, &entity, pos)
+        };
+        let pig = summon("/summon minecraft:pig")?;
+        for command in [
+            r#"/summon minecraft:zombie ~ ~ ~ {Health:12.0f}"#,
+            "/summon minecraft:tnt ~ ~ ~ {fuse:40s}",
+            "/summon minecraft:lightning_bolt",
+            "/summon minecraft:armor_stand",
+            "/summon minecraft:oak_boat ~ ~ ~ {Passengers:[{id:pig}]}",
+            "/summon minecraft:minecart",
+            "/summon minecraft:item_frame",
+            "/summon minecraft:painting ~-2 ~ ~",
+            "/summon minecraft:block_display ~ ~ ~ {block_state:{Name:stone}}",
+            r#"/summon minecraft:falling_block ~ ~ ~ {BlockState:{Name:"minecraft:sand"}}"#,
+            "/summon minecraft:fireball ~ ~ ~ {ExplosionPower:2b}",
+            "/summon minecraft:arrow",
+        ] {
+            summon(command).map_err(|error| io::Error::other(format!("{command}: {error}")))?;
+        }
+        let mut selector = "@e[type=minecraft:pig]";
+        let selector = Selector::read_entities(&mut selector, true)?;
+        let mut targets = Vec::new();
+        world.data_candidates(&selector, origin, &mut targets);
+        let pig = targets.into_iter().find(|target| target.id == pig).unwrap();
+        world.access_attributes(pig, true, |mob| {
+            mob.attributes.set(Key::MaxHealth, 24.);
+            Ok(())
+        })?;
+        assert_eq!(
+            world.access_attributes(pig, false, |mob| Ok(mob.max_health()))?,
+            24.
+        );
+        world.access_data(pig, |fields| {
+            fields.insert("Health", Tag::Float(9_f32.to_bits()));
+            Ok(())
+        })?;
+        assert_eq!(
+            world.access_attributes(pig, false, |mob| Ok(mob.health))?,
+            9.
+        );
+        world.block_data(chest, |fields| {
+            fields.insert("CustomName", Tag::String("Mounted chest".into()));
+            Ok(())
+        })?;
+        assert_eq!(
+            world.block_data(chest, |fields| Ok(fields.get("CustomName").cloned()))?,
+            Some(Tag::String("Mounted chest".into()))
+        );
+
+        let Command::Fill(fill) = parse("/fill -7 64 8 -7 64 8 minecraft:gold_block") else {
+            panic!("expected fill");
+        };
+        assert_eq!(world.fill(fill).ok(), Some(1));
+        let Command::Clone(clone) = parse("/clone -7 64 8 -7 64 8 -6 64 8") else {
+            panic!("expected clone");
+        };
+        assert_eq!(world.clone_blocks(&world, &world, *clone).ok(), Some(1));
+        let Command::FillBiome(biomes) = parse("/fillbiome -7 64 8 -7 64 8 minecraft:desert")
+        else {
+            panic!("expected fillbiome");
+        };
+        assert_eq!(world.fill_biomes(biomes).ok(), Some(1));
+        assert_eq!(
+            view.block([-6, 64, 8]),
+            Some(BlockState::new("minecraft:gold_block"))
+        );
+
+        let Command::ForceLoad(crate::commands::ForceLoad::Change { from, to, add }) =
+            parse("/forceload add -7 8")
+        else {
+            panic!("expected forceload");
+        };
+        let cell = |[x, z]: [i32; 2]| ChunkPos::new(x >> 4, z >> 4);
+        assert_eq!(
+            world.force_chunks(Force::Change {
+                min: cell(from.resolve(origin)),
+                max: cell(to.resolve(origin)),
+                add,
+            })?,
+            [key]
+        );
+        assert_eq!(world.force_chunks(Force::Query(key))?, [key]);
+        world.stop_forced_chunks()?;
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires the Canvas registry snapshot"]
     fn in_place_java_summon_custom_nbt_persists_live_mob() -> io::Result<()> {
         use crate::auxiliary::EntityChunk;
@@ -880,6 +1069,20 @@ mod tests {
         let generator = world.save.generator().unwrap();
         assert_eq!(generator.seed(), SEED);
         assert!(!generator.has_structures());
+        let origin = [0, 64, 0];
+        let biome = generator.generated_biome(origin)?;
+        let commands = crate::play::game::command::available(&world, Some(4), true);
+        let crate::commands::Command::LocateBiome { biome, origin } = commands
+            .parse(
+                &format!("/locate biome {biome}"),
+                origin.map(f64::from),
+                world.registry.as_deref().unwrap(),
+            )
+            .unwrap()
+        else {
+            panic!("expected locate biome");
+        };
+        crate::play::game::command::locate::biome::console(&world, biome, origin)?;
         let (view, columns) = world.watch(existing)?;
         assert_eq!(view.block([0, 64, 0]), Some(original.clone()));
         let loaded = columns

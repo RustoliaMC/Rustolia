@@ -145,7 +145,7 @@ impl World {
         let Some(sim) = self.mobs.get() else {
             return Ok(None);
         };
-        if !(FIRST_ID..END_ID).contains(&id) || self.copied() {
+        if !(FIRST_ID..END_ID).contains(&id) || self.staged_copy() {
             return Ok(None);
         }
         let key = {

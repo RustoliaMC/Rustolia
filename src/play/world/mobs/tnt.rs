@@ -11,7 +11,7 @@ mod saved;
 
 pub(in crate::play::world) const ID: &str = "minecraft:tnt";
 const HEIGHT: f64 = 0.98f32 as f64;
-const POWER: f32 = 4.;
+pub(super) const POWER: f32 = 4.;
 pub(super) type Groups = HashMap<ChunkPos, Vec<Primed>>;
 type Pos = [i32; 3];
 

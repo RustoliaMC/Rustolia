@@ -70,7 +70,7 @@ impl World {
         seat: &Arc<Seat>,
         target: Candidate,
     ) -> io::Result<Result<Parked, Status>> {
-        if self.copied() {
+        if self.staged_copy() {
             return Ok(Err(Status::Failed));
         }
         let simulation = self.mobs.clone();
@@ -149,7 +149,7 @@ impl World {
         vehicle: Option<Candidate>,
     ) -> io::Result<Status> {
         let center = chunk(target);
-        if self.copied()
+        if self.staged_copy()
             || !self
                 .live
                 .chunk_state(center)

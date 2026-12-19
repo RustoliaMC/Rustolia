@@ -893,7 +893,8 @@ impl Simulation {
         save: &Save,
     ) -> io::Result<Vec<Population>> {
         use crate::level::BuiltinDimension;
-        if save.is_copy() {
+        let mounted = save.in_place_java();
+        if save.is_copy() && !mounted {
             return Ok(Vec::new());
         }
         // End noise settings disable original mob generation. Structure
@@ -902,7 +903,10 @@ impl Simulation {
             .generator()
             .filter(|_| self.populate && self.dimension != BuiltinDimension::End);
         let mut plan = Vec::new();
-        for chunk in prepared.iter().filter(|c| c.editable) {
+        for chunk in prepared
+            .iter()
+            .filter(|c| c.editable && (!mounted || c.generated))
+        {
             let cell = chunk.data.pos();
             let requests = match self.dimension {
                 BuiltinDimension::Overworld => {
@@ -3452,7 +3456,7 @@ impl World {
             } else {
                 dimension.sea_level()
             },
-            populate: dedicated && !self.copied() && !self.flat(),
+            populate: dedicated && !self.staged_copy() && !self.flat(),
             clock: self
                 .time
                 .clone()

@@ -237,7 +237,7 @@ impl Batch {
 
 impl World {
     fn edit_bounds(&self, from: Pos, to: Pos) -> Result<(), FillError> {
-        if self.copied() {
+        if self.staged_copy() {
             return Err(FillError::Protected);
         }
         self.fill_bounds(from, to)
@@ -260,7 +260,7 @@ impl World {
     }
 
     pub(in crate::play) fn fill(&self, request: Fill) -> Result<usize, FillError> {
-        self.fill_bounds(request.from, request.to)?;
+        self.edit_bounds(request.from, request.to)?;
         let min: Pos = std::array::from_fn(|i| request.from[i].min(request.to[i]));
         let max: Pos = std::array::from_fn(|i| request.from[i].max(request.to[i]));
         self.edit_volume(min, max)?;

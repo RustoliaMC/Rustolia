@@ -32,7 +32,7 @@ pub(in crate::play::world) struct LootMaps {
 
 impl LootMaps {
     pub(super) fn new(world: &World, registry: &RegistrySnapshot) -> io::Result<Option<Self>> {
-        if world.copied() || world.dimension() != BuiltinDimension::Overworld {
+        if world.staged_copy() || world.dimension() != BuiltinDimension::Overworld {
             return Ok(None);
         }
         let (Some(maps), Some(generator)) = (

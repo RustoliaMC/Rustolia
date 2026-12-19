@@ -111,7 +111,7 @@ impl Simulation {
         self.publish_lightning(chunks, pos, action, false)
     }
 
-    fn publish_lightning(
+    pub(super) fn publish_lightning(
         &self,
         chunks: &Chunks,
         pos: [f64; 3],
@@ -130,7 +130,7 @@ impl Simulation {
         let loaded = chunks
             .get(&key)
             .filter(|c| c.editable && !c.copied)
-            .ok_or_else(|| invalid("lightning outside native terrain"))?;
+            .ok_or_else(|| invalid("lightning outside writable terrain"))?;
         let id = self.allocate()?;
         let mut uuid = [0; 16];
         getrandom::fill(&mut uuid).map_err(io::Error::other)?;

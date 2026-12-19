@@ -190,8 +190,7 @@ impl World {
         if self.registry.is_none() || !visible(center, key(pos)) {
             return Ok(None);
         }
-        let copied = self.save.is_copy();
-        let donor = copied && !self.in_place_java();
+        let donor = self.staged_copy();
         let protection = self.spawn_protection.clone();
         let (id, uuid) = (slot.id, slot.profile_id);
         self.call(center, move |chunks| {
@@ -199,7 +198,7 @@ impl World {
             let players = loaded.effects.recipients.get()?;
             if players.get(uuid)?.id() as i32 != id
                 || !loaded.editable
-                || loaded.copied != copied
+                || loaded.copied != donor
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
                 || !active(players, id, pos, Some(center), buffer)

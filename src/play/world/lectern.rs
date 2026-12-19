@@ -82,8 +82,7 @@ impl World {
     ) -> io::Result<Option<Lectern>> {
         let center = view.center;
         let key = ChunkPos::new(x >> 4, z >> 4);
-        let copied = self.save.is_copy();
-        let donor = copied && !self.in_place_java();
+        let donor = self.staged_copy();
         if !visible(center, key)
             || self.registry.is_none()
             || self.ground.get().is_none()
@@ -122,7 +121,7 @@ impl World {
                 return claim.respond(None);
             };
             if !loaded.editable
-                || loaded.copied != copied
+                || loaded.copied != donor
                 || loaded.writing.strong_count() != 0
                 || protection.is_some_and(|p| p.applies(pos, uuid))
             {

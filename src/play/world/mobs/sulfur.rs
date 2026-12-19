@@ -220,7 +220,7 @@ impl World {
         eye: [f64; 3],
         reach: f64,
     ) -> io::Result<Option<Item>> {
-        if self.ground.get().is_none() || self.copied() {
+        if self.ground.get().is_none() || self.staged_copy() {
             return Ok(None);
         }
         let live = self.live.clone();
@@ -272,7 +272,7 @@ impl World {
         at: [i32; 3],
         bucket: Item,
     ) -> io::Result<bool> {
-        if self.ground.get().is_none() || self.copied() || bucket.id != Item::SULFUR_BUCKET {
+        if self.ground.get().is_none() || self.staged_copy() || bucket.id != Item::SULFUR_BUCKET {
             return Ok(false);
         }
         let live = self.live.clone();
@@ -540,7 +540,7 @@ impl World {
                         ))
                 && (0..3).all(|i| (m.pose.pos[i] - eye[i]).abs() < 8.)
         };
-        if self.copied()
+        if self.staged_copy()
             || !self
                 .mob_snapshot(center)
                 .iter()

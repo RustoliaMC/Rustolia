@@ -609,9 +609,6 @@ public final class PluginLauncher extends LiveHost {
         CraftAliases.install();
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        // CraftGameRule conversion needs the same registry access as the
-        // assembled data pack, including built-in holders and item defaults.
-        org.bukkit.craftbukkit.CraftRegistry.setMinecraftRegistry(RegistryDump.load().compositeAccess());
         Throwable fatal = null;
         try (var arena = Arena.ofShared()) {
             var host = PluginProbe.launcher(arena, Path.of(args[0]));

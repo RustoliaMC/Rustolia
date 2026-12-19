@@ -20,7 +20,7 @@ impl World {
         kind: Kind,
     ) -> io::Result<Reply> {
         let key = ChunkPos::new(x >> 4, z >> 4);
-        if self.copied() || expected.pos() != key || !visible(view.center, key) {
+        if self.staged_copy() || expected.pos() != key || !visible(view.center, key) {
             return Ok(Reply::Denied);
         }
         let Ok(mut before) = expected.spawner(pos) else {

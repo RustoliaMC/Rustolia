@@ -5,7 +5,7 @@ pub(super) fn vehicle(name: &str) -> Option<&'static str> {
     Boat::for_item(name).or_else(|| Boat::cart_item(name))
 }
 
-fn int(fields: &mut Compound, key: &str, default: i32) -> io::Result<i32> {
+pub(super) fn int(fields: &mut Compound, key: &str, default: i32) -> io::Result<i32> {
     let Some(tag) = fields.remove(key) else {
         return Ok(default);
     };

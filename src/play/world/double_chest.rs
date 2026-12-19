@@ -224,7 +224,7 @@ impl World {
         pair: ChestPair,
         expected: Rolls,
     ) -> io::Result<Option<(DoubleChest, Rolls)>> {
-        if self.copied() {
+        if self.staged_copy() {
             return Ok(None);
         }
         self.edit_double(
