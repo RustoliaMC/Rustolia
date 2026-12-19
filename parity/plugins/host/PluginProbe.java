@@ -229,6 +229,7 @@ public final class PluginProbe {
         field(server, "console", dedicated);
         dedicated.server = server;
         server.activeCompatibilities = Set.of();
+        CraftMagicNumbers.INSTANCE.getCommodore().updateReroute(server.activeCompatibilities::contains);
         doCallRealMethod().when(server).getServer();
         var reloadable = new AtomicReference<>(new ReloadableServerRegistries.Holder(registries));
         doAnswer(call -> reloadable.get()).when(dedicated).reloadableRegistries();

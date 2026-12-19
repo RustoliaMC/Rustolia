@@ -12,6 +12,7 @@ import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
+import java.io.StringReader;
 import java.lang.foreign.Arena;
 import java.lang.reflect.Array;
 import java.lang.reflect.Modifier;
@@ -27,8 +28,11 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.object.ObjectContents;
@@ -143,6 +147,7 @@ public final class CanvasApiComplianceProbe {
             try (var arena = Arena.ofShared()) {
                 var host = PluginProbe.launcher(arena, library);
                 try {
+                    verifyClassConversion(Bukkit.getServer(), meta);
                     verifyEventFastPaths();
                     listen(plugin, PlayerServerFullCheckEvent.class, event -> {
                         if (event.isAllowed() && PLAYER.equals(event.getPlayerProfile().getName())) capacityChecks.incrementAndGet();
@@ -205,6 +210,44 @@ public final class CanvasApiComplianceProbe {
             if (server != null) server.shutdown();
             completed.get(30, TimeUnit.SECONDS);
             worker.join();
+        }
+    }
+
+    private static void verifyClassConversion(Server server, PluginDescriptionFile legacy) throws Exception {
+        var modern = new PluginDescriptionFile(new StringReader("""
+            name: CanvasComplianceProbe
+            version: '1'
+            main: CanvasApiComplianceProbe
+            api-version: '1.21'
+            """));
+        String path = CanvasApiComplianceProbe.class.getSimpleName() + ".class";
+        byte[] bytecode;
+        try (var resource = CanvasApiComplianceProbe.class.getResourceAsStream(path)) {
+            check(resource != null, "Missing class resource " + path);
+            bytecode = resource.readAllBytes();
+        }
+
+        var logger = Bukkit.getLogger();
+        var previousFilter = logger.getFilter();
+        var failure = new AtomicReference<LogRecord>();
+        logger.setFilter(record -> {
+            if (record.getLevel().intValue() >= Level.SEVERE.intValue() || record.getThrown() != null) {
+                failure.compareAndSet(null, record);
+            }
+            return previousFilter == null || previousFilter.isLoggable(record);
+        });
+        try {
+            for (var description : List.of(modern, legacy)) {
+                var converted = server.getUnsafe().processClass(description, path, bytecode);
+                String api = description.getAPIVersion() == null ? "legacy" : description.getAPIVersion();
+                var record = failure.get();
+                if (record != null) {
+                    throw new AssertionError("processClass for " + api + " logged " + record.getMessage(), record.getThrown());
+                }
+                check(converted != null && converted.length > 0, "processClass returned no bytes for " + api);
+            }
+        } finally {
+            logger.setFilter(previousFilter);
         }
     }
 
