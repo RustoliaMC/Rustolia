@@ -31,7 +31,7 @@ import static java.lang.foreign.ValueLayout.*;
  * Joining Rust workers before the arena closes is part of the ABI. */
 abstract class LiveHost {
     private final Thread host = Thread.currentThread();
-    private final ThreadLocal<Boolean> inEvent = ThreadLocal.withInitial(() -> false);
+    private final ThreadLocal<Boolean> inEvent = new ThreadLocal<>();
     final PaperPluginManagerImpl manager;
     final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final MethodHandle run, callbackWorld, status, consoleCommand;
@@ -167,11 +167,25 @@ abstract class LiveHost {
         }
     }
 
+    // Save the enclosing callback state for reentrant calls. An explicit false
+    // keeps a connection callback asynchronous even inside another scope.
+    final Boolean enterEvent(boolean synchronous) {
+        var previous = inEvent.get();
+        inEvent.set(synchronous);
+        return previous;
+    }
+
+    final void leaveEvent(Boolean previous) {
+        if (previous == null) inEvent.remove();
+        else inEvent.set(previous);
+    }
+
     boolean isPrimaryThread() {
-        return Thread.currentThread() == host || inEvent.get() || GrowthEvents.active() || FireEvents.active() || PortalCreation.active()
+        var synchronous = inEvent.get();
+        if (synchronous != null) return synchronous;
+        return Thread.currentThread() == host || GrowthEvents.active() || FireEvents.active() || PortalCreation.active()
             || AnimalEvents.current.get() != null || LaunchEvents.current.get() != null || CloudEvents.current.get() != null
-            || scheduler.isDispatching() || scheduler.isGlobal() || PlayerTeleports.completing() || MobDeathEvents.isDispatching()
-            || (commands != null && commands.active());
+            || scheduler.isDispatching() || scheduler.isGlobal() || PlayerTeleports.completing() || MobDeathEvents.isDispatching();
     }
 
     // The native frame binds this callback to its scheduler. Use that
@@ -225,6 +239,7 @@ abstract class LiveHost {
 
     private int player(long nameHi, long nameLo, long uuidHi, long uuidLo, int id, int x, int z, int kind) {
         if (!scheduler.enter()) return 0;
+        var previousEvent = enterEvent(true);
         try {
             // UUID lookup binds this login to its native entity handle before
             // the first ownership check, including during the join callback.
@@ -233,7 +248,6 @@ abstract class LiveHost {
                 || scheduler.findEntity(uuid) != id || !scheduler.ownsEntity(id)) {
                 throw new IllegalStateException("Unexpected player lifecycle owner");
             }
-            inEvent.set(true);
             if (kind == 4 || kind == 5) {
                 onPlayerSave(id, kind == 5);
                 return 0;
@@ -251,7 +265,7 @@ abstract class LiveHost {
             failure.compareAndSet(null, ex);
             return -1;
         } finally {
-            inEvent.remove();
+            leaveEvent(previousEvent);
             scheduler.leave();
         }
     }
@@ -264,6 +278,7 @@ abstract class LiveHost {
 
     private int login(int id, int x, int z, int initial, int length) {
         boolean entered = false;
+        var previousEvent = enterEvent(id != 0);
         try {
             var input = ByteBuffer.allocate(Math.ceilDiv(length, Long.BYTES) * Long.BYTES);
             for (int offset = 0; offset < length; offset += Long.BYTES) {
@@ -309,7 +324,6 @@ abstract class LiveHost {
                     || scheduler.findEntity(uuid) != id || !scheduler.ownsEntity(id)) {
                     throw new IllegalStateException("Unexpected login owner");
                 }
-                inEvent.set(true);
                 var player = commands.admission.loginPlayer(id, profile, remote, virtualHost, world);
                 var event = new PlayerLoginEvent(player, hostAndPort, address, remote);
                 event.disallow(original, message);
@@ -325,24 +339,28 @@ abstract class LiveHost {
             failure.compareAndSet(null, error);
             return -1;
         } finally {
+            leaveEvent(previousEvent);
             if (entered) {
-                inEvent.remove();
                 scheduler.leave();
             }
         }
     }
 
     private int finishSession() {
+        var previousEvent = enterEvent(true);
         try {
             onStopped();
             return 0;
         } catch (Throwable ex) {
             failure.compareAndSet(null, ex);
             return -1;
+        } finally {
+            leaveEvent(previousEvent);
         }
     }
 
     private int visit(int port) {
+        var previousEvent = enterEvent(true);
         try {
             if (commands != null && (int) installLogin.invokeExact(loginEvents) != 1) {
                 throw new IllegalStateException("Could not register login events");
@@ -352,6 +370,8 @@ abstract class LiveHost {
         } catch (Throwable ex) {
             failure.compareAndSet(null, ex);
             return -1;
+        } finally {
+            leaveEvent(previousEvent);
         }
     }
 
@@ -359,19 +379,19 @@ abstract class LiveHost {
                          int x, int y, int z, int old, int next,
                          int ax, int ay, int az, int hand, int item, int count) {
         if (!scheduler.enter()) return 1;
+        var previousEvent = enterEvent(true);
         try {
             int id = scheduler.findEntity(new UUID(uuidHi, uuidLo));
             if (Thread.currentThread() == host || id < 0 || !scheduler.ownsEntity(id)
                 || !owns(worlds.player(id), x >> 4, z >> 4)) {
                 throw new IllegalStateException("Unexpected live region owner");
             }
-            inEvent.set(true);
             return onEdit(nameHi, nameLo, uuidHi, uuidLo, x, y, z, old, next, ax, ay, az, hand, item, count);
         } catch (Throwable ex) {
             failure.compareAndSet(null, ex);
             return -1;
         } finally {
-            inEvent.remove();
+            leaveEvent(previousEvent);
             scheduler.leave();
         }
     }
@@ -379,12 +399,12 @@ abstract class LiveHost {
     private long bucket(int id, int x, int y, int z, int ax, int ay, int az,
                         int face, int hand, int held, int result) {
         if (!scheduler.enter()) return -1;
+        var previousEvent = enterEvent(true);
         try {
             var player = onlinePlayers().stream().filter(p -> p.getEntityId() == id).findFirst().orElse(null);
             if (player == null || !ownsEntity(player)) return -1;
             var world = player.getWorld();
             if (!owns(world, x >> 4, z >> 4) || !owns(world, ax >> 4, az >> 4)) return -1;
-            inEvent.set(true);
             var target = world.getBlockAt(x, y, z);
             var clicked = x == ax && y == ay && z == az ? target : world.getBlockAt(ax, ay, az);
             return BucketEvents.dispatch(manager, player, target, clicked, face, hand, held, result);
@@ -392,14 +412,14 @@ abstract class LiveHost {
             failure.compareAndSet(null, ex);
             return -1;
         } finally {
-            inEvent.remove();
+            leaveEvent(previousEvent);
             scheduler.leave();
         }
     }
 
     // The command exchange carries these owner callbacks without a sender.
     String environment(int action, byte[] data, int length) {
-        inEvent.set(true);
+        var previousEvent = enterEvent(true);
         try {
             return switch (action) {
                 case 117 -> StructureEvents.locate(this, data, length);
@@ -477,18 +497,18 @@ abstract class LiveHost {
                 default -> throw new IllegalArgumentException("Unknown environment event " + action);
             };
         } finally {
-            inEvent.remove();
+            leaveEvent(previousEvent);
         }
     }
 
     private int signal(int x, int y, int z, int old, int proposed) {
         if (!scheduler.enter()) return old;
+        var previousEvent = enterEvent(true);
         try {
             var world = captured(this).world;
             if (Thread.currentThread() == host || !owns(world, x >> 4, z >> 4)) {
                 throw new IllegalStateException("Unexpected redstone owner");
             }
-            inEvent.set(true);
             var event = new BlockRedstoneEvent(world.getBlockAt(x, y, z), old, proposed);
             manager.callEvent(event);
             return event.getNewCurrent();
@@ -496,7 +516,7 @@ abstract class LiveHost {
             failure.compareAndSet(null, ex);
             return old;
         } finally {
-            inEvent.remove();
+            leaveEvent(previousEvent);
             scheduler.leave();
         }
     }

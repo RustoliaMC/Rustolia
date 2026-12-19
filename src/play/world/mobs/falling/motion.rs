@@ -83,13 +83,13 @@ impl Falling {
         let start = self.pose.pos;
         let body = self.body();
         let [x, from, z] = self.block_pos();
-        let mut speed = self.pose.motion;
-        speed[1] -= 0.04;
+        let mut speed = crate::drops::motion::bounded_motion(self.pose.motion);
+        speed[1] = (speed[1] - 0.04).max(-crate::drops::motion::MAX_COMPONENT);
         if move_guard::blocked(sim.guard_velocity(), start, speed, |min, max| {
             live.owns_area(min, max)
         }) {
             self.pose.motion = [0.; 3];
-            self.ticks += 1;
+            self.ticks = self.ticks.saturating_add(1);
             return Ok(Some(None));
         }
         let sweep = body.swept(speed);
@@ -125,7 +125,7 @@ impl Falling {
         );
         let movement = crate::physics::collide(body, speed, &shapes);
         let dy = movement[1];
-        self.ticks += 1;
+        self.ticks = self.ticks.saturating_add(1);
         self.precise = movement != speed;
         self.pose.motion = std::array::from_fn(|i| {
             if movement[i] == speed[i] {

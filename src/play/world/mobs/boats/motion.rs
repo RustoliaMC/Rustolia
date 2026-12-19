@@ -100,7 +100,7 @@ impl Water<'_> {
             }
         }
         if count > 0 && total > 0. {
-            Ok(Status::Land(total / count as f32))
+            Ok(Status::Land((total / count as f32).min(1.)))
         } else {
             Ok(Status::Air)
         }
@@ -136,6 +136,7 @@ impl Boat {
         if right {
             self.turn += 1.;
         }
+        self.turn = self.turn.clamp(-180., 180.);
         self.pose.rotation[0] += self.turn;
         let mut acceleration = 0f32;
         if right != left && !up && !down {
@@ -265,6 +266,7 @@ impl Boat {
             self.paddles = [false; 2];
         }
         let body = self.body();
+        self.pose.motion = crate::drops::motion::bounded_motion(self.pose.motion);
         let movement = self.pose.motion;
         if move_guard::reset(sim.guard_velocity(), &mut self.pose, |min, max| {
             live.owns_area(min, max)

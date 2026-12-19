@@ -25,7 +25,7 @@ fn cell(pos: Point) -> Pos {
 }
 
 fn neighbor(pos: Pos, direction: u8) -> Pos {
-    std::array::from_fn(|i| pos[i] + OFFSETS[direction as usize][i])
+    std::array::from_fn(|i| pos[i].saturating_add(OFFSETS[direction as usize][i]))
 }
 
 fn inflate(bounds: CollisionBox, amount: f64) -> CollisionBox {
@@ -36,9 +36,11 @@ fn inflate(bounds: CollisionBox, amount: f64) -> CollisionBox {
 }
 
 fn rotate(previous: f32, target: f32) -> f32 {
-    let turns = (f64::from((target - previous) / 360.) + 0.5).floor() as f32;
+    let target_delta = target - previous;
+    let turns = (f64::from(target_delta / 360.) + 0.5).floor() as f32;
     let from = previous + turns * 360.;
-    from + 0.5 * (target - from)
+    let angle = from + 0.5 * (target - from);
+    if angle.is_finite() { angle } else { target }
 }
 
 // Entity.canStandOnFace(UP) uses the collision face. Support masks can
@@ -137,7 +139,7 @@ impl Bullet {
                     .and_then(|id| registry.block_metadata(id))
                     .is_some_and(|m| m.is_air)
             };
-            let avoid = avoid.map(|d| AXIS[d as usize]);
+            let avoid = avoid.and_then(|d| AXIS.get(usize::from(d)).copied());
             let mut choices = [0u8; 3];
             let mut len = 0usize;
             for (axis, negative) in [4u8, 0, 2].into_iter().enumerate() {
@@ -166,7 +168,7 @@ impl Bullet {
         }
         let vector: Point = std::array::from_fn(|i| aim[i] - origin[i]);
         let len = vector.into_iter().map(|n| n * n).sum::<f64>().sqrt();
-        self.delta = if len == 0. {
+        self.delta = if !len.is_finite() || len <= f64::EPSILON {
             [0.; 3]
         } else {
             vector.map(|v| v / len * 0.15)
@@ -182,16 +184,21 @@ impl Bullet {
         target: Option<&Target>,
         bodies: impl Iterator<Item = (i32, CollisionBox)>,
     ) -> Option<Contact> {
+        self.pose.motion = crate::drops::motion::bounded_motion(self.pose.motion);
+        self.pose.validate().ok()?;
         let start = self.pose.pos;
         let previous = inflate(self.body().swept(self.pose.motion), 1.);
         if target.is_some() {
-            self.delta = self.delta.map(|n| (n * 1.025).clamp(-1., 1.));
+            self.delta = self
+                .delta
+                .map(|n| (crate::drops::motion::finite_or_zero(n) * 1.025).clamp(-1., 1.));
             for (v, want) in self.pose.motion.iter_mut().zip(self.delta) {
                 *v += (want - *v) * 0.2;
             }
         } else {
             self.pose.motion[1] -= 0.04;
         }
+        self.pose.motion = crate::drops::motion::bounded_motion(self.pose.motion);
         let motion = self.pose.motion;
         let end = std::array::from_fn(|i| start[i] + motion[i]);
         let block_hit = clip_path(registry, start, end, read)?;
@@ -224,7 +231,12 @@ impl Bullet {
         }
         self.left_owner |= !near_owner;
         // The server sets the full movement endpoint before handling a hit.
-        self.pose.pos = end;
+        let next = EntityPose {
+            pos: end,
+            ..self.pose
+        };
+        next.validate().ok()?;
+        self.pose = next;
         Some(contact)
     }
 
@@ -253,9 +265,10 @@ impl Bullet {
                     self.select(self.direction, target, registry, chunks);
                 }
             }
-            if let Some(dir) = self.direction {
+            if let Some(dir) = self.direction
+                && let Some(&axis) = AXIS.get(usize::from(dir))
+            {
                 let pos = cell(self.pose.pos);
-                let axis = AXIS[dir as usize];
                 if block(registry, chunks, neighbor(pos, dir))
                     .is_some_and(|id| solid_top(registry, id))
                     || pos[axis] == cell(target.pos)[axis]

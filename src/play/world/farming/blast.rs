@@ -8,6 +8,8 @@ use crate::random::RandomSource;
 
 pub(super) mod containers;
 
+pub(in crate::play::world) const MAX_RADIUS: f32 = 16.;
+
 /// Respawn blocks and crystals use BLOCK. Creepers instead use MOB,
 /// whose block phase depends on mobGriefing and mobExplosionDropDecay.
 #[derive(Clone, Copy)]
@@ -219,6 +221,9 @@ fn affected(
                     });
                 }
                 let (mut loss, destroyable) = patch.registry.chunk_metadata(state)?.blast?;
+                if !loss.is_finite() || loss < 0. {
+                    return None;
+                }
                 if matches!(source, BlastSource::Fireball { shot, .. } if shot.wither == Some(true))
                     && !patch.registry.is_air(state)
                     && !patch
@@ -389,7 +394,9 @@ fn targets(
                 BlastSource::Fireball { shot, .. } => {
                     (shot.id, shot.uuid, false, shot.owner, None, None)
                 }
-                _ => unreachable!(),
+                BlastSource::Pillar | BlastSource::Block { .. } | BlastSource::Plugin { .. } => {
+                    return None;
+                }
             };
             hook(crate::play::events::EntityExplodeEvent {
                 fireball: match source {
@@ -511,6 +518,16 @@ fn run_explosion(
     center: [f64; 3],
     source: BlastSource,
 ) -> io::Result<bool> {
+    if !(0.0..=MAX_RADIUS).contains(&source.power())
+        || (crate::auxiliary::EntityPose {
+            pos: center,
+            ..Default::default()
+        })
+        .validate()
+        .is_err()
+    {
+        return Ok(false);
+    }
     if matches!(source, BlastSource::Plugin { terrain: true, .. })
         && sim.clock.rules().block_drops
         && sim.loot.is_none()
@@ -637,20 +654,20 @@ fn run_explosion(
             }
             continue;
         }
-        if !patch.terrain[&cell(pos)].bed_space(pos) {
+        let Some(terrain) = patch
+            .terrain
+            .get(&cell(pos))
+            .filter(|data| data.bed_space(pos))
+        else {
             continue;
-        }
+        };
         if *state.name() == mobs::tnt::ID {
             // TntBlock.wasExploded shortens the fuse without the usual
             // ignition sound. A cancelled prime leaves the block intact.
             let primed = if rules.tnt_explodes {
                 let (cause, owner) = source.prime_source(center);
                 if sim
-                    .tnt_event(
-                        &patch.terrain[&cell(pos)],
-                        pos,
-                        crate::play::TntAction::Explosion(cause),
-                    )
+                    .tnt_event(terrain, pos, crate::play::TntAction::Explosion(cause))
                     .is_none()
                 {
                     continue;
@@ -673,7 +690,11 @@ fn run_explosion(
             bed.matches(other, &patch.block(other)?).then_some(other)
         });
         if partner.is_some_and(|p| {
-            !patch.terrain[&cell(p)].bed_space(p) || patch.writing.contains(&cell(p))
+            !patch
+                .terrain
+                .get(&cell(p))
+                .is_some_and(|data| data.bed_space(p))
+                || patch.writing.contains(&cell(p))
         }) {
             continue;
         }

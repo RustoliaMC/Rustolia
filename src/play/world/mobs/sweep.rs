@@ -57,7 +57,7 @@ impl Sweep {
                     continue;
                 }
                 let delta: [f64; 3] = std::array::from_fn(|i| source.pose.pos[i] - self.origin[i]);
-                if delta.iter().map(|v| v * v).sum::<f64>() >= 9. {
+                if !(0.0..9.).contains(&delta.iter().map(|v| v * v).sum::<f64>()) {
                     continue;
                 }
                 if let Some(team) = allied
@@ -89,7 +89,8 @@ impl Sweep {
                     vy
                 };
                 if !matches!(mob.kind, Kind::Shulker | Kind::IronGolem) {
-                    mob.pose.motion = [vx * 0.5 + x, y, vz * 0.5 + z];
+                    mob.pose.motion = [vx * 0.5, y, vz * 0.5];
+                    crate::drops::motion::push(&mut mob.pose.motion, [x, 0., z]);
                 }
                 impacts.push(Impact {
                     pos,
@@ -103,16 +104,26 @@ impl Sweep {
 }
 
 pub(super) fn push(mob: &mut Mob, [mut x, mut z]: [f64; 2]) -> [f64; 2] {
-    if x * x + z * z < f64::from(1e-5f32) {
+    let threshold = f64::from(1e-5f32);
+    if !x.is_finite() || !z.is_finite() || x * x + z * z < threshold {
         let mut random = mob.brain.rng();
-        while x * x + z * z < f64::from(1e-5f32) {
+        for _ in 0..32 {
             x = (random.next_double() - random.next_double()) * 0.01;
             z = (random.next_double() - random.next_double()) * 0.01;
+            if x * x + z * z >= threshold {
+                break;
+            }
         }
         mob.brain.random = random.state().seed;
+        if x * x + z * z < threshold {
+            return [f64::from(0.4f32), 0.];
+        }
     }
-    let scale = f64::from(0.4f32) / x.hypot(z);
-    [x * scale, z * scale]
+    let length = x.hypot(z);
+    [
+        x / length * f64::from(0.4f32),
+        z / length * f64::from(0.4f32),
+    ]
 }
 
 #[test]

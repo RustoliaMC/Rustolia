@@ -73,7 +73,7 @@ impl Boat {
             // The largest accepted player interaction range is eight blocks,
             // plus the cart's half diagonal.
             if !(0..=MAX).contains(&engine.fuel)
-                || !(0.0..=81.).contains(&dot(engine.push, engine.push))
+                || !(0.0..=81. + 1e-12).contains(&dot(engine.push, engine.push))
             {
                 return Err(invalid("invalid furnace minecart engine"));
             }
@@ -94,8 +94,16 @@ impl Boat {
             else {
                 return Err(invalid("incomplete furnace minecart engine"));
             };
-            engine.fuel = fuel;
-            engine.push = [f64::from_bits(x), 0., f64::from_bits(z)];
+            engine.fuel = fuel.clamp(0, MAX);
+            let [x, z] = [x, z].map(f64::from_bits);
+            let length = x.hypot(z);
+            engine.push = if !length.is_finite() {
+                [0.; 3]
+            } else if length > 9. {
+                [x / length * 9., 0., z / length * 9.]
+            } else {
+                [x, 0., z]
+            };
         }
         Ok(())
     }

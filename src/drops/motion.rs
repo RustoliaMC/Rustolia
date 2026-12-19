@@ -8,7 +8,7 @@ use crate::registry::{BlockMetadata, BlockState, CollisionBox, RegistrySnapshot}
 use std::io;
 
 const DRAG: f32 = 0.98;
-pub(super) const MAX_COMPONENT: f64 = 16.;
+pub(crate) const MAX_COMPONENT: f64 = 16.;
 
 type Cell = [i32; 3];
 fn cell(pos: [f64; 3]) -> Cell {
@@ -90,6 +90,15 @@ impl<'a, F: FnMut(i32, i32, i32) -> Option<u32>> Blocks<'a, F> {
         sweep: CollisionBox,
         extra: impl Fn(&BlockState, Cell) -> Option<CollisionBox>,
     ) -> io::Result<Vec<CollisionBox>> {
+        let indexable = f64::from(i32::MIN + 1)..=f64::from(i32::MAX - 1);
+        if !sweep
+            .min
+            .into_iter()
+            .chain(sweep.max)
+            .all(|v| indexable.contains(&v))
+        {
+            return Err(invalid("collision sweep outside block coordinate range"));
+        }
         let [x0, y0, z0] = cell(sweep.min);
         let [x1, y1, z1] = cell(sweep.max);
         let mut found = Vec::new();
@@ -211,7 +220,7 @@ impl<'a, F: FnMut(i32, i32, i32) -> Option<u32>> Blocks<'a, F> {
         seed: i64,
         lids: &Lids,
     ) -> io::Result<(EntityPose, bool, bool, bool)> {
-        let mut delta = pose.motion;
+        let mut delta = bounded_motion(pose.motion);
         let obstacles = self.lid_obstacles(body.swept(delta), lids)?;
         let embedded = obstacles.iter().any(|obstacle| body.intersects(obstacle));
         let movement = if embedded {
@@ -297,17 +306,39 @@ impl<'a, F: FnMut(i32, i32, i32) -> Option<u32>> Blocks<'a, F> {
         if pose.grounded && delta[1] < 0. {
             delta[1] *= -0.5;
         }
-        pose.motion = delta;
+        pose.motion = bounded_motion(delta);
         pose.validate()?;
         Ok((pose, bounced, horizontal, vertical))
     }
 }
 
+pub(crate) fn finite_or_zero(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0. }
+}
+
+pub(crate) fn bounded_motion(motion: [f64; 3]) -> [f64; 3] {
+    motion.map(|v| finite_or_zero(v).clamp(-MAX_COMPONENT, MAX_COMPONENT))
+}
+
 /// Keep a stack of impulses within the existing collision sweep budget.
 pub(crate) fn push(motion: &mut [f64; 3], impulse: [f64; 3]) {
     for (axis, delta) in motion.iter_mut().zip(impulse) {
-        *axis = (*axis + delta).clamp(-MAX_COMPONENT, MAX_COMPONENT);
+        // Reject invalid operands individually. A finite sum that overflows
+        // still has a direction and saturates at the movement limit.
+        *axis =
+            (finite_or_zero(*axis) + finite_or_zero(delta)).clamp(-MAX_COMPONENT, MAX_COMPONENT);
     }
+}
+
+#[test]
+fn stacked_impulses_saturate_and_invalid_components_are_ignored() {
+    let mut motion = [f64::NAN, f64::MAX, f64::NEG_INFINITY];
+    push(&mut motion, [f64::from_bits(1), f64::MAX, f64::INFINITY]);
+    assert_eq!(motion, [f64::from_bits(1), MAX_COMPONENT, 0.]);
+    for _ in 0..50 {
+        push(&mut motion, [1., f64::NAN, -1.]);
+    }
+    assert_eq!(motion, [MAX_COMPONENT, MAX_COMPONENT, -MAX_COMPONENT]);
 }
 
 impl GroundItem {
@@ -390,9 +421,8 @@ impl GroundItem {
         }
         // Reject unbounded caller-supplied velocity before enumerating the
         // swept volume. Entity.load already zeroes components larger than 10.
-        if self.motion().into_iter().any(|n| n.abs() > MAX_COMPONENT) {
-            return Err(invalid("item movement exceeds the region collision budget"));
-        }
+        self.pose.motion = bounded_motion(self.pose.motion);
+        self.pose.validate()?;
         let mut blocks = Blocks { registry, block };
         if !lids.pushes.is_empty() {
             let body = self.bounds();

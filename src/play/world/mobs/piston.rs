@@ -6,8 +6,8 @@ use crate::play::world::PistonSweep;
 use crate::registry::CollisionBox;
 
 impl PistonSweep {
-    fn axis(&self) -> usize {
-        [1, 1, 2, 2, 0, 0][self.movement]
+    fn axis(&self) -> Option<usize> {
+        [1, 1, 2, 2, 0, 0].get(self.movement).copied()
     }
 
     fn sign(&self) -> f64 {
@@ -31,8 +31,11 @@ impl PistonSweep {
         if !self.slime {
             return false;
         }
+        let Some(axis) = self.axis() else {
+            return false;
+        };
         let mut back = [0.; 3];
-        back[self.axis()] = -self.sign();
+        back[axis] = -self.sign();
         if !self
             .strips
             .iter()
@@ -40,7 +43,7 @@ impl PistonSweep {
         {
             return false;
         }
-        motion[self.axis()] = self.sign();
+        motion[axis] = self.sign();
         true
     }
 
@@ -51,11 +54,13 @@ impl PistonSweep {
         totals: &mut [f64; 3],
         mut collide: impl FnMut(CollisionBox, [f64; 3]) -> io::Result<CollisionBox>,
     ) -> io::Result<()> {
-        let axis = self.axis();
+        let Some(axis) = self.axis() else {
+            return Ok(());
+        };
         let sign = self.sign();
         let mut push = |body, amount: f64| {
             // Charge requested motion, not the distance left after collision.
-            let previous = totals[axis];
+            let previous = crate::drops::motion::finite_or_zero(totals[axis]).clamp(-0.51, 0.51);
             let total = (previous + amount).clamp(-0.51, 0.51);
             totals[axis] = total;
             if (total - previous).abs() <= f64::from(1.0e-5f32) {
@@ -131,7 +136,7 @@ impl Simulation {
     ) {
         let [x, _, z] = sweep.pos;
         let source = ChunkPos::new(x >> 4, z >> 4);
-        if !live.owns(source) {
+        if sweep.axis().is_none() || !live.owns(source) {
             return;
         }
         self.players.piston_push(live, source, sweep);

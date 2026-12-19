@@ -50,8 +50,6 @@ import static org.mockito.Mockito.*;
 /** Synchronous command and event dispatch. Callback decisions and client packets
  * have independent return paths. */
 final class CommandBridge {
-    private final ThreadLocal<Player> sender = new ThreadLocal<>();
-
     private final LiveHost host;
     private final SimpleCommandMap map;
     private final Set<Command> builtinCommands;
@@ -182,18 +180,23 @@ final class CommandBridge {
         int packed = proposed == null ? 0 : proposed.getAmplifier()
             | (proposed.isAmbient() ? 256 : 0) | (proposed.hasParticles() ? 512 : 0) | (proposed.hasIcon() ? 1024 : 0);
         return host.api.editPlayerEffect(id, edit, type, duration, packed, (effectId, flags) -> {
-            var action = switch (flags & 3) {
-                case 0 -> EntityPotionEffectEvent.Action.ADDED;
-                case 1 -> EntityPotionEffectEvent.Action.CHANGED;
-                case 2 -> EntityPotionEffectEvent.Action.REMOVED;
-                case 3 -> EntityPotionEffectEvent.Action.CLEARED;
-                default -> throw new AssertionError(flags);
-            };
-            var old = potionEffects(id, effectId).get(effectId);
-            var event = new EntityPotionEffectEvent(player, old, proposed, null,
-                EntityPotionEffectEvent.Cause.PLUGIN, action, (flags & 4) != 0);
-            host.manager.callEvent(event);
-            return event.isCancelled() ? -1 : event.isOverride() ? 1 : 0;
+            var previousEvent = host.enterEvent(true);
+            try {
+                var action = switch (flags & 3) {
+                    case 0 -> EntityPotionEffectEvent.Action.ADDED;
+                    case 1 -> EntityPotionEffectEvent.Action.CHANGED;
+                    case 2 -> EntityPotionEffectEvent.Action.REMOVED;
+                    case 3 -> EntityPotionEffectEvent.Action.CLEARED;
+                    default -> throw new AssertionError(flags);
+                };
+                var old = potionEffects(id, effectId).get(effectId);
+                var event = new EntityPotionEffectEvent(player, old, proposed, null,
+                    EntityPotionEffectEvent.Cause.PLUGIN, action, (flags & 4) != 0);
+                host.manager.callEvent(event);
+                return event.isCancelled() ? -1 : event.isOverride() ? 1 : 0;
+            } finally {
+                host.leaveEvent(previousEvent);
+            }
         });
     }
 
@@ -247,11 +250,16 @@ final class CommandBridge {
         Preconditions.checkArgument(Double.isFinite(amount), "Damage must be finite");
         int id = player.getEntityId();
         host.api.checkPlayerOwner(id);
-        var event = fireDamage(host.manager, player, amount, source);
-        double damage = event.getFinalDamage();
-        if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
-            && host.api.damagePlayer(id, damage, source == null ? 0 : source.getEntityId())) {
-            player.setLastDamageCause(event);
+        var previousEvent = host.enterEvent(true);
+        try {
+            var event = fireDamage(host.manager, player, amount, source);
+            double damage = event.getFinalDamage();
+            if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0
+                && host.api.damagePlayer(id, damage, source == null ? 0 : source.getEntityId())) {
+                player.setLastDamageCause(event);
+            }
+        } finally {
+            host.leaveEvent(previousEvent);
         }
     }
 
@@ -268,14 +276,19 @@ final class CommandBridge {
             Preconditions.checkArgument(velocity != null, "velocity");
             velocity.checkFinite();
             host.api.checkPlayerOwner(id);
-            var event = new PlayerVelocityEvent(player, velocity.clone());
-            host.manager.callEvent(event);
-            if (!event.isCancelled()) {
-                var applied = event.getVelocity();
-                applied.checkFinite();
-                host.api.setPlayerVelocity(id, applied.getX(), applied.getY(), applied.getZ());
+            var previousEvent = host.enterEvent(true);
+            try {
+                var event = new PlayerVelocityEvent(player, velocity.clone());
+                host.manager.callEvent(event);
+                if (!event.isCancelled()) {
+                    var applied = event.getVelocity();
+                    applied.checkFinite();
+                    host.api.setPlayerVelocity(id, applied.getX(), applied.getY(), applied.getZ());
+                }
+                return null;
+            } finally {
+                host.leaveEvent(previousEvent);
             }
-            return null;
         }).when(player).setVelocity(nullable(Vector.class));
         doAnswer(call -> {
             host.api.swingPlayer(id, false);
@@ -417,10 +430,6 @@ final class CommandBridge {
         doCallRealMethod().when(player).sendMessage(any(ChatMessageType.class), any(BaseComponent[].class));
     }
 
-    boolean active() {
-        return sender.get() != null;
-    }
-
     boolean dispatchCommand(CommandSender rawSender, String commandLine) {
         Preconditions.checkArgument(rawSender != null, "sender cannot be null");
         Preconditions.checkArgument(commandLine != null, "commandLine cannot be null");
@@ -435,7 +444,13 @@ final class CommandBridge {
         String body = StringUtils.normalizeSpace(commandLine.trim());
         if (body.startsWith("/")) body = body.substring(1).trim();
         var command = registeredCommand(body);
-        return command != null && execute(rawSender, body, command);
+        if (command == null) return false;
+        var previousEvent = host.enterEvent(true);
+        try {
+            return execute(rawSender, body, command);
+        } finally {
+            host.leaveEvent(previousEvent);
+        }
     }
 
     private Command registeredCommand(String body) {
@@ -476,7 +491,6 @@ final class CommandBridge {
     }
 
     private void control(Player player, int action, String input) throws Throwable {
-        sender.set(player);
         if (action == 5) {
             var event = new org.bukkit.event.player.PlayerCommandPreprocessEvent(player, input,
                 new java.util.LinkedHashSet<>(host.onlinePlayers()));
@@ -534,7 +548,9 @@ final class CommandBridge {
 
     private int dispatch(int id, int action, int length) {
         if (!host.scheduler.enter()) return 0;
-        var previousSender = sender.get();
+        // Chat shares only the bounded byte exchange. Never promote its
+        // connection worker to a command sender or a primary tick thread.
+        var previousEvent = host.enterEvent(action != 4);
         try {
             if (action == MobDeathEvents.ACTION) {
                 if (id != -1 || length < 36 || length > PluginMenus.LIMIT) return 0;
@@ -544,7 +560,6 @@ final class CommandBridge {
                 if (length < Integer.BYTES || length > PluginMenus.LIMIT) return 0;
                 var player = host.onlinePlayers().stream().filter(p -> p.getEntityId() == id).findFirst().orElse(null);
                 if (player == null || !host.ownsEntity(player)) return 0;
-                sender.set(player);
                 return writeBinaryReply(menus.dispatch(player, action, rawInput(length), length));
             }
             if (action >= 234 && action <= 238) {
@@ -970,35 +985,30 @@ final class CommandBridge {
             if (action == 175 || action == 176) {
                 if (id < -1 || length <= 101 || length > 256 * 1024 || action == 176 && id != -1) return 0;
                 var shooter = player != null && host.ownsEntity(player) ? player : null;
-                if (shooter != null) sender.set(shooter);
                 line(RocketEvents.dispatch(host, shooter, action, rawInput(length), length));
                 return 1;
             }
             if (action == 202) {
                 if (length < 25 || length > HopperEvents.MAX_BYTES || id < -1
                     || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
-                if (player != null) sender.set(player);
                 line(PlateEvents.geyser(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 198) {
                 if (length < 104 || length > HopperEvents.MAX_BYTES || id < -1
                     || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
-                if (player != null) sender.set(player);
                 line(DecorationEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 204) {
                 if (length < 13 || length > TntEvents.BLAST_HEADER + 2048 * 12
                     || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
-                if (player != null) sender.set(player);
                 line(TntEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 170 || action == 192 || action == 199 || action == 205 || action == 226) {
                 if (id < -1 || !LaunchEvents.validLength(length)) return 0;
                 var shooter = player != null && host.ownsEntity(player) ? player : null;
-                if (shooter != null) sender.set(shooter);
                 var data = rawInput(length);
                 int size = length - 1;
                 line(switch (data[size]) {
@@ -1024,8 +1034,6 @@ final class CommandBridge {
                 return 1;
             }
             if (player == null) return 0;
-            // Chat shares only the bounded byte exchange. Never promote its
-            // connection worker to a command sender or a primary tick thread.
             if (action == 4) {
                 for (var delivery : ChatEvents.dispatch(host, player, input(length))) {
                     line(Integer.toString(delivery.recipient()));
@@ -1036,38 +1044,32 @@ final class CommandBridge {
             if (action == 206) {
                 if (!host.ownsEntity(player) || length < 5 + Integer.BYTES + MobSnapshot.LENGTH
                     || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(NameEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 229) {
                 if (!host.ownsEntity(player) || length <= 7 + MobSnapshot.LENGTH || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(MobSnapshot.shear(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 228) {
                 if (!host.ownsEntity(player) || length != 18) return 0;
-                sender.set(player);
                 packs.status(player, rawInput(length));
                 line("allow");
                 return 1;
             }
             if (action == 224 || action == 225) {
                 if (!host.ownsEntity(player) || length < 6 || length > 256 * 1024) return 0;
-                sender.set(player);
                 line(channels.dispatch(player, action, rawInput(length), length) ? "allow" : "cancel");
                 return 1;
             }
             if (action == 222) {
                 if (!host.ownsEntity(player) || length < 6 || length > 2 * (5 + MobSnapshot.LENGTH)) return 0;
-                sender.set(player);
                 line(SpectatorEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 220) {
                 if (!host.ownsEntity(player) || length < 4 || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(disconnects.dispatch(player, rawInput(length), length));
                 return 1;
             }
@@ -1075,70 +1077,59 @@ final class CommandBridge {
                 if (!host.ownsEntity(player) || length != 1) return 0;
                 int hand = Byte.toUnsignedInt(rawInput(length)[0]);
                 if (hand > 2) return 0;
-                sender.set(player);
                 line(MobSnapshot.resurrect(host, player, hand));
                 return 1;
             }
             if (action == 212) {
                 if (!host.ownsEntity(player) || length <= 1 || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(ItemChanges.editBook(host.manager, player, rawInput(length), length));
                 return 1;
             }
             if (action == 223) {
                 if (!host.ownsEntity(player) || length <= 29 || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(InteractEvents.placement(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 210) {
                 if (!host.ownsEntity(player) || length <= 4 || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(InteractEvents.stopUsing(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 207) {
                 if (!host.ownsEntity(player) || length <= 1 || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(InteractEvents.air(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 208) {
                 if (!host.ownsEntity(player) || length != 12) return 0;
-                sender.set(player);
                 line(AnimalEvents.phantom(host, player, rawInput(length)));
                 return 1;
             }
             if (action == 194 || action == 195) {
                 if (!host.ownsEntity(player) || length <= (action == 194 ? 96 : 22)
                     || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(action == 194 ? CushionEvents.dispatch(host, player, rawInput(length), length)
                     : PickEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 187) {
                 if (!host.ownsEntity(player) || length < 24 || length > HopperEvents.MAX_BYTES) return 0;
-                sender.set(player);
                 line(RepairEvents.anvil(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 183 || action == 184 || action == 219) {
                 if (!host.ownsEntity(player) || length <= (action == 183 ? 17 : 13)
                     || length > 256 * 1024) return 0;
-                sender.set(player);
                 line(GardenEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
             if (action == 182) {
                 if (!host.ownsEntity(player) || (length != 42 && length != 44)) return 0;
-                sender.set(player);
                 line(BeaconEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 179) {
                 if (!host.ownsEntity(player) || length <= 20 + MobSnapshot.LENGTH || length > 256 * 1024) return 0;
-                sender.set(player);
                 line(FishEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
@@ -1146,7 +1137,6 @@ final class CommandBridge {
                 || action == 177 || action == 178 || action == 181) {
                 // Arrow count resets run on the detached pre-respawn owner.
                 if (!ArrowEvents.validLength(action, length) || (action != 135 && !host.ownsEntity(player))) return 0;
-                sender.set(player);
                 line(ArrowEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
@@ -1154,7 +1144,6 @@ final class CommandBridge {
                 if (length != 33) return 0;
                 // The player is detached during the first callback. Its
                 // original spawn chunk, not the entity, owns that call.
-                sender.set(player);
                 line(PlayerLocations.respawn(host, player, action == 30, rawInput(length)));
                 return 1;
             }
@@ -1164,7 +1153,6 @@ final class CommandBridge {
                 // Block callbacks also verify ownership of their positions.
                 // A spawn reset belongs to the detached old point.
                 if (action != 38 && !host.ownsEntity(player)) return 0;
-                sender.set(player);
                 var data = rawInput(length);
                 String decision = switch (action) {
                     case 33 -> EnvironmentEvents.dispatch(host, player, data, length, true);
@@ -1223,65 +1211,53 @@ final class CommandBridge {
             }
             if (!host.ownsEntity(player)) return 0;
             if (action == 151) {
-                sender.set(player);
                 line(BoatEvents.movement(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 162) {
-                sender.set(player);
                 line(TrialEvents.vault(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 169) {
-                sender.set(player);
                 line(RaidEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 159) {
-                sender.set(player);
                 line(PlateEvents.bell(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 171) {
-                sender.set(player);
                 line(PlateEvents.game(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 145) {
-                sender.set(player);
                 line(PlateEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 154) {
-                sender.set(player);
                 line(VillagerEvents.trade(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 150) {
                 if (length < 102 || length > 256 * 1024) return 0;
-                sender.set(player);
                 line(StandEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 158) {
                 if (length < 4 || length > 8192) return 0;
-                sender.set(player);
                 line(AdvancementEvents.dispatch(host.advancements, player, rawInput(length), length));
                 return 1;
             }
             if (action == 144) {
                 if (length < 11 || length > 1024) return 0;
-                sender.set(player);
                 line(StatisticEvents.increment(player, rawInput(length), length));
                 return 1;
             }
             if (action == 31) {
-                sender.set(player);
                 line(CauldronEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 28) {
-                sender.set(player);
                 for (String result : DeathEvents.dispatch(host, player, rawInput(length), length)) line(result);
                 return 1;
             }
@@ -1299,27 +1275,22 @@ final class CommandBridge {
             }
             if (action == 252) {
                 if (player == null || !host.ownsEntity(player) || length <= 72 || length > 1024) return 0;
-                sender.set(player);
                 line(GroundItemView.dispatchRose(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 26) {
-                sender.set(player);
                 line(GroundItemView.dispatchThrow(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 25) {
-                sender.set(player);
                 line(ItemPickup.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 24) {
-                sender.set(player);
                 line(BlockDrops.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action >= 21 && action <= 23) {
-                sender.set(player);
                 line(ExperienceEvents.dispatch((org.bukkit.craftbukkit.entity.CraftPlayer) player,
                     action, rawInput(length), length));
                 return 1;
@@ -1328,81 +1299,67 @@ final class CommandBridge {
             if (action == 53 && length != 8 && length != 8 + MobSnapshot.LENGTH) return 0;
             if (action == 227 && (length <= 10 || length > 10 + 32767 + MobSnapshot.LENGTH)) return 0;
             if (action == 146) {
-                sender.set(player);
                 line(BreedEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 143) {
-                sender.set(player);
                 line(AnimalEvents.wolf(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 147) {
-                sender.set(player);
                 line(KnotEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 142) {
-                sender.set(player);
                 line(AnimalEvents.leash(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 140) {
                 if (length < 93 || length > 113) return 0;
-                sender.set(player);
                 line(AnimalEvents.horse(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 137) {
                 if (length < 87 || length > 256 * 1024) return 0;
-                sender.set(player);
                 line(FishingEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
             }
             if (action == 129) {
                 if (!host.ownsEntity(player) || length != LightningEvents.LENGTH) return 0;
-                sender.set(player);
                 line(LightningEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
             if (action == 116) {
                 if (!host.ownsEntity(player) || length != 101 && length != 181) return 0;
-                sender.set(player);
                 line(FireballEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
             if (action == 102 || action == 103 || action == 106 || action == 107) {
                 if (!host.ownsEntity(player) || length <= 84 || length > 256 * 1024) return 0;
-                sender.set(player);
                 line(RocketEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
             if ((action >= 16 && action <= 20) || (action >= 51 && action <= 53) || action == 66 || action == 227) {
-                sender.set(player);
                 line(LifeEvents.dispatch(host, (org.bukkit.craftbukkit.entity.CraftPlayer) player,
                     action, rawInput(length), length));
                 return 1;
             }
             if (action == 12) {
-                sender.set(player);
                 line(ItemChanges.swap(host.manager, player, rawInput(length), length));
                 return 1;
             }
             if (action == 201) {
                 if ((length != 65 && length != 66) || !host.ownsEntity(player)) return 0;
-                sender.set(player);
                 line(PlayerLocations.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
             if (action == 200) {
                 if (length != 67 || !host.ownsEntity(player)) return 0;
-                sender.set(player);
                 line(PlayerLocations.post(host, player, rawInput(length)));
                 return 1;
             }
             if ((action >= 13 && action <= 15) || action == 59 || action == 96) {
                 if (length != 64 && (length != 65 || (action != 14 && action != 15 && action != 59))) return 0;
-                sender.set(player);
                 line(PlayerLocations.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }
@@ -1410,7 +1367,6 @@ final class CommandBridge {
                 if (!host.ownsEntity(player) || (length != 4 && length != 5)) return 0;
                 String state = input(length);
                 if (!state.equals("true") && !state.equals("false")) return 0;
-                sender.set(player);
                 var event = new org.bukkit.event.entity.EntityToggleGlideEvent(player, Boolean.parseBoolean(state));
                 host.manager.callEvent(event);
                 line(event.isCancelled() ? "cancel" : "allow");
@@ -1438,7 +1394,6 @@ final class CommandBridge {
             String body = input(length);
             var command = registeredCommand(body);
             if (command == null) return 0;
-            sender.set(player);
             if (action == 2) return execute(player, body, command) ? 1 : 0;
             try {
                 if (action == 3) {
@@ -1455,8 +1410,7 @@ final class CommandBridge {
             host.failure.compareAndSet(null, ex);
             return -1;
         } finally {
-            if (previousSender == null) sender.remove();
-            else sender.set(previousSender);
+            host.leaveEvent(previousEvent);
             host.scheduler.leave();
         }
     }

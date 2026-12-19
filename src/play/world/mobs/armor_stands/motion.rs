@@ -1,7 +1,7 @@
 //! ArmorStandItem uses the unadjusted destination for the collision test,
 //! then EntityType.getYOffset sweeps from one block up to one block down.
 use super::*;
-use crate::drops::motion::Blocks;
+use crate::drops::motion::{Blocks, bounded_motion};
 use crate::physics::collide;
 
 impl ArmorStand {
@@ -34,9 +34,9 @@ impl ArmorStand {
             Some(table) => blocks.contact(table, body, eye)?,
             None => Default::default(),
         };
-        let speed = fluid
-            .push(self.pose.motion, false, sim.dimension.water_evaporates())
-            .map(|v| if v.abs() < 0.003 { 0. } else { v });
+        let speed =
+            bounded_motion(fluid.push(self.pose.motion, false, sim.dimension.water_evaporates()))
+                .map(|v| if v.abs() < 0.003 { 0. } else { v });
         if move_guard::blocked(sim.guard_velocity(), self.pose.pos, speed, |min, max| {
             live.owns_area(min, max)
         }) {
@@ -92,7 +92,7 @@ impl ArmorStand {
         motion[2] *= drag;
         self.pose.grounded = speed[1] < 0. && moved[1] != speed[1];
         self.pose.pos = std::array::from_fn(|i| self.pose.pos[i] + moved[i]);
-        self.pose.motion = motion;
+        self.pose.motion = bounded_motion(motion);
         for column in crate::drops::contact::Column::crossed(&mut blocks, body, moved)? {
             if farming::bubble::inside(sim, chunks, column, || self.contact_actor())? {
                 column.apply(&mut self.pose.motion);

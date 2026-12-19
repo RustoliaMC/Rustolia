@@ -263,7 +263,7 @@ final class EffectEvents {
                 target.setPitch(pos.getPitch());
                 yield target.set(pos.getX(), pos.getY(), pos.getZ());
             }
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         });
     }
 

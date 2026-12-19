@@ -312,9 +312,10 @@ impl World {
                         primed = true;
                     }
                     if hit.knockback != [0.; 2] {
-                        hull.pose.motion[0] += hit.knockback[0];
-                        hull.pose.motion[1] += 0.1;
-                        hull.pose.motion[2] += hit.knockback[1];
+                        crate::drops::motion::push(
+                            &mut hull.pose.motion,
+                            [hit.knockback[0], 0.1, hit.knockback[1]],
+                        );
                     }
                 }
                 committed = true;

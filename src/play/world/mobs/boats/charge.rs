@@ -1,5 +1,6 @@
 //! MinecartTNT. An activator starts the fuse during the rail step. The
 //! cart's own tick then counts down and explodes on entry with fuse zero.
+use super::collisions::clamp_vehicle_motion;
 use super::*;
 use crate::nbt::{Compound, Tag};
 use crate::play::{TntAction, TntSource};
@@ -54,8 +55,9 @@ impl Charge {
         }
         if grounded {
             self.landed = std::mem::take(&mut self.fall);
-        } else if actual[1] < 0. {
-            self.fall -= actual[1];
+        } else if actual[1].is_finite() && actual[1] < 0. {
+            // Fall force is capped at five when the explosion is primed.
+            self.fall = (self.fall - actual[1]).min(50.);
         }
     }
 }
@@ -87,8 +89,10 @@ impl Boat {
         let Some(c) = &mut self.charge else {
             return Ok(());
         };
-        let Some(&Tag::Int(fuse)) = fields.get("fuse") else {
-            return Err(invalid("missing minecart fuse"));
+        let fuse = match fields.get("fuse") {
+            None => -1,
+            Some(&Tag::Int(fuse)) => fuse,
+            _ => return Err(invalid("invalid minecart fuse")),
         };
         let number = |name: &str, default: f32, max: f32| match fields.get(name) {
             None => Ok(default),
@@ -137,7 +141,9 @@ impl Boat {
         else {
             return false;
         };
-        let charge = self.charge.as_mut().unwrap();
+        let Some(charge) = self.charge.as_mut() else {
+            return false;
+        };
         charge.fuse = ticks as i32;
         charge.owner = owner;
         self.activations = self.activations.wrapping_add(1);
@@ -146,6 +152,7 @@ impl Boat {
 
     pub(super) fn speed_squared(&self) -> f64 {
         let [x, _, z] = self.pose.motion;
+        let [x, z] = [x, z].map(clamp_vehicle_motion);
         x * x + z * z
     }
 
@@ -183,13 +190,16 @@ impl Boat {
             return Ok(true);
         };
         let data = loaded.chunk.read().unwrap().clone();
-        if std::mem::take(&mut self.charge.as_mut().unwrap().activate)
-            && self.ignite(sim, &data, 80, None)
-        {
+        let Some(charge) = &mut self.charge else {
+            return Ok(true);
+        };
+        if std::mem::take(&mut charge.activate) && self.ignite(sim, &data, 80, None) {
             sim.play_tnt(chunks, self.pose.pos);
         }
         let speed = self.speed_squared();
-        let c = self.charge.as_mut().unwrap();
+        let Some(c) = &mut self.charge else {
+            return Ok(true);
+        };
         let fall = std::mem::take(&mut c.landed);
         let horizontal = std::mem::take(&mut c.collision);
         let force = if fall >= 3. {
@@ -222,13 +232,16 @@ impl Boat {
         force: f64,
         pending: &mut Vec<([f64; 3], BlastSource)>,
     ) -> io::Result<bool> {
-        let c = self.charge.as_ref().unwrap();
+        let Some(c) = &mut self.charge else {
+            return Ok(true);
+        };
         if !sim.clock.rules().tnt_explodes {
             return Ok(c.fuse < 0);
         }
+        let force = crate::drops::motion::finite_or_zero(force).clamp(0., 5.);
         let power = (f64::from(c.power)
-            + f64::from(c.factor) * reward_random()?.next_double() * 1.5 * force.min(5.))
-            as f32;
+            + f64::from(c.factor) * reward_random()?.next_double() * 1.5 * force)
+            .min(f64::from(farming::blast::MAX_RADIUS)) as f32;
         let owner = c.owner;
         let fuse = c.fuse;
         let player = owner
@@ -242,9 +255,11 @@ impl Boat {
         let pos = self.pose.pos.map(|v| v.floor() as i32);
         let Some((radius, fire)) = sim
             .tnt_event(data, pos, TntAction::Prime(actor))
-            .filter(|(r, _)| (0.0..=16.).contains(r))
+            .filter(|(r, _)| (0.0..=farming::blast::MAX_RADIUS).contains(r))
         else {
-            self.charge.as_mut().unwrap().fuse = -1;
+            if let Some(charge) = &mut self.charge {
+                charge.fuse = -1;
+            }
             return Ok(true);
         };
         pending.push((
@@ -305,8 +320,12 @@ impl Simulation {
             return Ok(false);
         };
         let data = cell.chunk.read().unwrap().clone();
-        cart.charge.as_mut().unwrap().owner = (shooter != [0; 16]).then_some(shooter);
-        let speed = motion.into_iter().map(|v| v * v).sum::<f64>().sqrt();
+        let Some(charge) = &mut cart.charge else {
+            return Ok(false);
+        };
+        charge.owner = (shooter != [0; 16]).then_some(shooter);
+        let [x, y, z] = crate::drops::motion::bounded_motion(motion);
+        let speed = x.hypot(y).hypot(z);
         let before = pending.len();
         let keep = cart.trigger_charge(self, &data, live, speed, pending)?;
         let mut groups = self.boats.lock().unwrap();

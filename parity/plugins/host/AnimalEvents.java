@@ -397,7 +397,7 @@ final class AnimalEvents {
                 case "isLoveMode" -> ticks > 0;
                 case "getLoveModeTicks" -> ticks;
                 case "getBreedCause" -> cause;
-                default -> throw new UnsupportedOperationException(method.toString());
+                default -> EntityAdapterDefaults.read(proxy, method);
             });
         var event = new EntityEnterLoveModeEvent(animal, player, 600);
         current.set(animal);

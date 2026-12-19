@@ -1,7 +1,8 @@
 //! ServerExplosion exposure for wind, respawn blocks and End crystals.
 //! Wind only pushes. The other explosions also deal damage.
 use super::*;
-use crate::play::world::farming::blast::BlastSource;
+use crate::drops::motion::{MAX_COMPONENT, push};
+use crate::play::world::farming::blast::{BlastSource, MAX_RADIUS};
 use crate::random::RandomSource;
 use crate::registry::CollisionBox;
 
@@ -53,7 +54,12 @@ impl Gust<'_> {
     // Missing terrain cannot authorize an impulse through an unloaded wall.
     fn exposure(&self, body: CollisionBox) -> Option<f32> {
         let span: Point = std::array::from_fn(|i| body.max[i] - body.min[i]);
-        let step = span.map(|d| 1. / (d * 2. + 1.));
+        if !span.into_iter().all(|d| d.is_finite() && d >= 0.) {
+            return None;
+        }
+        // Preserve the vanilla sample spacing for normal bodies and bound
+        // the number of samples for oversized entities.
+        let step = span.map(|d| 1. / (d.min(64.) * 2. + 1.));
         let mut offset = body.min;
         for i in [0, 2] {
             offset[i] += (1. - (1. / step[i]).floor() * step[i]) * 0.5;
@@ -107,26 +113,47 @@ impl Gust<'_> {
         body: CollisionBox,
         factor: f64,
     ) -> Option<(f32, Point)> {
-        if self.radius < 1e-5 {
+        if !(1e-5..=MAX_RADIUS).contains(&self.radius) {
             return None;
         }
         let delta = |p: Point| std::array::from_fn(|i| p[i] - self.center[i]);
         // Eligibility is measured at the feet. Only direction uses the eyes.
-        let distance = length(delta(pos)) / f64::from(2. * self.radius);
-        if distance > 1. || !self.loaded(cell(pos.map(|v| v.floor() as i32))) {
+        let diameter = f64::from(2. * self.radius);
+        let distance = length(delta(pos)) / diameter;
+        if !(0.0..=1.).contains(&distance) || !self.loaded(cell(pos.map(|v| v.floor() as i32))) {
             return None;
         }
-        let direction = delta(eye);
-        let norm = length(direction);
         let power = (1. - distance) * f64::from(self.exposure(body)?);
-        let damage = ((power * power + power) / 2. * 7. * f64::from(2. * self.radius) + 1.) as f32;
-        let impulse = if norm < f64::from(1e-5f32) {
-            [0.; 3]
-        } else {
-            direction.map(|d| d / norm * (power * factor))
-        };
-        Some((damage, impulse))
+        let damage = ((power * power + power) / 2. * 7. * diameter + 1.) as f32;
+        Some((damage, blast_impulse(delta(eye), power, factor)))
     }
+}
+
+fn blast_impulse(direction: Point, power: f64, factor: f64) -> Point {
+    let norm = length(direction);
+    if !norm.is_finite() || norm < f64::from(1e-5f32) || !factor.is_finite() {
+        return [0.; 3];
+    }
+    let strength = (power * factor).clamp(-MAX_COMPONENT, MAX_COMPONENT);
+    direction.map(|d| d / norm * strength)
+}
+
+#[test]
+fn stacked_blast_impulses_are_bounded_at_coincident_and_nearby_positions() {
+    for (direction, expected) in [
+        ([0.; 3], [0.; 3]),
+        ([f64::from_bits(1), 0., 0.], [0.; 3]),
+        ([1e-4, 0., 0.], [MAX_COMPONENT, 0., 0.]),
+        ([0., 0.595, 0.], [0., MAX_COMPONENT, 0.]),
+    ] {
+        let mut motion = [0.; 3];
+        for _ in 0..50 {
+            push(&mut motion, blast_impulse(direction, 1., 1.));
+        }
+        assert_eq!(motion, expected);
+    }
+    assert_eq!(blast_impulse([f64::INFINITY, 0., 0.], 1., 1.), [0.; 3]);
+    assert_eq!(blast_impulse([1., 0., 0.], 1., f64::NAN), [0.; 3]);
 }
 
 // SimpleExplosionDamageCalculator treats only BLOCKS_WIND_CHARGE_EXPLOSIONS
@@ -263,7 +290,7 @@ impl Simulation {
             legacy_blast: self.combat_settings().use_legacy_blast_protection,
             terrain,
         };
-        if gust.radius < 1e-5 {
+        if !(1e-5..=MAX_RADIUS).contains(&gust.radius) {
             return Ok(gust);
         }
         let mut impacts = Vec::new();
@@ -302,9 +329,7 @@ impl Simulation {
             // Immunity to a weaker, repeated hit is not a damage-event veto.
             if mob.kind != Kind::Shulker {
                 mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
-                for (v, d) in mob.pose.motion.iter_mut().zip(impulse) {
-                    *v += d;
-                }
+                push(&mut mob.pose.motion, impulse);
             }
             impacts.push(Impact {
                 pos,
@@ -429,6 +454,16 @@ impl Simulation {
             breeze,
         }: Burst,
     ) -> io::Result<()> {
+        if !(1e-5..=MAX_RADIUS).contains(&radius)
+            || (EntityPose {
+                pos: center,
+                ..Default::default()
+            })
+            .validate()
+            .is_err()
+        {
+            return Ok(());
+        }
         let [x, _, z] = center.map(|v| v.floor() as i32 >> 4);
         let mut gust = self.wind_gust(chunks, live, center, radius);
         if !gust.loaded(ChunkPos::new(x, z)) {
@@ -600,9 +635,7 @@ impl Simulation {
                 if let Some(impulse) = gust.scaled_impulse(pos, mob.eyes(), mob.body(pos), scale) {
                     let mob = &mut Arc::make_mut(&mut group)[i];
                     mob.brain.impulse_revision = mob.brain.impulse_revision.wrapping_add(1);
-                    for (v, d) in mob.pose.motion.iter_mut().zip(impulse) {
-                        *v += d;
-                    }
+                    push(&mut mob.pose.motion, impulse);
                     changed = true;
                 }
             }
@@ -709,6 +742,43 @@ mod tests {
             legacy_blast: false,
             terrain: HashMap::from([(key, Arc::new(chunk))]),
         }
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn stacked_exposures_bound_item_and_tnt_cart_motion() -> io::Result<()> {
+        use crate::drops::GroundItem;
+        use crate::player_data::Item;
+
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let gust = loaded_fixture(&registry, 0, 4.);
+        let cart_pose = EntityPose {
+            pos: CENTER,
+            ..Default::default()
+        };
+        let mut cart = Boat::new(1, [1; 16], Boat::TNT_CART, cart_pose);
+        let mut item = GroundItem::new(
+            2,
+            [2; 16],
+            Item::new("minecraft:stone", 1)?,
+            CENTER,
+            [0.; 3],
+            &registry,
+        )?;
+        for _ in 0..50 {
+            let [x, y, z] = CENTER;
+            let eye = [x, y + f64::from(0.7f32 * 0.85), z];
+            let (damage, impulse) = gust.impact(CENTER, eye, cart.body(), 1.).unwrap();
+            assert!(damage.is_finite() && damage > 0.);
+            push(&mut cart.pose.motion, impulse);
+            let eye = [x, y + 0.125, z];
+            let impulse = gust.scaled_impulse(CENTER, eye, item.bounds(), 1.).unwrap();
+            item.explosion("minecraft:explosion", 1., impulse, true);
+        }
+        assert!(cart.pose.validate().is_ok());
+        assert_eq!(cart.pose.motion, [0., MAX_COMPONENT, 0.]);
+        assert_eq!(item.motion(), [0., MAX_COMPONENT, 0.]);
+        Ok(())
     }
 
     #[test]

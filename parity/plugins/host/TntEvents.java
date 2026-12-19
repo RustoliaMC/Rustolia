@@ -102,6 +102,11 @@ final class TntEvents {
         when(actor.getEntityId()).thenReturn(id);
         when(actor.getUniqueId()).thenReturn(uuid);
         when(actor.getWorld()).thenReturn(world);
+        when(actor.getChunk()).thenAnswer(call -> at.getChunk());
+        when(actor.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
+        when(actor.getTicksLived()).thenReturn(1);
+        when(actor.getScoreboardTags()).thenReturn(java.util.Set.of());
+        when(actor.getName()).thenReturn(kind == 1 ? EntityType.TNT_MINECART.name() : EntityType.TNT.name());
         when(actor.getLocation()).thenAnswer(call -> at.clone());
         when(actor.getVelocity()).thenAnswer(call -> velocity.clone());
         when(actor.getX()).thenReturn(at.getX());

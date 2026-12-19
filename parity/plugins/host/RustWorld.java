@@ -1015,7 +1015,7 @@ final class RustWorld {
                 case "isCustomNameVisible" -> level.currentOrInitial(view).flag(0);
                 case "isGlowing" -> level.currentOrInitial(view).flag(1);
                 case "isSilent" -> level.currentOrInitial(view).flag(2);
-                case "isInvulnerable" -> level.currentOrInitial(view).flag(3);
+                case "isInvulnerable", "isMarkedInvulnerable" -> level.currentOrInitial(view).flag(3);
                 case "setCustomNameVisible", "setGlowing", "setSilent", "setInvulnerable" -> {
                     int field = switch (method.getName()) {
                         case "setCustomNameVisible" -> 1;
@@ -1026,7 +1026,7 @@ final class RustWorld {
                     checkEntityWrite(api.editEntity(dimension, view.id(), field, (boolean) args[0] ? 1 : 0, null));
                     yield null;
                 }
-                default -> throw new UnsupportedOperationException(method.toString());
+                default -> EntityAdapterDefaults.read(proxy, method);
                 };
             });
             entityHandles.put(initial.uuid(), new EntityReference(initial.uuid(), handle, collectedEntities));

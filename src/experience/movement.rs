@@ -1,8 +1,7 @@
 use super::{Collector, Orb, OrbSettings, OrbTick};
-use crate::drops::motion::{Blocks, Lids};
+use crate::drops::motion::{Blocks, Lids, bounded_motion};
 use crate::fluids::{FluidKind, Fluids};
 use crate::physics::{EPSILON, collide};
-use crate::protocol::invalid;
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::RegistrySnapshot;
 use std::io;
@@ -83,9 +82,8 @@ impl Orb {
                 ..Default::default()
             });
         }
-        if self.pose.motion.iter().any(|v| v.abs() > 16.) {
-            return Err(invalid("orb movement exceeds collision budget"));
-        }
+        self.pose.motion = bounded_motion(self.pose.motion);
+        self.pose.validate()?;
         let mut blocks = Blocks { registry, block };
         if !lids.pushes.is_empty() {
             let body = self.bounds();
@@ -151,6 +149,7 @@ impl Orb {
             blocks.eject([x, y + 0.25, z], &mut delta, seed)?;
             sync = true;
         }
+        delta = bounded_motion(delta);
         let obstacles = blocks.lid_obstacles(body.swept(delta), lids)?;
         let movement = collide(body, delta, &obstacles);
         let z_first = delta[0].abs() < delta[2].abs();
@@ -193,6 +192,7 @@ impl Orb {
                 0.
             };
         }
+        next.motion = bounded_motion(next.motion);
         next.validate()?;
         self.fire_contact(settings, &mut blocks, &mut next, z_first, immersed, inside)?;
         self.pose = next;

@@ -375,8 +375,7 @@ final class MobSnapshot {
                         if (method.getName().equals("isAdult")) yield false;
                         if (method.getName().equals("isBaby")) yield true;
                     }
-                    if (details != null) yield details.apply(method.getName());
-                    if (ride == null) throw new UnsupportedOperationException(method.toString());
+                    if (details != null || ride == null) yield readDetail(proxy, method, details);
                     yield switch (method.getName()) {
                         case "hasSaddle" -> ride.saddled();
                         case "isAdult" -> !ride.baby();
@@ -412,10 +411,7 @@ final class MobSnapshot {
                     if (details != null) yield details.apply(method.getName());
                     throw new UnsupportedOperationException(method.toString());
                 }
-                case "fromMobSpawner" -> {
-                    if (spawning == null) throw new UnsupportedOperationException(method.toString());
-                    yield spawning == SpawnReason.SPAWNER;
-                }
+                case "fromMobSpawner" -> spawning == SpawnReason.SPAWNER;
                 case "isDead" -> health <= 0;
                 case "getHealth" -> (double) health;
                 case "getPeek", "getAttachedFace" -> {
@@ -441,10 +437,19 @@ final class MobSnapshot {
                     target.setPitch(pitch);
                     yield target.set(x, y, z);
                 }
-                default -> {
-                    if (details != null) yield details.apply(method.getName());
-                    throw new UnsupportedOperationException(method.toString());
-                }
+                default -> readDetail(proxy, method, details);
             });
+    }
+
+    private static Object readDetail(Object proxy, java.lang.reflect.Method method,
+                                     java.util.function.Function<String, Object> details) {
+        if (details != null) {
+            try {
+                return details.apply(method.getName());
+            } catch (UnsupportedOperationException missingDetail) {
+                // The type-specific snapshot does not supply this field.
+            }
+        }
+        return EntityAdapterDefaults.read(proxy, method);
     }
 }

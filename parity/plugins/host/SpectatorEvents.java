@@ -63,7 +63,7 @@ final class SpectatorEvents {
                 copy.setPitch(where.getPitch());
                 yield copy.set(where.getX(), where.getY(), where.getZ());
             }
-            default -> throw new UnsupportedOperationException(method.toString());
+            default -> EntityAdapterDefaults.read(proxy, method);
         });
     }
 
