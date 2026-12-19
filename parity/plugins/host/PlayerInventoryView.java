@@ -15,6 +15,11 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.Objects;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -45,11 +50,13 @@ import static org.mockito.Mockito.*;
 final class PlayerInventoryView {
     private final MethodHandle query, read, word, edit, mend;
     private final RustApiBridge api;
+    private final LiveGame.PlayPackets packets;
     private static final int STORED = Inventory.SLOT_OFFHAND + 1;
     private static final int SIZE = Inventory.INVENTORY_SIZE + Inventory.EQUIPMENT_SLOT_MAPPING.size();
 
     PlayerInventoryView(SymbolLookup symbols, RustApiBridge api) {
         this.api = api;
+        packets = new LiveGame.PlayPackets(symbols);
         var layout = MemoryLayout.structLayout(JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT,
             JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_INT);
         var linker = Linker.nativeLinker();
@@ -106,20 +113,25 @@ final class PlayerInventoryView {
                 inventory.setItem(Math.max(start, 0) + i, ItemStack.OPTIONAL_STREAM_CODEC.decode(buffer));
             }
             if (buffer.isReadable()) throw new IllegalStateException("Extra inventory bytes");
-            return new CraftInventoryPlayer(inventory);
+            return new CraftInventoryPlayer(inventory) {
+                @Override public void setItem(int slot, org.bukkit.inventory.ItemStack item) {
+                    // The snapshot has no ServerPlayer or connection.
+                    inventory.setItem(slot, CraftItemStack.asNMSCopy(item));
+                }
+            };
         } finally {
             buffer.release();
         }
     }
 
-    private int writeSlot(int id, Object slot) throws Throwable {
+    private int writeSlot(int held, Object slot) {
         if (slot instanceof Integer index) {
             if (index < 0 || index >= SIZE) throw new IndexOutOfBoundsException(index);
             if (index >= STORED) throw new UnsupportedOperationException("Unsupported inventory slot " + index);
             return index;
         }
         return switch ((EquipmentSlot) slot) {
-            case HAND -> status(id).selected();
+            case HAND -> held;
             case OFF_HAND -> 40;
             case FEET -> 36;
             case LEGS -> 37;
@@ -163,16 +175,75 @@ final class PlayerInventoryView {
         codec.apply(ByteBufCodecs.registryFriendlyLengthPrefixed(PluginMenus.LIMIT)).encode(body, stack.get(type));
     }
 
-    private void write(int id, int slot, org.bukkit.inventory.ItemStack stack) {
-        var nms = stack == null || stack.isEmpty() || stack.getType().isAir() || stack.getAmount() == 0
-            ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(stack);
-        int result = api.playerSetItem(id, slot, stackPayload(nms));
+    private void write(int id, int slot, byte[] payload) {
+        int result = api.playerSetItem(id, slot, payload);
         if (result == 0) throw new IllegalStateException("No active player inventory for " + id);
         if (result == -2) throw new IllegalStateException("Not on player owner");
         if (result < 0) throw new IllegalArgumentException("Live inventory write rejected for slot " + slot);
     }
 
+    private final class Selection {
+        private int observed = -1;
+        private int selected;
+
+        synchronized int get(int id) throws Throwable {
+            int actual = status(id).selected();
+            if (observed != actual) {
+                observed = actual;
+                selected = actual;
+            }
+            return selected;
+        }
+
+        synchronized void set(int id, int slot) throws Throwable {
+            int actual = status(id).selected();
+            if (!packets.send(id, new net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket(slot))) {
+                throw new IllegalStateException("No active connection for " + id);
+            }
+            observed = actual;
+            selected = slot;
+        }
+    }
+
+    // Native inventory writes are queued to the connection. Keep consecutive Bukkit
+    // edits coherent until the authoritative inventory publishes the queued stack.
+    private final class PendingInventory {
+        private record Edit(ItemStack before, ItemStack after, long queuedAt) {}
+        private final int id;
+        private final HashMap<Integer, Edit> edits = new HashMap<>();
+
+        PendingInventory(int id) {
+            this.id = id;
+        }
+
+        synchronized CraftInventoryPlayer snapshot(int start, int count) throws Throwable {
+            var result = fetch(id, start, count);
+            long now = System.nanoTime();
+            for (int slot = start; slot < start + count; slot++) {
+                var edit = edits.get(slot);
+                if (edit == null) continue;
+                var actual = result.getInventory().getItem(slot);
+                if (ItemStack.matches(actual, edit.after()) || !ItemStack.matches(actual, edit.before())
+                    || now - edit.queuedAt() >= TimeUnit.SECONDS.toNanos(1)) {
+                    edits.remove(slot);
+                } else {
+                    result.getInventory().setItem(slot, edit.after().copy());
+                }
+            }
+            return result;
+        }
+
+        synchronized void write(int slot, ItemStack before, ItemStack after, byte[] payload) {
+            PlayerInventoryView.this.write(id, slot, payload);
+            var pending = edits.get(slot);
+            edits.put(slot, new Edit(pending == null ? before.copy() : pending.before(), after.copy(), System.nanoTime()));
+        }
+    }
+
     private PlayerInventory view(Player player, LiveHost host, int id) {
+        var selection = new Selection();
+        var pending = new PendingInventory(id);
+        var maxStackSize = new java.util.concurrent.atomic.AtomicInteger(net.minecraft.world.Container.MAX_STACK);
         return (PlayerInventory) Proxy.newProxyInstance(PlayerInventory.class.getClassLoader(),
             new Class<?>[]{PlayerInventory.class, org.bukkit.inventory.EntityEquipment.class},
             (proxy, method, args) -> switch (method.getName()) {
@@ -182,24 +253,47 @@ final class PlayerInventoryView {
                 case "getHolder" -> player;
                 case "getSize" -> SIZE;
                 case "getType" -> InventoryType.PLAYER;
-                case "getMaxStackSize" -> net.minecraft.world.Container.MAX_STACK;
+                case "getMaxStackSize" -> maxStackSize.get();
+                case "setMaxStackSize" -> {
+                    maxStackSize.set((int) args[0]);
+                    yield null;
+                }
+                case "getViewers" -> player.isOnline() ? List.of(player) : List.of();
+                case "close" -> {
+                    if (!player.isOnline()) yield 0;
+                    player.closeInventory();
+                    yield 1;
+                }
                 case "getLocation" -> player.getLocation();
-                case "getHeldItemSlot" -> status(id).selected();
-                case "getItemInMainHand", "getItemInHand" -> fetch(id, -1, 1).getItemInMainHand();
-                case "getItemInOffHand" -> fetch(id, 40, 1).getItemInOffHand();
-                case "getBoots" -> fetch(id, 36, 1).getBoots();
-                case "getLeggings" -> fetch(id, 37, 1).getLeggings();
-                case "getChestplate" -> fetch(id, 38, 1).getChestplate();
-                case "getHelmet" -> fetch(id, 39, 1).getHelmet();
+                case "getHeldItemSlot" -> selection.get(id);
+                case "setHeldItemSlot" -> {
+                    int slot = (int) args[0];
+                    Preconditions.checkArgument(slot >= 0 && slot < 9, "Slot must be between 0 and 8");
+                    requireOwner(host, player);
+                    selection.set(id, slot);
+                    yield null;
+                }
+                case "getItemInMainHand", "getItemInHand" -> {
+                    int slot = selection.get(id);
+                    yield pending.snapshot(slot, 1).getItem(slot);
+                }
+                case "getItemInOffHand" -> pending.snapshot(40, 1).getItemInOffHand();
+                case "getBoots" -> pending.snapshot(36, 1).getBoots();
+                case "getLeggings" -> pending.snapshot(37, 1).getLeggings();
+                case "getChestplate" -> pending.snapshot(38, 1).getChestplate();
+                case "getHelmet" -> pending.snapshot(39, 1).getHelmet();
                 case "getItem" -> {
                     if (args[0] instanceof Integer slot) {
                         if (slot >= STORED) yield null;
                         if (slot < 0) throw new IndexOutOfBoundsException(slot);
-                        yield fetch(id, slot, 1).getItem(slot);
+                        yield pending.snapshot(slot, 1).getItem(slot);
                     }
                     var slot = (EquipmentSlot) args[0];
-                    if (slot == EquipmentSlot.HAND) yield fetch(id, -1, 1).getItemInMainHand();
-                    yield fetch(id, 36, 5).getItem(slot);
+                    if (slot == EquipmentSlot.HAND) {
+                        int selected = selection.get(id);
+                        yield pending.snapshot(selected, 1).getItem(selected);
+                    }
+                    yield pending.snapshot(36, 5).getItem(slot);
                 }
                 case "setItem", "clear", "setItemInMainHand", "setItemInHand", "setItemInOffHand",
                      "setBoots", "setLeggings", "setChestplate", "setHelmet" -> {
@@ -208,10 +302,10 @@ final class PlayerInventoryView {
                     if (args == null || args.length != supportedArgs) {
                         throw new UnsupportedOperationException(method.toString());
                     }
-                    if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
+                    requireOwner(host, player);
                     int slot = switch (name) {
-                        case "setItem", "clear" -> writeSlot(id, args[0]);
-                        case "setItemInMainHand", "setItemInHand" -> status(id).selected();
+                        case "setItem", "clear" -> writeSlot(args[0] == EquipmentSlot.HAND ? selection.get(id) : -1, args[0]);
+                        case "setItemInMainHand", "setItemInHand" -> selection.get(id);
                         case "setItemInOffHand" -> 40;
                         case "setBoots" -> 36;
                         case "setLeggings" -> 37;
@@ -220,27 +314,61 @@ final class PlayerInventoryView {
                         default -> throw new AssertionError(name);
                     };
                     var stack = name.equals("clear") ? null : (org.bukkit.inventory.ItemStack) args[supportedArgs - 1];
-                    write(id, slot, stack);
+                    var before = pending.snapshot(slot, 1).getInventory().getItem(slot);
+                    var after = CraftItemStack.asNMSCopy(stack);
+                    pending.write(slot, before, after, stackPayload(after));
                     yield null;
                 }
-                case "getContents" -> fetch(id, 0, STORED).getContents();
-                case "getArmorContents" -> fetch(id, 36, 4).getArmorContents();
-                case "getExtraContents" -> fetch(id, 40, 1).getExtraContents();
-                case "isEmpty" -> fetch(id, 0, STORED).isEmpty();
+                case "setStorageContents", "setArmorContents", "setExtraContents", "remove", "removeItem",
+                     "removeItemAnySlot" -> {
+                    requireOwner(host, player);
+                    var snapshot = pending.snapshot(0, STORED);
+                    snapshot.setMaxStackSize(maxStackSize.get());
+                    var before = Arrays.stream(snapshot.getContents())
+                        .map(item -> item == null ? null : item.clone()).toArray(org.bukkit.inventory.ItemStack[]::new);
+                    Object result;
+                    try {
+                        result = method.invoke(snapshot, args);
+                    } catch (InvocationTargetException error) {
+                        throw error.getCause();
+                    }
+                    var after = snapshot.getContents();
+                    var payloads = new LinkedHashMap<Integer, byte[]>();
+                    for (int slot = 0; slot < after.length; slot++) {
+                        if (!Objects.equals(before[slot], after[slot])) {
+                            if (slot >= STORED) throw new IllegalArgumentException("Unsupported inventory slot " + slot);
+                            payloads.put(slot, stackPayload(after[slot] == null ? ItemStack.EMPTY : CraftItemStack.asNMSCopy(after[slot])));
+                        }
+                    }
+                    for (var entry : payloads.entrySet()) {
+                        int slot = entry.getKey();
+                        pending.write(slot, CraftItemStack.asNMSCopy(before[slot]),
+                            CraftItemStack.asNMSCopy(after[slot]), entry.getValue());
+                    }
+                    yield result;
+                }
+                case "getContents" -> pending.snapshot(0, STORED).getContents();
+                case "getArmorContents" -> pending.snapshot(36, 4).getArmorContents();
+                case "getExtraContents" -> pending.snapshot(40, 1).getExtraContents();
+                case "isEmpty" -> pending.snapshot(0, STORED).isEmpty();
                 case "iterator" -> {
                     int index = args == null ? 0 : (int) args[0];
-                    var items = Arrays.asList(fetch(id, 0, STORED).getContents());
+                    var items = Arrays.asList(pending.snapshot(0, STORED).getContents());
                     yield Collections.unmodifiableList(items).listIterator(index < 0 ? SIZE + index + 1 : index);
                 }
                 case "getStorageContents", "contains", "containsAtLeast", "first", "firstEmpty", "all" -> {
                     try {
-                        yield method.invoke(fetch(id, 0, Inventory.INVENTORY_SIZE), args);
+                        yield method.invoke(pending.snapshot(0, Inventory.INVENTORY_SIZE), args);
                     } catch (InvocationTargetException e) {
                         throw e.getCause();
                     }
                 }
                 default -> throw new UnsupportedOperationException("Read-only player inventory: " + method);
             });
+    }
+
+    private static void requireOwner(LiveHost host, Player player) {
+        if (!host.ownsEntity(player)) throw new IllegalStateException("Not on player owner");
     }
 
     private int mend(LiveHost host, Player player, int amount) throws Throwable {

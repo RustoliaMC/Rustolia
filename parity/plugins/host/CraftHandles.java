@@ -9,6 +9,7 @@ import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkHolderManage
 import ca.spottedleaf.moonrise.patches.chunk_system.scheduling.ChunkTaskScheduler;
 import ca.spottedleaf.moonrise.patches.nbt_rw.FastNBTParser;
 import com.mojang.authlib.GameProfile;
+import io.papermc.paper.configuration.WorldConfiguration;
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.FileNotFoundException;
@@ -22,6 +23,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
@@ -39,6 +41,7 @@ import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.RandomSource;
 import net.minecraft.util.datafix.DataFixTypes;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.world.level.ChunkPos;
@@ -63,6 +66,7 @@ import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.util.CraftNamespacedKey;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.objenesis.ObjenesisStd;
+import org.spigotmc.SpigotWorldConfig;
 
 import static net.bytebuddy.matcher.ElementMatchers.isVirtual;
 import static org.mockito.Mockito.*;
@@ -78,6 +82,8 @@ final class CraftHandles {
         when(handle.getUUID()).thenReturn(profile.id());
         when(handle.getGameProfile()).thenReturn(profile);
         when(handle.getScoreboardName()).thenReturn(profile.name());
+        when(handle.level()).thenAnswer(call ->
+            player.getWorld() instanceof CraftWorld world ? world.getHandle() : null);
         when(player.getHandle()).thenReturn(handle);
         when(player.getServer()).thenReturn(org.bukkit.Bukkit.getServer());
         when(player.getEntityId()).thenReturn(id);
@@ -158,6 +164,8 @@ final class CraftHandles {
         var minY = world.getMinHeight();
         // Canvas 26.3 uses an inclusive maximum, Bukkit uses an exclusive maximum.
         var maxY = world.getMaxHeight() - 1;
+        var random = RandomSource.createThreadSafe();
+        var lootConfig = lootConfiguration(dimension);
         var regionAccess = new LevelRegionAccess(world, dimension);
         var data = mock(io.papermc.paper.world.saveddata.PaperLevelOverrides.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getLevelName" -> world.getName();
@@ -172,6 +180,7 @@ final class CraftHandles {
         }));
         var chunks = mock(ServerChunkCache.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "hasChunk", "isChunkLoaded" -> world.isChunkLoaded(call.getArgument(0), call.getArgument(1));
+            case "getChunkIfLoadedImmediately" -> null;
             case "toString" -> "ServerChunkCache{" + world.getKey() + "}";
             default -> throw new UnsupportedOperationException(call.getMethod().toString());
         }));
@@ -180,6 +189,23 @@ final class CraftHandles {
         var handle = mock(ServerLevel.class, withSettings().stubOnly().defaultAnswer(call -> switch (call.getMethod().getName()) {
             case "getWorld" -> world;
             case "getServer" -> ((CraftServer) Bukkit.getServer()).getServer();
+            case "isClientSide", "isDebug" -> false;
+            case "getRandom" -> random;
+            case "paperConfig" -> lootConfig;
+            case "enabledFeatures" -> net.minecraft.world.flag.FeatureFlags.VANILLA_SET;
+            case "getDifficulty" -> net.minecraft.world.Difficulty.valueOf(world.getDifficulty().name());
+            case "getSeaLevel" -> world.getSeaLevel();
+            case "getLogicalHeight" -> world.getLogicalHeight();
+            case "getChunkIfLoadedImmediately" -> null;
+            case "getBlockEntity" -> call.getMethod().getReturnType() == Optional.class ? Optional.empty() : null;
+            case "isOutsideBuildHeight", "isInsideBuildHeight" -> {
+                Object position = call.getArgument(0);
+                int y = position instanceof BlockPos pos ? pos.getY() : (int) position;
+                boolean outside = y < minY || y > maxY;
+                yield call.getMethod().getName().equals("isOutsideBuildHeight") == outside;
+            }
+            case "isInWorldBounds" ->
+                ((BlockPos) call.getArgument(0)).isInsideBuildHeightAndWorldBoundsHorizontal((ServerLevel) call.getMock());
             case "dimension" -> dimension;
             case "dimensionType" -> CraftRegistry.getMinecraftRegistry(Registries.DIMENSION_TYPE).getOrThrow(typeKey).value();
             case "dimensionTypeRegistration" -> CraftRegistry.getMinecraftRegistry(Registries.DIMENSION_TYPE).getOrThrow(typeKey);
@@ -209,6 +235,11 @@ final class CraftHandles {
                 yield state == null ? Blocks.VOID_AIR.defaultBlockState() : state;
             }
             case "getBlockStateIfLoaded", "getBlockStateIfLoadedAndInBounds" -> block.apply(call.getArgument(0));
+            case "getFluidState", "isEmptyBlock" -> {
+                var state = block.apply(call.getArgument(0));
+                if (state == null) state = Blocks.VOID_AIR.defaultBlockState();
+                yield call.getMethod().getName().equals("getFluidState") ? state.getFluidState() : state.isAir();
+            }
             case "getLevelData" -> data;
             case "hasChunk" -> world.isChunkLoaded(call.getArgument(0), call.getArgument(1));
             case "getChunkSource" -> chunks;
@@ -238,6 +269,19 @@ final class CraftHandles {
         bindField(ServerLevel.class, handle, "serverLevelData", data);
         bindField(ServerChunkCache.class, chunks, "chunkMap", chunkMap);
         return handle;
+    }
+
+    private static WorldConfiguration lootConfiguration(ResourceKey<Level> dimension) {
+        try {
+            var constructor = WorldConfiguration.class.getDeclaredConstructor(SpigotWorldConfig.class,
+                net.minecraft.resources.Identifier.class);
+            constructor.setAccessible(true);
+            var config = constructor.newInstance(null, dimension.identifier());
+            config.fixes = config.new Fixes();
+            return config;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Could not initialize Paper loot settings", error);
+        }
     }
 
     private static void bindField(Class<?> owner, Object target, String name, Object value) {

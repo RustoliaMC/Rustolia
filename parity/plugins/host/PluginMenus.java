@@ -166,6 +166,11 @@ final class PluginMenus {
         }
         if (previous != null) fireClose(previous, Reason.OPEN_NEW);
         if (previous != null && active.replace(id, previous, view) || active.putIfAbsent(id, view) == null) {
+            if (inventory instanceof CraftInventory craft && player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
+                synchronized (craft.getInventory()) {
+                    craft.getInventory().onOpen(viewer);
+                }
+            }
             return view;
         }
         host.api.closeMenu(id, token);
@@ -189,6 +194,12 @@ final class PluginMenus {
         try {
             host.manager.callEvent(new InventoryCloseEvent(view, reason));
         } finally {
+            if (view.getTopInventory() instanceof CraftInventory craft
+                && view.player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
+                synchronized (craft.getInventory()) {
+                    craft.getInventory().onClose(viewer);
+                }
+            }
             active.remove(view.player.getEntityId(), view);
         }
     }

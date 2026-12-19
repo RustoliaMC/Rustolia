@@ -1,7 +1,30 @@
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
+import io.netty.buffer.Unpooled;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundCustomChatCompletionsPacket;
+import net.minecraft.network.protocol.game.ClientboundCustomChatCompletionsPacket.Action;
+import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
+import net.minecraft.network.protocol.game.GameProtocols;
+import static java.lang.foreign.ValueLayout.*;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
+import java.util.LinkedHashSet;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import net.kyori.adventure.text.Component;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.entity.EnderPearl;
+import org.bukkit.entity.EntityType;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.BlockPos;
@@ -20,6 +43,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import static org.mockito.Mockito.*;
 
 /** Scripted two-lifetime fixture using the shared JVM host. */
+@SuppressWarnings({"deprecation", "removal"})
 final class LiveGame extends LiveHost {
     private JavaPlugin plugin;
     private PermissibleBase permissions;
@@ -115,6 +139,19 @@ final class LiveGame extends LiveHost {
             var tasks = scheduler.entity(entity);
             player = CraftHandles.player(entity, new com.mojang.authlib.GameProfile(id, name));
             when(player.getScheduler()).thenReturn(tasks);
+            var inventory = new PlayerInventoryView(symbols, api);
+            inventory.attach(player, this);
+            new PlayerLocations(symbols, worlds).attach(player);
+            worlds.distances.attach(player, entity);
+            new PlayerFeedback(this, symbols).attach(player, entity);
+            new PluginBossBars(new ViewerChanges(symbols)).attach(player);
+            when(player.displayName()).thenReturn(Component.text(name));
+            when(player.getDisplayName()).thenReturn(name);
+            bindMovement(this, player);
+            attachPlayerMethods(this, player);
+            var admission = new PluginAdmission(this);
+            admission.bindPlayer(player);
+            admission.attach(player);
             when(player.isOnline()).thenAnswer(call -> scheduler.findEntity(id) == entity);
             when(player.getWorld()).thenAnswer(call -> worlds.player(entity));
             when(player.hasPermission(anyString())).thenAnswer(call -> {
@@ -124,6 +161,150 @@ final class LiveGame extends LiveHost {
             });
         }
         return player;
+    }
+
+    private static void bindMovement(LiveHost host, Player player) {
+        int id = player.getEntityId();
+        when(player.getAllowFlight()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1);
+        when(player.getFlySpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED));
+        when(player.getWalkSpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED));
+        when(player.getCurrentInput()).thenAnswer(call -> {
+            int bits = host.api.playerState(id, RustApiBridge.PlayerState.CONTROL_STATE) >>> 16;
+            return new org.bukkit.craftbukkit.CraftInput(new net.minecraft.world.entity.player.Input(
+                (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
+                (bits & 16) != 0, (bits & 32) != 0, (bits & 64) != 0));
+        });
+    }
+
+    static void attachPlayerMethods(LiveHost host, Player player) {
+        var affectsSpawning = new AtomicBoolean(true);
+        var packets = new PlayPackets(host.symbols);
+        when(player.getType()).thenReturn(EntityType.PLAYER);
+        when(player.getWidth()).thenAnswer(call -> player.getBoundingBox().getWidthX());
+        when(player.getHeight()).thenAnswer(call -> player.getBoundingBox().getHeight());
+        when(player.getDefaultGravity()).thenReturn(0.08);
+        when(player.getAirDrag()).thenReturn(0.98F);
+        when(player.getSoundCategory()).thenReturn(org.bukkit.SoundCategory.PLAYERS);
+        when(player.getSpawnCategory()).thenReturn(org.bukkit.entity.SpawnCategory.MISC);
+        when(player.getPistonMoveReaction()).thenReturn(org.bukkit.block.PistonMoveReaction.MOVE);
+        when(player.isAlliedTo(nullable(org.bukkit.entity.Entity.class))).thenAnswer(call ->
+            EntityAdapterDefaults.alliedTo(player, call.getArgument(0)));
+        when(player.collidesAt(nullable(Location.class))).thenAnswer(call ->
+            EntityAdapterDefaults.collidesAt(player, call.getArgument(0)));
+        when(player.wouldCollideUsing(nullable(org.bukkit.util.BoundingBox.class))).thenAnswer(call ->
+            EntityAdapterDefaults.collides(player, call.getArgument(0)));
+        when(player.getBodyYaw()).thenAnswer(call -> player.getLocation().getYaw());
+        when(player.getCategory()).thenReturn(org.bukkit.entity.EntityCategory.NONE);
+        when(player.isCollidable()).thenReturn(true);
+        when(player.getCollidableExemptions()).thenReturn(java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet());
+        when(player.getMaximumNoDamageTicks()).thenReturn(20);
+        when(player.isGliding()).thenAnswer(call -> player.getPose() == org.bukkit.entity.Pose.FALL_FLYING);
+        when(player.isRiptiding()).thenAnswer(call -> player.getPose() == org.bukkit.entity.Pose.SPIN_ATTACK);
+        when(player.getItemInUse()).thenAnswer(call -> player.isHandRaised() ? player.getActiveItem() : null);
+        when(player.hasLineOfSight(nullable(org.bukkit.entity.Entity.class))).thenAnswer(call ->
+            EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0)));
+        when(player.hasLineOfSight(nullable(Location.class))).thenAnswer(call ->
+            EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0)));
+        when(player.getLineOfSight(nullable(java.util.Set.class), anyInt())).thenAnswer(call ->
+            EntityAdapterDefaults.lineOfSight(player, call.getArgument(0), call.getArgument(1)));
+        when(player.getTargetBlock(nullable(java.util.Set.class), anyInt())).thenAnswer(call -> {
+            var blocks = EntityAdapterDefaults.lineOfSight(player, call.getArgument(0), call.getArgument(1));
+            return blocks.isEmpty() ? null : blocks.getLast();
+        });
+        when(player.getAffectsSpawning()).thenAnswer(call -> affectsSpawning.get());
+        doAnswer(call -> { affectsSpawning.set(call.getArgument(0)); return null; }).when(player).setAffectsSpawning(anyBoolean());
+        when(player.getCooldownPeriod()).thenAnswer(call -> (float) (20.0 / attackSpeed(player)));
+        when(player.getCooledAttackStrength(anyFloat())).thenReturn(1F);
+        when(player.getEnderPearls()).thenAnswer(call -> Bukkit.getWorlds().stream()
+            .flatMap(world -> world.getEntities().stream()).filter(EnderPearl.class::isInstance).map(EnderPearl.class::cast)
+            .filter(pearl -> player.getUniqueId().equals(pearl.getOwnerUniqueId())).toList());
+        doAnswer(call -> {
+            String text = Objects.requireNonNull(call.getArgument(0), "message");
+            if (text.isEmpty()) return null;
+            if (text.startsWith("/")) {
+                var event = new org.bukkit.event.player.PlayerCommandPreprocessEvent(player, text,
+                    new LinkedHashSet<>(host.onlinePlayers()));
+                host.manager.callEvent(event);
+                if (!event.isCancelled() && event.getMessage().startsWith("/")) {
+                    Bukkit.dispatchCommand(player, event.getMessage().substring(1));
+                }
+            } else {
+                CompletableFuture.runAsync(() -> {
+                    for (var delivery : ChatEvents.dispatch(host, player, text)) {
+                        host.api.playerSendMessage(delivery.recipient(), delivery.text());
+                    }
+                }).exceptionally(error -> {
+                    Bukkit.getLogger().log(java.util.logging.Level.WARNING, "Plugin chat failed", error);
+                    return null;
+                });
+            }
+            return null;
+        }).when(player).chat(nullable(String.class));
+        doAnswer(call -> sendCompletions(packets, player, Action.ADD, call.getArgument(0)))
+            .when(player).addCustomChatCompletions(nullable(Collection.class));
+        doAnswer(call -> sendCompletions(packets, player, Action.REMOVE, call.getArgument(0)))
+            .when(player).removeCustomChatCompletions(nullable(Collection.class));
+        doAnswer(call -> sendCompletions(packets, player, Action.SET, call.getArgument(0)))
+            .when(player).setCustomChatCompletions(nullable(Collection.class));
+        doAnswer(call -> sendCompletions(packets, player, Action.ADD, call.getArgument(0)))
+            .when(player).addAdditionalChatCompletions(nullable(Collection.class));
+        doAnswer(call -> sendCompletions(packets, player, Action.REMOVE, call.getArgument(0)))
+            .when(player).removeAdditionalChatCompletions(nullable(Collection.class));
+        doAnswer(call -> {
+            packets.send(player.getEntityId(), new ClientboundHurtAnimationPacket(player.getEntityId(),
+                call.<Float>getArgument(0) + 90F));
+            return null;
+        }).when(player).sendHurtAnimation(anyFloat());
+        doAnswer(call -> {
+            Collection<Player> viewers = call.getArgument(0);
+            var packet = new ClientboundHurtAnimationPacket(player.getEntityId(), 0F);
+            for (var viewer : viewers) packets.send(viewer.getEntityId(), packet);
+            return null;
+        }).when(player).broadcastHurtAnimation(nullable(Collection.class));
+    }
+
+    private static double attackSpeed(Player player) {
+        var actual = player.getAttribute(org.bukkit.attribute.Attribute.ATTACK_SPEED);
+        if (actual != null) return actual.getValue();
+        var hand = org.bukkit.craftbukkit.inventory.CraftItemStack.asNMSCopy(player.getInventory().getItemInMainHand());
+        var modifiers = hand.getOrDefault(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS,
+            net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY);
+        return modifiers.compute(net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_SPEED, 4.0,
+            net.minecraft.world.entity.EquipmentSlot.MAINHAND);
+    }
+
+    private static Object sendCompletions(PlayPackets packets, Player player, Action action, Collection<String> entries) {
+        if (player.isOnline()) {
+            packets.send(player.getEntityId(), new ClientboundCustomChatCompletionsPacket(action, List.copyOf(entries)));
+        }
+        return null;
+    }
+
+    static final class PlayPackets {
+        private final MethodHandle send;
+
+        PlayPackets(SymbolLookup symbols) {
+            send = Linker.nativeLinker().downcallHandle(symbols.findOrThrow("rustolia_live_virtual_packet"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
+        }
+
+        boolean send(int player, Packet<? super ClientGamePacketListener> packet) {
+            var registry = org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry();
+            var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), registry);
+            try (var arena = Arena.ofConfined()) {
+                GameProtocols.CLIENTBOUND_TEMPLATE.bind(RegistryFriendlyByteBuf.decorator(registry)).codec().encode(buffer, packet);
+                int size = buffer.readableBytes();
+                byte[] bytes = new byte[size];
+                buffer.readBytes(bytes);
+                return (int) send.invokeExact(player, arena.allocateFrom(JAVA_BYTE, bytes), size) == 1;
+            } catch (RuntimeException | Error failure) {
+                throw failure;
+            } catch (Throwable failure) {
+                throw new IllegalStateException("Could not send play packet", failure);
+            } finally {
+                buffer.release();
+            }
+        }
     }
 
     @Override int onEdit(long nameHi, long nameLo, long uuidHi, long uuidLo,

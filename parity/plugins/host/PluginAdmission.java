@@ -3,6 +3,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.net.InetAddresses;
 import io.papermc.paper.ban.BanListType;
 import java.io.IOException;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -17,12 +18,18 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.UUIDUtil;
 import org.bukkit.BanEntry;
 import org.bukkit.BanList;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Server;
 import org.bukkit.ban.IpBanList;
 import org.bukkit.ban.ProfileBanList;
@@ -38,6 +45,9 @@ final class PluginAdmission {
     private static final List<String> PLAYER_DATA_FOLDERS = List.of("playerdata", "players/data");
     private final LiveHost host;
     private final Path playerWorld;
+    private final Map<String, Identity> cachedNames = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> firstJoins = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastSeen = new ConcurrentHashMap<>();
 
     PluginAdmission(LiveHost host) {
         this.host = host;
@@ -58,14 +68,14 @@ final class PluginAdmission {
         return directory.resolve(level);
     }
 
-    private FileTime savedLastPlayed(UUID uuid) {
+    private BasicFileAttributes savedAttributes(UUID uuid) {
         if (playerWorld == null) return null;
         String file = uuid + ".dat";
         for (String folder : PLAYER_DATA_FOLDERS) {
             try {
                 var attributes = Files.readAttributes(playerWorld.resolve(folder).resolve(file),
                     BasicFileAttributes.class);
-                if (attributes.isRegularFile()) return attributes.lastModifiedTime();
+                if (attributes.isRegularFile()) return attributes;
             } catch (IOException ignored) {
                 // A save may be absent or replaced concurrently.
             }
@@ -73,10 +83,129 @@ final class PluginAdmission {
         return null;
     }
 
+    private FileTime savedLastPlayed(UUID uuid) {
+        var saved = savedAttributes(uuid);
+        return saved == null ? null : saved.lastModifiedTime();
+    }
+
     private long lastPlayed(UUID id, boolean online) {
         if (online) return System.currentTimeMillis();
         var saved = savedLastPlayed(id);
         return saved == null ? 0L : saved.toMillis();
+    }
+
+    static void bindProfiles(Server server) {
+        doCallRealMethod().when(server).createProfile(nullable(UUID.class));
+        doCallRealMethod().when(server).createProfile(nullable(String.class));
+        doCallRealMethod().when(server).createProfile(nullable(UUID.class), nullable(String.class));
+        doCallRealMethod().when(server).createProfileExact(nullable(UUID.class), nullable(String.class));
+        doCallRealMethod().when(server).createPlayerProfile(nullable(UUID.class));
+        doCallRealMethod().when(server).createPlayerProfile(nullable(String.class));
+        doCallRealMethod().when(server).createPlayerProfile(nullable(UUID.class), nullable(String.class));
+    }
+
+    private net.minecraft.nbt.CompoundTag savedData(UUID uuid) {
+        if (playerWorld != null) {
+            for (String folder : PLAYER_DATA_FOLDERS) {
+                var path = playerWorld.resolve(folder).resolve(uuid + ".dat");
+                try {
+                    return net.minecraft.nbt.NbtIo.readCompressed(path, net.minecraft.nbt.NbtAccounter.create(16L * 1024 * 1024));
+                } catch (IOException ignored) {
+                    // A save may be absent or replaced concurrently.
+                }
+            }
+        }
+        return new net.minecraft.nbt.CompoundTag();
+    }
+
+    private long timestamp(UUID id, String section, String key, long fallback) {
+        return savedData(id).getCompoundOrEmpty(section).getLongOr(key, fallback);
+    }
+
+    private long firstPlayed(UUID id) {
+        var saved = savedAttributes(id);
+        return timestamp(id, "bukkit", "firstPlayed", saved == null
+            ? firstJoins.getOrDefault(id, 0L) : saved.creationTime().toMillis());
+    }
+
+    private Location deathLocation(UUID id) {
+        return savedData(id).read("LastDeathLocation", net.minecraft.core.GlobalPos.CODEC)
+            .map(point -> location(point.dimension().identifier(), point.pos(), 0, 0)).orElse(null);
+    }
+
+    private Location respawnLocation(UUID id, boolean validate) {
+        var player = online(id);
+        if (player != null) return player.getRespawnLocation(validate);
+        return savedData(id).read("respawn", net.minecraft.server.level.ServerPlayer.RespawnConfig.CODEC).map(config -> {
+            var point = config.respawnData();
+            return location(point.dimension().identifier(), point.pos(), point.yaw(), point.pitch());
+        }).orElse(null);
+    }
+
+    private Location location(net.minecraft.resources.Identifier dimension, net.minecraft.core.BlockPos point,
+                              float yaw, float pitch) {
+        var world = org.bukkit.Bukkit.getWorld(NamespacedKey.fromString(dimension.toString()));
+        return world == null ? null : new Location(world, point.getX(), point.getY(), point.getZ(), yaw, pitch);
+    }
+
+    void attach(Player player) {
+        var id = player.getUniqueId();
+        long joined = System.currentTimeMillis();
+        cachedNames.put(player.getName().toLowerCase(Locale.ROOT), new Identity(id, player.getName()));
+        firstJoins.putIfAbsent(id, joined);
+        lastSeen.put(id, joined);
+        when(player.getFirstPlayed()).thenAnswer(call -> firstPlayed(id));
+        when(player.getLastLogin()).thenReturn(joined);
+        when(player.getLastSeen()).thenAnswer(call -> lastSeen.getOrDefault(id, joined));
+        when(player.getLastDeathLocation()).thenAnswer(call -> deathLocation(id));
+        when(player.getRespawnLocationAsync(anyBoolean())).thenAnswer(call ->
+            CompletableFuture.completedFuture(Optional.ofNullable(player.getRespawnLocation(call.getArgument(0)))));
+        when(player.ban(nullable(String.class), nullable(Date.class), nullable(String.class)))
+            .thenAnswer(call -> player.ban(call.getArgument(0), call.<Date>getArgument(1), call.getArgument(2), false));
+        when(player.ban(nullable(String.class), nullable(Instant.class), nullable(String.class)))
+            .thenAnswer(call -> player.ban(call.getArgument(0), call.<Instant>getArgument(1), call.getArgument(2), false));
+        when(player.ban(nullable(String.class), nullable(Duration.class), nullable(String.class)))
+            .thenAnswer(call -> player.ban(call.getArgument(0), call.<Duration>getArgument(1), call.getArgument(2), false));
+        org.mockito.stubbing.Answer<BanEntry<?>> profileBan = call -> {
+            var ban = profileBan(current(new Identity(id, player.getName())), call.getArguments());
+            if (call.<Boolean>getArgument(3)) player.kickPlayer(call.getArgument(0));
+            return ban;
+        };
+        org.mockito.stubbing.Answer<BanEntry<InetAddress>> ipBan = call -> {
+            var address = player.getAddress();
+            if (address == null) return null;
+            var entry = org.bukkit.Bukkit.getBanList(BanListType.IP).addBan(address.getAddress(),
+                call.getArgument(0), expiration(call.getArgument(1)), call.getArgument(2));
+            if (call.<Boolean>getArgument(3)) player.kickPlayer(call.getArgument(0));
+            return entry;
+        };
+        doAnswer(profileBan).when(player).ban(nullable(String.class), nullable(Date.class), nullable(String.class), anyBoolean());
+        doAnswer(profileBan).when(player).ban(nullable(String.class), nullable(Instant.class), nullable(String.class), anyBoolean());
+        doAnswer(profileBan).when(player).ban(nullable(String.class), nullable(Duration.class), nullable(String.class), anyBoolean());
+        doAnswer(ipBan).when(player).banIp(nullable(String.class), nullable(Date.class), nullable(String.class), anyBoolean());
+        doAnswer(ipBan).when(player).banIp(nullable(String.class), nullable(Instant.class), nullable(String.class), anyBoolean());
+        doAnswer(ipBan).when(player).banIp(nullable(String.class), nullable(Duration.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).banPlayer(nullable(String.class));
+        doCallRealMethod().when(player).banPlayer(nullable(String.class), nullable(String.class));
+        doCallRealMethod().when(player).banPlayer(nullable(String.class), nullable(Date.class));
+        doCallRealMethod().when(player).banPlayer(nullable(String.class), nullable(Date.class), nullable(String.class));
+        doCallRealMethod().when(player).banPlayer(nullable(String.class), nullable(Date.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).banPlayerFull(nullable(String.class));
+        doCallRealMethod().when(player).banPlayerFull(nullable(String.class), nullable(String.class));
+        doCallRealMethod().when(player).banPlayerFull(nullable(String.class), nullable(Date.class));
+        doAnswer(call -> {
+            player.banPlayer(call.getArgument(0), call.getArgument(1), call.getArgument(2), false);
+            return player.banIp(call.getArgument(0), call.<Date>getArgument(1), call.getArgument(2), true);
+        }).when(player).banPlayerFull(nullable(String.class), nullable(Date.class), nullable(String.class));
+    }
+
+    void markSeen(Player player) {
+        lastSeen.put(player.getUniqueId(), System.currentTimeMillis());
+    }
+
+    private BanEntry<?> profileBan(Identity target, Object[] args) {
+        return org.bukkit.Bukkit.getBanList(BanListType.PROFILE).addBan(profile(target), (String) args[0],
+            expiration(args[1]), (String) args[2]);
     }
 
     void bind(Server server) {
@@ -123,6 +252,16 @@ final class PluginAdmission {
             throw new IllegalArgumentException("Unknown BanListType: " + type);
         });
         bindIp(server);
+        when(server.getOfflinePlayerIfCached(nullable(String.class))).thenAnswer(call -> {
+            var target = cached(call.getArgument(0));
+            return target == null ? null : offline(target, true);
+        });
+        when(server.getPlayerUniqueId(nullable(String.class))).thenAnswer(call -> {
+            String name = call.getArgument(0);
+            var target = cached(name);
+            if (target != null) return target.uuid();
+            return server.getServerConfig().isProxyOnlineMode() ? null : UUIDUtil.createOfflinePlayerUUID(name);
+        });
         when(server.getOfflinePlayers()).thenAnswer(call -> offlinePlayers());
         when(server.getOfflinePlayer(nullable(UUID.class))).thenAnswer(call -> {
             UUID id = call.getArgument(0);
@@ -251,7 +390,8 @@ final class PluginAdmission {
     }
 
     private List<RustApiBridge.AdmissionRow> rows(RustApiBridge.AdmissionList kind) {
-        return host.api.admissionEntries(kind);
+        return host.api.admissionControl(RustApiBridge.AdmissionControl.AVAILABLE, false) == 1
+            ? host.api.admissionEntries(kind) : List.of();
     }
 
     private Player online(UUID id) {
@@ -262,6 +402,12 @@ final class PluginAdmission {
     }
 
     private Identity named(String name) {
+        var target = cached(name);
+        return target == null ? new Identity(UUIDUtil.createOfflinePlayerUUID(name), name) : target;
+    }
+
+    private Identity cached(String name) {
+        Preconditions.checkArgument(name != null && !name.isBlank(), "Name cannot be null or empty");
         for (Player player : host.onlinePlayers()) {
             if (name.equalsIgnoreCase(player.getName()) && player.isOnline()) {
                 return new Identity(player.getUniqueId(), player.getName());
@@ -272,7 +418,7 @@ final class PluginAdmission {
                 if (name.equalsIgnoreCase(row.target())) return Identity.from(row);
             }
         }
-        return new Identity(UUIDUtil.createOfflinePlayerUUID(name), name);
+        return cachedNames.get(name.toLowerCase(Locale.ROOT));
     }
 
     private Identity current(Identity id) {
@@ -284,7 +430,8 @@ final class PluginAdmission {
                 if (id.uuid().equals(row.uuid()) && !row.target().isEmpty()) return Identity.from(row);
             }
         }
-        return id;
+        var saved = savedData(id.uuid()).getCompoundOrEmpty("bukkit").getStringOr("lastKnownName", "");
+        return saved.isEmpty() ? id : new Identity(id.uuid(), saved);
     }
 
     private OfflinePlayer offline(Identity target, boolean preferOnline) {
@@ -297,7 +444,16 @@ final class PluginAdmission {
                 case "getPlayer" -> online(target.uuid());
                 case "isOnline", "isConnected" -> online(target.uuid()) != null;
                 case "hasPlayedBefore" -> online(target.uuid()) != null || savedLastPlayed(target.uuid()) != null;
+                case "getFirstPlayed" -> firstPlayed(target.uuid());
                 case "getLastPlayed" -> lastPlayed(target.uuid(), online(target.uuid()) != null);
+                case "getLastSeen" -> timestamp(target.uuid(), "Paper", "LastSeen",
+                    lastSeen.getOrDefault(target.uuid(), lastPlayed(target.uuid(), false)));
+                case "getLastLogin" -> timestamp(target.uuid(), "Paper", "LastLogin", lastPlayed(target.uuid(), false));
+                case "getLastDeathLocation" -> deathLocation(target.uuid());
+                case "getRespawnLocation" -> respawnLocation(target.uuid(), args != null && (boolean) args[0]);
+                case "getRespawnLocationAsync" -> CompletableFuture.supplyAsync(() ->
+                    Optional.ofNullable(respawnLocation(target.uuid(), (boolean) args[0])));
+                case "ban" -> profileBan(current(target), args);
                 case "isWhitelisted" -> whitelisted(target);
                 case "setWhitelisted" -> {
                     setWhitelisted(current(target), (boolean) args[0]);
@@ -309,7 +465,10 @@ final class PluginAdmission {
                 case "equals" -> args[0] instanceof OfflinePlayer other && target.uuid().equals(other.getUniqueId());
                 case "hashCode" -> 97 * 5 + target.uuid().hashCode();
                 case "toString" -> "OfflinePlayer[" + target.uuid() + "]";
-                default -> throw new UnsupportedOperationException(method.getName());
+                default -> {
+                    if (method.isDefault()) yield InvocationHandler.invokeDefault(proxy, method, args);
+                    throw new UnsupportedOperationException(method.getName());
+                }
             });
     }
 
