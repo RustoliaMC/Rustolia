@@ -2,13 +2,12 @@
 // Virtual channel design adapted from PatchBukkit (https://github.com/Pumpkin-MC/PatchBukkit).
 
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.DefaultChannelPromise;
 import io.netty.util.ReferenceCountUtil;
-import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.VarInt;
@@ -40,7 +39,15 @@ final class VirtualPlayerChannel extends AbstractChannel {
 
     private static final String INBOUND_CAPTURE = "rustolia_wire_inbound";
     private static final String OUTBOUND_CAPTURE = "rustolia_wire_outbound";
-    private Map<String, ChannelHandler> baseline;
+    private static final Set<String> BUILTIN_HANDLERS = Set.of(
+        OUTBOUND_CAPTURE, INBOUND_CAPTURE, "rustolia_virtual_inbound", "rustolia_login_sink",
+        HandlerNames.SPLITTER, HandlerNames.PREPENDER, HandlerNames.DECODER, HandlerNames.ENCODER,
+        HandlerNames.INBOUND_CONFIG, HandlerNames.OUTBOUND_CONFIG, HandlerNames.PACKET_HANDLER,
+        HandlerNames.UNBUNDLER, HandlerNames.BUNDLER, HandlerNames.COMPRESS, HandlerNames.DECOMPRESS,
+        HandlerNames.ENCRYPT, HandlerNames.DECRYPT, HandlerNames.TIMEOUT, HandlerNames.LEGACY_QUERY,
+        HandlerNames.LATENCY, "FlowControlHandler#0", "hackfix");
+    private Set<String> baselineNames = Set.of();
+    private volatile boolean suppressOutbound;
     private volatile boolean intercepting;
     private boolean capturingInbound;
     private byte[] inbound;
@@ -55,20 +62,31 @@ final class VirtualPlayerChannel extends AbstractChannel {
                     } finally {
                         ReferenceCountUtil.release(message);
                     }
-                } else {
-                    ctx.write(message, promise);
+                    return;
                 }
+                if (suppressOutbound) {
+                    ReferenceCountUtil.release(message);
+                    promise.trySuccess();
+                    return;
+                }
+                ctx.write(message, promise);
             }
         });
-        baseline = pipeline().toMap();
+        baselineNames = Set.copyOf(pipeline().names());
         closeFuture().addListener(ignored -> {
             if (intercepting) enabled.accept(false);
         });
     }
 
+    void setSuppressOutbound(boolean suppress) { this.suppressOutbound = suppress; }
+
+    boolean hasCustomHandlers() {
+        return pipeline().toMap().keySet().stream()
+            .anyMatch(name -> !BUILTIN_HANDLERS.contains(name) && !baselineNames.contains(name));
+    }
+
     void refresh(Consumer<Boolean> enabled) {
-        boolean custom = pipeline().toMap().entrySet().stream().anyMatch(entry ->
-            !entry.getKey().equals(INBOUND_CAPTURE) && baseline.get(entry.getKey()) != entry.getValue());
+        boolean custom = hasCustomHandlers();
         if (custom != intercepting) {
             intercepting = custom;
             enabled.accept(custom);

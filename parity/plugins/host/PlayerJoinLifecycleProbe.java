@@ -1,5 +1,13 @@
 import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.mojang.authlib.GameProfile;
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
+import io.netty.channel.ChannelFuture;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
+import io.netty.channel.ChannelOutboundHandlerAdapter;
+import io.netty.channel.ChannelPromise;
+import io.papermc.paper.configuration.GlobalConfiguration;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
 import java.lang.foreign.Arena;
@@ -13,17 +21,24 @@ import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import net.minecraft.SharedConstants;
+import net.minecraft.network.HandlerNames;
+import net.minecraft.network.VarInt;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerConnectionListener;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.craftbukkit.CraftRegistry;
@@ -47,7 +62,13 @@ public final class PlayerJoinLifecycleProbe {
     private static final UUID UUID_0XBIT = UUID.fromString("73df3e62-456b-41a0-8750-c10ade6feb84");
     private static final InetSocketAddress REMOTE = new InetSocketAddress("127.0.0.1", 25564);
 
-    private PlayerJoinLifecycleProbe() {}
+    private final PluginLauncher host;
+    private final VirtualTraffic traffic;
+
+    private PlayerJoinLifecycleProbe(PluginLauncher host, VirtualTraffic traffic) {
+        this.host = host;
+        this.traffic = traffic;
+    }
 
     public static void main(String[] args) throws Throwable {
         var stderr = System.err;
@@ -69,10 +90,13 @@ public final class PlayerJoinLifecycleProbe {
         var fresh = CraftHandles.player(ID, new GameProfile(UUID_0XBIT, NAME));
         var initial = perm.get(fresh);
         check(initial != null && initial.getClass() == PermissibleBase.class, "Fresh CraftPlayer must have a PermissibleBase");
+        check(fresh.getHandle().getItemBySlot(null) == ItemStack.EMPTY, "Null equipment slot must be empty");
+        check(fresh.getHandle().getMainHandItem() == ItemStack.EMPTY, "Player without inventory must have an empty hand");
 
-        try (var arena = Arena.ofConfined()) {
+        try (var arena = Arena.ofShared()) {
             var world = mock(CraftWorld.class, withSettings().stubOnly());
-            var host = launcher(server, world, manager, arena);
+            var traffic = new VirtualTraffic();
+            var host = launcher(server, world, manager, symbols(arena, traffic), arena);
             var profile = new CraftPlayerProfile(UUID_0XBIT, NAME);
             var player = (CraftPlayer) host.commands.admission.loginPlayer(ID, profile, REMOTE,
                 InetSocketAddress.createUnresolved("probe.local", 25565), world);
@@ -100,22 +124,131 @@ public final class PlayerJoinLifecycleProbe {
                 check(UUID_0XBIT.equals(player.getUniqueId()), "Join must preserve the UUID");
                 check(player.getEntityId() == ID, "Join must preserve the entity ID");
                 check(player.getPlayer() == player, "getPlayer() must return the joined player");
+                check(player.getInventory() != null, "Join must attach the player inventory");
+                for (var slot : List.of(EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND, EquipmentSlot.HEAD,
+                        EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.BODY,
+                        EquipmentSlot.SADDLE)) {
+                    checkEmpty(handle.getItemBySlot(slot), slot.name());
+                }
+                checkEmpty(handle.getMainHandItem(), "main hand accessor");
+                checkEmpty(handle.getOffhandItem(), "offhand accessor");
                 check(player.hasPermission(PERMISSION) && injected.queried, "Permission check must reach the injected permissible");
                 check(perm.get(player) == injected, "Join must preserve the injected permissible instance");
                 return null;
             }).when(manager).callEvent(any(PlayerJoinEvent.class));
 
-            host.onPlayer(NAME, UUID_0XBIT, ID, 0, 0, LiveHost.Lifecycle.JOIN);
-            verify(manager).callEvent(any(PlayerJoinEvent.class));
+            new PlayerJoinLifecycleProbe(host, traffic).verifyVirtualChannelInjection(server, arena, player);
         }
         Bootstrap.realStdoutPrintln("PLAYER_JOIN_LIFECYCLE_PROBE_OK");
     }
 
+    private void verifyVirtualChannelInjection(CraftServer server, Arena arena, CraftPlayer player)
+            throws ReflectiveOperationException {
+        var configuration = new GlobalConfiguration();
+        configuration.misc = configuration.new Misc();
+        configuration.packetLimiter = configuration.new PacketLimiter();
+        configuration.spamLimiter = configuration.new SpamLimiter();
+        var setter = GlobalConfiguration.class.getDeclaredMethod("set", GlobalConfiguration.class);
+        setter.setAccessible(true);
+        setter.invoke(null, configuration);
+
+        try (var virtualChannels = new VirtualChannelManager(server, host.symbols, arena)) {
+            var listener = server.getServer().getConnection();
+            var channels = ServerConnectionListener.class.getDeclaredField("channels");
+            channels.setAccessible(true);
+            var serverChannel = ((ChannelFuture) ((List<?>) channels.get(listener)).getLast()).channel();
+
+            virtualChannels.attach(player, REMOTE);
+            var plainChannel = (VirtualPlayerChannel) player.getHandle().connection.connection.channel;
+            try {
+                check(plainChannel.parent() == serverChannel && plainChannel.isActive(), "Virtual channel must be attached");
+                check(!plainChannel.isIntercepting(),
+                    "Plain virtual channel must have interception disabled, pipeline " + plainChannel.pipeline().names());
+            } finally {
+                detach(virtualChannels, player, plainChannel);
+            }
+
+            setField(PluginLauncher.class, host, "virtualChannels", virtualChannels);
+            try {
+                host.onPlayer(NAME, UUID_0XBIT, ID, 0, 0, LiveHost.Lifecycle.JOIN);
+                verify(host.manager).callEvent(any(PlayerJoinEvent.class));
+            } finally {
+                var channel = (VirtualPlayerChannel) player.getHandle().connection.connection.channel;
+                detach(virtualChannels, player, channel);
+            }
+
+            var packetEvents = new PacketEventsProbe();
+            serverChannel.pipeline().addLast("test_pe_server_handler", packetEvents);
+            traffic.packets.set(0);
+            traffic.callbacks.clear();
+            virtualChannels.attach(player, REMOTE);
+            var channel = (VirtualPlayerChannel) player.getHandle().connection.connection.channel;
+            try {
+                check(channel.pipeline().get("test_pe_decoder") != null && channel.pipeline().get("test_pe_encoder") != null,
+                    "PacketEvents-style channelRegistered must install both handlers");
+                check(packetEvents.inbound.equals(List.of(0x00, 0x03, 0x03)),
+                    "Unexpected synthetic inbound packet IDs " + packetEvents.inbound);
+                check(packetEvents.outbound.equals(List.of(0x02, 0x03)),
+                    "Unexpected synthetic outbound packet IDs " + packetEvents.outbound);
+                check(traffic.packets.get() == 0, "Synthetic outbound packets reached the native send hook");
+                check(channel.isIntercepting() && !traffic.callbacks.isEmpty() && traffic.callbacks.getLast() != 0,
+                    "Injected virtual channel must register a non-NULL native interceptor");
+            } finally {
+                detach(virtualChannels, player, channel);
+            }
+            check(traffic.callbacks.getLast() == 0, "Detach must clear the native interceptor");
+        }
+    }
+
+    private static void detach(VirtualChannelManager virtualChannels, CraftPlayer player, VirtualPlayerChannel channel) {
+        virtualChannels.detach(player);
+        channel.eventLoop().submit(() -> {}).syncUninterruptibly();
+        check(!channel.isOpen(), "Detach must close the virtual channel");
+    }
+
+    private static void checkEmpty(ItemStack stack, String slot) {
+        check(stack != null && stack.isEmpty(), "Joined player's " + slot + " must return an empty NMS item stack");
+    }
+
+    private static final class PacketEventsProbe extends ChannelInboundHandlerAdapter {
+        final List<Integer> inbound = new CopyOnWriteArrayList<>();
+        final List<Integer> outbound = new CopyOnWriteArrayList<>();
+
+        @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
+            if (message instanceof Channel child) {
+                child.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                    @Override public void channelRegistered(ChannelHandlerContext ctx) {
+                        var pipeline = ctx.pipeline();
+                        check(pipeline.get(HandlerNames.SPLITTER) != null, "Splitter must be present on registration");
+                        var decoder = pipeline.get(HandlerNames.INBOUND_CONFIG) != null
+                            ? HandlerNames.INBOUND_CONFIG : HandlerNames.DECODER;
+                        var encoder = pipeline.get(HandlerNames.OUTBOUND_CONFIG) != null
+                            ? HandlerNames.OUTBOUND_CONFIG : HandlerNames.ENCODER;
+                        pipeline.addBefore(decoder, "test_pe_decoder", new ChannelInboundHandlerAdapter() {
+                            @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
+                                if (message instanceof ByteBuf bytes) inbound.add(VarInt.read(bytes.duplicate()));
+                                ctx.fireChannelRead(message);
+                            }
+                        });
+                        pipeline.addBefore(encoder, "test_pe_encoder", new ChannelOutboundHandlerAdapter() {
+                            @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                                if (message instanceof ByteBuf bytes) outbound.add(VarInt.read(bytes.duplicate()));
+                                ctx.write(message, promise);
+                            }
+                        });
+                        pipeline.remove(this);
+                        ctx.fireChannelRegistered();
+                    }
+                });
+            }
+            ctx.fireChannelRead(message);
+        }
+    }
+
     private static PluginLauncher launcher(CraftServer server, CraftWorld world,
-            PaperPluginManagerImpl manager, Arena arena) throws ReflectiveOperationException {
+            PaperPluginManagerImpl manager, SymbolLookup symbols, Arena arena) throws ReflectiveOperationException {
         // Run the real join callback without constructing LiveHost's Rust session.
         var host = mock(PluginLauncher.class);
-        var symbols = symbols(arena);
         var scheduler = mock(RustScheduler.class, withSettings().stubOnly());
         doReturn(ID).when(scheduler).findEntity(UUID_0XBIT);
         doReturn(mock(EntityScheduler.class, withSettings().stubOnly())).when(scheduler).entity(ID);
@@ -138,7 +271,6 @@ public final class PlayerJoinLifecycleProbe {
         setField(PluginLauncher.class, host, "statistics", new PlayerStatistics(host, symbols));
         setField(PluginLauncher.class, host, "warnings", new PlayerWarnings(host, symbols));
         setField(PluginLauncher.class, host, "teleports", new PlayerTeleports(host, symbols, arena));
-        setField(PluginLauncher.class, host, "virtualChannels", mock(VirtualChannelManager.class, withSettings().stubOnly()));
         doCallRealMethod().when(host).onPlayer(NAME, UUID_0XBIT, ID, 0, 0, LiveHost.Lifecycle.JOIN);
         doCallRealMethod().when(host).notifyPlayer(any(CraftPlayer.class), eq(LiveHost.Lifecycle.JOIN));
         return host;
@@ -151,7 +283,7 @@ public final class PlayerJoinLifecycleProbe {
         field.set(target, value);
     }
 
-    private static SymbolLookup symbols(Arena arena) throws ReflectiveOperationException {
+    private static SymbolLookup symbols(Arena arena, VirtualTraffic traffic) throws ReflectiveOperationException {
         var statusLayout = MemoryLayout.structLayout(JAVA_FLOAT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT,
             JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_INT);
         var status = arena.allocate(statusLayout);
@@ -162,6 +294,11 @@ public final class PlayerJoinLifecycleProbe {
         var clientType = FunctionDescriptor.of(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT);
         var statusType = FunctionDescriptor.of(statusLayout, JAVA_INT);
         var operatorType = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT);
+        var inventoryType = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+        var inventoryWordType = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
+        var packetType = FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT);
+        var interceptType = FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS);
+        var rewriteType = FunctionDescriptor.of(JAVA_INT, ADDRESS, JAVA_INT);
         var stubs = Map.of(
             "rustolia_live_client_info", linker.upcallStub(
                 lookup.findStatic(PlayerJoinLifecycleProbe.class, "clientInfo", clientType.toMethodType()), clientType, arena),
@@ -170,7 +307,20 @@ public final class PlayerJoinLifecycleProbe {
                 statusType, arena),
             "rustolia_live_operator", linker.upcallStub(
                 MethodHandles.dropArguments(MethodHandles.constant(int.class, 0), 0, int.class, long.class, long.class, int.class),
-                operatorType, arena)
+                operatorType, arena),
+            "rustolia_live_inventory", linker.upcallStub(
+                lookup.findStatic(PlayerJoinLifecycleProbe.class, "emptyInventory", inventoryType.toMethodType()),
+                inventoryType, arena),
+            "rustolia_live_inventory_word", linker.upcallStub(
+                MethodHandles.dropArguments(MethodHandles.constant(long.class, 0L), 0, int.class), inventoryWordType, arena),
+            "rustolia_live_virtual_packet", linker.upcallStub(
+                lookup.findVirtual(VirtualTraffic.class, "packet", packetType.toMethodType()).bindTo(traffic), packetType, arena),
+            "rustolia_live_virtual_intercept", linker.upcallStub(
+                lookup.findVirtual(VirtualTraffic.class, "intercept", interceptType.toMethodType()).bindTo(traffic),
+                interceptType, arena),
+            "rustolia_live_virtual_rewrite", linker.upcallStub(
+                MethodHandles.dropArguments(MethodHandles.constant(int.class, 1), 0, MemorySegment.class, int.class),
+                rewriteType, arena)
         );
         // The other adapters can bind handles during construction. The closed
         // scope makes accidental invocation fail before entering native code.
@@ -179,6 +329,27 @@ public final class PlayerJoinLifecycleProbe {
             unavailable = closed.allocate(1);
         }
         return name -> Optional.of(stubs.getOrDefault(name, unavailable));
+    }
+
+    private static int emptyInventory(int id, int start, int count) {
+        // Each empty stack encodes as a single zero byte.
+        return id == ID ? count : -1;
+    }
+
+    private static final class VirtualTraffic {
+        final AtomicInteger packets = new AtomicInteger();
+        final List<Long> callbacks = new CopyOnWriteArrayList<>();
+
+        int packet(int id, MemorySegment data, int length) {
+            packets.incrementAndGet();
+            return 1;
+        }
+
+        int intercept(int id, MemorySegment callback) {
+            if (id != ID) return 0;
+            callbacks.add(callback.address());
+            return 1;
+        }
     }
 
     private static long clientInfo(int id, int mode, int offset) {
