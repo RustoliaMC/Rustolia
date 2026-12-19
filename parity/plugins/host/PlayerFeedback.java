@@ -65,12 +65,12 @@ final class PlayerFeedback {
     void attach(Player player, int id) {
         changes.attach(host, player, id);
         new PlayerSounds(writer, id).attach(player);
-        when(player.getCompassTarget()).thenAnswer(c -> {
+        doAnswer(c -> {
             long packed = (long) compass.invokeExact(id);
             if (packed == Long.MIN_VALUE) return player.getWorld().getSpawnLocation();
             var block = BlockPos.of(packed);
             return new Location(player.getWorld(), block.getX(), block.getY(), block.getZ());
-        });
+        }).when(player).getCompassTarget();
         doAnswer(c -> {
             var location = c.getArgument(0, Location.class);
             if (location == null) throw new IllegalArgumentException("Location cannot be null");

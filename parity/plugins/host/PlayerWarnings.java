@@ -27,9 +27,9 @@ final class PlayerWarnings {
     }
 
     void attach(Player player, int id) {
-        when(player.getWardenWarningCooldown()).thenAnswer(c -> warning(player, id, 0, 0));
-        when(player.getWardenTimeSinceLastWarning()).thenAnswer(c -> warning(player, id, 1, 0));
-        when(player.getWardenWarningLevel()).thenAnswer(c -> warning(player, id, 2, 0));
+        doAnswer(c -> warning(player, id, 0, 0)).when(player).getWardenWarningCooldown();
+        doAnswer(c -> warning(player, id, 1, 0)).when(player).getWardenTimeSinceLastWarning();
+        doAnswer(c -> warning(player, id, 2, 0)).when(player).getWardenWarningLevel();
         doAnswer(c -> warning(player, id, 3, c.getArgument(0))).when(player).setWardenWarningCooldown(anyInt());
         doAnswer(c -> warning(player, id, 4, c.getArgument(0))).when(player).setWardenTimeSinceLastWarning(anyInt());
         doAnswer(c -> warning(player, id, 5, c.getArgument(0))).when(player).setWardenWarningLevel(anyInt());

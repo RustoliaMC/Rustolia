@@ -116,7 +116,8 @@ final class CraftHandles {
         bindField(CraftEntity.class, player, "entity", handle);
         bindField(CraftEntity.class, player, "entityType", EntityType.PLAYER);
         bindField(CraftEntity.class, player, "additionalAlliedRules", new ConcurrentHashMap<>());
-        bindField(CraftEntity.class, player, "persistentDataContainer", new CraftPersistentDataContainer(ENTITY_DATA_TYPES));
+        var pdc = new CraftPersistentDataContainer(ENTITY_DATA_TYPES);
+        bindField(CraftEntity.class, player, "persistentDataContainer", pdc);
         bindField(CraftPlayer.class, player, "activeBossBars", Collections.newSetFromMap(new ConcurrentHashMap<>()));
         bindField(CraftPlayer.class, player, "invertedVisibilityEntities", new HashMap<>());
         bindField(CraftPlayer.class, player, "unlistedEntities", new HashSet<>());
@@ -129,23 +130,23 @@ final class CraftHandles {
         bindField(Entity.class, handle, "stringUUID", profile.id().toString());
         doCallRealMethod().when(handle).getStringUUID();
         doCallRealMethod().when(handle).getChatVisibility();
-        when(handle.getBukkitEntity()).thenReturn(player);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(profile.id());
-        when(handle.getGameProfile()).thenReturn(profile);
-        when(handle.getScoreboardName()).thenReturn(profile.name());
-        when(handle.level()).thenAnswer(call ->
-            player.getWorld() instanceof CraftWorld world ? world.getHandle() : null);
-        when(player.getHandle()).thenReturn(handle);
-        when(player.getServer()).thenReturn(server);
-        when(player.getEntityId()).thenReturn(id);
-        when(player.getName()).thenReturn(profile.name());
-        when(player.getUniqueId()).thenReturn(profile.id());
-        when(player.getPlayer()).thenReturn(player);
-        doCallRealMethod().when(player).getType();
-        doCallRealMethod().when(player).getPersistentDataContainer();
-        doCallRealMethod().when(player).getLocale();
-        doCallRealMethod().when(player).locale();
+        doReturn(player).when(handle).getBukkitEntity();
+        doReturn(id).when(handle).getId();
+        doReturn(profile.id()).when(handle).getUUID();
+        doReturn(profile).when(handle).getGameProfile();
+        doReturn(profile.name()).when(handle).getScoreboardName();
+        doAnswer(call -> player.getWorld() instanceof CraftWorld world ? world.getHandle() : null)
+            .when(handle).level();
+        doReturn(handle).when(player).getHandle();
+        doReturn(server).when(player).getServer();
+        doReturn(id).when(player).getEntityId();
+        doReturn(profile.name()).when(player).getName();
+        doReturn(profile.id()).when(player).getUniqueId();
+        doReturn(player).when(player).getPlayer();
+        doReturn(EntityType.PLAYER).when(player).getType();
+        doReturn(pdc).when(player).getPersistentDataContainer();
+        doAnswer(c -> handle.language).when(player).getLocale();
+        doAnswer(c -> handle.adventure$locale).when(player).locale();
         if (Bukkit.getServer() != null && Bukkit.getPluginManager() != null) {
             bindField(CraftHumanEntity.class, player, "perm", new PermissibleBase(player));
             doCallRealMethod().when(player).hasPermission(anyString());

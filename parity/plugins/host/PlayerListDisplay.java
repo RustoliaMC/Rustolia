@@ -34,12 +34,12 @@ final class PlayerListDisplay {
         var original = Component.text(player.getName());
         displayName = new DisplayName(original, null);
         var legacy = LegacyComponentSerializer.legacySection();
-        when(player.displayName()).thenAnswer(c -> displayName.component());
-        when(player.getDisplayName()).thenAnswer(c -> {
+        doAnswer(c -> displayName.component()).when(player).displayName();
+        doAnswer(c -> {
             var current = displayName;
             return legacy.serialize(current.component())
                 + (current.legacy() == null ? "" : ChatColor.getLastColors(current.legacy()));
-        });
+        }).when(player).getDisplayName();
         doAnswer(c -> {
             Component value = c.getArgument(0);
             displayName = new DisplayName(value == null ? original : value, null);
@@ -51,7 +51,7 @@ final class PlayerListDisplay {
             return null;
         }).when(player).setDisplayName(nullable(String.class));
 
-        when(player.getPlayerListOrder()).thenAnswer(c -> order);
+        doAnswer(c -> order).when(player).getPlayerListOrder();
         doAnswer(c -> {
             int value = c.getArgument(0);
             synchronized (this) {
@@ -59,24 +59,24 @@ final class PlayerListDisplay {
             }
             return null;
         }).when(player).setPlayerListOrder(anyInt());
-        when(player.playerListName()).thenAnswer(c -> {
+        doAnswer(c -> {
             var current = name;
             return current == null ? Component.text(player.getName()) : current;
-        });
-        when(player.getPlayerListName()).thenAnswer(c -> {
+        }).when(player).playerListName();
+        doAnswer(c -> {
             var current = name;
             return current == null ? player.getName() : CraftChatMessage.fromComponent(PaperAdventure.asVanilla(current));
-        });
+        }).when(player).getPlayerListName();
         doAnswer(c -> rename(c.getArgument(0))).when(player).playerListName(nullable(Component.class));
         doAnswer(c -> {
             String value = c.getArgument(0);
             var converted = value == null || value.equals(player.getName()) ? null : CraftChatMessage.fromStringOrNull(value);
             return rename(converted == null ? null : PaperAdventure.asAdventure(converted));
         }).when(player).setPlayerListName(nullable(String.class));
-        when(player.playerListHeader()).thenAnswer(c -> header);
-        when(player.playerListFooter()).thenAnswer(c -> footer);
-        when(player.getPlayerListHeader()).thenAnswer(c -> legacy(header));
-        when(player.getPlayerListFooter()).thenAnswer(c -> legacy(footer));
+        doAnswer(c -> header).when(player).playerListHeader();
+        doAnswer(c -> footer).when(player).playerListFooter();
+        doAnswer(c -> legacy(header)).when(player).getPlayerListHeader();
+        doAnswer(c -> legacy(footer)).when(player).getPlayerListFooter();
         doAnswer(c -> update(true, c.getArgument(0), false, null)).when(player).sendPlayerListHeader(nullable(Component.class));
         doAnswer(c -> update(false, null, true, c.getArgument(0))).when(player).sendPlayerListFooter(nullable(Component.class));
         doAnswer(c -> update(true, c.getArgument(0), true, c.getArgument(1)))

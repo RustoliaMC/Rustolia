@@ -105,7 +105,7 @@ final class PluginScoreboards {
             changes.scoreboard(player.getEntityId(), call.getArgument(0));
             return null;
         }).when(connection.connection).send(any());
-        when(player.getScoreboard()).thenAnswer(call -> boardOf(player));
+        doAnswer(call -> boardOf(player)).when(player).getScoreboard();
         doAnswer(call -> {
             switchBoard(player, call.getArgument(0));
             return null;

@@ -52,9 +52,9 @@ final class BlockEvents implements AutoCloseable {
         // CraftServer normally loads plugin.yml permissions before enable.
         manager.addPermissions(plugin.getPluginMeta().getPermissions());
         permissions = new PermissibleBase(null);
-        when(player.hasPermission(anyString())).thenAnswer(call ->
-            permissions.hasPermission((String) call.getArgument(0)));
-        when(player.getWorld()).thenReturn(world);
+        doAnswer(call ->
+            permissions.hasPermission((String) call.getArgument(0))).when(player).hasPermission(anyString());
+        doReturn(world).when(player).getWorld();
         var listener = new Listener() {};
         manager.registerEvent(BlockPlaceEvent.class, listener, EventPriority.NORMAL, (ignored, event) -> {
             var place = (BlockPlaceEvent) event;

@@ -13,7 +13,6 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.when;
 
 final class PlayerRecipeAndRespawn {
     private PlayerRecipeAndRespawn() {}
@@ -25,20 +24,20 @@ final class PlayerRecipeAndRespawn {
             .when(player).discoverRecipes(nullable(Collection.class));
         doAnswer(call -> changeRecipes(host, player, call.getArgument(0), false))
             .when(player).undiscoverRecipes(nullable(Collection.class));
-        when(player.discoverRecipe(nullable(NamespacedKey.class))).thenCallRealMethod();
-        when(player.undiscoverRecipe(nullable(NamespacedKey.class))).thenCallRealMethod();
+        doCallRealMethod().when(player).discoverRecipe(nullable(NamespacedKey.class));
+        doCallRealMethod().when(player).undiscoverRecipe(nullable(NamespacedKey.class));
         doAnswer(call -> {
             NamespacedKey key = call.getArgument(0);
             Preconditions.checkArgument(key != null, "recipe cannot be null");
             return host.api.playerRecipe(id, RustApiBridge.RecipeAction.HAS, key.asString(), null);
         }).when(player).hasDiscoveredRecipe(nullable(NamespacedKey.class));
-        when(player.getDiscoveredRecipes()).thenAnswer(call -> host.api.playerRecipeKeys(id).stream()
-            .map(NamespacedKey::fromString).collect(Collectors.toUnmodifiableSet()));
+        doAnswer(call -> host.api.playerRecipeKeys(id).stream()
+            .map(NamespacedKey::fromString).collect(Collectors.toUnmodifiableSet())).when(player).getDiscoveredRecipes();
 
         doAnswer(call -> getRespawn(host, id)).when(player).getRespawnLocation(anyBoolean());
-        when(player.getRespawnLocation()).thenCallRealMethod();
-        when(player.getBedSpawnLocation()).thenCallRealMethod();
-        when(player.getPotentialRespawnLocation()).thenAnswer(call -> getRespawn(host, id));
+        doCallRealMethod().when(player).getRespawnLocation();
+        doCallRealMethod().when(player).getBedSpawnLocation();
+        doAnswer(call -> getRespawn(host, id)).when(player).getPotentialRespawnLocation();
         doAnswer(call -> {
             setRespawn(host, player, call.getArgument(0), call.getArgument(1));
             return null;

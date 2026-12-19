@@ -468,16 +468,16 @@ final class PlayerInventoryView {
     void attach(Player player, LiveHost host) {
         int id = player.getEntityId();
         var items = view(player, host, id);
-        when(player.hasCooldown(nullable(Material.class))).thenAnswer(call ->
-            cooldown(player, cooldownStack(call.<Material>getArgument(0))) > 0);
-        when(player.hasCooldown(nullable(org.bukkit.inventory.ItemStack.class))).thenAnswer(call ->
-            cooldown(player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0))) > 0);
-        when(player.getCooldown(nullable(Material.class))).thenAnswer(call ->
-            cooldown(player, cooldownStack(call.<Material>getArgument(0))));
-        when(player.getCooldown(nullable(org.bukkit.inventory.ItemStack.class))).thenAnswer(call ->
-            cooldown(player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0))));
-        when(player.getCooldown(nullable(Key.class))).thenAnswer(call ->
-            api.playerCooldown(id, cooldownGroup(call.getArgument(0)).toString(), -1, null));
+        doAnswer(call ->
+            cooldown(player, cooldownStack(call.<Material>getArgument(0))) > 0).when(player).hasCooldown(nullable(Material.class));
+        doAnswer(call ->
+            cooldown(player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0))) > 0).when(player).hasCooldown(nullable(org.bukkit.inventory.ItemStack.class));
+        doAnswer(call ->
+            cooldown(player, cooldownStack(call.<Material>getArgument(0)))).when(player).getCooldown(nullable(Material.class));
+        doAnswer(call ->
+            cooldown(player, cooldownStack(call.<org.bukkit.inventory.ItemStack>getArgument(0)))).when(player).getCooldown(nullable(org.bukkit.inventory.ItemStack.class));
+        doAnswer(call ->
+            api.playerCooldown(id, cooldownGroup(call.getArgument(0)).toString(), -1, null)).when(player).getCooldown(nullable(Key.class));
         doAnswer(call -> {
             setCooldown(host, player, cooldownStack(call.<Material>getArgument(0)), call.getArgument(1));
             return null;
@@ -494,35 +494,35 @@ final class PlayerInventoryView {
             api.updateInventory(id);
             return null;
         }).when(player).updateInventory();
-        when(player.getInventory()).thenReturn(items);
-        when(player.getEquipment()).thenReturn((org.bukkit.inventory.EntityEquipment) items);
-        when(player.getItemInHand()).thenAnswer(call -> items.getItemInMainHand());
-        when(player.getHealth()).thenAnswer(call -> (double) status(id).health());
-        when(player.getMaxHealth()).thenAnswer(call -> (double) status(id).maxHealth());
+        doReturn(items).when(player).getInventory();
+        doReturn((org.bukkit.inventory.EntityEquipment) items).when(player).getEquipment();
+        doAnswer(call -> items.getItemInMainHand()).when(player).getItemInHand();
+        doAnswer(call -> (double) status(id).health()).when(player).getHealth();
+        doAnswer(call -> (double) status(id).maxHealth()).when(player).getMaxHealth();
         // EntityDeathEvent validates a proposed revive against the actual
         // maximum via AttributeInstance, including during event construction.
         var maximum = mock(org.bukkit.attribute.AttributeInstance.class, withSettings().stubOnly());
         when(maximum.getValue()).thenAnswer(call -> (double) status(id).maxHealth());
         when(maximum.getBaseValue()).thenAnswer(call -> (double) status(id).maxHealth());
         when(maximum.getAttribute()).thenReturn(org.bukkit.attribute.Attribute.MAX_HEALTH);
-        when(player.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH)).thenReturn(maximum);
-        when(player.isDead()).thenAnswer(call -> status(id).health() <= 0);
-        when(player.getFoodLevel()).thenAnswer(call -> status(id).food());
-        when(player.getSaturation()).thenAnswer(call -> status(id).saturation());
-        when(player.getExhaustion()).thenAnswer(call -> status(id).exhaustion());
+        doReturn(maximum).when(player).getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH);
+        doAnswer(call -> status(id).health() <= 0).when(player).isDead();
+        doAnswer(call -> status(id).food()).when(player).getFoodLevel();
+        doAnswer(call -> status(id).saturation()).when(player).getSaturation();
+        doAnswer(call -> status(id).exhaustion()).when(player).getExhaustion();
         doAnswer(call -> setVital(host, player, id, 0, call.<Double>getArgument(0))).when(player).setHealth(anyDouble());
         doAnswer(call -> setVital(host, player, id, 1, call.<Integer>getArgument(0))).when(player).setFoodLevel(anyInt());
         doAnswer(call -> setVital(host, player, id, 2, call.<Float>getArgument(0))).when(player).setSaturation(anyFloat());
         doAnswer(call -> setVital(host, player, id, 3, call.<Float>getArgument(0))).when(player).setExhaustion(anyFloat());
-        when(player.getFallDistance()).thenAnswer(call -> status(id).fallDistance());
-        when(player.getExp()).thenAnswer(call -> status(id).progress());
-        when(player.getLevel()).thenAnswer(call -> status(id).level());
-        when(player.getTotalExperience()).thenAnswer(call -> status(id).total());
-        when(player.getExpToLevel()).thenAnswer(call -> status(id).needed());
-        when(player.getExperiencePointsNeededForNextLevel()).thenAnswer(call -> status(id).needed());
-        when(player.calculateTotalExperiencePoints()).thenAnswer(call -> status(id).points());
-        when(player.getEnchantmentSeed()).thenAnswer(call -> status(id).seed());
-        when(player.getExpCooldown()).thenAnswer(call -> status(id).cooldown());
+        doAnswer(call -> status(id).fallDistance()).when(player).getFallDistance();
+        doAnswer(call -> status(id).progress()).when(player).getExp();
+        doAnswer(call -> status(id).level()).when(player).getLevel();
+        doAnswer(call -> status(id).total()).when(player).getTotalExperience();
+        doAnswer(call -> status(id).needed()).when(player).getExpToLevel();
+        doAnswer(call -> status(id).needed()).when(player).getExperiencePointsNeededForNextLevel();
+        doAnswer(call -> status(id).points()).when(player).calculateTotalExperiencePoints();
+        doAnswer(call -> status(id).seed()).when(player).getEnchantmentSeed();
+        doAnswer(call -> status(id).cooldown()).when(player).getExpCooldown();
         doAnswer(call -> {
             float progress = call.getArgument(0);
             if (!(progress >= 0 && progress <= 1)) throw new IllegalArgumentException("Invalid XP progress");
@@ -531,7 +531,7 @@ final class PlayerInventoryView {
         doAnswer(call -> experience(id, 1, call.getArgument(0))).when(player).setLevel(anyInt());
         doAnswer(call -> experience(id, 2, call.getArgument(0))).when(player).setTotalExperience(anyInt());
         doAnswer(call -> experience(id, 3, call.getArgument(0))).when(player).setExperienceLevelAndProgress(anyInt());
-        when(player.applyMending(anyInt())).thenAnswer(call -> mend(host, player, call.getArgument(0)));
+        doAnswer(call -> mend(host, player, call.getArgument(0))).when(player).applyMending(anyInt());
         doCallRealMethod().when(player).giveExp(anyInt());
         doAnswer(call -> {
             int amount = call.getArgument(0);

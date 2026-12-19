@@ -102,14 +102,14 @@ final class PlayerTeleports {
         doAnswer(synchronous).when(actor).teleport(nullable(Location.class), nullable(TeleportCause.class), any(TeleportFlag[].class));
         doAnswer(synchronous).when(actor).teleport(nullable(org.bukkit.entity.Entity.class));
         doAnswer(synchronous).when(actor).teleport(nullable(org.bukkit.entity.Entity.class), nullable(TeleportCause.class));
-        when(actor.teleportAsync(nullable(Location.class)))
-            .thenAnswer(c -> schedule(actor, id, c.getArgument(0), TeleportCause.PLUGIN));
-        when(actor.teleportAsync(nullable(Location.class), nullable(TeleportCause.class)))
-            .thenAnswer(c -> schedule(actor, id, c.getArgument(0), c.getArgument(1)));
-        when(actor.teleportAsync(nullable(Location.class), any(TeleportFlag[].class)))
-            .thenAnswer(c -> schedule(actor, id, c.getArgument(0), TeleportCause.PLUGIN));
-        when(actor.teleportAsync(nullable(Location.class), nullable(TeleportCause.class), any(TeleportFlag[].class)))
-            .thenAnswer(c -> schedule(actor, id, c.getArgument(0), c.getArgument(1)));
+        doAnswer(c -> schedule(actor, id, c.getArgument(0), TeleportCause.PLUGIN))
+            .when(actor).teleportAsync(nullable(Location.class));
+        doAnswer(c -> schedule(actor, id, c.getArgument(0), c.getArgument(1)))
+            .when(actor).teleportAsync(nullable(Location.class), nullable(TeleportCause.class));
+        doAnswer(c -> schedule(actor, id, c.getArgument(0), TeleportCause.PLUGIN))
+            .when(actor).teleportAsync(nullable(Location.class), any(TeleportFlag[].class));
+        doAnswer(c -> schedule(actor, id, c.getArgument(0), c.getArgument(1)))
+            .when(actor).teleportAsync(nullable(Location.class), nullable(TeleportCause.class), any(TeleportFlag[].class));
     }
 
     void close() {
