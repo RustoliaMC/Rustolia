@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 pub(super) struct Loader {
     level: std::sync::OnceLock<Weak<World>>,
     tiles: Mutex<HashMap<ChunkPos, Weak<Tile>>>,
+    epoch: AtomicU64,
     worker: Mutex<Option<Worker>>,
 }
 
@@ -163,6 +164,10 @@ impl World {
         self.distances.is_some()
             && self.supports_staged_loading()
             && self.simulation_loader.level.get().is_some()
+    }
+
+    pub(in crate::play) fn loaded_tiles_epoch(&self) -> u64 {
+        self.simulation_loader.epoch.load(Ordering::Acquire)
     }
 
     pub(super) fn expand_simulation(
@@ -489,6 +494,7 @@ impl World {
             cache.retain(|_, old| old.strong_count() > 0);
         }
         cache.insert(center, Arc::downgrade(&tile));
+        self.simulation_loader.epoch.fetch_add(1, Ordering::Release);
         Ok(tile)
     }
 }
@@ -652,12 +658,11 @@ fn coordinate(
             .filter(|(center, _)| !in_flight.contains_key(center))
             .collect();
         candidates.sort_unstable_by_key(|(center, request)| {
-            // Prefer independent halos when a worker is already busy. The
-            // remaining slots can still stage adjacent tiles in parallel.
+            // Prefer independent halos within each tile-width distance band.
             let overlaps = in_flight
                 .keys()
                 .any(|p| p.x.abs_diff(center.x).max(p.z.abs_diff(center.z)) <= 4);
-            (overlaps, request.distance, **center)
+            (request.distance / 3, overlaps, request.distance, **center)
         });
         let mut retry = None;
         for (&center, request) in candidates {
@@ -741,15 +746,19 @@ fn parallel_reservations_share_centers_and_promote_only_complete_halos() -> io::
     assert_eq!(first.shared.wanted().len(), unique.len());
 
     let deadline = Instant::now() + Duration::from_secs(10);
-    let wait_for_ticking = |pos| -> io::Result<()> {
-        while world.live.ticket_level(pos) != ENTITY_TICKING_LEVEL {
+    let wait_for_level = |pos, level| -> io::Result<()> {
+        while world.live.ticket_level(pos) != level {
             if Instant::now() >= deadline {
                 return Err(io::Error::other(format!(
-                    "simulation did not promote {pos:?}"
+                    "simulation did not promote {pos:?} to level {level}"
                 )));
             }
             thread::sleep(Duration::from_millis(2));
         }
+        Ok(())
+    };
+    let wait_for_ticking = |pos| -> io::Result<()> {
+        wait_for_level(pos, ENTITY_TICKING_LEVEL)?;
         assert!(grid(pos).all(|p| world.live.ticket_level(p) <= FULL_CHUNK_LEVEL));
         Ok(())
     };
@@ -762,10 +771,8 @@ fn parallel_reservations_share_centers_and_promote_only_complete_halos() -> io::
     drop(first);
     assert_eq!(world.live.ticket_level(slow), ENTITY_TICKING_LEVEL);
     assert!(Arc::ptr_eq(&tile, &world.cached_tile(tile.center).unwrap()));
-    assert_eq!(
-        world.live.ticket_level(ChunkPos::new(fast.x + 3, fast.z)),
-        FULL_CHUNK_LEVEL
-    );
+    // Distance-first loading can promote the center before the next ring.
+    wait_for_level(ChunkPos::new(fast.x + 3, fast.z), FULL_CHUNK_LEVEL)?;
     drop((duplicate, independent));
     world.stop_simulation()?;
     executor.shutdown().unwrap();
@@ -787,10 +794,12 @@ fn mounted_java_reservation_retries_and_reads_the_saved_column() -> io::Result<(
     let center = ChunkPos::new(-1, 0);
     let budget = streaming::Budget::new(crate::config::ChunkDelivery::default());
     let permit = budget.permit(center, 32);
+    assert_eq!(world.loaded_tiles_epoch(), 0);
     let writer = world.files[stripe(center)].lock().unwrap();
     let blocked = world.full_tile(center, true, Some(&permit), || false);
     assert!(matches!(blocked, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     assert!(!permit.limited.get());
+    assert_eq!(world.loaded_tiles_epoch(), 0);
     drop(writer);
 
     let tile = world
@@ -800,7 +809,13 @@ fn mounted_java_reservation_retries_and_reads_the_saved_column() -> io::Result<(
         tile.visible[&center].read().unwrap().block(-6, 63, 8),
         Some(&BlockState::new("minecraft:gold_block"))
     );
-    drop(tile);
+    assert_eq!(world.loaded_tiles_epoch(), 1);
+    let cached = world
+        .full_tile(center, true, Some(&permit), || false)?
+        .unwrap();
+    assert!(Arc::ptr_eq(&tile, &cached));
+    assert_eq!(world.loaded_tiles_epoch(), 1);
+    drop((tile, cached));
     executor.shutdown().unwrap();
     Ok(())
 }

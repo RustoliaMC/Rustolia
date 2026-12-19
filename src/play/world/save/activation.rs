@@ -135,13 +135,17 @@ impl World {
         } else {
             (Vec::new(), disk)
         };
-        let admission = permit.map(streaming::Permit::admission);
         if cancelled() || self.live.is_stopped() {
             return Ok(None);
         }
-        if permit.is_some_and(|p| !p.load(wanted.len(), generate)) {
-            return Ok(None);
-        }
+        let load = if let Some(permit) = permit {
+            let Some(load) = permit.load(wanted.len(), generate) else {
+                return Ok(None);
+            };
+            Some(load)
+        } else {
+            None
+        };
         let (stored, mut missing) = if probe.is_empty() {
             if !split_saved {
                 self.save.journal.check()?;
@@ -159,8 +163,11 @@ impl World {
         prepared.extend(stored);
         // Empty flat columns also count as generation. Charge no generation
         // for cached, pending or saved FULL data.
-        if let Some(permit) = permit {
-            if !permit.admit(wanted.len(), if generate { missing.len() } else { 0 }) {
+        if let Some(load) = load {
+            if cancelled()
+                || self.live.is_stopped()
+                || !load.admit(if generate { missing.len() } else { 0 })
+            {
                 return Ok(None);
             }
             if generate && self.save.generator.is_none() {
@@ -171,7 +178,6 @@ impl World {
                 );
             }
         }
-        drop(admission);
         if !generate && !missing.is_empty() {
             return Ok(None);
         }
