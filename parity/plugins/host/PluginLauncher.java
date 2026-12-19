@@ -290,7 +290,9 @@ public final class PluginLauncher extends LiveHost {
     }
 
     private Actor actor(int id, String name, UUID uuid) {
-        var player = CraftHandles.player(id, new com.mojang.authlib.GameProfile(uuid, name));
+        var pending = commands.admission.takeLoginPlayer(id);
+        var player = pending != null ? pending
+            : CraftHandles.player(id, new com.mojang.authlib.GameProfile(uuid, name));
         var tasks = scheduler.entity(id);
         when(player.getHandle().getDisplayName()).thenAnswer(call ->
             io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()));

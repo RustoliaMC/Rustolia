@@ -330,6 +330,10 @@ abstract class LiveHost {
                 manager.callEvent(event);
                 result = event.getResult().ordinal();
                 kick = event.kickMessage();
+                if (result != 0) {
+                    commands.admission.discardLoginPlayer(id);
+                    commands.operators.detach(id);
+                }
             }
             if (result != 0 && !loginKick.send(id, result, null, kick)) {
                 throw new IllegalStateException("Could not encode login kick message");

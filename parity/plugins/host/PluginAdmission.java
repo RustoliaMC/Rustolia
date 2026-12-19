@@ -44,6 +44,8 @@ final class PluginAdmission {
     private static final long FOREVER_DATE = Instant.parse("1899-12-31T04:00:00Z").toEpochMilli();
     private static final List<String> PLAYER_DATA_FOLDERS = List.of("playerdata", "players/data");
     private final LiveHost host;
+    private final java.util.concurrent.ConcurrentHashMap<Integer, org.bukkit.craftbukkit.entity.CraftPlayer> loginPlayers =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private final Path playerWorld;
     private final Map<String, Identity> cachedNames = new ConcurrentHashMap<>();
     private final Map<UUID, Long> firstJoins = new ConcurrentHashMap<>();
@@ -367,7 +369,32 @@ final class PluginAdmission {
         when(player.getScheduler()).thenReturn(host.scheduler.entity(id));
         bindPlayer(player);
         when(player.getPlayerProfile()).thenReturn(profile);
+        host.commands.operators.attach(player, id, profile.getId());
+        org.mockito.stubbing.Answer<Object> query = call -> {
+            host.commands.operators.refresh(player);
+            return call.callRealMethod();
+        };
+        doAnswer(query).when(player).hasPermission(nullable(String.class));
+        doAnswer(query).when(player).hasPermission(nullable(org.bukkit.permissions.Permission.class));
+        doAnswer(query).when(player).isPermissionSet(nullable(String.class));
+        doAnswer(query).when(player).isPermissionSet(nullable(org.bukkit.permissions.Permission.class));
+        doAnswer(query).when(player).getEffectivePermissions();
+        doCallRealMethod().when(player).recalculatePermissions();
+        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class));
+        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class), nullable(String.class), anyBoolean());
+        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class), anyInt());
+        doCallRealMethod().when(player).addAttachment(nullable(org.bukkit.plugin.Plugin.class), nullable(String.class), anyBoolean(), anyInt());
+        doCallRealMethod().when(player).removeAttachment(nullable(org.bukkit.permissions.PermissionAttachment.class));
+        loginPlayers.put(id, player);
         return player;
+    }
+
+    org.bukkit.craftbukkit.entity.CraftPlayer takeLoginPlayer(int id) {
+        return loginPlayers.remove(id);
+    }
+
+    void discardLoginPlayer(int id) {
+        loginPlayers.remove(id);
     }
 
     private record Identity(UUID uuid, String name) {

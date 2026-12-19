@@ -89,6 +89,10 @@ final class PlayerOperators {
 
     // PermissibleBase subscribes the player to the initial operator defaults.
     void attach(CraftPlayer player, int id, UUID uuid) {
+        var existing = permissions.get(id);
+        if (existing != null && existing.player == player) {
+            return;
+        }
         when(player.isOp()).thenAnswer(call -> access(id, uuid, -1));
         var original = new Permissions(player);
         try {
