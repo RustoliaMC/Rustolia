@@ -26,8 +26,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.AbstractMap;
+import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.Properties;
@@ -73,8 +77,13 @@ import org.bukkit.permissions.PermissibleBase;
 import org.bukkit.craftbukkit.CraftChunk;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.CraftServer;
+import org.bukkit.craftbukkit.CraftServerLinks;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.craftbukkit.metadata.EntityMetadataStore;
+import org.bukkit.craftbukkit.metadata.PlayerMetadataStore;
+import org.bukkit.craftbukkit.metadata.WorldMetadataStore;
 import org.bukkit.craftbukkit.scheduler.CraftScheduler;
+import org.bukkit.craftbukkit.util.ApiVersion;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
@@ -100,7 +109,6 @@ public final class PluginProbe {
     private volatile World world;
     private LiveHost live;
     private PaperPluginManagerImpl manager;
-    private ServicesManager services = new SimpleServicesManager();
     private RegionScheduler scheduler;
     private FoliaGlobalRegionScheduler global;
     private ClassLoader previous;
@@ -144,7 +152,8 @@ public final class PluginProbe {
         var packs = ServerPacksSource.createVanillaTrustedRepository();
         packs.reload();
         packs.setSelected(List.of("vanilla"), false);
-        when(server.getServer()).thenReturn(dedicated);
+        field(server, "console", dedicated);
+        when(server.getServer()).thenCallRealMethod();
         when(server.getDatapackManager()).thenReturn(new PaperDatapackManager(packs));
         when(dedicated.reloadableRegistries()).thenReturn(new ReloadableServerRegistries.Holder(registries));
         when(unsafe.processClass(any(), anyString(), any())).thenAnswer(call -> call.getArgument(2));
@@ -155,8 +164,26 @@ public final class PluginProbe {
         when(unsafe.getInternalPotionData(nullable(NamespacedKey.class))).thenAnswer(call ->
             CraftMagicNumbers.INSTANCE.getInternalPotionData(call.getArgument(0)));
         when(server.getUnsafe()).thenReturn(unsafe);
-        when(server.getLogger()).thenReturn(Logger.getLogger("Rustolia"));
-        when(server.getWarningState()).thenReturn(org.bukkit.Warning.WarningState.DEFAULT);
+        field(server, "logger", Logger.getLogger("Rustolia"));
+        field(server, "warningState", org.bukkit.Warning.WarningState.DEFAULT);
+        field(server, "offlinePlayers", new ConcurrentHashMap<>());
+        field(server, "entityMetadata", new EntityMetadataStore());
+        field(server, "playerMetadata", new PlayerMetadataStore());
+        field(server, "worldMetadata", new WorldMetadataStore());
+        field(server, "worlds", new AbstractMap<String, World>() {
+            @Override public Set<Entry<String, World>> entrySet() {
+                var snapshot = new LinkedHashMap<String, World>();
+                for (World level : visibleWorlds()) {
+                    snapshot.put(level.getName().toLowerCase(Locale.ROOT), level);
+                }
+                return Collections.unmodifiableMap(snapshot).entrySet();
+            }
+        });
+        when(server.getLogger()).thenCallRealMethod();
+        when(server.getWarningState()).thenCallRealMethod();
+        when(server.getEntityMetadata()).thenCallRealMethod();
+        when(server.getPlayerMetadata()).thenCallRealMethod();
+        when(server.getWorldMetadata()).thenCallRealMethod();
         bindServerDirectory(dedicated);
         bindRecipes(dedicated, registries);
         PluginAdmission.bindProfiles(server);
@@ -165,7 +192,8 @@ public final class PluginProbe {
         when(server.getRegionScheduler()).thenAnswer(call -> scheduler);
         when(server.getGlobalRegionScheduler()).thenAnswer(call -> global);
         when(server.getAsyncScheduler()).thenReturn(mock(AsyncScheduler.class, withSettings().stubOnly()));
-        when(server.getServicesManager()).thenAnswer(call -> services);
+        field(server, "servicesManager", new SimpleServicesManager());
+        when(server.getServicesManager()).thenCallRealMethod();
         when(server.getMessenger()).thenReturn(mock(Messenger.class, withSettings().stubOnly()));
         when(server.getWorld(anyString())).thenAnswer(call -> {
             String name = call.getArgument(0);
@@ -243,14 +271,19 @@ public final class PluginProbe {
     @SuppressWarnings({"deprecation", "removal"})
     private void bindServerDirectory(net.minecraft.server.dedicated.DedicatedServer dedicated) throws Exception {
         var version = SharedConstants.getCurrentVersion().name();
-        when(server.getName()).thenReturn("Rustolia");
-        when(server.getVersion()).thenReturn("Rustolia (MC: " + version + ")");
-        when(server.getBukkitVersion()).thenReturn("26.3");
-        when(server.getMinecraftVersion()).thenReturn(version);
+        field(server, "serverName", "Rustolia");
+        field(server, "serverVersion", "Rustolia");
+        field(server, "bukkitVersion", "26.3");
+        when(dedicated.getServerVersion()).thenReturn(version);
+        when(server.getName()).thenCallRealMethod();
+        when(server.getVersion()).thenCallRealMethod();
+        when(server.getBukkitVersion()).thenCallRealMethod();
+        when(server.getMinecraftVersion()).thenCallRealMethod();
 
         var dedicatedRoot = System.getenv("RUSTOLIA_PLUGIN_SERVER_ROOT");
         var root = PluginLibraries.serverRoot();
         var plugins = new File(root.toFile(), "plugins");
+        field(server, "container", root.toFile());
         when(server.getWorldContainer()).thenReturn(root.toFile());
         when(server.getPluginsFolder()).thenReturn(plugins);
         when(server.getUpdateFolder()).thenReturn("update");
@@ -270,6 +303,7 @@ public final class PluginProbe {
         var commands = YamlConfiguration.loadConfiguration(root.resolve("commands.yml").toFile());
         var paper = YamlConfiguration.loadConfiguration(root.resolve("config/paper-global.yml").toFile());
         var spigot = YamlConfiguration.loadConfiguration(root.resolve("spigot.yml").toFile());
+        server.minimumAPI = ApiVersion.getOrCreateVersion(settings.getString("settings.minimum-api"));
         field(server, "configuration", settings);
         field(server, "commandsConfiguration", commands);
         settings.addDefault("settings.shutdown-message", "Server closed");
@@ -343,7 +377,8 @@ public final class PluginProbe {
         when(server.suggestPlayerNamesWhenNullTabCompletions()).thenAnswer(call ->
             io.papermc.paper.configuration.GlobalConfiguration.get().commands.suggestPlayerNamesWhenNullTabCompletions);
         doCallRealMethod().when(server).shouldSendChatPreviews();
-        when(server.getServerLinks()).thenReturn(new org.bukkit.craftbukkit.CraftServerLinks(net.minecraft.server.ServerLinks.EMPTY));
+        field(server, "serverLinks", new CraftServerLinks(net.minecraft.server.ServerLinks.EMPTY));
+        when(server.getServerLinks()).thenCallRealMethod();
         when(server.getPotionBrewer()).thenReturn(new io.papermc.paper.potion.PaperPotionBrewer(dedicated));
         when(server.getMobGoals()).thenReturn(new com.destroystokyo.paper.entity.ai.PaperMobGoals());
         when(server.getRespawnWorld()).thenAnswer(call -> {
@@ -776,10 +811,10 @@ public final class PluginProbe {
         return plugin;
     }
 
-    private <T extends LiveHost> T attach(T host) {
+    private <T extends LiveHost> T attach(T host) throws Exception {
         live = host;
         scheduler = host.scheduler;
-        services = host.scheduler.services;
+        field(server, "servicesManager", host.scheduler.services);
         global = host.scheduler;
         world = host.blocks.world;
         return host;
@@ -933,7 +968,8 @@ public final class PluginProbe {
         result = null;
         setupManager();
         scheduler = region;
-        services = region instanceof RustScheduler rust ? rust.services : new SimpleServicesManager();
+        ServicesManager services = region instanceof RustScheduler rust ? rust.services : new SimpleServicesManager();
+        field(server, "servicesManager", services);
         world = region instanceof RustScheduler rust ? rust.blocks.world : canvasWorld;
         if (world == canvasWorld) configureCanvasBlocks();
         global = region instanceof RustScheduler rust ? rust : new FoliaGlobalRegionScheduler();

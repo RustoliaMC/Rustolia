@@ -71,7 +71,17 @@ final class PlayerOperators {
         }
     }
 
-    private record PermissionState(CraftPlayer player, Permissions original) {
+    private static final class PermissionState {
+        private final CraftPlayer player;
+        private final PermissibleBase original;
+        private boolean subscribedAsOp;
+
+        PermissionState(CraftPlayer player) {
+            this.player = player;
+            subscribedAsOp = player.isOp();
+            original = new PermissibleBase(player);
+        }
+
         PermissibleBase current() {
             try {
                 return (PermissibleBase) PERM.get(player);
@@ -85,6 +95,20 @@ final class PlayerOperators {
             if (active != null && active != original) active.clearPermissions();
             original.clearPermissions();
         }
+
+        synchronized void refresh() {
+            boolean op = player.isOp();
+            if (op != subscribedAsOp) recalculate(op);
+        }
+
+        synchronized void recalculate() {
+            recalculate(player.isOp());
+        }
+
+        private void recalculate(boolean op) {
+            subscribedAsOp = op;
+            current().recalculatePermissions();
+        }
     }
 
     // PermissibleBase subscribes the player to the initial operator defaults.
@@ -93,20 +117,19 @@ final class PlayerOperators {
         if (existing != null && existing.player == player) {
             return;
         }
-        when(player.isOp()).thenAnswer(call -> access(id, uuid, -1));
-        var original = new Permissions(player);
+        doAnswer(call -> access(id, uuid, -1)).when(player).isOp();
+        var state = new PermissionState(player);
         try {
-            PERM.set(player, original);
+            PERM.set(player, state.original);
         } catch (IllegalAccessException failure) {
             throw new IllegalStateException(failure);
         }
-        var state = new PermissionState(player, original);
         permissions.put(id, state);
         doAnswer(call -> {
             boolean grant = call.getArgument(0);
             if (grant != player.isOp()) {
                 access(id, uuid, grant ? 1 : 0);
-                state.current().recalculatePermissions();
+                state.recalculate();
             }
             return null;
         }).when(player).setOp(anyBoolean());
@@ -120,28 +143,7 @@ final class PlayerOperators {
     // Native operator edits publish the command tree on the player owner.
     void refresh(Player player) {
         var state = permissions.get(player.getEntityId());
-        if (state != null) state.original.refresh(state.current());
-    }
-
-    private static final class Permissions extends PermissibleBase {
-        private boolean subscribedAsOp;
-
-        Permissions(Player player) {
-            super(player);
-        }
-
-        @Override public synchronized void recalculatePermissions() {
-            subscribedAsOp = isOp();
-            super.recalculatePermissions();
-        }
-
-        synchronized void refresh(PermissibleBase active) {
-            boolean op = isOp();
-            if (op != subscribedAsOp) {
-                subscribedAsOp = op;
-                active.recalculatePermissions();
-            }
-        }
+        if (state != null && state.player == player) state.refresh();
     }
 
     private Player online(UUID uuid) {
