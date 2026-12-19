@@ -81,7 +81,7 @@ final class LightningEvents {
             if (action == 124) {
                 int flag = input.get();
                 if (flag < 0 || flag > 3) return "cancel";
-                when(bolt.isEffect()).thenReturn(flag >= 2);
+                doReturn(flag >= 2).when(bolt).isEffect();
                 var event = new LightningStrikeEvent(world, bolt,
                     flag == 0 ? LightningStrikeEvent.Cause.COMMAND
                         : flag == 2 ? LightningStrikeEvent.Cause.TRAP : LightningStrikeEvent.Cause.WEATHER);
@@ -163,24 +163,24 @@ final class LightningEvents {
             throw new IllegalArgumentException("Invalid lightning strike");
         var handle = mock(LightningBolt.class, withSettings().stubOnly());
         var bolt = mock(CraftLightningStrike.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(bolt);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(handle.position()).thenReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ()));
-        when(bolt.getHandle()).thenReturn(handle);
-        when(bolt.getEntityId()).thenReturn(id);
-        when(bolt.getUniqueId()).thenReturn(uuid);
-        when(bolt.getWorld()).thenReturn(world);
-        when(bolt.getType()).thenReturn(EntityType.LIGHTNING_BOLT);
-        when(bolt.getLocation()).thenAnswer(call -> at.clone());
-        when(bolt.getVelocity()).thenAnswer(call -> velocity.clone());
-        when(bolt.getX()).thenReturn(at.getX());
-        when(bolt.getY()).thenReturn(at.getY());
-        when(bolt.getZ()).thenReturn(at.getZ());
-        when(bolt.getYaw()).thenReturn(at.getYaw());
-        when(bolt.getPitch()).thenReturn(at.getPitch());
-        when(bolt.isValid()).thenAnswer(call -> placed && current.get() == bolt);
-        when(bolt.isInWorld()).thenAnswer(call -> placed && current.get() == bolt);
+        doReturn(bolt).when(handle).getBukkitEntity();
+        doReturn(id).when(handle).getId();
+        doReturn(uuid).when(handle).getUUID();
+        doReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ())).when(handle).position();
+        doReturn(handle).when(bolt).getHandle();
+        doReturn(id).when(bolt).getEntityId();
+        doReturn(uuid).when(bolt).getUniqueId();
+        doReturn(world).when(bolt).getWorld();
+        doReturn(EntityType.LIGHTNING_BOLT).when(bolt).getType();
+        doAnswer(call -> at.clone()).when(bolt).getLocation();
+        doAnswer(call -> velocity.clone()).when(bolt).getVelocity();
+        doReturn(at.getX()).when(bolt).getX();
+        doReturn(at.getY()).when(bolt).getY();
+        doReturn(at.getZ()).when(bolt).getZ();
+        doReturn(at.getYaw()).when(bolt).getYaw();
+        doReturn(at.getPitch()).when(bolt).getPitch();
+        doAnswer(call -> placed && current.get() == bolt).when(bolt).isValid();
+        doAnswer(call -> placed && current.get() == bolt).when(bolt).isInWorld();
         return bolt;
     }
 }

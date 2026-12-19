@@ -72,11 +72,11 @@ final class FallingEvents {
         var actor = mock(CraftFallingBlock.class, withSettings().stubOnly()
             .defaultAnswer(call -> access.invoke(call.getMock(), call.getMethod(), call.getArguments())));
         var entity = mock(FallingBlockEntity.class, withSettings().stubOnly());
-        when(entity.getBukkitEntity()).thenReturn(actor);
-        when(entity.getId()).thenReturn(id);
-        when(entity.getUUID()).thenReturn(uuid);
-        when(entity.getBlockState()).thenReturn(state);
-        when(entity.position()).thenReturn(new net.minecraft.world.phys.Vec3(x, y, z));
+        doReturn(actor).when(entity).getBukkitEntity();
+        doReturn(id).when(entity).getId();
+        doReturn(uuid).when(entity).getUUID();
+        doReturn(state).when(entity).getBlockState();
+        doReturn(new net.minecraft.world.phys.Vec3(x, y, z)).when(entity).position();
         doReturn(entity).when(actor).getHandle();
         return actor;
     }

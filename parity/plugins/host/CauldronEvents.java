@@ -27,15 +27,15 @@ final class CauldronEvents {
         }
         double x = input.getDouble(), y = input.getDouble(), z = input.getDouble();
         var entity = mock(type.getEntityClass(), withSettings().stubOnly());
-        when(entity.getType()).thenReturn(type);
-        when(entity.getUniqueId()).thenReturn(uuid);
-        when(entity.getEntityId()).thenReturn(id);
-        when(entity.getWorld()).thenReturn(world);
-        when(entity.getX()).thenReturn(x);
-        when(entity.getY()).thenReturn(y);
-        when(entity.getZ()).thenReturn(z);
-        when(entity.getLocation()).thenAnswer(call -> new Location(world, x, y, z));
-        when(entity.isValid()).thenAnswer(call -> current.get() != null && current.get().getEntity() == entity);
+        doReturn(type).when(entity).getType();
+        doReturn(uuid).when(entity).getUniqueId();
+        doReturn(id).when(entity).getEntityId();
+        doReturn(world).when(entity).getWorld();
+        doReturn(x).when(entity).getX();
+        doReturn(y).when(entity).getY();
+        doReturn(z).when(entity).getZ();
+        doAnswer(call -> new Location(world, x, y, z)).when(entity).getLocation();
+        doAnswer(call -> current.get() != null && current.get().getEntity() == entity).when(entity).isValid();
         return entity;
     }
 
@@ -87,7 +87,7 @@ final class CauldronEvents {
                     var at = item.view.getLocation();
                     if (!host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return "cancel";
                     actor = item.view;
-                    when(actor.getFireTicks()).thenReturn(fire);
+                    doReturn(fire).when(actor).getFireTicks();
                     input.position(input.limit());
                 } finally {
                     bytes.release();

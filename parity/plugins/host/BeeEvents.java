@@ -83,23 +83,23 @@ final class BeeEvents {
             }
             default -> { return null; }
         }
-        when(handle.getBukkitEntity()).thenReturn(entity);
-        when(handle.getId()).thenReturn(actor.getEntityId());
-        when(handle.getUUID()).thenReturn(actor.getUniqueId());
-        when(handle.position()).thenReturn(new net.minecraft.world.phys.Vec3(actor.getX(), actor.getY(), actor.getZ()));
-        when(entity.getHandle()).thenReturn(handle);
-        when(entity.getEntityId()).thenReturn(actor.getEntityId());
-        when(entity.getUniqueId()).thenReturn(actor.getUniqueId());
-        when(entity.getType()).thenReturn(actor.getType());
-        when(entity.getWorld()).thenReturn(actor.getWorld());
-        when(entity.getX()).thenReturn(actor.getX());
-        when(entity.getY()).thenReturn(actor.getY());
-        when(entity.getZ()).thenReturn(actor.getZ());
-        when(entity.getLocation()).thenAnswer(call -> actor.getLocation());
-        when(entity.getVelocity()).thenAnswer(call -> actor.getVelocity());
-        when(entity.getHealth()).thenReturn(actor.getHealth());
-        when(entity.isValid()).thenAnswer(call -> MobSnapshot.current.get() == entity || RocketEvents.owns(entity));
-        when(entity.isInWorld()).thenAnswer(call -> MobSnapshot.current.get() == entity || RocketEvents.owns(entity));
+        doReturn(entity).when(handle).getBukkitEntity();
+        doReturn(actor.getEntityId()).when(handle).getId();
+        doReturn(actor.getUniqueId()).when(handle).getUUID();
+        doReturn(new net.minecraft.world.phys.Vec3(actor.getX(), actor.getY(), actor.getZ())).when(handle).position();
+        doReturn(handle).when(entity).getHandle();
+        doReturn(actor.getEntityId()).when(entity).getEntityId();
+        doReturn(actor.getUniqueId()).when(entity).getUniqueId();
+        doReturn(actor.getType()).when(entity).getType();
+        doReturn(actor.getWorld()).when(entity).getWorld();
+        doReturn(actor.getX()).when(entity).getX();
+        doReturn(actor.getY()).when(entity).getY();
+        doReturn(actor.getZ()).when(entity).getZ();
+        doAnswer(call -> actor.getLocation()).when(entity).getLocation();
+        doAnswer(call -> actor.getVelocity()).when(entity).getVelocity();
+        doReturn(actor.getHealth()).when(entity).getHealth();
+        doAnswer(call -> MobSnapshot.current.get() == entity || RocketEvents.owns(entity)).when(entity).isValid();
+        doAnswer(call -> MobSnapshot.current.get() == entity || RocketEvents.owns(entity)).when(entity).isInWorld();
         return entity;
     }
 }

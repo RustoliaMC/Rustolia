@@ -1,7 +1,14 @@
 import com.destroystokyo.paper.ClientOption;
+import com.destroystokyo.paper.event.brigadier.AsyncPlayerSendSuggestionsEvent;
 import com.destroystokyo.paper.event.server.AsyncTabCompleteEvent;
 import com.google.common.base.Preconditions;
 import com.google.common.net.InetAddresses;
+import com.mojang.brigadier.context.StringRange;
+import com.mojang.brigadier.suggestion.Suggestion;
+import com.mojang.brigadier.suggestion.Suggestions;
+import io.papermc.paper.chat.ChatRenderer;
+import io.papermc.paper.event.player.AsyncChatEvent;
+import io.papermc.paper.event.player.ChatEvent;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -16,14 +23,22 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.logging.Level;
+import java.util.logging.Logger;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.md_5.bungee.api.ChatMessageType;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.md_5.bungee.api.chat.BaseComponent;
+import net.minecraft.core.registries.BuiltInRegistries;
 import org.apache.commons.lang3.StringUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
@@ -33,32 +48,54 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.PluginIdentifiableCommand;
-import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.command.RemoteConsoleCommandSender;
+import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.craftbukkit.potion.CraftPotionEffectType;
 import org.bukkit.craftbukkit.potion.CraftPotionUtil;
 import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
-import org.bukkit.plugin.PluginManager;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.event.player.AsyncPlayerChatEvent;
+import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.event.server.RemoteServerCommandEvent;
 import org.bukkit.event.server.ServerListPingEvent;
 import org.bukkit.event.server.TabCompleteEvent;
-import org.bukkit.util.Vector;
-import org.bukkit.event.entity.EntityPotionEffectEvent;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
+import org.bukkit.plugin.PluginManager;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.util.Vector;
 import static java.lang.foreign.ValueLayout.*;
 import static org.mockito.Mockito.*;
 
 /** Synchronous command and event dispatch. Callback decisions and client packets
  * have independent return paths. */
 final class CommandBridge {
+    private static final ThreadLocal<CommandBridge> CHAT_DISPATCH = new ThreadLocal<>();
+    private static final String DEFAULT_CHAT_FORMAT = "<%1$s> %2$s";
+
+    private static final class ChatSchedulerOwner {
+        private static final Plugin PLUGIN = create();
+
+        private static Plugin create() {
+            var plugin = mock(Plugin.class, withSettings().stubOnly());
+            var meta = new PluginDescriptionFile("RustoliaChat", "1", CommandBridge.class.getName());
+            doReturn(true).when(plugin).isEnabled();
+            doReturn(meta.getName()).when(plugin).getName();
+            doReturn(meta).when(plugin).getDescription();
+            doReturn(Logger.getLogger(meta.getName())).when(plugin).getLogger();
+            return plugin;
+        }
+    }
+
     private final LiveHost host;
     private final SimpleCommandMap map;
     private final Set<Command> builtinCommands;
@@ -321,6 +358,9 @@ final class CommandBridge {
         disconnects.attach(player, id);
         bossBars.attach(player);
         scoreboards.attach(player);
+        var handle = player.getHandle();
+        doAnswer(call -> player.getName()).when(handle).getScoreboardName();
+        doCallRealMethod().when(player).getScoreboardEntryName();
         inventory.attach(player, host);
         doAnswer(call -> host.api.projectedPlayerHealth(id)).when(player).getHealth();
         doAnswer(call -> {
@@ -544,13 +584,143 @@ final class CommandBridge {
                     : map.tabComplete(sender, body);
             }
         }
-        if (TabCompleteEvent.getHandlerList().getRegisteredListeners().length == 0 && !explicit) return completions;
+        if (PaperExtraEvents.listening(TabCompleteEvent.getHandlerList())) {
+            var sync = new TabCompleteEvent(sender, buffer, completions == null
+                ? new ArrayList<>() : new ArrayList<>(completions));
+            host.manager.callEvent(sync);
+            if (sync.isCancelled()) return List.of();
+            if (completions != null || !sync.getCompletions().isEmpty()) completions = sync.getCompletions();
+        }
+        if (sender instanceof Player player) {
+            completions = playerSuggestions(player, buffer, completions);
+        }
+        return completions == null && explicit ? List.of() : completions;
+    }
 
-        var sync = new TabCompleteEvent(sender, buffer, completions == null
-            ? new ArrayList<>() : new ArrayList<>(completions));
-        host.manager.callEvent(sync);
-        if (sync.isCancelled()) return List.of();
-        return completions == null && !explicit && sync.getCompletions().isEmpty() ? null : sync.getCompletions();
+    private List<String> playerSuggestions(Player player, String buffer, List<String> completions) {
+        if (!PaperExtraEvents.listening(AsyncPlayerSendSuggestionsEvent.getHandlerList())) return completions;
+        int start = Math.max(buffer.startsWith("/") ? 1 : 0, buffer.lastIndexOf(' ') + 1);
+        var range = StringRange.between(start, buffer.length());
+        var suggestions = new Suggestions(range, completions == null ? List.of()
+            : completions.stream().map(text -> new Suggestion(range, text)).toList());
+        // The native callback sends the proposals after the normal tab event.
+        // Its synchronous variant keeps the same region ownership.
+        var event = PaperExtraEvents.playerSuggestions(host.manager, player, suggestions, buffer);
+        if (event == null) return completions;
+        if (event.isCancelled()) return List.of();
+        if (event.getSuggestions() == suggestions) return completions;
+        return event.getSuggestions().getList().stream().map(Suggestion::getText).toList();
+    }
+
+    @SuppressWarnings("deprecation")
+    private List<ChatEvents.Delivery> chat(Player player, String text) {
+        if (!PaperExtraEvents.listening(PlayerChatEvent.getHandlerList())
+                && !PaperExtraEvents.listening(ChatEvent.getHandlerList())) {
+            return ChatEvents.dispatch(host, player, text);
+        }
+        var outer = CHAT_DISPATCH.get();
+        CHAT_DISPATCH.set(this);
+        try {
+            return ChatEvents.dispatch(host, player, text);
+        } finally {
+            if (outer == null) CHAT_DISPATCH.remove();
+            else CHAT_DISPATCH.set(outer);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    static void callChatEvent(Event event, Consumer<Event> dispatch) {
+        var bridge = CHAT_DISPATCH.get();
+        if (bridge == null) {
+            dispatch.accept(event);
+            return;
+        }
+        // Observe only the host's event. A plugin can publish a different
+        // AsyncChatEvent of its own from inside the listener.
+        CHAT_DISPATCH.remove();
+        try {
+            if (event instanceof AsyncPlayerChatEvent legacy) {
+                dispatch.accept(legacy);
+                bridge.legacyChat(legacy);
+            } else if (event instanceof AsyncChatEvent modern) {
+                if (!PaperExtraEvents.listening(AsyncPlayerChatEvent.getHandlerList())) {
+                    bridge.legacyChat(modern);
+                }
+                dispatch.accept(modern);
+                bridge.modernChat(modern);
+            }
+        } finally {
+            CHAT_DISPATCH.set(bridge);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void legacyChat(AsyncPlayerChatEvent async) {
+        if (!PaperExtraEvents.listening(PlayerChatEvent.getHandlerList())) return;
+        onChatOwner(() -> {
+            var event = PaperExtraEvents.playerChat(host.manager, async.getPlayer(), async.getMessage(),
+                async.getFormat(), async.getRecipients(), async.isCancelled());
+            if (event == null) return;
+            async.setMessage(event.getMessage());
+            async.setFormat(event.getFormat());
+            async.setCancelled(event.isCancelled());
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private void legacyChat(AsyncChatEvent async) {
+        if (!PaperExtraEvents.listening(PlayerChatEvent.getHandlerList())) return;
+        onChatOwner(() -> {
+            var serializer = LegacyComponentSerializer.legacySection();
+            var initial = serializer.serialize(async.message());
+            var recipients = new LinkedHashSet<>(host.onlinePlayers());
+            var event = PaperExtraEvents.playerChat(host.manager, async.getPlayer(), initial, DEFAULT_CHAT_FORMAT,
+                recipients, async.isCancelled());
+            if (event == null) return;
+            async.viewers().retainAll(event.getRecipients());
+            async.viewers().addAll(event.getRecipients());
+            async.setCancelled(event.isCancelled());
+            if (!initial.equals(event.getMessage())) async.message(serializer.deserialize(event.getMessage()));
+            String format = event.getFormat();
+            if (!format.equals(DEFAULT_CHAT_FORMAT)) {
+                async.renderer(ChatRenderer.viewerUnaware((player, name, message) ->
+                    serializer.deserialize(String.format(format, player.getDisplayName(), serializer.serialize(message)))));
+            }
+        });
+    }
+
+    private void modernChat(AsyncChatEvent async) {
+        if (!PaperExtraEvents.listening(ChatEvent.getHandlerList())) return;
+        onChatOwner(() -> {
+            var event = PaperExtraEvents.chat(host.manager, async.getPlayer(), async.viewers(), async.renderer(),
+                async.message(), async.originalMessage(), async.signedMessage(), async.isCancelled());
+            if (event == null) return;
+            async.message(event.message());
+            async.renderer(event.renderer());
+            async.setCancelled(event.isCancelled());
+        });
+    }
+
+    private void onChatOwner(Runnable dispatch) {
+        var done = new CompletableFuture<Void>();
+        var task = host.scheduler.run(ChatSchedulerOwner.PLUGIN, ignored -> {
+            try {
+                dispatch.run();
+                done.complete(null);
+            } catch (Throwable error) {
+                done.completeExceptionally(error);
+            }
+        });
+        try {
+            done.get(5, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            task.cancel();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for chat listeners", error);
+        } catch (ExecutionException | TimeoutException error) {
+            task.cancel();
+            throw new IllegalStateException("Synchronous chat listeners failed", error);
+        }
     }
 
     private int serverEvent(int id, int length) throws Throwable {
@@ -1216,7 +1386,7 @@ final class CommandBridge {
             }
             if (player == null) return 0;
             if (action == 4) {
-                for (var delivery : ChatEvents.dispatch(host, player, input(length))) {
+                for (var delivery : chat(player, input(length))) {
                     line(Integer.toString(delivery.recipient()));
                     line(delivery.text());
                 }

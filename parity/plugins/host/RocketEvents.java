@@ -62,31 +62,31 @@ final class RocketEvents {
 
         var handle = mock(FireworkRocketEntity.class, withSettings().stubOnly());
         var actor = mock(CraftFirework.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(actor);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getOwner()).thenAnswer(call -> owner == null ? null : owner.getHandle());
-        when(handle.position()).thenReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ()));
-        when(actor.getHandle()).thenReturn(handle);
-        when(actor.getEntityId()).thenReturn(id);
-        when(actor.getUniqueId()).thenReturn(uuid);
-        when(actor.getType()).thenReturn(EntityType.FIREWORK_ROCKET);
-        when(actor.getWorld()).thenReturn(world);
-        when(actor.getLocation()).thenAnswer(call -> at.clone());
-        when(actor.getLocation(nullable(Location.class))).thenAnswer(call -> {
+        doReturn(actor).when(handle).getBukkitEntity();
+        doReturn(uuid).when(handle).getUUID();
+        doReturn(id).when(handle).getId();
+        doAnswer(call -> owner == null ? null : owner.getHandle()).when(handle).getOwner();
+        doReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ())).when(handle).position();
+        doReturn(handle).when(actor).getHandle();
+        doReturn(id).when(actor).getEntityId();
+        doReturn(uuid).when(actor).getUniqueId();
+        doReturn(EntityType.FIREWORK_ROCKET).when(actor).getType();
+        doReturn(world).when(actor).getWorld();
+        doAnswer(call -> at.clone()).when(actor).getLocation();
+        doAnswer(call -> {
             Location target = call.getArgument(0);
             if (target == null) return null;
             target.setWorld(world);
             target.setYaw(at.getYaw());
             target.setPitch(at.getPitch());
             return target.set(at.getX(), at.getY(), at.getZ());
-        });
-        when(actor.getX()).thenReturn(at.getX());
-        when(actor.getY()).thenReturn(at.getY());
-        when(actor.getZ()).thenReturn(at.getZ());
-        when(actor.getYaw()).thenReturn(at.getYaw());
-        when(actor.getPitch()).thenReturn(at.getPitch());
-        when(actor.getVelocity()).thenAnswer(call -> velocity.clone());
+        }).when(actor).getLocation(nullable(Location.class));
+        doReturn(at.getX()).when(actor).getX();
+        doReturn(at.getY()).when(actor).getY();
+        doReturn(at.getZ()).when(actor).getZ();
+        doReturn(at.getYaw()).when(actor).getYaw();
+        doReturn(at.getPitch()).when(actor).getPitch();
+        doAnswer(call -> velocity.clone()).when(actor).getVelocity();
         if (!attached && !placed) {
             doAnswer(call -> {
                 Vector value = call.getArgument(0);
@@ -95,23 +95,23 @@ final class RocketEvents {
                 return null;
             }).when(actor).setVelocity(any(Vector.class));
         }
-        when(actor.getOwnerUniqueId()).thenReturn(LaunchEvents.ownerId(shooter));
-        when(actor.getSpawningEntity()).thenReturn(LaunchEvents.ownerId(shooter));
-        when(actor.getShooter()).thenReturn(owner);
-        when(actor.getAttachedTo()).thenReturn(attached ? owner : null);
-        when(actor.getBoostedEntity()).thenReturn(attached ? owner : null);
-        when(actor.getTicksFlown()).thenReturn(age);
-        when(actor.getTicksLived()).thenReturn(age);
-        when(actor.getLife()).thenReturn(age);
-        when(actor.getTicksToDetonate()).thenReturn(lifetime);
-        when(actor.getMaxLife()).thenReturn(lifetime);
-        when(actor.isDetonated()).thenReturn(age > lifetime);
-        when(actor.getItem()).thenAnswer(call -> CraftItemStack.asBukkitCopy(item));
-        when(actor.getFireworkMeta()).thenAnswer(call -> (FireworkMeta) CraftItemStack.getItemMeta(item, ItemType.FIREWORK_ROCKET));
+        doReturn(LaunchEvents.ownerId(shooter)).when(actor).getOwnerUniqueId();
+        doReturn(LaunchEvents.ownerId(shooter)).when(actor).getSpawningEntity();
+        doReturn(owner).when(actor).getShooter();
+        doReturn(attached ? owner : null).when(actor).getAttachedTo();
+        doReturn(attached ? owner : null).when(actor).getBoostedEntity();
+        doReturn(age).when(actor).getTicksFlown();
+        doReturn(age).when(actor).getTicksLived();
+        doReturn(age).when(actor).getLife();
+        doReturn(lifetime).when(actor).getTicksToDetonate();
+        doReturn(lifetime).when(actor).getMaxLife();
+        doReturn(age > lifetime).when(actor).isDetonated();
+        doAnswer(call -> CraftItemStack.asBukkitCopy(item)).when(actor).getItem();
+        doAnswer(call -> (FireworkMeta) CraftItemStack.getItemMeta(item, ItemType.FIREWORK_ROCKET)).when(actor).getFireworkMeta();
         var removed = new AtomicBoolean();
-        when(actor.isInWorld()).thenAnswer(call -> placed && current.get() == actor && !removed.get());
-        when(actor.isValid()).thenAnswer(call -> actor.isInWorld());
-        when(actor.isDead()).thenAnswer(call -> removed.get());
+        doAnswer(call -> placed && current.get() == actor && !removed.get()).when(actor).isInWorld();
+        doAnswer(call -> actor.isInWorld()).when(actor).isValid();
+        doAnswer(call -> removed.get()).when(actor).isDead();
         doAnswer(call -> { removed.set(true); return null; }).when(actor).remove();
         return new Snapshot(actor, item);
     }

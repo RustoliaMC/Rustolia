@@ -67,7 +67,7 @@ final class StandEvents {
                     var key = switch (cause) { case 1 -> "in_fire"; case 2 -> "campfire"; default -> "lava"; };
                     var damager = world.getBlockAt(x, y, z);
                     var block = spy(LifeEvents.source(key));
-                    when(block.eventBlockDamager()).thenReturn(damager);
+                    doReturn(damager).when(block).eventBlockDamager();
                     yield block;
                 }
                 case 4 -> LifeEvents.source("on_fire");
@@ -225,11 +225,11 @@ final class StandEvents {
         if (input.isReadable()) {
             var name = input.readCharSequence(input.readUnsignedShort(), java.nio.charset.StandardCharsets.UTF_8).toString();
             if (input.isReadable()) return "cancel";
-            when(stand.getCustomName()).thenReturn(name);
-            when(stand.customName()).thenReturn(net.kyori.adventure.text.Component.text(name));
+            doReturn(name).when(stand).getCustomName();
+            doReturn(net.kyori.adventure.text.Component.text(name)).when(stand).customName();
         }
         var reason = org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason.DEFAULT;
-        when(stand.getEntitySpawnReason()).thenReturn(reason);
+        doReturn(reason).when(stand).getEntitySpawnReason();
         current.set(stand);
         try {
             var spawn = new org.bukkit.event.entity.CreatureSpawnEvent(stand, reason);
@@ -268,44 +268,44 @@ final class StandEvents {
         var handle = mock(net.minecraft.world.entity.decoration.ArmorStand.class,
             withSettings().stubOnly().defaultAnswer(appearance::handle));
         handle.disabledSlots = appearance.disabled;
-        when(handle.getBukkitEntity()).thenReturn(stand);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(handle.position()).thenReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ()));
-        when(stand.getHandle()).thenReturn(handle);
-        when(stand.getEntityId()).thenReturn(id);
-        when(stand.getUniqueId()).thenReturn(uuid);
-        when(stand.getType()).thenReturn(EntityType.ARMOR_STAND);
-        when(stand.getWorld()).thenReturn(at.getWorld());
-        when(stand.getLocation()).thenAnswer(call -> at.clone());
-        when(stand.getVelocity()).thenAnswer(call -> motion.clone());
-        when(stand.getX()).thenReturn(at.getX());
-        when(stand.getY()).thenReturn(at.getY());
-        when(stand.getZ()).thenReturn(at.getZ());
-        when(stand.isValid()).thenAnswer(call -> live && (current.get() == stand || PlateEvents.current.get() == stand));
-        when(stand.isInWorld()).thenAnswer(call -> live && (current.get() == stand || PlateEvents.current.get() == stand));
-        when(stand.getHealth()).thenReturn((double)hitpoints);
-        when(handle.getHealth()).thenReturn(hitpoints);
-        when(stand.getFireTicks()).thenReturn(fire);
-        when(handle.getRemainingFireTicks()).thenReturn(fire);
+        doReturn(stand).when(handle).getBukkitEntity();
+        doReturn(id).when(handle).getId();
+        doReturn(uuid).when(handle).getUUID();
+        doReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ())).when(handle).position();
+        doReturn(handle).when(stand).getHandle();
+        doReturn(id).when(stand).getEntityId();
+        doReturn(uuid).when(stand).getUniqueId();
+        doReturn(EntityType.ARMOR_STAND).when(stand).getType();
+        doReturn(at.getWorld()).when(stand).getWorld();
+        doAnswer(call -> at.clone()).when(stand).getLocation();
+        doAnswer(call -> motion.clone()).when(stand).getVelocity();
+        doReturn(at.getX()).when(stand).getX();
+        doReturn(at.getY()).when(stand).getY();
+        doReturn(at.getZ()).when(stand).getZ();
+        doAnswer(call -> live && (current.get() == stand || PlateEvents.current.get() == stand)).when(stand).isValid();
+        doAnswer(call -> live && (current.get() == stand || PlateEvents.current.get() == stand)).when(stand).isInWorld();
+        doReturn((double)hitpoints).when(stand).getHealth();
+        doReturn(hitpoints).when(handle).getHealth();
+        doReturn(fire).when(stand).getFireTicks();
+        doReturn(fire).when(handle).getRemainingFireTicks();
         var health = mock(AttributeInstance.class, withSettings().stubOnly());
-        when(health.getValue()).thenReturn(20.0);
-        when(stand.getAttribute(Attribute.MAX_HEALTH)).thenReturn(health);
+        doReturn(20.0).when(health).getValue();
+        doReturn(health).when(stand).getAttribute(Attribute.MAX_HEALTH);
         var equipment = mock(EntityEquipment.class, withSettings().stubOnly());
-        when(stand.getEquipment()).thenReturn(equipment);
-        when(equipment.getHolder()).thenReturn(stand);
-        when(equipment.getArmorContents()).thenAnswer(call -> Arrays.stream(armor, 2, 6).map(ItemStack::clone).toArray(ItemStack[]::new));
+        doReturn(equipment).when(stand).getEquipment();
+        doReturn(stand).when(equipment).getHolder();
+        doAnswer(call -> Arrays.stream(armor, 2, 6).map(ItemStack::clone).toArray(ItemStack[]::new)).when(equipment).getArmorContents();
         for (int i = 0; i < armor.length; i++) {
             var item = armor[i];
-            when(equipment.getItem(SLOTS[i])).thenAnswer(call -> item.clone());
-            when(stand.getItem(SLOTS[i])).thenAnswer(call -> item.clone());
+            doAnswer(call -> item.clone()).when(equipment).getItem(SLOTS[i]);
+            doAnswer(call -> item.clone()).when(stand).getItem(SLOTS[i]);
         }
-        when(equipment.getItemInMainHand()).thenAnswer(call -> armor[0].clone());
-        when(equipment.getItemInOffHand()).thenAnswer(call -> armor[1].clone());
-        when(equipment.getBoots()).thenAnswer(call -> armor[2].clone());
-        when(equipment.getLeggings()).thenAnswer(call -> armor[3].clone());
-        when(equipment.getChestplate()).thenAnswer(call -> armor[4].clone());
-        when(equipment.getHelmet()).thenAnswer(call -> armor[5].clone());
+        doAnswer(call -> armor[0].clone()).when(equipment).getItemInMainHand();
+        doAnswer(call -> armor[1].clone()).when(equipment).getItemInOffHand();
+        doAnswer(call -> armor[2].clone()).when(equipment).getBoots();
+        doAnswer(call -> armor[3].clone()).when(equipment).getLeggings();
+        doAnswer(call -> armor[4].clone()).when(equipment).getChestplate();
+        doAnswer(call -> armor[5].clone()).when(equipment).getHelmet();
         return stand;
     }
 }

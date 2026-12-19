@@ -47,28 +47,28 @@ final class FireballEvents {
             : breeze ? mock(CraftBreeze.class, withSettings().stubOnly())
             : large ? mock(CraftGhast.class, withSettings().stubOnly())
             : mock(CraftBlaze.class, withSettings().stubOnly());
-        when(handle.getBukkitEntity()).thenReturn(actor);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(actor.getHandle()).thenReturn(handle);
-        when(actor.getEntityId()).thenReturn(id);
-        when(actor.getUniqueId()).thenReturn(uuid);
-        when(actor.getWorld()).thenReturn(world);
-        when(actor.getType()).thenReturn(mob.getType());
-        when(actor.getLocation()).thenAnswer(call -> mob.getLocation());
-        when(actor.getVelocity()).thenAnswer(call -> mob.getVelocity());
-        when(actor.getHealth()).thenReturn(mob.getHealth());
-        when(actor.isDead()).thenReturn(mob.isDead());
-        when(actor.isInWorld()).thenAnswer(call -> {
+        doReturn(actor).when(handle).getBukkitEntity();
+        doReturn(id).when(handle).getId();
+        doReturn(uuid).when(handle).getUUID();
+        doReturn(handle).when(actor).getHandle();
+        doReturn(id).when(actor).getEntityId();
+        doReturn(uuid).when(actor).getUniqueId();
+        doReturn(world).when(actor).getWorld();
+        doReturn(mob.getType()).when(actor).getType();
+        doAnswer(call -> mob.getLocation()).when(actor).getLocation();
+        doAnswer(call -> mob.getVelocity()).when(actor).getVelocity();
+        doReturn(mob.getHealth()).when(actor).getHealth();
+        doReturn(mob.isDead()).when(actor).isDead();
+        doAnswer(call -> {
             var active = breeze ? LaunchEvents.current.get() : current.get();
             return active != null && active.getShooter() == actor || wither && MobSnapshot.current.get() == actor;
-        });
-        when(actor.isValid()).thenAnswer(call -> actor.isInWorld() && !actor.isDead());
-        when(actor.getX()).thenReturn(mob.getX());
-        when(actor.getY()).thenReturn(mob.getY());
-        when(actor.getZ()).thenReturn(mob.getZ());
-        when(actor.getYaw()).thenReturn(mob.getYaw());
-        when(actor.getPitch()).thenReturn(mob.getPitch());
+        }).when(actor).isInWorld();
+        doAnswer(call -> actor.isInWorld() && !actor.isDead()).when(actor).isValid();
+        doReturn(mob.getX()).when(actor).getX();
+        doReturn(mob.getY()).when(actor).getY();
+        doReturn(mob.getZ()).when(actor).getZ();
+        doReturn(mob.getYaw()).when(actor).getYaw();
+        doReturn(mob.getPitch()).when(actor).getPitch();
         return actor;
     }
 
@@ -116,8 +116,8 @@ final class FireballEvents {
         } else if (skull || spawn) {
             var skullHandle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull.class, withSettings().stubOnly());
             var skullShot = mock(org.bukkit.craftbukkit.entity.CraftWitherSkull.class, withSettings().stubOnly());
-            when(skullHandle.isDangerous()).thenReturn((flags & 64) != 0);
-            when(skullShot.isCharged()).thenReturn((flags & 64) != 0);
+            doReturn((flags & 64) != 0).when(skullHandle).isDangerous();
+            doReturn((flags & 64) != 0).when(skullShot).isCharged();
             handle = skullHandle;
             shot = skullShot;
         } else if (large) {
@@ -127,39 +127,39 @@ final class FireballEvents {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball.class, withSettings().stubOnly());
             shot = mock(CraftSmallFireball.class, withSettings().stubOnly());
         }
-        when(handle.getBukkitEntity()).thenReturn(shot);
-        when(handle.getId()).thenReturn(id);
-        when(handle.getUUID()).thenReturn(uuid);
-        when(handle.getOwner()).thenAnswer(call -> owner == null ? null : owner.getHandle());
-        when(handle.position()).thenReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ()));
-        when(shot.getHandle()).thenReturn(handle);
-        when(shot.getEntityId()).thenReturn(id);
-        when(shot.getUniqueId()).thenReturn(uuid);
-        when(shot.getType()).thenReturn(breeze ? EntityType.BREEZE_WIND_CHARGE
+        doReturn(shot).when(handle).getBukkitEntity();
+        doReturn(id).when(handle).getId();
+        doReturn(uuid).when(handle).getUUID();
+        doAnswer(call -> owner == null ? null : owner.getHandle()).when(handle).getOwner();
+        doReturn(new net.minecraft.world.phys.Vec3(at.getX(), at.getY(), at.getZ())).when(handle).position();
+        doReturn(handle).when(shot).getHandle();
+        doReturn(id).when(shot).getEntityId();
+        doReturn(uuid).when(shot).getUniqueId();
+        doReturn(breeze ? EntityType.BREEZE_WIND_CHARGE
             : wind ? EntityType.WIND_CHARGE : skull || spawn ? EntityType.WITHER_SKULL
-            : large ? EntityType.FIREBALL : EntityType.SMALL_FIREBALL);
-        when(shot.getWorld()).thenReturn(world);
-        when(shot.getLocation()).thenAnswer(call -> at.clone());
-        when(shot.getX()).thenReturn(at.getX());
-        when(shot.getY()).thenReturn(at.getY());
-        when(shot.getZ()).thenReturn(at.getZ());
-        when(shot.getYaw()).thenReturn(at.getYaw());
-        when(shot.getPitch()).thenReturn(at.getPitch());
-        when(shot.getVelocity()).thenAnswer(call -> motion.clone());
-        when(shot.getDirection()).thenAnswer(call -> motion.clone());
-        when(shot.getAcceleration()).thenAnswer(call -> motion.clone());
-        when(shot.getTicksLived()).thenReturn(ticks);
-        when(shot.isIncendiary()).thenReturn(wind || (flags & 1) != 0);
-        when(shot.hasLeftShooter()).thenReturn((flags & 2) != 0);
-        when(shot.hasBeenShot()).thenReturn(placed);
-        when(shot.getYield()).thenReturn(power);
+            : large ? EntityType.FIREBALL : EntityType.SMALL_FIREBALL).when(shot).getType();
+        doReturn(world).when(shot).getWorld();
+        doAnswer(call -> at.clone()).when(shot).getLocation();
+        doReturn(at.getX()).when(shot).getX();
+        doReturn(at.getY()).when(shot).getY();
+        doReturn(at.getZ()).when(shot).getZ();
+        doReturn(at.getYaw()).when(shot).getYaw();
+        doReturn(at.getPitch()).when(shot).getPitch();
+        doAnswer(call -> motion.clone()).when(shot).getVelocity();
+        doAnswer(call -> motion.clone()).when(shot).getDirection();
+        doAnswer(call -> motion.clone()).when(shot).getAcceleration();
+        doReturn(ticks).when(shot).getTicksLived();
+        doReturn(wind || (flags & 1) != 0).when(shot).isIncendiary();
+        doReturn((flags & 2) != 0).when(shot).hasLeftShooter();
+        doReturn(placed).when(shot).hasBeenShot();
+        doReturn(power).when(shot).getYield();
         if (shot instanceof CraftSizedFireball fire) {
-            when(fire.getDisplayItem()).thenAnswer(call -> org.bukkit.inventory.ItemStack.of(Material.FIRE_CHARGE));
+            doAnswer(call -> org.bukkit.inventory.ItemStack.of(Material.FIRE_CHARGE)).when(fire).getDisplayItem();
         }
-        when(shot.getOwnerUniqueId()).thenReturn(LaunchEvents.ownerId(shooter));
-        when(shot.getShooter()).thenReturn(owner);
-        when(shot.isValid()).thenAnswer(call -> placed && (wind ? LaunchEvents.current.get() : current.get()) == shot);
-        when(shot.isInWorld()).thenAnswer(call -> placed && (wind ? LaunchEvents.current.get() : current.get()) == shot);
+        doReturn(LaunchEvents.ownerId(shooter)).when(shot).getOwnerUniqueId();
+        doReturn(owner).when(shot).getShooter();
+        doAnswer(call -> placed && (wind ? LaunchEvents.current.get() : current.get()) == shot).when(shot).isValid();
+        doAnswer(call -> placed && (wind ? LaunchEvents.current.get() : current.get()) == shot).when(shot).isInWorld();
         return shot;
     }
 

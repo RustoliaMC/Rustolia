@@ -1,6 +1,6 @@
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.event.world.PaperWorldGameRuleChangeEvent;
 import io.papermc.paper.event.world.WorldDifficultyChangeEvent;
+import io.papermc.paper.event.world.WorldGameRuleChangeEvent;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -33,6 +33,7 @@ final class RuleBridge {
     private final MethodHandle read, set, difficulty;
     private final ThreadLocal<Difficulty> previous = new ThreadLocal<>();
     private final ThreadLocal<Boolean> settingDifficulty = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> settingRule = new ThreadLocal<>();
     final MemorySegment callback, difficultyCallback;
 
     RuleBridge(LiveHost host, SymbolLookup symbols, Arena arena) throws ReflectiveOperationException {
@@ -86,14 +87,16 @@ final class RuleBridge {
         if (!host.scheduler.enter()) return Long.MIN_VALUE;
         try {
             if (!host.scheduler.isGlobal()) throw new IllegalStateException("Off-owner game rule event");
-            var world = host.worlds.world(index >>> 16);
             var rule = keys.get(index & 0xffff);
             var actor = sender < 0 ? null : host.onlinePlayers().stream()
                 .filter(p -> p.getEntityId() == sender).findFirst().orElse(null);
             if (sender >= 0 && actor == null) return Long.MIN_VALUE;
-            var event = new PaperWorldGameRuleChangeEvent(world, actor,
+            if (!PaperExtraEvents.listening(WorldGameRuleChangeEvent.getHandlerList())) return value;
+            var world = host.worlds.world(index >>> 16);
+            var event = PaperExtraEvents.worldGameRuleChange(host.manager, world,
+                sender < 0 && !Boolean.TRUE.equals(settingRule.get()) ? org.bukkit.Bukkit.getConsoleSender() : actor,
                 CraftGameRule.minecraftToBukkit(rule), decode(rule, value).toString());
-            host.manager.callEvent(event);
+            if (event == null) return value;
             if (event.isCancelled()) return Long.MIN_VALUE;
             return encode(rule.deserialize(event.getValue()).getOrThrow());
         } catch (Throwable ex) {
@@ -242,8 +245,17 @@ final class RuleBridge {
     }
 
     private boolean apply(int dimension, GameRule<?> rule, Object value) throws Throwable {
-        int result = (int) set.invokeExact((dimension << 16) | ids.get(rule), encode(value));
-        if (result < 0) throw new IllegalStateException("Game rule write rejected");
-        return result == 1;
+        // The native setter calls back synchronously before committing. Mark
+        // this invocation so its event has the null sender specified for API writes.
+        var outer = settingRule.get();
+        settingRule.set(true);
+        try {
+            int result = (int) set.invokeExact((dimension << 16) | ids.get(rule), encode(value));
+            if (result < 0) throw new IllegalStateException("Game rule write rejected");
+            return result == 1;
+        } finally {
+            if (outer == null) settingRule.remove();
+            else settingRule.set(outer);
+        }
     }
 }
