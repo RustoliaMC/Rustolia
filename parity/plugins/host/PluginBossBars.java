@@ -155,7 +155,7 @@ final class PluginBossBars {
             hide(player, call.getArgument(0));
             return null;
         }).when(player).hideBossBar(nullable(BossBar.class));
-        when(player.activeBossBars()).thenAnswer(call -> active(player));
+        doAnswer(call -> active(player)).when(player).activeBossBars();
         memberships.put(player, new LinkedHashSet<>());
     }
 

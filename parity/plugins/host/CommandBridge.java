@@ -213,34 +213,32 @@ final class CommandBridge {
 
     @SuppressWarnings("deprecation")
     private void attachPotionEffects(Player player, int id) {
-        when(player.addPotionEffect(nullable(PotionEffect.class))).thenAnswer(call -> {
+        doAnswer(call -> {
             PotionEffect effect = call.getArgument(0);
             Preconditions.checkArgument(effect != null, "Potion effect is required");
             // Canvas clamps the amplifier and discards supplied hidden layers.
             var proposed = CraftPotionUtil.toBukkit(CraftPotionUtil.fromBukkit(effect));
             return editEffect(player, RustApiBridge.EffectEdit.ADD, effectId(proposed.getType()), proposed);
-        });
-        when(player.addPotionEffect(nullable(PotionEffect.class), anyBoolean())).thenCallRealMethod();
-        when(player.addPotionEffects(nullable(Collection.class))).thenAnswer(call -> {
+        }).when(player).addPotionEffect(nullable(PotionEffect.class));
+        doCallRealMethod().when(player).addPotionEffect(nullable(PotionEffect.class), anyBoolean());
+        doAnswer(call -> {
             Collection<PotionEffect> effects = call.getArgument(0);
             Preconditions.checkArgument(effects != null, "Potion effects are required");
             boolean success = true;
             for (var effect : effects) success &= player.addPotionEffect(effect);
             return success;
-        });
-        when(player.getPotionEffect(nullable(PotionEffectType.class))).thenAnswer(call -> {
+        }).when(player).addPotionEffects(nullable(Collection.class));
+        doAnswer(call -> {
             int type = effectId(call.getArgument(0));
             return potionEffects(id, type).get(type);
-        });
-        when(player.hasPotionEffect(nullable(PotionEffectType.class)))
-            .thenAnswer(call -> player.getPotionEffect(call.getArgument(0)) != null);
+        }).when(player).getPotionEffect(nullable(PotionEffectType.class));
+        doAnswer(call -> player.getPotionEffect(call.getArgument(0)) != null).when(player).hasPotionEffect(nullable(PotionEffectType.class));
         doAnswer(call -> {
             editEffect(player, RustApiBridge.EffectEdit.REMOVE, effectId(call.getArgument(0)), null);
             return null;
         }).when(player).removePotionEffect(nullable(PotionEffectType.class));
-        when(player.getActivePotionEffects()).thenAnswer(call -> new ArrayList<>(potionEffects(id, -1).values()));
-        when(player.clearActivePotionEffects())
-            .thenAnswer(call -> editEffect(player, RustApiBridge.EffectEdit.CLEAR, -1, null));
+        doAnswer(call -> new ArrayList<>(potionEffects(id, -1).values())).when(player).getActivePotionEffects();
+        doAnswer(call -> editEffect(player, RustApiBridge.EffectEdit.CLEAR, -1, null)).when(player).clearActivePotionEffects();
     }
 
     @SuppressWarnings("removal")
@@ -278,10 +276,10 @@ final class CommandBridge {
         admission.bindPlayer(player);
         PlayerRecipeAndRespawn.attach(host, player);
         int id = player.getEntityId();
-        when(player.getVelocity()).thenAnswer(call -> {
+        doAnswer(call -> {
             var velocity = host.api.playerVelocity(id);
             return new Vector(velocity[0], velocity[1], velocity[2]);
-        });
+        }).when(player).getVelocity();
         doAnswer(call -> {
             Vector velocity = call.getArgument(0);
             Preconditions.checkArgument(velocity != null, "velocity");
@@ -309,15 +307,15 @@ final class CommandBridge {
             host.api.swingPlayer(id, true);
             return null;
         }).when(player).swingOffHand();
-        when(player.performCommand(nullable(String.class))).thenAnswer(call -> {
+        doAnswer(call -> {
             String command = call.getArgument(0);
             Preconditions.checkArgument(command != null, "command cannot be null");
             return Bukkit.getServer().dispatchCommand(player, command);
-        });
+        }).when(player).performCommand(nullable(String.class));
         attachPotionEffects(player, id);
         locations.attach(player);
-        when(player.getPersistentDataContainer()).thenAnswer(call ->
-            new LivePersistentData(host.api, RustApiBridge.PersistentHolder.PLAYER, 0, id, 0));
+        doAnswer(call ->
+            new LivePersistentData(host.api, RustApiBridge.PersistentHolder.PLAYER, 0, id, 0)).when(player).getPersistentDataContainer();
         tags.attach(player, id);
         presentation.attach(player, id);
         disconnects.attach(player, id);
@@ -335,14 +333,14 @@ final class CommandBridge {
         }).when(player).damage(anyDouble(), nullable(Entity.class));
         menus.attach(player);
         var personal = ender.view(player, id);
-        when(player.getEnderChest()).thenReturn(personal);
-        when(player.getCanPickupItems()).thenReturn(true);
+        doReturn(personal).when(player).getEnderChest();
+        doReturn(true).when(player).getCanPickupItems();
         var gameModes = new GameModeHistory();
-        when(player.getGameMode()).thenAnswer(call -> gameModes.observe(org.bukkit.GameMode.getByValue((int) state(id) & 255)));
-        when(player.getPreviousGameMode()).thenAnswer(call -> {
+        doAnswer(call -> gameModes.observe(org.bukkit.GameMode.getByValue((int) state(id) & 255))).when(player).getGameMode();
+        doAnswer(call -> {
             player.getGameMode();
             return gameModes.previous();
-        });
+        }).when(player).getPreviousGameMode();
         doAnswer(call -> {
             org.bukkit.GameMode mode = call.getArgument(0);
             if (mode == null) throw new IllegalArgumentException("Game mode is required");
@@ -353,51 +351,51 @@ final class CommandBridge {
             }
             return null;
         }).when(player).setGameMode(nullable(org.bukkit.GameMode.class));
-        when(player.isSneaking()).thenAnswer(call -> (state(id) & (2L << 8)) != 0);
-        when(player.isSprinting()).thenAnswer(call -> (state(id) & (8L << 8)) != 0);
-        when(player.isSwimming()).thenAnswer(call -> (state(id) & (16L << 8)) != 0);
-        when(player.isGliding()).thenAnswer(call -> (state(id) & (128L << 8)) != 0);
-        when(player.isInvisible()).thenAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.SHARED_FLAGS) & 0x20) != 0);
-        when(player.isGlowing()).thenAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.SHARED_FLAGS) & 0x40) != 0);
+        doAnswer(call -> (state(id) & (2L << 8)) != 0).when(player).isSneaking();
+        doAnswer(call -> (state(id) & (8L << 8)) != 0).when(player).isSprinting();
+        doAnswer(call -> (state(id) & (16L << 8)) != 0).when(player).isSwimming();
+        doAnswer(call -> (state(id) & (128L << 8)) != 0).when(player).isGliding();
+        doAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.SHARED_FLAGS) & 0x20) != 0).when(player).isInvisible();
+        doAnswer(call -> (host.api.playerState(id, RustApiBridge.PlayerState.SHARED_FLAGS) & 0x40) != 0).when(player).isGlowing();
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.INVISIBLE,
             call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setInvisible(anyBoolean());
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.GLOWING,
             call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setGlowing(anyBoolean());
-        when(player.isRiptiding()).thenAnswer(call -> (living(id, 0) & 4) != 0);
-        when(player.isInsideVehicle()).thenAnswer(call -> (living(id, 0) & 256) != 0);
-        when(player.getArrowsInBody()).thenAnswer(call -> living(id, 1));
-        when(player.getBeeStingersInBody()).thenAnswer(call -> living(id, 2));
-        when(player.getAbsorptionAmount()).thenAnswer(call -> (double) Float.intBitsToFloat(living(id, 3)));
-        when(player.hasActiveItem()).thenAnswer(call -> (living(id, 0) & 1) != 0);
-        when(player.getActiveItemHand()).thenAnswer(call -> (living(id, 0) & 2) != 0
-            ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND);
-        when(player.isHandRaised()).thenCallRealMethod();
-        when(player.getHandRaised()).thenCallRealMethod();
-        when(player.getActiveItem()).thenAnswer(call -> {
+        doAnswer(call -> (living(id, 0) & 4) != 0).when(player).isRiptiding();
+        doAnswer(call -> (living(id, 0) & 256) != 0).when(player).isInsideVehicle();
+        doAnswer(call -> living(id, 1)).when(player).getArrowsInBody();
+        doAnswer(call -> living(id, 2)).when(player).getBeeStingersInBody();
+        doAnswer(call -> (double) Float.intBitsToFloat(living(id, 3))).when(player).getAbsorptionAmount();
+        doAnswer(call -> (living(id, 0) & 1) != 0).when(player).hasActiveItem();
+        doAnswer(call -> (living(id, 0) & 2) != 0
+            ? org.bukkit.inventory.EquipmentSlot.OFF_HAND : org.bukkit.inventory.EquipmentSlot.HAND).when(player).getActiveItemHand();
+        doCallRealMethod().when(player).isHandRaised();
+        doCallRealMethod().when(player).getHandRaised();
+        doAnswer(call -> {
             int flags = living(id, 0);
             if ((flags & 1) == 0) return org.bukkit.inventory.ItemStack.empty();
             var held = (flags & 2) == 0 ? player.getInventory().getItemInMainHand()
                 : player.getInventory().getItemInOffHand();
             return held == null ? org.bukkit.inventory.ItemStack.empty() : held.clone();
-        });
-        when(player.isSleeping()).thenAnswer(call -> ((state(id) >>> 24) & 255) == 2);
-        when(player.getSleepTicks()).thenAnswer(call -> Math.toIntExact((long) sleepTicks.invokeExact(id)));
-        when(player.getCurrentInput()).thenAnswer(call -> movement((int) (state(id) >>> 16) & 127));
-        when(player.getAllowFlight()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1);
-        when(player.isFlying()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FLYING) == 1);
-        when(player.getFlySpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED));
-        when(player.getWalkSpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED));
+        }).when(player).getActiveItem();
+        doAnswer(call -> ((state(id) >>> 24) & 255) == 2).when(player).isSleeping();
+        doAnswer(call -> Math.toIntExact((long) sleepTicks.invokeExact(id))).when(player).getSleepTicks();
+        doAnswer(call -> movement((int) (state(id) >>> 16) & 127)).when(player).getCurrentInput();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1).when(player).getAllowFlight();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FLYING) == 1).when(player).isFlying();
+        doAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED)).when(player).getFlySpeed();
+        doAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED)).when(player).getWalkSpeed();
         doAnswer(call -> host.api.editPlayerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED,
             call.getArgument(0))).when(player).setFlySpeed(anyFloat());
         doAnswer(call -> host.api.editPlayerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED,
             call.getArgument(0))).when(player).setWalkSpeed(anyFloat());
-        when(player.getFreezeTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FREEZE_TICKS));
-        when(player.getMaxFreezeTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAX_FREEZE_TICKS));
-        when(player.isFrozen()).thenAnswer(call -> player.getFreezeTicks() >= player.getMaxFreezeTicks());
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FREEZE_TICKS)).when(player).getFreezeTicks();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAX_FREEZE_TICKS)).when(player).getMaxFreezeTicks();
+        doAnswer(call -> player.getFreezeTicks() >= player.getMaxFreezeTicks()).when(player).isFrozen();
         doAnswer(call -> host.api.editFreezeTicks(id, call.getArgument(0))).when(player).setFreezeTicks(anyInt());
-        when(player.getFireTicks()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FIRE_TICKS));
-        when(player.getRemainingAir()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.REMAINING_AIR));
-        when(player.getMaximumAir()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAXIMUM_AIR));
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.FIRE_TICKS)).when(player).getFireTicks();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.REMAINING_AIR)).when(player).getRemainingAir();
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.MAXIMUM_AIR)).when(player).getMaximumAir();
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT,
             call.<Boolean>getArgument(0) ? 1 : 0)).when(player).setAllowFlight(anyBoolean());
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.FLYING,
@@ -406,7 +404,7 @@ final class CommandBridge {
             call.getArgument(0))).when(player).setFireTicks(anyInt());
         doAnswer(call -> host.api.editPlayerState(id, RustApiBridge.PlayerState.REMAINING_AIR,
             call.getArgument(0))).when(player).setRemainingAir(anyInt());
-        when(player.getPose()).thenAnswer(call -> switch ((int) (state(id) >>> 24) & 255) {
+        doAnswer(call -> switch ((int) (state(id) >>> 24) & 255) {
             case 0 -> org.bukkit.entity.Pose.STANDING;
             case 1 -> org.bukkit.entity.Pose.FALL_FLYING;
             case 2 -> org.bukkit.entity.Pose.SLEEPING;
@@ -414,8 +412,8 @@ final class CommandBridge {
             case 4 -> org.bukkit.entity.Pose.SPIN_ATTACK;
             case 5 -> org.bukkit.entity.Pose.SNEAKING;
             default -> throw new IllegalStateException("Unsupported player pose");
-        });
-        when(player.getBoundingBox()).thenAnswer(call -> {
+        }).when(player).getPose();
+        doAnswer(call -> {
             var at = player.getLocation();
             var pose = player.getPose();
             double radius = pose == org.bukkit.entity.Pose.SLEEPING ? 0.1F : 0.3F;
@@ -427,7 +425,7 @@ final class CommandBridge {
             };
             return new org.bukkit.util.BoundingBox(at.getX() - radius, at.getY(), at.getZ() - radius,
                 at.getX() + radius, at.getY() + height, at.getZ() + radius);
-        });
+        }).when(player).getBoundingBox();
         org.mockito.stubbing.Answer<Void> messages = call -> {
             if (!player.isOnline()
                 || player.getClientOption(ClientOption.CHAT_VISIBILITY) == ClientOption.ChatVisibility.HIDDEN) return null;

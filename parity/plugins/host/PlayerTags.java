@@ -31,9 +31,9 @@ final class PlayerTags {
 
     void attach(Player player, int id) {
         var tags = new io.papermc.paper.util.SizeLimitedSet<>(new View(player, id), 1024);
-        when(player.getScoreboardTags()).thenReturn(tags);
-        when(player.addScoreboardTag(anyString())).thenAnswer(call -> tags.add(call.getArgument(0)));
-        when(player.removeScoreboardTag(anyString())).thenAnswer(call -> tags.remove((String) call.getArgument(0)));
+        doReturn(tags).when(player).getScoreboardTags();
+        doAnswer(call -> tags.add(call.getArgument(0))).when(player).addScoreboardTag(anyString());
+        doAnswer(call -> tags.remove((String) call.getArgument(0))).when(player).removeScoreboardTag(anyString());
     }
 
     private Set<String> snapshot(int id) {

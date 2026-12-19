@@ -30,11 +30,11 @@ final class ViewDistances {
 
     @SuppressWarnings({"deprecation", "removal"})
     void attach(Player actor, int id) {
-        when(actor.getViewDistance()).thenAnswer(call -> read(player, id, VIEW));
-        when(actor.getNoTickViewDistance()).thenAnswer(call -> read(player, id, VIEW));
-        when(actor.getSendViewDistance()).thenAnswer(call -> read(player, id, SEND));
-        when(actor.getSimulationDistance()).thenAnswer(call -> read(player, id, SIMULATION));
-        when(actor.getClientViewDistance()).thenAnswer(call -> read(player, id, CLIENT) - 128);
+        doAnswer(call -> read(player, id, VIEW)).when(actor).getViewDistance();
+        doAnswer(call -> read(player, id, VIEW)).when(actor).getNoTickViewDistance();
+        doAnswer(call -> read(player, id, SEND)).when(actor).getSendViewDistance();
+        doAnswer(call -> read(player, id, SIMULATION)).when(actor).getSimulationDistance();
+        doAnswer(call -> read(player, id, CLIENT) - 128).when(actor).getClientViewDistance();
         doAnswer(call -> set(-1, id, VIEW, call.getArgument(0))).when(actor).setViewDistance(anyInt());
         doAnswer(call -> set(-1, id, VIEW, call.getArgument(0))).when(actor).setNoTickViewDistance(anyInt());
         doAnswer(call -> set(-1, id, SEND, call.getArgument(0))).when(actor).setSendViewDistance(anyInt());

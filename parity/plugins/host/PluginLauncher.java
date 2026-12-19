@@ -294,13 +294,14 @@ public final class PluginLauncher extends LiveHost {
         var player = pending != null ? pending
             : CraftHandles.player(id, new com.mojang.authlib.GameProfile(uuid, name));
         var tasks = scheduler.entity(id);
-        when(player.getHandle().getDisplayName()).thenAnswer(call ->
-            io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()));
+        var handle = player.getHandle();
+        doAnswer(call -> io.papermc.paper.adventure.PaperAdventure.asVanilla(player.displayName()))
+            .when(handle).getDisplayName();
         visibility.attach(player, id);
-        when(player.getFacing()).thenAnswer(call -> org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(
-            net.minecraft.core.Direction.fromYRot(player.getYaw())));
-        when(player.getChunk()).thenAnswer(call -> player.getLocation().getChunk());
-        when(player.getWorld()).thenAnswer(call -> worlds.player(id));
+        doAnswer(call -> org.bukkit.craftbukkit.block.CraftBlock.notchToBlockFace(
+            net.minecraft.core.Direction.fromYRot(player.getYaw()))).when(player).getFacing();
+        doAnswer(call -> player.getLocation().getChunk()).when(player).getChunk();
+        doAnswer(call -> worlds.player(id)).when(player).getWorld();
         worlds.distances.attach(player, id);
         connections.attach(player, id);
         feedback.attach(player, id);
@@ -312,12 +313,12 @@ public final class PluginLauncher extends LiveHost {
             .when(player).getAdvancementProgress(nullable(org.bukkit.advancement.Advancement.class));
         warnings.attach(player, id);
         teleports.attach(player, id);
-        when(player.getScheduler()).thenReturn(tasks);
+        doReturn(tasks).when(player).getScheduler();
         var online = new AtomicBoolean(true);
-        when(player.isOnline()).thenAnswer(ignored -> online.get());
-        when(player.isConnected()).thenAnswer(ignored -> online.get());
-        when(player.isValid()).thenAnswer(ignored -> online.get() && !player.isDead());
-        when(player.isInWorld()).thenAnswer(ignored -> online.get());
+        doAnswer(ignored -> online.get()).when(player).isOnline();
+        doAnswer(ignored -> online.get()).when(player).isConnected();
+        doAnswer(ignored -> online.get() && !player.isDead()).when(player).isValid();
+        doAnswer(ignored -> online.get()).when(player).isInWorld();
         // CraftHumanEntity passes itself as the parent. Attachments and
         // subscriptions must point back to the same login seen by plugins.
         commands.operators.attach(player, id, uuid);

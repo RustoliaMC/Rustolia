@@ -149,12 +149,12 @@ final class PlayerResourcePacks {
 
     void attach(Player player, int id) {
         sessions.put(id, new ConcurrentHashMap<>());
-        when(player.getResourcePackStatus()).thenAnswer(c -> {
+        doAnswer(c -> {
             var old = prior.get();
             if (old != null && old.player() == player) return old.status();
             int status = (int) operation.invokeExact(id, -1, 0, 0L, 0);
             return status < 0 ? null : Status.values()[status];
-        });
+        }).when(player).getResourcePackStatus();
         doCallRealMethod().when(player).hasResourcePack();
         doCallRealMethod().when(player).setTexturePack(nullable(String.class));
         doCallRealMethod().when(player).setResourcePack(nullable(String.class));

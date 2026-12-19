@@ -122,30 +122,31 @@ final class PlayerConnections {
 
     @SuppressWarnings({"unchecked", "deprecation", "removal"})
     void attach(Player player, int id) {
-        when(player.getClientBrandName()).thenAnswer(c -> {
+        doAnswer(c -> {
             var bytes = read(id, 2);
             return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
-        });
-        when(player.getAddress()).thenAnswer(c -> connection(id).remote());
-        when(player.getSocketAddress()).thenAnswer(c -> connection(id).remote());
-        when(player.getVirtualHost()).thenAnswer(c -> connection(id).virtualHost());
-        when(player.getProtocolVersion()).thenAnswer(c -> connection(id).protocol());
-        when(player.isTransferred()).thenAnswer(c -> connection(id).transferred());
-        when(player.getPing()).thenAnswer(c -> host.api.playerPing(id));
-        when(player.getMainHand()).thenAnswer(c -> connection(id).hand());
-        when(player.getLocale()).thenAnswer(c -> connection(id).language());
-        when(player.locale()).thenAnswer(c -> Objects.requireNonNullElse(Translator.parseLocale(connection(id).language()), Locale.US));
-        when(player.isAllowingServerListings()).thenAnswer(c -> connection(id).listings());
+        }).when(player).getClientBrandName();
+        doAnswer(c -> connection(id).remote()).when(player).getAddress();
+        doAnswer(c -> connection(id).remote()).when(player).getSocketAddress();
+        doAnswer(c -> connection(id).virtualHost()).when(player).getVirtualHost();
+        doAnswer(c -> connection(id).protocol()).when(player).getProtocolVersion();
+        doAnswer(c -> connection(id).transferred()).when(player).isTransferred();
+        doAnswer(c -> host.api.playerPing(id)).when(player).getPing();
+        doAnswer(c -> connection(id).hand()).when(player).getMainHand();
+        doAnswer(c -> connection(id).language()).when(player).getLocale();
+        doAnswer(c -> Objects.requireNonNullElse(Translator.parseLocale(connection(id).language()), Locale.US))
+            .when(player).locale();
+        doAnswer(c -> connection(id).listings()).when(player).isAllowingServerListings();
         doAnswer(c -> connection(id).option(c.getArgument(0))).when(player).getClientOption(nullable(ClientOption.class));
         doAnswer(c -> {
             if (!send(id, c.getArgument(0), c.getArgument(1))) throw new IllegalStateException("Cannot transfer this connection");
             return null;
         }).when(player).transfer(nullable(String.class), anyInt());
-        when(player.getSpectatorTarget()).thenAnswer(c -> {
+        doAnswer(c -> {
             var pending = SpectatorEvents.pending(player);
             if (pending != null) return pending == player ? null : pending;
             return SpectatorEvents.target(host, player, read(id, 1));
-        });
+        }).when(player).getSpectatorTarget();
         doAnswer(c -> {
             if (player.getGameMode() != GameMode.SPECTATOR)
                 throw new IllegalArgumentException("Player must be in spectator mode");

@@ -38,7 +38,6 @@ import org.bukkit.craftbukkit.inventory.CraftItemStack;
 
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.when;
 
 /** Couples a Bukkit custom inventory and its view to a connection's native menu token. */
 final class PluginMenus {
@@ -107,17 +106,17 @@ final class PluginMenus {
     void attach(Player player) {
         var crafting = new View(0, player, new CraftInventoryCustom(player, InventoryType.CRAFTING),
             InventoryType.CRAFTING.defaultTitle());
-        when(player.getOpenInventory()).thenAnswer(call -> {
+        doAnswer(call -> {
             var plugin = active.get(player.getEntityId());
             if (plugin != null) return plugin;
             var eventView = RecipeEvents.view(player);
             return eventView == null ? crafting : eventView;
-        });
-        when(player.getItemOnCursor()).thenAnswer(call -> {
+        }).when(player).getOpenInventory();
+        doAnswer(call -> {
             var view = active.get(player.getEntityId());
             return (view == null ? crafting : view).getCursor();
-        });
-        when(player.openInventory(nullable(Inventory.class))).thenAnswer(call -> open(player, call.getArgument(0)));
+        }).when(player).getItemOnCursor();
+        doAnswer(call -> open(player, call.getArgument(0))).when(player).openInventory(nullable(Inventory.class));
         doAnswer(call -> { close(player, Reason.PLUGIN); return null; }).when(player).closeInventory();
         doAnswer(call -> { close(player, call.getArgument(0)); return null; })
             .when(player).closeInventory(nullable(Reason.class));

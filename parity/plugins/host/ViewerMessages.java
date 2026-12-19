@@ -62,7 +62,7 @@ record ViewerMessages(LiveHost host, ComponentWriter writer, int id) {
         doCallRealMethod().when(player).sendPlainMessage(anyString());
         doCallRealMethod().when(player).sendMessage(any(BaseComponent.class));
         doCallRealMethod().when(player).sendMessage(any(BaseComponent[].class));
-        when(player.spigot()).thenReturn(new Player.Spigot() {
+        doReturn(new Player.Spigot() {
             @Override public java.net.InetSocketAddress getRawAddress() { return player.getAddress(); }
             @Override public int getPing() { return player.getPing(); }
             @Override public Set<Player> getHiddenPlayers() {
@@ -91,6 +91,6 @@ record ViewerMessages(LiveHost host, ComponentWriter writer, int id) {
                 writer.send(id, position == ChatMessageType.ACTION_BAR ? 21 : 20, null,
                     PaperAdventure.asAdventure(CraftChatMessage.bungeeToVanilla(all)));
             }
-        });
+        }).when(player).spigot();
     }
 }

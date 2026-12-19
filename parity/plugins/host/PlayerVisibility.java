@@ -92,10 +92,10 @@ final class PlayerVisibility {
 
     @SuppressWarnings("deprecation")
     void attach(Player player, int id) {
-        when(player.getTrackedBy()).thenAnswer(c -> trackedBy(id, player.getUniqueId(), true));
-        when(player.getTrackedPlayers()).thenAnswer(c -> trackedBy(id, player.getUniqueId(), false));
-        when(player.isTrackedBy(nullable(Player.class))).thenAnswer(c -> tracks(c.getArgument(0), id, player.getUniqueId()));
-        when(player.isVisibleByDefault()).thenAnswer(c -> call(id, id, DEFAULT, 0));
+        doAnswer(c -> trackedBy(id, player.getUniqueId(), true)).when(player).getTrackedBy();
+        doAnswer(c -> trackedBy(id, player.getUniqueId(), false)).when(player).getTrackedPlayers();
+        doAnswer(c -> tracks(c.getArgument(0), id, player.getUniqueId())).when(player).isTrackedBy(nullable(Player.class));
+        doAnswer(c -> call(id, id, DEFAULT, 0)).when(player).isVisibleByDefault();
         doAnswer(c -> {
             reset(player, id, c.getArgument(0));
             return null;

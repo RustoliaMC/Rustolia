@@ -139,42 +139,42 @@ final class LiveGame extends LiveHost {
             if (entity < 0) throw new AssertionError("Missing connected player entity");
             var tasks = scheduler.entity(entity);
             player = CraftHandles.player(entity, new com.mojang.authlib.GameProfile(id, name));
-            when(player.getScheduler()).thenReturn(tasks);
+            doReturn(tasks).when(player).getScheduler();
             var inventory = new PlayerInventoryView(symbols, api);
             inventory.attach(player, this);
             new PlayerLocations(symbols, worlds).attach(player);
             worlds.distances.attach(player, entity);
             new PlayerFeedback(this, symbols).attach(player, entity);
             new PluginBossBars(new ViewerChanges(symbols)).attach(player);
-            when(player.displayName()).thenReturn(Component.text(name));
-            when(player.getDisplayName()).thenReturn(name);
+            doReturn(Component.text(name)).when(player).displayName();
+            doReturn(name).when(player).getDisplayName();
             bindMovement(this, player);
             attachPlayerMethods(this, player);
             var admission = new PluginAdmission(this);
             admission.bindPlayer(player);
             admission.attach(player);
-            when(player.isOnline()).thenAnswer(call -> scheduler.findEntity(id) == entity);
-            when(player.getWorld()).thenAnswer(call -> worlds.player(entity));
-            when(player.hasPermission(anyString())).thenAnswer(call -> {
+            doAnswer(call -> scheduler.findEntity(id) == entity).when(player).isOnline();
+            doAnswer(call -> worlds.player(entity)).when(player).getWorld();
+            doAnswer(call -> {
                 synchronized (permissions) {
                     return permissions.hasPermission((String) call.getArgument(0));
                 }
-            });
+            }).when(player).hasPermission(anyString());
         }
         return player;
     }
 
     private static void bindMovement(LiveHost host, Player player) {
         int id = player.getEntityId();
-        when(player.getAllowFlight()).thenAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1);
-        when(player.getFlySpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED));
-        when(player.getWalkSpeed()).thenAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED));
-        when(player.getCurrentInput()).thenAnswer(call -> {
+        doAnswer(call -> host.api.playerState(id, RustApiBridge.PlayerState.ALLOW_FLIGHT) == 1).when(player).getAllowFlight();
+        doAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.FLY_SPEED)).when(player).getFlySpeed();
+        doAnswer(call -> host.api.playerSpeed(id, RustApiBridge.PlayerState.WALK_SPEED)).when(player).getWalkSpeed();
+        doAnswer(call -> {
             int bits = host.api.playerState(id, RustApiBridge.PlayerState.CONTROL_STATE) >>> 16;
             return new org.bukkit.craftbukkit.CraftInput(new net.minecraft.world.entity.player.Input(
                 (bits & 1) != 0, (bits & 2) != 0, (bits & 4) != 0, (bits & 8) != 0,
                 (bits & 16) != 0, (bits & 32) != 0, (bits & 64) != 0));
-        });
+        }).when(player).getCurrentInput();
     }
 
     static void attachPlayerMethods(LiveHost host, Player player) {
@@ -182,43 +182,43 @@ final class LiveGame extends LiveHost {
         var packets = new PlayPackets(host.symbols);
         attachPlayerState(host, player);
         attachLivingMethods(host, player, packets);
-        when(player.getType()).thenReturn(EntityType.PLAYER);
-        when(player.getWidth()).thenAnswer(call -> player.getBoundingBox().getWidthX());
-        when(player.getHeight()).thenAnswer(call -> player.getBoundingBox().getHeight());
-        when(player.getDefaultGravity()).thenReturn(0.08);
-        when(player.getAirDrag()).thenReturn(0.98F);
-        when(player.getSoundCategory()).thenReturn(org.bukkit.SoundCategory.PLAYERS);
-        when(player.getSpawnCategory()).thenReturn(org.bukkit.entity.SpawnCategory.MISC);
-        when(player.getPistonMoveReaction()).thenReturn(org.bukkit.block.PistonMoveReaction.MOVE);
-        when(player.isAlliedTo(nullable(org.bukkit.entity.Entity.class))).thenAnswer(call ->
-            EntityAdapterDefaults.alliedTo(player, call.getArgument(0)));
-        when(player.collidesAt(nullable(Location.class))).thenAnswer(call ->
-            EntityAdapterDefaults.collidesAt(player, call.getArgument(0)));
-        when(player.wouldCollideUsing(nullable(org.bukkit.util.BoundingBox.class))).thenAnswer(call ->
-            EntityAdapterDefaults.collides(player, call.getArgument(0)));
-        when(player.getCategory()).thenReturn(org.bukkit.entity.EntityCategory.NONE);
-        when(player.isCollidable()).thenReturn(true);
-        when(player.getCollidableExemptions()).thenReturn(java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet());
-        when(player.getMaximumNoDamageTicks()).thenReturn(20);
-        when(player.isGliding()).thenAnswer(call -> player.getPose() == org.bukkit.entity.Pose.FALL_FLYING);
-        when(player.getItemInUse()).thenAnswer(call -> player.isHandRaised() ? player.getActiveItem() : null);
-        when(player.hasLineOfSight(nullable(org.bukkit.entity.Entity.class))).thenAnswer(call ->
-            EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0)));
-        when(player.hasLineOfSight(nullable(Location.class))).thenAnswer(call ->
-            EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0)));
-        when(player.getLineOfSight(nullable(java.util.Set.class), anyInt())).thenAnswer(call ->
-            EntityAdapterDefaults.lineOfSight(player, call.getArgument(0), call.getArgument(1)));
-        when(player.getTargetBlock(nullable(java.util.Set.class), anyInt())).thenAnswer(call -> {
+        doReturn(EntityType.PLAYER).when(player).getType();
+        doAnswer(call -> player.getBoundingBox().getWidthX()).when(player).getWidth();
+        doAnswer(call -> player.getBoundingBox().getHeight()).when(player).getHeight();
+        doReturn(0.08).when(player).getDefaultGravity();
+        doReturn(0.98F).when(player).getAirDrag();
+        doReturn(org.bukkit.SoundCategory.PLAYERS).when(player).getSoundCategory();
+        doReturn(org.bukkit.entity.SpawnCategory.MISC).when(player).getSpawnCategory();
+        doReturn(org.bukkit.block.PistonMoveReaction.MOVE).when(player).getPistonMoveReaction();
+        doAnswer(call ->
+            EntityAdapterDefaults.alliedTo(player, call.getArgument(0))).when(player).isAlliedTo(nullable(org.bukkit.entity.Entity.class));
+        doAnswer(call ->
+            EntityAdapterDefaults.collidesAt(player, call.getArgument(0))).when(player).collidesAt(nullable(Location.class));
+        doAnswer(call ->
+            EntityAdapterDefaults.collides(player, call.getArgument(0))).when(player).wouldCollideUsing(nullable(org.bukkit.util.BoundingBox.class));
+        doReturn(org.bukkit.entity.EntityCategory.NONE).when(player).getCategory();
+        doReturn(true).when(player).isCollidable();
+        doReturn(java.util.concurrent.ConcurrentHashMap.<UUID>newKeySet()).when(player).getCollidableExemptions();
+        doReturn(20).when(player).getMaximumNoDamageTicks();
+        doAnswer(call -> player.getPose() == org.bukkit.entity.Pose.FALL_FLYING).when(player).isGliding();
+        doAnswer(call -> player.isHandRaised() ? player.getActiveItem() : null).when(player).getItemInUse();
+        doAnswer(call ->
+            EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0))).when(player).hasLineOfSight(nullable(org.bukkit.entity.Entity.class));
+        doAnswer(call ->
+            EntityAdapterDefaults.hasLineOfSight(player, call.getArgument(0))).when(player).hasLineOfSight(nullable(Location.class));
+        doAnswer(call ->
+            EntityAdapterDefaults.lineOfSight(player, call.getArgument(0), call.getArgument(1))).when(player).getLineOfSight(nullable(java.util.Set.class), anyInt());
+        doAnswer(call -> {
             var blocks = EntityAdapterDefaults.lineOfSight(player, call.getArgument(0), call.getArgument(1));
             return blocks.isEmpty() ? null : blocks.getLast();
-        });
-        when(player.getAffectsSpawning()).thenAnswer(call -> affectsSpawning.get());
+        }).when(player).getTargetBlock(nullable(java.util.Set.class), anyInt());
+        doAnswer(call -> affectsSpawning.get()).when(player).getAffectsSpawning();
         doAnswer(call -> { affectsSpawning.set(call.getArgument(0)); return null; }).when(player).setAffectsSpawning(anyBoolean());
-        when(player.getCooldownPeriod()).thenAnswer(call -> (float) (20.0 / attackSpeed(player)));
-        when(player.getCooledAttackStrength(anyFloat())).thenReturn(1F);
-        when(player.getEnderPearls()).thenAnswer(call -> Bukkit.getWorlds().stream()
+        doAnswer(call -> (float) (20.0 / attackSpeed(player))).when(player).getCooldownPeriod();
+        doReturn(1F).when(player).getCooledAttackStrength(anyFloat());
+        doAnswer(call -> Bukkit.getWorlds().stream()
             .flatMap(world -> world.getEntities().stream()).filter(EnderPearl.class::isInstance).map(EnderPearl.class::cast)
-            .filter(pearl -> player.getUniqueId().equals(pearl.getOwnerUniqueId())).toList());
+            .filter(pearl -> player.getUniqueId().equals(pearl.getOwnerUniqueId())).toList()).when(player).getEnderPearls();
         doAnswer(call -> {
             String text = Objects.requireNonNull(call.getArgument(0), "message");
             if (text.isEmpty()) return null;
@@ -269,11 +269,11 @@ final class LiveGame extends LiveHost {
         var saturatedRegen = new java.util.concurrent.atomic.AtomicInteger(10);
         var unsaturatedRegen = new java.util.concurrent.atomic.AtomicInteger(80);
         var starvation = new java.util.concurrent.atomic.AtomicInteger(80);
-        when(player.getDeathScreenScore()).thenAnswer(call -> deathScreenScore.get());
+        doAnswer(call -> deathScreenScore.get()).when(player).getDeathScreenScore();
         doAnswer(call -> { deathScreenScore.set(call.getArgument(0)); return null; }).when(player).setDeathScreenScore(anyInt());
-        when(player.getSaturatedRegenRate()).thenAnswer(call -> saturatedRegen.get());
-        when(player.getUnsaturatedRegenRate()).thenAnswer(call -> unsaturatedRegen.get());
-        when(player.getStarvationRate()).thenAnswer(call -> starvation.get());
+        doAnswer(call -> saturatedRegen.get()).when(player).getSaturatedRegenRate();
+        doAnswer(call -> unsaturatedRegen.get()).when(player).getUnsaturatedRegenRate();
+        doAnswer(call -> starvation.get()).when(player).getStarvationRate();
         doAnswer(call -> setFoodRate(saturatedRegen, call.getArgument(0))).when(player).setSaturatedRegenRate(anyInt());
         doAnswer(call -> setFoodRate(unsaturatedRegen, call.getArgument(0))).when(player).setUnsaturatedRegenRate(anyInt());
         doAnswer(call -> breakBlock(host, player, call.getArgument(0))).when(player).breakBlock(nullable(org.bukkit.block.Block.class));

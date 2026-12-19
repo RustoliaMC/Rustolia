@@ -38,15 +38,16 @@ import static org.mockito.Mockito.*;
 final class LifeEvents {
     @SuppressWarnings("removal")
     static void attach(CraftPlayer player) {
-        when(player.getType()).thenReturn(org.bukkit.entity.EntityType.PLAYER);
-        when(player.getKiller()).thenAnswer(call -> DeathEvents.killer(player));
+        doReturn(org.bukkit.entity.EntityType.PLAYER).when(player).getType();
+        doAnswer(call -> DeathEvents.killer(player)).when(player).getKiller();
         // CraftEventFactory updates this field only for accepted damage.
-        when(player.getLastDamageCause()).thenCallRealMethod();
+        doCallRealMethod().when(player).getLastDamageCause();
         doCallRealMethod().when(player).setLastDamageCause(nullable(EntityDamageEvent.class));
-        when(player.getHandle().position()).thenAnswer(call -> {
+        var handle = player.getHandle();
+        doAnswer(call -> {
             var pos = player.getLocation();
             return new net.minecraft.world.phys.Vec3(pos.getX(), pos.getY(), pos.getZ());
-        });
+        }).when(handle).position();
     }
 
     static CraftPlayer attacker(LiveHost host, Player victim, String cause, int id) {

@@ -198,11 +198,11 @@ final class PlayerChannels {
             send(id, 3, "", ConfiguringPlayer.links(c.getArgument(0)));
             return null;
         }).when(player).sendLinks(nullable(org.bukkit.ServerLinks.class));
-        when(player.channels()).thenReturn(session.channels);
+        doReturn(session.channels).when(player).channels();
         doCallRealMethod().when(player).addChannel(anyString());
         doCallRealMethod().when(player).removeChannel(anyString());
         doAnswer(c -> { advertise(id); return null; }).when(player).sendSupportedChannels();
-        when(player.getListeningPluginChannels()).thenAnswer(c -> Set.copyOf(session.channels));
+        doAnswer(c -> Set.copyOf(session.channels)).when(player).getListeningPluginChannels();
         doAnswer(c -> {
             Plugin source = c.getArgument(0);
             String name = c.getArgument(1);
@@ -246,7 +246,7 @@ final class PlayerChannels {
             case "disconnect" -> { player.kick((Component) args[0], PlayerKickEvent.Cause.UNKNOWN); yield null; }
             default -> throw new UnsupportedOperationException(method.toString());
         });
-        when(player.getConnection()).thenReturn(connection);
+        doReturn(connection).when(player).getConnection();
     }
 
     boolean dispatch(Player player, int action, byte[] bytes, int length) {

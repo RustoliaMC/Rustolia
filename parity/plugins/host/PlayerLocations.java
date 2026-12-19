@@ -77,32 +77,32 @@ final class PlayerLocations {
 
     void attach(Player player) {
         int id = player.getEntityId();
-        when(player.getLocation()).thenAnswer(call -> position(id).location());
-        when(player.getLocation(nullable(Location.class))).thenAnswer(call -> {
+        doAnswer(call -> position(id).location()).when(player).getLocation();
+        doAnswer(call -> {
             Location output = call.getArgument(0);
             return output == null ? null : position(id).copyTo(output);
-        });
-        when(player.getX()).thenAnswer(call -> position(id).x());
-        when(player.getY()).thenAnswer(call -> position(id).y());
-        when(player.getZ()).thenAnswer(call -> position(id).z());
-        when(player.getYaw()).thenAnswer(call -> position(id).yaw());
-        when(player.getPitch()).thenAnswer(call -> position(id).pitch());
-        when(player.isOnGround()).thenAnswer(call -> position(id).grounded());
-        when(player.getEyeHeight()).thenAnswer(call -> position(id).eye());
-        when(player.getEyeHeight(anyBoolean())).thenAnswer(call ->
-            (boolean) call.getArgument(0) ? 1.62 : position(id).eye());
-        when(player.getEyeLocation()).thenAnswer(call -> {
+        }).when(player).getLocation(nullable(Location.class));
+        doAnswer(call -> position(id).x()).when(player).getX();
+        doAnswer(call -> position(id).y()).when(player).getY();
+        doAnswer(call -> position(id).z()).when(player).getZ();
+        doAnswer(call -> position(id).yaw()).when(player).getYaw();
+        doAnswer(call -> position(id).pitch()).when(player).getPitch();
+        doAnswer(call -> position(id).grounded()).when(player).isOnGround();
+        doAnswer(call -> position(id).eye()).when(player).getEyeHeight();
+        doAnswer(call ->
+            (boolean) call.getArgument(0) ? 1.62 : position(id).eye()).when(player).getEyeHeight(anyBoolean());
+        doAnswer(call -> {
             var at = position(id);
             return at.location().add(0, at.eye(), 0);
-        });
-        when(player.getTargetBlockExact(anyInt())).thenAnswer(call ->
-            targetBlock(player, call.getArgument(0), FluidCollisionMode.NEVER));
-        when(player.getTargetBlockExact(anyInt(), nullable(FluidCollisionMode.class))).thenAnswer(call ->
-            targetBlock(player, call.getArgument(0), call.getArgument(1)));
-        when(player.getTargetEntity(anyInt())).thenAnswer(call ->
-            targetEntity(player, call.getArgument(0), false));
-        when(player.getTargetEntity(anyInt(), anyBoolean())).thenAnswer(call ->
-            targetEntity(player, call.getArgument(0), call.getArgument(1)));
+        }).when(player).getEyeLocation();
+        doAnswer(call ->
+            targetBlock(player, call.getArgument(0), FluidCollisionMode.NEVER)).when(player).getTargetBlockExact(anyInt());
+        doAnswer(call ->
+            targetBlock(player, call.getArgument(0), call.getArgument(1))).when(player).getTargetBlockExact(anyInt(), nullable(FluidCollisionMode.class));
+        doAnswer(call ->
+            targetEntity(player, call.getArgument(0), false)).when(player).getTargetEntity(anyInt());
+        doAnswer(call ->
+            targetEntity(player, call.getArgument(0), call.getArgument(1))).when(player).getTargetEntity(anyInt(), anyBoolean());
     }
 
     private static Block targetBlock(Player player, int distance, FluidCollisionMode fluids) {

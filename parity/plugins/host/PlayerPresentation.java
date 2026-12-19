@@ -33,21 +33,21 @@ final class PlayerPresentation {
 
     void attach(Player player, int id) {
         var view = new View(id);
-        when(player.getWorldBorder()).thenAnswer(call -> view.client);
+        doAnswer(call -> view.client).when(player).getWorldBorder();
         if (player instanceof org.bukkit.craftbukkit.entity.CraftPlayer craft)
-            when(craft.hasClientWorldBorder()).thenAnswer(call -> view.client != null);
+            doAnswer(call -> view.client != null).when(craft).hasClientWorldBorder();
         doAnswer(call -> {
             requireOwner(player);
             view.select(player, call.getArgument(0));
             return null;
         }).when(player).setWorldBorder(nullable(org.bukkit.WorldBorder.class));
-        when(player.getPlayerTimeOffset()).thenAnswer(call -> view.clock.offset());
-        when(player.isPlayerTimeRelative()).thenAnswer(call -> view.clock.relative());
-        when(player.getPlayerTime()).thenAnswer(call -> {
+        doAnswer(call -> view.clock.offset()).when(player).getPlayerTimeOffset();
+        doAnswer(call -> view.clock.relative()).when(player).isPlayerTimeRelative();
+        doAnswer(call -> {
             var clock = view.clock;
             long time = player.getWorld().getFullTime();
             return (clock.relative() ? time : time - time % 24000L) + clock.offset();
-        });
+        }).when(player).getPlayerTime();
         doAnswer(call -> {
             requireOwner(player);
             view.time(call.getArgument(0), call.getArgument(1));
@@ -58,7 +58,7 @@ final class PlayerPresentation {
             view.time(0L, true);
             return null;
         }).when(player).resetPlayerTime();
-        when(player.getPlayerWeather()).thenAnswer(call -> view.weather);
+        doAnswer(call -> view.weather).when(player).getPlayerWeather();
         doAnswer(call -> {
             requireOwner(player);
             view.weather(call.getArgument(0));
