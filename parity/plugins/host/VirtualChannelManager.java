@@ -47,6 +47,8 @@ import static org.mockito.Mockito.*;
 
 final class VirtualChannelManager implements AutoCloseable {
     private static final int MAX_PACKET = 1024 * 1024;
+    private static final long WARNING_INTERVAL = TimeUnit.SECONDS.toNanos(10);
+    private static final Logger LOGGER = Logger.getLogger("Rustolia");
     private static final String LOGIN_SINK = "rustolia_login_sink";
     private final ServerConnectionListener listener;
     private final EmbeddedChannel serverChannel;
@@ -55,6 +57,13 @@ final class VirtualChannelManager implements AutoCloseable {
     private final MethodHandle send, setInterceptor, rewrite;
     private final MemorySegment callback;
     private final ConcurrentHashMap<Integer, VirtualPlayerChannel> players = new ConcurrentHashMap<>();
+    private final Object scratchLock = new Object();
+    private final Arena scratchArena;
+    private MemorySegment scratch = MemorySegment.NULL;
+    private final Object warningLock = new Object();
+    private int initialWarnings;
+    private long lastWarning;
+    private long suppressedWarnings;
 
     @SuppressWarnings("unchecked")
     VirtualChannelManager(CraftServer craft, SymbolLookup symbols, Arena arena) throws ReflectiveOperationException {
@@ -68,8 +77,6 @@ final class VirtualChannelManager implements AutoCloseable {
         var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT);
         callback = linker.upcallStub(MethodHandles.lookup().findVirtual(VirtualChannelManager.class,
             "intercept", signature.toMethodType()).bindTo(this), signature, arena);
-        loop.scheduleWithFixedDelay(() -> players.forEach((id, channel) -> channel.refresh(active -> enable(id, active))),
-            10, 10, TimeUnit.MILLISECONDS);
         var server = craft.getServer();
         var consoleField = CraftServer.class.getDeclaredField("console");
         consoleField.setAccessible(true);
@@ -92,6 +99,9 @@ final class VirtualChannelManager implements AutoCloseable {
         };
         ((List<ChannelFuture>) channels.get(listener)).add(serverChannel.newSucceededFuture());
         server.server = craft;
+        scratchArena = Arena.ofShared();
+        loop.scheduleWithFixedDelay(() -> players.forEach((id, channel) -> channel.refresh(active -> enable(id, active))),
+            250, 250, TimeUnit.MILLISECONDS);
     }
 
     void attach(CraftPlayer player, SocketAddress remote) {
@@ -211,33 +221,99 @@ final class VirtualChannelManager implements AutoCloseable {
         try {
             var channel = players.get(id);
             if (channel == null || !channel.isActive()) return -1;
-            var payload = data.reinterpret(length).toArray(JAVA_BYTE);
-            var request = loop.submit(() -> channel.intercept(outbound != 0, packetId, payload));
-            if (!request.await(5, TimeUnit.SECONDS)) {
-                request.cancel(false);
-                return -1;
-            }
-            if (!request.isSuccess()) throw request.cause();
-            byte[] frame = request.getNow();
-            if (frame == null || frame.length == 0) return 0;
-            try (var arena = Arena.ofConfined()) {
-                var bytes = arena.allocateFrom(JAVA_BYTE, frame);
+            if (length < 0 || length > VirtualPlayerChannel.MAX_FRAME) return -1;
+            byte[] frame = interceptOnLoop(channel, outbound != 0, packetId, data, length);
+            if (frame == VirtualPlayerChannel.UNCHANGED) return -1;
+            if (frame == null) return 0;
+            synchronized (scratchLock) {
+                if (!scratchArena.scope().isAlive()) return -1;
+                var bytes = scratch(frame.length);
+                bytes.copyFrom(MemorySegment.ofArray(frame));
                 return (int) rewrite.invokeExact(bytes, frame.length);
             }
         } catch (Throwable failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            Logger.getLogger("Rustolia").log(Level.WARNING, "Virtual packet pipeline failed", failure);
+            warnPipelineFailure(failure);
             return -1;
         }
+    }
+
+    private byte[] interceptOnLoop(VirtualPlayerChannel channel, boolean outbound, int packetId,
+                                   MemorySegment data, int length) throws Throwable {
+        var request = loop.<byte[]>newPromise();
+        var original = channel.alloc().directBuffer(VarInt.getByteSize(packetId) + length);
+        boolean submitted = false;
+        try {
+            // The native payload is only valid during the upcall. Keep a private
+            // snapshot for comparison even if the plugin edits its frame in place.
+            VarInt.write(original, packetId);
+            if (length > 0) original.writeBytes(data.reinterpret(length).asByteBuffer());
+            if (loop.inEventLoop()) return channel.intercept(outbound, original);
+            loop.execute(() -> {
+                try {
+                    if (request.setUncancellable()) request.setSuccess(channel.intercept(outbound, original));
+                } catch (Throwable failure) {
+                    request.setFailure(failure);
+                } finally {
+                    original.release();
+                }
+            });
+            submitted = true;
+            try {
+                if (!request.await(5, TimeUnit.SECONDS)) {
+                    request.cancel(false);
+                    return VirtualPlayerChannel.UNCHANGED;
+                }
+            } catch (InterruptedException failure) {
+                request.cancel(false);
+                throw failure;
+            }
+            if (!request.isSuccess()) throw request.cause();
+            return request.getNow();
+        } finally {
+            if (!submitted) original.release();
+        }
+    }
+
+    private void warnPipelineFailure(Throwable failure) {
+        long suppressed;
+        synchronized (warningLock) {
+            long now = System.nanoTime();
+            if (initialWarnings < 5) {
+                initialWarnings++;
+            } else if (now - lastWarning < WARNING_INTERVAL) {
+                suppressedWarnings++;
+                return;
+            }
+            lastWarning = now;
+            suppressed = suppressedWarnings;
+            suppressedWarnings = 0;
+        }
+        String message = "Virtual packet pipeline failed";
+        if (suppressed > 0) message += " (" + suppressed + " warnings suppressed)";
+        LOGGER.log(Level.WARNING, message, failure);
+    }
+
+    // Call with scratchLock held through the downcall. Geometric growth keeps
+    // all allocations in the shared arena bounded until the manager closes.
+    private MemorySegment scratch(int size) {
+        if (scratch.byteSize() < size) {
+            int capacity = Math.max(4096, Integer.highestOneBit(size - 1) << 1);
+            scratch = scratchArena.allocate(capacity);
+        }
+        return scratch.asSlice(0, size);
     }
 
     private boolean send(int id, ByteBuf packet) {
         int size = packet.readableBytes();
         if (size == 0 || size > MAX_PACKET) return false;
-        try (var arena = Arena.ofConfined()) {
-            var bytes = arena.allocate(size);
-            packet.getBytes(packet.readerIndex(), bytes.asByteBuffer());
-            return (int) send.invokeExact(id, bytes, size) == 1;
+        try {
+            synchronized (scratchLock) {
+                if (!scratchArena.scope().isAlive()) return false;
+                var bytes = scratch(size);
+                packet.getBytes(packet.readerIndex(), bytes.asByteBuffer());
+                return (int) send.invokeExact(id, bytes, size) == 1;
+            }
         } catch (RuntimeException | Error failure) {
             throw failure;
         } catch (Throwable failure) {
@@ -247,6 +323,12 @@ final class VirtualChannelManager implements AutoCloseable {
 
     @Override public void close() {
         loop.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
-        serverChannel.finishAndReleaseAll();
+        try {
+            serverChannel.finishAndReleaseAll();
+        } finally {
+            synchronized (scratchLock) {
+                if (scratchArena.scope().isAlive()) scratchArena.close();
+            }
+        }
     }
 }

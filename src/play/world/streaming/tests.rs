@@ -1,5 +1,66 @@
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn streaming_relights_existing_java_chunks_without_dirtying_terrain() -> io::Result<()> {
+    use crate::level::MountedJava;
+    use crate::storage::{Compression, write_new_chunks};
+
+    let dir = tempfile::tempdir()?;
+    let region = dir.path().join("region");
+    std::fs::rename(crate::play::world::tests::java_world(dir.path()), &region)?;
+    let center = ChunkPos::new(10, 10);
+    let chunks = grid(center)
+        .map(|pos| {
+            ChunkData::new_flat(
+                pos,
+                -4,
+                24,
+                &[(31, BlockState::new("minecraft:stone"))],
+                "minecraft:plains",
+            )
+            .map_err(io::Error::other)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    write_new_chunks(&region, center.into(), &chunks, Compression::Gzip, 124)?;
+    let region_path = region.join("r.0.0.mca");
+    let original = std::fs::read(&region_path)?;
+    let (mut world, executor) =
+        World::open_java(MountedJava::primary(dir.path())?, &Default::default())?;
+    world.registry = Some(Arc::new(crate::registry::terrain_registry(&[
+        "minecraft:stone",
+    ])));
+    let tile = world.full_tile(center, true, None, || false)?.unwrap();
+    let (job, reply) = Job::test_channel(center, vec![center]);
+    let request = Request {
+        center,
+        wanted: job.wanted.clone(),
+        tile: Arc::default(),
+        generate: true,
+        light_only: false,
+        compression: None,
+        reply,
+        cancelled: job.cancelled.clone(),
+    };
+    let cache = Mutex::default();
+    let stopped = Arc::default();
+    LIGHT_COMPUTATIONS.set(0);
+    let first = world.prepare_terrain(&request, &stopped, &cache)?;
+    let cached = world.prepare_terrain(&request, &stopped, &cache)?;
+    assert_eq!(LIGHT_COMPUTATIONS.get(), 1);
+    assert_eq!(
+        first[0].payload(&world, false)?,
+        cached[0].payload(&world, false)?
+    );
+    assert!(!tile.visible[&center].read().unwrap().is_lit());
+    drop(tile);
+    assert!(!world.dirty.has_pending());
+    world.save_chunks_incremental()?;
+    assert_eq!(std::fs::read(region_path)?, original);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the Canvas registry snapshot"]
 fn disjoint_terrain_progresses_while_another_worker_waits_for_anvil() -> io::Result<()> {

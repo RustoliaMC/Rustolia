@@ -2,6 +2,7 @@
 // Virtual channel design adapted from PatchBukkit (https://github.com/Pumpkin-MC/PatchBukkit).
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
@@ -10,7 +11,6 @@ import io.netty.util.ReferenceCountUtil;
 import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.network.HandlerNames;
-import net.minecraft.network.VarInt;
 import io.netty.channel.AbstractChannel;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelConfig;
@@ -25,6 +25,8 @@ import java.util.function.Predicate;
 
 /** Netty transport for one Rust-owned login. Reads enter through the pipeline. */
 final class VirtualPlayerChannel extends AbstractChannel {
+    static final byte[] UNCHANGED = new byte[0];
+    static final int MAX_FRAME = 8 * 1024 * 1024;
     private static final ChannelMetadata METADATA = new ChannelMetadata(false);
     private final ChannelConfig config = new DefaultChannelConfig(this);
     private final SocketAddress remote;
@@ -57,7 +59,9 @@ final class VirtualPlayerChannel extends AbstractChannel {
             @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
                 if (promise instanceof Capture capture) {
                     try {
-                        if (message instanceof ByteBuf data) capture.bytes = copy(data);
+                        if (message instanceof ByteBuf data && capture.original != null) {
+                            capture.bytes = capture(data, capture.original);
+                        }
                         promise.trySuccess();
                     } finally {
                         ReferenceCountUtil.release(message);
@@ -96,50 +100,55 @@ final class VirtualPlayerChannel extends AbstractChannel {
     boolean isIntercepting() { return intercepting; }
 
     private final class Capture extends DefaultChannelPromise {
+        ByteBuf original;
         byte[] bytes;
 
-        Capture() {
+        Capture(ByteBuf original) {
             super(VirtualPlayerChannel.this);
+            this.original = original;
         }
     }
 
-    private static byte[] copy(ByteBuf data) {
-        if (data.readableBytes() > 8 * 1024 * 1024) return null;
-        var bytes = new byte[data.readableBytes()];
+    private static byte[] capture(ByteBuf data, ByteBuf original) {
+        int length = data.readableBytes();
+        if (length == 0 || length > MAX_FRAME) return null;
+        if (ByteBufUtil.equals(data, original)) return UNCHANGED;
+        var bytes = new byte[length];
         data.getBytes(data.readerIndex(), bytes);
         return bytes;
     }
 
-    byte[] intercept(boolean outbound, int id, byte[] payload) {
+    byte[] intercept(boolean outbound, ByteBuf original) {
         if (outbound) {
-            var capture = new Capture();
-            // PacketEncoder passes already encoded ByteBufs through unchanged.
-            writeAndFlush(packet(id, payload), capture);
-            if (capture.cause() != null) throw new IllegalStateException("Virtual outbound write failed", capture.cause());
-            return capture.bytes;
+            var capture = new Capture(original);
+            try {
+                // PacketEncoder passes already encoded ByteBufs through unchanged.
+                writeAndFlush(original.copy(), capture);
+                if (capture.cause() != null) throw new IllegalStateException("Virtual outbound write failed", capture.cause());
+                return capture.bytes;
+            } finally {
+                // A handler may forward the write after synchronous interception has ended.
+                capture.original = null;
+            }
         }
         var pipeline = pipeline();
         if (pipeline.context(HandlerNames.DECODER) == null) return null;
         // Insert at the point where the native decoder would see the final bytes.
         pipeline.addBefore(HandlerNames.DECODER, INBOUND_CAPTURE, new ChannelInboundHandlerAdapter() {
             @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
-                if (message instanceof ByteBuf data && capturingInbound) inbound = copy(data);
+                if (message instanceof ByteBuf data && capturingInbound) inbound = capture(data, original);
                 ReferenceCountUtil.release(message);
             }
         });
         capturingInbound = true;
         try {
-            pipeline.fireChannelRead(packet(id, payload)).fireChannelReadComplete();
+            pipeline.fireChannelRead(original.copy()).fireChannelReadComplete();
             return inbound;
         } finally {
             capturingInbound = false;
             inbound = null;
             if (pipeline.context(INBOUND_CAPTURE) != null) pipeline.remove(INBOUND_CAPTURE);
         }
-    }
-
-    private ByteBuf packet(int id, byte[] payload) {
-        return VarInt.write(alloc().buffer(VarInt.getByteSize(id) + payload.length), id).writeBytes(payload);
     }
 
     @Override public ChannelMetadata metadata() { return METADATA; }

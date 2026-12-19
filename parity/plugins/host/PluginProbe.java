@@ -42,6 +42,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.jar.JarFile;
 import java.util.logging.Logger;
+import net.md_5.bungee.api.chat.BaseComponent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -61,6 +62,7 @@ import net.minecraft.world.level.chunk.Strategy;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.Recipe;
@@ -129,9 +131,47 @@ public final class PluginProbe {
     }
 
     static void field(Object instance, String name, Object value) throws Exception {
-        var field = instance.getClass().getDeclaredField(name);
+        bindField(instance.getClass(), instance, name, value);
+    }
+
+    private static void bindField(Class<?> owner, Object instance, String name, Object value)
+            throws ReflectiveOperationException {
+        var field = owner.getDeclaredField(name);
         field.setAccessible(true);
         field.set(instance, value);
+    }
+
+    @SuppressWarnings({"deprecation", "removal"})
+    static Server.Spigot bindSpigot(CraftServer server) throws ReflectiveOperationException {
+        var root = server.getWorldContainer().toPath();
+        var bukkitConfig = loadServerYaml(root, "bukkit.yml");
+        var spigotConfig = loadServerYaml(root, "spigot.yml");
+        var paperConfig = loadServerYaml(root, "config/paper-global.yml");
+        var spigot = new Server.Spigot() {
+            @Override public YamlConfiguration getConfig() { return getSpigotConfig(); }
+            @Override public YamlConfiguration getSpigotConfig() { return spigotConfig; }
+            @Override public YamlConfiguration getBukkitConfig() { return bukkitConfig; }
+            @Override public YamlConfiguration getPaperConfig() { return paperConfig; }
+            @Override public void restart() { server.shutdown(); }
+
+            @Override public void broadcast(BaseComponent component) {
+                server.broadcast(LegacyComponentSerializer.legacySection().deserialize(component.toLegacyText()));
+            }
+
+            @Override public void broadcast(BaseComponent... components) {
+                server.broadcast(LegacyComponentSerializer.legacySection().deserialize(BaseComponent.toLegacyText(components)));
+            }
+        };
+        bindField(CraftServer.class, server, "spigot", spigot);
+        bindField(CraftServer.class, server, "configuration", bukkitConfig);
+        doReturn(spigot).when(server).spigot();
+        return spigot;
+    }
+
+    private static YamlConfiguration loadServerYaml(Path root, String name) {
+        var path = root.resolve(name);
+        if (!Files.isRegularFile(path)) path = Path.of(name);
+        return Files.isRegularFile(path) ? YamlConfiguration.loadConfiguration(path.toFile()) : new YamlConfiguration();
     }
 
     @SuppressWarnings({"deprecation", "removal"})
@@ -299,12 +339,12 @@ public final class PluginProbe {
         var motd = legacy.deserialize(properties.getProperty("motd", "A Minecraft Server"));
         when(server.getMotd()).thenReturn(legacy.serialize(motd));
         when(server.motd()).thenReturn(motd);
-        var settings = YamlConfiguration.loadConfiguration(root.resolve("bukkit.yml").toFile());
+        var legacyConfig = bindSpigot(server);
+        var settings = legacyConfig.getBukkitConfig();
         var commands = YamlConfiguration.loadConfiguration(root.resolve("commands.yml").toFile());
-        var paper = YamlConfiguration.loadConfiguration(root.resolve("config/paper-global.yml").toFile());
-        var spigot = YamlConfiguration.loadConfiguration(root.resolve("spigot.yml").toFile());
+        var paper = legacyConfig.getPaperConfig();
+        var spigot = legacyConfig.getSpigotConfig();
         server.minimumAPI = ApiVersion.getOrCreateVersion(settings.getString("settings.minimum-api"));
-        field(server, "configuration", settings);
         field(server, "commandsConfiguration", commands);
         settings.addDefault("settings.shutdown-message", "Server closed");
         var gameMode = new AtomicReference<>(gameMode(properties));

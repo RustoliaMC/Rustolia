@@ -7,6 +7,7 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelOutboundHandlerAdapter;
 import io.netty.channel.ChannelPromise;
+import io.netty.util.ReferenceCountUtil;
 import io.papermc.paper.configuration.GlobalConfiguration;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
@@ -20,6 +21,8 @@ import java.lang.invoke.MethodHandles;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -41,6 +44,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
 import org.bukkit.command.SimpleCommandMap;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
@@ -83,6 +87,7 @@ public final class PlayerJoinLifecycleProbe {
         doReturn(Logger.getLogger("PlayerJoinLifecycleProbe")).when(server).getLogger();
         doReturn(manager).when(server).getPluginManager();
         doReturn(mock(DedicatedServer.class, withSettings().stubOnly())).when(server).getServer();
+        verifySpigot(server);
         Bukkit.setServer(server);
 
         var perm = CraftHumanEntity.class.getDeclaredField("perm");
@@ -125,6 +130,10 @@ public final class PlayerJoinLifecycleProbe {
                 check(player.getEntityId() == ID, "Join must preserve the entity ID");
                 check(player.getPlayer() == player, "getPlayer() must return the joined player");
                 check(player.getInventory() != null, "Join must attach the player inventory");
+                check(player.getInventory().getItem(org.bukkit.inventory.EquipmentSlot.BODY) == null,
+                    "Bukkit inventory must return null for BODY");
+                check(player.getEquipment().getItem(org.bukkit.inventory.EquipmentSlot.SADDLE) == null,
+                    "Bukkit equipment must return null for SADDLE");
                 for (var slot : List.of(EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND, EquipmentSlot.HEAD,
                         EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.BODY,
                         EquipmentSlot.SADDLE)) {
@@ -142,8 +151,29 @@ public final class PlayerJoinLifecycleProbe {
         Bootstrap.realStdoutPrintln("PLAYER_JOIN_LIFECYCLE_PROBE_OK");
     }
 
+    @SuppressWarnings({"deprecation", "removal"})
+    private static void verifySpigot(CraftServer server) throws Exception {
+        var root = Files.createTempDirectory("rustolia-spigot-probe");
+        var file = root.resolve("spigot.yml");
+        try {
+            Files.writeString(file, "settings:\n  bungeecord: true\n");
+            doReturn(root.toFile()).when(server).getWorldContainer();
+            PluginProbe.bindSpigot(server);
+            var spigot = server.spigot();
+            check(spigot != null, "CraftServer.spigot() must return a Server.Spigot");
+            check(spigot.getConfig() instanceof YamlConfiguration && spigot.getConfig() == spigot.getSpigotConfig(),
+                "Legacy Spigot config must expose the Spigot YAML");
+            check(spigot.getConfig().getBoolean("settings.bungeecord"), "Spigot YAML must load from the server root");
+            check(spigot.getBukkitConfig() instanceof YamlConfiguration, "Bukkit YAML must be available");
+            check(spigot.getPaperConfig() instanceof YamlConfiguration, "Paper YAML must be available");
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(root);
+        }
+    }
+
     private void verifyVirtualChannelInjection(CraftServer server, Arena arena, CraftPlayer player)
-            throws ReflectiveOperationException {
+            throws Throwable {
         var configuration = new GlobalConfiguration();
         configuration.misc = configuration.new Misc();
         configuration.packetLimiter = configuration.new PacketLimiter();
@@ -193,10 +223,40 @@ public final class PlayerJoinLifecycleProbe {
                 check(traffic.packets.get() == 0, "Synthetic outbound packets reached the native send hook");
                 check(channel.isIntercepting() && !traffic.callbacks.isEmpty() && traffic.callbacks.getLast() != 0,
                     "Injected virtual channel must register a non-NULL native interceptor");
+                verifyInterceptResults(arena, packetEvents);
+                packetEvents.action = PacketAction.PASS;
+                channel.writeAndFlush(channel.alloc().buffer(3).writeBytes(new byte[] {0x01, 0x23, 0x45}))
+                    .syncUninterruptibly();
+                check(traffic.packets.get() == 1 && Arrays.equals(traffic.sent, new byte[] {0x01, 0x23, 0x45}),
+                    "Virtual send must pass the complete frame to the native hook");
             } finally {
                 detach(virtualChannels, player, channel);
             }
             check(traffic.callbacks.getLast() == 0, "Detach must clear the native interceptor");
+        }
+    }
+
+    private void verifyInterceptResults(Arena arena, PacketEventsProbe packetEvents) throws Throwable {
+        var signature = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT);
+        var callback = MemorySegment.ofAddress(traffic.callbacks.getLast());
+        var intercept = Linker.nativeLinker().downcallHandle(callback, signature);
+        var payload = arena.allocateFrom(JAVA_BYTE, (byte) 0x12, (byte) 0x34);
+        for (int outbound = 0; outbound <= 1; outbound++) {
+            int rewrites = traffic.rewrites.get();
+            packetEvents.action = PacketAction.PASS;
+            int result = (int) intercept.invokeExact(ID, outbound, 0x81, payload, 2);
+            check(result == -1 && traffic.rewrites.get() == rewrites,
+                "Unchanged frame must pass without a rewrite, outbound=" + outbound);
+            packetEvents.action = PacketAction.MODIFY;
+            result = (int) intercept.invokeExact(ID, outbound, 0x81, payload, 2);
+            check(result == 1 && traffic.rewrites.get() == rewrites + 1,
+                "Modified frame must call rewrite once, outbound=" + outbound);
+            check(Arrays.equals(traffic.rewritten, new byte[] {(byte) 0x81, 0x01, 0x12, 0x56}),
+                "Rewrite must receive the packet ID and modified payload");
+            packetEvents.action = PacketAction.DROP;
+            result = (int) intercept.invokeExact(ID, outbound, 0x81, payload, 2);
+            check(result == 0 && traffic.rewrites.get() == rewrites + 1,
+                "Dropped frame must return zero without rewriting, outbound=" + outbound);
         }
     }
 
@@ -210,9 +270,28 @@ public final class PlayerJoinLifecycleProbe {
         check(stack != null && stack.isEmpty(), "Joined player's " + slot + " must return an empty NMS item stack");
     }
 
+    private enum PacketAction { PASS, MODIFY, DROP }
+
     private static final class PacketEventsProbe extends ChannelInboundHandlerAdapter {
         final List<Integer> inbound = new CopyOnWriteArrayList<>();
         final List<Integer> outbound = new CopyOnWriteArrayList<>();
+        volatile PacketAction action = PacketAction.PASS;
+
+        private boolean forward(Object message, List<Integer> seen) {
+            if (!(message instanceof ByteBuf bytes)) return true;
+            seen.add(VarInt.read(bytes.duplicate()));
+            return switch (action) {
+                case PASS -> true;
+                case MODIFY -> {
+                    bytes.setByte(bytes.writerIndex() - 1, 0x56);
+                    yield true;
+                }
+                case DROP -> {
+                    ReferenceCountUtil.release(bytes);
+                    yield false;
+                }
+            };
+        }
 
         @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
             if (message instanceof Channel child) {
@@ -226,14 +305,13 @@ public final class PlayerJoinLifecycleProbe {
                             ? HandlerNames.OUTBOUND_CONFIG : HandlerNames.ENCODER;
                         pipeline.addBefore(decoder, "test_pe_decoder", new ChannelInboundHandlerAdapter() {
                             @Override public void channelRead(ChannelHandlerContext ctx, Object message) {
-                                if (message instanceof ByteBuf bytes) inbound.add(VarInt.read(bytes.duplicate()));
-                                ctx.fireChannelRead(message);
+                                if (forward(message, inbound)) ctx.fireChannelRead(message);
                             }
                         });
                         pipeline.addBefore(encoder, "test_pe_encoder", new ChannelOutboundHandlerAdapter() {
                             @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
-                                if (message instanceof ByteBuf bytes) outbound.add(VarInt.read(bytes.duplicate()));
-                                ctx.write(message, promise);
+                                if (forward(message, outbound)) ctx.write(message, promise);
+                                else promise.trySuccess();
                             }
                         });
                         pipeline.remove(this);
@@ -319,7 +397,7 @@ public final class PlayerJoinLifecycleProbe {
                 lookup.findVirtual(VirtualTraffic.class, "intercept", interceptType.toMethodType()).bindTo(traffic),
                 interceptType, arena),
             "rustolia_live_virtual_rewrite", linker.upcallStub(
-                MethodHandles.dropArguments(MethodHandles.constant(int.class, 1), 0, MemorySegment.class, int.class),
+                lookup.findVirtual(VirtualTraffic.class, "rewrite", rewriteType.toMethodType()).bindTo(traffic),
                 rewriteType, arena)
         );
         // The other adapters can bind handles during construction. The closed
@@ -338,9 +416,13 @@ public final class PlayerJoinLifecycleProbe {
 
     private static final class VirtualTraffic {
         final AtomicInteger packets = new AtomicInteger();
+        final AtomicInteger rewrites = new AtomicInteger();
         final List<Long> callbacks = new CopyOnWriteArrayList<>();
+        byte[] sent;
+        byte[] rewritten;
 
         int packet(int id, MemorySegment data, int length) {
+            sent = data.reinterpret(length).toArray(JAVA_BYTE);
             packets.incrementAndGet();
             return 1;
         }
@@ -348,6 +430,12 @@ public final class PlayerJoinLifecycleProbe {
         int intercept(int id, MemorySegment callback) {
             if (id != ID) return 0;
             callbacks.add(callback.address());
+            return 1;
+        }
+
+        int rewrite(MemorySegment data, int length) {
+            rewritten = data.reinterpret(length).toArray(JAVA_BYTE);
+            rewrites.incrementAndGet();
             return 1;
         }
     }

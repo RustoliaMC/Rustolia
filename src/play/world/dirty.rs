@@ -9,8 +9,9 @@ mod region;
 
 type Snapshots = HashMap<ChunkPos, Arc<ChunkData>>;
 
-const MAX_AUTOSAVE_STRIPE_CHUNKS: usize = 64;
-const MAX_AUTOSAVE_PASS_CHUNKS: usize = 256;
+const MAX_AUTOSAVE_STRIPE_CHUNKS: usize = 16;
+const MAX_AUTOSAVE_PASS_CHUNKS: usize = 64;
+const SLOW_CHUNK_SAVE: Duration = Duration::from_millis(1_500);
 const MAX_STREAM_LIGHT_PENDING: usize = 512;
 
 struct Capture {
@@ -238,7 +239,7 @@ impl World {
         let elapsed = started.elapsed();
         drop(saving);
         drop(checkpoint);
-        if elapsed >= Duration::from_millis(500) {
+        if elapsed >= SLOW_CHUNK_SAVE {
             crate::util_runtime::eventlog::log_error(&format!(
                 "[WARN] Slow chunk save in {}: {written} chunks in {}ms",
                 self.dimension().id(),
@@ -393,7 +394,10 @@ mod tests {
     use super::*;
 
     fn mark_flat(world: &World, pos: ChunkPos) {
-        let chunk = Arc::new(Snapshot::new(Arc::new(crate::storage::flat_chunk(pos))));
+        let chunk = Arc::new(Snapshot::new(
+            Arc::new(crate::storage::flat_chunk(pos)),
+            false,
+        ));
         world.dirty.pending.lock().unwrap().mark(pos, &chunk);
     }
 
@@ -464,6 +468,21 @@ mod tests {
                 .1
                 .is_empty()
         );
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn background_autosave_caps_the_total_across_stripes() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        for i in 0..=MAX_AUTOSAVE_PASS_CHUNKS as i32 {
+            mark_flat(&world, ChunkPos::new(i / 8 * 32, i % 8));
+        }
+        world.save_chunks_incremental()?;
+        assert_eq!(world.dirty.pending_count(), 1);
+        world.save_chunks_incremental()?;
+        assert!(!world.dirty.has_pending());
         executor.shutdown().unwrap();
         Ok(())
     }

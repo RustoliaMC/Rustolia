@@ -146,6 +146,7 @@ pub struct TickWorld {
     startup_thread: thread::ThreadId,
     started: AtomicBool,
     watchdog: FoliaWatchdogThread,
+    watchdog_ready_at: Mutex<Option<Instant>>,
     watchdog_stopped: Arc<AtomicBool>,
     watchdog_world_name: OnceLock<Arc<str>>,
     policy: SchedulerPolicy,
@@ -217,6 +218,7 @@ impl TickWorld {
             tick_updates: std::sync::atomic::AtomicU64::new(0),
             extended_reports: std::sync::atomic::AtomicBool::new(false),
             watchdog: FoliaWatchdogThread::default(),
+            watchdog_ready_at: Mutex::new(Some(Instant::now())),
             watchdog_stopped: watchdog_stopped.clone(),
             watchdog_world_name: OnceLock::new(),
             batch: Mutex::new(Batch {

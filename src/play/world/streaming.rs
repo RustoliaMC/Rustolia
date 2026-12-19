@@ -1315,11 +1315,16 @@ impl World {
                 return Ok(None);
             }
             let missing = lights.iter().filter(|light| {
+                // Existing Java terrain may use sparse light arrays or a
+                // different light version. Cache packet light on the holder
+                // without rewriting those Anvil records during streaming.
+                let pos = light.pos();
                 request
                     .wanted
                     .iter()
                     .zip(&packets_light)
-                    .any(|(&pos, packet)| pos == light.pos() && packet.is_none())
+                    .any(|(&wanted, packet)| wanted == pos && packet.is_none())
+                    && (!self.in_place_java() || tile.visible[&pos].generated)
             });
             if let Err(error) = self.persist_stream_light(request.center, &mut chunks, missing) {
                 // Persisting newly computed light is an optimization; a transient

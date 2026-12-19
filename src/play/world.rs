@@ -143,6 +143,7 @@ struct Watch {
 // Hold the per-chunk lock only for the pointer swap or clone.
 struct Snapshot {
     data: std::sync::RwLock<Arc<ChunkData>>,
+    generated: bool,
     // An accepted entity-ticking ticket keeps its FULL neighborhood
     // resident even if its previous send tile has just been retired.
     simulating: AtomicBool,
@@ -154,9 +155,10 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn new(data: Arc<ChunkData>) -> Self {
+    fn new(data: Arc<ChunkData>, generated: bool) -> Self {
         Self {
             data: std::sync::RwLock::new(data),
+            generated,
             simulating: AtomicBool::new(false),
             biome_revision: Default::default(),
             light: Default::default(),

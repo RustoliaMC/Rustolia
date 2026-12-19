@@ -172,7 +172,14 @@ impl Drop for AdmissionMount {
 
 /// Attach the host dispatch to the active server before publishing its port.
 pub fn install_login_events(scheduler: &Arc<Scheduler>, events: LoginEvents) -> bool {
-    AdmissionMount::lookup(scheduler).is_some_and(|state| state.login_events.set(events).is_ok())
+    AdmissionMount::lookup(scheduler).is_some_and(|state| {
+        if state.login_events.set(events).is_err() {
+            return false;
+        }
+        // The host installs this dispatch before acquiring its startup lock.
+        scheduler.pause_watchdog_for_plugin_startup();
+        true
+    })
 }
 
 impl AdmissionAccess {

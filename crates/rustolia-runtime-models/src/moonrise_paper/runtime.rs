@@ -38,8 +38,7 @@ impl WatchdogReport {
         };
         let decimal = (ns * 100 + unit / 2) / unit;
         let plural = if label != "s" && ns != unit { "s" } else { "" };
-        // Canvas appends a literal 's' to the already unit-suffixed duration.
-        let elapsed = format!("{}.{:02}{label}{plural}s", decimal / 100, decimal % 100);
+        let elapsed = format!("{}.{:02}{label}{plural}", decimal / 100, decimal % 100);
         if let Some(region) = &self.tick.live_region {
             let center = region
                 .center
@@ -113,13 +112,32 @@ impl FoliaWatchdogThread {
         if !started || shutting_down {
             return Vec::new();
         }
+        self.poll_active(now, None)
+    }
+
+    /// Time in-flight ticks from readiness when they began during startup.
+    pub fn poll_since(
+        &self,
+        now: Instant,
+        ready_at: Option<Instant>,
+        shutting_down: bool,
+    ) -> Vec<WatchdogReport> {
+        match ready_at {
+            Some(ready_at) if !shutting_down => self.poll_active(now, Some(ready_at)),
+            _ => Vec::new(),
+        }
+    }
+
+    fn poll_active(&self, now: Instant, ready_at: Option<Instant>) -> Vec<WatchdogReport> {
         let mut reports = Vec::new();
         for (_, tick) in lock(&self.ticks).iter_mut() {
-            if now.saturating_duration_since(tick.last_print) > Duration::from_secs(5) {
+            let last_print = ready_at.map_or(tick.last_print, |ready| tick.last_print.max(ready));
+            if now.saturating_duration_since(last_print) > Duration::from_secs(5) {
+                let started = ready_at.map_or(tick.started, |ready| tick.started.max(ready));
                 tick.last_print = now;
                 reports.push(WatchdogReport {
                     tick: tick.clone(),
-                    elapsed: now.saturating_duration_since(tick.started),
+                    elapsed: now.saturating_duration_since(started),
                 });
             }
         }
@@ -524,6 +542,25 @@ impl CommandServerHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watchdog_ignores_startup_and_times_warnings_from_readiness() {
+        let start = Instant::now();
+        let ready = start + Duration::from_secs(60);
+        let watchdog = FoliaWatchdogThread::default();
+        assert!(watchdog.add_tick(1, start, None, thread::current()));
+        assert!(watchdog.poll(ready, false, false).is_empty());
+        assert!(watchdog.poll_since(ready, None, false).is_empty());
+        assert!(watchdog.poll_since(ready, Some(ready), false).is_empty());
+        let reports =
+            watchdog.poll_since(ready + Duration::from_millis(17_980), Some(ready), false);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports[0].message(),
+            "Global region has not responded in 17.98s:"
+        );
+    }
+
     #[test]
     fn watchdog_threshold_and_repeat_interval_are_strict() {
         let start = Instant::now();

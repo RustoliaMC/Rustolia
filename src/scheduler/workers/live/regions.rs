@@ -205,7 +205,15 @@ impl TickWorld {
             if !self.owns_global() {
                 return None;
             }
-            self.global_control()?
+            let control = self.global_control()?;
+            // The Java host's tick observer reads these flags from its first
+            // global callback. Java admits that callback only after releasing
+            // its plugin startup lock, including the ServerLoadEvent.
+            self.watchdog_ready_at
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Instant::now);
+            control
         };
         Some((!control.is_frozen(), control.is_sprinting()))
     }
