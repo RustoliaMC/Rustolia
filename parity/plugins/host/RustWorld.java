@@ -16,6 +16,8 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -229,6 +231,10 @@ final class RustWorld {
             }
             case "toString" -> "CraftWorld{key=" + key + "}";
             case "getName" -> worldName;
+            case "getWorldPath", "getWorldFolder" -> {
+                var worldPath = worldPath(levelName, worldName, dimension);
+                yield method.getName().equals("getWorldPath") ? worldPath : worldPath.toFile();
+            }
             case "getKey", "key" -> key;
             case "getEnvironment" -> dimension == 0 ? World.Environment.NORMAL
                 : dimension == 1 ? World.Environment.NETHER : World.Environment.THE_END;
@@ -1643,6 +1649,19 @@ final class RustWorld {
             throw new AssertionError("Unknown block state ID " + id);
         }
         return state;
+    }
+
+    private static Path worldPath(String levelName, String worldName, int dimension) {
+        Path root = PluginLibraries.serverRoot();
+        Path world = root.resolve(worldName);
+        if (dimension != 1 && dimension != 2) return world;
+
+        String directory = dimension == 1 ? "DIM-1" : "DIM1";
+        Path nested = world.resolve(directory);
+        if (Files.isDirectory(nested)) return nested;
+        if (Files.isDirectory(world.resolve("region"))) return world;
+        Path shared = root.resolve(levelName).resolve(directory);
+        return Files.isDirectory(shared) ? shared : nested;
     }
 
     private synchronized net.minecraft.server.level.ServerLevel levelHandle(org.bukkit.craftbukkit.CraftWorld craft) {
