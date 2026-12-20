@@ -2,6 +2,7 @@
 //! Mirrors RegionizedPlayerChunkLoader.wantChunkSent and the client's chunk
 //! batch feedback. No stream job can delay a foreground terrain handshake.
 use super::*;
+use crate::chunk::ChunkData;
 use crate::play::roster::StreamDiagnostics;
 use crate::protocol::PreparedFrame;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -94,7 +95,7 @@ pub(super) fn delivery(settings: &PlaySettings) -> crate::config::ChunkDelivery 
     delivery
 }
 
-fn distance(center: ChunkPos, pos: ChunkPos) -> (u32, u64, ChunkPos) {
+pub(super) fn distance(center: ChunkPos, pos: ChunkPos) -> (u32, u64, ChunkPos) {
     let x = center.x.abs_diff(pos.x);
     let z = center.z.abs_diff(pos.z);
     (
@@ -205,6 +206,9 @@ impl Stream {
         Self {
             compression: (compression >= 0).then_some(compression),
             rate: 24.,
+            quota: 24.,
+            limit: 2,
+            send_limit: Limiter::with_initial(64),
             ..Self::default()
         }
     }
@@ -219,7 +223,7 @@ impl Stream {
                 rate.clamp(0.01, 64.)
             };
             if self.pending == 0 {
-                self.quota = 1.;
+                self.quota = self.quota.max(self.rate.min(24.)).max(1.);
             }
             self.limit = 10;
         }
@@ -455,21 +459,43 @@ impl Stream {
         send_rate: f64,
         generate: bool,
     ) -> io::Result<usize> {
-        let blocked = self.batch_blocked();
-        let Some((center, radius, load)) = self.location else {
+        if self.location.is_none() {
             return Ok(0);
+        }
+        let blocked = self.batch_blocked();
+        let next_tick = self.last_tick != Some(tick);
+        if next_tick {
+            self.last_tick = Some(tick);
+            if !blocked {
+                self.quota = (self.quota + self.rate).min(self.rate.max(1.).max(self.quota));
+            }
+        }
+        self.poll_pipeline(level, generate, next_tick, blocked)?;
+        if blocked {
+            return Ok(0);
+        }
+        Ok(self.next_batch_count(send_rate))
+    }
+
+    fn prewarm_pipeline(&mut self, level: &Arc<World>, generate: bool) -> io::Result<()> {
+        // Preparation needs neither an ACK nor send credit.
+        self.poll_pipeline(level, generate, false, false)
+    }
+
+    fn poll_pipeline(
+        &mut self,
+        level: &Arc<World>,
+        generate: bool,
+        next_tick: bool,
+        blocked: bool,
+    ) -> io::Result<()> {
+        let Some((center, radius, load)) = self.location else {
+            return Ok(());
         };
         let outer =
             |pos| load.covers(pos) && visible(center, pos, radius) && !world::visible(center, pos);
         if !generate {
             self.jobs.retain(|job| !job.generate);
-        }
-        let next_tick = self.last_tick != Some(tick);
-        if next_tick {
-            self.last_tick = Some(tick);
-            if !blocked {
-                self.quota = (self.quota + self.rate).min(self.rate.max(1.));
-            }
         }
         let mut progressed = false;
         let mut ready_pos = None;
@@ -575,14 +601,11 @@ impl Stream {
             self.last_loaded_epoch = loaded_epoch;
             self.fill_pipeline(level, load, generate)?;
         }
-        if blocked {
-            return Ok(0);
-        }
-        Ok(self.next_batch_count(send_rate))
+        Ok(())
     }
 
     fn next_batch_count(&mut self, send_rate: f64) -> usize {
-        if self.batch_blocked() {
+        if self.batch_blocked() || send_rate == 0. {
             return 0;
         }
         if send_rate < 0. {
@@ -756,21 +779,55 @@ impl Stream {
     }
 }
 
+fn join_batches(
+    center: ChunkPos,
+    chunks: &[Arc<ChunkData>],
+) -> (Vec<Arc<ChunkData>>, Vec<Arc<ChunkData>>) {
+    let mut sorted = chunks.to_vec();
+    sorted.sort_unstable_by_key(|c| distance(center, c.pos()));
+    let outer = sorted.split_off(sorted.partition_point(|c| distance(center, c.pos()).0 <= 1));
+    (sorted, outer)
+}
+
 impl Session<'_> {
     pub(super) fn stream_active(&self) -> bool {
         self.send_distance() != 0 && self.stream.active()
     }
 
-    pub(super) fn send_join_terrain(
-        &mut self,
-        chunks: &[Arc<crate::chunk::ChunkData>],
-    ) -> io::Result<()> {
+    pub(super) fn stream_prewarming(&self) -> bool {
+        self.send_distance() != 0
+            && (!self.stream.waiting.is_empty() || !self.stream.jobs.is_empty())
+            && self.stream.ready.len().div_ceil(COLUMNS_PER_TILE) < MAX_IN_FLIGHT_JOBS
+    }
+
+    pub(super) fn prewarm_stream_terrain(&mut self) -> io::Result<()> {
+        let Some(mounted) = self.worlds.and_then(|w| w.get(self.world.dimension())) else {
+            return Ok(());
+        };
+        let radius = self.send_distance();
+        if radius != 0 {
+            self.stream.relocate(self.conn, &self.view, radius)?;
+            self.stream
+                .prewarm_pipeline(&mounted.world, !self.world.staged_loading())?;
+            self.publish_stream_diagnostics();
+        }
+        Ok(())
+    }
+
+    pub(super) fn send_join_terrain(&mut self, chunks: &[Arc<ChunkData>]) -> io::Result<()> {
+        if self.send_distance() != 0 {
+            // Both batches need the same complete light and anti-xray halo.
+            let inputs = self.light_inputs(chunks);
+            let (inner, outer) = join_batches(self.view.anchor(), chunks);
+            for batch in [inner, outer] {
+                if !batch.is_empty() {
+                    self.send_lights(&batch, &inputs, false)?;
+                    self.conn.flush_packets()?;
+                }
+            }
+        }
         self.publish_stream_diagnostics();
-        // The foreground window already owns its columns. Send it as one
-        // batch before player setup, independently of the outer loader's budget.
-        self.relight(chunks)?;
-        self.conn.flush_packets()?;
-        self.stream_terrain()
+        Ok(())
     }
 
     pub(super) fn flush_biomes(&mut self) -> io::Result<()> {
@@ -1069,6 +1126,7 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
     world.registry = Some(registry.clone());
     let world = Arc::new(world);
     let settings = PlaySettings {
+        threshold: 256,
         chunk_delivery: crate::config::ChunkDelivery {
             load_rate: 1.,
             generate_rate: 1.,
@@ -1090,6 +1148,7 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
     let center = world.spawn().chunk();
     let (view, chunks) = world.watch_player(&slot, center, None)?;
     let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    conn.set_compression(settings.threshold);
     conn.batch_play();
     let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
     session.send_join_terrain(&chunks)?;
@@ -1097,28 +1156,49 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
         unreachable!()
     };
     let mut client = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
-    assert_eq!(
-        client.receive()?,
-        Packet {
-            id: 12,
-            payload: vec![]
+    client.set_compression(settings.threshold);
+    for (ring, size) in [(1, 9), (2, 16)] {
+        assert_eq!(
+            client.receive()?,
+            Packet {
+                id: 12,
+                payload: vec![]
+            }
+        );
+        let mut previous = None;
+        for i in 0..size {
+            let chunk = client.receive()?;
+            assert_eq!(chunk.id, 46);
+            let pos = ChunkPos::new(
+                i32::from_be_bytes(chunk.payload[..4].try_into().unwrap()),
+                i32::from_be_bytes(chunk.payload[4..8].try_into().unwrap()),
+            );
+            let key = distance(center, pos);
+            if ring == 1 && i == 0 {
+                assert_eq!(pos, center);
+            } else {
+                assert_eq!(key.0, ring);
+            }
+            assert!(previous < Some(key));
+            previous = Some(key);
         }
-    );
-    for _ in world::grid(center) {
-        assert_eq!(client.receive()?.id, 46);
+        assert_eq!(
+            client.receive()?,
+            Packet {
+                id: 11,
+                payload: vec![size]
+            }
+        );
     }
-    let finished = client.receive()?;
-    assert_eq!(finished.id, 11);
-    assert_eq!(finished.payload, [world::grid(center).count() as u8]);
-
+    assert_eq!(session.lights.len(), 25);
+    assert_eq!(session.revisions.len(), 25);
     let stream = &mut session.stream;
     stream.relocate(session.conn, &session.view, 6)?;
-    assert_eq!(stream.pending, 1);
-    assert_eq!(stream.limit, 1);
+    assert_eq!((stream.pending, stream.limit), (2, 2));
     assert_eq!(stream.poll(&world, 0, -1., true)?, 0);
     assert!(stream.jobs.is_empty());
     stream.acknowledged(2.);
-    assert_eq!(stream.pending, 0);
+    assert_eq!((stream.pending, stream.limit), (1, 10));
     assert_eq!(stream.poll(&world, 1, -1., true)?, 0);
     assert!(!stream.jobs.is_empty());
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -1136,7 +1216,7 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
     }
     stream.sent_batch();
     stream.reset(session.conn, None)?;
-    assert_eq!(stream.pending, 1);
+    assert_eq!(stream.pending, 2);
 
     let pos = [center.x * 16, 100, center.z * 16];
     let stone = BlockState::new("minecraft:stone");
@@ -1166,6 +1246,7 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
     };
     let next = bytes.get_ref().len();
     let mut client = Connection::new(io::Cursor::new(bytes.get_ref()[start..].to_vec()));
+    client.set_compression(settings.threshold);
     assert_eq!(client.receive()?.id, 12);
     assert_eq!(client.receive()?.id, 46);
     assert_eq!(
@@ -1183,6 +1264,7 @@ fn streaming_join_sends_a_complete_batch_before_budget_and_waits_for_ack() -> io
         unreachable!()
     };
     let mut client = Connection::new(io::Cursor::new(bytes.get_ref()[next..].to_vec()));
+    client.set_compression(settings.threshold);
     assert_eq!(client.receive()?.id, 8);
     world.stop_streaming()?;
     drop(slot);

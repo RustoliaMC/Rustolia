@@ -488,6 +488,42 @@ mod tests {
     }
 
     #[test]
+    fn reusable_view_lights_accept_clean_boundaries_but_reject_pending_neighbors() -> io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let center = ChunkPos::new(10, 10);
+        let stored = grid(center)
+            .map(|pos| {
+                let mut chunk = crate::storage::flat_chunk(pos);
+                chunk.mark_lit();
+                chunk
+            })
+            .collect::<Vec<_>>();
+        world.save.write_group(&stored.iter().collect::<Vec<_>>())?;
+        let (view, chunks) = world.watch(center)?;
+        assert_eq!(world.reusable_view_lights(&chunks, &chunks).len(), 25);
+        assert!(world.reusable_view_lights(&chunks, &[]).is_empty());
+        let edge = ChunkPos::new(12, 10);
+        mark_flat(&world, ChunkPos::new(13, 10));
+        let reusable = world.reusable_view_lights(&chunks, &chunks);
+        assert_eq!(reusable.len(), 22);
+        assert!(!reusable.contains_key(&edge));
+        assert!(reusable.contains_key(&center));
+        world.edit(
+            &view,
+            [160, 70, 160],
+            Some(BlockState::new("minecraft:stone")),
+        )?;
+        let reusable = world.reusable_view_lights(&chunks, &chunks);
+        assert!(!reusable.contains_key(&center));
+        assert!(reusable.contains_key(&ChunkPos::new(8, 8)));
+        drop(view);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
     fn stream_light_stays_reusable_when_the_dirty_budget_is_full() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let (world, executor) = World::open(dir.path(), TickRate::default())?;
@@ -531,7 +567,11 @@ mod tests {
         let column = world.resident_column(center).unwrap();
         assert!(!column.is_lit());
         world.publish_light(chunks.iter(), &lights);
-        assert!(world.reusable_view_lights(&[column], &chunks).is_some());
+        assert!(
+            world
+                .reusable_view_lights(&[column], &chunks)
+                .contains_key(&center)
+        );
         drop(view);
         executor.shutdown().unwrap();
         Ok(())

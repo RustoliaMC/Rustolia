@@ -1967,6 +1967,7 @@ impl LocalServer {
                     drop(claim);
                     return disconnect_login(&mut conn, denial);
                 }
+                let prewarm = game::Prewarm::start(world, settings, &slot, saved.as_ref());
                 let login = settings
                     .configure_events
                     .as_ref()
@@ -2007,6 +2008,7 @@ impl LocalServer {
                     &slot,
                     (&destinations, &command_runtime),
                     saved,
+                    prewarm,
                 )
             })();
             // The play loop handles a clean idle EOF at the socket peek.
