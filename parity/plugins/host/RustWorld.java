@@ -1214,7 +1214,7 @@ final class RustWorld {
     private record EntityBinding(RustWorld level, RustApiBridge.EntityView view) {}
 
     Entity liveEntity(int id) {
-        if (id <= 0) return null;
+        if (id <= 0 || api == null) return null;
         for (var player : world.getPlayers()) {
             if (player.getEntityId() == id) return player;
         }
@@ -1292,19 +1292,26 @@ final class RustWorld {
                 }
                 case "getMaxHealth" -> {
                     var current = level.currentOrInitial(view);
-                    if (Float.isNaN(current.maxHealth())) throw new UnsupportedOperationException(method.toString());
+                    if (!Float.isFinite(current.maxHealth())) yield EntityAdapterDefaults.read(proxy, method, args);
                     yield (double) current.maxHealth();
                 }
                 case "getAttribute" -> {
                     var attribute = (org.bukkit.attribute.Attribute) args[0];
                     Preconditions.checkArgument(attribute != null, "attribute cannot be null");
-                    if (!attribute.equals(org.bukkit.attribute.Attribute.MAX_HEALTH)
-                        || Float.isNaN(level.currentOrInitial(view).maxHealth())) yield null;
+                    if (!attribute.equals(org.bukkit.attribute.Attribute.MAX_HEALTH)) yield null;
+                    if (!Float.isFinite(level.currentOrInitial(view).maxHealth()))
+                        yield EntityAdapterDefaults.read(proxy, method, args);
+                    var living = (LivingEntity) proxy;
                     yield adapter(org.bukkit.attribute.AttributeInstance.class, (instance, access, values) ->
                         switch (access.getName()) {
                             case "getAttribute" -> attribute;
-                            case "getValue" -> (double) level.currentOrInitial(view).maxHealth();
-                            case "getBaseValue" -> level.currentOrInitial(view).baseHealth();
+                            case "getValue" -> living.getMaxHealth();
+                            case "getBaseValue" -> {
+                                double base = level.currentOrInitial(view).baseHealth();
+                                yield Double.isFinite(base) ? base : EntityAdapterDefaults.defaultMaxHealth(living);
+                            }
+                            case "getDefaultValue" -> net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH
+                                .value().getDefaultValue();
                             default -> throw new UnsupportedOperationException(access.toString());
                         });
                 }

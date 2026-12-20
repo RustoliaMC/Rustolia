@@ -16,12 +16,18 @@ import io.papermc.paper.world.damagesource.FallLocationType;
 import org.bukkit.Sound;
 import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.craftbukkit.attribute.CraftAttributeInstance;
 import org.bukkit.craftbukkit.CraftSound;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.craftbukkit.potion.CraftPotionUtil;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.AnimalTamer;
 import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Mob;
+import org.bukkit.entity.Slime;
+import org.bukkit.entity.Tameable;
+import org.bukkit.entity.Villager;
 import org.bukkit.entity.memory.MemoryKey;
 import org.bukkit.event.entity.EntityPotionEffectEvent;
 import org.bukkit.inventory.meta.Damageable;
@@ -76,6 +82,7 @@ import net.kyori.adventure.text.event.HoverEvent;
 @SuppressWarnings({"deprecation", "removal"})
 final class EntityAdapterDefaults {
     private static final Object UNHANDLED = new Object();
+    static final int BABY_AGE = -24000;
     private static final Map<LivingEntity, LivingState> LIVING = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Entity, EntityState> ENTITIES = Collections.synchronizedMap(new WeakHashMap<>());
 
@@ -116,7 +123,17 @@ final class EntityAdapterDefaults {
         volatile Boolean riptiding;
         volatile Player killer;
         volatile Entity leashHolder;
+        volatile int age, slimeSize = 1, maxFuseTicks = 30, fuseTicks, explosionRadius = 3;
+        volatile int villagerLevel = 1, villagerExperience, conversionTime = -1;
+        volatile boolean ageLocked, canBreed = true, awake = true, tamed, sitting, saddled, powered, ignited;
+        volatile boolean burnsInDay = true, aware = true, aggressive, leftHanded;
+        volatile AnimalTamer owner;
+        volatile LivingEntity target;
+        volatile Entity igniter;
+        volatile Villager.Profession profession;
+        volatile Villager.Type villagerType;
         private EntityEquipment equipment;
+        private AttributeInstance maxHealth;
 
         LivingState(LivingEntity entity) {
             combat = new SnapshotCombatTracker(entity);
@@ -126,6 +143,16 @@ final class EntityAdapterDefaults {
             if (!(holder instanceof Mob || holder instanceof ArmorStand)) return null;
             if (equipment == null) equipment = snapshotEquipment(holder);
             return equipment;
+        }
+
+        synchronized AttributeInstance maxHealth(LivingEntity entity) {
+            if (maxHealth == null) {
+                var handle = new net.minecraft.world.entity.ai.attributes.AttributeInstance(
+                    net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH, ignored -> {});
+                handle.setBaseValue(defaultMaxHealth(entity));
+                maxHealth = new CraftAttributeInstance(handle, Attribute.MAX_HEALTH);
+            }
+            return maxHealth;
         }
     }
 
@@ -548,6 +575,85 @@ final class EntityAdapterDefaults {
     static Object living(LivingEntity entity, String name, Object... args) {
         var data = state(entity);
         return switch (name) {
+            case "getAttribute" -> Attribute.MAX_HEALTH.equals(Objects.requireNonNull(args[0]))
+                ? data.maxHealth(entity) : null;
+            case "getMaxHealth" -> data.maxHealth(entity).getValue();
+            case "getAge" -> data.age;
+            case "isAdult" -> data.age >= 0;
+            case "isBaby" -> data.age < 0;
+            case "setAge" -> { data.age = (int) args[0]; yield null; }
+            case "setBaby" -> { data.age = args.length == 0 || (boolean) args[0] ? BABY_AGE : 0; yield null; }
+            case "setAdult" -> { data.age = 0; yield null; }
+            case "getAgeLock" -> data.ageLocked;
+            case "setAgeLock" -> { data.ageLocked = (boolean) args[0]; yield null; }
+            case "canBreed" -> data.canBreed;
+            case "setBreed" -> { data.canBreed = (boolean) args[0]; yield null; }
+            case "isAwake" -> data.awake;
+            case "setAwake" -> { data.awake = (boolean) args[0]; yield null; }
+            case "isTamed" -> data.tamed;
+            case "setTamed" -> { data.tamed = (boolean) args[0]; yield null; }
+            case "getOwner" -> data.owner;
+            case "getOwnerUniqueId" -> {
+                if (!(entity instanceof Tameable)) yield UNHANDLED;
+                var owner = data.owner;
+                yield owner == null ? null : owner.getUniqueId();
+            }
+            case "setOwner" -> {
+                var owner = (AnimalTamer) args[0];
+                data.owner = owner;
+                data.tamed = owner != null;
+                yield null;
+            }
+            case "isSitting" -> data.sitting;
+            case "setSitting" -> { data.sitting = (boolean) args[0]; yield null; }
+            case "hasSaddle" -> data.saddled;
+            case "setSaddle" -> { data.saddled = (boolean) args[0]; yield null; }
+            case "getSize" -> entity instanceof Slime ? data.slimeSize : UNHANDLED;
+            case "setSize" -> {
+                if (!(entity instanceof Slime)) yield UNHANDLED;
+                data.slimeSize = Math.clamp((int) args[0], 1, 127);
+                yield null;
+            }
+            case "isPowered" -> data.powered;
+            case "setPowered" -> { data.powered = (boolean) args[0]; yield null; }
+            case "getMaxFuseTicks" -> data.maxFuseTicks;
+            case "setMaxFuseTicks" -> { data.maxFuseTicks = (int) args[0]; yield null; }
+            case "getFuseTicks" -> data.fuseTicks;
+            case "setFuseTicks" -> { data.fuseTicks = (int) args[0]; yield null; }
+            case "getExplosionRadius" -> data.explosionRadius;
+            case "setExplosionRadius" -> { data.explosionRadius = (int) args[0]; yield null; }
+            case "isIgnited" -> data.ignited;
+            case "setIgnited" -> { data.ignited = (boolean) args[0]; yield null; }
+            case "ignite" -> {
+                data.igniter = args.length == 0 ? null : (Entity) args[0];
+                data.ignited = true;
+                yield null;
+            }
+            case "getIgniter" -> data.igniter;
+            case "getProfession", "getVillagerProfession" -> data.profession == null ? Villager.Profession.NONE : data.profession;
+            case "setProfession", "setVillagerProfession" -> {
+                data.profession = (Villager.Profession) Objects.requireNonNull(args[0]);
+                yield null;
+            }
+            case "getVillagerType" -> data.villagerType == null ? Villager.Type.PLAINS : data.villagerType;
+            case "setVillagerType" -> { data.villagerType = (Villager.Type) Objects.requireNonNull(args[0]); yield null; }
+            case "getVillagerLevel" -> data.villagerLevel;
+            case "setVillagerLevel" -> { data.villagerLevel = (int) args[0]; yield null; }
+            case "getVillagerExperience" -> data.villagerExperience;
+            case "setVillagerExperience" -> { data.villagerExperience = (int) args[0]; yield null; }
+            case "isConverting" -> data.conversionTime >= 0;
+            case "getConversionTime" -> data.conversionTime;
+            case "setConversionTime" -> { data.conversionTime = Math.max(-1, (int) args[0]); yield null; }
+            case "shouldBurnInDay" -> data.burnsInDay;
+            case "setShouldBurnInDay" -> { data.burnsInDay = (boolean) args[0]; yield null; }
+            case "isAware" -> data.aware;
+            case "setAware" -> { data.aware = (boolean) args[0]; yield null; }
+            case "getTarget" -> data.target;
+            case "setTarget" -> { data.target = args[0] == entity ? null : (LivingEntity) args[0]; yield null; }
+            case "isAggressive" -> data.aggressive;
+            case "setAggressive" -> { data.aggressive = (boolean) args[0]; yield null; }
+            case "isLeftHanded" -> data.leftHanded;
+            case "setLeftHanded" -> { data.leftHanded = (boolean) args[0]; yield null; }
             case "getEyeHeight" -> eyeHeight(entity, args.length > 0 && (boolean) args[0]);
             case "getEyeLocation" -> entity.getLocation().add(0, entity.getEyeHeight(), 0);
             case "getBodyYaw" -> data.bodyYaw == null ? entity.getYaw() : data.bodyYaw;
@@ -869,18 +975,26 @@ final class EntityAdapterDefaults {
     static double attackDamage(LivingEntity entity) {
         var attribute = attribute(entity, Attribute.ATTACK_DAMAGE);
         if (attribute != null) return attribute.getValue();
-        var type = type(entity);
         var key = net.minecraft.world.entity.ai.attributes.Attributes.ATTACK_DAMAGE;
-        @SuppressWarnings("unchecked")
-        var livingType = (net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.LivingEntity>) type;
-        var defaults = net.minecraft.world.entity.ai.attributes.DefaultAttributes.getSupplier(livingType);
-        double base = defaults != null && defaults.hasAttribute(key) ? defaults.getBaseValue(key) : 0;
+        double base = defaultAttribute(entity, key, 0);
         var equipment = entity.getEquipment();
         if (equipment == null) return base;
         var hand = CraftItemStack.asNMSCopy(equipment.getItemInMainHand());
         var modifiers = hand.getOrDefault(net.minecraft.core.component.DataComponents.ATTRIBUTE_MODIFIERS,
             net.minecraft.world.item.component.ItemAttributeModifiers.EMPTY);
         return modifiers.compute(key, base, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
+    }
+
+    static double defaultMaxHealth(LivingEntity entity) {
+        return defaultAttribute(entity, net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH, 20.0);
+    }
+
+    private static double defaultAttribute(LivingEntity entity,
+            net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> key, double fallback) {
+        @SuppressWarnings("unchecked")
+        var livingType = (net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.LivingEntity>) type(entity);
+        var defaults = net.minecraft.world.entity.ai.attributes.DefaultAttributes.getSupplier(livingType);
+        return defaults != null && defaults.hasAttribute(key) ? defaults.getBaseValue(key) : fallback;
     }
 
     private static org.bukkit.attribute.AttributeInstance attribute(LivingEntity entity, Attribute type) {

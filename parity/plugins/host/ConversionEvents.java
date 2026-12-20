@@ -1,6 +1,9 @@
 import io.netty.buffer.Unpooled;
 import java.util.List;
+import java.util.logging.Level;
 import net.minecraft.network.FriendlyByteBuf;
+import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Mob;
 import org.bukkit.event.entity.CreatureSpawnEvent;
@@ -109,6 +112,9 @@ final class ConversionEvents {
             var event = new CreatureSpawnEvent(mob, reason);
             host.manager.callEvent(event);
             return event.isCancelled() ? "cancel" : "allow";
+        } catch (RuntimeException error) {
+            Bukkit.getLogger().log(Level.WARNING, "Could not dispatch creature spawn event", error);
+            return "cancel";
         } finally {
             MobSnapshot.current.remove();
             input.release();
@@ -142,11 +148,19 @@ final class ConversionEvents {
     private record Conversion(EntityType target, SpawnReason spawnReason, EntityTransformEvent.TransformReason reason) {}
 
     static String dispatch(LiveHost host, byte[] data, int length, boolean spawn) {
+        try {
+            return dispatch(host, data, length, spawn, LiveHost.captured(host).world);
+        } catch (RuntimeException error) {
+            Bukkit.getLogger().log(Level.WARNING, "Could not dispatch entity conversion event", error);
+            return "cancel";
+        }
+    }
+
+    static String dispatch(LiveHost host, byte[] data, int length, boolean spawn, World world) {
         if (length != LENGTH || data.length < length || MobSnapshot.current.get() != null
             || candidate.get() != null) return "cancel";
         var input = new FriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length));
         try {
-            var world = LiveHost.captured(host).world;
             var original = MobSnapshot.read(host, input.readInt(), input, 0, null, null, world);
             var pair = switch (original.getType()) {
                 case PIGLIN, PIGLIN_BRUTE -> new Conversion(EntityType.ZOMBIFIED_PIGLIN, SpawnReason.PIGLIN_ZOMBIFIED,

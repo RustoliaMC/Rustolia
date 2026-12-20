@@ -259,6 +259,31 @@ impl State {
         }
         Arc::make_mut(self.by_chunk.entry(mob.pose.chunk()).or_default()).push(mob);
     }
+
+    // Death retains the actor for tracking, so a batch normally replaces
+    // each slot in place. A callback may have discarded a resident and
+    // shifted later slots. Never overwrite a different identity.
+    fn publish_impact(
+        &mut self,
+        Impact {
+            pos, index, mob, ..
+        }: Impact,
+    ) -> bool {
+        let Some(members) = self.by_chunk.get_mut(&pos) else {
+            return false;
+        };
+        let same = |m: &Mob| m.id == mob.id && m.uuid == mob.uuid;
+        let index = if members.get(index).is_some_and(same) {
+            index
+        } else if let Some(current) = members.iter().position(same) {
+            current
+        } else {
+            return false;
+        };
+        let killed = mob.health <= 0.;
+        Arc::make_mut(members)[index] = mob;
+        killed
+    }
 }
 
 /// None skips this stage. An empty batch records that a pass generated no
@@ -2923,17 +2948,10 @@ impl Simulation {
                 self.hit_sound(&mut impact.mob);
             }
         }
-        // The region dispatch owns all groups for the entire hit,
-        // including reward allocation outside the publication lock.
         let mut kills = 0;
         let mut state = self.state.lock().unwrap();
-        for Impact {
-            pos, index, mob, ..
-        } in impacts
-        {
-            kills += usize::from(mob.health <= 0.);
-            let members = state.by_chunk.get_mut(&pos).unwrap();
-            Arc::make_mut(members)[index] = mob;
+        for impact in impacts {
+            kills += usize::from(state.publish_impact(impact));
         }
         self.publish_silverfish(state, silverfish);
         kills

@@ -3,6 +3,7 @@ use super::*;
 use crate::commands::{Harm, data::Selector};
 use crate::nbt::Tag;
 use crate::play::dimensions::Worlds;
+use std::collections::HashMap;
 use team::{Arg, translated};
 
 #[derive(Clone)]
@@ -90,6 +91,16 @@ pub(super) struct Results {
 }
 
 impl Results {
+    fn entity(&mut self, source: &Hit, target: &Target, result: io::Result<Option<bool>>) {
+        match result {
+            // Only the first successful kill needs its translated label.
+            Ok(Some(_)) if source.kill && self.hits > 0 => self.hits += 1,
+            Ok(Some(accepted)) => self.track(source.reply(target, accepted)),
+            Ok(None) => self.track(missing_entity()),
+            Err(e) => self.track(failure(e.to_string())),
+        }
+    }
+
     pub(super) fn track(&mut self, reply: Reply) {
         if !reply.failed {
             self.hits += 1;
@@ -155,6 +166,9 @@ fn dispatch(
         local: None,
     };
     let deadline = Instant::now() + TIMEOUT;
+    let mut groups: Vec<Vec<Target>> = Vec::new();
+    let mut by_chunk = HashMap::new();
+    let single = targets.len() == 1;
     for selected in targets {
         if let Some(name) = &selected.player {
             if Some(selected.actor.id) == sender {
@@ -176,14 +190,33 @@ fn dispatch(
                 Ok(pending) => batch.queue.push_back(pending),
                 Err(reply) => batch.results.track(reply),
             }
-        } else if let Some(mount) = worlds.get(selected.dimension) {
-            batch.results.track(
-                match mount.world.harm_entity(selected.actor, source.clone()) {
-                    Ok(Some(accepted)) => source.reply(&selected, accepted),
-                    Ok(None) => missing_entity(),
-                    Err(e) => failure(e.to_string()),
-                },
-            );
+        } else if single || selected.actor.kind == "minecraft:ender_dragon" {
+            // The dragon belongs to the fight owner, independent of its position.
+            if let Some(mount) = worlds.get(selected.dimension) {
+                let result = mount.world.harm_entity(selected.actor, source.clone());
+                batch.results.entity(&source, &selected, result);
+            }
+        } else {
+            let key = (selected.dimension.id(), selected.actor.chunk());
+            let group = by_chunk.entry(key).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[*group].push(selected);
+        }
+    }
+    for group in groups {
+        let Some(mount) = worlds.get(group[0].dimension) else {
+            continue;
+        };
+        let actors = group.iter().map(|target| target.actor).collect();
+        match mount.world.harm_entities(actors, source.clone()) {
+            Ok(results) => {
+                for (target, result) in group.iter().zip(results) {
+                    batch.results.entity(&source, target, result);
+                }
+            }
+            Err(error) => batch.results.track(failure(error.to_string())),
         }
     }
     Ok(batch)
@@ -247,4 +280,54 @@ pub(in crate::play::game) fn player(
         });
         Ok(())
     }
+}
+
+#[test]
+fn harm_results_count_only_resolved_targets_and_keep_the_single_label() -> io::Result<()> {
+    let mut actor = None;
+    Selector::Uuid([1; 16]).consider(
+        &mut actor,
+        [0.; 3],
+        [0.; 3],
+        1,
+        [1; 16],
+        "minecraft:bat",
+        None,
+    );
+    let bat = Target {
+        actor: actor.unwrap(),
+        player: None,
+        dimension: crate::level::BuiltinDimension::Overworld,
+    };
+    let mut source = Hit {
+        kind: "minecraft:generic_kill",
+        amount: f32::MAX,
+        kill: true,
+        direct: None,
+        cause: None,
+        at: None,
+    };
+    let mut single = Results::default();
+    single.entity(&source, &bat, Ok(None));
+    single.entity(&source, &bat, Ok(Some(true)));
+    single.entity(&source, &bat, Ok(None));
+    let reply = single.finish();
+    assert_eq!(reply.value, 1);
+    assert_eq!(reply.console()?, "Killed Bat");
+
+    let mut multiple = Results::default();
+    multiple.entity(&source, &bat, Ok(Some(true)));
+    multiple.entity(&source, &bat, Ok(None));
+    multiple.entity(&source, &bat, Ok(Some(true)));
+    let reply = multiple.finish();
+    assert_eq!(reply.value, 2);
+    assert_eq!(reply.console()?, "Killed 2 entities");
+
+    source.kill = false;
+    source.kind = "minecraft:generic";
+    source.amount = 1.;
+    let mut damage = Results::default();
+    damage.entity(&source, &bat, Ok(Some(false)));
+    assert!(damage.finish().failed);
+    Ok(())
 }

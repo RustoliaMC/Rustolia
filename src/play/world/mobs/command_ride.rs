@@ -6,14 +6,6 @@ use crate::commands::{data::Candidate, view::RideResult as Status};
 use crate::mobs::Seat;
 use husbandry::ride::Hook;
 
-fn chunk(actor: Candidate) -> ChunkPos {
-    EntityPose {
-        pos: actor.pos,
-        ..Default::default()
-    }
-    .chunk()
-}
-
 fn resident(chunks: &Chunks, owner: &TickWorld, key: ChunkPos) -> bool {
     owner.owns(key)
         && chunks.get(&key).is_some_and(|c| c.editable && !c.copied)
@@ -77,8 +69,8 @@ impl World {
         let owner = self.live.clone();
         let seat = seat.clone();
         let events = Hook::new(self, &seat);
-        self.call(center, move |chunks| {
-            let key = chunk(target);
+        self.dispatch(center, RequestMode::Resident, move |chunks| {
+            let key = target.chunk();
             if !owner.owns(key) {
                 return Err(Status::CrossRegion);
             }
@@ -148,7 +140,7 @@ impl World {
         target: Candidate,
         vehicle: Option<Candidate>,
     ) -> io::Result<Status> {
-        let center = chunk(target);
+        let center = target.chunk();
         if self.staged_copy()
             || !self
                 .live
@@ -163,7 +155,7 @@ impl World {
             if !resident(chunks, &owner, center) {
                 return Status::Missing;
             }
-            if vehicle.is_some_and(|v| !owner.owns(chunk(v))) {
+            if vehicle.is_some_and(|v| !owner.owns(v.chunk())) {
                 return Status::CrossRegion;
             }
             if Kind::from_id(target.kind).is_none() {
@@ -195,7 +187,7 @@ impl World {
                     if rider.mob_passenger().is_some() || rider.front_rider().is_some() {
                         return Status::Failed;
                     }
-                    (chunk(v), v.id, Some(v.uuid), true)
+                    (v.chunk(), v.id, Some(v.uuid), true)
                 }
             };
             let duplicate = current.is_some() && vehicle.is_some();

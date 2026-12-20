@@ -2,6 +2,7 @@ import io.netty.buffer.Unpooled;
 import java.util.ArrayList;
 import java.util.UUID;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.craftbukkit.CraftRegistry;
 import org.bukkit.craftbukkit.damage.CraftDamageSource;
 import org.bukkit.craftbukkit.entity.CraftEntity;
@@ -14,7 +15,8 @@ import org.bukkit.inventory.ItemStack;
 import static org.mockito.Mockito.*;
 
 final class MobDeathEvents {
-    static final int ACTION = 253;
+    static final int ACTION = 266;
+    static final int HEADER = 4 * Integer.BYTES + 2 * Long.BYTES + 2 * Short.BYTES;
     private static final ThreadLocal<LivingEntity> dying = new ThreadLocal<>();
 
     static boolean isDispatching() {
@@ -48,11 +50,29 @@ final class MobDeathEvents {
         };
     }
 
-    static boolean matches(LiveHost host, byte[] payload) {
-        var input = java.nio.ByteBuffer.wrap(payload);
-        var entity = LiveHost.captured(host).liveEntity(input.getInt());
-        return entity instanceof LivingEntity
-            && entity.getUniqueId().equals(new UUID(input.getLong(), input.getLong()));
+    @SuppressWarnings("deprecation")
+    private static double initializeReviveHealth(EntityDeathEvent event) {
+        var mob = event.getEntity();
+        try {
+            var maxHealth = mob.getAttribute(Attribute.MAX_HEALTH);
+            if (maxHealth != null) {
+                double health = maxHealth.getValue();
+                if (Double.isFinite(health) && health > 0) {
+                    // Paper's setter also reads the attribute to validate the value.
+                    event.setReviveHealth(health);
+                    return health;
+                }
+            }
+        } catch (UnsupportedOperationException unavailable) {
+            // Some entity adapters expose only the legacy accessor.
+        }
+        try {
+            double health = mob.getMaxHealth();
+            if (Double.isFinite(health) && health > 0) return health;
+        } catch (UnsupportedOperationException unavailable) {
+            // Use the default when neither accessor is available.
+        }
+        return 20.0;
     }
 
     static byte[] dispatch(LiveHost host, byte[] payload, int length) {
@@ -77,15 +97,19 @@ final class MobDeathEvents {
             var direct = projectile == 0 ? causing : world.liveEntity(projectile);
             var before = drops.stream().map(ItemStack::clone).toList();
             var event = new EntityDeathEvent(mob, source(type, direct, causing), drops, experience);
-            event.setReviveHealth(mob.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getValue());
+            double defaultReviveHealth = initializeReviveHealth(event);
+            var previous = dying.get();
             dying.set(mob);
             try {
                 host.manager.callEvent(event);
             } finally {
-                dying.remove();
+                if (previous == null) dying.remove();
+                else dying.set(previous);
             }
             if (event.isCancelled()) {
-                return java.nio.ByteBuffer.allocate(9).put((byte) 1).putDouble(event.getReviveHealth()).array();
+                double health = event.getReviveHealth();
+                if (!Double.isFinite(health) || health <= 0) health = defaultReviveHealth;
+                return java.nio.ByteBuffer.allocate(9).put((byte) 1).putDouble(health).array();
             }
             if (event.getDroppedExp() == experience && drops.equals(before)) return new byte[0];
 

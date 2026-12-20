@@ -5,6 +5,8 @@ use crate::armor::tags;
 use crate::commands::data::{Candidate, Selector};
 use crate::play::game::command::mailbox::harm::Hit as CommandHit;
 
+type HarmResult = io::Result<Option<bool>>;
+
 impl World {
     pub(in crate::play) fn other_candidates(
         &self,
@@ -55,170 +57,217 @@ impl World {
         &self,
         target: Candidate,
         source: Arc<CommandHit>,
-    ) -> io::Result<Option<bool>> {
-        if self.copied() && !self.in_place_java() {
+    ) -> HarmResult {
+        self.harm_entities(vec![target], source)?
+            .pop()
+            .unwrap_or(Ok(None))
+    }
+
+    /// One owner request per chunk. Results follow selector order, even
+    /// when the corresponding residents are stored in a different order.
+    pub(in crate::play) fn harm_entities(
+        &self,
+        targets: Vec<Candidate>,
+        source: Arc<CommandHit>,
+    ) -> io::Result<Vec<HarmResult>> {
+        let Some(first) = targets.first() else {
+            return Ok(Vec::new());
+        };
+        if self.staged_copy() {
             return Err(invalid("Cannot modify copied entity data"));
         }
-        if target.kind == "minecraft:ender_dragon" {
-            return self.command_dragon(target, source);
+        if first.kind == "minecraft:ender_dragon" && targets.len() == 1 {
+            return Ok(vec![self.command_dragon(*first, source)]);
         }
-        let key = EntityPose {
-            pos: target.pos,
-            ..Default::default()
+        let key = first.chunk();
+        if targets.iter().any(|target| target.chunk() != key) {
+            return Err(invalid("Expected targets in a single chunk"));
         }
-        .chunk();
+        let count = targets.len();
+        let missing = move || (0..count).map(|_| Ok(None)).collect();
+        if !loaded_column(&self.live, &self.index, key) || self.live.owner(key).is_none() {
+            return Ok(missing());
+        }
         let live = self.live.clone();
         let simulation = self.mobs.clone();
         let ground = self.ground.clone();
         let flow = self.liquid.clone();
-        self.call(key, move |chunks| {
+        self.dispatch(key, RequestMode::Resident, move |chunks| {
             let Some(sim) = simulation.get() else {
-                return Ok(None);
+                return missing();
             };
             if !live.owns(key)
-                || !live
-                    .chunk_state(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
                 || !chunks
                     .get(&key)
                     .is_some_and(|c| sim.gameplay_editable(c) && c.writing.strong_count() == 0)
             {
-                return Ok(None);
+                return missing();
             }
             let ground = ground.get();
-            let mob = sim
-                .state
-                .lock()
-                .unwrap()
-                .by_chunk
-                .get(&key)
-                .and_then(|list| {
-                    list.iter()
-                        .enumerate()
-                        .find(|(_, m)| m.id == target.id && m.uuid == target.uuid && m.health > 0.)
-                        .map(|(i, m)| (i, m.clone()))
-                });
-            if let Some((index, mut mob)) = mob {
-                let sequence = mob.damage_sequence;
-                let attacker = source.cause.as_ref().map(|t| t.actor.id);
-                if !mob.command_damage(source.amount, source.kind, source.origin(), attacker) {
+            let group = sim.state.lock().unwrap().by_chunk.get(&key).cloned();
+            let (hits, impacts) = mob_impacts(key, group, &targets, &source);
+            let player = source.cause_player().map(|t| t.actor.uuid);
+            let commit = sim.commit_impacts(chunks, ground, player, impacts);
+            targets
+                .into_iter()
+                .zip(hits)
+                .map(|(target, hit)| match hit {
+                    Some(true) => commit
+                        .as_ref()
+                        .map(|_| Some(true))
+                        .map_err(|e| io::Error::new(e.kind(), e.to_string())),
+                    Some(false) => Ok(Some(false)),
+                    None => sim.harm_object(chunks, ground, &live, flow.get(), target, &source),
+                })
+                .collect()
+        })
+    }
+}
+
+fn mob_impacts(
+    key: ChunkPos,
+    group: Option<Arc<Vec<Mob>>>,
+    targets: &[Candidate],
+    source: &CommandHit,
+) -> (Vec<Option<bool>>, Vec<Impact>) {
+    let mut hits = vec![None; targets.len()];
+    let Some(group) = group else {
+        return (hits, Vec::new());
+    };
+    let mut slots: HashMap<_, _> = targets
+        .iter()
+        .enumerate()
+        .map(|(slot, t)| ((t.id, t.uuid), slot))
+        .collect();
+    let attacker = source.cause.as_ref().map(|t| t.actor.id);
+    let mut impacts = Vec::new();
+    for (index, resident) in group.iter().enumerate() {
+        if resident.health <= 0. {
+            continue;
+        }
+        let Some(slot) = slots.remove(&(resident.id, resident.uuid)) else {
+            continue;
+        };
+        let mut mob = resident.clone();
+        let accepted = mob.command_damage(source.amount, source.kind, source.origin(), attacker);
+        hits[slot] = Some(accepted);
+        if accepted {
+            impacts.push(Impact {
+                pos: key,
+                index,
+                mob,
+                sequence: resident.damage_sequence,
+            });
+        }
+    }
+    (hits, impacts)
+}
+
+impl Simulation {
+    fn harm_object(
+        &self,
+        chunks: &mut Chunks,
+        ground: Option<&ground::Ground>,
+        live: &Arc<TickWorld>,
+        flow: Option<&liquid::Simulation>,
+        target: Candidate,
+        source: &CommandHit,
+    ) -> HarmResult {
+        let key = target.chunk();
+        match target.kind {
+            "minecraft:item" | "minecraft:experience_orb" => {
+                return Ok(ground.and_then(|g| {
+                    g.command_hurt(chunks, self, key, target, source.kind, source.amount)
+                }));
+            }
+            "minecraft:painting"
+            | "minecraft:item_frame"
+            | "minecraft:glow_item_frame"
+            | "minecraft:cushion" => {
+                return self.command_decoration(chunks, ground, key, target, source);
+            }
+            armor_stands::ID => {
+                return self.command_stand(chunks, ground, key, target, source);
+            }
+            "minecraft:end_crystal" => {
+                let Some(c) = self
+                    .all_crystals()
+                    .into_iter()
+                    .find(|c| c.pose.chunk() == key && c.id == target.id && c.uuid == target.uuid)
+                else {
+                    return Ok(None);
+                };
+                let player = source.cause_player().map(|t| t.actor.id);
+                if !source.kill
+                    && ((c.invulnerable && !tags::bypasses_invulnerability(source.kind))
+                        || source
+                            .cause
+                            .as_ref()
+                            .is_some_and(|t| t.actor.kind == "minecraft:ender_dragon"))
+                {
                     return Ok(Some(false));
                 }
-                let player = source.cause_player().map(|t| t.actor.uuid);
-                sim.commit_impacts(
-                    chunks,
-                    ground,
-                    player,
-                    vec![Impact {
-                        pos: key,
-                        index,
-                        mob,
-                        sequence,
-                    }],
-                )?;
-                return Ok(Some(true));
-            }
-            match target.kind {
-                "minecraft:item" | "minecraft:experience_orb" => {
-                    return Ok(ground.and_then(|g| {
-                        g.command_hurt(chunks, sim, key, target, source.kind, source.amount)
-                    }));
+                if let Some(attacker) = player
+                    && let Some(event) = &self.crystal_hit_events
+                    && !event(crate::play::events::CrystalHitEvent {
+                        entity: c.id,
+                        uuid: c.uuid,
+                        attacker,
+                        center: c.pose.pos,
+                        dimension: self.dimension,
+                        showing_base: c.showing_base,
+                        damage: source.amount,
+                        owner: live.clone(),
+                    })
+                {
+                    return Ok(Some(false));
                 }
-                "minecraft:painting"
-                | "minecraft:item_frame"
-                | "minecraft:glow_item_frame"
-                | "minecraft:cushion" => {
-                    return sim.command_decoration(chunks, ground, key, target, &source);
-                }
-                armor_stands::ID => return sim.command_stand(chunks, ground, key, target, &source),
-                "minecraft:end_crystal" => {
-                    let Some(c) = sim.all_crystals().into_iter().find(|c| {
-                        c.pose.chunk() == key && c.id == target.id && c.uuid == target.uuid
-                    }) else {
-                        return Ok(None);
-                    };
-                    let player = source.cause_player().map(|t| t.actor.id);
-                    if !source.kill
-                        && ((c.invulnerable && !tags::bypasses_invulnerability(source.kind))
-                            || source
-                                .cause
-                                .as_ref()
-                                .is_some_and(|t| t.actor.kind == "minecraft:ender_dragon"))
-                    {
-                        return Ok(Some(false));
-                    }
-                    if let Some(attacker) = player
-                        && let Some(event) = &sim.crystal_hit_events
-                        && !event(crate::play::events::CrystalHitEvent {
-                            entity: c.id,
-                            uuid: c.uuid,
-                            attacker,
-                            center: c.pose.pos,
-                            dimension: sim.dimension,
-                            showing_base: c.showing_base,
-                            damage: source.amount,
-                            owner: live.clone(),
+                let prime = if source.kill || tags::is_explosion(source.kind) {
+                    None
+                } else {
+                    if ground.is_none()
+                        || !(-1..=1).all(|dx| {
+                            (-1..=1).all(|dz| {
+                                let k = ChunkPos::new(key.x + dx, key.z + dz);
+                                live.owns(k)
+                                    && chunks.get(&k).is_some_and(|v| {
+                                        self.gameplay_editable(v) && v.writing.strong_count() == 0
+                                    })
+                            })
                         })
                     {
                         return Ok(Some(false));
                     }
-                    let prime = if source.kill || tags::is_explosion(source.kind) {
-                        None
-                    } else {
-                        if ground.is_none()
-                            || !(-1..=1).all(|dx| {
-                                (-1..=1).all(|dz| {
-                                    let k = ChunkPos::new(key.x + dx, key.z + dz);
-                                    live.owns(k)
-                                        && chunks.get(&k).is_some_and(|v| {
-                                            sim.gameplay_editable(v)
-                                                && v.writing.strong_count() == 0
-                                        })
-                                })
-                            })
-                        {
-                            return Ok(Some(false));
-                        }
-                        let Some(prime) =
-                            sim.prime_crystal(chunks, c, player.map(|id| (id, source.amount)))
-                        else {
-                            return Ok(Some(false));
-                        };
-                        Some(prime)
+                    let Some(prime) =
+                        self.prime_crystal(chunks, c, player.map(|id| (id, source.amount)))
+                    else {
+                        return Ok(Some(false));
                     };
-                    if !sim.remove_crystal(c.id) {
-                        return Ok(None);
-                    }
-                    let attacker = player.unwrap_or(-1);
-                    let result = if let (Some(prime), Some(ground)) = (prime, ground) {
-                        farming::blast::crystal(
-                            sim,
-                            chunks,
-                            ground,
-                            flow.get(),
-                            c.pose.pos,
-                            &c,
-                            attacker,
-                            prime,
-                        )
-                    } else {
-                        Ok(())
-                    };
-                    sim.dragon_crystal_destroyed(c.id, attacker);
-                    result?;
-                    return Ok(Some(true));
+                    Some(prime)
+                };
+                if !self.remove_crystal(c.id) {
+                    return Ok(None);
                 }
-                _ => {}
+                let attacker = player.unwrap_or(-1);
+                let result = if let (Some(prime), Some(ground)) = (prime, ground) {
+                    farming::blast::crystal(
+                        self, chunks, ground, flow, c.pose.pos, &c, attacker, prime,
+                    )
+                } else {
+                    Ok(())
+                };
+                self.dragon_crystal_destroyed(c.id, attacker);
+                result?;
+                return Ok(Some(true));
             }
-            if let Some(result) = sim.command_vehicle(chunks, ground, key, target, &source)? {
-                return Ok(Some(result));
-            }
-            Ok(sim.command_transient(key, target, source.kill))
-        })?
+            _ => {}
+        }
+        if let Some(result) = self.command_vehicle(chunks, ground, key, target, source)? {
+            return Ok(Some(result));
+        }
+        Ok(self.command_transient(key, target, source.kill))
     }
-}
 
-impl Simulation {
     fn command_transient(&self, key: ChunkPos, target: Candidate, kill: bool) -> Option<bool> {
         let same = |id, uuid| id == target.id && uuid == target.uuid;
         macro_rules! remove {
@@ -278,5 +327,202 @@ impl Simulation {
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kill() -> Arc<CommandHit> {
+        Arc::new(CommandHit {
+            kind: "minecraft:generic_kill",
+            amount: f32::MAX,
+            kill: true,
+            at: None,
+            direct: None,
+            cause: None,
+        })
+    }
+
+    #[test]
+    fn bat_impacts_match_uuid_and_survive_shifted_slots() -> io::Result<()> {
+        let mut state = State::default();
+        let key = ChunkPos::new(0, 0);
+        let mut targets = Vec::new();
+        for (id, kind) in [
+            (1, Kind::Bat),
+            (2, Kind::Cow),
+            (3, Kind::Bat),
+            (4, Kind::Bat),
+        ] {
+            let mut mob = Mob::new(id, kind, EntityPose::default(), true)?;
+            if kind == Kind::Bat {
+                mob.bat_flags = 1;
+                Selector::Uuid(mob.uuid).consider(
+                    &mut targets,
+                    [0.; 3],
+                    mob.pose.pos,
+                    id,
+                    mob.uuid,
+                    kind.id(),
+                    None,
+                );
+            }
+            state.insert(mob);
+        }
+        targets.reverse();
+        let mut stale = targets[0];
+        stale.uuid[0] ^= 1;
+        targets.insert(1, stale);
+        let group = state.by_chunk.get(&key).cloned();
+        let (hits, impacts) = mob_impacts(key, group, &targets, &kill());
+        assert_eq!(hits, [Some(true), None, Some(true), Some(true)]);
+        assert_eq!(impacts.len(), 3);
+        for impact in &impacts {
+            assert!(impact.mob.brain.bat_disturbed);
+            assert_eq!(impact.mob.damage_type, "minecraft:generic_kill");
+            assert_eq!(impact.mob.health, 0.);
+        }
+        // Simulate a removal during a death callback, before publication.
+        Arc::make_mut(state.by_chunk.get_mut(&key).unwrap()).remove(0);
+        let mut impacts = impacts.into_iter();
+        assert!(!state.publish_impact(impacts.next().unwrap()));
+        assert!(impacts.all(|impact| state.publish_impact(impact)));
+        let group = &state.by_chunk[&key];
+        assert_eq!(group.len(), 3);
+        assert_eq!(group[0].id, 2);
+        assert!(group[0].health > 0.);
+        assert_eq!((group[1].id, group[2].id), (3, 4));
+        assert_eq!((group[1].health, group[2].health), (0., 0.));
+        Ok(())
+    }
+
+    #[test]
+    fn harm_unowned_bats_never_enqueues_a_request() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (world, executor) = World::open(root.path(), TickRate::default())?;
+        let mut targets = Vec::new();
+        for id in 1..=3 {
+            let uuid = [id as u8; 16];
+            Selector::Uuid(uuid).consider(
+                &mut targets,
+                [0.; 3],
+                [8080., 80., -14016.],
+                id,
+                uuid,
+                Kind::Bat.id(),
+                None,
+            );
+        }
+        assert!(world.live.owner(targets[0].chunk()).is_none());
+        let before = world.next_request.load(Ordering::Relaxed);
+        let start = Instant::now();
+        assert_eq!(world.harm_entity(targets[0], kill())?, None);
+        let results = world.harm_entities(targets, kill())?;
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|hit| matches!(hit, Ok(None))));
+        assert_eq!(world.next_request.load(Ordering::Relaxed), before);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn kill_bats_batches_ticking_and_full_chunks() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (send, deaths) = mpsc::channel();
+        let settings = PlaySettings {
+            mob_death_events: Some(Arc::new(move |event| {
+                let _ = send.send((
+                    event.entity,
+                    event.damage_type,
+                    event.drops.len(),
+                    event.experience,
+                ));
+                None
+            })),
+            ..Default::default()
+        };
+        let server = LocalServer::with_settings(root.path(), 0, registry, settings)?;
+        let world = &server.world;
+        let (view, _) = world.watch(CENTER)?;
+        let outer = ChunkPos::new(-8, CENTER.z);
+        let tile = world.full_tile(outer, true, None, || false)?.unwrap();
+        assert_eq!(
+            world.live.chunk_state(CENTER).unwrap().status,
+            FullChunkStatus::EntityTicking
+        );
+        assert_eq!(
+            world.live.chunk_state(outer).unwrap().status,
+            FullChunkStatus::Full
+        );
+        let mut bats = HashSet::new();
+        let keys: Vec<_> = grid(CENTER).chain(grid(outer)).collect();
+        for &key in &keys {
+            let residents = world.mobs.clone();
+            bats.extend(world.dispatch(
+                key,
+                RequestMode::Resident,
+                move |_| -> io::Result<Vec<i32>> {
+                    let sim = residents.get().unwrap();
+                    let mut ids = Vec::new();
+                    for (i, kind) in [Kind::Bat, Kind::Cow, Kind::Bat, Kind::Bat]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let pos = [
+                            f64::from(key.x * 16 + 4) + i as f64,
+                            80.,
+                            f64::from(key.z * 16 + 4),
+                        ];
+                        let mut mob = sim.spawn(kind, pos, true)?;
+                        mob.no_ai = true;
+                        if kind == Kind::Bat {
+                            mob.bat_flags = (i % 2) as i8;
+                            ids.push(mob.id);
+                        }
+                        sim.state.lock().unwrap().insert(mob);
+                    }
+                    Ok(ids)
+                },
+            )??);
+        }
+        let before = world.next_request.load(Ordering::Relaxed);
+        let start = Instant::now();
+        let reply = server.world_command("/kill @e[type=bat]")?;
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "kill took {elapsed:?}");
+        assert_eq!(reply, format!("Killed {} entities", bats.len()));
+        assert_eq!(
+            world.next_request.load(Ordering::Relaxed) - before,
+            keys.len() as u64
+        );
+        for (id, kind, drops, xp) in deaths.try_iter() {
+            assert!(bats.remove(&id));
+            assert_eq!((kind, drops, xp), ("minecraft:generic_kill", 0, 0));
+        }
+        assert!(bats.is_empty());
+        {
+            let state = world.mobs.get().unwrap().state.lock().unwrap();
+            for key in keys {
+                let group = &state.by_chunk[&key];
+                assert_eq!(group.iter().filter(|m| m.health > 0.).count(), 1);
+                assert!(group.iter().any(|m| m.kind == Kind::Cow && m.health > 0.));
+                for bat in group.iter().filter(|m| m.kind == Kind::Bat) {
+                    assert_eq!(bat.health, 0.);
+                    assert_eq!(bat.damage_type, "minecraft:generic_kill");
+                    assert!(bat.pose.motion.iter().all(|v| v.is_finite()));
+                }
+            }
+        }
+        assert_eq!(
+            server.world_command("kill @e[type=cow,limit=1]")?,
+            "Killed Cow"
+        );
+        drop((tile, view));
+        server.shutdown()
     }
 }

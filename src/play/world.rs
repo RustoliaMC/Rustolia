@@ -254,6 +254,16 @@ impl Drop for SnapshotWrite<'_> {
 type Published = Arc<Snapshot>;
 type Index = Arc<Mutex<HashMap<ChunkPos, Weak<Snapshot>>>>;
 
+fn loaded_column(live: &TickWorld, index: &Index, pos: ChunkPos) -> bool {
+    live.chunk_state(pos)
+        .is_some_and(|state| !state.unloading && state.status != FullChunkStatus::Inaccessible)
+        && index
+            .lock()
+            .unwrap()
+            .get(&pos)
+            .is_some_and(|chunk| chunk.strong_count() > 0)
+}
+
 fn shrink_sparse<T>(map: &mut HashMap<ChunkPos, T>) {
     if map.capacity() > 4096 && map.len() * 4 < map.capacity() {
         map.shrink_to(map.len() * 2);
@@ -632,15 +642,7 @@ impl WorldAccess {
 
     /// Check for a published, accessible column without taking a ticket.
     pub fn is_chunk_loaded(&self, cx: i32, cz: i32) -> bool {
-        let pos = ChunkPos::new(cx, cz);
-        self.live.chunk_state(pos).is_some_and(|state| {
-            !state.unloading && state.status != crate::ticket::FullChunkStatus::Inaccessible
-        }) && self
-            .index
-            .lock()
-            .unwrap()
-            .get(&pos)
-            .is_some_and(|chunk| chunk.strong_count() > 0)
+        loaded_column(&self.live, &self.index, ChunkPos::new(cx, cz))
     }
 
     /// Check the caller against this world's current Canvas guard setting.
@@ -1631,6 +1633,17 @@ enum RequestMode {
     Resident,
 }
 
+impl RequestMode {
+    fn owned(self, live: &TickWorld, center: ChunkPos) -> bool {
+        match self {
+            Self::Resident => live.owns(center),
+            Self::FullColumn(_) => live.owns_full_columns(std::iter::once(center)),
+            Self::FullTile => live.owns_full_columns(grid(center)),
+            Self::View | Self::TickView | Self::Commit => owns_view(live, center),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Activation {
     View {
@@ -1868,7 +1881,9 @@ impl SpawnProtection {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::play) struct WorldDiagnostics {
     pub dimension: &'static str,
+    /// Depth of a stalled dispatch backlog, excluding normal bursts.
     pub dispatch_queue: usize,
+    /// Age of the oldest live request, even during a normal burst.
     pub dispatch_oldest_ms: u64,
     pub stream_queue: usize,
     pub stream_workers: usize,
@@ -1880,6 +1895,20 @@ pub(in crate::play) struct WorldDiagnostics {
     pub indexed_chunks: usize,
     pub active_windows: usize,
     pub active_tiles: usize,
+}
+
+fn dispatch_stalled(depth: usize, oldest_ms: u64) -> bool {
+    oldest_ms >= 2_000 || (depth >= 32 && oldest_ms >= 500)
+}
+
+#[test]
+fn dispatch_backlog_ignores_bursts_and_reports_stalls() {
+    for (depth, age) in [(17, 15), (64, 28), (32, 499), (31, 1_999)] {
+        assert!(!dispatch_stalled(depth, age));
+    }
+    for (depth, age) in [(32, 500), (1, 2_000), (17, 3_569)] {
+        assert!(dispatch_stalled(depth, age));
+    }
 }
 
 pub(super) struct World {
@@ -2578,17 +2607,7 @@ impl World {
                     if Instant::now() >= job.expires {
                         continue;
                     }
-                    let ours = match job.mode {
-                        RequestMode::Resident => live.owns(job.center),
-                        RequestMode::FullColumn(_) => {
-                            live.owns_full_columns(std::iter::once(job.center))
-                        }
-                        RequestMode::FullTile => live.owns_full_columns(grid(job.center)),
-                        RequestMode::View | RequestMode::TickView | RequestMode::Commit => {
-                            owns_view(live, job.center)
-                        }
-                    };
-                    if ours {
+                    if job.mode.owned(live, job.center) {
                         due.push(job);
                     } else {
                         pending.push_back(job);
@@ -3176,7 +3195,7 @@ impl World {
     }
 
     pub(in crate::play) fn diagnostics(&self) -> WorldDiagnostics {
-        let (dispatch_queue, dispatch_oldest_ms) = {
+        let (depth, dispatch_oldest_ms) = {
             let pending = self.requests.lock().unwrap();
             let now = Instant::now();
             let mut live = pending.iter().filter(|job| now < job.expires);
@@ -3211,7 +3230,11 @@ impl World {
             .count();
         WorldDiagnostics {
             dimension: self.dimension().id(),
-            dispatch_queue,
+            dispatch_queue: if dispatch_stalled(depth, dispatch_oldest_ms) {
+                depth
+            } else {
+                0
+            },
             dispatch_oldest_ms,
             stream_queue,
             stream_workers,
@@ -3336,6 +3359,16 @@ impl World {
         mode: RequestMode,
         action: impl FnOnce(&mut Chunks) -> T + Send + 'static,
     ) -> io::Result<T> {
+        // Tickets register holders before promotion. A new view may still
+        // be promoting, but an untracked center has no tick to wait for.
+        if matches!(mode, RequestMode::Resident | RequestMode::TickView)
+            && (self.live.chunk_state(center).is_none() || self.live.owner(center).is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "chunk is not loaded",
+            ));
+        }
         let (out, result) = mpsc::channel();
         let timeout = Duration::from_secs(10);
         let mut pending = self.requests.lock().unwrap();
@@ -3355,13 +3388,7 @@ impl World {
             }),
         });
         drop(pending);
-        if matches!(
-            mode,
-            RequestMode::View
-                | RequestMode::Commit
-                | RequestMode::FullTile
-                | RequestMode::FullColumn(_)
-        ) {
+        if mode != RequestMode::TickView {
             let live = Arc::downgrade(&self.live);
             let queue = self.requests.clone();
             let key = self.data_key.clone();
@@ -3379,13 +3406,7 @@ impl World {
                 crate::queue::QueueKind::Chunk,
                 priority,
                 move |mut data| {
-                    if !live.upgrade().is_some_and(|live| match mode {
-                        RequestMode::FullTile => live.owns_full_columns(grid(center)),
-                        RequestMode::FullColumn(_) => {
-                            live.owns_full_columns(std::iter::once(center))
-                        }
-                        _ => owns_view(&live, center),
-                    }) {
+                    if !live.upgrade().is_some_and(|live| mode.owned(&live, center)) {
                         return;
                     }
                     let job = {
@@ -3405,10 +3426,16 @@ impl World {
         let result = result.recv_timeout(timeout.saturating_sub(queued_at.elapsed()));
         let elapsed = queued_at.elapsed();
         let warning = match result {
-            Err(_) => {
+            Err(error) => {
                 let mut pending = self.requests.lock().unwrap();
                 pending.retain(|job| job.id != request_id);
-                Some(("World dispatch timed out", pending.len()))
+                let message = match error {
+                    mpsc::RecvTimeoutError::Disconnected if elapsed < timeout => {
+                        "World dispatch interrupted"
+                    }
+                    _ => "World dispatch timed out",
+                };
+                Some((message, pending.len()))
             }
             Ok(_) if elapsed >= Duration::from_secs(1) => {
                 let mut last = self.last_slow_dispatch.lock().unwrap();
@@ -5960,6 +5987,57 @@ fn plugin_physics_schedules_gravity_on_the_owner() -> io::Result<()> {
     assert_eq!(tick.get("x"), Some(&crate::nbt::Tag::Int(40)));
     assert_eq!(tick.get("t"), Some(&crate::nbt::Tag::Int(2)));
     drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn dispatch_rejects_untracked_centers_and_accepts_new_tickets() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (world, executor) = World::open(root.path(), TickRate::default())?;
+    let key = ChunkPos::new(-500, 1000);
+    let start = Instant::now();
+    for mode in [RequestMode::Resident, RequestMode::TickView] {
+        let result = world.dispatch(key, mode, |_| ());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(world.live.owner(key).is_none());
+    let (view, _) = world.watch(key)?;
+    assert!(world.call(key, move |chunks| chunks.contains_key(&key))?);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn dispatch_resident_runs_between_ticks_on_a_full_column() -> io::Result<()> {
+    use crate::canvas_runtime::util::TickGuard;
+    let root = tempfile::tempdir()?;
+    let (world, executor) = World::open(root.path(), TickRate::from_config(2.).unwrap())?;
+    let tile = world.full_tile(CENTER, true, None, || false)?.unwrap();
+    assert_eq!(
+        world.live.chunk_state(CENTER).unwrap().status,
+        FullChunkStatus::Full
+    );
+    let mut between_ticks = false;
+    for _ in 0..4 {
+        let live = world.live.clone();
+        let (owned, inside_tick) =
+            world.dispatch(CENTER, RequestMode::Resident, move |chunks| {
+                (
+                    live.owns(CENTER) && chunks.contains_key(&CENTER),
+                    TickGuard::is_inside_tick(),
+                )
+            })?;
+        assert!(owned);
+        if !inside_tick {
+            between_ticks = true;
+            break;
+        }
+    }
+    assert!(between_ticks);
+    drop(tile);
     executor.shutdown().unwrap();
     Ok(())
 }

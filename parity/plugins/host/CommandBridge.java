@@ -843,13 +843,20 @@ final class CommandBridge {
         // connection worker to a command sender or a primary tick thread.
         var previousEvent = host.enterEvent(action != 4);
         try {
-            if (action == MobDeathEvents.ACTION) { // World lifecycle shares opcode 253.
+            if (action == MobDeathEvents.ACTION) {
+                if (id != -1 || length < MobDeathEvents.HEADER || length > PluginMenus.LIMIT) return 0;
+                var data = rawInput(length);
+                try {
+                    return writeBinaryReply(MobDeathEvents.dispatch(host, data, length));
+                } catch (RuntimeException error) {
+                    Bukkit.getLogger().log(Level.WARNING, "Could not dispatch mob death event", error);
+                    return 0;
+                }
+            }
+            if (action == 253) {
                 if (id != -1 || length < 11 || length > PluginMenus.LIMIT) return 0;
                 var data = rawInput(length);
                 boolean worldEvent = Byte.toUnsignedInt(data[0]) <= 4 && Byte.toUnsignedInt(data[1]) < 3;
-                if (length >= 36 && (!worldEvent || MobDeathEvents.matches(host, data))) {
-                    return writeBinaryReply(MobDeathEvents.dispatch(host, data, length));
-                }
                 if (!worldEvent || data[0] == 4 && length < 23) return 0;
                 var level = host.worlds.level(data[1]);
                 if (level != null) line(WorldLifecycleEvents.dispatch(host.manager, level.world, data, length));

@@ -51,6 +51,8 @@ import net.kyori.adventure.util.TriState;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.protocol.game.ClientboundCommandSuggestionsPacket;
@@ -71,6 +73,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.Server;
 import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.conversations.Conversation;
@@ -81,15 +84,22 @@ import org.bukkit.craftbukkit.CraftServer;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.util.CraftNamespacedKey;
+import org.bukkit.damage.DamageType;
+import org.bukkit.entity.Ageable;
+import org.bukkit.entity.Bat;
 import org.bukkit.entity.Cow;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.SpawnCategory;
+import org.bukkit.entity.ZombieVillager;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.inventory.PrepareInventoryResultEvent;
 import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.event.server.ServerLoadEvent;
@@ -381,6 +391,7 @@ public final class CanvasApiComplianceProbe {
             try (var connection = client.getOutputStream()) {
                 var player = awaitPlayer(server);
                 check(capacityChecks.get() == 1, "Server capacity event during live login");
+                verifyMobEvents(host, player, plugin);
                 verifyApi(server, player, (CraftWorld) player.getWorld(), plugin);
                 verifyRichChatComponent(host, server, player, plugin);
                 owned(player, plugin, () -> {
@@ -409,6 +420,100 @@ public final class CanvasApiComplianceProbe {
             if (server != null) server.shutdown();
             completed.get(30, TimeUnit.SECONDS);
             worker.join();
+        }
+    }
+
+    private static void verifyMobEvents(LiveHost host, CraftPlayer player, Plugin plugin) throws Exception {
+        owned(player, plugin, () -> {
+            verifyConversionSpawn(host, player, plugin, EntityType.ZOMBIE_VILLAGER, EntityType.VILLAGER,
+                CreatureSpawnEvent.SpawnReason.CURED);
+            verifyConversionSpawn(host, player, plugin, EntityType.VILLAGER, EntityType.ZOMBIE_VILLAGER,
+                CreatureSpawnEvent.SpawnReason.INFECTION);
+        });
+        var genericKill = MobDeathEvents.source("minecraft:generic_kill", null, null);
+        check(genericKill.getDamageType() == DamageType.GENERIC_KILL && genericKill.getDirectEntity() == null
+            && genericKill.getCausingEntity() == null, "Unattributed generic kill damage source");
+
+        var liveBat = new AtomicReference<Bat>();
+        var death = new CompletableFuture<Void>();
+        var listener = listen(plugin, EntityDeathEvent.class, event -> {
+            if (event.getEntity() != liveBat.get()) return;
+            finish(death, () -> {
+                var bat = (Bat) event.getEntity();
+                var health = bat.getAttribute(Attribute.MAX_HEALTH);
+                check(health != null && health.getValue() == 6.0 && event.getReviveHealth() == 6.0,
+                    "Bat death uses the live maximum health");
+                check(bat.isDead() && bat.getHealth() == 0.0 && event.getDamageSource().getDamageType() == DamageType.GENERIC_KILL,
+                    "Bat death reports generic kill and zero health");
+            });
+        });
+        try {
+            owned(player, plugin, () -> {
+                var bat = (Bat) player.getWorld().spawnEntity(player.getLocation(), EntityType.BAT);
+                liveBat.set(bat);
+                check(bat.isAwake(), "Bat awake default");
+                bat.setAwake(false);
+                check(!bat.isAwake(), "Bat awake setter");
+                var health = bat.getAttribute(Attribute.MAX_HEALTH);
+                check(health != null && health.getValue() == bat.getMaxHealth() && health.getValue() == 6.0,
+                    "Live Bat maximum health attribute");
+            });
+            var result = host.runNativeConsoleCommand("kill @e[type=bat]");
+            check(result != null && result.contains("Killed"), "Kill command completed: " + result);
+            death.get(10, TimeUnit.SECONDS);
+            check(host.failure.get() == null, "Mob death leaves the session healthy");
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+    }
+
+    private static void verifyConversionSpawn(LiveHost host, CraftPlayer player, Plugin plugin, EntityType original,
+            EntityType converted, CreatureSpawnEvent.SpawnReason reason) {
+        var observed = new CompletableFuture<Void>();
+        var listener = listen(plugin, CreatureSpawnEvent.class, event -> {
+            if (event.getSpawnReason() != reason || event.getEntityType() != converted) return;
+            finish(observed, () -> {
+                var entity = (Ageable) event.getEntity();
+                check(entity.isAdult() && entity.getAge() == 0 && entity.canBreed() && !entity.getAgeLock(),
+                    "Conversion spawn age and breeding defaults");
+                entity.setBaby();
+                check(!entity.isAdult() && entity.getAge() < 0, "Conversion spawn baby age");
+                if (entity instanceof ZombieVillager zombie) check(zombie.isBaby(), "Infected villager is a baby");
+                entity.setAdult();
+                check(entity.isAdult() && entity.getAge() == 0, "Conversion spawn adult age");
+                if (entity instanceof ZombieVillager zombie) {
+                    check(!zombie.isBaby(), "Infected villager is an adult");
+                    zombie.setBaby(true);
+                    check(zombie.isBaby() && !zombie.isAdult(), "Zombie baby overload shares age");
+                }
+                entity.setAge(12);
+                entity.setBreed(false);
+                entity.setAgeLock(true);
+                check(entity.isAdult() && entity.getAge() == 12 && !entity.canBreed() && entity.getAgeLock(),
+                    "Conversion spawn age and breeding setters");
+            });
+        });
+        var payload = new FriendlyByteBuf(Unpooled.buffer(ConversionEvents.LENGTH));
+        try {
+            var at = player.getLocation();
+            int id = 1;
+            for (var type : List.of(original, converted)) {
+                payload.writeInt(id++);
+                payload.writeUUID(UUID.randomUUID());
+                payload.writeInt(BuiltInRegistries.ENTITY_TYPE.getId(
+                    BuiltInRegistries.ENTITY_TYPE.getValue(CraftNamespacedKey.toMinecraft(type.getKey()))));
+                payload.writeDouble(at.getX()).writeDouble(at.getY()).writeDouble(at.getZ());
+                payload.writeDouble(0).writeDouble(0).writeDouble(0);
+                payload.writeFloat(at.getYaw()).writeFloat(at.getPitch()).writeFloat(20);
+            }
+            byte[] bytes = new byte[payload.readableBytes()];
+            payload.readBytes(bytes);
+            check(ConversionEvents.dispatch(host, bytes, bytes.length, true, at.getWorld()).equals("allow")
+                && observed.isDone(), "Conversion spawn dispatch");
+            observed.join();
+        } finally {
+            payload.release();
+            HandlerList.unregisterAll(listener);
         }
     }
 

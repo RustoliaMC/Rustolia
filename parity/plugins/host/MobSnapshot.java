@@ -354,8 +354,8 @@ final class MobSnapshot {
                 case "getRecipe" -> TradeSelection.recipe(proxy, (int) args[0]);
                 case "getWorld" -> world;
                 case "isTamed", "getDomestication", "getMaxDomestication", "getOwnerUniqueId", "getOwner" -> {
-                    if (details != null) yield details.apply(method.getName());
-                    if (ride == null || ride.horse() == null) throw new UnsupportedOperationException(method.toString());
+                    if (details != null || ride == null || ride.horse() == null)
+                        yield readDetail(proxy, method, details, args);
                     var horse = ride.horse();
                     yield switch (method.getName()) {
                         case "isTamed" -> horse.tamed();
@@ -371,19 +371,21 @@ final class MobSnapshot {
                     };
                 }
                 case "isSitting" -> {
-                    if (details != null) yield details.apply(method.getName());
-                    if (ride == null || ride.sitting() == null) throw new UnsupportedOperationException(method.toString());
+                    if (details != null || ride == null || ride.sitting() == null)
+                        yield readDetail(proxy, method, details, args);
                     yield ride.sitting();
                 }
-                case "hasSaddle", "isAdult", "isBaby", "getPassengers", "getPassenger", "isEmpty" -> {
+                case "hasSaddle", "getAge", "isAdult", "isBaby", "getPassengers", "getPassenger", "isEmpty" -> {
                     if (spawning == SpawnReason.EGG && type == org.bukkit.entity.EntityType.TURTLE
                         || spawning == SpawnReason.REHYDRATION && type == org.bukkit.entity.EntityType.HAPPY_GHAST) {
                         if (method.getName().equals("isAdult")) yield false;
                         if (method.getName().equals("isBaby")) yield true;
+                        if (method.getName().equals("getAge")) yield EntityAdapterDefaults.BABY_AGE;
                     }
                     if (details != null || ride == null) yield readDetail(proxy, method, details, args);
                     yield switch (method.getName()) {
                         case "hasSaddle" -> ride.saddled();
+                        case "getAge" -> ride.baby() ? EntityAdapterDefaults.BABY_AGE : 0;
                         case "isAdult" -> !ride.baby();
                         case "isBaby" -> ride.baby();
                         case "getPassenger" -> ride.passenger();
@@ -425,8 +427,7 @@ final class MobSnapshot {
                     yield method.getName().equals("getPeek") ? shell.peek() : shell.face();
                 }
                 case "getSize" -> {
-                    if (slimeSize == 0) throw new UnsupportedOperationException(method.toString());
-                    yield slimeSize;
+                    yield slimeSize == 0 ? readDetail(proxy, method, details, args) : slimeSize;
                 }
                 case "getVelocity" -> velocity.clone();
                 case "getX" -> x;

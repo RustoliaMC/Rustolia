@@ -1181,7 +1181,7 @@ pub(crate) fn menu_exchange(
     binary_exchange(dispatch, id, action, input)
 }
 
-pub(crate) const MOB_DEATH_ACTION: i32 = 253;
+pub(crate) const MOB_DEATH_ACTION: i32 = 266;
 
 /// A synchronous mob death can run inside the command that caused it.
 pub(super) fn mob_death_exchange(dispatch: Dispatch, input: Vec<u8>) -> Option<Vec<u8>> {

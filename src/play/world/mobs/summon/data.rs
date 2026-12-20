@@ -12,6 +12,16 @@ fn ground_entity(kind: &str) -> bool {
     matches!(kind, "minecraft:item" | "minecraft:experience_orb")
 }
 
+impl Candidate {
+    pub(in crate::play) fn chunk(self) -> ChunkPos {
+        EntityPose {
+            pos: self.pos,
+            ..Default::default()
+        }
+        .chunk()
+    }
+}
+
 impl World {
     pub(in crate::play) fn data_candidates(
         &self,
@@ -93,11 +103,7 @@ impl World {
         target: Candidate,
         edit: impl FnOnce(&mut Compound) -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
-        let key = EntityPose {
-            pos: target.pos,
-            ..Default::default()
-        }
-        .chunk();
+        let key = target.chunk();
         let live = self.live.clone();
         let copied = self.staged_copy();
         let sim = self.mobs.clone();
@@ -519,11 +525,7 @@ impl World {
         &self,
         actor: Candidate,
     ) -> Option<([f32; 2], [f64; 2], crate::auxiliary::EntityTags)> {
-        let key = EntityPose {
-            pos: actor.pos,
-            ..Default::default()
-        }
-        .chunk();
+        let key = actor.chunk();
         let sim = self.mobs.get()?;
         let same = |id, uuid| actor.id == id && actor.uuid == uuid;
         if ground_entity(actor.kind) {
