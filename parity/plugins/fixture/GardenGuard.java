@@ -69,6 +69,7 @@ import org.bukkit.block.data.Levelled;
 import org.bukkit.block.data.type.Bamboo;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.InventoryType;
@@ -95,6 +96,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final Set<UUID> warned = ConcurrentHashMap.newKeySet();
     private final Set<UUID> guarded = ConcurrentHashMap.newKeySet();
     private final Set<UUID> tracing = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> waitingForClose = ConcurrentHashMap.newKeySet();
     private final Set<UUID> pours = ConcurrentHashMap.newKeySet();
     private final Set<UUID> fills = ConcurrentHashMap.newKeySet();
     private final Set<UUID> falls = ConcurrentHashMap.newKeySet();
@@ -210,6 +212,19 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         if (args[0].equals("freefall")) {
             freefall.add(player.getUniqueId());
             player.sendMessage("Next fall unmodified");
+            return true;
+        }
+        if (args[0].equals("close") && args.length == 1) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory close owner");
+            var id = player.getUniqueId();
+            waitingForClose.add(id);
+            try {
+                player.closeInventory();
+                if (waitingForClose.contains(id)) throw new AssertionError("Missing PLUGIN inventory close");
+            } finally {
+                waitingForClose.remove(id);
+            }
+            player.sendMessage("Closed by plugin");
             return true;
         }
         if (args[0].equals("taste")) {
@@ -1215,6 +1230,12 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         if (firstPage.getAndSet(false)) event.setCancelled(true);
         else event.setNewPage(2);
         getLogger().info("GardenGuard lectern page " + event.isCancelled() + " " + event.getNewPage());
+    }
+
+    @EventHandler public void onInventoryClose(InventoryCloseEvent event) {
+        if (event.getReason() == InventoryCloseEvent.Reason.PLUGIN) {
+            waitingForClose.remove(event.getPlayer().getUniqueId());
+        }
     }
 
     @EventHandler public void takeBook(PlayerTakeLecternBookEvent event) {
