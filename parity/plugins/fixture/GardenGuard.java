@@ -245,6 +245,19 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             sender.sendMessage(Component.text(String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length))));
             return true;
         }
+        if (args[0].equals("selectfirst")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Selection owner");
+            var inventory = player.getInventory();
+            if (inventory.getHeldItemSlot() != 1) {
+                player.sendMessage("Select hotbar slot 1 first");
+                return true;
+            }
+            // A client replying with the new slot should not trigger onHeld again.
+            inventory.setHeldItemSlot(0);
+            if (inventory.getHeldItemSlot() != 0) throw new AssertionError("Expected slot 0");
+            player.sendMessage("Selected slot 0");
+            return true;
+        }
         if (args[0].equals("inspect")) {
             var view = player.getInventory();
             var contents = view.getContents();
