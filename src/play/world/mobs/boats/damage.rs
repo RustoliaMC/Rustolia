@@ -102,7 +102,7 @@ impl Boat {
         let mut riders = passengers::Riders::default();
         if self.mob_seats().next().is_some() {
             let terrain = terrain(sim, chunks, live);
-            riders = passengers::Riders::nearby(sim, &terrain, std::slice::from_ref(self));
+            riders = passengers::Riders::nearby(sim, &terrain, std::slice::from_ref(self), live);
             riders.release(sim, &terrain, &mut self.clone(), true)?;
         }
         Ok(Some(Removal { drops, riders }))

@@ -38,8 +38,7 @@ impl Simulation {
             self.paintings
                 .lock()
                 .unwrap()
-                .values()
-                .filter(|p| near(p.pose.chunk()))
+                .nearby(center, range)
                 .cloned()
                 .map(Attached::Painting),
         );
@@ -47,8 +46,7 @@ impl Simulation {
             self.cushions
                 .lock()
                 .unwrap()
-                .values()
-                .filter(|c| near(c.pose.chunk()))
+                .nearby(center, range)
                 .cloned()
                 .map(Attached::Cushion),
         );

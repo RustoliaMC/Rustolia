@@ -58,13 +58,34 @@ impl Boat {
 }
 
 impl Simulation {
-    pub(super) fn vehicle_shulkers(&self, terrain: &Terrain, shapes: &mut Vec<CollisionBox>) {
+    // Nearby solid hulls still block a crossing, but their occupants and
+    // physics stay dormant. Snapshot only shapes outside the active groups.
+    pub(super) fn vehicle_obstacles(
+        &self,
+        groups: &HashMap<ChunkPos, Vec<Boat>>,
+        terrain: &Terrain,
+        shapes: &mut Vec<CollisionBox>,
+    ) {
+        let keys: HashSet<_> = groups
+            .keys()
+            .copied()
+            .flat_map(grid)
+            .filter(|key| terrain.contains_key(key))
+            .collect();
+        {
+            let boats = self.boats.lock().unwrap();
+            for key in keys.iter().filter(|key| !groups.contains_key(key)) {
+                if let Some(group) = boats.get(key) {
+                    shapes.extend(group.iter().filter(|boat| !boat.is_cart()).map(Boat::body));
+                }
+            }
+        }
         if self.dimension != crate::level::BuiltinDimension::End {
             return;
         }
         let state = self.state.lock().unwrap();
-        for key in terrain.keys() {
-            if let Some(group) = state.by_chunk.get(key) {
+        for key in keys {
+            if let Some(group) = state.by_chunk.get(&key) {
                 shapes.extend(
                     group
                         .iter()
@@ -151,7 +172,15 @@ impl Simulation {
         shapes: &[CollisionBox],
         pushes: &[(ChunkPos, CollisionBox, [f64; 3])],
     ) {
-        let terrain = terrain(self, chunks, live);
+        let terrain = pushes
+            .iter()
+            .flat_map(|&(key, _, _)| grid(key))
+            .filter_map(|key| {
+                let loaded = chunks.get(&key)?;
+                (live.owns(key) && self.gameplay_editable(loaded))
+                    .then(|| (key, loaded.chunk.read().unwrap().clone()))
+            })
+            .collect();
         let _publication = self.rewards.read().unwrap();
         self.push_vehicles(&terrain, shapes, |boat, hulls| {
             let mut staged = None;

@@ -312,7 +312,10 @@ impl World {
             }
             claim.commit(|| {
                 let _guard = sim.rewards.read().unwrap();
-                sim.paintings.lock().unwrap().insert(id, painting.clone());
+                sim.paintings
+                    .lock()
+                    .unwrap()
+                    .insert(id, painting.pose.chunk(), painting.clone());
                 Ok(FrameResult::Placed)
             })?;
             sim.play_sound(
@@ -340,23 +343,18 @@ impl Simulation {
         live: &TickWorld,
         ground: &ground::Ground,
     ) -> io::Result<()> {
-        if self.paintings.lock().unwrap().is_empty() {
-            return Ok(());
-        }
-        let active = decorations::active_chunks(self, chunks, live);
-        let candidates = {
-            let mut paintings = self.paintings.lock().unwrap();
-            paintings
-                .values_mut()
-                .filter_map(|p| {
-                    if !active.contains(&p.pose.chunk()) || !self.hanging_check(p.id, &mut p.checks)
-                    {
-                        return None;
-                    }
-                    Some(p.clone())
-                })
-                .collect::<Vec<_>>()
-        };
+        let mut candidates = Vec::new();
+        self.paintings
+            .lock()
+            .unwrap()
+            .retain_active(chunks, live, |key, entity| {
+                if self.gameplay_editable(&chunks[&key])
+                    && self.hanging_check(entity.id, &mut entity.checks)
+                {
+                    candidates.push(entity.clone());
+                }
+                true
+            });
         for painting in candidates {
             if painting.fits(self, chunks, live) == Some(false) {
                 self.decoration_support_loss(

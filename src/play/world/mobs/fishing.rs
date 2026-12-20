@@ -118,7 +118,11 @@ impl World {
             if sim.fluids.is_none() || sim.players.shot_player(id, &live) != Some(player) {
                 return Ok(None);
             }
-            let current = sim.hooks.lock().unwrap().get(&id).cloned();
+            let current = {
+                let mut hooks = sim.hooks.lock().unwrap();
+                hooks.prune(|hook| hook.cell.strong_count() == 0);
+                hooks.get(&id).cloned()
+            };
             if let Some(mut hook) = current {
                 let mut wear = 0;
                 let key = hook.bobber.pose.chunk();
@@ -135,7 +139,10 @@ impl World {
                         wear = damage;
                     } else {
                         // Veto keeps the cast. Retain consumed random draws.
-                        sim.hooks.lock().unwrap().insert(id, hook);
+                        sim.hooks
+                            .lock()
+                            .unwrap()
+                            .insert(id, hook.bobber.pose.chunk(), hook);
                         sim.rod_sound(pose.pos, true);
                         return Ok(Some((false, 0)));
                     }
@@ -197,7 +204,10 @@ impl World {
                 .event(sim, chunks, None, FishingAction::Launch)
                 .is_some()
             {
-                sim.hooks.lock().unwrap().insert(id, hook);
+                sim.hooks
+                    .lock()
+                    .unwrap()
+                    .insert(id, hook.bobber.pose.chunk(), hook);
             }
             Ok(Some((true, 0)))
         })?
@@ -224,23 +234,11 @@ impl Simulation {
         let mut local = Vec::new();
         {
             let mut hooks = self.hooks.lock().unwrap();
-            hooks.retain(|_, hook| {
-                if hook.cell.strong_count() == 0 {
+            hooks.retain_active(chunks, live, |key, hook| {
+                if !hook.attached(self, &chunks[&key]) {
                     return false;
                 }
-                let key = hook.bobber.pose.chunk();
-                if !live.owns(key) {
-                    return true;
-                }
-                if !chunks.get(&key).is_some_and(|c| hook.attached(self, c)) {
-                    return false;
-                }
-                if live
-                    .tick_readiness(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-                {
-                    local.push(hook.clone());
-                }
+                local.push(hook.clone());
                 true
             });
         }
@@ -257,7 +255,7 @@ impl Simulation {
                 .is_some_and(|current| current.bobber.id == hook.bobber.id)
             {
                 if keep {
-                    hooks.insert(id, hook);
+                    hooks.insert(id, hook.bobber.pose.chunk(), hook);
                 } else {
                     hooks.remove(&id);
                 }

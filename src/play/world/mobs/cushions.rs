@@ -309,7 +309,10 @@ impl World {
                 return None;
             }
             c.rider = Arc::downgrade(&seat);
-            sim.cushions.lock().unwrap().insert(c.id, c.clone());
+            sim.cushions
+                .lock()
+                .unwrap()
+                .insert(c.id, c.pose.chunk(), c.clone());
             c.vibrate(sim, chunks, "minecraft:entity_mount", Some(seat.player));
             sim.play_sound("minecraft:entity.cushion.sit", 6, c.pose.pos, 1., 1.);
             Some(c)
@@ -338,7 +341,10 @@ impl World {
                 return false;
             }
             c.rider = Weak::new();
-            sim.cushions.lock().unwrap().insert(c.id, c.clone());
+            sim.cushions
+                .lock()
+                .unwrap()
+                .insert(c.id, c.pose.chunk(), c.clone());
             c.vibrate(sim, chunks, "minecraft:entity_dismount", Some(seat.player));
             sim.play_sound("minecraft:entity.cushion.get_up", 6, c.pose.pos, 1., 1.);
             true

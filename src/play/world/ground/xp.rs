@@ -284,6 +284,7 @@ impl Ground {
         transitions: Vec<(i32, Option<ChunkPos>)>,
         travel: Option<(&mobs::Simulation, Vec<mobs::portal::Departure>)>,
     ) {
+        let sources = changed.keys().copied().collect::<Vec<_>>();
         for orb in all {
             if !orb.is_removed() {
                 changed.entry(orb.chunk()).or_default().push(orb);
@@ -297,13 +298,7 @@ impl Ground {
                 state.slices.remove(id);
             }
         }
-        for (cell, list) in changed {
-            if list.is_empty() {
-                state.orbs.remove(&cell);
-            } else {
-                state.orbs.insert(cell, Arc::new(list));
-            }
-        }
+        mobs::publish_groups(&mut state.orbs, sources.into_iter(), changed);
         if let Some((sim, departures)) = travel {
             state.detach_ground(sim, departures);
         }
@@ -340,15 +335,7 @@ impl Ground {
         let (entries, players) = {
             let mut state = self.state.lock().unwrap();
             state.restore_transfers(chunks, live);
-            if state.orbs.is_empty() {
-                return Ok(());
-            }
-            let entries = state
-                .orbs
-                .iter()
-                .filter(|(key, _)| chunks.contains_key(key))
-                .map(|(&key, group)| (key, group.clone()))
-                .collect::<Vec<_>>();
+            let entries = chunks.entity_groups(live, &state.orbs);
             if entries.is_empty() {
                 return Ok(());
             }
@@ -360,20 +347,9 @@ impl Ground {
         let settings = &self.orb_rules();
         let mut changed = HashMap::new();
         let mut all = Vec::new();
-        let mut ticking = HashSet::new();
         for (cell, list) in entries {
-            debug_assert!(live.owns(cell));
-            if live
-                .tick_readiness(cell)
-                .is_some_and(|c| c.status == FullChunkStatus::EntityTicking)
-            {
-                ticking.insert(cell);
-            }
             changed.insert(cell, Vec::new());
             all.extend(list.iter().cloned());
-        }
-        if ticking.is_empty() {
-            return Ok(());
         }
         all.sort_unstable_by_key(Orb::id);
         // Avoid a quadratic scan across groups whose value or group id
@@ -394,7 +370,7 @@ impl Ground {
         for i in 0..all.len() {
             let (before, rest) = all.split_at_mut(i);
             let (orb, after) = rest.split_first_mut().unwrap();
-            if orb.is_removed() || !ticking.contains(&orb.chunk()) {
+            if orb.is_removed() {
                 continue;
             }
             if climate.is_some_and(|sim| sim.above_ceiling(orb.pos()[1])) {
@@ -883,4 +859,51 @@ mod tests {
         );
         executor.shutdown().unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn ground_seam_arrivals_append_and_then_sleep() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.install_ground(dir.path(), registry, Default::default(), Default::default())?;
+    let west = ChunkPos::new(0, 0);
+    let east = ChunkPos::new(1, 0);
+    let (_view, _) = world.watch(west)?;
+    let live = world.live.clone();
+    let items = world.ground.clone();
+    world.call(west, move |chunks| -> io::Result<()> {
+        let ground = items.get().unwrap();
+        for x in [15.95, 24.] {
+            let pos = [x, 70., 8.];
+            let motion = [0.4, 0., 0.];
+            let mut item = ground.spawn(Source::Mob(pos), Item::new("minecraft:stone", 1)?)?;
+            item.dispensed(motion);
+            let id = ground.id()?;
+            let orb = Orb::new(id, (id as i128).to_be_bytes(), 2, pos, motion)?;
+            let mut state = ground.state.lock().unwrap();
+            state.add_item(item);
+            state.add_orb(orb);
+        }
+        // A direct call uses the all-visible fallback for the key list.
+        ground.tick(chunks, &live, None, None)?;
+        let (drops, orbs) = {
+            let state = ground.state.lock().unwrap();
+            assert!(!state.items.contains_key(&west) && !state.orbs.contains_key(&west));
+            (state.items[&east].clone(), state.orbs[&east].clone())
+        };
+        assert_eq!(
+            drops.iter().map(GroundItem::age).collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert_eq!(orbs.iter().map(Orb::age).collect::<Vec<_>>(), [0, 1]);
+        ground.tick(chunks, &live, None, None)?;
+        let state = ground.state.lock().unwrap();
+        assert!(Arc::ptr_eq(&drops, &state.items[&east]));
+        assert!(Arc::ptr_eq(&orbs, &state.orbs[&east]));
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

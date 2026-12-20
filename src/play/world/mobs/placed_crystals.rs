@@ -76,21 +76,12 @@ impl Simulation {
     // Avoid visiting every saved player crystal in every ticking region.
     // Never hold either store lock while dispatching an ignition event.
     pub(in crate::play::world) fn local_crystals(&self, chunks: &Chunks) -> Vec<Crystal> {
+        let keys = chunks.entity_ticking_keys();
         let mut result = self.spike_crystals();
-        result.retain(|c| chunks.contains_key(&c.pose.chunk()));
+        result.retain(|c| keys.contains(&c.pose.chunk()));
         let placed = self.placed_crystals.lock().unwrap();
-        if placed.by_chunk.len() <= chunks.len() {
-            result.extend(
-                placed
-                    .by_chunk
-                    .iter()
-                    .filter(|(key, _)| chunks.contains_key(key))
-                    .flat_map(|(_, ids)| ids)
-                    .filter_map(|id| placed.by_id.get(id))
-                    .copied(),
-            );
-        } else {
-            for key in chunks.keys() {
+        if !placed.by_chunk.is_empty() {
+            for key in keys.iter() {
                 if let Some(ids) = placed.by_chunk.get(key) {
                     result.extend(ids.iter().filter_map(|id| placed.by_id.get(id)).copied());
                 }

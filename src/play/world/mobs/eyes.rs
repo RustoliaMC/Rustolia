@@ -153,28 +153,15 @@ impl Simulation {
     ) -> io::Result<()> {
         let groups = {
             let eyes = self.eyes.lock().unwrap();
-            if eyes.is_empty() {
-                return Ok(());
-            }
-            chunks
-                .entity_ticking_keys()
-                .iter()
-                .filter(|key| chunks.contains_key(key))
-                .filter_map(|key| eyes.get(key).map(|v| (*key, v.clone())))
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &eyes)
         };
+        if groups.is_empty() {
+            return Ok(());
+        }
         let mut next: HashMap<ChunkPos, Vec<Eye>> = HashMap::new();
-        let mut advancing = Vec::new();
         let mut drops = Vec::new();
         let mut retired = Vec::new();
         for (key, group) in &groups {
-            if !live
-                .tick_readiness(*key)
-                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-            {
-                continue;
-            }
-            advancing.push(*key);
             for old in group.iter() {
                 let mut eye = old.clone();
                 eye.step();
@@ -208,19 +195,11 @@ impl Simulation {
                 retired.push((eye.pose, eye.survives));
             }
         }
-        if advancing.is_empty() {
-            return Ok(());
-        }
         {
             // The checkpoint must never capture both an eye and its drop.
             let _guard = self.rewards.read().unwrap();
             let mut eyes = self.eyes.lock().unwrap();
-            for key in advancing {
-                eyes.remove(&key);
-            }
-            for (key, group) in next {
-                Arc::make_mut(eyes.entry(key).or_default()).extend(group);
-            }
+            publish_groups(&mut eyes, groups.iter().map(|(key, _)| *key), next);
             drop(eyes);
             if !drops.is_empty() {
                 ground.publish(drops);

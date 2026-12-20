@@ -306,7 +306,10 @@ impl JavaTree {
                     .insert((frame.pos, frame.face), Some(frame));
             }
             Entity::Painting(painting) => {
-                sim.paintings.lock().unwrap().insert(painting.id, painting);
+                sim.paintings
+                    .lock()
+                    .unwrap()
+                    .insert(painting.id, painting.pose.chunk(), painting);
             }
         }
         for rider in self.passengers {
@@ -364,7 +367,7 @@ impl Simulation {
                 .cloned()
                 .collect();
             let frames = self.frames.lock().unwrap().clone();
-            let paintings = self.paintings.lock().unwrap().clone();
+            let paintings = self.paintings.lock().unwrap().snapshot();
             let mut objects = store::ResidentGroups {
                 boats,
                 stands,
@@ -623,27 +626,45 @@ impl Simulation {
                 seats.push((key, id, rider, uuid, pos));
             }
         };
-        for stand in self
-            .stands
+        let keys = chunks.entity_ticking_keys();
+        {
+            let stands = self.stands.lock().unwrap();
+            for stand in keys
+                .iter()
+                .filter_map(|key| stands.get(key))
+                .flatten()
+                .filter(|s| s.health > 0.)
+            {
+                collect(
+                    stand.id,
+                    stand.pose,
+                    &stand.java_nbt,
+                    stand.body().max[1] - stand.pose.pos[1],
+                );
+            }
+        }
+        {
+            let frames = self.frames.lock().unwrap();
+            for key in keys.iter() {
+                let start = ([key.x << 4, i32::MIN, i32::MIN], 0);
+                let end = ([(key.x + 1) << 4, i32::MIN, i32::MIN], 0);
+                for frame in frames
+                    .range(start..end)
+                    .filter_map(|(_, frame)| frame.as_ref())
+                {
+                    if frame.pos[2] >> 4 == key.z {
+                        collect(frame.id, frame.pose(), &frame.java_nbt, 0.);
+                    }
+                }
+            }
+        }
+        self.paintings
             .lock()
             .unwrap()
-            .values()
-            .flatten()
-            .filter(|s| s.health > 0.)
-        {
-            collect(
-                stand.id,
-                stand.pose,
-                &stand.java_nbt,
-                stand.body().max[1] - stand.pose.pos[1],
-            );
-        }
-        for frame in self.frames.lock().unwrap().values().flatten() {
-            collect(frame.id, frame.pose(), &frame.java_nbt, 0.);
-        }
-        for painting in self.paintings.lock().unwrap().values() {
-            collect(painting.id, painting.pose, &painting.java_nbt, 0.);
-        }
+            .retain_active(chunks, live, |_, painting| {
+                collect(painting.id, painting.pose, &painting.java_nbt, 0.);
+                true
+            });
         if seats.is_empty() {
             return;
         }

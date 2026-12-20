@@ -10,6 +10,8 @@ use crate::properties::Difficulty;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicI32;
 
+mod index;
+use index::EntityIndex;
 mod alerts;
 mod allays;
 mod armor_stands;
@@ -168,6 +170,8 @@ pub(in crate::play) use wind::Gust;
 pub(super) use wind::rays as explosion_rays;
 mod plugin_entities;
 mod targeting;
+#[cfg(test)]
+mod tick_tests;
 mod wolf;
 mod wolf_event;
 mod wool;
@@ -176,10 +180,62 @@ mod xp_bottle;
 const FIRST_ID: i32 = 1 << 28;
 const END_ID: i32 = 1 << 29; // Ground items and XP orbs start here.
 
+impl Chunks {
+    pub(super) fn ticks_entities(&self, live: &TickWorld, key: ChunkPos) -> bool {
+        self.contains_key(&key)
+            && live.owns(key)
+            && live
+                .tick_readiness(key)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+    }
+
+    // Outside the scheduler's column scope the key list falls back to all
+    // visible columns. Check readiness before cloning even a single group.
+    pub(super) fn entity_groups<T: Clone>(
+        &self,
+        live: &TickWorld,
+        index: &HashMap<ChunkPos, T>,
+    ) -> Vec<(ChunkPos, T)> {
+        if index.is_empty() {
+            return Vec::new();
+        }
+        self.entity_ticking_keys()
+            .iter()
+            .filter_map(|&key| {
+                let group = index.get(&key)?;
+                self.ticks_entities(live, key).then(|| (key, group.clone()))
+            })
+            .collect()
+    }
+}
+
+// Only source columns were simulated in full. Other destinations contain
+// arrivals only and may already have dormant residents.
+pub(super) fn publish_groups<T: Clone>(
+    index: &mut HashMap<ChunkPos, Arc<Vec<T>>>,
+    sources: impl Iterator<Item = ChunkPos>,
+    mut next: HashMap<ChunkPos, Vec<T>>,
+) {
+    for key in sources {
+        if let Some(group) = next.remove(&key).filter(|g| !g.is_empty()) {
+            index.insert(key, Arc::new(group));
+        } else {
+            index.remove(&key);
+        }
+    }
+    for (key, group) in next {
+        if !group.is_empty() {
+            Arc::make_mut(index.entry(key).or_default()).extend(group);
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     waypoints: waypoints::Catalog,
     by_chunk: HashMap<ChunkPos, Arc<Vec<Mob>>>,
+    // Only Nether levels need distant biome charge sources.
+    charge_columns: Option<HashSet<ChunkPos>>,
     portal_arrivals: HashMap<ChunkPos, (u16, Arc<Subscribers>)>,
     parked: HashMap<[u8; 16], Parked>,
     processed: HashSet<ChunkPos>,
@@ -256,6 +312,11 @@ impl State {
     fn insert(&mut self, mob: Mob) {
         if mob.attributes.has(crate::attributes::Key::Transmit) {
             self.waypoints.changed(true);
+        }
+        if let Some(columns) = &mut self.charge_columns
+            && natural::charge_candidate(&mob)
+        {
+            columns.insert(mob.pose.chunk());
         }
         Arc::make_mut(self.by_chunk.entry(mob.pose.chunk()).or_default()).push(mob);
     }
@@ -340,17 +401,17 @@ pub(super) struct Simulation {
     cart_commands: Mutex<Vec<CartCommand>>,
     bullets: Mutex<HashMap<ChunkPos, Vec<Bullet>>>,
     eyes: Mutex<HashMap<ChunkPos, Arc<Vec<eyes::Eye>>>>,
-    fangs: Mutex<Vec<fangs::Fang>>,
+    fangs: Mutex<EntityIndex<fangs::Fang>>,
     warden_signals: Mutex<HashMap<ChunkPos, Vec<warden::Noise>>>,
     raids: Mutex<raids::Raids>,
-    ominous: Mutex<Vec<ominous::Spawner>>,
+    ominous: Mutex<EntityIndex<ominous::Spawner>>,
     dispensing: Mutex<ominous::Cache>,
     falls: Mutex<falling::Groups>,
     tnt: Mutex<tnt::Groups>,
     spikes: Mutex<Option<crystals::Spikes>>,
     frames: Mutex<frames::Frames>,
-    cushions: Mutex<cushions::Cushions>,
-    paintings: Mutex<paintings::Paintings>,
+    cushions: Mutex<EntityIndex<Cushion>>,
+    paintings: Mutex<EntityIndex<Painting>>,
     painting_variants: paintings::Variants,
     cushion_events: Option<crate::play::CushionEvents>,
     name_entity_events: Option<crate::play::NameEntityEvents>,
@@ -360,7 +421,7 @@ pub(super) struct Simulation {
     maps: Option<Arc<crate::maps::MapStore>>,
     placed_crystals: Mutex<placed_crystals::Placed>,
     chain_end_crystal_explosions: bool,
-    crystal_chain: Mutex<VecDeque<(Crystal, i32)>>,
+    crystal_chain: Mutex<crystals::Chain>,
     potions: Option<Arc<crate::brewing::Brewing>>,
     pub(super) trees: farming::TreeRules,
     pub(super) aquatic: farming::AquaticRules,
@@ -428,8 +489,8 @@ pub(super) struct Simulation {
     pub(super) gateway_world: std::sync::OnceLock<Weak<World>>,
     portals: portal::Routes,
     block_gateways: bool,
-    lightning: Mutex<Vec<lightning::Bolt>>,
-    hooks: Mutex<HashMap<i32, fishing::Hook>>,
+    lightning: Mutex<EntityIndex<lightning::Bolt>>,
+    hooks: Mutex<EntityIndex<fishing::Hook>>,
     fishing_events: Option<FishingEvents>,
     leash_events: Option<crate::play::LeashEvents>,
     knot_events: Option<crate::play::KnotEvents>,
@@ -610,8 +671,9 @@ impl Simulation {
         listeners: &mut Vec<ChunkPos>,
     ) -> Vec<Arc<Vec<Mob>>> {
         let state = self.state.lock().unwrap();
-        for (key, group) in &state.by_chunk {
-            if chunks.contains_key(key)
+        let keys = chunks.entity_ticking_keys();
+        for key in keys.iter() {
+            if let Some(group) = state.by_chunk.get(key)
                 && group
                     .iter()
                     .any(|mob| mob.health > 0. && mob.kind.id() == "minecraft:warden")
@@ -622,10 +684,8 @@ impl Simulation {
         if listeners.is_empty() && self.game_events.is_none() {
             return Vec::new();
         }
-        let mut groups: Vec<_> = state
-            .by_chunk
-            .keys()
-            .filter(|key| chunks.contains_key(key))
+        let mut groups: Vec<_> = keys
+            .iter()
             .filter(|key| {
                 self.game_events.is_some()
                     || listeners
@@ -1247,8 +1307,8 @@ impl Simulation {
                         .collect(),
                     frames: self.frames.lock().unwrap().clone(),
                     displays: self.display_records(),
-                    cushions: self.cushions.lock().unwrap().clone(),
-                    paintings: self.paintings.lock().unwrap().clone(),
+                    cushions: self.cushions.lock().unwrap().snapshot(),
+                    paintings: self.paintings.lock().unwrap().snapshot(),
                     stands: self
                         .stands
                         .lock()
@@ -1258,8 +1318,8 @@ impl Simulation {
                         .cloned()
                         .collect(),
                     eyes: self.eyes.lock().unwrap().values().cloned().collect(),
-                    fangs: self.fangs.lock().unwrap().clone(),
-                    ominous: self.ominous.lock().unwrap().clone(),
+                    fangs: self.fangs.lock().unwrap().values().cloned().collect(),
+                    ominous: self.ominous.lock().unwrap().values().cloned().collect(),
                     bullets: self
                         .bullets
                         .lock()
@@ -1346,15 +1406,7 @@ impl Simulation {
         let mut groups = {
             let mut state = self.state.lock().unwrap();
             self.portals.resume(&mut state, chunks, live);
-            if state.by_chunk.is_empty() {
-                return Ok(());
-            }
-            state
-                .by_chunk
-                .iter()
-                .filter(|(key, _)| chunks.contains_key(key))
-                .map(|(&key, group)| (key, group.clone()))
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &state.by_chunk)
         };
         if groups.is_empty() {
             return Ok(());
@@ -1476,16 +1528,13 @@ impl Simulation {
             debug_assert!(live.owns(pos));
             next.entry(pos)
                 .or_insert_with(|| Vec::with_capacity(group.len()));
-            let ticking = live
-                .tick_readiness(pos)
-                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking);
             for source in group.iter() {
                 // Mob.checkDespawn precedes ticking, including for persistent
                 // monsters. Discard without death animation, loot or XP.
-                if ticking && source.warden.as_ref().is_some_and(|w| w.discard) {
+                if source.warden.as_ref().is_some_and(|w| w.discard) {
                     continue;
                 }
-                if ticking && peaceful && source.kind.hostile() {
+                if peaceful && source.kind.hostile() {
                     continue;
                 }
                 riding |= source.brain.mob_mount.is_some() || source.mob_passenger().is_some();
@@ -1508,7 +1557,7 @@ impl Simulation {
                         self.registry.default_block_state("minecraft:air")
                     })
                 };
-                if ticking {
+                {
                     if mob.kind == Kind::HappyGhast && leash_holders.contains(&mob.uuid) {
                         mob.brain.ghast.holder_ticks = 5;
                     }
@@ -2526,42 +2575,37 @@ impl Simulation {
                     }
                 }
                 // Zombie.tick runs drowningTracker after super.tick.
-                if ticking
-                    && matches!(mob.kind, Kind::Husk | Kind::Zombie)
+                if matches!(mob.kind, Kind::Husk | Kind::Zombie)
                     && mob.conversion_due()
                     && self.convert_mob(&mob, chunks, &mut next)?
                 {
                     continue;
                 }
-                if ticking
-                    && !mob.no_ai
+                if !mob.no_ai
                     && mob.kind == Kind::Allay
                     && mob.health > 0.
                     && mob.allay.held.is_some()
                 {
                     couriers.reached(&mob);
                 }
-                if ticking
-                    && !mob.no_ai
+                if !mob.no_ai
                     && mob.kind == Kind::Bee
                     && (mob.bee.request_entry || mob.bee.grow_crops)
                 {
                     bee_actions.push((mob.pose.chunk(), mob.id));
                 }
-                if ticking && !mob.no_ai && mob.kind == Kind::Villager {
+                if !mob.no_ai && mob.kind == Kind::Villager {
                     village.check_doors(&mut mob, &block, &self.registry);
                     village.check_bed(&mut mob, &block, &self.registry);
                     village.collect_meal(&mut mob);
                 }
-                if ticking && mob.kind == Kind::CopperGolem && mob.health > 0. {
+                if mob.kind == Kind::CopperGolem && mob.health > 0. {
                     copper_golems.push((mob.pose.chunk(), mob.id));
                 }
-                if ticking && mob.kind == Kind::Dolphin && mob.health > 0. && !mob.no_ai {
+                if mob.kind == Kind::Dolphin && mob.health > 0. && !mob.no_ai {
                     dolphins.push((mob.pose.chunk(), mob.id));
                 }
-                if ticking
-                    && let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks)
-                {
+                if let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks) {
                     departures.push(request);
                 }
                 next.entry(mob.pose.chunk()).or_default().push(mob);
@@ -2709,14 +2753,20 @@ impl Simulation {
             }
             state.removed.push_back(mob);
         }
-        for (pos, members) in next {
-            debug_assert!(live.owns(pos));
-            if members.is_empty() {
-                state.by_chunk.remove(&pos);
-            } else {
-                state.by_chunk.insert(pos, Arc::new(members));
+        debug_assert!(next.keys().all(|&pos| live.owns(pos)));
+        if let Some(columns) = &mut state.charge_columns {
+            for (key, _) in &groups {
+                columns.remove(key);
             }
+            columns.extend(next.iter().filter_map(|(&key, group)| {
+                group.iter().any(natural::charge_candidate).then_some(key)
+            }));
         }
+        publish_groups(
+            &mut state.by_chunk,
+            groups.iter().map(|(pos, _)| *pos),
+            next,
+        );
         let mut portal_drops = Vec::new();
         self.portals.depart(
             &mut state,
@@ -3544,7 +3594,11 @@ impl World {
             )),
             rewards: Default::default(),
             next: AtomicI32::new(FIRST_ID),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                charge_columns: (dimension == crate::level::BuiltinDimension::Nether)
+                    .then(HashSet::new),
+                ..State::default()
+            }),
             store: Mutex::new(if mounted {
                 None
             } else {
@@ -3629,11 +3683,21 @@ impl World {
         for cushion in cushions.values() {
             cushion.validate(&sim.registry, sim.dimension)?;
         }
-        *sim.cushions.get_mut().unwrap() = cushions;
+        for (id, entity) in cushions {
+            sim.cushions
+                .get_mut()
+                .unwrap()
+                .insert(id, entity.pose.chunk(), entity);
+        }
         for painting in paintings.values_mut() {
             painting.resolve(&sim)?;
         }
-        *sim.paintings.get_mut().unwrap() = paintings;
+        for (id, entity) in paintings {
+            sim.paintings
+                .get_mut()
+                .unwrap()
+                .insert(id, entity.pose.chunk(), entity);
+        }
         for (id, fields) in displays {
             let display = Display::load(id, fields, &sim.registry)?;
             sim.insert_display(display);

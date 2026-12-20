@@ -110,6 +110,12 @@ impl Spikes {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Chain {
+    sequence: u64,
+    pending: HashMap<ChunkPos, Vec<(u64, Crystal, i32)>>,
+}
+
 impl Simulation {
     pub(in crate::play::world) fn spike_crystals(&self) -> Vec<Crystal> {
         self.spikes
@@ -219,7 +225,14 @@ impl Simulation {
                     <= reach
             {
                 if chain {
-                    self.crystal_chain.lock().unwrap().push_back((c, attacker));
+                    let mut chain = self.crystal_chain.lock().unwrap();
+                    let order = chain.sequence;
+                    chain.sequence += 1;
+                    chain
+                        .pending
+                        .entry(key)
+                        .or_default()
+                        .push((order, c, attacker));
                 } else if self.remove_crystal(c.id) {
                     self.dragon_crystal_destroyed(c.id, attacker);
                 }
@@ -262,17 +275,18 @@ impl Simulation {
         // the next region turn, including after a region merge or split.
         let mut due = Vec::new();
         {
-            let mut pending = self.crystal_chain.lock().unwrap();
-            pending.retain(|&(c, attacker)| {
-                let key = c.pose.chunk();
-                if !chunks.contains_key(&key) || !live.owns(key) {
-                    return true;
+            let mut chain = self.crystal_chain.lock().unwrap();
+            if chain.pending.is_empty() {
+                return Ok(());
+            }
+            for &key in chunks.entity_ticking_keys().iter() {
+                if chain.pending.contains_key(&key) && chunks.ticks_entities(live, key) {
+                    due.extend(chain.pending.remove(&key).unwrap());
                 }
-                due.push((c, attacker));
-                false
-            });
+            }
         }
-        for (target, attacker) in due {
+        due.sort_unstable_by_key(|hit| hit.0);
+        for (_, target, attacker) in due {
             let Some(c) = self
                 .local_crystals(chunks)
                 .into_iter()

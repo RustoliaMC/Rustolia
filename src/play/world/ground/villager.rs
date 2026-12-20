@@ -11,10 +11,11 @@ impl Ground {
         if state.items.is_empty() {
             return HashMap::new();
         }
-        state
-            .items
+        chunks
+            .entity_ticking_keys()
             .iter()
-            .filter_map(|(&cell, group)| {
+            .filter_map(|&cell| {
+                let group = state.items.get(&cell)?;
                 let loaded = chunks.get(&cell)?;
                 if !loaded.editable || loaded.copied {
                     return None;

@@ -506,18 +506,20 @@ pub(super) struct Charge {
 }
 
 impl Charge {
+    pub(super) fn applies(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::Skeleton | Kind::Strider | Kind::Enderman | Kind::Ghast
+        )
+    }
+
     pub(super) fn at(
         sim: &Simulation,
         terrain: &Terrain,
         kind: Kind,
         point: [i32; 3],
     ) -> Option<Self> {
-        if sim.dimension != BuiltinDimension::Nether
-            || !matches!(
-                kind,
-                Kind::Skeleton | Kind::Strider | Kind::Enderman | Kind::Ghast
-            )
-        {
+        if sim.dimension != BuiltinDimension::Nether || !Self::applies(kind) {
             return None;
         }
         let name = biome(sim, terrain, point)?;

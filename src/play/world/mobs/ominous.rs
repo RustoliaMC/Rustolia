@@ -47,7 +47,7 @@ impl World {
         sim.ominous
             .lock()
             .unwrap()
-            .iter()
+            .values()
             .filter(|s| view.visible(s.pose.chunk()))
             .cloned()
             .collect()
@@ -261,7 +261,10 @@ impl Simulation {
                 ticks: 0,
                 delay: random.next_int_inclusive(60, 120),
             };
-            self.ominous.lock().unwrap().push(spawner);
+            self.ominous
+                .lock()
+                .unwrap()
+                .insert(spawner.id, spawner.pose.chunk(), spawner);
             let pitch = (random.next_float() - random.next_float()) * 0.2 + 1.;
             self.play_sound(
                 "minecraft:block.trial_spawner.spawn_item_begin",
@@ -287,26 +290,21 @@ impl Simulation {
         let _checkpoint = self.rewards.read().unwrap();
         let mut warn = Vec::new();
         let mut due = Vec::new();
-        self.ominous.lock().unwrap().retain_mut(|s| {
-            let key = s.pose.chunk();
-            if !chunks.contains_key(&key)
-                || !live
-                    .tick_readiness(key)
-                    .is_some_and(|status| status.status == FullChunkStatus::EntityTicking)
-            {
-                return true;
-            }
-            s.age = s.age.wrapping_add(1);
-            s.ticks += 1;
-            if s.ticks == s.delay - 36 {
-                warn.push(s.pose.pos);
-            }
-            if s.ticks >= s.delay {
-                due.push(s.clone());
-                return false;
-            }
-            true
-        });
+        self.ominous
+            .lock()
+            .unwrap()
+            .retain_active(chunks, live, |_, s| {
+                s.age = s.age.wrapping_add(1);
+                s.ticks += 1;
+                if s.ticks == s.delay - 36 {
+                    warn.push(s.pose.pos);
+                }
+                if s.ticks >= s.delay {
+                    due.push(s.clone());
+                    return false;
+                }
+                true
+            });
         for point in warn {
             self.play_sound(
                 "minecraft:block.trial_spawner.about_to_spawn_item",

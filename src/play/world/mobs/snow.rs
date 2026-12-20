@@ -157,7 +157,14 @@ fn farming_raises_entities_on_covered_paths_and_trampled_farmland() -> std::io::
                     pose(on_soil),
                 ));
             if x == 40 {
-                farming::tick(sim, chunks, &live, ground, None, &mut None)?;
+                // At most four of the nine ticking columns activate per pass.
+                // The center may be last in the iteration order.
+                for _ in 0..3 {
+                    farming::tick(sim, chunks, &live, ground, None, &mut None)?;
+                    if chunks.farm_active.contains(&CENTER) {
+                        break;
+                    }
+                }
             } else {
                 assert!(farming::trample_soil(sim, chunks, ground, pos)?);
             }

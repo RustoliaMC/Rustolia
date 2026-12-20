@@ -26,16 +26,23 @@ type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
 
 // Attempts are clamped to the source column. The 14-block light search,
 // zoomed biomes and entity collision checks fit within its eight neighbors.
+fn spawn_halo(ticking: &[(u64, ChunkPos)]) -> HashSet<ChunkPos> {
+    ticking
+        .iter()
+        .flat_map(|&(_, key)| {
+            (-1..=1)
+                .flat_map(move |dx| (-1..=1).map(move |dz| ChunkPos::new(key.x + dx, key.z + dz)))
+        })
+        .collect()
+}
+
 fn spawn_terrain(
     chunks: &Chunks,
-    ticking: &[(u64, ChunkPos)],
+    halo: &HashSet<ChunkPos>,
     charges: impl Iterator<Item = ChunkPos>,
 ) -> Terrain {
     let mut terrain = Terrain::new();
-    let halo = ticking.iter().flat_map(|&(_, key)| {
-        (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| ChunkPos::new(key.x + dx, key.z + dz)))
-    });
-    for key in halo.chain(charges) {
+    for key in halo.iter().copied().chain(charges) {
         if let std::collections::hash_map::Entry::Vacant(entry) = terrain.entry(key)
             && let Some(loaded) = chunks.get(&key)
             && loaded.editable
@@ -55,12 +62,12 @@ fn spawn_terrain_only_snapshots_ticking_halo_and_charge_columns() -> io::Result<
     let (_view, _) = world.watch(center)?;
     world.call(center, move |chunks| {
         let charge = ChunkPos::new(-4, 0);
-        let terrain = spawn_terrain(chunks, &[(1, center)], [charge].into_iter());
+        let terrain = spawn_terrain(chunks, &spawn_halo(&[(1, center)]), [charge].into_iter());
         assert_eq!(terrain.len(), 10);
         assert!(terrain.contains_key(&charge));
         assert!(terrain.contains_key(&ChunkPos::new(-3, -1)));
         assert!(!terrain.contains_key(&ChunkPos::new(0, 0)));
-        assert!(spawn_terrain(chunks, &[], std::iter::empty()).is_empty());
+        assert!(spawn_terrain(chunks, &spawn_halo(&[]), std::iter::empty()).is_empty());
     })?;
     executor.shutdown().unwrap();
     Ok(())
@@ -74,6 +81,11 @@ fn nearest(players: &[Target], [x, y, z]: [f64; 3]) -> Option<f64> {
             (a - x) * (a - x) + (b - y) * (b - y) + (c - z) * (c - z)
         })
         .reduce(f64::min)
+}
+
+pub(super) fn charge_candidate(mob: &Mob) -> bool {
+    use crate::mobs::SpawnOrigin::{ChunkGen, Natural};
+    matches!(mob.spawn_origin, Some(Natural | ChunkGen)) && Charge::applies(mob.kind)
 }
 
 fn counts_toward_cap(mob: &Mob) -> bool {
@@ -167,6 +179,66 @@ enum Category {
     Ambient,
 }
 
+fn cap_category(kind: Kind) -> Category {
+    if kind.hostile()
+        || matches!(
+            kind,
+            Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus
+        )
+    {
+        Category::Monster
+    } else if kind == Kind::Bat {
+        Category::Ambient
+    } else if kind.fish() {
+        Category::WaterAmbient
+    } else if kind == Kind::Axolotl {
+        Category::Axolotls
+    } else if kind == Kind::GlowSquid {
+        Category::UndergroundWaterCreature
+    } else if matches!(kind, Kind::Squid | Kind::Dolphin | Kind::Nautilus) {
+        Category::WaterCreature
+    } else {
+        Category::Creature
+    }
+}
+
+#[test]
+fn natural_and_generated_residents_debit_their_own_categories() -> io::Result<()> {
+    use crate::mobs::SpawnOrigin::{ChunkGen, Natural, SpawnerEgg};
+    let mut cap = Cap {
+        center: ChunkPos::new(0, 0),
+        view_radius: 32,
+        tick_radius: 3,
+        remaining: [2; CATEGORIES.len()],
+    };
+    let cell = ChunkPos::new(8, -8);
+    assert!(cap.counts(cell) && !cap.ticking(cell));
+    assert!(!cap.counts(ChunkPos::new(9, 0)));
+    for (kind, expected) in [
+        (Kind::Bat, Category::Ambient),
+        (Kind::Cod, Category::WaterAmbient),
+        (Kind::Squid, Category::WaterCreature),
+        (Kind::GlowSquid, Category::UndergroundWaterCreature),
+        (Kind::Axolotl, Category::Axolotls),
+        (Kind::Cow, Category::Creature),
+        (Kind::Zombie, Category::Monster),
+    ] {
+        let mut mob = Mob::new(1, kind, EntityPose::default(), false)?;
+        mob.spawn_origin = Some(SpawnerEgg);
+        assert!(!counts_toward_cap(&mob));
+        for origin in [Natural, ChunkGen] {
+            mob.spawn_origin = Some(origin);
+            assert!(counts_toward_cap(&mob));
+            cap.debit(cap_category(kind), cell, 1);
+        }
+        assert_eq!(cap.remaining[expected as usize], 0);
+        mob.persistent = true;
+        assert!(!counts_toward_cap(&mob));
+    }
+    assert_eq!(cap.remaining, [0; CATEGORIES.len()]);
+    Ok(())
+}
+
 const CATEGORIES: [Category; 7] = [
     Category::Monster,
     Category::Creature,
@@ -188,6 +260,8 @@ struct SpawnGroup {
 
 // Count NATURAL and CHUNK_GEN within ChunkTickConstants.PLAYER_SPAWN_TRACK_RANGE.
 // Paper's default is per-player spawning, with countAllMobsForSpawning=false.
+const CAP_RADIUS: i32 = 8;
+
 struct Cap {
     center: ChunkPos,
     view_radius: u8,
@@ -204,7 +278,8 @@ impl Cap {
     }
 
     fn counts(&self, cell: ChunkPos) -> bool {
-        self.center.x.abs_diff(cell.x) <= 8 && self.center.z.abs_diff(cell.z) <= 8
+        self.center.x.abs_diff(cell.x) <= CAP_RADIUS as u32
+            && self.center.z.abs_diff(cell.z) <= CAP_RADIUS as u32
     }
 
     // NaturalSpawner uses TICK_VIEW_DISTANCE when consulting the cap,
@@ -361,59 +436,6 @@ impl Simulation {
         let Ok(_pass) = self.natural_spawn_pass.try_lock() else {
             return Ok(());
         };
-        let groups = {
-            let state = self.state.lock().unwrap();
-            state
-                .by_chunk
-                .iter()
-                .filter(|&(&pos, _)| {
-                    chunks.contains_key(&pos) || caps.iter().any(|cap| cap.counts(pos))
-                })
-                .map(|(&pos, group)| (pos, group.clone()))
-                .collect::<Vec<_>>()
-        };
-        let groups: Vec<_> = groups
-            .into_iter()
-            .filter_map(|(pos, group)| {
-                let count = count_column(&caps, pos, || {
-                    live.tick_readiness(pos)
-                        .is_some_and(|ready| ready.status != FullChunkStatus::Inaccessible)
-                });
-                (count || chunks.contains_key(&pos)).then_some((count, group))
-            })
-            .collect();
-        for (count, mob) in groups
-            .iter()
-            .flat_map(|(count, g)| g.iter().map(|mob| (*count, mob)))
-        {
-            if count && counts_toward_cap(mob) {
-                let category = if mob.kind.hostile()
-                    || matches!(
-                        mob.kind,
-                        Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus
-                    ) {
-                    Category::Monster
-                } else if mob.kind == Kind::Bat {
-                    Category::Ambient
-                } else if mob.kind.fish() {
-                    Category::WaterAmbient
-                } else if mob.kind == Kind::Axolotl {
-                    Category::Axolotls
-                } else if mob.kind == Kind::GlowSquid {
-                    Category::UndergroundWaterCreature
-                } else if matches!(mob.kind, Kind::Squid | Kind::Dolphin | Kind::Nautilus) {
-                    Category::WaterCreature
-                } else {
-                    Category::Creature
-                };
-                for cap in &mut caps {
-                    cap.debit(category, mob.pose.chunk(), 1);
-                }
-            }
-        }
-        if caps.iter().all(|p| p.remaining == [0; CATEGORIES.len()]) {
-            return Ok(());
-        }
         let border = self.border.at(self.clock.game_time());
         let half = border.size * 0.5;
         // WorldBorder.isWithinBounds(ChunkPos) checks both opposite corners.
@@ -458,47 +480,104 @@ impl Simulation {
         if ticking.is_empty() {
             return Ok(());
         }
+        // A cap can straddle owners. Probe the fixed tracking squares directly
+        // and deduplicate overlapping players before acquiring the index lock.
+        caps.retain(|cap| ticking.iter().any(|&(_, key)| cap.ticking(key)));
+        if caps.is_empty() {
+            return Ok(());
+        }
+        let halo = spawn_halo(&ticking);
+        let mut columns = halo.clone();
+        for cap in &caps {
+            for dx in -CAP_RADIUS..=CAP_RADIUS {
+                for dz in -CAP_RADIUS..=CAP_RADIUS {
+                    columns.insert(ChunkPos::new(cap.center.x + dx, cap.center.z + dz));
+                }
+            }
+        }
+        let nether = self.dimension == BuiltinDimension::Nether;
+        let groups = {
+            let state = self.state.lock().unwrap();
+            if let Some(charges) = &state.charge_columns {
+                columns.extend(
+                    charges
+                        .iter()
+                        .filter(|key| chunks.contains_key(key))
+                        .copied(),
+                );
+            }
+            columns
+                .into_iter()
+                .filter_map(|pos| {
+                    let group = state.by_chunk.get(&pos)?;
+                    Some((pos, group.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let groups: Vec<_> = groups
+            .into_iter()
+            .filter_map(|(pos, group)| {
+                let count = count_column(&caps, pos, || {
+                    live.tick_readiness(pos)
+                        .is_some_and(|ready| ready.status != FullChunkStatus::Inaccessible)
+                });
+                (count || halo.contains(&pos) || nether && chunks.contains_key(&pos))
+                    .then_some((count, pos, group))
+            })
+            .collect();
+        for (count, mob) in groups
+            .iter()
+            .flat_map(|(count, _, g)| g.iter().map(|mob| (*count, mob)))
+        {
+            if count && counts_toward_cap(mob) {
+                let category = cap_category(mob.kind);
+                for cap in &mut caps {
+                    cap.debit(category, mob.pose.chunk(), 1);
+                }
+            }
+        }
+        if caps.iter().all(|p| p.remaining == [0; CATEGORIES.len()]) {
+            return Ok(());
+        }
         let mut bodies: Vec<_> = players.iter().map(|p| p.body).collect();
         bodies.extend(
             groups
                 .iter()
-                .flat_map(|(_, group)| group.iter())
+                .filter(|(_, key, _)| halo.contains(key))
+                .flat_map(|(_, _, group)| group.iter())
                 .filter(|mob| mob.health > 0.)
                 .map(|mob| mob.body(mob.pose.pos)),
         );
-        let charge_columns = groups
-            .iter()
-            .filter(|_| self.dimension == BuiltinDimension::Nether)
-            .flat_map(|(_, group)| group.iter())
-            .filter(|mob| counts_toward_cap(mob))
-            .flat_map(|mob| {
-                let [x, _, z] = self
-                    .biomes
-                    .zoomed_cell(mob.pose.pos.map(|n| n.floor() as i32));
-                [mob.pose.chunk(), ChunkPos::new(x >> 4, z >> 4)]
-            });
-        let terrain = spawn_terrain(chunks, &ticking, charge_columns);
         {
             let boats = self.boats.lock().unwrap();
-            for key in terrain.keys() {
+            for key in &halo {
                 if let Some(group) = boats.get(key) {
                     bodies.extend(group.iter().map(Boat::body));
                 }
             }
         }
-        let mut charges = Vec::new();
-        if self.dimension == BuiltinDimension::Nether {
-            for mob in groups
+        // Nether potential has no distance cutoff. Keep its biome samples
+        // independent of the much smaller collision search.
+        let charged = || {
+            groups
                 .iter()
-                .flat_map(|(_, g)| g.iter())
-                .filter(|m| counts_toward_cap(m))
-            {
+                .filter(|(_, key, _)| nether && chunks.contains_key(key))
+                .flat_map(|(_, _, group)| group.iter())
+                .filter(|mob| Charge::applies(mob.kind) && counts_toward_cap(mob))
+        };
+        let charge_columns = charged().flat_map(|mob| {
+            let [x, _, z] = self
+                .biomes
+                .zoomed_cell(mob.pose.pos.map(|n| n.floor() as i32));
+            [mob.pose.chunk(), ChunkPos::new(x >> 4, z >> 4)]
+        });
+        let terrain = spawn_terrain(chunks, &halo, charge_columns);
+        let charges = charged()
+            .filter_map(|mob| {
                 let point = mob.pose.pos.map(|n| n.floor() as i32);
-                if let Some(cost) = Charge::at(self, &terrain, mob.kind, point) {
-                    charges.push(cost);
-                }
-            }
-        }
+                Charge::at(self, &terrain, mob.kind, point)
+            })
+            .collect();
         let mut pass = Pass {
             sim: self,
             players,

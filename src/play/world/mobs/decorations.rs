@@ -466,7 +466,7 @@ impl World {
             let Some(sim) = residents.get() else {
                 return claim.respond(true);
             };
-            if !sim.paintings.lock().unwrap().contains_key(&entity) {
+            if sim.paintings.lock().unwrap().get(&entity).is_none() {
                 return claim.respond(true);
             }
             let d = Attached::Painting(p);

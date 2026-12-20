@@ -150,22 +150,7 @@ impl Simulation {
         let _checkpoint = self.rewards.read().unwrap();
         let mut groups = {
             let shots = self.bullets.lock().unwrap();
-            if shots.is_empty() {
-                return Ok(());
-            }
-            chunks
-                .entity_ticking_keys()
-                .iter()
-                .filter(|key| chunks.contains_key(key))
-                .filter_map(|&key| {
-                    let group = shots.get(&key)?;
-                    (live.owns(key)
-                        && live
-                            .tick_readiness(key)
-                            .is_some_and(|s| s.status == FullChunkStatus::EntityTicking))
-                    .then(|| (key, group.clone()))
-                })
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &shots)
         };
         if groups.is_empty() {
             return Ok(());

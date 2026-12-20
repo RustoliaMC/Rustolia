@@ -389,16 +389,11 @@ impl<'a> Tick<'a> {
                 let state = self.sim.state.lock().unwrap();
                 let mut near = 0;
                 let mut obstructed = false;
-                for (key, group) in &state.by_chunk {
-                    let x = f64::from(key.x) * 16.;
-                    let z = f64::from(key.z) * 16.;
-                    if x > bounds.max[0].max(body.max[0]) + 16.
-                        || x + 32. < bounds.min[0].min(body.min[0])
-                        || z > bounds.max[2].max(body.max[2]) + 16.
-                        || z + 32. < bounds.min[2].min(body.min[2])
-                    {
-                        continue;
-                    }
+                let search = CollisionBox {
+                    min: std::array::from_fn(|i| bounds.min[i].min(body.min[i])),
+                    max: std::array::from_fn(|i| bounds.max[i].max(body.max[i])),
+                };
+                spawner::visit_nearby(&state, search, |_, group| {
                     for mob in group.iter().filter(|mob| mob.health > 0.) {
                         let other = mob.body(mob.pose.pos);
                         near += i32::from(
@@ -406,7 +401,7 @@ impl<'a> Tick<'a> {
                         );
                         obstructed |= body.intersects_entity(&other);
                     }
-                }
+                });
                 (near >= spawner.max_nearby, obstructed)
             };
             if full

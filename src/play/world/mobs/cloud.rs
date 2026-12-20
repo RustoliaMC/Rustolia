@@ -257,26 +257,12 @@ impl Simulation {
     ) -> io::Result<()> {
         let groups = {
             let clouds = self.clouds.lock().unwrap();
-            if clouds.is_empty() {
-                return Ok(());
-            }
-            chunks
-                .entity_ticking_keys()
-                .iter()
-                .filter(|key| chunks.contains_key(key))
-                .filter_map(|pos| clouds.get(pos).map(|g| (*pos, g.clone())))
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &clouds)
         };
         // Do not hold the index while resolving a dose, including death
         // rewards. Checkpoint the resulting radius and mob changes together.
         let _checkpoint = self.rewards.read().unwrap();
         for (pos, group) in groups {
-            if !live
-                .tick_readiness(pos)
-                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-            {
-                continue;
-            }
             let mut next = Vec::with_capacity(group.len());
             for mut entity in group.iter().cloned() {
                 // DragonSittingFlamingPhase.end discards the phase's cloud

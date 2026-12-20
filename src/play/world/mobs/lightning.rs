@@ -94,7 +94,7 @@ impl World {
         sim.lightning
             .lock()
             .unwrap()
-            .iter()
+            .values()
             .filter(|b| b.cell.strong_count() > 0 && view.visible(b.source.2.chunk()))
             .map(|b| b.source)
             .collect()
@@ -152,7 +152,9 @@ impl Simulation {
             random,
         };
         if self.bolt_event(&live, loaded, source, action).is_some() {
-            self.lightning.lock().unwrap().push(bolt);
+            let mut bolts = self.lightning.lock().unwrap();
+            bolts.prune(|b| b.cell.strong_count() == 0);
+            bolts.insert(id, key, bolt);
         }
         // Canvas returns the allocated entity even when the spawn is vetoed.
         Ok(id)
@@ -187,29 +189,11 @@ impl Simulation {
         let mut local = Vec::new();
         {
             let mut bolts = self.lightning.lock().unwrap();
-            if bolts.is_empty() {
-                return Ok(());
-            }
-            bolts.retain(|bolt| {
-                let key = bolt.source.2.chunk();
-                if bolt.cell.strong_count() == 0 {
+            bolts.retain_active(chunks, live, |key, bolt| {
+                if !bolt.cell.ptr_eq(&Arc::downgrade(&chunks[&key].chunk)) {
                     return false;
                 }
-                if !live.owns(key) {
-                    return true;
-                }
-                let Some(loaded) = chunks.get(&key) else {
-                    return false;
-                };
-                if !bolt.cell.ptr_eq(&Arc::downgrade(&loaded.chunk)) {
-                    return false;
-                }
-                if live
-                    .tick_readiness(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-                {
-                    local.push(bolt.clone());
-                }
+                local.push(bolt.clone());
                 true
             });
         }
@@ -254,11 +238,12 @@ impl Simulation {
         }
         let mut bolts = self.lightning.lock().unwrap();
         for bolt in local {
-            if let Some(index) = bolts.iter().position(|b| b.source.0 == bolt.source.0) {
+            let id = bolt.source.0;
+            if bolts.get(&id).is_some() {
                 if bolt.life < 0 && bolt.flashes == 0 {
-                    bolts.remove(index);
+                    bolts.remove(&id);
                 } else {
-                    bolts[index] = bolt;
+                    bolts.insert(id, bolt.source.2.chunk(), bolt);
                 }
             }
         }

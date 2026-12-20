@@ -494,16 +494,9 @@ impl Simulation {
     ) -> io::Result<()> {
         let groups = {
             let shots = self.shots.lock().unwrap();
-            if shots.is_empty() {
-                return Ok(());
-            }
-            shots
-                .iter()
-                .filter(|(key, _)| chunks.contains_key(key) && live.owns(**key))
-                .map(|(_, group)| group.clone())
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &shots)
         };
-        for group in groups {
+        for (_, group) in groups {
             for flight in group.iter() {
                 let shot = &flight.shot;
                 if flight.pending_launch

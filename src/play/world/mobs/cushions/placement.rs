@@ -250,7 +250,10 @@ impl World {
             }
             claim.commit(|| {
                 let _commit = sim.rewards.read().unwrap();
-                sim.cushions.lock().unwrap().insert(c.id, c.clone());
+                sim.cushions
+                    .lock()
+                    .unwrap()
+                    .insert(c.id, c.pose.chunk(), c.clone());
                 Ok(true)
             })?;
             if status == 6 && c.event(sim, chunks, 6, -1, true, None) {
@@ -273,25 +276,18 @@ impl Simulation {
         live: &TickWorld,
         ground: &ground::Ground,
     ) -> io::Result<()> {
-        if self.cushions.lock().unwrap().is_empty() {
-            return Ok(());
-        }
-        let active = decorations::active_chunks(self, chunks, live);
-        let candidates = self
-            .cushions
+        let mut candidates = Vec::new();
+        self.cushions
             .lock()
             .unwrap()
-            .values_mut()
-            .filter_map(|c| {
-                if !active.contains(&c.pose.chunk()) {
-                    return None;
+            .retain_active(chunks, live, |key, entity| {
+                if self.gameplay_editable(&chunks[&key])
+                    && self.hanging_check(entity.id, &mut entity.checks)
+                {
+                    candidates.push(entity.clone());
                 }
-                if !self.hanging_check(c.id, &mut c.checks) {
-                    return None;
-                }
-                Some(c.clone())
-            })
-            .collect::<Vec<_>>();
+                true
+            });
         for c in candidates {
             let snapshot = chunks[&c.pose.chunk()].chunk.read().unwrap().clone();
             let Some(cause @ (4..=6)) = c.inspect(self, &snapshot, false) else {

@@ -103,7 +103,10 @@ impl Simulation {
             }
             crate::menu::metadata(&self.registry, item)?;
         }
-        *self.ominous.get_mut().unwrap() = spawners;
+        let index = self.ominous.get_mut().unwrap();
+        for entity in spawners {
+            index.insert(entity.id, entity.pose.chunk(), entity);
+        }
         Ok(())
     }
 }

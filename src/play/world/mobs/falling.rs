@@ -233,29 +233,18 @@ impl Simulation {
     ) -> io::Result<()> {
         let groups = {
             let falls = self.falls.lock().unwrap();
-            if falls.is_empty() {
-                return Ok(());
-            }
-            chunks
-                .entity_ticking_keys()
-                .iter()
-                .filter(|key| chunks.contains_key(key))
-                .filter_map(|key| falls.get(key).map(|group| (*key, group.clone())))
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &falls)
         };
         let range = self.dimension.build_range();
+        if groups.is_empty() {
+            return Ok(());
+        }
         let lids = chunks.piston_lid_obstacles(6);
         for (key, group) in groups {
             let Some(loaded) = chunks.get(&key) else {
                 continue;
             };
-            if !self.gameplay_editable(loaded)
-                || loaded.writing.strong_count() != 0
-                || !live.owns(key)
-                || !live
-                    .tick_readiness(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-            {
+            if !self.gameplay_editable(loaded) || loaded.writing.strong_count() != 0 {
                 continue;
             }
             let mut next = Vec::with_capacity(group.len());

@@ -382,13 +382,9 @@ impl Simulation {
         }
         let groups = {
             let boats = self.boats.lock().unwrap();
-            if boats.is_empty() {
-                return Ok(());
-            }
-            boats
-                .iter()
-                .filter(|(key, _)| chunks.contains_key(key) && live.owns(**key))
-                .map(|(&key, group)| (key, group.clone()))
+            chunks
+                .entity_groups(live, &boats)
+                .into_iter()
                 .collect::<HashMap<_, _>>()
         };
         if groups.is_empty() {
@@ -397,32 +393,33 @@ impl Simulation {
         // The resident map has the same write policy on native and
         // mounted levels. Donor copies additionally restrict vehicle motion.
         let shared = ground.in_place_java || !groups.keys().any(|key| chunks[key].copied);
-        let terrain = if shared {
-            chunks.take_terrain(TerrainKind::Residents, |key, loaded| {
-                loaded.editable && ground.writable_entities(key)
-            })
+        let kind = if shared {
+            TerrainKind::Residents
         } else {
-            terrain(self, chunks, live)
+            TerrainKind::Gameplay
         };
+        let terrain = chunks.take_terrain(kind, |key, loaded| {
+            if shared {
+                loaded.editable && ground.writable_entities(key)
+            } else {
+                self.gameplay_editable(loaded)
+            }
+        });
         let mut next: HashMap<ChunkPos, Vec<Boat>> = HashMap::new();
         let mut active = Vec::new();
         let mut departures = Vec::new();
         for (&key, group) in &groups {
-            if !terrain.contains_key(&key)
-                || !live
-                    .tick_readiness(key)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-            {
+            if !terrain.contains_key(&key) {
                 next.entry(key).or_default().extend_from_slice(group);
                 continue;
             }
             active.extend_from_slice(group);
         }
         active.sort_unstable_by_key(|boat| boat.id);
-        let mut riders = passengers::Riders::nearby(self, &terrain, &active);
+        let mut riders = passengers::Riders::nearby(self, &terrain, &active, live);
         let mut exposure = environment::Exposure::new(self, chunks, &terrain, ground);
         let (mut shapes, pushes) = chunks.moving_lids();
-        self.vehicle_shulkers(&terrain, &mut shapes);
+        self.vehicle_obstacles(&groups, &terrain, &mut shapes);
         let obstacles = moving::Hulls {
             groups: &groups,
             shapes: &shapes,
@@ -499,11 +496,7 @@ impl Simulation {
         }
         let (cauldrons, feedback, contacts) = exposure.publish();
         drop(_rewards);
-        if shared {
-            chunks.return_terrain(TerrainKind::Residents, terrain);
-        } else {
-            drop(terrain);
-        }
+        chunks.return_terrain(kind, terrain);
         for event in feedback {
             event.send(self, chunks);
         }

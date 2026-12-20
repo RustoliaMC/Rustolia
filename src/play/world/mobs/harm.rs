@@ -38,7 +38,7 @@ impl World {
         for b in sim.bullets.lock().unwrap().values().flatten() {
             consider(b.pose.pos, b.id, b.uuid, "minecraft:shulker_bullet");
         }
-        for f in sim.fangs.lock().unwrap().iter() {
+        for f in sim.fangs.lock().unwrap().values() {
             consider(f.pose.pos, f.id, f.uuid, "minecraft:evoker_fangs");
         }
         for group in sim.falls.lock().unwrap().values() {
@@ -292,12 +292,14 @@ impl Simulation {
             }
             "minecraft:evoker_fangs" => {
                 let mut list = self.fangs.lock().unwrap();
-                remove!(
-                    &mut *list,
-                    a,
-                    a.pose.chunk() == key && same(a.id, a.uuid),
-                    kill
-                )
+                let fang = list.get(&target.id)?;
+                if fang.pose.chunk() != key || fang.uuid != target.uuid {
+                    return None;
+                }
+                if kill {
+                    list.remove(&target.id);
+                }
+                Some(kill)
             }
             "minecraft:falling_block" => {
                 let mut groups = self.falls.lock().unwrap();

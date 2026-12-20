@@ -101,7 +101,12 @@ fn neighbors(key: ChunkPos) -> impl Iterator<Item = ChunkPos> {
 }
 
 impl Riders {
-    pub(super) fn nearby(sim: &Simulation, terrain: &Terrain, carts: &[Boat]) -> Self {
+    pub(super) fn nearby(
+        sim: &Simulation,
+        terrain: &Terrain,
+        carts: &[Boat],
+        live: &TickWorld,
+    ) -> Self {
         let mut result = Self::default();
         let keys = carts
             .iter()
@@ -112,14 +117,28 @@ impl Riders {
         if keys.is_empty() {
             return result;
         }
+        // A passenger offset can straddle the boundary. Look up its seat
+        // without recruiting dormant neighbors as new riders.
+        let seated: HashSet<_> = carts
+            .iter()
+            .flat_map(Boat::mob_seats)
+            .map(|(id, _)| *id)
+            .collect();
         let state = sim.state.lock().unwrap();
         for key in keys {
+            let ticking = live
+                .tick_readiness(key)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking);
+            if !ticking && seated.is_empty() {
+                continue;
+            }
             let Some(group) = state.by_chunk.get(&key) else {
                 continue;
             };
             let mut ids = Vec::new();
             for mob in group.iter() {
-                if mob.health <= 0.
+                if !ticking && !seated.contains(&mob.id)
+                    || mob.health <= 0.
                     || mob.brain.cart.is_none() && matches!(mob.kind, Kind::Shulker | Kind::Bat)
                 {
                     continue;

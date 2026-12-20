@@ -32,7 +32,7 @@ impl World {
         sim.fangs
             .lock()
             .unwrap()
-            .iter()
+            .values()
             .filter(|f| view.visible(f.pose.chunk()))
             .copied()
             .collect()
@@ -124,7 +124,10 @@ impl Simulation {
                 place(heading, 1.25 * f64::from(i + 1), i)?;
             }
         }
-        self.fangs.lock().unwrap().extend(cast);
+        let mut fangs = self.fangs.lock().unwrap();
+        for fang in cast {
+            fangs.insert(fang.id, fang.pose.chunk(), fang);
+        }
         Ok(())
     }
 
@@ -163,28 +166,23 @@ impl Simulation {
         }
         let _checkpoint = self.rewards.read().unwrap();
         let mut attacks = Vec::new();
-        self.fangs.lock().unwrap().retain_mut(|fang| {
-            let key = fang.pose.chunk();
-            if !chunks.contains_key(&key)
-                || !live
-                    .tick_readiness(key)
-                    .is_some_and(|status| status.status == FullChunkStatus::EntityTicking)
-            {
-                return true;
-            }
-            fang.age = fang.age.saturating_add(1);
-            fang.warmup = fang.warmup.saturating_sub(1);
-            if fang.warmup < 0 {
-                if fang.warmup == -8 {
-                    attacks.push(*fang);
+        self.fangs
+            .lock()
+            .unwrap()
+            .retain_active(chunks, live, |_, fang| {
+                fang.age = fang.age.saturating_add(1);
+                fang.warmup = fang.warmup.saturating_sub(1);
+                if fang.warmup < 0 {
+                    if fang.warmup == -8 {
+                        attacks.push(*fang);
+                    }
+                    if fang.life == 0 {
+                        return false;
+                    }
+                    fang.life -= 1;
                 }
-                if fang.life == 0 {
-                    return false;
-                }
-                fang.life -= 1;
-            }
-            true
-        });
+                true
+            });
         for fang in attacks {
             self.fang_damage(&fang, chunks, live, ground)?;
         }

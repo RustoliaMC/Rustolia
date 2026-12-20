@@ -105,7 +105,10 @@ impl Simulation {
         {
             return Err(invalid("unsupported saved evoker fangs"));
         }
-        *self.fangs.get_mut().unwrap() = fangs;
+        let index = self.fangs.get_mut().unwrap();
+        for entity in fangs {
+            index.insert(entity.id, entity.pose.chunk(), entity);
+        }
         Ok(())
     }
 }

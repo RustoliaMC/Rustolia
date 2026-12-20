@@ -239,7 +239,7 @@ impl Simulation {
         self.lightning
             .lock()
             .unwrap()
-            .iter()
+            .values()
             .find(|bolt| bolt.source.0 == id && bolt.cell.strong_count() != 0)
             .map(|bolt| (bolt.source.2.chunk(), Group::Lightning))
     }
@@ -406,7 +406,7 @@ impl Simulation {
                 );
             }
         });
-        for bolt in self.lightning.lock().unwrap().iter().filter(|bolt| {
+        for bolt in self.lightning.lock().unwrap().values().filter(|bolt| {
             query.wants(bolt.source.0, bolt.source.2) && bolt.cell.strong_count() != 0
         }) {
             let (id, uuid, pose) = bolt.source;
@@ -507,7 +507,7 @@ impl Simulation {
                 );
             }
         });
-        for fang in self.fangs.lock().unwrap().iter() {
+        for fang in self.fangs.lock().unwrap().values() {
             add(
                 fang.id,
                 fang.uuid,
@@ -538,7 +538,7 @@ impl Simulation {
                 );
             }
         });
-        for spawner in self.ominous.lock().unwrap().iter() {
+        for spawner in self.ominous.lock().unwrap().values() {
             add(
                 spawner.id,
                 spawner.uuid,
@@ -623,10 +623,11 @@ impl Simulation {
                 .get_mut(&key)
                 .and_then(|boats| discard(boats, |boat| boat.id == id))
                 .is_some(),
-            Group::Lightning => discard(&mut self.lightning.lock().unwrap(), |bolt| {
-                bolt.source.0 == id && bolt.source.2.chunk() == key
-            })
-            .is_some(),
+            Group::Lightning => {
+                let mut bolts = self.lightning.lock().unwrap();
+                bolts.get(&id).is_some_and(|b| b.source.2.chunk() == key)
+                    && bolts.remove(&id).is_some()
+            }
             Group::Shot => self
                 .shots
                 .lock()

@@ -1,6 +1,6 @@
 //! BaseSpawner runs on the chunk's owner, after living entities. Ordinary
 //! countdowns touch only the block entity. The first actual placement attempt
-//! in a tick snapshots terrain and entity bounds for this region.
+//! in a tick snapshots terrain. Only nearby entities affect placement.
 use super::*;
 use crate::chunk::Spawner;
 use crate::mobs::Target;
@@ -73,6 +73,35 @@ fn candidate(spawner: &Spawner, random: &mut impl RandomSource) -> [f64; 3] {
     ]
 }
 
+// Include a column of padding for bodies straddling the search box.
+// A custom spawn range can be much larger than the loaded area.
+pub(super) fn visit_nearby(
+    state: &State,
+    bounds: CollisionBox,
+    mut visit: impl FnMut(ChunkPos, &[Mob]),
+) {
+    let min = bounds.min.map(|v| (v.floor() as i32 >> 4) - 1);
+    let max = bounds.max.map(|v| (v.floor() as i32 >> 4) + 1);
+    let width = i64::from(max[0] - min[0] + 1);
+    let depth = i64::from(max[2] - min[2] + 1);
+    if width * depth > state.by_chunk.len() as i64 {
+        for (&key, group) in &state.by_chunk {
+            if (min[0]..=max[0]).contains(&key.x) && (min[2]..=max[2]).contains(&key.z) {
+                visit(key, group);
+            }
+        }
+    } else {
+        for x in min[0]..=max[0] {
+            for z in min[2]..=max[2] {
+                let key = ChunkPos::new(x, z);
+                if let Some(group) = state.by_chunk.get(&key) {
+                    visit(key, group);
+                }
+            }
+        }
+    }
+}
+
 struct Area<'a> {
     terrain: HashMap<ChunkPos, Arc<ChunkData>>,
     players: &'a [Target],
@@ -84,25 +113,27 @@ impl<'a> Area<'a> {
         let terrain = chunks.take_terrain(TerrainKind::Gameplay, |_, loaded| {
             sim.gameplay_editable(loaded)
         });
-        let residents: Vec<_> = {
-            let state = sim.state.lock().unwrap();
-            state
-                .by_chunk
-                .iter()
-                .filter(|(pos, _)| terrain.contains_key(pos))
-                .map(|(_, group)| group.clone())
-                .collect()
-        };
-        let mobs = residents
-            .iter()
-            .flat_map(|group| group.iter())
-            .map(|m| (m.kind, m.body(m.pose.pos)))
-            .collect();
         Self {
             terrain,
             players,
-            mobs,
+            mobs: Vec::new(),
         }
+    }
+
+    fn nearby(&mut self, sim: &Simulation, spawner: &Spawner) {
+        let range = f64::from(spawner.spawn_range).abs();
+        let bounds = CollisionBox {
+            min: spawner.pos.map(|n| f64::from(n) - range),
+            max: spawner.pos.map(|n| f64::from(n) + 1. + range),
+        };
+        self.mobs.clear();
+        let state = sim.state.lock().unwrap();
+        visit_nearby(&state, bounds, |key, group| {
+            if self.terrain.contains_key(&key) {
+                self.mobs
+                    .extend(group.iter().map(|m| (m.kind, m.body(m.pose.pos))));
+            }
+        });
     }
 
     fn full(&self, spawner: &Spawner, kind: Kind) -> bool {
@@ -141,6 +172,7 @@ impl<'a> Area<'a> {
             // No entity has been assigned to a newly placed spawner.
             return Ok(true);
         };
+        self.nearby(sim, spawner);
         let mut spawned = false;
         for _ in 0..spawner.spawn_count {
             let pos = candidate(spawner, random);

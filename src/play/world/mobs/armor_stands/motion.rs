@@ -183,25 +183,16 @@ impl Simulation {
     ) -> io::Result<()> {
         let groups: Vec<_> = {
             let all = self.stands.lock().unwrap();
-            if all.is_empty() {
-                return Ok(());
-            }
-            chunks
-                .entity_ticking_keys()
-                .iter()
-                .filter(|key| chunks.contains_key(key))
-                .filter_map(|key| Some((*key, all.get(key)?.clone())))
-                .collect()
+            chunks.entity_groups(live, &all)
         };
+        if groups.is_empty() {
+            return Ok(());
+        }
         let lids = chunks.piston_lid_obstacles(6);
         for (key, mut stands) in groups {
-            if !live.owns(key)
-                || chunks
-                    .get(&key)
-                    .is_none_or(|c| !self.gameplay_editable(c) || c.writing.strong_count() != 0)
-                || live
-                    .tick_readiness(key)
-                    .is_none_or(|s| s.status != FullChunkStatus::EntityTicking)
+            if chunks
+                .get(&key)
+                .is_none_or(|c| !self.gameplay_editable(c) || c.writing.strong_count() != 0)
             {
                 continue;
             }

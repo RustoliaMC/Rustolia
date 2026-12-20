@@ -116,10 +116,16 @@ impl Simulation {
         {
             return true;
         }
-        if self.fangs.lock().unwrap().iter().any(|e| e.uuid == uuid) {
+        if self.fangs.lock().unwrap().values().any(|e| e.uuid == uuid) {
             return true;
         }
-        if self.ominous.lock().unwrap().iter().any(|e| e.uuid == uuid) {
+        if self
+            .ominous
+            .lock()
+            .unwrap()
+            .values()
+            .any(|e| e.uuid == uuid)
+        {
             return true;
         }
         if self

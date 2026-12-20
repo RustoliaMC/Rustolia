@@ -383,14 +383,7 @@ impl Simulation {
         let mut groups = {
             let mut shots = self.shots.lock().unwrap();
             self.portals.restore_flights(&mut shots, chunks, live);
-            if shots.is_empty() {
-                return Ok(());
-            }
-            shots
-                .iter()
-                .filter(|(key, _)| chunks.contains_key(key))
-                .map(|(&key, group)| (key, group.clone()))
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &shots)
         };
         if groups.is_empty() {
             return Ok(());
@@ -423,9 +416,6 @@ impl Simulation {
         for (pos, group) in &groups {
             let pos = *pos;
             debug_assert!(live.owns(pos));
-            let ticking = live
-                .tick_readiness(pos)
-                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking);
             next.entry(pos).or_default();
             let residents = self.mob_snapshot(pos);
             let mut fixtures = self.stationary_targets(chunks, live, pos);
@@ -486,7 +476,7 @@ impl Simulation {
                             None,
                         );
                     }
-                } else if ticking {
+                } else {
                     shot.owner = if shot.kind == ProjectileKind::DragonFireball {
                         dragon.resolve(self, flight.shooter)
                     } else if shot.kind == ProjectileKind::Pearl {
@@ -1281,13 +1271,7 @@ impl Simulation {
         for (request, flight, retry) in departures {
             self.detach_flight(request, flight, retry, &mut next);
         }
-        for (pos, group) in next {
-            if group.is_empty() {
-                shots.remove(&pos);
-            } else {
-                shots.insert(pos, Arc::new(group));
-            }
-        }
+        publish_groups(&mut shots, groups.iter().map(|(pos, _)| *pos), next);
         drop(shots);
         if !trident_drops.is_empty() {
             ground.publish(trident_drops);

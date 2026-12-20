@@ -486,18 +486,14 @@ impl Ground {
             let mut state = self.state.lock().unwrap();
             // ItemEntity.makeFakeItem starts one tick short of despawning.
             // Only the owning region may retire a live chunk's visuals.
-            state
-                .visuals
-                .retain(|pos, batch| !chunks.contains_key(pos) && batch.live());
-            if state.items.is_empty() {
-                return Ok(());
+            if !state.visuals.is_empty() {
+                for &key in chunks.entity_ticking_keys().iter() {
+                    if state.visuals.contains_key(&key) && chunks.ticks_entities(live, key) {
+                        state.visuals.remove(&key);
+                    }
+                }
             }
-            state
-                .items
-                .iter()
-                .filter(|(key, _)| chunks.contains_key(key))
-                .map(|(&key, group)| (key, group.clone()))
-                .collect::<Vec<_>>()
+            chunks.entity_groups(live, &state.items)
         };
         if entries.is_empty() {
             return Ok(());
@@ -509,36 +505,29 @@ impl Ground {
         let mut changes = Vec::new();
         let mut contacts = hazard::Contacts::new(self, chunks, climate);
         let mut spills = BTreeMap::new();
-        for (pos, items) in entries {
-            debug_assert!(live.owns(pos));
-            changed.entry(pos).or_default();
-            let ticking = live
-                .tick_readiness(pos)
-                .is_some_and(|c| c.status == FullChunkStatus::EntityTicking);
+        for (_, items) in &entries {
             for source in items.iter() {
-                if ticking && climate.is_some_and(|sim| sim.above_ceiling(source.pos()[1])) {
+                if climate.is_some_and(|sim| sim.above_ceiling(source.pos()[1])) {
                     self.remove_notice(source.id(), RemovalCause::Discard);
                     changes.push((source.id(), None));
                     continue;
                 }
                 let mut item = source.clone();
-                let mut merge = false;
-                if ticking {
-                    let update = item.tick_with_lids(
-                        &settings,
-                        &self.registry,
-                        fluids,
-                        |x, y, z| self.block(chunks, x, y, z),
-                        &lids,
-                        &mut contacts,
-                    )?;
-                    if !self.can_store(chunks, item.chunk()) {
-                        // Never transfer to a location with no loaded snapshot.
-                        item = source.clone();
-                    } else {
-                        merge = update.merge_due;
-                    }
-                }
+                let update = item.tick_with_lids(
+                    &settings,
+                    &self.registry,
+                    fluids,
+                    |x, y, z| self.block(chunks, x, y, z),
+                    &lids,
+                    &mut contacts,
+                )?;
+                let merge = if self.can_store(chunks, item.chunk()) {
+                    update.merge_due
+                } else {
+                    // Never transfer to a location with no loaded snapshot.
+                    item = source.clone();
+                    false
+                };
                 self.review_despawn(source, &mut item, settings.despawn_rate)?;
                 if item.is_removed() {
                     self.remove_notice(
@@ -566,8 +555,7 @@ impl Ground {
                     }
                     // ItemEntity applies block effects before the merge
                     // pass. Only survivors detach after owner publication.
-                    if ticking
-                        && self.copied.is_none()
+                    if self.copied.is_none()
                         && let Some(sim) = climate
                         && let Some(request) = sim.item_portal(&mut item, source.pos(), chunks)
                     {
@@ -625,13 +613,11 @@ impl Ground {
         for id in merged {
             state.slices.remove(id);
         }
-        for (pos, items) in changed {
-            if items.is_empty() {
-                state.items.remove(&pos);
-            } else {
-                state.items.insert(pos, Arc::new(items));
-            }
-        }
+        mobs::publish_groups(
+            &mut state.items,
+            entries.iter().map(|(pos, _)| *pos),
+            changed,
+        );
         if let Some(sim) = climate {
             state.detach_ground(sim, departures);
         }
