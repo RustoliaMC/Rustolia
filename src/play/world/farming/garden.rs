@@ -304,12 +304,19 @@ pub(super) fn orphan(patch: &Patch<'_>, pos: Pos, s: &BlockState) -> bool {
             .is_some_and(|other| s.name() != other.name() || upper(s) == upper(&other))
 }
 
+pub(super) fn replaceable_pair(s: &BlockState) -> bool {
+    *s.name() == TALL || *s.name() == LARGE || *s.name() == aquatic::TALL
+}
+
 fn paired(s: &BlockState) -> bool {
-    *s.name() == dripleaf::SMALL || double(&s.name().to_string_lossy()) || pitcher::paired(s)
+    *s.name() == aquatic::TALL
+        || *s.name() == dripleaf::SMALL
+        || double(&s.name().to_string_lossy())
+        || pitcher::paired(s)
 }
 
 pub(super) fn empty(old: &BlockState) -> BlockState {
-    if old.property("waterlogged").is_some_and(|v| *v == "true") {
+    if *old.name() == aquatic::TALL || old.property("waterlogged").is_some_and(|v| *v == "true") {
         BlockState::new("minecraft:water").with_property("level", "0")
     } else {
         BlockState::new("minecraft:air")
@@ -365,7 +372,7 @@ fn pair(patch: &mut Patch<'_>, pos: Pos, id: &str, hand: bool) -> io::Result<boo
         return Ok(false);
     };
     if !patch.registry.is_air(&old)
-        && (!plant::replaceable(patch.registry, &old)
+        && (!can_replace_block(patch.registry, &old, id)
             || !hand
                 && patch
                     .registry
@@ -397,7 +404,7 @@ pub(super) fn place(
             && amount(&old) < 4;
         let multiple = multiface::matches(id);
         let stack = stack || (multiple && *old.name() == id && multiface::vacant(&old));
-        if !stack && (*old.name() == id || !plant::replaceable(patch.registry, &old)) {
+        if !stack && (*old.name() == id || !can_replace_block(patch.registry, &old, id)) {
             continue;
         }
         if matches!(id, dripleaf::SMALL | dripleaf::BIG) {

@@ -4353,6 +4353,20 @@ final class LiveApiProbe {
         int editX = EDIT.getX(), editY = EDIT.getY(), editZ = EDIT.getZ();
         var editLocation = new Location(world, editX, editY, editZ);
         CompletableFuture.runAsync(() -> {
+            var chest = player.getEnderChest();
+            var contents = chest.getContents();
+            var iterator = chest.iterator();
+            for (var item : contents) {
+                if (!iterator.hasNext() || !java.util.Objects.equals(item, iterator.next())) {
+                    throw new AssertionError("Ender chest iterator disagrees with its contents");
+                }
+            }
+            if (iterator.hasNext() || chest.iterator(-1).nextIndex() != contents.length) {
+                throw new AssertionError("Unexpected ender chest iterator bounds");
+            }
+            expectFailure(IllegalStateException.class, () -> chest.setItem(0, null));
+        }).join();
+        CompletableFuture.runAsync(() -> {
             expectFailure(IllegalStateException.class, () -> world.getHighestBlockYAt(editX, editZ));
             expectFailure(IllegalStateException.class, () -> world.getHighestBlockAt(editLocation));
         }).join();
@@ -4363,6 +4377,18 @@ final class LiveApiProbe {
             || world.getHighestBlockAt(editLocation).getType() != Material.GRASS_BLOCK) {
             throw new AssertionError("Unexpected highest block in the flat world");
         }
+        var surface = org.bukkit.HeightMap.WORLD_SURFACE;
+        var motion = org.bukkit.HeightMap.MOTION_BLOCKING_NO_LEAVES;
+        if (world.getHighestBlockYAt(editX, editZ, motion) != editY
+            || world.getHighestBlockYAt(editLocation, motion) != editY
+            || world.getHighestBlockAt(editX, editZ, surface).getType() != Material.GRASS_BLOCK
+            || world.getHighestBlockAt(editLocation, surface).getType() != Material.GRASS_BLOCK) {
+            throw new AssertionError("Unexpected block from explicit heightmaps");
+        }
+        expectFailure(IllegalArgumentException.class, () -> world.getHighestBlockYAt(editX, editZ, null));
+        expectFailure(IllegalArgumentException.class, () -> world.getHighestBlockYAt(editLocation, null));
+        expectFailure(IllegalArgumentException.class, () -> world.getHighestBlockAt(editX, editZ, null));
+        expectFailure(IllegalArgumentException.class, () -> world.getHighestBlockAt(editLocation, null));
         int offOwner = CompletableFuture.supplyAsync(() -> api.blockSet(dimension, editX, editY, editZ, state)).join();
         CompletableFuture.runAsync(() -> expectFailure(IllegalStateException.class,
             () -> world.getBlockAt(editX, editY, editZ).setType(Material.OAK_LOG, false))).join();

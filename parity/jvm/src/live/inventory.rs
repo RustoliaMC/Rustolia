@@ -1,7 +1,10 @@
 //! A value-only player status and bounded, request-local stack bytes. The
 //! game retains ownership of each slot. No Java object aliases the inventory.
 use crate::plugins::{ffi, live_access};
+use rustolia::play::EnderSnapshot;
 use std::cell::RefCell;
+
+use super::LiveAccess;
 
 #[repr(C)]
 #[derive(Default)]
@@ -183,24 +186,39 @@ pub extern "C" fn rustolia_live_ender_get(id: i32) -> i32 {
         REPLY.with_borrow_mut(Vec::clear);
         let live = live_access()?;
         let view = live.players.ender_chest(id)?;
-        let mut bytes = view.revision.to_be_bytes().to_vec();
-        bytes.push(view.slots.len() as u8);
-        bytes.push(u8::from(view.position.is_some()));
-        if let Some(pos) = view.position {
-            for coordinate in pos {
-                bytes.extend(coordinate.to_be_bytes());
-            }
-        }
-        for slot in &view.slots {
-            rustolia::menu::write_stack(&mut bytes, &live.registry, slot.as_ref()).ok()?;
-            if bytes.len() > LIMIT {
-                return None;
-            }
-        }
-        let length = bytes.len() as i32;
-        REPLY.set(bytes);
-        Some(length)
+        encode_ender_view(&live, view)
     })
+}
+
+// SAFETY: this library owns this symbol with this C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_ender_read(id: i32) -> i32 {
+    ffi(|| {
+        REPLY.with_borrow_mut(Vec::clear);
+        let live = live_access()?;
+        let view = live.players.ender_chest_snapshot(id)?;
+        encode_ender_view(&live, view)
+    })
+}
+
+fn encode_ender_view(live: &LiveAccess, view: EnderSnapshot) -> Option<i32> {
+    let mut bytes = view.revision.to_be_bytes().to_vec();
+    bytes.push(view.slots.len() as u8);
+    bytes.push(u8::from(view.position.is_some()));
+    if let Some(pos) = view.position {
+        for coordinate in pos {
+            bytes.extend(coordinate.to_be_bytes());
+        }
+    }
+    for slot in &view.slots {
+        rustolia::menu::write_stack(&mut bytes, &live.registry, slot.as_ref()).ok()?;
+        if bytes.len() > LIMIT {
+            return None;
+        }
+    }
+    let length = bytes.len() as i32;
+    REPLY.set(bytes);
+    Some(length)
 }
 
 /// Apply the detached CraftInventory's changes only if the whole batch is

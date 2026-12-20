@@ -1,6 +1,13 @@
 //! Live world operations resolve the destination in the active Rust session.
 
-use rustolia::{auxiliary::EntityPose, play::PluginBlockError, properties::Difficulty};
+use rustolia::{
+    auxiliary::EntityPose,
+    chunk::ChunkData,
+    chunk_wire::ChunkIds,
+    play::PluginBlockError,
+    properties::Difficulty,
+    worldgen_core::heightmap::{HeightmapType, Opacity},
+};
 
 use PluginBlockError::{Unavailable, WrongOwner};
 
@@ -120,15 +127,60 @@ pub(crate) fn item_position(dimension: i32, id: i32) -> Option<[f64; 3]> {
         .plugin_item_position(id)
 }
 
-pub(crate) fn highest_block_y(dimension: i32, x: i32, z: i32) -> Result<i32, PluginBlockError> {
+pub(crate) fn highest_block_y(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    heightmap: i32,
+) -> Result<i32, PluginBlockError> {
+    let kind = match heightmap {
+        0 => HeightmapType::WorldSurface,
+        1 => HeightmapType::OceanFloor,
+        2 => HeightmapType::MotionBlocking,
+        3 => HeightmapType::MotionBlockingNoLeaves,
+        _ => return Err(Unavailable),
+    };
     let live = crate::plugins::live_access().ok_or(Unavailable)?;
     let world = live.dimension(dimension).ok_or(Unavailable)?;
     let key = ticket_position(x >> 4, z >> 4).ok_or(Unavailable)?;
-    column_height(
-        world.plugin_highest_block_y(x, z),
-        world.dimension().build_range().start,
-        || world.is_chunk_loaded(key.x, key.z),
-    )
+    let range = world.dimension().build_range();
+    world
+        .guard_chunk(key, "Cannot read plugin height async")
+        .map_err(|_| WrongOwner)?;
+    let scheduler = world.scheduler();
+    if !scheduler.owns(key) || scheduler.in_shutdown_region() {
+        return Err(WrongOwner);
+    }
+    let result = world
+        .owned_chunk(key)
+        .ok_or(Unavailable)
+        .map(|chunk| highest_in_column(&chunk, x, z, range.clone(), kind, live.registry.as_ref()));
+    column_height(result, range.start, || world.is_chunk_loaded(key.x, key.z))
+}
+
+fn highest_in_column(
+    chunk: &ChunkData,
+    x: i32,
+    z: i32,
+    range: std::ops::Range<i32>,
+    kind: HeightmapType,
+    ids: &impl ChunkIds,
+) -> i32 {
+    let min_y = range.start;
+    range
+        .rev()
+        .find(|&y| {
+            chunk.block(x, y, z).is_some_and(|state| {
+                Opacity {
+                    non_air: !ids.is_air(state),
+                    fluid: ids.has_fluid(state),
+                    blocks_motion: ids.blocks_motion(state),
+                    blocks_motion_no_leaves: ids.blocks_motion_no_leaves(state),
+                }
+                .matches(kind)
+            })
+        })
+        .unwrap_or(min_y - 1)
 }
 
 fn column_height(
@@ -544,6 +596,58 @@ mod tests {
         assert_eq!(default_biome(Overworld), "minecraft:plains");
         assert_eq!(default_biome(Nether), "minecraft:nether_wastes");
         assert_eq!(default_biome(End), "minecraft:the_end");
+    }
+
+    #[test]
+    #[ignore = "requires a vanilla registry snapshot"]
+    fn highest_block_y_uses_vanilla_heightmap_predicates() {
+        use HeightmapType::*;
+        use rustolia::{chunk::BlockState, region::ChunkPos, registry::RegistrySnapshot};
+
+        let registry = RegistrySnapshot::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT),
+        )
+        .unwrap();
+        let pos = ChunkPos::new(-1, 0);
+        let mut chunk = ChunkData::new_flat(pos, -4, 24, &[], "minecraft:plains").unwrap();
+        for (y, block) in [
+            (10, "stone"),
+            (20, "water"),
+            (30, "oak_leaves"),
+            (40, "torch"),
+        ] {
+            chunk
+                .set_block(-1, y, 7, BlockState::new(format!("minecraft:{block}")))
+                .unwrap();
+        }
+        for (kind, expected) in [
+            (WorldSurface, 40),
+            (OceanFloor, 30),
+            (MotionBlocking, 30),
+            (MotionBlockingNoLeaves, 20),
+        ] {
+            assert_eq!(
+                highest_in_column(&chunk, -1, 7, -64..320, kind, &registry),
+                expected
+            );
+            assert_eq!(
+                highest_in_column(&chunk, -2, 7, -64..320, kind, &registry),
+                -65
+            );
+        }
+        chunk
+            .set_block(-1, 30, 7, BlockState::new("minecraft:cave_air"))
+            .unwrap();
+        assert_eq!(
+            highest_in_column(&chunk, -1, 7, -64..320, OceanFloor, &registry),
+            10
+        );
+        assert_eq!(
+            highest_in_column(&chunk, -1, 7, -64..320, MotionBlocking, &registry),
+            20
+        );
     }
 
     #[test]

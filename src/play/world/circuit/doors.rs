@@ -5,7 +5,7 @@ use super::*;
 pub(in crate::play::world) struct DoorEdit {
     pub(in crate::play::world) pos: Pos,
     pub(in crate::play::world) previous: BlockState,
-    state: BlockState,
+    pub(in crate::play::world) state: BlockState,
     revision: u64,
 }
 
@@ -49,6 +49,40 @@ impl DoorEdit {
     }
 }
 
+/// Test both cells with the same item context in the preview and the
+/// transaction. The signal solver checks the base replaceable flag, so
+/// expose a replaceable override (such as a sculk vein) as empty space.
+fn place_halves(
+    view: &Signals<'_>,
+    pos: Pos,
+    item: &str,
+    yaw: f32,
+    hit: [f64; 2],
+) -> Option<[u32; 2]> {
+    let read = |at| {
+        let id = (view.read)(at)?;
+        if at == pos || at == crate::redstone::offset(pos, 1) {
+            if !farming::can_replace_id(view.registry, id, item) {
+                return None;
+            }
+            if !view.registry.block_metadata(id)?.replaceable {
+                return view.registry.default_block_state("minecraft:air");
+            }
+        }
+        Some(id)
+    };
+    door::placement(
+        &Signals {
+            read: &read,
+            ..*view
+        },
+        pos,
+        item,
+        yaw,
+        hit,
+    )
+}
+
 impl World {
     pub(in crate::play) fn door_placement(
         &self,
@@ -66,7 +100,7 @@ impl World {
             power.registry.block_id(&view.block(p)?)
         };
         let analog = |p| view.chunk(chunk(p))?.comparator_output(p).ok();
-        let [lower, _] = door::placement(&power.signals(&read, &analog), pos, item, yaw, hit)?;
+        let [lower, _] = place_halves(&power.signals(&read, &analog), pos, item, yaw, hit)?;
         Some(power.state(lower))
     }
 }
@@ -120,7 +154,7 @@ impl Simulation {
         let (other, state) = if kind(&new.name().to_string_lossy()) == Kind::Door {
             let placement = placement?;
             let (yaw, hit) = placement.door?;
-            let [lower, upper] = door::placement(&view, pos, &placement.item.id, yaw, hit)?;
+            let [lower, upper] = place_halves(&view, pos, &placement.item.id, yaw, hit)?;
             if lower != self.registry.block_id(new)? {
                 return None;
             }

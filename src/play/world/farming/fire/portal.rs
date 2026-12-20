@@ -154,6 +154,7 @@ pub(in crate::play::world::farming) fn publish(
     let mut publication = watchers::Publication::known_shape(edits.len());
     for edit in edits {
         let loaded = chunks.get_mut(&cell(edit.pos)).unwrap();
+        loaded.farm.leaves.known_portal();
         publication.push(loaded, edit.pos, &edit.old, &edit.new, false, edit.revision);
     }
     publication.finish();

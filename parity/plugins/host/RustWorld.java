@@ -525,18 +525,21 @@ final class RustWorld {
             case "spawnFallingBlock" -> spawnFallingBlock((Location) args[0], args);
             case "getHighestBlockYAt", "getHighestBlockAt" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
-                int x, z;
-                if (args.length == 1) {
+                int x, z, mapIndex;
+                if (args[0] instanceof Integer blockX) {
+                    x = blockX;
+                    z = (int) args[1];
+                    mapIndex = 2;
+                } else {
                     var at = worldLocation((Location) args[0]);
                     x = at.getBlockX();
                     z = at.getBlockZ();
-                } else if (args.length == 2 && args[0] instanceof Integer blockX) {
-                    x = blockX;
-                    z = (int) args[1];
-                } else {
-                    throw new UnsupportedOperationException(method.toString());
+                    mapIndex = 1;
                 }
-                int y = api.highestBlockY(dimension, x, z);
+                var heightMap = args.length > mapIndex ? (org.bukkit.HeightMap) args[mapIndex]
+                    : org.bukkit.HeightMap.WORLD_SURFACE;
+                Preconditions.checkArgument(heightMap != null, "HeightMap cannot be null");
+                int y = api.highestBlockY(dimension, x, z, heightMap);
                 if (y == RustApiBridge.HEIGHT_WRONG_OWNER) {
                     throw new IllegalStateException("Surface lookup requires the region owner");
                 }

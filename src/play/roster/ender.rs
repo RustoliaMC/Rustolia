@@ -206,6 +206,21 @@ impl PlayerEntities {
         (!state.sealed).then(|| state.snapshot())
     }
 
+    /// Read the visible prefix of an active login from any thread.
+    pub fn ender_chest_snapshot(&self, id: i32) -> Option<EnderSnapshot> {
+        let access = {
+            let peers = self.peers.upgrade()?;
+            let peers = peers.lock().ok()?;
+            let peer = self.peer(&peers, id)?;
+            if peer.entity.is_retired() {
+                return None;
+            }
+            peer.ender.clone()?
+        };
+        let state = access.chest.0.lock().ok()?;
+        (!state.sealed).then(|| state.snapshot())
+    }
+
     /// Apply one full visible edit atomically. Rejected edits leave every
     /// slot untouched, including any rows outside the current permission.
     pub fn update_ender_chest(&self, id: i32, revision: u64, slots: &[Option<Item>]) -> bool {
@@ -227,6 +242,44 @@ impl PlayerEntities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a vanilla registry snapshot"]
+    fn off_owner_snapshot_reads_visible_slots_of_active_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut world, executor) = World::open(dir.path(), TickRate::new(200.).unwrap()).unwrap();
+        world.registry = Some(Arc::new(
+            RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT).unwrap(),
+        ));
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "Chest".into(),
+            id: [4; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile).unwrap().unwrap();
+        let mut slots = vec![None; 27];
+        slots[0] = Some(Item::new("diamond", 3).unwrap());
+        slots[9] = Some(Item::new("diamond", 4).unwrap());
+        let chest = EnderChest::new(slots);
+        chest.0.lock().unwrap().visible = 9;
+        slot.attach_ender(&world, &chest);
+        let id = slot.id;
+        let players = roster.entities();
+
+        let snapshot = players.ender_chest_snapshot(id).unwrap();
+        assert_eq!(snapshot.slots.len(), 9);
+        assert_eq!(snapshot.slots[0], Some(Item::new("diamond", 3).unwrap()));
+        assert!(players.ender_chest(id).is_none());
+        assert!(!players.update_ender_chest(id, snapshot.revision, &[const { None }; 9]));
+        assert_eq!(players.ender_chest_snapshot(id), Some(snapshot));
+
+        chest.seal();
+        assert!(players.ender_chest_snapshot(id).is_none());
+        drop(slot);
+        assert!(players.ender_chest_snapshot(id).is_none());
+        executor.shutdown().unwrap();
+    }
 
     #[test]
     #[ignore = "requires a vanilla registry snapshot"]

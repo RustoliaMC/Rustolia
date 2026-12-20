@@ -65,9 +65,11 @@ pub(in crate::play) mod bubble;
 pub(super) mod frogspawn;
 pub(in crate::play) mod lily;
 mod plant;
+mod portal;
 pub(super) mod raid_door;
 pub(in crate::play) mod turtle;
-pub(super) use plant::enderman_placement;
+pub(in crate::play) use plant::can_replace_block;
+pub(super) use plant::{can_replace_id, enderman_placement};
 pub(in crate::play) mod pointed;
 pub(super) mod precipitation;
 mod saplings;
@@ -117,7 +119,11 @@ pub(super) fn flush_scheduled(
             let Some(state) = patch.block(pos) else {
                 continue;
             };
-            if *state.name() == pointed::ID {
+            if *state.name() == portal::ID {
+                portal::collapse(&mut patch, pos)?;
+            } else if garden::replaceable_pair(&state) && garden::orphan(&patch, pos, &state) {
+                patch.set(pos, garden::empty(&state))?;
+            } else if *state.name() == pointed::ID {
                 pointed::refresh(&mut patch, pos, &state)?;
             } else if crate::chunk::Campfire::block(&state) {
                 // CampfireBlock.updateShape only checks the block directly below.
@@ -408,6 +414,7 @@ impl Batch {
             let mut portal = watchers::Publication::known_shape(interior.len());
             for edit in interior {
                 let loaded = chunks.get_mut(&cell(edit.pos)).unwrap();
+                loaded.farm.leaves.known_portal();
                 portal.push(loaded, edit.pos, &edit.old, &edit.new, false, edit.revision);
             }
             portal.finish();

@@ -69,7 +69,6 @@ pub(super) fn placement(
     for pos in [against, adjacent] {
         let target = session.view.block(pos)?;
         let id = registry.block_id(&target)?;
-        let meta = registry.block_metadata(id)?;
         let old = registry.block_state(id)?;
         if cake::candle(item) && !secondary && old.name == item {
             let count = target
@@ -95,20 +94,11 @@ pub(super) fn placement(
             if pos == against && !can_fill {
                 continue;
             }
-        } else {
-            let replaceable = if old.name == "minecraft:snow" {
-                old.pairs().any(|pair| pair == ("layers", "1"))
-            } else {
-                meta.is_air || meta.replaceable
-            };
-            if !replaceable || meta.has_block_entity {
-                continue;
-            }
+        } else if !can_replace_block(registry, &target, item) {
+            continue;
         }
 
-        // Placement checks Fluids.WATER specifically. A flowing
-        // water cell is replaceable but cannot waterlog the new half block.
-        let wet = !merge && registry.fluid_state(meta.fluid_state)?.name == "minecraft:water";
+        let wet = !merge && placing::wet(registry, &target);
         let y = hit_y - f64::from(pos[1] - against[1]);
         let state = if item == "minecraft:powder_snow_bucket" {
             BlockState::new("minecraft:powder_snow")

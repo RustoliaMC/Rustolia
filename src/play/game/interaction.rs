@@ -1,5 +1,6 @@
 use super::*;
 use crate::redstone::{self, Kind};
+use world::farming::can_replace_block;
 
 mod anchor;
 mod bookshelf;
@@ -19,6 +20,8 @@ mod jukebox;
 mod lectern;
 mod placing;
 mod pot;
+#[cfg(test)]
+mod replacement_tests;
 mod shaped;
 mod signs;
 mod special;
@@ -64,20 +67,23 @@ impl Player {
         &self,
         session: &Session<'_>,
         pos: [i32; 3],
-        hand: u32,
+        item: &Item,
         face: usize,
+        replace_clicked: bool,
+        target: &BlockState,
     ) -> Option<BlockState> {
         let registry = session.registry;
-        let item = match hand {
-            0 => self.inventory[self.selected].as_ref()?,
-            1 => self.inventory[40].as_ref()?,
-            _ => return None,
+        let wet = || placing::wet(registry, target);
+        // Only a placement against a support promotes its face in the
+        // nearest-direction search. Axis and hit rules still use the hit face.
+        let support_face = if replace_clicked {
+            redstone::placement::nearest(self.pose.rotation)[0] ^ 1
+        } else {
+            face
         };
         let kind = redstone::kind(&item.id);
         if crate::chunk::Campfire::named(&item.id) {
-            let old = session.view.block(pos)?;
-            let fluid = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?;
-            let wet = fluid.name == "minecraft:water";
+            let wet = wet();
             let [x, y, z] = pos;
             let hay = session
                 .view
@@ -139,7 +145,15 @@ impl Player {
             return None;
         }
         if placing::handles(&item.id) {
-            return placing::placement(session, item, pos, face, self.pose.rotation);
+            return placing::placement(
+                session,
+                item,
+                pos,
+                face,
+                self.pose.rotation,
+                replace_clicked,
+                wet(),
+            );
         }
         // Item use, cooldown and stack limits stay on the held stack.
         // Only reject components that would require unsupported block data.
@@ -181,8 +195,7 @@ impl Player {
             && !block_data
             && (!session.world.copied() || session.world.in_place_java())
         {
-            let old = session.view.block(pos)?;
-            let fluid = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?;
+            let fluid = registry.fluid_state(registry.chunk_metadata(target)?.fluid_state)?;
             let wet = fluid.name == "minecraft:water"
                 || fluid.name == "minecraft:flowing_water"
                     && fluid.pairs().any(|(k, v)| k == "level" && v == "8");
@@ -195,13 +208,11 @@ impl Player {
             if (session.world.copied() && !session.world.in_place_java()) || block_data {
                 return None;
             }
-            let old = session.view.block(pos)?;
-            let fluid = registry.fluid_state(registry.chunk_metadata(&old)?.fluid_state)?;
             let heading = ((self.pose.rotation[0] / 90. + 0.5).floor() as i32 & 3) as usize;
             let state = BlockState::new(item.id.as_str())
                 .with_property("facing", ["north", "east", "south", "west"][heading])
                 .with_property("hydration", "0")
-                .with_property("waterlogged", (fluid.name == "minecraft:water").to_string());
+                .with_property("waterlogged", wet().to_string());
             registry.block_id(&state)?;
             return Some(state);
         }
@@ -226,7 +237,7 @@ impl Player {
             return Some(state);
         }
         if kind == Kind::Sensor && !block_data {
-            let water = *session.view.block(pos)?.name() == "minecraft:water";
+            let water = wet();
             let mut state = BlockState::new(item.id.as_str())
                 .with_property("waterlogged", if water { "true" } else { "false" })
                 .with_property("sculk_sensor_phase", "inactive")
@@ -243,7 +254,7 @@ impl Player {
         }
         if item.id == crate::chunk::pot::ID {
             let dir = (self.pose.rotation[0] / 90. + 0.5).floor() as i32 & 3;
-            let water = *session.view.block(pos)?.name() == "minecraft:water";
+            let water = wet();
             let state = BlockState::new(crate::chunk::pot::ID)
                 .with_property("facing", ["south", "west", "north", "east"][dir as usize])
                 .with_property("waterlogged", if water { "true" } else { "false" })
@@ -266,7 +277,7 @@ impl Player {
             return Some(redstone::placement::observer(self.pose.rotation));
         }
         if kind == Kind::Torch {
-            let state = redstone::placement::torch(pos, face, self.pose.rotation, |p| {
+            let state = redstone::placement::torch(pos, support_face, self.pose.rotation, |p| {
                 session
                     .view
                     .block(p)
@@ -295,14 +306,19 @@ impl Player {
             );
         }
         if matches!(kind, Kind::Lever | Kind::Button(_)) {
-            let state =
-                redstone::placement::control(&item.id, pos, face, self.pose.rotation, |p| {
+            let state = redstone::placement::control(
+                &item.id,
+                pos,
+                support_face,
+                self.pose.rotation,
+                |p| {
                     session
                         .view
                         .block(p)
                         .and_then(|s| registry.chunk_metadata(&s))
                         .map_or(0, |s| s.sturdy_faces)
-                })?;
+                },
+            )?;
             registry.block_id(&state)?;
             return Some(state);
         }
@@ -310,11 +326,7 @@ impl Player {
             && (!session.world.copied() || session.world.in_place_java())
         {
             let heading = (self.pose.rotation[0] * 4. / 360. + 0.5).floor() as i32 & 3;
-            let old = session.view.block(pos)?;
-            let wet = registry
-                .fluid_state(registry.chunk_metadata(&old)?.fluid_state)?
-                .name
-                == "minecraft:water";
+            let wet = wet();
             let state = BlockState::new(item.id.as_str())
                 .with_property(
                     "facing",
@@ -368,7 +380,7 @@ impl Player {
                 || !session
                     .view
                     .block(bed.head)
-                    .is_some_and(|s| registry.is_air(&s))
+                    .is_some_and(|s| can_replace_block(registry, &s, &item.id))
             {
                 return None;
             }
@@ -382,10 +394,7 @@ impl Player {
                 self.pose.rotation[0],
                 FACES[face],
                 self.motion.shift,
-                session
-                    .view
-                    .block(pos)
-                    .is_some_and(|v| *v.name() == "minecraft:water"),
+                wet(),
                 |p| session.view.block(p),
             );
             registry.block_id(&state)?;
@@ -458,7 +467,7 @@ impl Player {
             let state = if item.id == "minecraft:end_portal_frame" {
                 oriented.with_property("eye", "false")
             } else if item.id == "minecraft:ender_chest" {
-                oriented.with_property("waterlogged", "false")
+                oriented.with_property("waterlogged", wet().to_string())
             } else if item.id == crate::chunk::SHELF {
                 crate::chunk::Shelf::default().state(facing)
             } else if item.id == crate::chunk::LECTERN {
@@ -759,18 +768,7 @@ impl Player {
             return Ok(false);
         }
         let shaped = sign || banner || shaped::supports(&item.id);
-        let (pos, target, state) = if turtle_egg
-            && !self.motion.shift
-            && let Some((at, old)) = [against, pos].into_iter().find_map(|at| {
-                let state = session.view.block(at)?;
-                (*state.name() == world::farming::turtle::EGGS
-                    && world::farming::turtle::count(&state) < 4)
-                    .then_some((at, state))
-            }) {
-            let count = world::farming::turtle::count(&old) + 1;
-            let state = old.clone().with_property("eggs", count.to_string());
-            (at, old, state)
-        } else if shaped {
+        let (pos, target, state) = if shaped {
             if self.dead() || self.has_transient_items() {
                 return Ok(false);
             }
@@ -790,26 +788,21 @@ impl Player {
             };
             placement
         } else {
-            let Some(state) = self.placeable(session, pos, hand, face) else {
+            let Some((pos, target)) =
+                placing::target(session, against, pos, &item.id, self.motion.shift)
+            else {
                 return Ok(false);
             };
-            let Some(target) = session.view.block(pos) else {
-                return Ok(false);
+            let state = if turtle_egg && *target.name() == world::farming::turtle::EGGS {
+                let count = world::farming::turtle::count(&target) + 1;
+                target.clone().with_property("eggs", count.to_string())
+            } else {
+                let Some(state) = self.placeable(session, pos, item, face, pos == against, &target)
+                else {
+                    return Ok(false);
+                };
+                state
             };
-            if !session.registry.is_air(&target)
-                && !(*target.name() == "minecraft:water"
-                    && (pot
-                        || conduit
-                        || sensor
-                        || crate::chunk::Campfire::block(&state)
-                        || *state.name() == world::farming::DRIED_GHAST
-                        || *state.name() == "minecraft:chest"
-                        || world::farming::gravity::powder(&state)
-                        || (placing::handles(&item.id)
-                            && state.property("waterlogged").is_some_and(|v| *v == "true"))))
-            {
-                return Ok(false);
-            }
             (pos, target, state)
         };
         if !self.in_reach(pos) {
@@ -1072,8 +1065,7 @@ impl Player {
             return Ok(());
         }
         let allowed = !self.waiting && self.abilities.mode.may_build();
-        // UseItemOn names the clicked block. The placement candidate is its
-        // neighbor, which can be in reach even when the clicked block is not.
+        // UseItemOn validates the clicked block before resolving placement.
         let clicked = match action {
             Action::Place(hand, face) if hand <= 1 => {
                 let against = std::array::from_fn(|i| pos[i] - FACES[face][i]);

@@ -85,7 +85,8 @@ pub(super) fn plant(
         return Ok(None);
     };
     // A replaceable clicked block fixes the target even if survival fails.
-    let can_replace = |s: &BlockState| replaceable(registry, s) && *s.name() != item.id.as_str();
+    let can_replace =
+        |s: &BlockState| can_replace_block(registry, s, &item.id) && *s.name() != item.id.as_str();
     let pos = if can_replace(state) {
         against
     } else {
@@ -182,22 +183,40 @@ pub(super) fn bamboo_placement(patch: &Patch<'_>, pos: Pos) -> Option<BlockState
     Some(bamboo::stalk(age, "none", 0))
 }
 
-pub(super) fn replaceable(registry: &RegistrySnapshot, state: &BlockState) -> bool {
-    let Some(meta) = registry.chunk_metadata(state) else {
+/// BlockPlaceContext checks the clicked cell first. Item-specific stacking
+/// (snow layers, candles, slabs and additional faces) is handled separately.
+pub(in crate::play) fn can_replace_block(
+    registry: &RegistrySnapshot,
+    state: &BlockState,
+    held: &str,
+) -> bool {
+    registry
+        .block_id(state)
+        .is_some_and(|id| can_replace_id(registry, id, held))
+}
+
+pub(in crate::play::world) fn can_replace_id(
+    registry: &RegistrySnapshot,
+    id: u32,
+    held: &str,
+) -> bool {
+    let (Some(meta), Some(state)) = (registry.block_metadata(id), registry.block_state(id)) else {
         return false;
     };
     if meta.has_block_entity {
         return false;
     }
-    match state.name().to_string_lossy().as_str() {
-        "minecraft:snow" => state.property("layers").is_none_or(|n| *n == "1"),
-        "minecraft:vine" => ["up", "north", "south", "west", "east"]
-            .iter()
-            .any(|k| state.property(k).is_none_or(|v| *v != "true")),
-        "minecraft:sculk_vein" | "minecraft:glow_lichen" | "minecraft:resin_clump" => true, // MultifaceBlock
-        "minecraft:scaffolding" | "minecraft:pitcher_crop" => false,
-        _ => meta.replaceable || meta.is_air,
+    match state.name.as_str() {
+        "minecraft:snow" => state.pairs().any(|p| p == ("layers", "1")),
+        "minecraft:light" => held != "minecraft:light",
+        // MultifaceBlock overrides the base flag for sculk veins.
+        "minecraft:sculk_vein" => true,
+        _ => meta.is_air || meta.replaceable,
     }
+}
+
+pub(super) fn replaceable(registry: &RegistrySnapshot, state: &BlockState) -> bool {
+    can_replace_block(registry, state, "")
 }
 
 pub(super) fn survives(

@@ -818,6 +818,7 @@ abstract class LiveHost {
             if (failure.get() != error) failure.get().addSuppressed(error);
         }
         if (failure.get() != null) throw failure.get();
-        if (status != 0 || owns(2, 2)) throw new IllegalStateException("Live server did not retire cleanly");
+        if (status != 0) throw new IllegalStateException("Native live session failed with status " + status);
+        if (owns(2, 2)) throw new IllegalStateException("Live world ownership survived shutdown");
     }
 }

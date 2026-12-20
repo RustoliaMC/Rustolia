@@ -1054,26 +1054,32 @@ pub extern "C" fn rustolia_live_run_debug(
         } else {
             -1
         };
-        // Quit callbacks complete on their normal owners. Disable plugins
-        // after all workers join, before releasing published chunks or
-        // writing the final world checkpoint.
-        let mut finished = true;
-        let shutdown = server
-            .shutdown_with(|| {
-                drop(gameplay_events);
-                if let Some(finish) = finish
-                    && registration.is_some()
-                {
-                    finished = regions::finish_plugins(finish) == 0;
-                }
-            })
-            .inspect_err(|err| eprintln!("Live server shutdown failed: {err}"));
+        // Keep the registration and callbacks live through the socket
+        // shutdown and worker joins. Session disconnects are handled by
+        // the network service while player quit and save hooks can run.
+        let mut finish_status = 0;
+        let shutdown = server.shutdown_with(|| {
+            drop(gameplay_events);
+            if let Some(finish) = finish
+                && registration.is_some()
+            {
+                finish_status = regions::finish_plugins(finish);
+            }
+        });
         drop(registration);
-        shutdown.ok()?;
-        if !finished {
+        if let Err(error) = shutdown {
+            eprintln!("Live server shutdown failed: {error}");
             return None;
         }
-        (!failed.load(Ordering::Relaxed)).then_some(status)
+        if finish_status != 0 {
+            eprintln!("Live plugin disable callback failed with status {finish_status}");
+            return None;
+        }
+        if failed.load(Ordering::Relaxed) {
+            eprintln!("Live event callback failed before shutdown completed");
+            return None;
+        }
+        Some(status)
     })
 }
 

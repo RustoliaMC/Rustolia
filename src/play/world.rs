@@ -1565,14 +1565,56 @@ struct PreparedEdit {
 enum Partner {
     Chest(double_chest::PartnerEdit),
     Bed(bed_pair::PartnerEdit),
+    BedHead(circuit::DoorEdit, Option<(Box<ChunkData>, Arc<()>)>),
     Piston(bed_pair::PartnerEdit),
     Door(circuit::DoorEdit),
     Plant(circuit::DoorEdit),
 }
 impl Partner {
+    /// Recheck both replaceable cells on the owner. A head across a seam
+    /// needs its own write token and participates in the same save receipt.
+    fn place_bed(
+        chunks: &mut Chunks,
+        edited: &mut ChunkData,
+        bed: crate::chunk::Bed,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Option<Self>> {
+        if bed.occupied {
+            return Ok(None);
+        }
+        for at @ [x, y, z] in [bed.foot, bed.head] {
+            let Some(loaded) = chunks.get(&ChunkPos::new(x >> 4, z >> 4)) else {
+                return Ok(None);
+            };
+            let data = loaded.chunk.read().unwrap();
+            if !loaded.editable
+                || loaded.copied
+                || loaded.writing.strong_count() != 0
+                || !data.bed_space(at)
+                || !data
+                    .block(x, y, z)
+                    .is_some_and(|s| farming::can_replace_block(registry, s, bed.id))
+            {
+                return Ok(None);
+            }
+        }
+        let [x, _, z] = bed.head;
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let mut other = (key != edited.pos()).then(|| {
+            let loaded = chunks.get_mut(&key).unwrap();
+            let copy = Box::new((**loaded.chunk.read().unwrap()).clone());
+            (copy, loaded.begin_write())
+        });
+        let target = other.as_mut().map_or(edited, |(data, _)| data.as_mut());
+        let [_, head] = bed.states();
+        let change = circuit::DoorEdit::stage(target, bed.head, head)?;
+        Ok(Some(Self::BedHead(change, other)))
+    }
+
     fn extra(&self) -> Option<&ChunkData> {
         match self {
             Self::Chest(edit) => edit.extra(),
+            Self::BedHead(_, other) => other.as_ref().map(|(data, _)| data.as_ref()),
             Self::Bed(edit) | Self::Piston(edit) => edit.extra(),
             Self::Door(_) | Self::Plant(_) => None,
         }
@@ -5137,16 +5179,29 @@ impl World {
                 if former.is_some() || next.is_some() {
                     return Ok((Some(old.clone()), None));
                 }
-                let Some(change) =
-                    bed_pair::PartnerEdit::prepare(chunks, &mut edited, here, old, &new, registry)?
-                else {
-                    return Ok((Some(old.clone()), None));
-                };
-                let [px, _, pz] = change.pos;
-                if !visible(center, ChunkPos::new(px >> 4, pz >> 4)) {
-                    return Ok((Some(old.clone()), None));
+                if let Some(pair) = crate::chunk::Bed::from_half(here, &new) {
+                    if pair.foot != here
+                        || !visible(center, ChunkPos::new(pair.head[0] >> 4, pair.head[2] >> 4))
+                        || edit.as_ref().is_some_and(|e| protection.as_ref().is_some_and(|p| p.applies(pair.head, e.uuid)))
+                    {
+                        return Ok((Some(old.clone()), None));
+                    }
+                    let Some(change) = Partner::place_bed(chunks, &mut edited, pair, registry)? else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    Some(change)
+                } else {
+                    let Some(change) =
+                        bed_pair::PartnerEdit::prepare(chunks, &mut edited, here, old, &new, registry)?
+                    else {
+                        return Ok((Some(old.clone()), None));
+                    };
+                    let [px, _, pz] = change.pos;
+                    if !visible(center, ChunkPos::new(px >> 4, pz >> 4)) {
+                        return Ok((Some(old.clone()), None));
+                    }
+                    Some(Partner::Bed(change))
                 }
-                Some(Partner::Bed(change))
             } else if former.is_some() && former == next {
                 // An unchanged pair does not require a second owner edit.
                 None
@@ -5187,7 +5242,7 @@ impl World {
                 };
                 Some(Partner::Chest(change))
             } else if changed_type && !copied && door.is_none()
-                && matches!(edit.as_ref().map(|e| &e.action), Some(events::Action::Harvest(_) | events::Action::Break))
+                && matches!(edit.as_ref().map(|e| &e.action), Some(events::Action::Harvest(_) | events::Action::Break | events::Action::Place(_)))
                 && let Some((other, replacement)) = farming::plant_partner(&edited, here, old)
             {
                 Some(Partner::Plant(circuit::DoorEdit::stage(
@@ -5543,7 +5598,10 @@ impl World {
                 }
                 // The second state may have incremented the same chunk's
                 // revision. Each update must retain its own sequence number.
-                if let Some(Partner::Door(edit) | Partner::Plant(edit)) = &partner {
+                if let Some(
+                    Partner::Door(edit) | Partner::Plant(edit) | Partner::BedHead(edit, None),
+                ) = &partner
+                {
                     edit.publish(loaded, [x, y, z], &previous, &state, revision);
                 } else {
                     loaded.broadcast_at([x, y, z], &previous, &state, false, revision);
@@ -5553,9 +5611,15 @@ impl World {
                 let mut updated_pair = None;
                 match partner {
                     Some(Partner::Chest(edit)) => edit.publish(chunks),
-                    Some(Partner::Door(edit) | Partner::Plant(edit)) => {
-                        updated_pair = Some((edit.pos, edit.previous))
+                    Some(Partner::BedHead(edit, Some((data, _token)))) => {
+                        let loaded = chunks.get_mut(&data.pos()).unwrap();
+                        loaded.replace(Arc::new(*data));
+                        loaded.publish(edit.pos, &edit.previous, &edit.state);
+                        updated_pair = Some((edit.pos, edit.previous));
                     }
+                    Some(
+                        Partner::Door(edit) | Partner::Plant(edit) | Partner::BedHead(edit, None),
+                    ) => updated_pair = Some((edit.pos, edit.previous)),
                     Some(Partner::Bed(edit) | Partner::Piston(edit)) => {
                         updated_pair = Some((edit.pos, edit.previous.clone()));
                         edit.publish(chunks);

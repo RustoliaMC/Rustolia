@@ -741,8 +741,20 @@ pub extern "C" fn rustolia_plugin_api_item_position(
 /// SAFETY: this library owns this symbol and uses primitive parameters.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_plugin_api_highest_block_y(dimension: i32, x: i32, z: i32) -> i32 {
+    rustolia_plugin_api_highest_block_y_map(dimension, x, z, 0)
+}
+
+/// Read the selected Bukkit heightmap, using the same sentinels as the default lookup.
+// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_highest_block_y_map(
+    dimension: i32,
+    x: i32,
+    z: i32,
+    heightmap: i32,
+) -> i32 {
     use rustolia::play::PluginBlockError;
-    match catch_unwind(|| api_world::highest_block_y(dimension, x, z)) {
+    match catch_unwind(|| api_world::highest_block_y(dimension, x, z, heightmap)) {
         Ok(Ok(y)) => y,
         Ok(Err(PluginBlockError::WrongOwner)) => i32::MIN,
         Ok(Err(PluginBlockError::Unavailable)) | Err(_) => i32::MIN + 1,

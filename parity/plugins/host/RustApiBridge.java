@@ -97,7 +97,7 @@ final class RustApiBridge {
     private static final FunctionDescriptor RECEIVE_EFFECT = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor DECIDE_EFFECT = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
     private final MethodHandle sendMessage, hasPermission, setGameMode, setItem, setStack, setVitals, removeEntity, configFlags;
-    private final MethodHandle dropItem, dropStack, itemPosition, strikeLightning, createExplosion, highestBlockY, setDifficulty;
+    private final MethodHandle dropItem, dropStack, itemPosition, strikeLightning, createExplosion, highestBlockY, highestBlockYMap, setDifficulty;
     private final MethodHandle readDescriptor, visit, readKey, receivePosition;
     private static final FunctionDescriptor RECEIVE_POSITION =
         FunctionDescriptor.ofVoid(JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE);
@@ -230,6 +230,8 @@ final class RustApiBridge {
                 JAVA_INT, JAVA_INT));
         highestBlockY = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
+        highestBlockYMap = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_highest_block_y_map"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         setDifficulty = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_set_difficulty"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         removeEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_remove_entity"),
@@ -1229,6 +1231,21 @@ final class RustApiBridge {
             return (int) highestBlockY.invokeExact(dimension, x, z);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust surface lookup failed", error);
+        }
+    }
+
+    int highestBlockY(int dimension, int x, int z, org.bukkit.HeightMap heightMap) {
+        // The ABI groups world-generation maps with their live equivalents.
+        int map = switch (heightMap) {
+            case WORLD_SURFACE, WORLD_SURFACE_WG -> 0;
+            case OCEAN_FLOOR, OCEAN_FLOOR_WG -> 1;
+            case MOTION_BLOCKING -> 2;
+            case MOTION_BLOCKING_NO_LEAVES -> 3;
+        };
+        try {
+            return (int) highestBlockYMap.invokeExact(dimension, x, z, map);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust heightmap lookup failed", error);
         }
     }
 

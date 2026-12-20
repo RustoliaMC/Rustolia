@@ -10,12 +10,15 @@ pub(super) struct Updates {
     changes: Vec<(u64, Pos)>,
     // Bits 0 and 1 preserve changes below and above for vertical plants.
     // Bit 5 marks a sponge's own placement. Bit 2 marks updateShape and bit 3 onPlace. A deferred frogspawn
-    // recheck may need to do both after the same chunk write.
+    // recheck may need to do both after the same chunk write. Bits 6 and 7
+    // retain non-portal neighbor changes in the X and Z planes.
     deferred: HashMap<Pos, (u64, u8)>,
 }
 
 fn target(state: &BlockState) -> bool {
-    leaves::is_leaf(state)
+    *state.name() == portal::ID
+        || garden::replaceable_pair(state)
+        || leaves::is_leaf(state)
         || bamboo::is_bamboo(state)
         || chorus::is_chorus(state)
         || *state.name() == dripleaf::BIG
@@ -36,6 +39,12 @@ fn target(state: &BlockState) -> bool {
 }
 
 impl Updates {
+    // Portal ignition and destination creation suppress neighbor callbacks,
+    // but later updates must see the newly populated palette.
+    pub(super) fn known_portal(&mut self) {
+        self.has_targets = Some(true);
+    }
+
     pub(super) fn pending(&self) -> bool {
         !self.changes.is_empty() || !self.deferred.is_empty()
     }
@@ -118,6 +127,16 @@ fn schedule(
         let Some(state) = chunk.block(x, y, z) else {
             return Ok(());
         };
+        if *state.name() == portal::ID {
+            if portal::affected(state, vertical) {
+                immediate.push(pos);
+            }
+            return Ok(());
+        }
+        if vertical & 3 != 0 && garden::replaceable_pair(state) {
+            immediate.push(pos);
+            return Ok(());
+        }
         if let Some((name, delay)) = bubble::recheck(&chunk, pos, state, vertical) {
             drop(chunk);
             return loaded.schedule(pos, name, delay, 0, power);
@@ -284,11 +303,12 @@ pub(super) fn flush_leaves(
                 power,
                 offset(p, face),
                 Some(&state),
-                match face {
-                    0 => 2,
-                    1 => 1,
-                    _ => 16, // Preserve a horizontal update alongside a deferred change above.
-                },
+                portal::planes(face, &state)
+                    | match face {
+                        0 => 2,
+                        1 => 1,
+                        _ => 16, // Preserve a horizontal update alongside a deferred change above.
+                    },
                 &mut immediate,
             )?;
         }

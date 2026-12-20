@@ -125,22 +125,31 @@ fn flag(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-/// Direction.orderedByNearest with the clicked face's opposite moved first.
-fn looking(face: usize, rotation: [f32; 2]) -> [usize; 6] {
-    let primary = face ^ 1;
-    let mut order = crate::redstone::placement::nearest(rotation);
-    if let Some(at) = order.iter().position(|&side| side == primary) {
-        order[..=at].rotate_right(1);
+/// Resolve the cell before testing survival, collision or waterlogging.
+/// A failed placement in the clicked cell must not retry its neighbor.
+pub(super) fn target(
+    session: &Session<'_>,
+    against: [i32; 3],
+    adjacent: [i32; 3],
+    item: &str,
+    secondary: bool,
+) -> Option<([i32; 3], BlockState)> {
+    for pos in [against, adjacent] {
+        let old = session.view.block(pos)?;
+        let stack = !secondary
+            && item == world::farming::turtle::EGGS
+            && *old.name() == item
+            && world::farming::turtle::count(&old) < 4;
+        if stack || can_replace_block(session.registry, &old, item) {
+            return Some((pos, old));
+        }
     }
-    order
+    None
 }
 
-fn wet(session: &Session<'_>, pos: [i32; 3]) -> bool {
-    let registry = session.registry;
-    session
-        .view
-        .block(pos)
-        .and_then(|state| registry.chunk_metadata(&state))
+pub(super) fn wet(registry: &RegistrySnapshot, state: &BlockState) -> bool {
+    registry
+        .chunk_metadata(state)
         .and_then(|meta| registry.fluid_state(meta.fluid_state))
         .is_some_and(|fluid| fluid.name == "minecraft:water")
 }
@@ -181,19 +190,23 @@ pub(super) fn placement(
     pos: [i32; 3],
     face: usize,
     rotation: [f32; 2],
+    replace_clicked: bool,
+    wet: bool,
 ) -> Option<BlockState> {
     let registry = session.registry;
     let name = item.id.as_str();
     if special(name) {
-        return special_state(registry, name, face, wet(session, pos), |side| {
+        return special_state(registry, name, face, wet, |side| {
             session.view.block(offset(pos, side))
         });
     }
+    let order = signs::order((!replace_clicked).then_some(face), rotation)?;
     if let Some((standing, wall)) = torch(name) {
         // StandingAndWallBlockItem reuses the redstone torch's search and the
         // same support rules, with different blocks.
-        let found =
-            crate::redstone::placement::torch(pos, face, rotation, |at| faces(session, at))?;
+        let found = crate::redstone::placement::torch(pos, order[0] ^ 1, rotation, |at| {
+            faces(session, at)
+        })?;
         let state = if *found.name() == "minecraft:redstone_torch" {
             BlockState::new(standing)
         } else {
@@ -204,8 +217,8 @@ pub(super) fn placement(
         return Some(state);
     }
     if world::farming::attached::lantern(name) {
-        let water = flag(wet(session, pos));
-        for side in looking(face, rotation) {
+        let water = flag(wet);
+        for side in order {
             if side >= 2 {
                 continue;
             }
@@ -245,11 +258,11 @@ pub(super) fn placement(
             )
         }
         "minecraft:barrier" | "minecraft:mangrove_roots" => {
-            build(registry, name, &[("waterlogged", flag(wet(session, pos)))])
+            build(registry, name, &[("waterlogged", flag(wet))])
         }
         "minecraft:ladder" => {
-            let water = flag(wet(session, pos));
-            for side in looking(face, rotation) {
+            let water = flag(wet);
+            for side in order {
                 if side < 2 {
                     continue;
                 }
@@ -271,7 +284,7 @@ pub(super) fn placement(
                 return None;
             }
             let bottom = world::farming::scaffold::bottom(distance, block, pos);
-            let state = world::farming::scaffold::state(distance, bottom, wet(session, pos));
+            let state = world::farming::scaffold::state(distance, bottom, wet);
             registry.block_id(&state)?;
             Some(state)
         }
@@ -280,10 +293,7 @@ pub(super) fn placement(
             build(
                 registry,
                 name,
-                &[
-                    ("level", level.as_str()),
-                    ("waterlogged", flag(wet(session, pos))),
-                ],
+                &[("level", level.as_str()), ("waterlogged", flag(wet))],
             )
         }
         "minecraft:sponge" | "minecraft:wet_sponge" | "minecraft:dragon_egg" => {
@@ -404,6 +414,61 @@ fn special_placement_states_and_support() -> io::Result<()> {
                 assert_eq!(*state.property(key).unwrap(), flag(hidden != side));
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires vanilla registry snapshot"]
+fn replaceable_registry_states() -> io::Result<()> {
+    let r = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    for name in [
+        "water",
+        "lava",
+        "light",
+        "short_grass",
+        "tall_grass",
+        "fern",
+        "large_fern",
+        "dead_bush",
+        "seagrass",
+        "tall_seagrass",
+        "fire",
+        "soul_fire",
+        "bubble_column",
+        "vine",
+        "glow_lichen",
+        "sculk_vein",
+    ] {
+        let old = BlockState::new(format!("minecraft:{name}"));
+        assert_eq!(
+            r.chunk_metadata(&old).unwrap().replaceable,
+            name != "sculk_vein",
+            "{name}"
+        );
+        for item in [
+            "minecraft:stone",
+            "minecraft:oak_stairs",
+            "minecraft:oak_sign",
+            "minecraft:lantern",
+        ] {
+            assert!(can_replace_block(&r, &old, item), "{name} -> {item}");
+        }
+    }
+    for layers in 1..=8 {
+        let snow = BlockState::new("minecraft:snow").with_property("layers", layers.to_string());
+        assert_eq!(can_replace_block(&r, &snow, "minecraft:dirt"), layers == 1);
+    }
+    for old in [
+        "minecraft:chest",
+        "minecraft:stone",
+        "minecraft:nether_portal",
+    ] {
+        assert!(!can_replace_block(
+            &r,
+            &BlockState::new(old),
+            "minecraft:dirt"
+        ));
     }
     Ok(())
 }

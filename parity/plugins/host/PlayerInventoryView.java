@@ -358,6 +358,7 @@ final class PlayerInventoryView {
                     var items = Arrays.asList(pending.snapshot(0, STORED).getContents());
                     yield Collections.unmodifiableList(items).listIterator(index < 0 ? SIZE + index + 1 : index);
                 }
+                case "forEach", "spliterator" -> java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
                 case "getStorageContents", "contains", "containsAtLeast", "first", "firstEmpty", "all" -> {
                     try {
                         yield method.invoke(pending.snapshot(0, Inventory.INVENTORY_SIZE), args);

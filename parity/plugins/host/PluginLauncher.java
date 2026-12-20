@@ -711,9 +711,7 @@ public final class PluginLauncher extends LiveHost {
     }
 
     @Override void onServer(int port) throws Exception {
-        // Drain asynchronous plugin code before native callbacks and the
-        // shared arena go away. A running task can still finish a region save.
-        try (regions; async; profiler) {
+        try {
             // Older native hosts handle bare operator /tps before Bukkit's
             // command exchange. Its equivalent subcommand reaches the map.
             manager.registerEvent(PlayerCommandPreprocessEvent.class, tpsInput, EventPriority.HIGHEST, (listener, raw) -> {
@@ -769,16 +767,28 @@ public final class PluginLauncher extends LiveHost {
     }
 
     @Override void onStopped() {
+        // Quit and save callbacks have returned. Keep the async scheduler and
+        // region checkpoints available through plugin disable, then drain
+        // their workers before the native registration is released.
+        try (regions; async; profiler) {
+            retirePlugins();
+        }
+    }
+
+    private void retirePlugins() {
         stop.countDown();
         ready = false;
-        teleports.close();
-        api.closeEntityTransfers();
-        scheduler.quiesce();
         try {
-            regions.disablePlugins(manager::disablePlugins);
+            teleports.close();
+            api.closeEntityTransfers();
+            scheduler.quiesce();
         } finally {
-            actors.forEach((id, actor) -> virtualChannels.detach(actor.player));
-            virtualChannels.close();
+            try {
+                regions.disablePlugins(manager::disablePlugins);
+            } finally {
+                actors.forEach((id, actor) -> virtualChannels.detach(actor.player));
+                virtualChannels.close();
+            }
         }
         actors.forEach((id, actor) -> {
             commands.bossBars.detach(actor.player);
@@ -820,7 +830,8 @@ public final class PluginLauncher extends LiveHost {
             var host = PluginProbe.launcher(arena, Path.of(args[0]));
             var hook = new Thread(host::shutdown, "Rustolia shutdown");
             Runtime.getRuntime().addShutdownHook(hook);
-            try (var plugins = host.plugins) {
+            try (var plugins = host.plugins; var regions = host.regions; var async = host.async;
+                 var profiler = host.profiler) {
                 try {
                     plugins.prepare(Arrays.stream(args).skip(1).map(Path::of).toList());
                     host.runSession();
