@@ -808,6 +808,8 @@ impl WorldAccess {
         let new_grid = self.plugin_storage_grid(&new);
         let old_sign = crate::chunk::Sign::entity_id(&old.name().to_string_lossy());
         let new_sign = crate::chunk::Sign::entity_id(&new.name().to_string_lossy());
+        let old_ender = *old.name() == "minecraft:ender_chest";
+        let new_ender = *new.name() == "minecraft:ender_chest";
         let type_changed = old.name() != new.name();
         if let Some(edit) = &inventory {
             if new_grid.is_none() {
@@ -826,6 +828,7 @@ impl WorldAccess {
         }
         if (old_grid.is_none()
             && old_sign.is_none()
+            && !old_ender
             && (registry
                 .block_metadata(old_id)
                 .is_none_or(|m| m.has_block_entity)
@@ -843,6 +846,7 @@ impl WorldAccess {
                     })))
             || (new_grid.is_none()
                 && new_sign.is_none()
+                && !new_ender
                 && registry
                     .block_metadata(state_id)
                     .is_none_or(|m| m.has_block_entity))
@@ -860,6 +864,11 @@ impl WorldAccess {
                 .remove_plugin_sign(pos, kind)
                 .map_err(|_| Unavailable)?;
         }
+        if type_changed && old_ender {
+            edited
+                .remove_ender_chest(x, y, z)
+                .map_err(|_| Unavailable)?;
+        }
         let block_changed = old_id != state_id && old != &new;
         if block_changed {
             edited
@@ -874,6 +883,9 @@ impl WorldAccess {
             edited
                 .set_sign(x, y, z, &crate::chunk::Sign::default())
                 .map_err(|_| Unavailable)?;
+        }
+        if type_changed && new_ender {
+            edited.set_ender_chest(x, y, z).map_err(|_| Unavailable)?;
         }
         let wrote_inventory = inventory.is_some();
         let mut data_changed = false;
@@ -5942,11 +5954,73 @@ fn chunk_lifecycle_tracks_residency_across_overlapping_views() -> io::Result<()>
 
 #[test]
 #[ignore = "requires vanilla registry snapshot"]
-fn plugin_physics_schedules_gravity_on_the_owner() -> io::Result<()> {
+fn plugin_edit_creates_preserves_and_removes_ender_chest_tile() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let kind = "minecraft:ender_chest";
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    let chest = registry.default_block_state(kind).unwrap();
+    let wet_chest = registry
+        .block_state_id(kind, &[("facing", "north"), ("waterlogged", "true")])
+        .unwrap();
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry);
+    let (view, _) = world.watch(CENTER)?;
+    let pos @ [x, y, z] = [40, 90, 40];
+    let access = world.access();
+    roster::Slot::on_region(&world.live, CENTER, {
+        let access = access.clone();
+        move || {
+            assert_eq!(access.plugin_set_block(pos, chest), Ok(true));
+            let chunk = access.owned_chunk(CENTER).unwrap();
+            let tile = chunk.ender_chest(x, y, z).unwrap();
+            assert_eq!(tile.get("id"), Some(&Tag::String(kind.into())));
+            assert!(tile.get("Items").is_none());
+
+            assert_eq!(access.plugin_set_block(pos, air), Ok(true));
+            let chunk = access.owned_chunk(CENTER).unwrap();
+            assert!(chunk.ender_chest(x, y, z).is_err());
+            assert_eq!(access.plugin_set_block(pos, chest), Ok(true));
+        }
+    })?;
+    let snapshot = world.call(CENTER, move |chunks| {
+        let loaded = chunks.get_mut(&CENTER).unwrap();
+        let mut chunk = (**loaded.chunk.read().unwrap()).clone();
+        let mut data = Compound::new();
+        data.insert("test:marker", Tag::Int(42));
+        assert!(chunk.set_tile_data(pos, kind, data).unwrap());
+        let snapshot = chunk.ender_chest(x, y, z).unwrap().clone();
+        loaded.replace(Arc::new(chunk));
+        snapshot
+    })?;
+    roster::Slot::on_region(&world.live, CENTER, move || {
+        assert_eq!(access.plugin_set_block(pos, wet_chest), Ok(true));
+        let chunk = access.owned_chunk(CENTER).unwrap();
+        assert_eq!(chunk.ender_chest(x, y, z).unwrap(), &snapshot);
+        assert_eq!(
+            *chunk
+                .block(x, y, z)
+                .unwrap()
+                .property("waterlogged")
+                .unwrap(),
+            "true"
+        );
+    })?;
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires vanilla registry snapshot"]
+fn plugin_physics_stone_write_notifies_resident_neighbor() -> io::Result<()> {
     use crate::queue::{Priority, QueueKind};
     let root = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
     let sand = registry.default_block_state("minecraft:sand").unwrap();
+    let stone = registry.default_block_state("minecraft:stone").unwrap();
     let (mut world, executor) = World::open(root.path(), TickRate::default())?;
     world.registry = Some(registry.clone());
     world.install_ground(
@@ -5970,17 +6044,21 @@ fn plugin_physics_schedules_gravity_on_the_owner() -> io::Result<()> {
     let _task = world
         .live
         .queue_task(CENTER, QueueKind::Chunk, Priority::Normal, move || {
-            let plain = access.plugin_set_block([38, 90, 40], sand);
-            let physics = access.plugin_set_block_with_physics([40, 90, 40], sand, true);
-            let _ = send.send((plain, physics));
+            assert_eq!(access.plugin_set_block([38, 90, 40], sand), Ok(true));
+            assert_eq!(access.plugin_set_block([40, 90, 40], sand), Ok(true));
+            let plain = access.plugin_set_block([38, 89, 40], stone);
+            let physics = access.plugin_set_block_with_physics([40, 89, 40], stone, true);
+            let unchanged = access.plugin_set_block_with_physics([40, 89, 40], stone, true);
+            let _ = send.send((plain, physics, unchanged));
         })
         .unwrap();
     assert_eq!(
         recv.recv_timeout(Duration::from_secs(10))
             .map_err(io::Error::other)?,
-        (Ok(true), Ok(true))
+        (Ok(true), Ok(true), Ok(false))
     );
     let chunk = view.chunk(CENTER).unwrap();
+    assert_eq!(*chunk.block(40, 89, 40).unwrap().name(), "minecraft:stone");
     let [crate::nbt::Tag::Compound(tick)] = chunk.block_ticks().unwrap() else {
         panic!("expected one scheduled sand tick");
     };

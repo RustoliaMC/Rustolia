@@ -744,16 +744,25 @@ impl Player {
         if mode == self.abilities.mode {
             return Ok(Some(team::Reply::plain(String::new())));
         }
-        let near_ground = self.abilities.flying
-            && mode == GameMode::Creative
-            && self.near_ground(&session.view, session.registry)?;
         let event = session.control(PlayerControl::GameMode {
             from: self.abilities.mode,
             to: mode,
             cause,
         })?;
-        if event.cancelled || !self.abilities.change_mode(mode, near_ground) {
+        if event.cancelled {
             return Ok(Some(team::Reply::plain(event.command.unwrap_or_default())));
+        }
+        self.commit_game_mode(mode, session)?;
+        Ok(None)
+    }
+
+    fn commit_game_mode(&mut self, mode: GameMode, session: &mut Session<'_>) -> io::Result<()> {
+        let near_ground = self.abilities.flying
+            && mode == GameMode::Creative
+            && self.near_ground(&session.view, session.registry)?;
+        if !self.abilities.change_mode(mode, near_ground) {
+            session.publish(self);
+            return Ok(());
         }
         if mode == GameMode::Creative {
             self.attack.impulse.clear();
@@ -772,8 +781,7 @@ impl Player {
             self.release_shoulders(session)?;
         }
         session.conn.send(65, &abilities)?;
-        session.refresh(self)?;
-        Ok(None)
+        session.refresh(self)
     }
 
     pub(super) fn command(&mut self, session: &mut Session<'_>, mut data: &[u8]) -> io::Result<()> {

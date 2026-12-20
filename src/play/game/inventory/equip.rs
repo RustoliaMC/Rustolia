@@ -50,6 +50,48 @@ fn swapped(inventory: &Inventory, hand: usize, armor: usize, creative: bool) -> 
 }
 
 impl Player {
+    pub(in crate::play::game) fn plugin_equip_sound(
+        &self,
+        session: &mut Session<'_>,
+        slot: usize,
+        item: &Item,
+        silent: bool,
+    ) -> io::Result<()> {
+        if silent || slot < 36 || self.abilities.mode == GameMode::Spectator {
+            return Ok(());
+        }
+        let ordinal = match slot {
+            36..=39 => slot - 34,
+            40 => 1,
+            41 => 6,
+            42 => 7,
+            _ => return Ok(()),
+        };
+        if menu::metadata(session.registry, item)?.equipment_slot != Some(ordinal as u8) {
+            return Ok(());
+        }
+        let fallback = match item.id.as_str() {
+            "minecraft:saddle" => "minecraft:entity.horse.saddle",
+            "minecraft:wolf_armor" => "minecraft:item.armor.equip_wolf",
+            name if name.ends_with("_horse_armor") => "minecraft:entity.horse.armor",
+            name if name.ends_with("_nautilus_armor") => "minecraft:item.armor.equip_nautilus",
+            name if name.ends_with("_harness") => "minecraft:entity.happy_ghast.equip",
+            name if name.ends_with("_carpet") => "minecraft:entity.llama.swag",
+            _ => "minecraft:item.armor.equip_generic",
+        };
+        let sound = destination(item, session.registry)
+            .map(|(_, sound)| sound)
+            .or_else(|| session.registry.id("minecraft:sound_event", fallback));
+        if let Some(sound) = sound {
+            session
+                .world
+                .effects
+                .sound_at(self.pose.pos, sound, sound::PLAYERS, 1., 1., None);
+            session.flush_effects(true)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::play::game) fn dispenser_equip(
         &mut self,
         session: &mut Session<'_>,

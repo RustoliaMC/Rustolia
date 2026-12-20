@@ -85,6 +85,7 @@ impl Player {
             .chain(&data.storage)
             .chain(&data.armor)
             .chain([&data.offhand])
+            .chain(&data.hidden_equipment)
             .flatten()
             .any(|item| !crate::menu::supported_with_registry(item, registry))
         {
@@ -164,6 +165,7 @@ impl Player {
             pose,
             confirmed_dimension: world.dimension(),
             selected: data.selected,
+            hidden_equipment: data.hidden_equipment.clone(),
             inventory: std::array::from_fn(|i| data.inventory(i).unwrap().clone()),
             ender: containers::EnderChest::load(&data, &settings.purpur_containers)?,
             ..Self::default()
@@ -248,6 +250,7 @@ impl Player {
             data.set_last_death(dim, *pos)?;
         }
         data.set_selected(self.selected)?;
+        data.set_hidden_equipment(&self.hidden_equipment)?;
         self.ender.save(data)?;
         Ok(())
     }

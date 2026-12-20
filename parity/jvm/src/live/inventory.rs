@@ -136,6 +136,21 @@ pub extern "C" fn rustolia_live_mend(id: i32, slot: i32, value: i32) -> i32 {
 
 const LIMIT: usize = 256 * 1024;
 
+pub(crate) fn select_slot(id: i32, slot: i32) -> Option<i32> {
+    use rustolia::play::PluginBlockError;
+    let slot = usize::try_from(slot).ok().filter(|&slot| slot < 9)?;
+    let live = live_access()?;
+    match live.players.check_plugin_owner(id) {
+        Ok(()) => Some(i32::from(
+            live.players
+                .plugin_inventory(id, Vec::new(), false, Some(slot))
+                .unwrap_or(false),
+        )),
+        Err(PluginBlockError::WrongOwner) => Some(-2),
+        Err(PluginBlockError::Unavailable) => Some(0),
+    }
+}
+
 /// Start one contiguous read. -1 selects the main hand atomically with the
 /// inventory snapshot. The final word read consumes the response.
 // SAFETY: this library owns this symbol with this C ABI.
@@ -144,20 +159,22 @@ pub extern "C" fn rustolia_live_inventory(id: i32, start: i32, count: i32) -> i3
     ffi(|| {
         REPLY.with_borrow_mut(Vec::clear);
         let live = live_access()?;
-        let view = live.players.details(id)?;
+        let (view, hidden) = live.players.plugin_inventory_snapshot(id)?;
         let start = match (start, count) {
             (-1, 1) => view.selected,
-            (start, 1..=41) => usize::try_from(start).ok()?,
+            (start, 1..=43) => usize::try_from(start).ok()?,
             _ => return None,
         };
-        let items = view
-            .inventory
-            .get(start..start.checked_add(count as usize)?)?;
+        let end = start.checked_add(count as usize)?;
+        if end > 43 {
+            return None;
+        }
+        let items = view.inventory.iter().chain(&hidden).take(end).skip(start);
         let mut bytes = Vec::new();
         // Animal.mobInteract consumes before dispatch. Only this actor's
         // owner callback sees that debit until the player finishes the action.
         let consumed = super::FRAME.with_borrow(|f| f.as_ref()?.consumed_feed);
-        for (offset, item) in items.iter().enumerate() {
+        for (offset, item) in items.enumerate() {
             let mut remainder;
             let shown = if consumed == Some((id, start + offset)) {
                 remainder = item.as_ref()?.clone();
@@ -167,7 +184,7 @@ pub extern "C" fn rustolia_live_inventory(id: i32, start: i32, count: i32) -> i3
                 item.as_ref()
             };
             rustolia::menu::write_stack(&mut bytes, &live.registry, shown).ok()?;
-            if bytes.len() > LIMIT {
+            if bytes.len() > LIMIT * count as usize {
                 return None;
             }
         }

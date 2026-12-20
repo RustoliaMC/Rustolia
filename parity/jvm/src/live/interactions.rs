@@ -100,6 +100,15 @@ fn dispatch(event: BlockInteractEvent, callback: Dispatch) -> Option<BlockUse> {
         super::beacons::encode_snapshot(&live, &mut input, &beacon)?;
     } else if !bottle
         && !click.usable
+        && click
+            .item
+            .as_ref()
+            .filter(|item| item.count > 0)
+            .and_then(|item| {
+                live.registry
+                    .placement_state(live.registry.id("minecraft:item", &item.id)?)
+            })
+            .is_none()
         && !(matches!(
             block.name().to_string_lossy().as_ref(),
             "minecraft:rail"

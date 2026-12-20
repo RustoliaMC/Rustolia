@@ -21,6 +21,15 @@ impl World {
             return Ok(BlockUse::DENY);
         };
         if !click.usable
+            && click
+                .item
+                .as_ref()
+                .filter(|item| item.count > 0)
+                .and_then(|item| {
+                    let registry = self.registry.as_ref()?;
+                    registry.placement_state(registry.id("minecraft:item", &item.id)?)
+                })
+                .is_none()
             && *expected.name() != crate::chunk::SHELF
             && !crate::chunk::WoodenShelf::block(&expected)
             && !crate::chunk::Bed::is_pair(&expected.name().to_string_lossy())

@@ -10,7 +10,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.craftbukkit.block.CraftBlock;
-import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.entity.Player;
@@ -179,8 +178,7 @@ final class BlockEvents implements AutoCloseable {
             manager.callEvent(event);
             return event.isCancelled() ? CANCELLED : ALLOW;
         }
-        // The fixture only reads the type of this detached previous state.
-        var previous = new CraftBlockState(null, pos, old) {};
+        var previous = RustWorld.anchoredSnapshot(target, old, false);
         var support = world.getBlockAt(against.getX(), against.getY(), against.getZ());
         var event = new BlockPlaceEvent(target, previous, support,
             CraftItemStack.asBukkitMirror(held), player, true, hand);

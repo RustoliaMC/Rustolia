@@ -650,14 +650,33 @@ pub extern "C" fn rustolia_plugin_api_block_set(
     z: i32,
     state_id: i32,
 ) -> i32 {
+    rustolia_plugin_api_set_block_physics(dimension, x, y, z, state_id, 0)
+}
+
+/// Write a block on the current owner, optionally notifying resident neighbors.
+/// SAFETY: this library owns this symbol and uses primitive parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_set_block_physics(
+    dimension: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: i32,
+    physics: i32,
+) -> i32 {
     use rustolia::play::PluginBlockError;
-    ffi(
-        || match api_blocks::set_live_block(dimension, [x, y, z], state_id as u32) {
+    ffi(|| {
+        let physics = match physics {
+            0 => false,
+            1 => true,
+            _ => return None,
+        };
+        match api_blocks::set_live_block(dimension, [x, y, z], state_id as u32, physics) {
             Ok(changed) => Some(i32::from(changed)),
             Err(PluginBlockError::WrongOwner) => Some(blocks::WRONG_OWNER),
             Err(PluginBlockError::Unavailable) => None,
-        },
-    )
+        }
+    })
 }
 
 /// Spawn on the destination tick owner with a synchronous UTF-8 entity ID reader.

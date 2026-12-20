@@ -1146,12 +1146,19 @@ impl Player {
                 let usable = self.inventory[held].as_ref().is_some_and(|item| {
                     Self::has_item_action(session, item) || item.id == debug_stick::ID
                 });
+                let block_item = self.inventory[held]
+                    .as_ref()
+                    .filter(|item| item.count > 0)
+                    .and_then(|item| session.registry.id("minecraft:item", &item.id))
+                    .and_then(|id| session.registry.placement_state(id))
+                    .is_some();
                 let on_cooldown = self.inventory[held]
                     .as_ref()
                     .is_some_and(|item| self.on_item_cooldown(item));
                 self.life.clicked_item = None;
                 let decision = if eye
                     || usable
+                    || (allowed && block_item)
                     || on_cooldown
                     || world::farming::cake::block(&name)
                     || crate::chunk::Bed::is_pair(&name)
@@ -1204,13 +1211,21 @@ impl Player {
                         denied: decision.deny_item,
                     });
                 }
-                if decision.deny_block {
+                let handled = if decision.deny_block {
                     if name == world::farming::cake::CAKE {
                         self.life.sent = None;
                         self.sync_health(session)?;
                     }
-                    self.force_held_slot(session, held)?;
-                    true
+                    if block_item && allowed && !decision.deny_item {
+                        let placed = self.place(session, pos, hand, face, hit)?;
+                        if !placed {
+                            self.force_held_slot(session, held)?;
+                        }
+                        placed
+                    } else {
+                        self.force_held_slot(session, held)?;
+                        true
+                    }
                 } else if statue
                     && !suppress
                     && self.abilities.mode != GameMode::Spectator
@@ -1505,7 +1520,11 @@ impl Player {
                     self.open_furnace(session, against)?
                 } else {
                     allowed && !decision.deny_item && self.place(session, pos, hand, face, hit)?
+                };
+                if block_item && decision.deny_item && !decision.deny_block {
+                    self.force_held_slot(session, held)?;
                 }
+                handled
             }
             _ => false,
         };
@@ -1703,6 +1722,103 @@ impl Session<'_> {
 mod tests {
     use super::*;
     use crate::protocol_game::{CLIENTBOUND_TEMPLATE, game_packet_types};
+
+    #[test]
+    #[ignore = "requires vanilla registry snapshot"]
+    fn dirt_on_stone_dispatches_interaction_before_placement() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let settings = PlaySettings {
+            default_mode: GameMode::Creative,
+            ..Default::default()
+        };
+        let (mut world, executor) = World::configured(root.path(), &settings)?;
+        world.registry = Some(registry.clone());
+        let time = time::Time::start(root.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        world.effects.attach(roster.entities())?;
+        let support = [42, 65, 40];
+        let placed = [42, 65, 41];
+        let stack = Item::new("minecraft:dirt", 8)?;
+        let (send, order) = mpsc::channel();
+        world.block_interact_events = Some(Arc::new({
+            let send = send.clone();
+            let stack = stack.clone();
+            let attempt = std::sync::atomic::AtomicUsize::new(0);
+            move |event| {
+                assert!(event.owner.owns(CENTER));
+                assert_eq!(event.click.pos, support);
+                assert_eq!(event.click.face, 3);
+                assert_eq!(event.click.hand, 0);
+                assert_eq!(event.click.hit, [0.5, 0.5, 1.]);
+                assert_eq!(event.click.item.as_ref(), Some(&stack));
+                assert_eq!(
+                    *event.chunk.block(42, 65, 40).unwrap().name(),
+                    "minecraft:stone"
+                );
+                send.send("interact").unwrap();
+                let attempt = attempt.fetch_add(1, Ordering::Relaxed);
+                events::BlockUse {
+                    deny_item: attempt == 0,
+                    deny_block: attempt == 2,
+                }
+            }
+        }));
+        world.events = Some(Arc::new({
+            let first = AtomicBool::new(true);
+            move |event| {
+                assert!(event.owner.owns(CENTER));
+                assert_eq!(event.pos, placed);
+                let placement = event.place.unwrap();
+                assert_eq!(placement.against, support);
+                assert_eq!(placement.item.count, 8);
+                send.send("place").unwrap();
+                // Veto the first placement proposal, after the click event.
+                !first.swap(false, Ordering::Relaxed)
+            }
+        }));
+        let profile = Profile {
+            name: "Builder".into(),
+            id: [12; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        world.set_block(&view, support, BlockState::new("minecraft:stone"))?;
+        let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            abilities: PlayerAbilities::new(GameMode::Creative),
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        player.pose.pos = [42.5, 65., 43.5];
+        player.inventory[0] = Some(stack.clone());
+        session.refresh(&player)?;
+
+        for (sequence, expected, events) in [
+            (1, "minecraft:air", &["interact"][..]),
+            (2, "minecraft:air", &["interact", "place"]),
+            (3, "minecraft:dirt", &["interact", "place"]),
+        ] {
+            let mut packet = vec![0];
+            packet.extend(pack(support).to_be_bytes());
+            packet.push(3);
+            for axis in [0.5_f32, 0.5, 1.] {
+                packet.extend(axis.to_be_bytes());
+            }
+            packet.extend([0, 0, sequence]);
+            player.interact(66, &packet, &mut session)?;
+            assert_eq!(order.try_iter().collect::<Vec<_>>(), events);
+            assert_eq!(*session.view.block(placed).unwrap().name(), expected);
+            assert_eq!(player.inventory[0].as_ref(), Some(&stack));
+        }
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn section_batch_matches_protocol_777_wire_bytes() -> io::Result<()> {

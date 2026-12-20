@@ -64,6 +64,7 @@ final class RustApiBridge {
     private final MethodHandle playerRecipe, playerRecipeKeys, playerRespawn, playerSetRespawn;
     private final MethodHandle worldChunkGenerated, worldChunkAsync;
     private final MethodHandle biome, playerCooldown, decideInt, updateInventory;
+    private final MethodHandle changeGameMode, previousGameMode, selectSlot, setStacks;
     private final MethodHandle playerState, editPlayerState, playerEffects, editPlayerEffect;
     private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
     private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
@@ -261,6 +262,14 @@ final class RustApiBridge {
         var playerText = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS);
         sendMessage = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_send_message"), playerText);
         hasPermission = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_has_permission"), playerText);
+        changeGameMode = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_change_gamemode"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        previousGameMode = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_previous_gamemode"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT));
+        selectSlot = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_select_slot"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        setStacks = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_stacks"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, ADDRESS));
         setGameMode = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_gamemode"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
         setItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_player_set_item"),
@@ -1485,6 +1494,49 @@ final class RustApiBridge {
 
     int playerHasPermission(int id, String node) {
         return playerText(hasPermission, id, node);
+    }
+
+    void changeGameMode(int id, int mode, IntUnaryOperator listener) {
+        var decision = new UnaryDecision(listener);
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var decide = linker.upcallStub(decideInt.bindTo(decision), READ_BYTE, arena);
+            status = (int) changeGameMode.invokeExact(id, mode, decide);
+            if (decision.failure != null) throw decision.failure;
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player game mode change failed", error);
+        }
+        requirePlayerAction(status, "Game mode change is unavailable");
+    }
+
+    int previousGameMode(int id) {
+        try {
+            return (int) previousGameMode.invokeExact(id);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player game mode lookup failed", error);
+        }
+    }
+
+    void selectSlot(int id, int slot) {
+        int status;
+        try {
+            status = (int) selectSlot.invokeExact(id, slot);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust hotbar selection failed", error);
+        }
+        requirePlayerAction(status, "Hotbar selection is unavailable");
+    }
+
+    void setStacks(int id, long slots, boolean silent, byte[] stacks) {
+        int status;
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(stacks), MENU_WORD, arena);
+            status = (int) setStacks.invokeExact(id, slots, silent ? 1 : 0, stacks.length, read);
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player inventory request failed", error);
+        }
+        if (status == -3) throw new IllegalArgumentException("Invalid live inventory edit");
+        requirePlayerAction(status, "Player inventory edit is unavailable");
     }
 
     int playerSetGameMode(int id, int mode) {

@@ -179,6 +179,8 @@ pub struct PlayerInfo {
     /// Feet, legs, chest, head, in player inventory order.
     pub armor: [Option<Item>; 4],
     pub offhand: Option<Item>,
+    /// Body and saddle are equipment, outside the gameplay menu.
+    pub hidden_equipment: [Option<Item>; 2],
 }
 
 /// The typed fields are read-only views. Setters also update the raw compound,
@@ -274,6 +276,10 @@ impl PlayerData {
             storage,
             armor,
             offhand,
+            hidden_equipment: [
+                inventory::equipment(&root, 5)?,
+                inventory::equipment(&root, 6)?,
+            ],
         };
         Ok(Self { root, info })
     }

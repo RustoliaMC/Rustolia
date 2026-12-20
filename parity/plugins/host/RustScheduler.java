@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.bukkit.World;
 import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.Plugin;
@@ -30,6 +31,7 @@ import static java.lang.foreign.ValueLayout.*;
  * Only numeric task and owner IDs cross the ABI.
  */
 final class RustScheduler extends FoliaGlobalRegionScheduler implements RegionScheduler {
+    private static final Logger HOST_LOGGER = Logger.getLogger("Rustolia");
     // Shutdown excludes both new tasks and new block event callbacks while
     // letting callbacks that already entered finish on their owning worker.
     private final ReentrantReadWriteLock callbacks = new ReentrantReadWriteLock(true);
@@ -381,8 +383,22 @@ final class RustScheduler extends FoliaGlobalRegionScheduler implements RegionSc
         try {
             body.run();
         } catch (Throwable thrown) {
-            plugin.getLogger().log(Level.WARNING,
-                kind + " task for " + plugin.getDescription().getFullName() + " generated an exception", thrown);
+            String owner = "Rustolia";
+            try {
+                if (plugin != null) {
+                    var description = plugin.getDescription();
+                    String name = description == null ? plugin.getName() : description.getFullName();
+                    if (name != null) owner = name;
+                    var logger = plugin.getLogger();
+                    if (logger != null) {
+                        logger.log(Level.WARNING, kind + " task for " + owner + " generated an exception", thrown);
+                        return;
+                    }
+                }
+            } catch (Throwable reportingFailure) {
+                // A plugin's metadata or logger can also fail during shutdown.
+            }
+            HOST_LOGGER.log(Level.WARNING, kind + " task for " + owner + " generated an exception", thrown);
         }
     }
 

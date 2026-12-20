@@ -394,6 +394,7 @@ pub(super) struct Peer {
     announcements: mpsc::SyncSender<Arc<[u8]>>,
     command_send: mpsc::SyncSender<mailbox::Request>,
     plugin_effect_batch: Option<Arc<player_state::EffectBatch>>,
+    inventory_batch_open: bool,
     kick: Arc<console::KickSlot>,
     events: mpsc::SyncSender<EntityEvent>,
     mob_active: bool,
@@ -897,17 +898,140 @@ impl PlayerEntities {
         self.plugin_command(id, mailbox::Request::PluginMode(mode))
     }
 
-    /// Queue a validated stack or clear operation for this login's inventory.
+    /// Dispatch on the owner without either lock. The listener may inspect
+    /// the old mode, cancel, or make other edits on the same login.
+    pub fn plugin_change_game_mode(
+        &self,
+        id: i32,
+        mode: GameMode,
+        decide: impl FnOnce(GameMode) -> bool,
+    ) -> Result<(), super::PluginBlockError> {
+        use super::PluginBlockError::Unavailable;
+        self.check_plugin_owner(id)?;
+        let old = self.state(id).ok_or(Unavailable)?.mode;
+        if old == mode || !decide(old) {
+            return Ok(());
+        }
+        self.check_plugin_owner(id)?;
+        let staged = self.staged(id).ok_or(Unavailable)?;
+        let mut staged = staged.lock().unwrap();
+        let current = staged.as_mut().ok_or(Unavailable)?;
+        current.in_view(self).ok_or(Unavailable)?;
+        if current.mode == mode {
+            return Ok(());
+        }
+        if self.plugin_command(id, mailbox::Request::AcceptedMode(mode)) != Some(true) {
+            return Err(Unavailable);
+        }
+        current.previous_mode = Some(current.mode);
+        current.mode = mode;
+        current.pending_modes += 1;
+        Ok(())
+    }
+
+    pub fn previous_game_mode(&self, id: i32) -> Option<GameMode> {
+        self.staged(id)?
+            .lock()
+            .ok()?
+            .as_ref()?
+            .in_view(self)?
+            .previous_mode
+    }
+
     pub fn plugin_set_item(
         &self,
         id: i32,
         slot: usize,
         item: Option<crate::player_data::Item>,
     ) -> Option<bool> {
-        if slot > 40 {
+        self.plugin_inventory(id, vec![(slot, item)], false, None)
+    }
+
+    /// A single marker per run of inventory writes shares the bounded
+    /// command mailbox. Only accepted edits are projected into reads.
+    pub fn plugin_inventory(
+        &self,
+        id: i32,
+        mut writes: Vec<(usize, Option<crate::player_data::Item>)>,
+        silent: bool,
+        selected: Option<usize>,
+    ) -> Option<bool> {
+        let mut seen = [false; 43];
+        for (slot, item) in &writes {
+            if std::mem::replace(seen.get_mut(*slot)?, true)
+                || item
+                    .as_ref()
+                    .is_some_and(|item| !(1..=99).contains(&item.count))
+            {
+                return None;
+            }
+        }
+        if selected.is_some_and(|slot| slot >= 9) {
             return None;
         }
-        self.plugin_command(id, mailbox::Request::PluginSetItem { slot, item })
+        let Some(staged) = self.staged(id) else {
+            return Some(false);
+        };
+        let mut staged = staged.lock().ok()?;
+        let current = staged.as_mut()?;
+        current.in_view(self)?;
+        let players = self.peers.upgrade()?;
+        let mut peers = players.lock().ok()?;
+        let Some(peer) = self.plugin_command_peer(&mut peers, id) else {
+            return Some(false);
+        };
+        let view = current.details.as_deref_mut()?;
+        writes.retain(|(slot, item)| {
+            let before = if *slot < 41 {
+                &view.inventory[*slot]
+            } else {
+                &current.hidden_equipment[*slot - 41]
+            };
+            before != item
+        });
+        if writes.is_empty() && selected.is_none() {
+            return Some(true);
+        }
+        if !peer.inventory_batch_open || current.inventory_batches.is_empty() {
+            peer.command_send
+                .try_send(mailbox::Request::PluginInventory)
+                .ok()?;
+            peer.plugin_effect_batch = None;
+            peer.inventory_batch_open = true;
+            current
+                .inventory_batches
+                .push_back(InventoryBatch::default());
+        }
+        let batch = current.inventory_batches.back_mut()?;
+        for (slot, item) in writes {
+            if slot < 41 {
+                Arc::make_mut(&mut view.inventory)[slot] = item.clone();
+            } else {
+                current.hidden_equipment[slot - 41] = item.clone();
+            }
+            batch.writes.push((slot, item, silent));
+        }
+        if let Some(slot) = selected {
+            view.selected = slot;
+            batch.selected = Some(slot);
+        }
+        current.equipment = view.equipment();
+        peer.equipment.clone_from(&current.equipment);
+        Some(true)
+    }
+
+    /// Read the menu and both non-menu equipment slots under one lock.
+    pub fn plugin_inventory_snapshot(
+        &self,
+        id: i32,
+    ) -> Option<(PlayerDetails, [Option<crate::player_data::Item>; 2])> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        let current = staged.as_ref()?.in_view(self)?;
+        Some((
+            current.details.as_deref()?.clone(),
+            current.hidden_equipment.clone(),
+        ))
     }
 
     /// Resend the active menu after earlier edits on this login's mailbox.
@@ -991,6 +1115,7 @@ impl PlayerEntities {
         peer.command_send.try_send(request).ok()?;
         // Further effects must follow this non-effect plugin edit.
         peer.plugin_effect_batch = None;
+        peer.inventory_batch_open = false;
         Some(true)
     }
 
@@ -1012,6 +1137,7 @@ impl PlayerEntities {
             .try_send(mailbox::Request::PluginEffects(batch.clone()))
             .ok()?;
         peer.plugin_effect_batch = Some(batch);
+        peer.inventory_batch_open = false;
         Some(true)
     }
 
@@ -2111,6 +2237,7 @@ impl Roster {
                 announcements,
                 command_send,
                 plugin_effect_batch: None,
+                inventory_batch_open: false,
                 kick: kick.clone(),
                 events,
                 mob_active: false,
@@ -2230,6 +2357,37 @@ impl Roster {
     }
 }
 
+#[derive(Default)]
+pub(super) struct InventoryBatch {
+    pub writes: Vec<(usize, Option<crate::player_data::Item>, bool)>,
+    pub selected: Option<usize>,
+}
+
+impl PlayerDetails {
+    fn equipment(&self) -> Equipment {
+        [self.selected, 40, 36, 37, 38, 39].map(|slot| self.inventory[slot].clone())
+    }
+}
+
+impl InventoryBatch {
+    fn project(
+        &self,
+        details: &mut PlayerDetails,
+        hidden: &mut [Option<crate::player_data::Item>; 2],
+    ) {
+        for (slot, item, _) in &self.writes {
+            if *slot < 41 {
+                Arc::make_mut(&mut details.inventory)[*slot].clone_from(item);
+            } else {
+                hidden[*slot - 41].clone_from(item);
+            }
+        }
+        if let Some(slot) = self.selected {
+            details.selected = slot;
+        }
+    }
+}
+
 struct Staged {
     dimension: BuiltinDimension,
     pose: Pose,
@@ -2238,6 +2396,10 @@ struct Staged {
     mode: GameMode,
     metadata: Metadata,
     details: Option<Box<PlayerDetails>>,
+    hidden_equipment: [Option<crate::player_data::Item>; 2],
+    inventory_batches: VecDeque<InventoryBatch>,
+    previous_mode: Option<GameMode>,
+    pending_modes: usize,
     plugin_state: Option<player_state::Snapshot>,
     plugin_state_edits: VecDeque<player_state::Pending>,
     plugin_combat: VecDeque<player_state::Damage>,
@@ -2594,16 +2756,16 @@ impl Slot {
 
     #[cfg(test)]
     pub fn stage(&self, pose: Pose, equipment: Equipment, mode: GameMode, metadata: Metadata) {
-        self.publish(pose, equipment, mode, metadata, None, None);
+        self.publish(pose, equipment, (mode, None), metadata, None, None);
     }
 
     pub fn publish(
         &self,
         pose: Pose,
-        equipment: Equipment,
-        mode: GameMode,
+        mut equipment: Equipment,
+        (mut mode, mut previous_mode): (GameMode, Option<GameMode>),
         metadata: Metadata,
-        source: Option<DetailSource<'_>>,
+        source: Option<(DetailSource<'_>, &[Option<crate::player_data::Item>; 2])>,
         plugin_state: Option<player_state::Snapshot>,
     ) {
         self.set_loading_mode(mode);
@@ -2635,8 +2797,25 @@ impl Slot {
             .as_mut()
             .map(|s| std::mem::take(&mut s.plugin_combat))
             .unwrap_or_default();
-        let details = source.map(|input| {
+        let mut hidden_equipment = Default::default();
+        let inventory_batches = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.inventory_batches))
+            .unwrap_or_default();
+        let pending_modes = staged.as_ref().map_or(0, |s| s.pending_modes);
+        if let Some(s) = staged.as_ref().filter(|s| s.pending_modes != 0) {
+            mode = s.mode;
+            previous_mode = s.previous_mode;
+        }
+        let details = source.map(|(input, hidden)| {
+            hidden_equipment = hidden.clone();
             let mut current = input.snapshot(staged.as_mut().and_then(|s| s.details.take()));
+            for batch in &inventory_batches {
+                batch.project(&mut current, &mut hidden_equipment);
+            }
+            if !inventory_batches.is_empty() {
+                equipment = current.equipment();
+            }
             xp::project(&xp_edits, &mends, &mut current);
             current
         });
@@ -2652,6 +2831,10 @@ impl Slot {
             mode,
             metadata,
             details,
+            hidden_equipment,
+            inventory_batches,
+            pending_modes,
+            previous_mode,
             plugin_state,
             plugin_state_edits,
             plugin_combat,
@@ -2681,10 +2864,36 @@ impl Slot {
         }
     }
 
+    pub fn pending_player_edits(&self) -> bool {
+        self.staged
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| !s.inventory_batches.is_empty() || s.pending_modes != 0)
+    }
+
+    pub fn take_inventory_batch(&self) -> Option<InventoryBatch> {
+        self.staged
+            .lock()
+            .unwrap()
+            .as_mut()?
+            .inventory_batches
+            .pop_front()
+    }
+
+    pub fn retire_mode(&self) {
+        if let Some(s) = self.staged.lock().unwrap().as_mut() {
+            s.pending_modes -= 1;
+        }
+    }
+
     pub fn refresh_details(&self, source: DetailSource<'_>) {
         let mut staged = self.staged.lock().unwrap();
         if let Some(current) = staged.as_mut() {
             let mut details = source.snapshot(current.details.take());
+            for batch in &current.inventory_batches {
+                batch.project(&mut details, &mut current.hidden_equipment);
+            }
             xp::project(&current.xp_edits, &current.mends, &mut details);
             current.details = Some(details);
         }
@@ -3555,6 +3764,212 @@ mod tests {
             assert_eq!(event.chunk, chunk);
         }
         executor.shutdown().unwrap();
+    }
+
+    #[test]
+    fn plugin_inventory_batch_orders_writes_and_retires_before_drop_preview() -> io::Result<()> {
+        use crate::player_data::Item;
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let profile = Profile {
+            id: [6; 16],
+            name: "Inventory".into(),
+            properties: vec![],
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let id = slot.id;
+        slot.stage(
+            Pose::default(),
+            Default::default(),
+            GameMode::Creative,
+            Default::default(),
+        );
+        let empty: crate::menu::Inventory = std::array::from_fn(|_| None);
+        let publish = || {
+            slot.refresh_details(DetailSource {
+                inventory: &empty,
+                selected: 0,
+                xp_delay: 0,
+                sleep_ticks: 0,
+                max_health: 20.,
+                vitals: Default::default(),
+                experience: Default::default(),
+            })
+        };
+        publish();
+        for index in std::iter::repeat_n(1, 36).chain((0..36).cycle().take(72)) {
+            assert_eq!(players.plugin_set_item(id, index, None), Some(true));
+        }
+        assert!(slot.command_requests.try_recv().is_err());
+        let diamonds = Some(Item::new("diamond", 3)?);
+        let apple = Some(Item::new("apple", 1)?);
+        assert_eq!(
+            players.plugin_inventory(id, vec![(2, diamonds.clone()), (43, None)], false, None),
+            None
+        );
+        assert_eq!(players.plugin_inventory(id, vec![], false, Some(9)), None);
+        assert!(players.details(id).unwrap().inventory[2].is_none());
+        assert!(slot.command_requests.try_recv().is_err());
+        for i in 0..37 {
+            let item = if i % 2 == 0 { &diamonds } else { &apple };
+            assert_eq!(players.plugin_set_item(id, 2, item.clone()), Some(true));
+            assert_eq!(players.details(id).unwrap().inventory[2], *item);
+        }
+        let extras = [
+            Some(Item::new("wolf_armor", 1)?),
+            Some(Item::new("saddle", 1)?),
+        ];
+        assert_eq!(
+            players.plugin_inventory(
+                id,
+                vec![
+                    (40, apple.clone()),
+                    (41, extras[0].clone()),
+                    (42, extras[1].clone())
+                ],
+                true,
+                Some(2)
+            ),
+            Some(true)
+        );
+        publish();
+        let (view, hidden) = players.plugin_inventory_snapshot(id).unwrap();
+        assert_eq!(view.selected, 2);
+        assert_eq!(view.inventory[2], diamonds);
+        assert_eq!(view.inventory[40], apple);
+        assert_eq!(hidden, extras);
+        assert_eq!(roster.peers.lock().unwrap()[&id].equipment[0], diamonds);
+        assert!(matches!(
+            slot.command_requests.try_recv(),
+            Ok(mailbox::Request::PluginInventory)
+        ));
+        assert!(slot.command_requests.try_recv().is_err());
+        let batch = slot.take_inventory_batch().unwrap();
+        assert_eq!(batch.writes.len(), 40);
+        assert_eq!(batch.writes[0], (2, diamonds.clone(), false));
+        assert_eq!(batch.writes[1], (2, apple, false));
+        assert_eq!(batch.writes[2], (2, diamonds.clone(), false));
+        assert!(batch.writes[37..].iter().all(|write| write.2));
+        publish();
+        assert!(players.details(id).unwrap().inventory[2].is_none());
+
+        // A different owner command separates batches. Acknowledging the
+        // first cannot retire a later clear of the same slot.
+        for index in 0..36 {
+            assert_eq!(
+                players.plugin_set_item(id, index, diamonds.clone()),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            players.plugin_set_vital(id, PluginVital::Food(12)),
+            Some(true)
+        );
+        assert_eq!(players.plugin_set_item(id, 2, None), Some(true));
+        assert!(matches!(
+            slot.command_requests.try_recv(),
+            Ok(mailbox::Request::PluginInventory)
+        ));
+        assert_eq!(slot.take_inventory_batch().unwrap().writes.len(), 36);
+        assert!(matches!(
+            slot.command_requests.try_recv(),
+            Ok(mailbox::Request::PluginSetVital(_))
+        ));
+        assert!(matches!(
+            slot.command_requests.try_recv(),
+            Ok(mailbox::Request::PluginInventory)
+        ));
+        assert_eq!(
+            slot.take_inventory_batch().unwrap().writes,
+            [(2, None, false)]
+        );
+        for _ in 0..mailbox::CAPACITY {
+            assert_eq!(
+                players.plugin_set_vital(id, PluginVital::Food(10)),
+                Some(true)
+            );
+        }
+        assert_eq!(players.plugin_set_item(id, 2, diamonds), None);
+        assert!(players.details(id).unwrap().inventory[2].is_none());
+        assert_eq!(players.plugin_set_item(id, 2, None), Some(true));
+        drop(slot);
+        assert_eq!(players.plugin_set_item(id, 2, None), Some(false));
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn inline_plugin_mode_is_cancellable_reentrant_and_ordered() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let profile = Profile {
+            id: [8; 16],
+            name: "Mode".into(),
+            properties: vec![],
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let id = slot.id;
+        let publish = || {
+            slot.stage(
+                Pose::default(),
+                Default::default(),
+                GameMode::Survival,
+                Default::default(),
+            )
+        };
+        publish();
+        assert_eq!(
+            players.plugin_change_game_mode(id, GameMode::Creative, |_| panic!()),
+            Err(PluginBlockError::WrongOwner)
+        );
+        let owner = players.clone();
+        slot.on_owner(&world.live, move || {
+            owner
+                .plugin_change_game_mode(id, GameMode::Survival, |_| panic!())
+                .unwrap();
+            owner
+                .plugin_change_game_mode(id, GameMode::Adventure, |old| {
+                    assert_eq!(owner.state(id).unwrap().mode, old);
+                    false
+                })
+                .unwrap();
+            assert_eq!(owner.state(id).unwrap().mode, GameMode::Survival);
+            assert_eq!(owner.previous_game_mode(id), None);
+            for (from, to) in [
+                (GameMode::Survival, GameMode::Creative),
+                (GameMode::Creative, GameMode::Adventure),
+            ] {
+                let mut calls = 0;
+                owner
+                    .plugin_change_game_mode(id, to, |old| {
+                        calls += 1;
+                        assert_eq!(from, old);
+                        assert_eq!(owner.state(id).unwrap().mode, from);
+                        true
+                    })
+                    .unwrap();
+                assert_eq!(calls, 1);
+                assert_eq!(owner.state(id).unwrap().mode, to);
+                assert_eq!(owner.previous_game_mode(id), Some(from));
+            }
+        })?;
+        for expected in [GameMode::Creative, GameMode::Adventure] {
+            publish();
+            assert_eq!(players.state(id).unwrap().mode, GameMode::Adventure);
+            assert_eq!(players.previous_game_mode(id), Some(GameMode::Creative));
+            assert!(
+                matches!(slot.command_requests.try_recv(), Ok(mailbox::Request::AcceptedMode(mode)) if mode == expected)
+            );
+            slot.retire_mode();
+        }
+        assert!(slot.command_requests.try_recv().is_err());
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

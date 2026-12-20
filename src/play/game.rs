@@ -753,9 +753,10 @@ impl<'a> Session<'a> {
         self.slot.publish(
             player.pose,
             player.equipment(),
-            player.abilities.mode,
+            (player.abilities.mode, player.abilities.previous),
             metadata,
-            self.player_details.then(|| player.details()),
+            self.player_details
+                .then(|| (player.details(), &player.hidden_equipment)),
             self.player_details
                 .then(|| player.plugin_snapshot(metadata.flags)),
         );
@@ -862,6 +863,7 @@ struct Player {
     debug_subscriptions: std::collections::BTreeSet<crate::protocol_game::DebugSubscription>,
     selected: usize,
     inventory: [Option<Item>; 41],
+    hidden_equipment: [Option<Item>; 2],
     menus: containers::Containers,
     sign_editor: Option<world::SignEditor>,
     ender: containers::EnderChest,
@@ -907,6 +909,7 @@ impl Default for Player {
             debug_subscriptions: Default::default(),
             selected: 0,
             inventory: std::array::from_fn(|_| None),
+            hidden_equipment: Default::default(),
             menus: Default::default(),
             sign_editor: None,
             ender: Default::default(),
@@ -1030,7 +1033,33 @@ impl Player {
         }
     }
 
+    fn select_hotbar(&mut self, session: &mut Session<'_>, selected: usize) -> io::Result<()> {
+        if self.selected == selected {
+            return Ok(());
+        }
+        if self
+            .life
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| active.hand() == crate::consumption::Hand::Main)
+        {
+            self.cancel_use(session)?;
+        }
+        self.selected = selected;
+        Ok(())
+    }
+
     fn handle(&mut self, packet: Packet, session: &mut Session<'_>) -> Result<(), SessionError> {
+        // A plugin callback can run between two frames in one socket read.
+        // Apply the accepted selection before interpreting an echo or drop.
+        if session.player_details {
+            for _ in 0..command::mailbox::CAPACITY {
+                if !session.slot.pending_player_edits() || session.slot.kick_message().is_some() {
+                    break;
+                }
+                self.poll_commands(session)?;
+            }
+        }
         // Capture the animation before an interaction can consume or replace the stack.
         if matches!(packet.id, 26 | 66 | 67)
             || (packet.id == 41 && packet.payload.first() == Some(&6))
@@ -1302,15 +1331,7 @@ impl Player {
                     session.conn.send(107, &[self.selected as u8])?;
                     return Ok(());
                 }
-                if self
-                    .life
-                    .active
-                    .as_ref()
-                    .is_some_and(|(active, _)| active.hand() == crate::consumption::Hand::Main)
-                {
-                    self.cancel_use(session)?;
-                }
-                self.selected = selected;
+                self.select_hotbar(session, selected)?;
             }
             57 if self.abilities.mode == GameMode::Creative && !self.waiting => {
                 self.creative_slot(data, session)?
@@ -2235,6 +2256,14 @@ fn run_session(
     slot.notify_quit();
     slot.receive_experience(&mut player.experience, &mut player.xp_delay);
     slot.receive_mending(&mut player.inventory);
+    // Accepted writes still belong to this login if the socket closed
+    // before the next mailbox pass.
+    while let Some(batch) = slot.take_inventory_batch() {
+        player.apply_inventory_batch(&batch);
+        if let Some(selected) = batch.selected {
+            player.selected = selected;
+        }
+    }
     for (level, _tickets, log) in pearls {
         log.saved(level);
     }
@@ -2403,6 +2432,197 @@ mod tests {
             data.extend(v.to_be_bytes());
         }
         data
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn plugin_held_slot_echo_drop_preview_and_mode_use_committed_state() -> io::Result<()> {
+        use std::io::Cursor;
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        world.effects.attach(players.clone())?;
+        let profile = Profile {
+            id: [8; 16],
+            name: "Selection".into(),
+            properties: vec![],
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let id = slot.id;
+        let (events, received) = mpsc::channel();
+        let listener = players.clone();
+        let settings = PlaySettings {
+            player_details: true,
+            controls: Some(Arc::new(move |id, event| {
+                let mut reply = ControlReply::default();
+                match event {
+                    PlayerControl::HeldSlot { from, to } => {
+                        events.send((from, to)).unwrap();
+                        reply.cancelled = to == 4;
+                    }
+                    PlayerControl::DropItem(_) => {
+                        let view = listener.details(id).unwrap();
+                        assert_eq!(view.selected, 3);
+                        assert!(view.inventory[3].is_none());
+                        events.send((3, 3)).unwrap();
+                    }
+                    PlayerControl::GameMode { .. } => panic!("accepted mode dispatched twice"),
+                    _ => {}
+                }
+                reply
+            })),
+            ..Default::default()
+        };
+        let (view, _) = world.watch(CENTER)?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        session.publish(&player);
+        let owner = players.clone();
+        slot.on_owner(&world.live, move || {
+            assert_eq!(
+                owner.plugin_set_item(id, 3, Some(Item::new("diamond", 3).unwrap())),
+                Some(true)
+            );
+            assert_eq!(
+                owner.plugin_inventory(id, vec![], false, Some(3)),
+                Some(true)
+            );
+            assert_eq!(owner.details(id).unwrap().selected, 3);
+        })?;
+        let select = |to| Packet {
+            id: 54,
+            payload: vec![0, to],
+        };
+        player.handle(select(3), &mut session).unwrap();
+        assert_eq!(player.selected, 3);
+        assert!(received.try_recv().is_err());
+        player.throw_selected(&mut session, true)?;
+        assert_eq!(received.try_recv().unwrap(), (3, 3));
+        assert!(player.inventory[3].is_none());
+        player.handle(select(4), &mut session).unwrap();
+        assert_eq!(received.try_recv().unwrap(), (3, 4));
+        assert_eq!(player.selected, 3);
+        player.handle(select(5), &mut session).unwrap();
+        assert_eq!(received.try_recv().unwrap(), (3, 5));
+        assert_eq!(player.selected, 5);
+        session.publish(&player);
+        let owner = players.clone();
+        slot.on_owner(&world.live, move || {
+            owner
+                .plugin_change_game_mode(id, GameMode::Adventure, |old| old == GameMode::Creative)
+                .unwrap();
+        })?;
+        assert_eq!(players.state(id).unwrap().mode, GameMode::Adventure);
+        player.poll_commands(&mut session)?;
+        assert_eq!(player.abilities.mode, GameMode::Adventure);
+        assert_eq!(players.previous_game_mode(id), Some(GameMode::Creative));
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn plugin_inventory_batch_syncs_silent_armor_and_persists_hidden_equipment() -> io::Result<()> {
+        use std::io::Cursor;
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        world.effects.attach(players.clone())?;
+        let settings = PlaySettings {
+            player_details: true,
+            ..Default::default()
+        };
+        let profile = Profile {
+            id: [6; 16],
+            name: "Equipment".into(),
+            properties: vec![],
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let (mut player, mut data) = Player::load(&world, &profile, &settings, &registry)?;
+        player.confirmed = Some(player.pose);
+        player.waiting = false;
+        let (view, _) = world.watch(player.pose.chunk())?;
+        let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.publish(&player);
+        slot.set_mob_active(true);
+        let mut offset = 0;
+        for (helmet, silent) in [("iron_helmet", true), ("diamond_helmet", false)] {
+            let writes = vec![
+                (39, Some(Item::new(helmet, 1)?)),
+                (40, Some(Item::new("torch", 1)?)),
+                (41, Some(Item::new("diamond", 2)?)),
+                (42, Some(Item::new("stick", 3)?)),
+            ];
+            let owner = players.clone();
+            let id = slot.id;
+            slot.on_owner(&world.live, move || {
+                assert_eq!(owner.plugin_inventory(id, writes, silent, None), Some(true));
+            })?;
+            player.poll_commands(&mut session)?;
+            assert_eq!(player.inventory[39], Some(Item::new(helmet, 1)?));
+            assert_eq!(
+                player.hidden_equipment,
+                [Some(Item::new("diamond", 2)?), Some(Item::new("stick", 3)?)]
+            );
+            let (view, hidden) = players.plugin_inventory_snapshot(id).unwrap();
+            assert_eq!(*view.inventory, player.inventory);
+            assert_eq!(hidden, player.hidden_equipment);
+            session.conn.flush_packets()?;
+            let transport::Transport::Memory(stream) = session.conn.stream() else {
+                unreachable!()
+            };
+            let bytes = stream.get_ref();
+            let mut client = Connection::new(Cursor::new(bytes[offset..].to_vec()));
+            let mut sounds = 0;
+            let mut slots = vec![];
+            while client.stream().position() < (bytes.len() - offset) as u64 {
+                let packet = client.receive()?;
+                match packet.id {
+                    crate::protocol::sound::SOUND => sounds += 1,
+                    110 => slots.push(packet.payload[0]),
+                    _ => {}
+                }
+            }
+            assert_eq!(sounds, usize::from(!silent));
+            assert_eq!(
+                slots,
+                if offset == 0 {
+                    vec![39, 40, 41, 42]
+                } else {
+                    vec![39]
+                }
+            );
+            offset = bytes.len();
+        }
+        player.save(&world.players, &mut data, &registry)?;
+        let (restored, _) = Player::load(&world, &profile, &settings, &registry)?;
+        assert_eq!(restored.hidden_equipment, player.hidden_equipment);
+        assert_eq!(restored.inventory, player.inventory);
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

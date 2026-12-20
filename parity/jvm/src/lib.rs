@@ -489,6 +489,41 @@ pub extern "C" fn rustolia_plugin_api_player_edit_state(id: i32, field: i32, val
     plugins::ffi(|| api_bridge::players::edit_state(id, field, value))
 }
 
+/// The owner listener runs synchronously before the change is accepted.
+// SAFETY: this library owns this symbol and never retains the callback.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_change_gamemode(
+    id: i32,
+    mode: i32,
+    decide: Option<extern "C" fn(i32) -> i32>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::change_game_mode(id, mode, decide))
+}
+
+// SAFETY: this library owns this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_previous_gamemode(id: i32) -> i32 {
+    plugins::ffi(|| api_bridge::entities::previous_game_mode(id))
+}
+
+// SAFETY: this library owns this primitive-only C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_select_slot(id: i32, slot: i32) -> i32 {
+    plugins::ffi(|| live::inventory::select_slot(id, slot))
+}
+
+// SAFETY: this library owns this symbol and never retains the reader.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_player_set_stacks(
+    id: i32,
+    mask: i64,
+    silent: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::set_stacks(id, mask, silent, length, read))
+}
+
 /// Queue a delimited stack or clear operation on the player owner.
 // SAFETY: this library owns this symbol and never retains the reader.
 #[unsafe(no_mangle)]

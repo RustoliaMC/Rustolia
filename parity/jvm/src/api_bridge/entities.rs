@@ -410,17 +410,37 @@ pub fn has_permission(id: i32, node: &str) -> Option<bool> {
 }
 
 pub fn set_gamemode(id: i32, mode: i32) -> Option<bool> {
-    use rustolia::commands::GameMode;
-    let mode = match mode {
-        0 => GameMode::Survival,
-        1 => GameMode::Creative,
-        2 => GameMode::Adventure,
-        3 => GameMode::Spectator,
-        _ => return None,
-    };
+    let mode = rustolia::commands::GameMode::from_id(mode)?;
     crate::plugins::live_access()?
         .players
         .plugin_game_mode(id, mode)
+}
+
+pub(crate) fn change_game_mode(
+    id: i32,
+    mode: i32,
+    decide: Option<extern "C" fn(i32) -> i32>,
+) -> Option<i32> {
+    let mode = rustolia::commands::GameMode::from_id(mode)?;
+    let decide = decide?;
+    let live = crate::plugins::live_access()?;
+    match live
+        .players
+        .plugin_change_game_mode(id, mode, |old| decide(i32::from(old.id())) == 1)
+    {
+        Ok(()) => Some(1),
+        Err(PluginBlockError::WrongOwner) => Some(-2),
+        Err(PluginBlockError::Unavailable) => Some(0),
+    }
+}
+
+pub(crate) fn previous_game_mode(id: i32) -> Option<i32> {
+    Some(i32::from(
+        crate::plugins::live_access()?
+            .players
+            .previous_game_mode(id)?
+            .id(),
+    ))
 }
 
 pub fn set_vitals(id: i32, field: i32, value: f64) -> Option<bool> {
@@ -469,7 +489,7 @@ pub(super) fn plain_item(
 }
 
 pub fn set_item(id: i32, slot: i32, item_id: &str, count: i32) -> Option<bool> {
-    let slot = usize::try_from(slot).ok().filter(|&slot| slot <= 40)?;
+    let slot = usize::try_from(slot).ok().filter(|&slot| slot <= 42)?;
     let live = crate::plugins::live_access()?;
     let item = if item_id.is_empty() && count == 0 {
         None
@@ -484,8 +504,17 @@ pub(super) fn read_stack_payload(
     length: i32,
     read: Option<ReadWord>,
 ) -> Option<Option<Item>> {
+    read_stacks(registry, 1, length, read)?.pop()
+}
+
+fn read_stacks(
+    registry: &RegistrySnapshot,
+    size: usize,
+    length: i32,
+    read: Option<ReadWord>,
+) -> Option<Vec<Option<Item>>> {
     let length = usize::try_from(length).ok()?;
-    if !(1..=LIMIT).contains(&length) {
+    if !(1..=43).contains(&size) || !(size * 2..=LIMIT * size).contains(&length) {
         return None;
     }
     let read = read?;
@@ -494,22 +523,44 @@ pub(super) fn read_stack_payload(
         let word = read(offset as i32).to_be_bytes();
         payload.extend_from_slice(&word[..(length - offset).min(8)]);
     }
-    rustolia::menu::read_plugin_stacks(&payload, 1, registry)
-        .ok()?
-        .pop()
+    rustolia::menu::read_plugin_stacks(&payload, size, registry).ok()
 }
 
 pub(crate) fn set_stack(id: i32, slot: i32, length: i32, read: Option<ReadWord>) -> Option<i32> {
-    let slot = usize::try_from(slot).ok().filter(|&slot| slot <= 40)?;
+    (0..43).contains(&slot).then_some(())?;
+    set_stacks(id, 1 << slot, 0, length, read).filter(|status| *status != -3)
+}
+
+/// One delimited stack per set bit, in ascending Bukkit inventory order.
+/// Reject the whole edit before enqueueing any slot if decoding fails.
+pub(crate) fn set_stacks(
+    id: i32,
+    mask: i64,
+    silent: i32,
+    length: i32,
+    read: Option<ReadWord>,
+) -> Option<i32> {
+    if !(1..(1_i64 << 43)).contains(&mask) || !matches!(silent, 0 | 1) {
+        return Some(-3);
+    }
     let live = crate::plugins::live_access()?;
-    let item = read_stack_payload(&live.registry, length, read)?;
-    if live.players.dimension(id).is_none() {
-        return Some(0);
+    let Some(items) = read_stacks(&live.registry, mask.count_ones() as usize, length, read) else {
+        return Some(-3);
+    };
+    match live.players.check_plugin_owner(id) {
+        Err(PluginBlockError::WrongOwner) => return Some(-2),
+        Err(PluginBlockError::Unavailable) => return Some(0),
+        Ok(()) => {}
     }
-    if !live.players.owns_entity(id) {
-        return Some(-2);
-    }
-    live.players.plugin_set_item(id, slot, item).map(i32::from)
+    let writes = (0..43)
+        .filter(|slot| mask & (1 << slot) != 0)
+        .zip(items)
+        .collect();
+    Some(i32::from(
+        live.players
+            .plugin_inventory(id, writes, silent != 0, None)
+            .unwrap_or(false),
+    ))
 }
 
 pub(crate) fn drop_stack(
@@ -964,6 +1015,36 @@ fn project_slot(slots: &[Option<Item>], slot: usize) -> Option<Option<ItemProjec
 #[cfg(test)]
 mod handle_tests {
     use super::*;
+
+    #[test]
+    fn inventory_batch_rejects_invalid_masks_and_flags() {
+        for mask in [0, -1, 1 << 43] {
+            assert_eq!(set_stacks(1, mask, 0, 2, None), Some(-3));
+        }
+        assert_eq!(set_stacks(1, 1, 2, 2, None), Some(-3));
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn inventory_batch_decodes_all_slots_or_rejects_the_entire_payload() {
+        extern "C" fn clears(_: i32) -> i64 {
+            i64::from_be_bytes([1, 0, 1, 0, 1, 0, 1, 0])
+        }
+        let registry = RegistrySnapshot::load(rustolia::assets_path::resolve(
+            rustolia::registry::VANILLA_SNAPSHOT,
+        ))
+        .unwrap();
+        assert_eq!(
+            read_stacks(&registry, 43, 86, Some(clears)),
+            Some(vec![None; 43])
+        );
+        assert_eq!(read_stacks(&registry, 43, 85, Some(clears)), None);
+        assert_eq!(read_stacks(&registry, 3, 7, Some(clears)), None);
+        extern "C" fn malformed(_: i32) -> i64 {
+            i64::from_be_bytes([1, 0, 1, 0, 2, 0, 0, 0])
+        }
+        assert_eq!(read_stacks(&registry, 3, 6, Some(malformed)), None);
+    }
 
     #[test]
     fn entity_presence_and_names() {

@@ -219,6 +219,11 @@ public final class LocalClient {
     }
 
     LocalClient(Socket socket, int port, String name, LocalClient first, ClientInformation information) throws Exception {
+        this(socket, port, name, first, information, null);
+    }
+
+    LocalClient(Socket socket, int port, String name, LocalClient first, ClientInformation information,
+                RegistryAccess hostRegistries) throws Exception {
         socket.connect(new InetSocketAddress("127.0.0.1", port), 3000);
         socket.setSoTimeout(45000);
         socket.setTcpNoDelay(true);
@@ -227,7 +232,7 @@ public final class LocalClient {
         this.in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         this.out = socket.getOutputStream();
         login(port);
-        this.registries = configure(first, information);
+        this.registries = configure(first, information, hostRegistries);
         var decorator = RegistryFriendlyByteBuf.decorator(registries);
         this.client = GameProtocols.CLIENTBOUND_TEMPLATE.bind(decorator);
         this.server = GameProtocols.SERVERBOUND_TEMPLATE.bind(decorator, new GameProtocols.Context() {
@@ -385,7 +390,8 @@ public final class LocalClient {
         if (tags != null) registry.prepareTagReload(tags.resolve(registry)).apply();
     }
 
-    private RegistryAccess configure(LocalClient first, ClientInformation information) throws Exception {
+    private RegistryAccess configure(LocalClient first, ClientInformation information,
+                                     RegistryAccess hostRegistries) throws Exception {
         send(ConfigurationProtocols.SERVERBOUND, new ServerboundClientInformationPacket(information));
         var brand = (ClientboundCustomPayloadPacket)receive(ConfigurationProtocols.CLIENTBOUND);
         check(brand.payload() instanceof BrandPayload b && b.brand().equals("Rustolia"), "server brand");
@@ -400,7 +406,9 @@ public final class LocalClient {
             check(entries.put(data.registry(), data.entries()) == null, "duplicate synchronized registry");
             check(data.entries().stream().allMatch(e -> e.data().isPresent()), "missing registry data");
         }
-        check(entries.size() == RegistryDataLoader.SYNCHRONIZED_REGISTRIES.size(), "incomplete registries");
+        check(entries.size() == RegistryDataLoader.SYNCHRONIZED_REGISTRIES.size()
+            && RegistryDataLoader.SYNCHRONIZED_REGISTRIES.stream().allMatch(data -> entries.containsKey(data.key())),
+            "incorrect synchronized registries");
         tags.putAll(((ClientboundUpdateTagsPacket)packet).tags());
         check(tags.containsKey(Registries.BLOCK) && tags.containsKey(Registries.ITEM), "missing tags");
         // Paper's delayed Bukkit registries can only be populated once per
@@ -408,7 +416,9 @@ public final class LocalClient {
         if (first != null) {
             check(first.entries.equals(entries) && first.tags.equals(tags), "clients received different registries");
         }
-        var access = first == null ? loadRegistries() : first.registries;
+        // The in-process host already installed Paper's process-wide registries.
+        var access = first != null ? first.registries
+            : hostRegistries != null ? hostRegistries : loadRegistries();
         check(receive(ConfigurationProtocols.CLIENTBOUND) instanceof ClientboundFinishConfigurationPacket,
             "missing finish configuration");
         send(ConfigurationProtocols.SERVERBOUND, ServerboundFinishConfigurationPacket.INSTANCE);

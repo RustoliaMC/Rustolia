@@ -475,9 +475,41 @@ impl crate::play::PlayerEntities {
     }
 }
 
+fn collect_death_drops(
+    inventory: &Inventory,
+    hidden: &[Option<Item>; 2],
+    keep: bool,
+    drops: &mut Vec<Item>,
+) {
+    if !keep {
+        drops.extend(inventory.iter().chain(hidden).flatten().cloned());
+        drops.retain(|item| item.enchantment("vanishing_curse") == 0);
+    }
+}
+
+#[test]
+fn hidden_equipment_death_drops_and_retention() {
+    let inventory: Inventory = std::array::from_fn(|_| None);
+    let mut hidden = [
+        Some(Item::new("wolf_armor", 1).unwrap()),
+        Some(Item::new("saddle", 1).unwrap()),
+    ];
+    let mut drops = Vec::new();
+    collect_death_drops(&inventory, &hidden, true, &mut drops);
+    assert!(drops.is_empty());
+    collect_death_drops(&inventory, &hidden, false, &mut drops);
+    assert_eq!(drops, hidden.iter().flatten().cloned().collect::<Vec<_>>());
+    let mut keep = vec![drops.pop().unwrap()];
+    retain_slots(&mut hidden, &mut keep);
+    assert!(keep.is_empty());
+    assert!(hidden[0].is_none() && hidden[1].is_some());
+    retain_slots(&mut hidden, &mut keep);
+    assert_eq!(hidden, [None, None]);
+}
+
 // Consume exactly one equal stack per retained slot. The list is independent
 // of the drops list, matching ServerPlayer.shouldKeepDeathEventItem.
-fn retain_slots(inventory: &mut Inventory, keep: &mut Vec<Item>) {
+fn retain_slots(inventory: &mut [Option<Item>], keep: &mut Vec<Item>) {
     for slot in inventory {
         let Some(item) = slot else { continue };
         if item.enchantment("vanishing_curse") == 0
@@ -516,10 +548,8 @@ impl Player {
     ) -> io::Result<Option<DeathMessages>> {
         let (mut inventory, mut drops) = self.death_inventory(session.registry)?;
         let keep = rules.keep_inventory || self.abilities.mode == GameMode::Spectator;
-        if !keep {
-            drops.extend(inventory.iter().flatten().cloned());
-            drops.retain(|item| item.enchantment("vanishing_curse") == 0);
-        }
+        let mut hidden = self.hidden_equipment.clone();
+        collect_death_drops(&inventory, &hidden, keep, &mut drops);
         let max_health = self.max_health();
         let default_text = message.get_string();
         let mut death = PlayerDeath {
@@ -581,6 +611,7 @@ impl Player {
             .player_game_event(session.slot.id, self.pose.pos, "minecraft:entity_die")?;
         if !death.keep_inventory {
             retain_slots(&mut inventory, &mut death.items_to_keep);
+            retain_slots(&mut hidden, &mut death.items_to_keep);
             for item in death.items_to_keep {
                 // Like Bukkit Inventory.addItem, extra gifts use storage slots.
                 crate::drops::give(&item, &mut inventory, self.selected, session.registry)?;
@@ -604,6 +635,7 @@ impl Player {
             self.pose.pos.map(|n| n.floor() as i32),
         ));
         self.inventory = inventory;
+        self.hidden_equipment = hidden;
         // CraftPlayer stores these independently from current XP so a
         // death-screen disconnect cannot lose or prematurely apply edits.
         self.life.respawn_experience = RespawnExperience {
@@ -883,7 +915,7 @@ mod tests {
 
     #[test]
     fn retained_items_match_an_entire_stack_once() {
-        let mut inventory = std::array::from_fn(|_| None);
+        let mut inventory: Inventory = std::array::from_fn(|_| None);
         inventory[0] = Some(Item::new("stone", 1).unwrap());
         inventory[1] = Some(Item::new("stone", 2).unwrap());
         inventory[2] = inventory[1].clone();

@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.logging.Logger;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import net.minecraft.SharedConstants;
@@ -54,6 +55,7 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.permissions.Permission;
 import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginLoadOrder;
 import org.bukkit.util.permissions.DefaultPermissions;
 import static org.mockito.Mockito.*;
@@ -111,6 +113,10 @@ public final class PluginLauncher extends LiveHost {
         doReturn(async).when(Bukkit.getServer()).getAsyncScheduler();
         doAnswer(c -> stop.getCount() == 0).when(Bukkit.getServer()).isStopping();
         doReturn(true).when(consoleOwner).isEnabled();
+        doReturn("Rustolia").when(consoleOwner).getName();
+        doReturn(new PluginDescriptionFile("Rustolia", "1", PluginLauncher.class.getName()))
+            .when(consoleOwner).getDescription();
+        doReturn(Logger.getLogger("Rustolia")).when(consoleOwner).getLogger();
         doReturn(new LiveTickManager(Bukkit.getServer(), consoleOwner)).when(Bukkit.getServer()).getServerTickManager();
         profiler = new ProfilerCommand(this::liveHealthJson, (sender, report) -> {
             if (stop.getCount() == 0) return;

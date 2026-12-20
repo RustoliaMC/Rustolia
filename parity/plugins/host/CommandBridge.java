@@ -374,20 +374,18 @@ final class CommandBridge {
         var personal = ender.view(player, id);
         doReturn(personal).when(player).getEnderChest();
         doReturn(true).when(player).getCanPickupItems();
-        var gameModes = new GameModeHistory();
-        doAnswer(call -> gameModes.observe(org.bukkit.GameMode.getByValue((int) state(id) & 255))).when(player).getGameMode();
-        doAnswer(call -> {
-            player.getGameMode();
-            return gameModes.previous();
-        }).when(player).getPreviousGameMode();
+        doAnswer(call -> org.bukkit.GameMode.getByValue((int) state(id) & 255)).when(player).getGameMode();
+        doAnswer(call -> org.bukkit.GameMode.getByValue(host.api.previousGameMode(id))).when(player).getPreviousGameMode();
         doAnswer(call -> {
             org.bukkit.GameMode mode = call.getArgument(0);
             if (mode == null) throw new IllegalArgumentException("Game mode is required");
             if (!host.ownsEntity(player)) throw new IllegalStateException("Game mode change requires the player owner");
-            player.getGameMode();
-            if (host.api.playerSetGameMode(id, mode.getValue()) <= 0) {
-                throw new IllegalStateException("Game mode change is unavailable");
-            }
+            host.api.changeGameMode(id, mode.getValue(), previous -> {
+                var event = new org.bukkit.event.player.PlayerGameModeChangeEvent(player, mode,
+                    org.bukkit.event.player.PlayerGameModeChangeEvent.Cause.PLUGIN, null);
+                host.manager.callEvent(event);
+                return event.isCancelled() ? 0 : 1;
+            });
             return null;
         }).when(player).setGameMode(nullable(org.bukkit.GameMode.class));
         doAnswer(call -> (state(id) & (2L << 8)) != 0).when(player).isSneaking();
@@ -806,23 +804,6 @@ final class CommandBridge {
             return;
         }
         line(event.isCancelled() ? "cancel" : "allow");
-    }
-
-    private static final class GameModeHistory {
-        private volatile org.bukkit.GameMode previous;
-        private org.bukkit.GameMode current;
-
-        synchronized org.bukkit.GameMode observe(org.bukkit.GameMode mode) {
-            if (mode != null && mode != current) {
-                previous = current;
-                current = mode;
-            }
-            return mode;
-        }
-
-        org.bukkit.GameMode previous() {
-            return previous;
-        }
     }
 
     private int writeBinaryReply(byte[] reply) throws Throwable {

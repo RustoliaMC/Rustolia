@@ -263,8 +263,8 @@ final class RustWorld {
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
             get = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_block_get"),
                 FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
-            set = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_block_set"),
-                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
+            set = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_set_block_physics"),
+                FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 0, dimension);
             machine = MethodHandles.insertArguments(linker.downcallHandle(symbols.findOrThrow("rustolia_live_world_machine"),
                 FunctionDescriptor.of(MemoryLayout.structLayout(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
                     JAVA_DOUBLE, JAVA_LONG), JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT)), 1, dimension);
@@ -1902,7 +1902,7 @@ final class RustWorld {
         return entities.toArray(Entity[]::new);
     }
 
-    private org.bukkit.Location location(int x, int y, int z, Object[] args) {
+    private static org.bukkit.Location location(World world, int x, int y, int z, Object[] args) {
         if (args == null) return new org.bukkit.Location(world, x, y, z);
         var result = (org.bukkit.Location) args[0];
         if (result != null) {
@@ -1919,6 +1919,11 @@ final class RustWorld {
     }
 
     org.bukkit.block.BlockState snapshot(Block target, BlockState initial, boolean mutable) {
+        return anchoredSnapshot(target, initial, mutable);
+    }
+
+    static org.bukkit.block.BlockState anchoredSnapshot(Block target, BlockState initial, boolean mutable) {
+        var world = target.getWorld();
         var pos = new BlockPos(target.getX(), target.getY(), target.getZ());
         var state = new CraftBlockState(null, pos, initial) {};
         return adapter(org.bukkit.block.BlockState.class, (proxy, method, args) -> switch (method.getName()) {
@@ -1926,7 +1931,7 @@ final class RustWorld {
             case "getY" -> pos.getY();
             case "getZ" -> pos.getZ();
             case "getWorld" -> world;
-            case "getLocation" -> location(pos.getX(), pos.getY(), pos.getZ(), args);
+            case "getLocation" -> location(world, pos.getX(), pos.getY(), pos.getZ(), args);
             case "getChunk" -> target.getChunk();
             case "getBlock" -> target;
             case "isPlaced" -> true;
@@ -2038,7 +2043,7 @@ final class RustWorld {
             case "getY" -> y;
             case "getZ" -> z;
             case "getWorld" -> world;
-            case "getLocation" -> location(x, y, z, args);
+            case "getLocation" -> location(world, x, y, z, args);
             case "getChunk" -> chunk(x >> 4, z >> 4);
             case "getBlockKey" -> Block.getBlockKey(x, y, z);
             case "getFace" -> blockFace(pos, (Block) args[0]);
@@ -2120,17 +2125,14 @@ final class RustWorld {
                 var state = args[0] instanceof Material material
                     ? CraftMagicNumbers.getBlock(material).defaultBlockState()
                     : ((CraftBlockData) args[0]).getState();
-                if ((args.length != 2 || (boolean) args[1])
-                    && !(live && (BlockContainers.supports(state.getBukkitMaterial())
-                        || BlockSigns.stateType(state) != null
-                        || BlockContainers.supports(read(x, y, z).getBukkitMaterial())
-                        || BlockSigns.stateType(read(x, y, z)) != null))) {
-                    throw new UnsupportedOperationException(live ? "Physics outside live FFM block-write scope"
-                        : "Physics outside fixture scope");
+                boolean physics = args.length == 1 || (boolean) args[1];
+                if (!live && physics) {
+                    throw new UnsupportedOperationException("Physics outside fixture scope");
                 }
                 var previous = read(x, y, z).getBukkitMaterial();
                 int id = net.minecraft.world.level.block.Block.getId(state);
-                int status = (int) set.invokeExact(x, y, z, id);
+                int status = live ? (int) set.invokeExact(x, y, z, id, physics ? 1 : 0)
+                    : (int) set.invokeExact(x, y, z, id);
                 if (live && status == -1) throw new UnsupportedOperationException("Unavailable live block write");
                 checked(status);
                 if (previous != state.getBukkitMaterial()) tileStates.invalidate(pos);
@@ -2369,7 +2371,7 @@ final class RustWorld {
     void verifyRetired(int plugins) throws Throwable {
         if (ticketCleanups.get() != plugins) throw new AssertionError("Missing world cleanup on disable");
         if ((int) chunkAt.invokeExact(0, 0) != -1 || (int) get.invokeExact(0, 64, 0) != -1
-            || (set != null && (int) set.invokeExact(0, 64, 0, 0) != -1)) {
+            || (live ? (int) set.invokeExact(0, 64, 0, 0, 0) : (int) set.invokeExact(0, 64, 0, 0)) != -1) {
             throw new AssertionError("Retained retired block storage");
         }
     }

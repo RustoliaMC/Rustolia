@@ -1010,7 +1010,7 @@ fn slotted_inventory<const N: usize>(root: &Compound, key: &str) -> io::Result<[
     Ok(result)
 }
 
-const EQUIPMENT: [&str; 5] = ["feet", "legs", "chest", "head", "offhand"];
+const EQUIPMENT: [&str; 7] = ["feet", "legs", "chest", "head", "offhand", "body", "saddle"];
 
 pub(super) fn equipment(root: &Compound, index: usize) -> io::Result<Option<Item>> {
     let Some(equipment) = child(root, "equipment")? else {
@@ -1140,12 +1140,23 @@ impl PlayerData {
         self.set_inventory(40, id, count)
     }
 
+    /// Body and saddle have named equipment entries but no menu indices.
+    pub fn set_hidden_equipment(&mut self, items: &[Option<Item>; 2]) -> io::Result<()> {
+        for item in items.iter().flatten() {
+            Item::new(&item.id, item.count)?;
+        }
+        for (index, item) in items.iter().enumerate() {
+            self.set_equipment(5 + index, item.clone())?;
+        }
+        Ok(())
+    }
+
     fn set_equipment(&mut self, index: usize, new: Option<Item>) -> io::Result<()> {
         let key = EQUIPMENT[index];
-        let old = if index == 4 {
-            &mut self.info.offhand
-        } else {
-            &mut self.info.armor[index]
+        let old = match index {
+            0..=3 => &mut self.info.armor[index],
+            4 => &mut self.info.offhand,
+            _ => &mut self.info.hidden_equipment[index - 5],
         };
         if *old == new {
             return Ok(());
@@ -1192,4 +1203,25 @@ fn map_preview_is_transient_but_unknown_saved_fields_are_preserved() {
     assert!(opaque.set_map_post_processing(None).is_err());
     assert!(opaque.set_map_id(7).is_err());
     assert_eq!(opaque.compound(None), Tag::Compound(fields));
+}
+
+#[test]
+fn hidden_equipment_round_trips_without_changing_menu_slots() -> io::Result<()> {
+    let id = [7; 16];
+    let mut data = PlayerData::new_creative("Gear", id, Default::default())?;
+    assert_eq!(data.hidden_equipment, [None, None]);
+    data.set_offhand(Some("torch"), 2)?;
+    let items = [
+        Some(Item::new("wolf_armor", 1)?),
+        Some(Item::new("saddle", 1)?),
+    ];
+    data.set_hidden_equipment(&items)?;
+    assert!(data.inventory(41).is_none());
+    let mut restored = PlayerData::from_nbt(data.into_nbt(), id)?;
+    assert_eq!(restored.hidden_equipment, items);
+    restored.set_hidden_equipment(&[None, None])?;
+    let restored = PlayerData::from_nbt(restored.into_nbt(), id)?;
+    assert_eq!(restored.hidden_equipment, [None, None]);
+    assert_eq!(restored.offhand.as_ref().unwrap().count, 2);
+    Ok(())
 }

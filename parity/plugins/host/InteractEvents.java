@@ -2,6 +2,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.DecoderException;
 import net.minecraft.core.Direction;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.SelectableSlotContainer;
 import org.bukkit.Material;
@@ -127,7 +128,8 @@ final class InteractEvents {
             } else if (!air && block.getType() == Material.BEACON) {
                 if (input.readableBytes() != 20) return "cancel";
                 beacon = BeaconEvents.read(block, input.readSlice(20).nioBuffer());
-            } else if (!usable && !bottle && !hive && block.getType() != Material.BELL && block.getType() != Material.VAULT
+            } else if (!usable && !bottle && !hive && !(stack.getItem() instanceof BlockItem)
+                && block.getType() != Material.BELL && block.getType() != Material.VAULT
                 && block.getType() != Material.JUKEBOX && block.getType() != Material.COMPOSTER && !GardenEvents.berries(block)
                 && block.getType() != Material.CAKE && block.getType() != Material.CANDLE
                 && !block.getType().name().endsWith("_CANDLE")

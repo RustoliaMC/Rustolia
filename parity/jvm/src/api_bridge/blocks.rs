@@ -163,6 +163,7 @@ pub fn set_live_block(
     dimension: i32,
     pos @ [x, _, z]: [i32; 3],
     state_id: u32,
+    physics: bool,
 ) -> Result<bool, PluginBlockError> {
     let live = crate::plugins::live_access().ok_or(PluginBlockError::Unavailable)?;
     let world = live
@@ -177,7 +178,7 @@ pub fn set_live_block(
     {
         return Ok(false);
     }
-    world.plugin_set_block(pos, state_id)
+    world.plugin_set_block_with_physics(pos, state_id, physics)
 }
 
 #[test]

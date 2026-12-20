@@ -1,15 +1,18 @@
 import java.net.Socket;
+import java.util.Objects;
 import java.util.concurrent.Callable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import org.bukkit.craftbukkit.CraftRegistry;
 
 /** Exercise actual serialized play actions using the shared Canvas client. */
 final class LiveClient {
@@ -30,7 +33,8 @@ final class LiveClient {
                              Callable<?> awaitTasks, Callable<?> awaitArrival) throws Exception {
         boolean restart = first != null;
         try (var socket = new Socket()) {
-            var client = new LocalClient(socket, port, restart ? "PluginReopen" : PLAYER, first);
+            var client = new LocalClient(socket, port, restart ? "PluginReopen" : PLAYER, first,
+                ClientInformation.createDefault(), Objects.requireNonNull(CraftRegistry.getMinecraftRegistry()));
             client.accept(client.join(new Vec3(40.5, 64, 40.5)));
             // A fresh LocalServer must restore the opened surface and placed
             // stone from disk, including chunk lighting.

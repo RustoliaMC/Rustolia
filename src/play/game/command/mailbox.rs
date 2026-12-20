@@ -56,6 +56,7 @@ pub(in crate::play) enum Request {
     Equip(Box<crate::play::world::farming::Wear>),
     EnforceMode(crate::commands::GameMode),
     PluginMode(crate::commands::GameMode),
+    AcceptedMode(crate::commands::GameMode),
     PluginSetVital(PluginVital),
     PluginDamage(crate::play::roster::player_state::Damage),
     PluginState(crate::play::roster::player_state::Edit),
@@ -66,10 +67,7 @@ pub(in crate::play) enum Request {
     },
     PluginUpdateInventory,
     PluginEffects(Arc<crate::play::roster::player_state::EffectBatch>),
-    PluginSetItem {
-        slot: usize,
-        item: Option<crate::player_data::Item>,
-    },
+    PluginInventory,
     PluginOpenMenu {
         token: i32,
         kind: crate::menu::PluginMenuKind,
@@ -710,6 +708,93 @@ impl Player {
         self.sync_health(session)
     }
 
+    pub(in crate::play::game) fn apply_inventory_batch(
+        &mut self,
+        batch: &crate::play::roster::InventoryBatch,
+    ) {
+        if batch.writes.is_empty() {
+            return;
+        }
+        let mut inventory = self.inventory.clone();
+        for (slot, item, _) in &batch.writes {
+            if *slot < 41 {
+                inventory[*slot].clone_from(item);
+            } else {
+                self.hidden_equipment[*slot - 41].clone_from(item);
+            }
+        }
+        self.menus.queue_equipment(&self.inventory, &inventory);
+        self.inventory = inventory;
+    }
+
+    fn commit_inventory_batch(
+        &mut self,
+        session: &mut Session<'_>,
+        batch: crate::play::roster::InventoryBatch,
+    ) -> io::Result<()> {
+        self.apply_inventory_batch(&batch);
+        if let Some(selected) = batch.selected {
+            self.select_hotbar(session, selected)?;
+        }
+        session.publish(self);
+        let mut changed = [false; 43];
+        for (slot, item, silent) in batch.writes {
+            changed[slot] = true;
+            if let Some(item) = item {
+                self.plugin_equip_sound(session, slot, &item, silent)?;
+            }
+        }
+        for (slot, changed) in changed.into_iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            if slot >= 41 {
+                self.send_slot_value(
+                    session.conn,
+                    session.registry,
+                    slot,
+                    self.hidden_equipment[slot - 41].as_ref(),
+                )?;
+                continue;
+            }
+            if self.inventory[slot]
+                .as_ref()
+                .is_some_and(|item| !item.components().is_empty())
+            {
+                let menu_slot = match slot {
+                    0..=8 => 36 + slot,
+                    36..=39 => 44 - slot,
+                    40 => 45,
+                    _ => slot,
+                };
+                let blocking = self.blocking_sword();
+                self.sync_inventory_slot(session, menu_slot, blocking)?;
+                let active = &mut self.menus.active;
+                if active.id() != 0 {
+                    if let Some(index) = (0..active.slot_count())
+                        .find(|&index| active.player_index(index) == Some(slot))
+                    {
+                        let packet = active.slot_sync_blocking(
+                            index,
+                            &self.inventory,
+                            session.registry,
+                            blocking,
+                        )?;
+                        session.conn.send(crate::menu::SET_SLOT, &packet)?;
+                    } else {
+                        self.send_slot(session.conn, session.registry, slot)?;
+                    }
+                }
+            } else {
+                self.send_slot(session.conn, session.registry, slot)?;
+            }
+        }
+        if let Some(selected) = batch.selected {
+            session.conn.send(107, &[selected as u8])?;
+        }
+        Ok(())
+    }
+
     pub(in crate::play::game) fn poll_commands(
         &mut self,
         session: &mut Session<'_>,
@@ -730,6 +815,10 @@ impl Player {
                 Request::PluginMode(mode) => {
                     self.apply_game_mode(mode, session, GameModeCause::Plugin)?;
                 }
+                Request::AcceptedMode(mode) => {
+                    session.slot.retire_mode();
+                    self.commit_game_mode(mode, session)?;
+                }
                 Request::PluginSetVital(vital) => self.apply_plugin_vital(session, vital)?,
                 Request::PluginDamage(damage) => self.apply_plugin_damage(session, damage)?,
                 Request::PluginEffects(batch) => {
@@ -746,46 +835,9 @@ impl Player {
                     self.apply_plugin_cooldown(session, &group, ticks)?;
                 }
                 Request::PluginUpdateInventory => self.sync_contents(session)?,
-                Request::PluginSetItem { slot, item } => {
-                    if slot >= 36 {
-                        let mut inventory = self.inventory.clone();
-                        inventory[slot] = item;
-                        self.menus.queue_equipment(&self.inventory, &inventory);
-                        self.inventory = inventory;
-                    } else {
-                        self.inventory[slot] = item;
-                    }
-                    session.publish(self);
-                    if self.inventory[slot]
-                        .as_ref()
-                        .is_some_and(|item| !item.components().is_empty())
-                    {
-                        let menu_slot = match slot {
-                            0..=8 => 36 + slot,
-                            36..=39 => 44 - slot,
-                            40 => 45,
-                            _ => slot,
-                        };
-                        let blocking = self.blocking_sword();
-                        self.sync_inventory_slot(session, menu_slot, blocking)?;
-                        let active = &mut self.menus.active;
-                        if active.id() != 0 {
-                            if let Some(index) = (0..active.slot_count())
-                                .find(|&index| active.player_index(index) == Some(slot))
-                            {
-                                let packet = active.slot_sync_blocking(
-                                    index,
-                                    &self.inventory,
-                                    session.registry,
-                                    blocking,
-                                )?;
-                                session.conn.send(crate::menu::SET_SLOT, &packet)?;
-                            } else {
-                                self.send_slot(session.conn, session.registry, slot)?;
-                            }
-                        }
-                    } else {
-                        self.send_slot(session.conn, session.registry, slot)?;
+                Request::PluginInventory => {
+                    if let Some(batch) = session.slot.take_inventory_batch() {
+                        self.commit_inventory_batch(session, batch)?;
                     }
                 }
                 Request::PluginOpenMenu {
