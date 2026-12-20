@@ -7,6 +7,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 pub const LECTERN: &str = "minecraft:lectern";
 
@@ -213,7 +214,8 @@ impl ChunkData {
                 pages.remove(&pos);
             }
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return;
         };
         for index in pages.into_values() {
@@ -251,7 +253,8 @@ impl ChunkData {
     /// Keep the exact stack tags and field order, including the original Book.
     pub(crate) fn set_copied_lectern_page(&mut self, pos: [i32; 3], page: i32) -> io::Result<()> {
         let (index, _) = self.find_block_entity(pos, LECTERN)?.ok_or_else(missing)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(missing());
         };
         let Tag::Compound(root) = &mut entries[index] else {
@@ -301,9 +304,10 @@ impl ChunkData {
         let previous = self.find_lectern(pos, registry)?;
         let next = Tag::Compound(lectern.to_nbt(pos, registry)?);
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some((index, _)) = previous {
@@ -324,7 +328,8 @@ impl ChunkData {
         let (index, lectern) = self
             .find_lectern([x, y, z], registry)?
             .ok_or_else(missing)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.remove(index);
@@ -422,7 +427,7 @@ fn lectern_persists_books_and_rejects_opaque_edits() -> io::Result<()> {
     extra.insert("PublicBukkitValues", Tag::Compound(Compound::new()));
     for old in [unsupported, extra] {
         let entities = Tag::List(vec![Tag::Compound(old)]);
-        chunk.fields.insert("block_entities", entities.clone());
+        Arc::make_mut(&mut chunk.fields).insert("block_entities", entities.clone());
         assert!(
             chunk
                 .set_lectern(x, y, z, &Lectern::default(), &registry)

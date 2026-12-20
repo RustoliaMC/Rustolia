@@ -4,6 +4,7 @@ use super::ChunkData;
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const CONDUIT: &str = "minecraft:conduit";
 type Pos = [i32; 3];
@@ -70,7 +71,8 @@ impl ChunkData {
         if decode(fields)? == target {
             return Ok(());
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -100,7 +102,8 @@ impl ChunkData {
         {
             return Err(invalid("unsupported conduit data"));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

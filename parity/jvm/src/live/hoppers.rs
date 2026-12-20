@@ -1,6 +1,6 @@
 //! Paper's hopper event sees the staged inventories, including a temporary
 //! transfer count. Block reads still use the owner's captured chunks.
-use super::{Frame, live_access};
+use super::{Frame, event_mask, live_access};
 use crate::commands::Dispatch;
 use rustolia::chunk_wire::ChunkIds;
 use rustolia::menu;
@@ -13,7 +13,12 @@ use rustolia::registry::RegistrySnapshot;
 use std::sync::Arc;
 
 pub(super) fn provider(callback: Dispatch) -> InventoryMoveEvents {
-    Arc::new(move |event| dispatch(event, callback).unwrap_or(InventoryMoveReply::Cancel))
+    Arc::new(move |event| {
+        if !event_mask::enabled(event_mask::BIT_HOPPER_MOVE) {
+            return InventoryMoveReply::Allow;
+        }
+        dispatch(event, callback).unwrap_or(InventoryMoveReply::Cancel)
+    })
 }
 
 pub(super) fn prepare_provider(callback: Dispatch) -> InventoryPrepareEvents {
@@ -301,7 +306,12 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
 }
 
 pub(super) fn pickup_provider(callback: Dispatch) -> InventoryPickupEvents {
-    Arc::new(move |event| pickup(event, callback).is_some_and(|reply| reply == "allow"))
+    Arc::new(move |event| {
+        if !event_mask::enabled(event_mask::BIT_HOPPER_PICKUP) {
+            return true;
+        }
+        pickup(event, callback).is_some_and(|reply| reply == "allow")
+    })
 }
 
 fn pickup(event: InventoryPickupEvent, callback: Dispatch) -> Option<String> {

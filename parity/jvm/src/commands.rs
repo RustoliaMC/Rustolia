@@ -3,6 +3,7 @@
 //! Pack text and optional item stacks in big-endian words. No borrowed
 //! pointers cross the JVM ABI.
 
+use crate::live::event_mask;
 use crate::plugins::ffi;
 use rustolia::play::{
     BedEnterResult, ChatEvents, ControlReply, GameModeCause, PlayerControl, PlayerControls,
@@ -328,7 +329,7 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             PlayerControl::ToggleFlight(enabled) => (11, enabled.to_string()),
             PlayerControl::ToggleGlide(enabled) => (101, enabled.to_string()),
             PlayerControl::Move { from, to } => {
-                return movement::send(dispatch, id, 13, [from, to], None);
+                return movement::player_move(dispatch, id, [from, to]);
             }
             PlayerControl::PostTeleport {
                 from,
@@ -615,6 +616,7 @@ pub(super) fn exchange_bytes(
 // A missing exchange (including a nested command) leaves the proposal intact.
 pub(super) mod gameplay {
     use super::{Dispatch, exchange_bytes};
+    use crate::live::event_mask::{self, *};
     use rustolia::level::BuiltinDimension;
     use rustolia::play::{
         AbsorbedBlocks, BlockDamageEvent, BlockFromToEvent, BlockLevelChange, EntityNotice,
@@ -668,6 +670,9 @@ pub(super) mod gameplay {
         level: i32,
         item: &rustolia::player_data::Item,
     ) -> Option<i32> {
+        if !event_mask::enabled(BIT_FOOD_CHANGE) {
+            return Some(level);
+        }
         let result = super::life::send(
             dispatch,
             player.id,
@@ -695,12 +700,18 @@ pub(super) mod gameplay {
         player: GameplayActor,
         level: i32,
     ) -> Option<i32> {
+        if !event_mask::enabled(BIT_FOOD_CHANGE) {
+            return Some(level);
+        }
         let mut data = payload(0, player.world);
         ints(&mut data, [level]);
         scalar(&reply(dispatch, player.id, 258, data)?, "food ", level)
     }
 
     pub(crate) fn block_from_to(dispatch: Dispatch, event: BlockFromToEvent) -> bool {
+        if !event_mask::enabled(BIT_BLOCK_FROM_TO) {
+            return true;
+        }
         let mut data = payload(0, event.world);
         ints(&mut data, event.from);
         ints(&mut data, event.to);
@@ -715,9 +726,15 @@ pub(super) mod gameplay {
     }
 
     pub(crate) fn fluid_level_change(dispatch: Dispatch, event: BlockLevelChange) -> Option<u32> {
+        if !event_mask::enabled(BIT_FLUID_LEVEL) {
+            return Some(event.state);
+        }
         block_level(dispatch, 1, event)
     }
     pub(crate) fn moisture_change(dispatch: Dispatch, event: BlockLevelChange) -> Option<u32> {
+        if !event_mask::enabled(BIT_MOISTURE) {
+            return Some(event.state);
+        }
         block_level(dispatch, 2, event)
     }
 
@@ -772,6 +789,14 @@ pub(super) mod gameplay {
         item: GameplayActor,
         event: ItemLifecycle,
     ) -> bool {
+        let bit = match event {
+            ItemLifecycle::Spawn => BIT_ITEM_SPAWN,
+            ItemLifecycle::Despawn => BIT_ITEM_DESPAWN,
+            ItemLifecycle::Merge { .. } => BIT_ITEM_MERGE,
+        };
+        if !event_mask::enabled(bit) {
+            return true;
+        }
         let data = match event {
             ItemLifecycle::Spawn => payload(0, item.world),
             ItemLifecycle::Despawn => payload(1, item.world),
@@ -789,6 +814,13 @@ pub(super) mod gameplay {
         player: GameplayActor,
         event: PlayerAction,
     ) -> bool {
+        if match event {
+            PlayerAction::InteractEntity { .. } => false,
+            PlayerAction::ArmSwing { .. } => !event_mask::enabled(BIT_PLAYER_SWING),
+            PlayerAction::Jump { .. } => !event_mask::enabled(BIT_PLAYER_JUMP),
+        } {
+            return true;
+        }
         let mut data = payload(0, player.world);
         match event {
             PlayerAction::InteractEntity { target, offhand } => {
@@ -809,6 +841,18 @@ pub(super) mod gameplay {
     }
 
     pub(crate) fn player_notice(dispatch: Dispatch, player: GameplayActor, event: &PlayerNotice) {
+        if match event {
+            PlayerNotice::ClientTickEnd => !event_mask::enabled(BIT_PLAYER_CLIENT_TICK_END),
+            PlayerNotice::Tracking { tracked: true, .. } => {
+                !event_mask::enabled(BIT_PLAYER_TRACK_ENTITY)
+            }
+            PlayerNotice::Tracking { tracked: false, .. } => {
+                !event_mask::enabled(BIT_PLAYER_UNTRACK_ENTITY)
+            }
+            PlayerNotice::Locale(_) | PlayerNotice::MainHand(_) => false,
+        } {
+            return;
+        }
         let mut data = payload(3, player.world);
         match event {
             PlayerNotice::Locale(locale) => data.extend(locale.as_bytes()),
@@ -967,6 +1011,14 @@ pub(super) mod gameplay {
     }
 
     pub(crate) fn entity_notice(dispatch: Dispatch, entity: GameplayActor, event: EntityNotice) {
+        let bit = match event {
+            EntityNotice::Pose(_) => BIT_ENTITY_POSE,
+            EntityNotice::Remove(_) => BIT_ENTITY_REMOVE,
+            EntityNotice::VehicleBlockCollision(_) => BIT_VEHICLE_COLLISION,
+        };
+        if !event_mask::enabled(bit) {
+            return;
+        }
         let mut data = payload(0, entity.world);
         match event {
             EntityNotice::Pose(pose) => data.push(pose),
@@ -992,18 +1044,27 @@ pub(super) mod gameplay {
         entity: GameplayActor,
         amount: i32,
     ) -> Option<i32> {
+        if !event_mask::enabled(BIT_ENTITY_AIR) {
+            return Some(amount);
+        }
         let mut data = payload(1, entity.world);
         ints(&mut data, [amount]);
         scalar(&reply(dispatch, entity.id, 263, data)?, "amount ", amount)
     }
 
     pub(crate) fn toggle_swim(dispatch: Dispatch, entity: GameplayActor, swimming: bool) -> bool {
+        if !event_mask::enabled(BIT_ENTITY_SWIM) {
+            return true;
+        }
         let mut data = payload(3, entity.world);
         data.push(swimming.into());
         reply(dispatch, entity.id, 263, data).is_some()
     }
 
     pub(crate) fn knockback(dispatch: Dispatch, event: KnockbackEvent) -> Option<[f64; 3]> {
+        if !event_mask::enabled(BIT_ENTITY_KNOCKBACK) {
+            return Some(event.result);
+        }
         let mut data = payload(
             if event.attacker.is_some() { 13 } else { 12 },
             event.entity.world,
@@ -1063,6 +1124,9 @@ fn chunk_header(sub: u8, world: rustolia::level::BuiltinDimension, x: i32, z: i3
 }
 
 pub(super) fn chunk_lifecycle(dispatch: Dispatch, event: rustolia::play::ChunkLifecycleEvent) {
+    if !event_mask::enabled(event_mask::chunk_bit(event.loaded)) {
+        return;
+    }
     let mut payload = chunk_header(
         u8::from(!event.loaded),
         event.world,
@@ -1620,6 +1684,31 @@ mod gameplay_tests {
             );
             expect(42, 262, if tracked { 5 } else { 6 }, &be(&[777]));
         }
+        player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
+        expect(42, 262, 7, &[]);
+        let mask = u64::MAX & !(event_mask::BIT_PLAYER_CLIENT_TICK_END | event_mask::BIT_PLAYER_MOVE);
+        let clear_status = event_mask::rustolia_live_set_event_mask(mask);
+        player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
+        let control = controls(dispatch);
+        let movement = control(42, PlayerControl::Move { from, to });
+        let masked_request = REQUEST.take();
+        let teleport = control(
+            42,
+            PlayerControl::Teleport {
+                from,
+                to,
+                cause: rustolia::play::TeleportCause::Plugin,
+            },
+        );
+        let teleport_request = REQUEST.take();
+        assert_eq!(event_mask::rustolia_live_set_event_mask(u64::MAX), 1);
+        assert_eq!(clear_status, 1);
+        assert_eq!(movement, ControlReply::default());
+        assert_eq!(masked_request, (0, 0, Vec::new()));
+        assert!(teleport.cancelled);
+        assert_eq!(teleport_request, (42, 15, bytes.clone()));
+        assert!(control(42, PlayerControl::Move { from, to }).cancelled);
+        assert_eq!(REQUEST.take(), (42, 13, bytes));
         player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
         expect(42, 262, 7, &[]);
         assert!(!statistic(

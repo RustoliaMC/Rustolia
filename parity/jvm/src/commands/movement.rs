@@ -44,6 +44,19 @@ pub extern "C" fn rustolia_live_player_position(id: i32) -> Position {
     })
 }
 
+pub(super) fn player_move(
+    dispatch: Dispatch,
+    id: i32,
+    locations: [PlayerLocation; 2],
+) -> ControlReply {
+    use crate::live::event_mask::{self, BIT_PLAYER_MOVE};
+
+    if !event_mask::enabled(BIT_PLAYER_MOVE) {
+        return ControlReply::default();
+    }
+    send(dispatch, id, 13, locations, None)
+}
+
 pub(super) fn send<const N: usize>(
     dispatch: Dispatch,
     id: i32,

@@ -6,6 +6,7 @@ use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const ID: &str = "minecraft:brushable_block";
 pub(crate) const SAND: &str = "minecraft:suspicious_sand";
@@ -101,9 +102,10 @@ impl ChunkData {
             return Ok(false);
         }
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(invalid("invalid brushable block entity list"));
         };
         entries.push(Tag::Compound(
@@ -126,7 +128,8 @@ impl ChunkData {
         if brush.loot.is_none() {
             return Err(invalid("brushable block already unpacked"));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -140,7 +143,8 @@ impl ChunkData {
 
     pub(crate) fn remove_brushable(&mut self, pos: Pos) -> io::Result<()> {
         let (index, _) = self.brush_record(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

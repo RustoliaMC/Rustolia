@@ -326,7 +326,8 @@ impl ChunkData {
         let Some((index, _)) = self.find_block_entity_id(pos, ID)? else {
             return Ok(());
         };
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -357,7 +358,8 @@ impl ChunkData {
         if before != &current {
             return false;
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return false;
         };
         let Tag::Compound(data) = &mut entries[i] else {
@@ -443,7 +445,8 @@ mod tests {
     fn named_chamber_pair_keeps_its_counts_when_retargeted() {
         let mut chunk = fixture();
         chunk.place_trial_spawner(POS).unwrap();
-        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Some(Tag::Compound(fields)) = entries.last_mut() else {
@@ -473,7 +476,8 @@ mod tests {
     fn foreign_spawn_data_stays_opaque() {
         let mut chunk = fixture();
         chunk.place_trial_spawner(POS).unwrap();
-        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Some(Tag::Compound(fields)) = entries.last_mut() else {

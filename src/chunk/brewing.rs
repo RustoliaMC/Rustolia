@@ -4,6 +4,7 @@ use crate::nbt::Tag;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 fn missing() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "missing brewing stand entity")
@@ -120,9 +121,10 @@ impl ChunkData {
         let previous = self.find_stand(x, y, z, registry)?;
         let value = stand.to_nbt([x, y, z], registry)?;
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some((index, _)) = previous {
@@ -147,7 +149,8 @@ impl ChunkData {
     ) -> io::Result<BrewingStand> {
         let (index, stand) = self.find_stand(x, y, z, registry)?.ok_or_else(missing)?;
         let known = stand.to_nbt([x, y, z], registry)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(root) = &entities[index] else {

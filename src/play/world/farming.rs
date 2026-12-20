@@ -924,7 +924,10 @@ pub(super) fn tick(
     flow: Option<&liquid::Simulation>,
     random: &mut Option<FastRandom>,
 ) -> io::Result<()> {
+    const ACTIVATIONS_PER_TICK: usize = 4;
+
     let speed = sim.clock.rules().random_tick_speed;
+    let mut activations = 0;
     let mut keys = Vec::new();
     let mut support = Vec::new();
     let mut changed = Vec::new();
@@ -945,8 +948,12 @@ pub(super) fn tick(
             continue;
         }
         if !loaded.farm.ticking {
+            if activations == ACTIVATIONS_PER_TICK {
+                continue;
+            }
             Local::activate(&loaded.chunk.read().unwrap(), &mut support);
             loaded.farm.ticking = true;
+            activations += 1;
         }
         changed.append(&mut loaded.farm.changed);
         // These apply only to this support pass, including activation.

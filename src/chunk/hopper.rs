@@ -6,6 +6,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 pub const HOPPER: &str = "minecraft:hopper";
 
@@ -167,9 +168,10 @@ impl ChunkData {
         let previous = self.find_hopper(pos, registry)?;
         let mut next = hopper.to_nbt(pos, registry)?;
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some((index, _)) = previous {
@@ -199,7 +201,8 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<Hopper> {
         let (index, hopper) = self.find_hopper([x, y, z], registry)?.ok_or_else(missing)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if matches!(&entities[index],Tag::Compound(fields) if fields.get("CustomName").is_some() || fields.get(super::PUBLIC_BUKKIT_VALUES).is_some())
@@ -217,7 +220,8 @@ impl ChunkData {
         if Hopper::read_cooldown(super::filled::inventory_fields(root)?.as_ref())? == cooldown {
             return Ok(());
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(root) = &mut entities[index] else {
@@ -293,7 +297,7 @@ fn hopper_persists_typed_slots_and_rejects_lossy_edits() -> io::Result<()> {
         let mut bad = root.clone();
         bad.insert(key, tag);
         let entities = Tag::List(vec![Tag::Compound(bad)]);
-        chunk.fields.insert("block_entities", entities.clone());
+        Arc::make_mut(&mut chunk.fields).insert("block_entities", entities.clone());
         assert!(
             chunk.set_hopper(x, y, z, &hopper, &registry).is_err(),
             "{key}"

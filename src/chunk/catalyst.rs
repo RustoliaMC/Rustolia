@@ -4,6 +4,7 @@ use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use crate::sculk::Cursor;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const ID: &str = "minecraft:sculk_catalyst";
 pub(crate) const LIMIT: usize = 32;
@@ -167,7 +168,8 @@ impl ChunkData {
         let (index, _) = self
             .find_block_entity(pos, ID)?
             .ok_or_else(|| invalid("missing sculk catalyst"))?;
-        let Some(Tag::List(rows)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(rows)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut rows[index] else {
@@ -206,7 +208,8 @@ impl ChunkData {
             return Err(invalid("removing catalyst would lose custom data"));
         }
         self.catalyst(pos)?;
-        let Some(Tag::List(rows)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(rows)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         rows.remove(index);

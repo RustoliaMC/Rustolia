@@ -4,6 +4,7 @@ use super::ChunkData;
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const ID: &str = "minecraft:creaking_heart";
 type Pos = [i32; 3];
@@ -66,7 +67,8 @@ impl ChunkData {
             .find_block_entity(pos, ID)?
             .ok_or_else(|| invalid("missing creaking heart"))?;
         link(fields)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(data) = &mut entries[index] else {
@@ -91,7 +93,8 @@ impl ChunkData {
             return Err(invalid("removing creaking heart would lose custom data"));
         }
         let id = link(fields)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

@@ -6,6 +6,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 type Pos = [i32; 3];
 
@@ -155,7 +156,8 @@ impl ChunkData {
         {
             return Ok(false);
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Some(Tag::Compound(fields)) = entries.last_mut() else {
@@ -167,7 +169,8 @@ impl ChunkData {
 
     pub(crate) fn set_campfire(&mut self, pos: Pos, campfire: &Campfire) -> io::Result<()> {
         let (index, _) = self.find_campfire(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -197,7 +200,8 @@ impl ChunkData {
             return Err(invalid("unsupported campfire fields"));
         }
         let fire = Campfire::read(fields, registry)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -243,7 +247,8 @@ impl ChunkData {
     // The ordinary progress-only path doesn't invalidate block watchers.
     pub(crate) fn campfire_progress(&mut self, pos: Pos, progress: [i32; 4]) -> io::Result<()> {
         let (index, _) = self.find_campfire(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {

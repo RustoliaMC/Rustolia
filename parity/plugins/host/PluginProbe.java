@@ -129,8 +129,11 @@ import org.bukkit.craftbukkit.util.ApiVersion;
 import org.bukkit.craftbukkit.util.CraftMagicNumbers;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import org.bukkit.event.weather.LightningStrikeEvent;
 import org.bukkit.permissions.Permissible;
+import org.bukkit.plugin.EventExecutor;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicesManager;
 import org.bukkit.plugin.SimplePluginManager;
@@ -1197,13 +1200,57 @@ public final class PluginProbe {
         }).when(console).sendMessage(any(Component.class));
     }
 
-    private static final class LivePluginManager extends PaperPluginManagerImpl {
+    private final class LivePluginManager extends PaperPluginManagerImpl {
         private final CraftServer server;
 
         @SuppressWarnings("removal")
         LivePluginManager(CraftServer server, CommandMap map, SimplePluginManager wrapper) {
             super(server, map, wrapper);
             this.server = server;
+        }
+
+        private void syncEventMask() {
+            var host = live;
+            if (host != null) host.syncEventMask();
+        }
+
+        @Override public void registerEvents(Listener listener, Plugin plugin) {
+            try {
+                super.registerEvents(listener, plugin);
+            } finally {
+                syncEventMask();
+            }
+        }
+
+        @Override public void registerEvent(Class<? extends Event> type, Listener listener,
+                                            EventPriority priority, EventExecutor executor, Plugin plugin) {
+            registerEvent(type, listener, priority, executor, plugin, false);
+        }
+
+        @Override public void registerEvent(Class<? extends Event> type, Listener listener,
+                                            EventPriority priority, EventExecutor executor, Plugin plugin,
+                                            boolean ignoreCancelled) {
+            try {
+                super.registerEvent(type, listener, priority, executor, plugin, ignoreCancelled);
+            } finally {
+                syncEventMask();
+            }
+        }
+
+        @Override public void disablePlugin(Plugin plugin) {
+            try {
+                super.disablePlugin(plugin);
+            } finally {
+                syncEventMask();
+            }
+        }
+
+        @Override public void disablePlugins() {
+            try {
+                super.disablePlugins();
+            } finally {
+                syncEventMask();
+            }
         }
 
         @Override public Set<Permissible> getPermissionSubscriptions(String permission) {

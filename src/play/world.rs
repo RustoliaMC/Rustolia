@@ -6,12 +6,16 @@ use crate::chunk::{BlockState, ChunkData, StorageGrid};
 use crate::config::GuardSeverity;
 use crate::data::DataKey;
 use crate::datapack::{DataPackLoad, DataPackOverlay};
+use crate::nbt::Tag;
 use crate::scheduler::profiler::TickPhase;
 use crate::scheduler::{GuardError, GuardOutcome, Scheduler, TickGuard, TickWorld};
 use crate::ticket::{ENTITY_TICKING_LEVEL, FullChunkStatus};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{OnceLock, RwLock, Weak, mpsc};
+use std::sync::{
+    LockResult, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
+    TryLockResult, Weak, mpsc,
+};
 use std::time::{Duration, Instant};
 pub(super) mod anchor;
 mod async_save;
@@ -143,7 +147,9 @@ struct Watch {
 // A view may clone a published chunk while a world worker builds its successor.
 // Hold the per-chunk lock only for the pointer swap or clone.
 struct Snapshot {
-    data: std::sync::RwLock<Arc<ChunkData>>,
+    data: RwLock<Arc<ChunkData>>,
+    // Block entity and saved tick edits can leave block_revision unchanged.
+    revision: AtomicU64,
     generated: bool,
     // An accepted entity-ticking ticket keeps its FULL neighborhood
     // resident even if its previous send tile has just been retired.
@@ -158,7 +164,8 @@ struct Snapshot {
 impl Snapshot {
     fn new(data: Arc<ChunkData>, generated: bool) -> Self {
         Self {
-            data: std::sync::RwLock::new(data),
+            data: RwLock::new(data),
+            revision: AtomicU64::new(0),
             generated,
             simulating: AtomicBool::new(false),
             biome_revision: Default::default(),
@@ -166,15 +173,74 @@ impl Snapshot {
             light_data: Default::default(),
         }
     }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    fn read(&self) -> LockResult<RwLockReadGuard<'_, Arc<ChunkData>>> {
+        self.data.read()
+    }
+
+    fn try_read(&self) -> TryLockResult<RwLockReadGuard<'_, Arc<ChunkData>>> {
+        self.data.try_read()
+    }
+
+    fn write(&self) -> LockResult<SnapshotWrite<'_>> {
+        self.data
+            .write()
+            .map(|data| self.write_guard(data))
+            .map_err(|error| PoisonError::new(self.write_guard(error.into_inner())))
+    }
+
+    fn try_write(&self) -> TryLockResult<SnapshotWrite<'_>> {
+        match self.data.try_write() {
+            Ok(data) => Ok(self.write_guard(data)),
+            Err(TryLockError::Poisoned(error)) => Err(TryLockError::Poisoned(PoisonError::new(
+                self.write_guard(error.into_inner()),
+            ))),
+            Err(TryLockError::WouldBlock) => Err(TryLockError::WouldBlock),
+        }
+    }
+
+    fn write_guard<'a>(&'a self, data: RwLockWriteGuard<'a, Arc<ChunkData>>) -> SnapshotWrite<'a> {
+        SnapshotWrite {
+            data,
+            revision: &self.revision,
+            changed: false,
+        }
+    }
 }
 
-impl std::ops::Deref for Snapshot {
-    type Target = std::sync::RwLock<Arc<ChunkData>>;
+struct SnapshotWrite<'a> {
+    data: RwLockWriteGuard<'a, Arc<ChunkData>>,
+    revision: &'a AtomicU64,
+    changed: bool,
+}
+
+impl std::ops::Deref for SnapshotWrite<'_> {
+    type Target = Arc<ChunkData>;
 
     fn deref(&self) -> &Self::Target {
         &self.data
     }
 }
+
+impl std::ops::DerefMut for SnapshotWrite<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed = true;
+        &mut self.data
+    }
+}
+
+impl Drop for SnapshotWrite<'_> {
+    fn drop(&mut self) {
+        if self.changed {
+            self.revision.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
 type Published = Arc<Snapshot>;
 type Index = Arc<Mutex<HashMap<ChunkPos, Weak<Snapshot>>>>;
 
@@ -1305,6 +1371,50 @@ impl RegionEvents {
     }
 }
 
+// Shared discovery for tick paths which otherwise walk persisted NBT.
+#[derive(Default)]
+struct TickEntities {
+    revision: Option<u64>,
+    beacons: Vec<[i32; 3]>,
+    vaults: Vec<usize>,
+    sniffer_egg_ticks: bool,
+}
+
+impl TickEntities {
+    fn refresh(&mut self, chunk: &Snapshot) {
+        if self.revision == Some(chunk.revision()) {
+            return;
+        }
+
+        let data = chunk.read().unwrap();
+        self.beacons.clear();
+        self.vaults.clear();
+        for (index, entry) in data.block_entities().unwrap_or_default().iter().enumerate() {
+            let Tag::Compound(fields) = entry else {
+                continue;
+            };
+            match fields.get("id") {
+                Some(Tag::String(id)) if *id == crate::chunk::BEACON => {
+                    if let [Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))] =
+                        ["x", "y", "z"].map(|key| fields.get(key))
+                        && ChunkPos::new(*x >> 4, *z >> 4) == data.pos()
+                        && data.beacon([*x, *y, *z]).is_ok()
+                    {
+                        self.beacons.push([*x, *y, *z]);
+                    }
+                }
+                Some(Tag::String(id)) if *id == crate::chunk::vault::ID => {
+                    self.vaults.push(index);
+                }
+                _ => {}
+            }
+        }
+        self.sniffer_egg_ticks = farming::sniffer::has_saved_ticks(&data);
+        // The read guard makes this revision match the discovered records.
+        self.revision = Some(chunk.revision());
+    }
+}
+
 struct Loaded {
     events: Option<Arc<RegionEvents>>,
     registry: Option<Arc<RegistrySnapshot>>,
@@ -1334,6 +1444,7 @@ struct Loaded {
     barrels: HashMap<[i32; 3], Weak<AtomicBool>>,
     sign_editors: HashMap<[i32; 3], Weak<i32>>,
     vault_failures: HashMap<[i32; 3], i64>,
+    tick_entities: TickEntities,
     effects: Arc<openers::Effects>,
     lids: HashMap<[i32; 3], openers::Counter>,
     furnaces: Option<Vec<([i32; 3], crate::furnace::Furnace)>>,
@@ -3405,6 +3516,7 @@ impl World {
                     barrels: HashMap::new(),
                     sign_editors: HashMap::new(),
                     vault_failures: HashMap::new(),
+                    tick_entities: TickEntities::default(),
                     effects: effects.clone(),
                     lids: HashMap::new(),
                     furnaces: None,

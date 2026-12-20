@@ -30,10 +30,12 @@ impl ChunkData {
         dimension: BuiltinDimension,
         registry: Arc<RegistrySnapshot>,
     ) {
-        self.live_blocks.get_or_insert(LiveBlocks {
-            registry,
-            dimension,
-            validated_maps: false,
+        self.live_blocks.get_or_insert_with(|| {
+            Arc::new(LiveBlocks {
+                registry,
+                dimension,
+                validated_maps: false,
+            })
         });
     }
 
@@ -51,17 +53,17 @@ impl ChunkData {
         // Match the biome used to stream omitted section palettes.
         let biome = "minecraft:plains";
         if let Some(&index) = self.by_y.get(&layer) {
-            self.sections[index].fill_missing_palettes(&AIR, biome);
+            Arc::make_mut(&mut self.sections)[index].fill_missing_palettes(&AIR, biome);
         } else {
-            self.by_y.insert(layer, self.sections.len());
-            self.sections
-                .push(ChunkSection::flat(layer, &[&*AIR; 16], biome));
+            Arc::make_mut(&mut self.by_y).insert(layer, self.sections.len());
+            Arc::make_mut(&mut self.sections).push(ChunkSection::flat(layer, &[&*AIR; 16], biome));
         }
     }
 
     pub(super) fn refresh_heightmaps(&mut self, [x, y, z]: [i32; 3], state: &BlockState) {
         let Some(live) = self.live_blocks.as_ref() else {
-            if let Some(Tag::Compound(maps)) = self.fields.get_mut("Heightmaps") {
+            if let Some(Tag::Compound(maps)) = Arc::make_mut(&mut self.fields).get_mut("Heightmaps")
+            {
                 for name in HEIGHTMAPS {
                     maps.remove(name);
                 }
@@ -92,10 +94,10 @@ impl ChunkData {
             maps = self.prime_live_heightmaps(live);
         }
         if !matches!(self.fields.get("Heightmaps"), Some(Tag::Compound(_))) {
-            self.fields
-                .insert("Heightmaps", Tag::Compound(Compound::new()));
+            Arc::make_mut(&mut self.fields).insert("Heightmaps", Tag::Compound(Compound::new()));
         }
-        let Some(Tag::Compound(stored)) = self.fields.get_mut("Heightmaps") else {
+        let Some(Tag::Compound(stored)) = Arc::make_mut(&mut self.fields).get_mut("Heightmaps")
+        else {
             unreachable!()
         };
         for map in maps {
@@ -113,7 +115,7 @@ impl ChunkData {
                 );
             }
         }
-        self.live_blocks.as_mut().unwrap().validated_maps = true;
+        Arc::make_mut(self.live_blocks.as_mut().unwrap()).validated_maps = true;
     }
 
     fn prime_live_heightmaps(&self, live: &LiveBlocks) -> [Heightmap; 4] {
@@ -229,9 +231,7 @@ mod tests {
     fn live_heightmaps_survive_terrain_preview_reload() {
         let registry = Arc::new(crate::registry::heightmap_registry());
         let mut chunk = ChunkData::new_flat(POS, -4, 24, &[], "minecraft:plains").unwrap();
-        chunk
-            .fields
-            .insert("rustolia:terrain", Tag::String("density".into()));
+        Arc::make_mut(&mut chunk.fields).insert("rustolia:terrain", Tag::String("density".into()));
         chunk.bind_live_blocks(BuiltinDimension::Overworld, registry);
         set(&mut chunk, 68, "minecraft:stone");
 

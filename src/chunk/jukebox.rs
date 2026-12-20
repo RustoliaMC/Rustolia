@@ -6,6 +6,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::{JukeboxSong, RegistrySnapshot};
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const JUKEBOX: &str = "minecraft:jukebox";
 const TICKS: &str = "ticks_since_song_started";
@@ -93,7 +94,8 @@ impl ChunkData {
             self.add_empty_entity(pos, JUKEBOX)?;
             self.block_entities().map_err(io::Error::other)?.len() - 1
         };
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entities[index] else {
@@ -119,7 +121,8 @@ impl ChunkData {
             .find_block_entity(pos, JUKEBOX)?
             .ok_or_else(|| invalid("missing jukebox"))?;
         let value = Jukebox::read(fields, registry)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.remove(index);
@@ -164,7 +167,7 @@ impl ChunkData {
     // block entities can disappear without changing this jukebox.
     pub(crate) fn advance_jukebox(&mut self, pos: Pos, stop_at: i64) -> Option<i64> {
         let (index, _) = self.find_block_entity(pos, JUKEBOX).ok()??;
-        let Tag::List(entities) = self.fields.get_mut("block_entities")? else {
+        let Tag::List(entities) = Arc::make_mut(&mut self.fields).get_mut("block_entities")? else {
             return None;
         };
         let Tag::Compound(fields) = entities.get_mut(index)? else {

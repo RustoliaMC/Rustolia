@@ -89,6 +89,7 @@ public final class PluginLauncher extends LiveHost {
     private final PluginAsyncScheduler async = new PluginAsyncScheduler();
     private volatile boolean worldVisible;
     private volatile boolean ready;
+    private int ticksUntilEventMaskSync = 20;
 
     PluginLauncher(Arena arena, Path library, PaperPluginManagerImpl manager, SimpleCommandMap map)
             throws ReflectiveOperationException {
@@ -659,6 +660,10 @@ public final class PluginLauncher extends LiveHost {
     }
 
     private void observeGlobalTick(LiveTickManager tickManager) {
+        if (--ticksUntilEventMaskSync == 0) {
+            syncEventMask();
+            ticksUntilEventMaskSync = 20;
+        }
         boolean startListening = ServerTickStartEvent.getHandlerList().getRegisteredListeners().length > 0;
         if (!startListening && ServerTickEndEvent.getHandlerList().getRegisteredListeners().length == 0) {
             tickManager.observe();
@@ -688,12 +693,14 @@ public final class PluginLauncher extends LiveHost {
         if (probeApi) plugins.verifyActivePreflight();
         plugins.load(manager, commands.brigadier);
         plugins.enable(manager, PluginLoadOrder.STARTUP);
+        syncEventMask();
         worldVisible = true;
         for (var world : worlds.list()) {
             new WorldInitEvent(world).callEvent();
             new WorldLoadEvent(world).callEvent();
         }
         plugins.enable(manager, PluginLoadOrder.POSTWORLD);
+        syncEventMask();
         commands.brigadier.fire(Plugin.class);
         commands.brigadier.publish();
         DefaultPermissions.registerCorePermissions();

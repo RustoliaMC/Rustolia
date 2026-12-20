@@ -7,6 +7,7 @@ use crate::protocol_game::{
     TestBlockMode, TestInstanceAction, TestInstanceStatus,
 };
 use std::io;
+use std::sync::Arc;
 
 const COMMAND_BLOCK: &str = "minecraft:command_block";
 const REPEATING_COMMAND_BLOCK: &str = "minecraft:repeating_command_block";
@@ -247,7 +248,8 @@ impl ChunkData {
         }
         self.set_block(x, y, z, state.clone())
             .map_err(io::Error::other)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(crate::protocol::invalid("missing block entity list"));
         };
         entities[index] = record;
@@ -351,7 +353,8 @@ impl ChunkData {
         entity: Option<Compound>,
     ) -> io::Result<BlockState> {
         let mut removed = false;
-        if let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") {
+        if let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        {
             let before = entities.len();
             entities.retain(|tag| {
                 let Tag::Compound(fields) = tag else {

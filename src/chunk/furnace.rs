@@ -4,6 +4,7 @@ use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::{borrow::Cow, io};
+use std::sync::Arc;
 
 fn missing() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "missing furnace entity")
@@ -105,9 +106,10 @@ impl ChunkData {
         if old != *state {
             self.block_revision = self.block_revision.wrapping_add(1);
             if old.property("lit") != state.property("lit") {
-                self.fields.remove("isLightOn");
-                self.fields.remove("starlight.light_version");
-                for section in &mut self.sections {
+                let fields = Arc::make_mut(&mut self.fields);
+                fields.remove("isLightOn");
+                fields.remove("starlight.light_version");
+                for section in Arc::make_mut(&mut self.sections) {
                     section.invalidate_light();
                 }
             }
@@ -243,9 +245,10 @@ impl ChunkData {
         }
         let value = furnace.to_nbt([x, y, z], registry)?;
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some((index, _)) = previous {
@@ -273,7 +276,8 @@ impl ChunkData {
             .1
             .ok_or_else(missing)?;
         let known = entity.to_nbt([x, y, z], registry)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(root) = &entities[index] else {

@@ -133,9 +133,10 @@ impl ChunkData {
             .transpose()?;
         let value = Tag::Compound(hive.write(pos)?);
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some(index) = old {
@@ -148,7 +149,8 @@ impl ChunkData {
     pub(crate) fn remove_hive(&mut self, pos: Pos) -> io::Result<Hive> {
         let (index, fields) = self.find_hive(pos)?.ok_or_else(missing)?;
         let hive = Hive::read(fields)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.remove(index);
@@ -159,7 +161,8 @@ impl ChunkData {
     /// elapsed integers instead of rebuilding the entire occupant list.
     pub(crate) fn hive_clocks(&mut self, pos: Pos, bees: &[Occupant]) -> io::Result<()> {
         let (index, _) = self.find_hive(pos)?.ok_or_else(missing)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entities[index] else {

@@ -3,6 +3,7 @@
 use super::ChunkData;
 use crate::{nbt::Tag, protocol::invalid, redstone::sulfur::ID};
 use std::io;
+use std::sync::Arc;
 
 impl ChunkData {
     fn sulfur_data(&self, pos: [i32; 3]) -> io::Result<(usize, i32)> {
@@ -23,7 +24,8 @@ impl ChunkData {
 
     pub(crate) fn set_sulfur_countdown(&mut self, pos: [i32; 3], n: i32) -> io::Result<()> {
         let (index, _) = self.sulfur_data(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -42,7 +44,8 @@ impl ChunkData {
 
     pub(crate) fn remove_potent_sulfur(&mut self, pos: [i32; 3]) -> io::Result<()> {
         let (index, _) = self.sulfur_data(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &entries[index] else {

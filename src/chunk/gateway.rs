@@ -55,7 +55,8 @@ impl ChunkData {
 
     fn gateway_record_mut(&mut self, pos: Pos) -> io::Result<&mut Compound> {
         let index = self.gateway_record(pos)?.0;
-        let Some(Tag::List(list)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(list)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut list[index] else {

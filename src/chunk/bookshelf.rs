@@ -6,6 +6,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 #[cfg(test)]
 mod comparison;
@@ -223,9 +224,10 @@ impl ChunkData {
         let previous = self.find_shelf(pos, registry)?;
         let next = Tag::Compound(shelf.to_nbt(pos, registry)?);
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some((index, _)) = previous {
@@ -244,7 +246,8 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<Shelf> {
         let (index, shelf) = self.find_shelf([x, y, z], registry)?.ok_or_else(missing)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.remove(index);
@@ -325,7 +328,7 @@ fn shelf_verifies_pinned_tag_and_preserves_opaque_entities() -> io::Result<()> {
         let mut old = shelf.to_nbt(pos, &registry)?;
         old.insert(key, value);
         let entities = Tag::List(vec![Tag::Compound(old)]);
-        chunk.fields.insert("block_entities", entities.clone());
+        Arc::make_mut(&mut chunk.fields).insert("block_entities", entities.clone());
         assert!(
             chunk
                 .set_shelf(x, y, z, &Shelf::default(), &registry)

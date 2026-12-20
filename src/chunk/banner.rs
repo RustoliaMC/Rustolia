@@ -5,6 +5,7 @@ use crate::player_data::{BANNER_PATTERNS, BannerLayer, DYE_COLORS, Item};
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 pub const BANNER: &str = "minecraft:banner";
 const LIMIT: usize = 20; // CraftBukkit BannerBlockEntity.setPatterns
@@ -168,9 +169,10 @@ impl ChunkData {
         data.insert("z", Tag::Int(z));
         data.insert("keepPacked", Tag::Byte(0));
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(invalid("invalid banner list"));
         };
         entries.push(Tag::Compound(data));
@@ -186,7 +188,8 @@ impl ChunkData {
             .find_banner(pos)?
             .ok_or_else(|| invalid("missing banner"))?;
         let item = banner.item(registry)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(invalid("invalid banner list"));
         };
         entries.remove(index);

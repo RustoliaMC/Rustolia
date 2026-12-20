@@ -157,7 +157,7 @@ final class ProfilerCommand extends Command implements AutoCloseable {
                         .thenComparing(Map.Entry.comparingByKey())).limit(12).forEach(entry ->
                             line(out, entry.getKey() + " ", CanvasTpsCommand.percent((double) entry.getValue() / runnable)
                                 + "% (" + entry.getValue() + ")"));
-                    if (methods.isEmpty()) line(out, "Samples: ", "No active JVM methods observed");
+                    if (methods.isEmpty()) line(out, "Samples: ", "No active JVM CPU hotspots observed");
                     appendHealth(out, CanvasTpsCommand.readHealth(healthJson), before);
                     report = out.build();
                 }
@@ -174,6 +174,7 @@ final class ProfilerCommand extends Command implements AutoCloseable {
                 samples++;
                 if (candidate.getState() != Thread.State.RUNNABLE || idle(stack[0])) continue;
                 var frame = hotFrame(stack);
+                if (profilerFrame(frame.getClassName())) continue;
                 runnable++;
                 methods.merge(frame.getClassName() + "." + frame.getMethodName(), 1L, Long::sum);
             }
@@ -187,12 +188,25 @@ final class ProfilerCommand extends Command implements AutoCloseable {
     private static boolean idle(StackTraceElement top) {
         String type = top.getClassName();
         String method = top.getMethodName();
-        return (type.endsWith("Unsafe") && method.equals("park"))
-            || (type.equals("java.lang.Object") && method.startsWith("wait"))
-            || (type.equals("java.lang.Thread") && method.startsWith("sleep"))
-            || (type.startsWith("sun.nio.ch.") && (method.startsWith("poll") || method.equals("wait")
-                || method.equals("accept") || method.equals("read0") || method.startsWith("socketRead")))
-            || (type.equals("java.io.FileInputStream") && (method.equals("read0") || method.equals("readBytes")));
+        if (profilerFrame(type)) return true;
+        return switch (type) {
+            case "java.lang.VirtualThread" -> method.equals("takeVirtualThreadListToUnblock");
+            case "java.lang.ref.Reference" -> method.equals("waitForReferencePendingList");
+            case "sun.nio.fs.LinuxWatchService", "sun.nio.ch.KQueue" -> method.equals("poll");
+            case "sun.nio.ch.EPoll" -> method.equals("wait");
+            case "sun.nio.ch.Net" -> method.equals("poll") || method.equals("accept") || method.equals("read0");
+            case "java.net.PlainSocketImpl" -> method.equals("socketAccept");
+            case "sun.nio.ch.SocketDispatcher", "java.io.FileInputStream" ->
+                method.equals("read0") || method.equals("readBytes");
+            case "jdk.internal.misc.Unsafe", "sun.misc.Unsafe" -> method.equals("park");
+            case "java.lang.Object" -> method.startsWith("wait");
+            case "java.lang.Thread" -> method.startsWith("sleep");
+            default -> false;
+        };
+    }
+
+    private static boolean profilerFrame(String type) {
+        return type.equals("ProfilerCommand") || type.startsWith("ProfilerCommand$");
     }
 
     private static StackTraceElement hotFrame(StackTraceElement[] stack) {

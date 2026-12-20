@@ -220,8 +220,7 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        chunk
-            .fields
+        std::sync::Arc::make_mut(&mut chunk.fields)
             .insert("block_entities", Tag::List(vec![Tag::Compound(stale)]));
         assert!(!chunk.bed_space(pos));
         assert!(chunk.bed_space([1, 64, 15]));

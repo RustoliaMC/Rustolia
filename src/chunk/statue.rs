@@ -4,6 +4,7 @@ use super::{BlockState, ChunkData, Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const ID: &str = "minecraft:copper_golem_statue";
 pub(crate) const OXIDIZED: &str = "minecraft:oxidized_copper_golem_statue";
@@ -107,7 +108,8 @@ impl ChunkData {
 
     pub(crate) fn remove_statue(&mut self, pos: [i32; 3]) -> io::Result<Item> {
         let (index, item) = self.statue_data(pos)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.remove(index);

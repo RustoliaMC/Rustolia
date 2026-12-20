@@ -4,6 +4,7 @@ use crate::effects::Kind;
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const BEACON: &str = "minecraft:beacon";
 type Pos = [i32; 3];
@@ -108,7 +109,8 @@ impl ChunkData {
             .find_block_entity(pos, BEACON)?
             .ok_or_else(|| invalid("missing beacon"))?;
         Beacon::read(fields)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -152,7 +154,8 @@ impl ChunkData {
         }) {
             return Err(invalid("unsupported beacon data"));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

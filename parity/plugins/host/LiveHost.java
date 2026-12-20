@@ -1,6 +1,11 @@
 import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
+import com.destroystokyo.paper.event.player.PlayerJumpEvent;
+import io.papermc.paper.event.packet.ClientTickEndEvent;
+import io.papermc.paper.event.player.PlayerArmSwingEvent;
 import io.papermc.paper.event.player.PlayerClientLoadedWorldEvent;
+import io.papermc.paper.event.player.PlayerTrackEntityEvent;
+import io.papermc.paper.event.player.PlayerUntrackEntityEvent;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -23,12 +28,34 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.kyori.adventure.text.Component;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.block.BlockRedstoneEvent;
+import org.bukkit.event.block.FluidLevelChangeEvent;
+import org.bukkit.event.block.MoistureChangeEvent;
+import org.bukkit.event.entity.EntityAirChangeEvent;
+import org.bukkit.event.entity.EntityKnockbackEvent;
+import org.bukkit.event.entity.EntityPoseChangeEvent;
+import org.bukkit.event.entity.EntityRemoveEvent;
+import org.bukkit.event.entity.EntityToggleSwimEvent;
+import org.bukkit.event.entity.FoodLevelChangeEvent;
+import org.bukkit.event.entity.ItemDespawnEvent;
+import org.bukkit.event.entity.ItemMergeEvent;
+import org.bukkit.event.entity.ItemSpawnEvent;
+import org.bukkit.event.inventory.InventoryMoveItemEvent;
+import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerLoginEvent;
 import org.bukkit.event.player.PlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerStatisticIncrementEvent;
+import org.bukkit.event.vehicle.VehicleBlockCollisionEvent;
+import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
+import org.bukkit.event.world.EntitiesUnloadEvent;
 import org.bukkit.command.Command;
 import org.bukkit.command.PluginIdentifiableCommand;
 
@@ -37,6 +64,38 @@ import static java.lang.foreign.ValueLayout.*;
 /** Shared synchronous FFM session for the fixture and opt-in local host.
  * Joining Rust workers before the arena closes is part of the ABI. */
 abstract class LiveHost {
+    // Array indices are the ABI bit positions in parity/jvm/src/live/event_mask.rs.
+    // PlayerMoveEvent has its own HandlerList. Transfer callbacks use separate actions.
+    @SuppressWarnings("removal") // The bridge also delivers the legacy Bukkit knockback event.
+    private static final HandlerList[][] EVENT_HANDLERS = {
+        {ClientTickEndEvent.getHandlerList()},             // 0
+        {PlayerMoveEvent.getHandlerList()},                // 1
+        {PlayerTrackEntityEvent.getHandlerList()},         // 2
+        {PlayerUntrackEntityEvent.getHandlerList()},       // 3
+        {PlayerStatisticIncrementEvent.getHandlerList()},  // 4
+        {EntityPoseChangeEvent.getHandlerList()},          // 5
+        {EntityAirChangeEvent.getHandlerList()},           // 6
+        {EntityRemoveEvent.getHandlerList()},              // 7
+        {EntityToggleSwimEvent.getHandlerList()},          // 8
+        {EntityKnockbackEvent.getHandlerList()},            // 9, shared with EntityKnockbackByEntityEvent
+        {BlockFromToEvent.getHandlerList()},               // 10
+        {FluidLevelChangeEvent.getHandlerList()},          // 11
+        {MoistureChangeEvent.getHandlerList()},            // 12
+        {ItemSpawnEvent.getHandlerList()},                 // 13
+        {ItemDespawnEvent.getHandlerList()},               // 14
+        {ItemMergeEvent.getHandlerList()},                 // 15
+        {InventoryMoveItemEvent.getHandlerList()},         // 16
+        {InventoryPickupItemEvent.getHandlerList()},       // 17
+        {ChunkLoadEvent.getHandlerList(), EntitiesLoadEvent.getHandlerList()},      // 18
+        {ChunkUnloadEvent.getHandlerList(), EntitiesUnloadEvent.getHandlerList()},  // 19
+        {PlayerJumpEvent.getHandlerList()},                // 20
+        {PlayerArmSwingEvent.getHandlerList()},            // 21, shared with PlayerAnimationEvent
+        {VehicleBlockCollisionEvent.getHandlerList()},    // 22
+        {FoodLevelChangeEvent.getHandlerList()},           // 23
+    };
+
+    private final MethodHandle setEventMask;
+    private long publishedEventMask = -1L;
     private final Thread host = Thread.currentThread();
     private final ThreadLocal<Boolean> inEvent = new ThreadLocal<>();
     final PaperPluginManagerImpl manager;
@@ -64,6 +123,9 @@ abstract class LiveHost {
         this.manager = manager;
         var linker = Linker.nativeLinker();
         symbols = SymbolLookup.libraryLookup(library, arena);
+        setEventMask = symbols.find("rustolia_live_set_event_mask")
+            .map(symbol -> linker.downcallHandle(symbol, FunctionDescriptor.of(JAVA_INT, JAVA_LONG)))
+            .orElse(null);
         api = new RustApiBridge(symbols);
         advancements = new LiveAdvancements(api);
         entityTypes = new EntityTypeConversion(api);
@@ -715,6 +777,31 @@ abstract class LiveHost {
             leaveEvent(previousEvent);
             scheduler.leave();
         }
+    }
+
+    final synchronized long syncEventMask() {
+        if (setEventMask == null) return publishedEventMask;
+        long mask = 0;
+        for (int bit = 0; bit < EVENT_HANDLERS.length; bit++) {
+            for (var handlers : EVENT_HANDLERS[bit]) {
+                if (handlers.getRegisteredListeners().length > 0) {
+                    mask |= 1L << bit;
+                    break;
+                }
+            }
+        }
+        if (mask != publishedEventMask) {
+            try {
+                int status = (int) setEventMask.invokeExact(mask);
+                if (status != 1) throw new IllegalStateException("Native event mask update failed");
+                publishedEventMask = mask;
+            } catch (RuntimeException | Error failure) {
+                throw failure;
+            } catch (Throwable failure) {
+                throw new IllegalStateException("Native event mask update failed", failure);
+            }
+        }
+        return publishedEventMask;
     }
 
     final void runSession() throws Throwable {

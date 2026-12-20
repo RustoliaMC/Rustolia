@@ -8,6 +8,7 @@ use crate::{
     protocol::invalid,
 };
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const DAYLIGHT: &str = "minecraft:daylight_detector";
 const SKULL: &str = "minecraft:skull";
@@ -88,7 +89,9 @@ impl ChunkData {
             {
                 return Err(invalid("skull item mismatch"));
             }
-            let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            let Some(Tag::List(entries)) =
+                Arc::make_mut(&mut self.fields).get_mut("block_entities")
+            else {
                 unreachable!()
             };
             let Some(Tag::Compound(fields)) = entries.last_mut() else {
@@ -175,7 +178,8 @@ impl ChunkData {
 
     pub(crate) fn remove_skull(&mut self, pos: [i32; 3]) -> io::Result<Item> {
         let (index, item) = self.skull_stack(pos, true)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

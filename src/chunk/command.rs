@@ -6,6 +6,7 @@ use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 type Pos = [i32; 3];
 const INVALID: &str = "The target block is not a block entity";
@@ -197,7 +198,8 @@ impl ChunkData {
             }
         }
         let mut next = self.clone();
-        let Some(Tag::List(records)) = next.fields.get_mut("block_entities") else {
+        let Some(Tag::List(records)) = Arc::make_mut(&mut next.fields).get_mut("block_entities")
+        else {
             return Err(invalid(INVALID));
         };
         records[index] = Tag::Compound(data);

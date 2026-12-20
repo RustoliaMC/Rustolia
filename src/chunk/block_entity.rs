@@ -4,6 +4,7 @@ use super::{ChunkData, DATA_VERSION};
 use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 const END_PORTAL: &str = "minecraft:end_portal";
 const END_GATEWAY: &str = "minecraft:end_gateway";
@@ -46,9 +47,10 @@ impl ChunkData {
             data.insert(name, Tag::Int(value));
         }
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.push(Tag::Compound(data));
@@ -67,9 +69,10 @@ impl ChunkData {
             return Err(invalid("invalid or duplicate generated bee nest"));
         }
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.push(Tag::Compound(nest.to_nbt()));
@@ -97,7 +100,8 @@ impl ChunkData {
         let (index, _) = self
             .find_block_entity(pos, COMPARATOR)?
             .ok_or_else(missing)?;
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entities[index] else {
@@ -125,7 +129,8 @@ impl ChunkData {
     ) -> io::Result<()> {
         self.add_empty_entity(pos, name)?;
         let (index, _) = self.find_block_entity(pos, name)?.ok_or_else(missing)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -138,7 +143,8 @@ impl ChunkData {
 
     pub(crate) fn remove_sensor(&mut self, pos: [i32; 3], name: &str) -> io::Result<()> {
         let (index, _) = self.find_block_entity(pos, name)?.ok_or_else(missing)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -234,7 +240,8 @@ impl ChunkData {
         replacement: Compound,
     ) -> io::Result<()> {
         let (index, _) = self.find_block_entity_id(pos, kind)?.ok_or_else(missing)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(missing());
         };
         entries[index] = Tag::Compound(replacement);
@@ -293,7 +300,8 @@ impl ChunkData {
         if !self.add_empty_entity(pos, END_GATEWAY)? {
             return Ok(false);
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Some(Tag::Compound(stored)) = entries.last_mut() else {
@@ -352,9 +360,10 @@ impl ChunkData {
             return Ok(false);
         }
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(vec![]));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(vec![]));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.push(Tag::Compound(
@@ -399,7 +408,8 @@ impl ChunkData {
         {
             return Err(invalid("removing the block would discard custom data"));
         }
-        let Some(Tag::List(entities)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entities)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entities.remove(index);
@@ -422,7 +432,8 @@ fn comparator_output_preserves_extra_data_and_rejects_invalid_strengths() {
     chunk.set_comparator_output(pos, 7).unwrap();
     assert!(chunk.set_comparator_output(pos, 16).is_err());
     assert_eq!(chunk.comparator_output(pos).unwrap(), 7);
-    let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+    let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+    else {
         unreachable!()
     };
     let Tag::Compound(fields) = &mut entries[0] else {

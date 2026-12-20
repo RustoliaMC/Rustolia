@@ -7,6 +7,7 @@ import io.netty.buffer.Unpooled;
 import io.papermc.paper.adventure.PaperAdventure;
 import io.papermc.paper.entity.LookAnchor;
 import io.papermc.paper.event.block.BlockBreakProgressUpdateEvent;
+import io.papermc.paper.event.packet.ClientTickEndEvent;
 import io.papermc.paper.event.player.AsyncChatEvent;
 import io.papermc.paper.event.player.ChatEvent;
 import io.papermc.paper.event.player.PlayerServerFullCheckEvent;
@@ -88,6 +89,7 @@ import org.bukkit.event.Event;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.inventory.PrepareInventoryResultEvent;
 import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.event.server.ServerLoadEvent;
@@ -322,6 +324,7 @@ public final class CanvasApiComplianceProbe {
                 try {
                     verifyClassConversion(Bukkit.getServer(), meta);
                     verifyEventFastPaths();
+                    verifyEventMask(host, plugin);
                     listen(plugin, PlayerServerFullCheckEvent.class, event -> {
                         if (event.isAllowed() && PLAYER.equals(event.getPlayerProfile().getName())) capacityChecks.incrementAndGet();
                     });
@@ -458,6 +461,33 @@ public final class CanvasApiComplianceProbe {
             verifyEventDispatch(server, world, player, plugin);
         });
         verifySchedulers(server, player, plugin);
+    }
+
+    private static void verifyEventMask(LiveHost host, Plugin plugin) {
+        if (host.symbols.find("rustolia_live_set_event_mask").isEmpty()) return;
+        long tickEnd = 1L << 0;
+        long blockFromTo = 1L << 10;
+        long initial = host.syncEventMask();
+        check((initial & (tickEnd | blockFromTo)) == 0, "Listener mask starts with both event bits clear");
+        var tickListener = new Listener() {};
+        var blockListener = new Listener() {};
+        try {
+            host.manager.registerEvent(ClientTickEndEvent.class, tickListener, EventPriority.NORMAL,
+                (listener, event) -> {}, plugin);
+            check(host.syncEventMask() == (initial | tickEnd), "Client tick registration sets only its event bit");
+            var registration = new org.bukkit.plugin.RegisteredListener(blockListener,
+                (listener, event) -> {}, EventPriority.NORMAL, plugin, false);
+            BlockFromToEvent.getHandlerList().register(registration);
+            check(host.syncEventMask() == (initial | tickEnd | blockFromTo), "Direct block registration sets its event bit");
+            ClientTickEndEvent.getHandlerList().unregister(tickListener);
+            check(host.syncEventMask() == (initial | blockFromTo), "Client tick unregistration clears only its event bit");
+            BlockFromToEvent.getHandlerList().unregister(registration);
+            check(host.syncEventMask() == initial, "Block unregistration restores the original mask");
+        } finally {
+            HandlerList.unregisterAll(tickListener);
+            HandlerList.unregisterAll(blockListener);
+            host.syncEventMask();
+        }
     }
 
     private static void verifyEventFastPaths() throws ReflectiveOperationException {
