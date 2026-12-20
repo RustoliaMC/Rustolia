@@ -157,13 +157,8 @@ impl Statistics {
             None => json!({"stats":{}}),
             Some(bytes) => serde_json::from_slice(&bytes)?,
         };
-        let version = i64::from(crate::chunk::DATA_VERSION);
-        if root
-            .get("DataVersion")
-            .is_some_and(|v| v.as_i64() != Some(version))
-        {
-            return Err(invalid("statistics require a data version conversion"));
-        }
+        let (root, upgraded) =
+            crate::level::upgrade_json_in_memory(root, crate::dataconverter_core::DataKind::Stats)?;
         let categories = root
             .get("stats")
             .and_then(Value::as_object)
@@ -186,7 +181,11 @@ impl Statistics {
         }
         self.original = root;
         self.writable = true;
-        self.saved.set(self.source.get().map(|_| book.revision));
+        self.saved.set(if upgraded {
+            None
+        } else {
+            self.source.get().map(|_| book.revision)
+        });
         Ok(())
     }
 
@@ -291,4 +290,87 @@ impl Statistics {
         }
         session.conn.send(3, &payload)
     }
+}
+
+#[test]
+fn older_statistics_are_rewritten_on_the_next_save() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.copy"), crate::level::COPY_MARKER)?;
+    let store = PlayerStore::open_disposable(dir.path())?;
+    let registry = RegistrySnapshot::test_custom_stat_registry("minecraft:play_time");
+    let settings = PlaySettings::default();
+    for (uuid, old, count) in [
+        (
+            [1; 16],
+            json!({"DataVersion": 4903, "stats": {
+                "minecraft:custom": {"minecraft:play_time": 24}
+            }}),
+            24,
+        ),
+        ([2; 16], json!({"stat.playOneMinute": 31}), 31),
+    ] {
+        let profile = Profile {
+            name: "PlayerStats".into(),
+            id: uuid,
+            properties: Vec::new(),
+        };
+        let bytes = serde_json::to_vec(&old)?;
+        store.save_stats(profile.id, None, &bytes)?;
+
+        let stats = Statistics::load(&store, &profile, &settings, &registry);
+        assert!(stats.writable);
+        assert_eq!(stats.saved.get(), None);
+        assert_eq!(stats.source.get(), Some(sha256(&bytes)));
+        assert_eq!(
+            stats
+                .book
+                .lock()
+                .unwrap()
+                .get(CUSTOM, "minecraft:play_time"),
+            count
+        );
+        assert_eq!(stats.original["DataVersion"], crate::chunk::DATA_VERSION);
+        assert_eq!(store.load_stats(profile.id, &profile.name)?.unwrap(), bytes);
+
+        stats.save(&store, profile.id);
+        let saved: Value =
+            serde_json::from_slice(&store.load_stats(profile.id, &profile.name)?.unwrap())?;
+        assert_eq!(
+            saved,
+            json!({"DataVersion": crate::chunk::DATA_VERSION, "stats": {
+                "minecraft:custom": {"minecraft:play_time": count}
+            }})
+        );
+        assert!(stats.saved.get().is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn future_statistics_are_preserved_on_save() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.copy"), crate::level::COPY_MARKER)?;
+    let store = PlayerStore::open_disposable(dir.path())?;
+    let profile = Profile {
+        name: "FutureStats".into(),
+        id: [1; 16],
+        properties: Vec::new(),
+    };
+    let registry = RegistrySnapshot::test_custom_stat_registry("minecraft:play_time");
+    let bytes = serde_json::to_vec(&json!({
+        "DataVersion": crate::chunk::DATA_VERSION + 1,
+        "stats": {"minecraft:custom": {"minecraft:play_time": 24}}
+    }))?;
+    store.save_stats(profile.id, None, &bytes)?;
+
+    let stats = Statistics::load(&store, &profile, &PlaySettings::default(), &registry);
+    assert!(!stats.writable);
+    stats
+        .book
+        .lock()
+        .unwrap()
+        .put(CUSTOM, "minecraft:play_time", 25);
+    stats.save(&store, profile.id);
+    assert_eq!(store.load_stats(profile.id, &profile.name)?.unwrap(), bytes);
+    Ok(())
 }

@@ -1,4 +1,4 @@
-//! The versioned NBT pipeline used by save upgrades.
+//! The versioned NBT and JSON pipeline used by save upgrades.
 
 #![forbid(unsafe_code)]
 
@@ -16,6 +16,7 @@ use crate::{
 };
 use eo::DataFix as _;
 use oz::DataFix as _;
+use serde_json::Value as Json;
 
 const MODERN_START: i32 = 3500;
 
@@ -58,6 +59,113 @@ impl SaveUpgradePipeline {
 
     pub fn file_fixer(&self) -> FileFixDataFixer<'_> {
         FileFixDataFixer::from_pipeline(self)
+    }
+
+    pub fn convert_json(&self, kind: DataKind, mut data: Json, from: i32, to: i32) -> Result<Json> {
+        if from > CURRENT_VERSION || to > CURRENT_VERSION {
+            return Err(Error::UnsupportedVersion(from.max(to)));
+        }
+        if from >= to {
+            return Ok(data);
+        }
+        if from < MODERN_START {
+            data = self
+                .legacy
+                .convert_json(kind, &data, false, from, to.min(MODERN_START))?;
+        }
+        if to <= MODERN_START {
+            return Ok(data);
+        }
+
+        let start = from.max(MODERN_START);
+        match kind {
+            DataKind::Advancements => {
+                if let Json::Object(entries) = &mut data {
+                    // Modern advancement rules only rename top-level keys. Pass
+                    // indices through NBT so the original JSON payloads stay intact.
+                    let version = entries.shift_remove("DataVersion");
+                    let mut payloads = Vec::with_capacity(entries.len());
+                    let mut keys = modern::MapTag::new();
+                    for (key, value) in std::mem::take(entries) {
+                        let index = i32::try_from(payloads.len())
+                            .map_err(|_| Error::UnsupportedValue("too many advancement entries"))?;
+                        keys.insert(key, modern::NbtValue::Int(index));
+                        payloads.push(value);
+                    }
+                    let mut tag = modern::NbtValue::Compound(keys);
+                    self.modern
+                        .update(modern::DataTypeId::Advancements, &mut tag, start, to);
+                    let modern::NbtValue::Compound(keys) = tag else {
+                        return Err(Error::UnsupportedValue("expected advancement key map"));
+                    };
+                    for (key, index) in keys {
+                        let modern::NbtValue::Int(index) = index else {
+                            return Err(Error::UnsupportedValue("expected advancement key index"));
+                        };
+                        let payload = payloads
+                            .get_mut(index as usize)
+                            .ok_or(Error::UnsupportedValue("invalid advancement key index"))?;
+                        entries.insert(key, payload.take());
+                    }
+                    if let Some(version) = version {
+                        entries.insert("DataVersion".to_owned(), version);
+                    }
+                }
+            }
+            DataKind::Stats => {
+                if let Some(Json::Object(stats)) = data.get_mut("stats") {
+                    for (category, counts) in stats {
+                        let target = match category.as_str() {
+                            "minecraft:mined" => modern::DataTypeId::BlockName,
+                            "minecraft:crafted"
+                            | "minecraft:used"
+                            | "minecraft:broken"
+                            | "minecraft:picked_up"
+                            | "minecraft:dropped" => modern::DataTypeId::ItemName,
+                            "minecraft:killed" | "minecraft:killed_by" => {
+                                modern::DataTypeId::EntityName
+                            }
+                            _ => continue,
+                        };
+                        let Json::Object(counts) = counts else {
+                            continue;
+                        };
+                        for (key, value) in std::mem::take(counts) {
+                            let mut name = modern::NbtValue::String(key);
+                            self.modern.update(target, &mut name, start, to);
+                            let modern::NbtValue::String(key) = name else {
+                                return Err(Error::UnsupportedValue("expected statistic name"));
+                            };
+                            match counts.entry(key) {
+                                serde_json::map::Entry::Vacant(entry) => {
+                                    entry.insert(value);
+                                }
+                                serde_json::map::Entry::Occupied(mut entry) => {
+                                    let existing = entry.get_mut();
+                                    if let (Some(a), Some(b)) = (existing.as_i64(), value.as_i64())
+                                    {
+                                        *existing = match (i32::try_from(a), i32::try_from(b)) {
+                                            // Server statistic counters use signed 32-bit values.
+                                            (Ok(a), Ok(b)) => a.saturating_add(b).into(),
+                                            _ => a.saturating_add(b).into(),
+                                        };
+                                    } else if let (Json::Number(a), Json::Number(b)) =
+                                        (&*existing, &value)
+                                        && let (Some(a), Some(b)) = (a.as_i128(), b.as_i128())
+                                        && let Some(sum) =
+                                            serde_json::Number::from_i128(a.saturating_add(b))
+                                    {
+                                        *existing = Json::Number(sum);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(data)
     }
 
     pub fn convert_tag(&self, kind: DataKind, mut tag: Tag, from: i32, to: i32) -> Result<Tag> {

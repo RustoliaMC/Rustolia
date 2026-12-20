@@ -29,6 +29,19 @@ pub(crate) struct StatId(u32, u32);
 pub(crate) struct StatRegistry(Arc<BTreeMap<String, Table>>);
 
 impl RegistrySnapshot {
+    #[cfg(test)]
+    pub(crate) fn test_custom_stat_registry(name: &str) -> Self {
+        let mut registry = super::terrain_registry(&[]);
+        Arc::make_mut(&mut registry.tables).insert(
+            "minecraft:custom_stat".into(),
+            Table {
+                entries: vec![name.into()],
+                ids: [(name.into(), 0)].into(),
+            },
+        );
+        registry
+    }
+
     pub(crate) fn statistics(&self) -> StatRegistry {
         StatRegistry(self.tables.clone())
     }

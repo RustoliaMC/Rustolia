@@ -93,6 +93,67 @@ pub(crate) fn upgrade_nbt_in_memory(root: Compound, kind: DataType) -> io::Resul
     Ok(fixed)
 }
 
+pub(crate) fn upgrade_json_in_memory(
+    root: serde_json::Value,
+    kind: DataKind,
+) -> io::Result<(serde_json::Value, bool)> {
+    if !root.is_object() {
+        return Err(invalid("expected a JSON object"));
+    }
+    let from = match root.get("DataVersion") {
+        Some(version) => version
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .ok_or_else(|| invalid("invalid DataVersion"))?,
+        None if kind == DataKind::Stats && root.get("stats").is_none() => 1343,
+        None => return Ok((root, false)),
+    };
+    if from == CURRENT_VERSION {
+        return Ok((root, false));
+    }
+    if from <= 0 || from > CURRENT_VERSION {
+        return Err(invalid(format!(
+            "unsupported data version {from}, expected <= {CURRENT_VERSION}"
+        )));
+    }
+
+    let mut upgraded = read_pipeline()?
+        .convert_json(kind, root, from, CURRENT_VERSION)
+        .map_err(io::Error::other)?;
+    upgraded["DataVersion"] = CURRENT_VERSION.into();
+    Ok((upgraded, true))
+}
+
+#[test]
+fn json_upgrade_validates_versions_and_accepts_unversioned_current_layouts() {
+    use serde_json::json;
+
+    for root in [
+        json!([]),
+        json!({"DataVersion": "4903", "stats": {}}),
+        json!({"DataVersion": 4903.5, "stats": {}}),
+        json!({"DataVersion": i64::MAX, "stats": {}}),
+        json!({"DataVersion": 0, "stats": {}}),
+        json!({"DataVersion": -1, "stats": {}}),
+        json!({"DataVersion": CURRENT_VERSION + 1, "stats": {}}),
+    ] {
+        assert!(upgrade_json_in_memory(root, DataKind::Stats).is_err());
+    }
+    for (kind, root) in [
+        (DataKind::Stats, json!({"stats": {}})),
+        (
+            DataKind::Stats,
+            json!({"DataVersion": CURRENT_VERSION, "stats": {}}),
+        ),
+        (DataKind::Advancements, json!({"test:root": {"done": true}})),
+    ] {
+        assert_eq!(
+            upgrade_json_in_memory(root.clone(), kind).unwrap(),
+            (root, false)
+        );
+    }
+}
+
 const PENDING: &str = ".upgrade-ready";
 const PENDING_CONTENTS: &[u8] = b"Rustolia world upgrade\n";
 

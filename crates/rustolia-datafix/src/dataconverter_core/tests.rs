@@ -1,5 +1,5 @@
 use super::{
-    DataKind, Error, MCDataConverter, MCTypeRegistry,
+    DataKind, Error, MCDataConverter, MCTypeRegistry, SaveUpgradePipeline,
     adapter::FileFixDataFixer,
     benchmark::Benchmark,
     component, converters,
@@ -14,6 +14,104 @@ use crate::{
 };
 use serde_json::json;
 use std::sync::Arc;
+
+#[test]
+fn save_pipeline_upgrades_json_advancements_without_changing_payloads() {
+    let pipeline = SaveUpgradePipeline::new().unwrap();
+    let done = json!({
+        "done": true,
+        "criteria": {"use_lodestone": "2025-01-02 03:04:05 +0000"},
+        "plugin": [null, false, 0, 1.5],
+    });
+    let partial = json!({"done": false, "criteria": {}});
+    let old = json!({
+        "DataVersion": 4310,
+        "minecraft:nether/use_lodestone": done,
+        "minecraft:recipes/building_blocks/quartz_slab_from_stonecutting": partial,
+    });
+    let expected = json!({
+        "DataVersion": 4310,
+        "minecraft:adventure/use_lodestone": done,
+        "minecraft:recipes/building_blocks/quartz_slab_from_quartz_block_stonecutting": partial,
+    });
+    assert_eq!(
+        pipeline
+            .convert_json(DataKind::Advancements, old, 4310, CURRENT_VERSION)
+            .unwrap(),
+        expected
+    );
+
+    let mut recent = expected;
+    recent["DataVersion"] = 4903.into();
+    assert_eq!(
+        pipeline
+            .convert_json(
+                DataKind::Advancements,
+                recent.clone(),
+                4903,
+                CURRENT_VERSION
+            )
+            .unwrap(),
+        recent
+    );
+}
+
+#[test]
+fn save_pipeline_upgrades_legacy_and_modern_json_stats() {
+    let pipeline = SaveUpgradePipeline::new().unwrap();
+    let legacy = json!({"stat.mineBlock.minecraft.wool": 4, "stat.playOneMinute": 7});
+    assert_eq!(
+        pipeline
+            .convert_json(DataKind::Stats, legacy, 1343, CURRENT_VERSION)
+            .unwrap(),
+        json!({"stats": {
+            "minecraft:mined": {"minecraft:white_wool": 4},
+            "minecraft:custom": {"minecraft:play_time": 7}
+        }})
+    );
+
+    let old = json!({"DataVersion": 3680, "stats": {
+        "minecraft:mined": {"minecraft:grass": 2, "minecraft:short_grass": 5},
+        "minecraft:used": {"minecraft:grass": i32::MAX, "minecraft:short_grass": 1},
+        "minecraft:picked_up": {"minecraft:scute": false, "minecraft:turtle_scute": 3},
+        "minecraft:custom": {"minecraft:grass": 9},
+        "test:category": {"minecraft:grass": [true, 1.5]},
+    }});
+    let expected = json!({"DataVersion": 3680, "stats": {
+        "minecraft:mined": {"minecraft:short_grass": 7},
+        "minecraft:used": {"minecraft:short_grass": i32::MAX},
+        "minecraft:picked_up": {"minecraft:turtle_scute": false},
+        "minecraft:custom": {"minecraft:grass": 9},
+        "test:category": {"minecraft:grass": [true, 1.5]},
+    }});
+    assert_eq!(
+        pipeline
+            .convert_json(DataKind::Stats, old, 3680, CURRENT_VERSION)
+            .unwrap(),
+        expected
+    );
+
+    let mut recent = expected;
+    recent["DataVersion"] = 4903.into();
+    assert_eq!(
+        pipeline
+            .convert_json(DataKind::Stats, recent.clone(), 4903, CURRENT_VERSION)
+            .unwrap(),
+        recent
+    );
+}
+
+#[test]
+fn save_pipeline_rejects_future_json_versions_before_noop() {
+    let pipeline = SaveUpgradePipeline::new().unwrap();
+    let future = CURRENT_VERSION + 1;
+    for (from, to) in [(future, CURRENT_VERSION), (CURRENT_VERSION, future)] {
+        assert!(matches!(
+            pipeline.convert_json(DataKind::Stats, json!({}), from, to),
+            Err(Error::UnsupportedVersion(version)) if version == future
+        ));
+    }
+}
 
 fn tag(text: &str) -> Tag {
     Tag::Compound(crate::nbt::snbt::compound(text).unwrap())

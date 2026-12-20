@@ -12,6 +12,7 @@ mod mounted;
 pub(crate) use mounted::MountedJava;
 pub(crate) mod saved;
 pub(crate) mod upgrade;
+pub(crate) use upgrade::upgrade_json_in_memory;
 pub use upgrade::upgrade_world_save;
 mod weather;
 pub use weather::WeatherData;

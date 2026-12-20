@@ -57,15 +57,13 @@ impl State {
             return Ok(());
         };
         let root: Value = serde_json::from_slice(&bytes)?;
+        let (root, upgraded) = crate::level::upgrade_json_in_memory(
+            root,
+            crate::dataconverter_core::DataKind::Advancements,
+        )?;
         let entries = root
             .as_object()
             .ok_or_else(|| invalid("invalid advancement data"))?;
-        if root
-            .get("DataVersion")
-            .is_some_and(|v| v.as_i64() != Some(i64::from(crate::chunk::DATA_VERSION)))
-        {
-            return Err(invalid("advancements require a data version conversion"));
-        }
         let mut obtained = HashMap::new();
         let mut completed = HashSet::new();
         for (id, row) in entries {
@@ -107,6 +105,9 @@ impl State {
         self.completed = completed;
         self.original = root;
         self.source = Some(sha256(&bytes));
+        if upgraded {
+            self.dirty = true;
+        }
         Ok(())
     }
 
@@ -148,4 +149,102 @@ impl State {
         self.dirty = false;
         Ok(())
     }
+}
+
+#[test]
+fn older_advancements_are_rewritten_on_the_next_save() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.copy"), crate::level::COPY_MARKER)?;
+    let store = PlayerStore::open_disposable(dir.path())?;
+    let current_id = "minecraft:adventure/use_lodestone";
+    let mut tree = Advancements::single_test_definition();
+    tree.nodes[0].id = current_id.into();
+    tree.index = HashMap::from([(current_id.into(), 0)]);
+    let settings = PlaySettings {
+        advancements: Some(Arc::new(tree)),
+        ..PlaySettings::default()
+    };
+    let row = json!({
+        "done": true,
+        "criteria": {"criterion": "2025-01-02 03:04:05 +0000"},
+        "plugin": false,
+    });
+    let partial = json!({"done": false, "criteria": {}});
+    for (uuid, version, id) in [
+        ([1; 16], 4903, current_id),
+        ([2; 16], 4310, "minecraft:nether/use_lodestone"),
+    ] {
+        let profile = Profile {
+            name: "Progress".into(),
+            id: uuid,
+            properties: Vec::new(),
+        };
+        let data = crate::player_data::PlayerData::new_creative(
+            &profile.name,
+            profile.id,
+            Default::default(),
+        )?;
+        let bytes = serde_json::to_vec(&json!({
+            "DataVersion": version, id: row, "test:partial": partial,
+        }))?;
+        store.save_advancements(profile.id, None, &bytes)?;
+
+        let progress = Progress::load(&store, &profile, &data, &settings).unwrap();
+        assert!(progress.done(current_id));
+        {
+            let state = progress.live.state.lock().unwrap();
+            assert!(state.dirty);
+            assert!(state.writable);
+            assert_eq!(state.source, Some(sha256(&bytes)));
+            assert_eq!(state.original["DataVersion"], crate::chunk::DATA_VERSION);
+        }
+        assert_eq!(store.load_advancements(profile.id)?.unwrap(), bytes);
+
+        progress.save(&store, profile.id);
+        let saved: Value = serde_json::from_slice(&store.load_advancements(profile.id)?.unwrap())?;
+        assert_eq!(
+            saved,
+            json!({
+                "DataVersion": crate::chunk::DATA_VERSION, current_id: row, "test:partial": partial,
+            })
+        );
+        assert!(!progress.live.state.lock().unwrap().dirty);
+    }
+    Ok(())
+}
+
+#[test]
+fn future_advancements_are_preserved_on_save() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("rustolia.copy"), crate::level::COPY_MARKER)?;
+    let store = PlayerStore::open_disposable(dir.path())?;
+    let profile = Profile {
+        name: "FutureProgress".into(),
+        id: [1; 16],
+        properties: Vec::new(),
+    };
+    let data = crate::player_data::PlayerData::new_creative(
+        &profile.name,
+        profile.id,
+        Default::default(),
+    )?;
+    let settings = PlaySettings {
+        advancements: Some(Arc::new(Advancements::single_test_definition())),
+        ..PlaySettings::default()
+    };
+    let bytes = serde_json::to_vec(&json!({
+        "DataVersion": crate::chunk::DATA_VERSION + 1,
+        "test:advancement": {"done": false},
+    }))?;
+    store.save_advancements(profile.id, None, &bytes)?;
+
+    let progress = Progress::load(&store, &profile, &data, &settings).unwrap();
+    {
+        let mut state = progress.live.state.lock().unwrap();
+        assert!(!state.writable);
+        state.dirty = true;
+    }
+    progress.save(&store, profile.id);
+    assert_eq!(store.load_advancements(profile.id)?.unwrap(), bytes);
+    Ok(())
 }
