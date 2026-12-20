@@ -53,6 +53,14 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
     }
 
     private void runWorkflow(Player player) {
+        var inventory = player.getInventory();
+        check(inventory.getItem(0) == null, "Workflow empty first slot");
+        var leftovers = inventory.addItem(ItemStack.of(Material.STICK));
+        var inserted = inventory.getItem(0);
+        check(leftovers.isEmpty() && inserted != null && inserted.getType() == Material.STICK
+            && inserted.getAmount() == 1, "Workflow player inventory insertion");
+        inventory.setItem(0, null);
+
         var world = player.getWorld();
         var location = player.getLocation();
         int x = location.getBlockX() + 2;
