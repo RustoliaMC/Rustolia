@@ -277,6 +277,17 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
             return true;
         }
+        if (args[0].equals("creativeview")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            if (player.getGameMode() != org.bukkit.GameMode.CREATIVE) {
+                player.sendMessage("Creative view requires Creative mode");
+                return true;
+            }
+            var type = player.getOpenInventory().getType();
+            if (type != InventoryType.CREATIVE) throw new AssertionError("Creative view type " + type);
+            player.sendMessage("Creative view verified");
+            return true;
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
