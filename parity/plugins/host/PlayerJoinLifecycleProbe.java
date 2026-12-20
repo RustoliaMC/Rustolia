@@ -11,6 +11,8 @@ import io.netty.util.ReferenceCountUtil;
 import io.papermc.paper.configuration.GlobalConfiguration;
 import io.papermc.paper.plugin.manager.PaperPluginManagerImpl;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -19,9 +21,11 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandles;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -29,13 +33,17 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.HandlerNames;
 import net.minecraft.network.VarInt;
+import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.dedicated.DedicatedServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -43,6 +51,7 @@ import net.minecraft.server.network.ServerConnectionListener;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.command.SimpleCommandMap;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.craftbukkit.CraftRegistry;
@@ -51,14 +60,21 @@ import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.entity.CraftHumanEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.EntityType;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.permissions.PermissibleBase;
+import org.bukkit.plugin.Plugin;
 
 import static java.lang.foreign.ValueLayout.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
-/** Exercises the Java login-to-join path with no Rust library loaded. */
+/** Exercises virtual-channel injection and, with a native library argument, a live login. */
 public final class PlayerJoinLifecycleProbe {
     private static final int ID = 42;
     private static final String NAME = "0xBit";
@@ -82,6 +98,13 @@ public final class PlayerJoinLifecycleProbe {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         CraftRegistry.setMinecraftRegistry(RegistryDump.load().compositeAccess());
+        if (args.length > 1) throw new IllegalArgumentException("Expected an optional native library path");
+        if (args.length == 1) verifyLiveJoin(Path.of(args[0]).toAbsolutePath());
+        else verifyVirtualJoin();
+        Bootstrap.realStdoutPrintln("PLAYER_JOIN_LIFECYCLE_PROBE_OK");
+    }
+
+    private static void verifyVirtualJoin() throws Throwable {
         var manager = mock(PaperPluginManagerImpl.class);
         var server = mock(CraftServer.class, withSettings().stubOnly());
         doReturn(Logger.getLogger("PlayerJoinLifecycleProbe")).when(server).getLogger();
@@ -130,10 +153,7 @@ public final class PlayerJoinLifecycleProbe {
                 check(player.getEntityId() == ID, "Join must preserve the entity ID");
                 check(player.getPlayer() == player, "getPlayer() must return the joined player");
                 check(player.getInventory() != null, "Join must attach the player inventory");
-                check(player.getInventory().getItem(org.bukkit.inventory.EquipmentSlot.BODY) == null,
-                    "Bukkit inventory must return null for BODY");
-                check(player.getEquipment().getItem(org.bukkit.inventory.EquipmentSlot.SADDLE) == null,
-                    "Bukkit equipment must return null for SADDLE");
+                verifyEmptySpecialEquipment(player);
                 for (var slot : List.of(EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND, EquipmentSlot.HEAD,
                         EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET, EquipmentSlot.BODY,
                         EquipmentSlot.SADDLE)) {
@@ -148,7 +168,77 @@ public final class PlayerJoinLifecycleProbe {
 
             new PlayerJoinLifecycleProbe(host, traffic).verifyVirtualChannelInjection(server, arena, player);
         }
-        Bootstrap.realStdoutPrintln("PLAYER_JOIN_LIFECYCLE_PROBE_OK");
+    }
+
+    private static void verifyLiveJoin(Path library) throws Throwable {
+        var originalInput = System.in;
+        try (var arena = Arena.ofShared(); var input = new PipedInputStream();
+             var console = new PipedOutputStream(input)) {
+            System.setIn(input);
+            var host = PluginProbe.launcher(arena, library);
+            var plugin = mock(Plugin.class);
+            doReturn(true).when(plugin).isEnabled();
+            doReturn("PlayerJoinLifecycleProbe").when(plugin).getName();
+            var listener = new Listener() {};
+            var ready = new CompletableFuture<Integer>();
+            var login = new CompletableFuture<Player>();
+            var joined = new CompletableFuture<Void>();
+            try {
+                host.manager.registerEvent(ServerLoadEvent.class, listener, EventPriority.NORMAL,
+                    (source, event) -> ready.complete(Bukkit.getPort()), plugin);
+                host.manager.registerEvent(PlayerLoginEvent.class, listener, EventPriority.NORMAL,
+                    (source, event) -> login.complete(((PlayerLoginEvent) event).getPlayer()), plugin);
+                host.manager.registerEvent(PlayerJoinEvent.class, listener, EventPriority.NORMAL,
+                    (source, event) -> {
+                        try {
+                            var player = ((PlayerJoinEvent) event).getPlayer();
+                            check(login.getNow(null) == player, "Live join must reuse the login player");
+                            check(player.isOnline() && player.isConnected(), "Live joined player must be online");
+                            verifyEmptySpecialEquipment(player);
+                            joined.complete(null);
+                        } catch (Throwable failure) {
+                            joined.completeExceptionally(failure);
+                        }
+                    }, plugin);
+                var client = CompletableFuture.runAsync(() -> {
+                    try (var socket = new Socket()) {
+                        var protocol = new LocalClient(socket, ready.get(60, TimeUnit.SECONDS), NAME, null,
+                            net.minecraft.server.level.ClientInformation.createDefault(), CraftRegistry.getMinecraftRegistry());
+                        protocol.next(ClientboundLoginPacket.class);
+                        while (true) {
+                            if (protocol.receivePlayPacket() instanceof ClientboundPlayerPositionPacket position) {
+                                protocol.accept(position);
+                                break;
+                            }
+                        }
+                        joined.get(15, TimeUnit.SECONDS);
+                    } catch (Exception failure) {
+                        throw new java.util.concurrent.CompletionException(failure);
+                    } finally {
+                        Bukkit.shutdown();
+                    }
+                });
+                try {
+                    host.runSession();
+                } finally {
+                    ready.completeExceptionally(new IllegalStateException("Live host stopped before server load"));
+                }
+                client.get(15, TimeUnit.SECONDS);
+            } finally {
+                HandlerList.unregisterAll(listener);
+            }
+        } finally {
+            System.setIn(originalInput);
+        }
+    }
+
+    private static void verifyEmptySpecialEquipment(Player player) {
+        for (var slot : List.of(org.bukkit.inventory.EquipmentSlot.BODY, org.bukkit.inventory.EquipmentSlot.SADDLE)) {
+            var inventory = player.getInventory().getItem(slot);
+            var equipment = player.getEquipment().getItem(slot);
+            check(inventory != null && inventory.getType() == Material.AIR, "Empty inventory " + slot + " must be AIR");
+            check(equipment != null && equipment.getType() == Material.AIR, "Empty equipment " + slot + " must be AIR");
+        }
     }
 
     @SuppressWarnings({"deprecation", "removal"})

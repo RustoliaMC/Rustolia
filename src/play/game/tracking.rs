@@ -58,12 +58,9 @@ pub(super) fn mode(conn: &mut Socket, profile: [u8; 16], mode: GameMode) -> io::
 
 impl Player {
     pub(super) fn metadata(&self, visuals: &Visuals) -> Metadata {
-        let has_invisibility = self.life.effects.get(Kind::Invisibility).is_some();
-        let invisible = match self.invisibility_override {
-            Some((true, _)) => true,
-            Some((false, had_effect)) if had_effect == has_invisibility => false,
-            _ => has_invisibility,
-        };
+        let invisible = self
+            .invisibility_override
+            .map_or(self.effect_invisible(), |(value, _)| value);
         // LivingEntity.updateGlowingStatus is independent of particle visibility.
         let glowing = self.life.glowing_tag || self.life.effects.get(Kind::Glowing).is_some();
         // Entity.baseTick masks only FLAG_ONFIRE. The duration and damage

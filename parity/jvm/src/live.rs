@@ -559,7 +559,8 @@ pub extern "C" fn rustolia_live_break_rewards(items: i32, experience: i32) -> i3
 }
 
 /// Invoke the TCP client with the selected port. A nonzero status signals
-/// failure. No upcall may throw or outlive this call.
+/// failure. Upcalls must be callable from native threads, must not throw,
+/// and must stay valid until this call returns.
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_live_run(
@@ -657,6 +658,43 @@ pub extern "C" fn rustolia_live_run_difficulty(
 // SAFETY: this library owns this symbol with this C ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn rustolia_live_run_debug(
+    client: Option<Client>,
+    callback: Option<Dispatch>,
+    visit: Option<Visit>,
+    lifecycle: Option<Lifecycle>,
+    finish: Option<Finish>,
+    commands: Option<crate::commands::Dispatch>,
+    rules: Option<crate::rules::Dispatch>,
+    buckets: Option<buckets::Dispatch>,
+    redstone: Option<Redstone>,
+    difficulty: Option<crate::rules::DifficultyDispatch>,
+    debug: i32,
+) -> i32 {
+    // Debug server startup exceeds the JVM caller's stack. Joining keeps
+    // the host's shared upcall stubs alive through shutdown and worker joins.
+    let worker = std::thread::Builder::new()
+        .name("rustolia-live-host".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            run_live_session(
+                client, callback, visit, lifecycle, finish, commands, rules, buckets, redstone,
+                difficulty, debug,
+            )
+        });
+    match worker {
+        Ok(worker) => worker.join().unwrap_or(-1),
+        Err(error) => {
+            eprintln!("Live host thread start failed: {error}");
+            -1
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the callback arguments of the live FFM entry point explicit"
+)]
+fn run_live_session(
     client: Option<Client>,
     callback: Option<Dispatch>,
     visit: Option<Visit>,

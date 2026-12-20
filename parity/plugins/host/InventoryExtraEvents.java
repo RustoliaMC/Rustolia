@@ -154,7 +154,15 @@ final class InventoryExtraEvents {
         Block block = sub >= 5 && sub != 8 ? world.getBlockAt(x, y, z) : null;
         Event event = switch (sub) {
             case 0 -> new InventoryOpenEvent(view);
-            case 1 -> new InventoryCloseEvent(view);
+            case 1 -> new InventoryCloseEvent(view, switch (aux2) {
+                case 1 -> InventoryCloseEvent.Reason.PLAYER;
+                case 2 -> InventoryCloseEvent.Reason.PLUGIN;
+                case 3 -> InventoryCloseEvent.Reason.UNLOADED;
+                case 4 -> InventoryCloseEvent.Reason.OPEN_NEW;
+                case 5 -> InventoryCloseEvent.Reason.DEATH;
+                case 6 -> InventoryCloseEvent.Reason.CANT_USE;
+                default -> InventoryCloseEvent.Reason.UNKNOWN;
+            });
             case 2 -> drag(view, aux1, aux2 != 0);
             case 3, 4 -> craft(player, view, sub, aux1, aux2, meta);
             case 5 -> {

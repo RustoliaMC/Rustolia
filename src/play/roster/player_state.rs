@@ -21,7 +21,6 @@ pub(in crate::play) struct State {
     pub frozen: i32,
     pub flags: u8,
     pub glowing_tag: bool,
-    pub invisibility_override: Option<(bool, bool)>,
 }
 
 pub(in crate::play) struct Snapshot {
@@ -30,21 +29,11 @@ pub(in crate::play) struct Snapshot {
 }
 
 impl Snapshot {
-    fn sync_effect_flags(&mut self) {
-        let has_invisibility = self.effects.get(Kind::Invisibility).is_some();
-        if let Some((false, had_effect)) = self.state.invisibility_override
-            && had_effect != has_invisibility
-        {
-            self.state.invisibility_override = None;
-        }
-        let invisible = self
-            .state
-            .invisibility_override
-            .map_or(has_invisibility, |(value, _)| value);
+    fn sync_glowing(&mut self) {
+        // Effect reads are immediate. Invisibility remains the last living
+        // tick's flag unless explicitly set by a direct entity edit.
         let glowing = self.state.glowing_tag || self.effects.get(Kind::Glowing).is_some();
-        self.state.flags = (self.state.flags & !(GLOWING | INVISIBLE))
-            | (u8::from(glowing) * GLOWING)
-            | (u8::from(invisible) * INVISIBLE);
+        self.state.flags = (self.state.flags & !GLOWING) | (u8::from(glowing) * GLOWING);
     }
 }
 
@@ -170,8 +159,6 @@ impl Edit {
                 state.flags = (state.flags & !GLOWING) | (u8::from(glowing) * GLOWING);
             }
             Self::Invisible(value) => {
-                state.invisibility_override =
-                    Some((value, effects.get(Kind::Invisibility).is_some()));
                 state.flags = (state.flags & !INVISIBLE) | (u8::from(value) * INVISIBLE);
             }
         }
@@ -205,7 +192,7 @@ impl super::Staged {
                 }
                 Pending::Effect(edit) => {
                     edit.apply(&mut snapshot.effects).ok()?;
-                    snapshot.sync_effect_flags();
+                    snapshot.sync_glowing();
                 }
                 Pending::Damage(_) => {}
             }

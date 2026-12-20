@@ -593,6 +593,101 @@ pub enum PluginVital {
 /// Calls the host on the current player owner with a bounded menu payload.
 pub type PluginMenuCallback = Arc<dyn Fn(i32, Vec<u8>) -> Option<Vec<u8>> + Send + Sync>;
 
+/// The connection's current menu, independent of whether the JVM has
+/// registered open or close listeners. Native generations are negative,
+/// custom tokens positive. Window IDs alone wrap after 100 opens.
+#[derive(Clone, Default)]
+pub struct MenuSnapshot {
+    pub token: i32,
+    pub window: u8,
+    pub kind: &'static str,
+    pub title: String,
+    pub top: Arc<[Option<crate::player_data::Item>]>,
+    pub cursor: Option<crate::player_data::Item>,
+    pub plugin_closed: bool,
+    pub disconnect_personal: Option<bool>,
+    closing: bool,
+}
+
+impl MenuSnapshot {
+    pub(super) fn update(
+        &mut self,
+        token: i32,
+        menu: &crate::menu::Menu,
+        kind: &'static str,
+        title: &str,
+        inventory: &crate::menu::Inventory,
+    ) {
+        if self.token != token {
+            self.token = token;
+            self.window = menu.id();
+            self.kind = kind;
+            self.title = title.to_owned();
+            self.plugin_closed = false;
+            self.closing = false;
+        }
+        if self.cursor.as_ref() != menu.cursor() {
+            self.cursor = menu.cursor().cloned();
+        }
+        let size = match menu.id() {
+            0 => 5,
+            _ if menu.is_lectern() => 1,
+            _ if menu.is_crafter() => 9,
+            _ if token > 0 => 0, // the host owns custom contents
+            _ => menu.slot_count() - 36,
+        };
+        let slots = || (0..size).map(|i| menu.slot(i, inventory).expect("visible menu slot"));
+        if !slots().eq(self.top.iter()) {
+            self.top = slots().cloned().collect();
+        }
+    }
+}
+
+#[derive(Default)]
+struct MenuState {
+    current: MenuSnapshot,
+    opening: Option<MenuSnapshot>,
+}
+
+impl Slot {
+    pub(super) fn refresh_menu(&self, update: impl FnOnce(&mut MenuSnapshot)) {
+        if let Some(staged) = self.staged.lock().unwrap().as_mut() {
+            let menu = &mut staged.menu.current;
+            update(menu);
+            for batch in &staged.inventory_batches {
+                if let Some((token, cursor)) = &batch.cursor
+                    && menu.token == *token
+                {
+                    menu.cursor.clone_from(cursor);
+                }
+            }
+        }
+    }
+
+    pub(super) fn opening_menu(&self, opening: Option<MenuSnapshot>) {
+        if let Some(staged) = self.staged.lock().unwrap().as_mut() {
+            staged.menu.opening = opening;
+        }
+    }
+
+    /// Serialize the connection-side close with a synchronous owner claim.
+    pub(super) fn begin_menu_close(&self, token: i32) -> bool {
+        let mut staged = self.staged.lock().unwrap();
+        let Some(staged) = staged.as_mut() else {
+            return true;
+        };
+        let menu = &mut staged.menu.current;
+        if menu.token != token {
+            return true;
+        }
+        if menu.closing {
+            return false;
+        }
+        menu.closing = true;
+        true
+    }
+}
+
 /// Optional, detached per-login view. Inventory slots follow PlayerData
 /// order. An unchanged inventory is shared across consecutive snapshots.
 #[derive(Clone, Debug, PartialEq)]
@@ -1071,10 +1166,64 @@ impl PlayerEntities {
         )
     }
 
-    /// Close only the menu accepted for this token.
+    pub fn plugin_menu_snapshot(&self, id: i32, opening: bool) -> Option<MenuSnapshot> {
+        let staged = self.staged(id)?;
+        let staged = staged.lock().ok()?;
+        let menu = &staged.as_ref()?.in_view(self)?.menu;
+        if opening {
+            menu.opening.clone()
+        } else {
+            Some(menu.current.clone())
+        }
+    }
+
+    /// The owner fires the event synchronously only after this claim succeeds.
     pub fn plugin_close_menu(&self, id: i32, token: i32) -> Option<bool> {
-        (token > 0).then_some(())?;
-        self.plugin_command(id, mailbox::Request::PluginCloseMenu(token))
+        if token > 0 {
+            // A custom open and close can be queued in the same owner task.
+            return self.plugin_command(id, mailbox::Request::PluginCloseMenu(token));
+        }
+        let staged = self.staged(id)?;
+        let mut staged = staged.lock().ok()?;
+        let current = staged.as_mut()?;
+        current.in_view(self)?;
+        let menu = &mut current.menu.current;
+        if token == 0 || menu.token != token || menu.closing || menu.window == 0 {
+            return Some(false);
+        }
+        if !self.plugin_command(id, mailbox::Request::PluginCloseMenu(token))? {
+            return Some(false);
+        }
+        menu.closing = true;
+        menu.plugin_closed = true;
+        Some(true)
+    }
+
+    pub fn plugin_menu_cursor(
+        &self,
+        id: i32,
+        token: i32,
+        cursor: Option<crate::player_data::Item>,
+    ) -> Option<bool> {
+        let staged = self.staged(id)?;
+        let mut staged = staged.lock().ok()?;
+        let current = staged.as_mut()?;
+        current.in_view(self)?;
+        let menu = &mut current.menu.current;
+        if token == 0 || token < 0 && menu.token != token || menu.token == token && menu.closing {
+            return Some(false);
+        }
+        if !self.plugin_command(id, mailbox::Request::PluginInventory)? {
+            return Some(false);
+        }
+        if menu.token == token {
+            menu.cursor.clone_from(&cursor);
+        }
+        current.inventory_batches.push_back(InventoryBatch {
+            cursor: Some((token, cursor)),
+            ..Default::default()
+        });
+        Some(true)
     }
 
     /// Close whichever menu (vanilla container or plugin menu) is currently open.
@@ -2361,6 +2510,7 @@ impl Roster {
 pub(super) struct InventoryBatch {
     pub writes: Vec<(usize, Option<crate::player_data::Item>, bool)>,
     pub selected: Option<usize>,
+    pub cursor: Option<(i32, Option<crate::player_data::Item>)>,
 }
 
 impl PlayerDetails {
@@ -2396,6 +2546,7 @@ struct Staged {
     mode: GameMode,
     metadata: Metadata,
     details: Option<Box<PlayerDetails>>,
+    menu: MenuState,
     hidden_equipment: [Option<crate::player_data::Item>; 2],
     inventory_batches: VecDeque<InventoryBatch>,
     previous_mode: Option<GameMode>,
@@ -2823,7 +2974,12 @@ impl Slot {
             .as_mut()
             .map(|s| std::mem::take(&mut s.item_cooldowns))
             .unwrap_or_default();
+        let menu = staged
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.menu))
+            .unwrap_or_default();
         *staged = Some(Staged {
+            menu,
             dimension: self.dimension(),
             pose,
             body_revision,
@@ -2865,11 +3021,9 @@ impl Slot {
     }
 
     pub fn pending_player_edits(&self) -> bool {
-        self.staged
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|s| !s.inventory_batches.is_empty() || s.pending_modes != 0)
+        self.staged.lock().unwrap().as_ref().is_some_and(|s| {
+            !s.inventory_batches.is_empty() || s.pending_modes != 0 || s.menu.current.plugin_closed
+        })
     }
 
     pub fn take_inventory_batch(&self) -> Option<InventoryBatch> {

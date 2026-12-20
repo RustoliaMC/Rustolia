@@ -69,7 +69,7 @@ final class RustApiBridge {
     private final MethodHandle projectedPlayerHealth, damagePlayer, checkMobOwner, setMobHealth, damageMob;
     private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
-    private final MethodHandle menuOpen, menuClose, menuWord;
+    private final MethodHandle menuOpen, menuClose, menuWord, menuSnapshot, inventoryWord, menuCursor;
     enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD }
     static final int PDC_LIMIT = 1024 * 1024;
     private final MethodHandle pdcRead, pdcWrite, tileRead, tileWrite;
@@ -280,6 +280,12 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE));
         configFlags = configFlagsHandle(symbols);
 
+        menuSnapshot = linker.downcallHandle(symbols.findOrThrow("rustolia_live_menu"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT));
+        inventoryWord = linker.downcallHandle(symbols.findOrThrow("rustolia_live_inventory_word"),
+            FunctionDescriptor.of(JAVA_LONG, JAVA_INT));
+        menuCursor = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_cursor"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         menuOpen = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_open"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, ADDRESS));
         menuClose = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_menu_close"),
@@ -391,6 +397,28 @@ final class RustApiBridge {
         if (status == ADMISSION_UNAVAILABLE) return List.of();
         if (status != 0) throw new IllegalStateException("Rust admission list failed");
         return rows.rows;
+    }
+
+    byte[] menuSnapshot(int id, boolean opening) {
+        try {
+            int length = (int) menuSnapshot.invokeExact(id, opening ? 1 : 0);
+            if (length <= 0) return null;
+            if (length > PluginMenus.LIMIT) throw new IllegalStateException("Oversized menu snapshot");
+            var bytes = ByteBuffer.allocate((length + 7) & ~7);
+            for (int i = 0; i < length; i += 8) bytes.putLong((long) inventoryWord.invokeExact(i));
+            return Arrays.copyOf(bytes.array(), length);
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Live menu read failed", failure);
+        }
+    }
+
+    int setMenuCursor(int id, int token, byte[] payload) {
+        try (var arena = Arena.ofConfined()) {
+            var read = linker.upcallStub(menuWord.bindTo(payload), MENU_WORD, arena);
+            return (int) menuCursor.invokeExact(id, token, payload.length, read);
+        } catch (Throwable failure) {
+            throw new IllegalStateException("Live cursor edit failed", failure);
+        }
     }
 
     int openMenu(int id, int token, int kind, int size, byte[] payload, MemorySegment dispatch) {

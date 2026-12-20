@@ -450,14 +450,19 @@ public final class PluginLauncher extends LiveHost {
                 commands.channels.advertise(id);
                 PaperExtraEvents.beforeJoin(manager, actor.player);
             }
-            if (event == Lifecycle.QUIT) commands.menus.disconnect(actor.player);
+            var personal = event == Lifecycle.QUIT ? commands.menus.disconnect(actor.player) : null;
             notifyPlayer(actor.player, event);
+            if (personal != null) {
+                new org.bukkit.event.inventory.InventoryCloseEvent(personal,
+                    org.bukkit.event.inventory.InventoryCloseEvent.Reason.UNLOADED).callEvent();
+            }
             if (event == Lifecycle.JOIN && PaperExtraEvents.listeningForCommands()) {
                 actor.joinCommands.set(PaperExtraEvents.commandLabels(manager, actor.player));
             }
             if (event == Lifecycle.QUIT) PaperExtraEvents.connectionClosed(manager, actor.player);
         } finally {
             if (event == Lifecycle.QUIT) {
+                commands.menus.detach(actor.player);
                 actor.online.set(false);
                 virtualChannels.detach(actor.player);
                 commands.bossBars.detach(actor.player);

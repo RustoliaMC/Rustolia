@@ -760,6 +760,9 @@ impl<'a> Session<'a> {
             self.player_details
                 .then(|| player.plugin_snapshot(metadata.flags)),
         );
+        if self.player_details {
+            player.menus.publish(self.slot, &player.inventory);
+        }
     }
 
     fn recenter(&mut self, center: ChunkPos) -> io::Result<()> {
@@ -1553,6 +1556,7 @@ fn run_session(
     slot.set_latency(keepalive.latency_ms());
     let mut last_action = Instant::now();
     let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved)?;
+    player.refresh_effect_invisibility();
     if let Some(progress) = &player.advancements {
         slot.attach_advancements(progress.live.clone());
     }
@@ -1896,7 +1900,6 @@ fn run_session(
                 }
                 player.push_lids(&mut session)?;
                 player.tick_life(&mut session, settings)?;
-                player.refresh_effect_invisibility();
                 player.poll_shoulders(&mut session)?;
                 if player.ride.as_ref().is_some_and(|ride| ride.submerged) {
                     dismounted |= player.poll_ride(&mut session)?;
@@ -1953,6 +1956,7 @@ fn run_session(
                 // absence of any client packets.
                 if session.player_details && !player.waiting {
                     slot.refresh_details(player.details());
+                    player.menus.publish(slot, &player.inventory);
                     let flags = player.metadata(&world.visual_settings()).flags;
                     slot.refresh_plugin_state(player.plugin_snapshot(flags));
                 }
@@ -2228,6 +2232,8 @@ fn run_session(
     // a committed respawn or the last acknowledged position. An ordinary
     // pending teleport must never overwrite it.
     let world = session.world;
+    let personal = player.menus.active.id() == 0;
+    slot.refresh_menu(|menu| menu.disconnect_personal = Some(personal));
     player.quit_ride(world);
     session.level_time.sleep_leave(session.slot.id);
     SessionError::cleanup(

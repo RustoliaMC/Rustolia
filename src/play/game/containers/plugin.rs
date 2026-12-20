@@ -58,7 +58,9 @@ impl Player {
         }
         let menu = kind.create(id, contents)?;
         let packet = menu.open_type_for_plugin(kind, title, session.registry)?;
-        self.close_screen(session, true)?;
+        self.close_screen_for(session, CloseReason::Replaced)?;
+        self.menus.token = token;
+        self.menus.kind = "CUSTOM";
         self.menus.next_id = 1 + id % 100;
         self.menus.active = menu;
         self.menus.plugin = Some(screen);
@@ -71,14 +73,8 @@ impl Player {
         session: &mut Session<'_>,
         token: i32,
     ) -> io::Result<()> {
-        if token == 0
-            || self
-                .menus
-                .plugin
-                .as_ref()
-                .is_some_and(|screen| screen.token == token)
-        {
-            self.close_screen(session, true)?;
+        if token == 0 || self.menus.token == token {
+            self.close_screen_for(session, CloseReason::Plugin)?;
         }
         Ok(())
     }

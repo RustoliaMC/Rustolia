@@ -36,7 +36,6 @@ impl Player {
             frozen: self.life.exposure.frozen,
             flags,
             glowing_tag: self.life.glowing_tag,
-            invisibility_override: self.invisibility_override,
         }
     }
 
@@ -92,7 +91,6 @@ impl Player {
         let visuals = session.world.visual_settings();
         let before = self.metadata(&visuals);
         let event = edit.apply(&mut self.life.effects)?;
-        self.refresh_effect_invisibility();
         let flags = self.metadata(&visuals).flags;
         session
             .slot

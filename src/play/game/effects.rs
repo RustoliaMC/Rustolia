@@ -37,9 +37,19 @@ impl Player {
         Ok(())
     }
 
+    /// A detached profile has no tick history. Login initializes the bit
+    /// before publication and only the living tick changes it during play.
+    pub(super) fn effect_invisible(&self) -> bool {
+        self.life
+            .effect_invisible
+            .unwrap_or_else(|| self.life.effects.get(Kind::Invisibility).is_some())
+    }
+
     pub(super) fn refresh_effect_invisibility(&mut self) {
+        let applied = self.life.effects.get(Kind::Invisibility).is_some();
+        self.life.effect_invisible = Some(applied);
         if let Some((false, had_effect)) = self.invisibility_override
-            && had_effect != self.life.effects.get(Kind::Invisibility).is_some()
+            && had_effect != applied
         {
             self.invisibility_override = None;
         }
@@ -115,6 +125,13 @@ impl Player {
     }
 
     pub(super) fn tick_effects(&mut self, session: &mut Session<'_>) -> io::Result<()> {
+        self.tick_active_effects(session)?;
+        // Apply the living flag after expiration, even after the last removal.
+        self.refresh_effect_invisibility();
+        Ok(())
+    }
+
+    fn tick_active_effects(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         for (kind, details) in session.slot.effects.take_beacon_power() {
             if self.abilities.mode != GameMode::Spectator
                 && let Some(change) = self.allow_effect(
@@ -449,4 +466,84 @@ fn timed_omens_and_hero_preserve_effects_and_particle_payloads() -> io::Result<(
         }
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn native_invisibility_waits_for_living_tick_after_add_and_last_removal() -> io::Result<()> {
+    use crate::effects::{Details, Kind};
+    super::containers::with_menu_session(
+        &PlaySettings {
+            player_details: true,
+            ..Default::default()
+        },
+        |player, session| {
+            let players = session.slot.roster.entities();
+            let id = session.slot.id;
+            let flags = || players.plugin_player_state(id, 11).unwrap() & 32 != 0;
+            let details = Details {
+                duration: -1,
+                amplifier: 0,
+                ambient: false,
+                visible: false,
+                icon: true,
+            };
+            for add in [true, false] {
+                let owner = players.clone();
+                session.slot.on_owner(&session.world.live, move || {
+                    assert!(
+                        owner
+                            .plugin_change_effect(
+                                id,
+                                Kind::Invisibility,
+                                add.then_some(details),
+                                |old, _| {
+                                    assert_eq!(old.is_none(), add);
+                                    Some(true)
+                                }
+                            )
+                            .unwrap()
+                    );
+                    assert_eq!(
+                        owner
+                            .plugin_effects(id)
+                            .unwrap()
+                            .get(Kind::Invisibility)
+                            .is_some(),
+                        add
+                    );
+                    assert_eq!(owner.plugin_player_state(id, 11).unwrap() & 32 != 0, !add);
+                })?;
+                player.poll_commands(session)?;
+                assert_eq!(flags(), !add);
+                player.tick_effects(session)?;
+                session.publish(player);
+                assert_eq!(flags(), add);
+                assert_eq!(
+                    player.metadata(&session.world.visual_settings()).flags & 32 != 0,
+                    add
+                );
+            }
+            for invisible in [true, false] {
+                let owner = players.clone();
+                session.slot.on_owner(&session.world.live, move || {
+                    assert!(
+                        owner
+                            .plugin_edit_player_state(id, 10, i32::from(invisible))
+                            .unwrap()
+                    );
+                    assert_eq!(
+                        owner.plugin_player_state(id, 11).unwrap() & 32 != 0,
+                        invisible
+                    );
+                })?;
+                player.poll_commands(session)?;
+                assert_eq!(flags(), invisible);
+                player.tick_effects(session)?;
+                session.publish(player);
+                assert_eq!(flags(), invisible);
+            }
+            Ok(())
+        },
+    )
 }

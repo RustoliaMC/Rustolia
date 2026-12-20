@@ -194,6 +194,49 @@ pub extern "C" fn rustolia_live_inventory(id: i32, start: i32, count: i32) -> i3
     })
 }
 
+/// The candidate is visible only to the synchronous open callback.
+/// The accepted snapshot is available even without any event listeners.
+// SAFETY: this library owns this symbol and exchanges only primitive values.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_live_menu(id: i32, opening: i32) -> i32 {
+    ffi(|| {
+        REPLY.with_borrow_mut(Vec::clear);
+        let live = live_access()?;
+        let mut menu = live.players.plugin_menu_snapshot(id, opening != 0)?;
+        // The owner may have edited EnderItems since the last network poll.
+        if opening == 0
+            && menu.kind == "ENDER_CHEST"
+            && let Some(ender) = live.players.ender_chest_snapshot(id)
+            && ender.position.is_some()
+            && ender.slots.len() == menu.top.len()
+        {
+            menu.top = ender.slots.into();
+        }
+        if menu.token == 0 {
+            return None;
+        }
+        let mut bytes = menu.token.to_be_bytes().to_vec();
+        bytes.push(menu.window);
+        bytes.push(
+            u8::from(menu.plugin_closed) | (u8::from(menu.disconnect_personal == Some(false)) << 1),
+        );
+        for text in [menu.kind, menu.title.as_str()] {
+            bytes.extend(u16::try_from(text.len()).ok()?.to_be_bytes());
+            bytes.extend(text.as_bytes());
+        }
+        bytes.push(u8::try_from(menu.top.len()).ok()?);
+        for item in std::iter::once(&menu.cursor).chain(menu.top.iter()) {
+            rustolia::menu::write_stack(&mut bytes, &live.registry, item.as_ref()).ok()?;
+            if bytes.len() > LIMIT {
+                return None;
+            }
+        }
+        let length = bytes.len() as i32;
+        REPLY.set(bytes);
+        Some(length)
+    })
+}
+
 /// Read one coherent visible Ender Chest revision through the same bounded
 /// word buffer as the main inventory. Hidden slots never cross the ABI.
 // SAFETY: this library owns this symbol with this C ABI.

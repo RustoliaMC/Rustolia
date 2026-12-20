@@ -759,6 +759,17 @@ pub extern "C" fn rustolia_plugin_api_menu_close(id: i32, token: i32) -> i32 {
     api_bridge::menus::close(id, token)
 }
 
+// SAFETY: the stack reader is called synchronously and never retained.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_menu_cursor(
+    id: i32,
+    token: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    api_bridge::menus::cursor(id, token, length, read)
+}
+
 /// Read or update whitelist configuration (boolean inputs are 0 or 1).
 /// SAFETY: this library owns the symbol and its ABI.
 #[unsafe(no_mangle)]

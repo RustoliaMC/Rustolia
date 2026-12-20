@@ -13,6 +13,26 @@ mod merchant;
 mod plugin;
 pub(super) use roster::EnderChest;
 
+// These values are shared with InventoryExtraEvents, independent of Bukkit ordinals.
+#[derive(Clone, Copy, PartialEq)]
+enum CloseReason {
+    Player = 1,
+    Plugin = 2,
+    Unloaded = 3,
+    Replaced = 4,
+    Death = 5,
+    CantUse = 6,
+}
+
+fn native_token() -> i32 {
+    use std::sync::atomic::AtomicI32;
+    static NEXT: AtomicI32 = AtomicI32::new(-1);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |token| {
+        Some(token.checked_sub(1).unwrap_or(-1))
+    })
+    .unwrap()
+}
+
 struct SharedMenu {
     barrel: Option<world::BarrelViewer>,
     timers: Option<[i32; 4]>,
@@ -22,6 +42,8 @@ struct SharedMenu {
 
 pub(super) struct Containers {
     pub(super) active: Menu,
+    token: i32,
+    kind: &'static str,
     event_title: Option<String>,
     event_menu: Option<([i32; 3], String)>,
     // InventoryMenu keeps its own state ID while a different container is
@@ -44,6 +66,31 @@ pub(super) struct Containers {
 }
 
 impl Containers {
+    pub(super) fn token(&self) -> i32 {
+        self.token
+    }
+
+    pub(super) fn publish(&self, slot: &roster::Slot, inventory: &Inventory) {
+        let title = self
+            .event_menu
+            .as_ref()
+            .map_or("", |(_, title)| title.as_str());
+        let kind = if self.active.is_lectern() {
+            "LECTERN"
+        } else if self.active.is_beacon() {
+            "BEACON"
+        } else if self.active.is_crafter() {
+            "CRAFTER"
+        } else if self.active.trader().is_some() {
+            "MERCHANT"
+        } else if self.active.is_hopper() {
+            "HOPPER"
+        } else {
+            self.kind
+        };
+        slot.refresh_menu(|view| view.update(self.token, &self.active, kind, title, inventory));
+    }
+
     pub(super) fn cursor(&self) -> Option<&Item> {
         self.active.cursor()
     }
@@ -53,6 +100,8 @@ impl Containers {
             self.inventory_state = self.active.state_id();
         }
         self.active = Menu::inventory_at(self.inventory_state);
+        self.token = native_token();
+        self.kind = "CRAFTING";
     }
 
     pub(super) fn hidden_preview(
@@ -103,6 +152,8 @@ impl Default for Containers {
     fn default() -> Self {
         Self {
             active: Menu::inventory(),
+            token: native_token(),
+            kind: "CRAFTING",
             event_title: None,
             event_menu: None,
             inventory_state: 0,
@@ -261,6 +312,9 @@ impl Player {
                 .active
                 .full_sync_blocking(&self.inventory, session.registry, blocking)?;
         session.conn.send(menu::SET_CONTENT, &packet)?;
+        if session.player_details {
+            self.menus.publish(session.slot, &self.inventory);
+        }
         if let Some(screen) = &self.menus.lectern {
             self.sync_lectern_data(session, screen.page)?;
         } else if self.menus.boat.is_some() || self.menus.horse.is_some() {
@@ -271,7 +325,7 @@ impl Player {
 
     pub(super) fn close_for_transfer(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         if self.menus.active.id() != 0 {
-            self.close_screen(session, true)?;
+            self.close_screen_for(session, CloseReason::Unloaded)?;
         }
         Ok(())
     }
@@ -331,7 +385,14 @@ impl Player {
 
     pub(super) fn release_openers(&mut self, session: &Session<'_>) -> io::Result<()> {
         self.notify_plugin_menu_closed(session, plugin::DEATH)?;
-        self.notify_container_closed(session);
+        self.notify_container_closed(
+            session,
+            if self.dead() {
+                CloseReason::Death
+            } else {
+                CloseReason::Unloaded
+            },
+        );
         self.release_menu_viewers(session)?;
         // Disconnect saves can only store personal slots. Normal death
         // already includes the transient stacks in its resolved drops.
@@ -371,10 +432,12 @@ impl Player {
     fn prepare_inventory_open(
         &mut self,
         session: &mut Session<'_>,
-        id: u8,
+        menu: &Menu,
         pos: [i32; 3],
         title: &str,
+        kind: &'static str,
     ) -> io::Result<bool> {
+        let id = menu.id();
         let event_title = if session.controls.is_some() {
             if session
                 .control(PlayerControl::InventoryOpen {
@@ -389,7 +452,7 @@ impl Player {
         } else {
             None
         };
-        if !self.open_native_menu(session, id, pos, title)? {
+        if !self.stage_native_menu(session, id, pos, title, Some((menu, kind)))? {
             return Ok(false);
         }
         self.menus.event_title = event_title;
@@ -403,30 +466,78 @@ impl Player {
         pos: [i32; 3],
         title: &str,
     ) -> io::Result<bool> {
-        if !session.container_event(ContainerAction::Open, pos, [i32::from(id), 0], title)? {
+        self.stage_native_menu(session, id, pos, title, None)
+    }
+
+    fn stage_native_menu(
+        &mut self,
+        session: &mut Session<'_>,
+        id: u8,
+        pos: [i32; 3],
+        title: &str,
+        candidate: Option<(&Menu, &'static str)>,
+    ) -> io::Result<bool> {
+        let token = native_token();
+        if session.player_details
+            && let Some((menu, kind)) = candidate
+        {
+            let mut opening = roster::MenuSnapshot::default();
+            opening.update(token, menu, kind, title, &self.inventory);
+            session.slot.opening_menu(Some(opening));
+        }
+        let allowed =
+            session.container_event(ContainerAction::Open, pos, [i32::from(id), 0], title);
+        if session.player_details {
+            session.slot.opening_menu(None);
+        }
+        if !allowed? {
             return Ok(false);
         }
-        self.close_screen(session, true)?;
-        self.menus.event_menu = session
-            .world
-            .container_events
-            .as_ref()
-            .map(|_| (pos, title.to_owned()));
+        self.close_screen_for(session, CloseReason::Replaced)?;
+        self.menus.event_menu = Some((pos, title.to_owned()));
+        self.menus.token = token;
+        self.menus.kind = candidate.map_or("CHEST", |(_, kind)| kind);
         self.menus.next_id = 1 + id % 100;
         Ok(true)
     }
 
-    fn notify_container_closed(&mut self, session: &Session<'_>) {
+    fn notify_container_closed(&mut self, session: &Session<'_>, reason: CloseReason) {
         let id = self.menus.active.id();
         if let Some((pos, title)) = self.menus.event_menu.take()
             && id != 0
         {
-            let _ =
-                session.container_event(ContainerAction::Close, pos, [i32::from(id), 0], &title);
+            if !session.slot.begin_menu_close(self.menus.token) {
+                // The synchronous close listener may still be using the
+                // backing inventory. Retire it only after that owner task.
+                let _ = session.slot.on_owner(&session.world.live, || ());
+                return;
+            }
+            let _ = session.container_event(
+                ContainerAction::Close,
+                pos,
+                [i32::from(id), reason as i32],
+                &title,
+            );
         }
     }
 
     fn close_screen(&mut self, session: &mut Session<'_>, server: bool) -> io::Result<()> {
+        self.close_screen_for(
+            session,
+            if server {
+                CloseReason::CantUse
+            } else {
+                CloseReason::Player
+            },
+        )
+    }
+
+    fn close_screen_for(
+        &mut self,
+        session: &mut Session<'_>,
+        reason: CloseReason,
+    ) -> io::Result<()> {
+        let server = reason != CloseReason::Player;
         // Inventory.placeItemBackInInventory sends one update per successful
         // insertion, cursor first and then the inputs in container order.
         // Collect the updates before changing the active menu.
@@ -443,6 +554,9 @@ impl Player {
             |index, item| updates.push((index, item.clone())),
         )?;
         overflow.extend(payment);
+        self.notify_container_closed(session, reason);
+        // Keep the shared custom-menu callback ABI. Java plugin closes
+        // have already delivered the caller's exact reason synchronously.
         self.notify_plugin_menu_closed(
             session,
             if server {
@@ -460,7 +574,6 @@ impl Player {
         self.release_menu_viewers(session)?;
         let id = self.menus.active.id();
         let title = self.menus.event_title.take();
-        self.notify_container_closed(session);
         self.menus.return_to_inventory();
         let lectern = self.menus.lectern.take();
         self.menus.shared = None;
@@ -472,6 +585,9 @@ impl Player {
         }
         self.menus.station = None;
         self.inventory = inventory;
+        if session.player_details {
+            session.publish(self);
+        }
         self.menus.close_overflow.extend(overflow);
         self.flush_close_overflow(session);
         if let Some(screen) = lectern {
@@ -574,7 +690,7 @@ impl Player {
         }
         let title = "Crafting";
         let packet = menu.open_packet(title, session.registry)?;
-        if !self.prepare_inventory_open(session, id, pos, title)? {
+        if !self.prepare_inventory_open(session, &menu, pos, title, "WORKBENCH")? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &packet)?;
@@ -665,7 +781,20 @@ impl Player {
             }
             _ => return Ok(false),
         };
-        if !self.prepare_inventory_open(session, id, pos, title)? {
+        if !self.prepare_inventory_open(
+            session,
+            &menu,
+            pos,
+            title,
+            match title {
+                "Cartography Table" => "CARTOGRAPHY",
+                "Loom" => "LOOM",
+                "Stonecutter" => "STONECUTTER",
+                "Smithing Table" => "SMITHING",
+                "Grindstone" => "GRINDSTONE",
+                _ => "ANVIL",
+            },
+        )? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &screen)?;
@@ -757,9 +886,10 @@ impl Player {
         };
         if !self.prepare_inventory_open(
             session,
-            id,
+            &menu,
             pos,
             label.as_deref().unwrap_or("Enchanting"),
+            "ENCHANTING",
         )? {
             return Ok(true);
         }
@@ -1078,7 +1208,19 @@ impl Player {
         } else {
             menu.open_packet(label.as_deref().unwrap_or(title), session.registry)?
         };
-        if !self.prepare_inventory_open(session, id, pos, label.as_deref().unwrap_or(title))? {
+        if !self.prepare_inventory_open(
+            session,
+            &menu,
+            pos,
+            label.as_deref().unwrap_or(title),
+            match title {
+                "Barrel" => "BARREL",
+                "Dispenser" => "DISPENSER",
+                "Dropper" => "DROPPER",
+                "Shulker Box" => "SHULKER_BOX",
+                _ => "CHEST",
+            },
+        )? {
             return Ok(true);
         }
         let barrel = if grid.is_barrel() && self.abilities.mode != GameMode::Spectator {
@@ -1172,7 +1314,13 @@ impl Player {
             Some(name) => menu.open_packet(name, session.registry)?,
             None => menu.open_hopper_packet(session.registry)?,
         };
-        if !self.prepare_inventory_open(session, id, pos, label.as_deref().unwrap_or("Hopper"))? {
+        if !self.prepare_inventory_open(
+            session,
+            &menu,
+            pos,
+            label.as_deref().unwrap_or("Hopper"),
+            "HOPPER",
+        )? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &open)?;
@@ -1217,9 +1365,10 @@ impl Player {
         };
         if !self.prepare_inventory_open(
             session,
-            id,
+            &menu,
             pos,
             label.as_deref().unwrap_or("Brewing Stand"),
+            "BREWING",
         )? {
             return Ok(true);
         }
@@ -1269,7 +1418,17 @@ impl Player {
         };
         let title = label.as_deref().unwrap_or(title);
         let packet = menu.open_packet(title, session.registry)?;
-        if !self.prepare_inventory_open(session, id, pos, title)? {
+        if !self.prepare_inventory_open(
+            session,
+            &menu,
+            pos,
+            title,
+            match furnace.kind() {
+                FurnaceKind::Furnace => "FURNACE",
+                FurnaceKind::BlastFurnace => "BLAST_FURNACE",
+                FurnaceKind::Smoker => "SMOKER",
+            },
+        )? {
             return Ok(true);
         }
         session.conn.send(menu::OPEN_SCREEN, &packet)?;
@@ -1930,6 +2089,9 @@ impl Player {
             .filter(|_| !changes.traded.is_empty())
             .map(|m| (m.offers.clone(), self.menus.active.cursor().is_none()));
         self.menus.active = active;
+        if session.player_details {
+            session.publish(self);
+        }
         if changes.brewed_potion {
             self.advance_event(session, crate::advancements::Event::Brew, "")?;
         }
@@ -2128,7 +2290,7 @@ fn hidden_inventory_updates_keep_their_own_state_across_screens() -> io::Result<
 }
 
 #[cfg(test)]
-fn with_menu_session(
+pub(super) fn with_menu_session(
     settings: &PlaySettings,
     test: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -2158,6 +2320,11 @@ fn with_menu_session(
         waiting: false,
         ..Player::default()
     };
+    if settings.player_details {
+        player.refresh_effect_invisibility();
+        slot.attach_ender(&world, &player.ender);
+        session.publish(&player);
+    }
     test(&mut player, &mut session)?;
     executor.shutdown().unwrap();
     Ok(())
@@ -2185,10 +2352,22 @@ fn container_events_cancel_open_and_notify_close_at_the_same_position() -> io::R
     with_menu_session(&settings, |player, session| {
         let pos = [-3, 72, 19];
         let id = player.menus.next_id;
-        assert!(!player.prepare_inventory_open(session, id, pos, "Blocked")?);
+        assert!(!player.prepare_inventory_open(
+            session,
+            &Menu::workbench(id)?,
+            pos,
+            "Blocked",
+            "WORKBENCH"
+        )?);
         assert_eq!(player.menus.active.id(), 0);
         assert_eq!(player.menus.next_id, id);
-        assert!(player.prepare_inventory_open(session, id, pos, "Crafting")?);
+        assert!(player.prepare_inventory_open(
+            session,
+            &Menu::workbench(id)?,
+            pos,
+            "Crafting",
+            "WORKBENCH"
+        )?);
         player.menus.active = Menu::workbench(id)?;
         player.close_screen(session, false)?;
         assert_eq!(
@@ -2348,6 +2527,112 @@ fn rejected_creative_stack_proposals_leave_the_current_slot_intact() -> io::Resu
             body.extend(patch);
             player.creative_slot(&body, session)?;
             assert_eq!(player.inventory[0], original);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn native_personal_hotbar_pre_click_cancel_split_deposit_and_cursor_write() -> io::Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let veto = AtomicBool::new(true);
+    let settings = PlaySettings {
+        player_details: true,
+        controls: Some(Arc::new(move |_, event| {
+            let mut reply = ControlReply::default();
+            if let PlayerControl::InventoryClick {
+                id: 0,
+                slot,
+                button,
+                mode,
+                clicked,
+                cursor,
+            } = event
+            {
+                tx.send((slot, button, mode, clicked, cursor)).unwrap();
+                reply.cancelled = veto.swap(false, Ordering::Relaxed);
+            }
+            reply
+        })),
+        ..Default::default()
+    };
+    with_menu_session(&settings, |player, session| {
+        let id = session.slot.id;
+        let owner = session.slot.roster.entities();
+        let view = || owner.plugin_menu_snapshot(id, false).unwrap();
+        let stack = |n| Some(Item::new("diamond", n).unwrap());
+        player.abilities.mode = GameMode::Survival;
+        player.inventory[0] = stack(5);
+        session.publish(player);
+        for (raw, button, before, cursor, after) in [
+            (36, 0, stack(5), None, None),
+            (36, 0, stack(5), None, stack(5)),
+            (37, 0, None, stack(5), None),
+            (37, 1, stack(5), None, stack(3)),
+        ] {
+            player.handle_click(session, &[0, 0, 0, raw, button, 0, 0, 0])?;
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                (i32::from(raw), button, 0, before, cursor)
+            );
+            assert_eq!(view().cursor, after);
+        }
+        assert_eq!(player.inventory[1], stack(2));
+        let token = view().token;
+        assert_eq!(owner.plugin_menu_cursor(id, token, stack(4)), Some(true));
+        assert_eq!(view().cursor, stack(4));
+        player.poll_commands(session)?;
+        assert_eq!(player.menus.cursor(), stack(4).as_ref());
+        player.handle_close(session, &[0])?;
+        assert_eq!(view().cursor, None);
+        assert_eq!(owner.plugin_menu_cursor(id, token, stack(1)), Some(false));
+        // Close merges with the remainder before looking for empty slots.
+        assert_eq!(player.inventory[1], stack(6));
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn native_chest_close_payload_distinguishes_client_plugin_and_unload() -> io::Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let settings = PlaySettings {
+        player_details: true,
+        container_events: Some(Arc::new(move |event| {
+            if event.action == ContainerAction::Close {
+                tx.send((event.aux1, event.aux2)).unwrap();
+            }
+            true
+        })),
+        ..Default::default()
+    };
+    with_menu_session(&settings, |player, session| {
+        for reason in [
+            CloseReason::Player,
+            CloseReason::Plugin,
+            CloseReason::Unloaded,
+        ] {
+            let id = player.menus.next_id;
+            let menu = Menu::chest(id, 3, vec![])?;
+            assert!(player.prepare_inventory_open(
+                session,
+                &menu,
+                [40, 67, 40],
+                "Storage",
+                "CHEST"
+            )?);
+            player.menus.active = menu;
+            player.sync_contents(session)?;
+            player.handle_close(session, &[id + 1])?;
+            assert!(rx.try_recv().is_err());
+            match reason {
+                CloseReason::Player => player.handle_close(session, &[id])?,
+                CloseReason::Plugin => player.close_plugin_menu(session, 0)?,
+                _ => player.release_openers(session)?,
+            }
+            assert_eq!(rx.try_recv().unwrap(), (i32::from(id), reason as i32));
+            assert!(rx.try_recv().is_err());
         }
         Ok(())
     })

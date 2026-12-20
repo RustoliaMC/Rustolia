@@ -712,6 +712,12 @@ impl Player {
         &mut self,
         batch: &crate::play::roster::InventoryBatch,
     ) {
+        if let Some((token, cursor)) = &batch.cursor
+            && *token == self.menus.token()
+        {
+            self.menus.active.reset_drag();
+            self.menus.active.set_plugin_cursor(cursor.clone());
+        }
         if batch.writes.is_empty() {
             return;
         }
@@ -737,6 +743,16 @@ impl Player {
             self.select_hotbar(session, selected)?;
         }
         session.publish(self);
+        if batch
+            .cursor
+            .as_ref()
+            .is_some_and(|(token, _)| *token == self.menus.token())
+        {
+            session.conn.send(
+                crate::menu::SET_CURSOR_ITEM,
+                &self.menus.active.cursor_sync(session.registry)?,
+            )?;
+        }
         let mut changed = [false; 43];
         for (slot, item, silent) in batch.writes {
             changed[slot] = true;

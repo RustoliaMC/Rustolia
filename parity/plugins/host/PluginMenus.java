@@ -2,6 +2,7 @@ import com.google.common.base.Preconditions;
 import io.netty.buffer.Unpooled;
 import io.papermc.paper.adventure.PaperAdventure;
 import java.lang.foreign.MemorySegment;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Objects;
@@ -52,11 +53,19 @@ import static org.mockito.Mockito.doCallRealMethod;
 final class PluginMenus {
     static final int LIMIT = 256 * 1024;
     private static final int PULL = 3000, CLICK = 3001, COMMIT = 3002, CLOSE = 3003, DRAG = 3004;
+    private static final int PERSONAL_CLICK = 3005;
+    private static final int PLUGIN_CLOSED = 1, EXTERNAL_ON_QUIT = 2;
     private static final byte[] EMPTY = {}, ALLOW = {1}, DENY = {0};
     private final LiveHost host;
     private final MemorySegment callback;
     private final AtomicInteger tokens = new AtomicInteger();
     private final ConcurrentHashMap<Integer, View> active = new ConcurrentHashMap<>();
+
+    private final ConcurrentHashMap<Integer, NativeView> personal = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, NativeView> external = new ConcurrentHashMap<>();
+    private final ThreadLocal<View> dispatchView = new ThreadLocal<>();
+    private record PreClick(int slot, ItemStack item) {}
+    private final ThreadLocal<PreClick> preClick = new ThreadLocal<>();
 
     PluginMenus(LiveHost host, MemorySegment callback) {
         this.host = host;
@@ -64,7 +73,7 @@ final class PluginMenus {
     }
 
     static boolean isCallback(int action) {
-        return action >= PULL && action <= DRAG;
+        return action >= PULL && action <= PERSONAL_CLICK;
     }
 
     static class View extends CraftAbstractInventoryView {
@@ -76,6 +85,8 @@ final class PluginMenus {
         volatile ItemStack cursor = ItemStack.EMPTY;
         byte[] published;
         boolean closing;
+        PluginMenus menus;
+        int cursorWrites;
 
         View(int token, Player player, Inventory top, Component title) {
             this(token, player, top, title, null);
@@ -114,28 +125,192 @@ final class PluginMenus {
         @Override public void setTitle(String title) { throw new UnsupportedOperationException("Live menu title edit"); }
         @Override public org.bukkit.inventory.ItemStack getCursor() { return CraftItemStack.asBukkitCopy(cursor); }
         @Override public void setCursor(org.bukkit.inventory.ItemStack item) {
-            cursor = CraftItemStack.asNMSCopy(item);
+            var next = CraftItemStack.asNMSCopy(item);
+            if (menus != null && (token != 0 || this instanceof NativeView) && !menus.writeCursor(this, next)) return;
+            cursor = next;
+            cursorWrites++;
+        }
+        @Override public void close() {
+            if (menus == null) super.close();
+            else menus.closeView(this, Reason.PLUGIN);
         }
         @SuppressWarnings("removal")
         @Override public boolean setProperty(Property property, int value) { return false; }
     }
 
+    private record Snapshot(int token, int window, int flags, String kind, String title,
+                            ItemStack cursor, ItemStack[] slots) {}
+
+    private Snapshot snapshot(Player player, boolean opening) {
+        var bytes = host.api.menuSnapshot(player.getEntityId(), opening);
+        if (bytes == null) return null;
+        var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(bytes), CraftRegistry.getMinecraftRegistry());
+        try {
+            int token = input.readInt(), window = input.readUnsignedByte(), flags = input.readUnsignedByte();
+            var kind = input.readCharSequence(input.readUnsignedShort(), StandardCharsets.UTF_8).toString();
+            var title = input.readCharSequence(input.readUnsignedShort(), StandardCharsets.UTF_8).toString();
+            var slots = new ItemStack[input.readUnsignedByte()];
+            var cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            for (int i = 0; i < slots.length; ++i) slots[i] = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+            if (input.isReadable()) throw new IllegalStateException("Trailing menu bytes");
+            return new Snapshot(token, window, flags, kind, title, cursor, slots);
+        } finally {
+            input.release();
+        }
+    }
+
+    private final class NativeTop extends CraftInventoryCustom {
+        final InventoryType type;
+        NativeView view;
+
+        NativeTop(Player player, InventoryType type, int size) {
+            super(player, size, type.defaultTitle());
+            this.type = type;
+        }
+
+        @Override public InventoryType getType() { return type; }
+        @Override public int close() { return closeView(view, Reason.PLUGIN) ? 1 : 0; }
+        @Override public java.util.List<org.bukkit.entity.HumanEntity> getViewers() {
+            return current(view.player) == view ? java.util.List.of(view.player) : java.util.List.of();
+        }
+    }
+
+    private final class NativeView extends View {
+        final int window;
+        int generation;
+
+        NativeView(Player player, int token, int window, NativeTop top, Component title) {
+            super(token, player, top, title);
+            this.window = window;
+            this.generation = token;
+            this.menus = PluginMenus.this;
+            top.view = this;
+        }
+
+        void refresh(Snapshot state) {
+            generation = state.token;
+            cursor = state.cursor;
+            for (int i = 0; i < state.slots.length; i++) {
+                ((CraftInventory) top).getInventory().setItem(i, state.slots[i]);
+            }
+        }
+
+        @Override public InventoryType getType() {
+            return window == 0 && player.getGameMode() == GameMode.CREATIVE ? InventoryType.CREATIVE : top.getType();
+        }
+        @Override public MenuType getMenuType() {
+            return switch (top.getType()) {
+                case CHEST, ENDER_CHEST, BARREL -> super.getMenuType();
+                default -> top.getType().getMenuType();
+            };
+        }
+        @Override public String getTitle() { return window == 0 ? "Crafting" : super.getTitle(); }
+        @Override public int countSlots() {
+            return window == 0 ? 46 : top.getSize() + (top.getType() == InventoryType.LECTERN ? 0 : 36);
+        }
+        @Override public org.bukkit.inventory.ItemStack getItem(int slot) {
+            var click = preClick.get();
+            if (dispatchView.get() == this && click != null && click.slot == slot) {
+                return CraftItemStack.asBukkitCopy(click.item);
+            }
+            var stack = super.getItem(slot);
+            return window == 0 && slot >= 0 && slot <= 45 && stack == null
+                ? org.bukkit.inventory.ItemStack.empty() : stack;
+        }
+        @Override public void setItem(int slot, org.bukkit.inventory.ItemStack item) {
+            super.setItem(slot, item);
+            var click = preClick.get();
+            if (dispatchView.get() == this && click != null && click.slot == slot) preClick.remove();
+        }
+        @Override public org.bukkit.inventory.ItemStack getCursor() {
+            if (dispatchView.get() == this) return super.getCursor();
+            var state = snapshot(player, false);
+            return state != null && state.token == generation && (state.flags & PLUGIN_CLOSED) == 0
+                ? CraftItemStack.asBukkitCopy(state.cursor) : org.bukkit.inventory.ItemStack.empty();
+        }
+    }
+
+    private NativeView nativeView(Player player, Snapshot state) {
+        int id = player.getEntityId();
+        var crafting = personal.get(id);
+        if (state == null || state.token > 0 || (state.flags & PLUGIN_CLOSED) != 0) return crafting;
+        if (state.window == 0) {
+            external.remove(id);
+            crafting.refresh(state);
+            return crafting;
+        }
+        return external.compute(id, (key, view) -> {
+            if (view == null || view.token != state.token) {
+                var type = InventoryType.valueOf(state.kind);
+                view = new NativeView(player, state.token, state.window,
+                    new NativeTop(player, type, state.slots.length), Component.text(state.title));
+            }
+            view.refresh(state);
+            return view;
+        });
+    }
+
+    private View current(Player player) {
+        var scoped = dispatchView.get();
+        if (scoped != null && scoped.player == player) return scoped;
+        var custom = active.get(player.getEntityId());
+        return custom != null ? custom : nativeView(player, snapshot(player, false));
+    }
+
+    private boolean writeCursor(View view, ItemStack next) {
+        requireOwner(view.player);
+        var custom = active.get(view.player.getEntityId());
+        if (view.closing || (view instanceof NativeView ? custom != null : custom != view)) return false;
+        int token = view instanceof NativeView nativeView ? nativeView.generation : view.token;
+        if (token == 0) return false;
+        int result = host.api.setMenuCursor(view.player.getEntityId(), token, PlayerInventoryView.stackPayload(next));
+        if (result < 0) throw new IllegalStateException("Rejected live cursor edit");
+        return result == 1;
+    }
+
+    String lifecycle(Player player, boolean opening, java.util.function.Supplier<String> callback) {
+        var state = snapshot(player, opening);
+        if (state == null) return callback.get();
+        var view = nativeView(player, state);
+        var before = dispatchView.get();
+        dispatchView.set(view);
+        if (!opening) view.closing = true;
+        boolean accepted = false;
+        try {
+            var result = callback.get();
+            accepted = opening && "allow".equals(result);
+            return result;
+        } finally {
+            dispatchView.set(before);
+            if (!accepted) external.remove(player.getEntityId(), view);
+        }
+    }
+
+    // EnderInventory owns the live storage proxy. Closing that inventory
+    // should only dismiss a window actually displaying this player's chest.
+    Inventory enderChest(Player player, Inventory storage) {
+        var handler = java.lang.reflect.Proxy.getInvocationHandler(storage);
+        return RustWorld.adapter(Inventory.class, (proxy, method, args) -> {
+            if (method.getName().equals("close")) {
+                var view = current(player);
+                return view instanceof NativeView && view.top.getType() == InventoryType.ENDER_CHEST
+                    && closeView(view, Reason.PLUGIN) ? 1 : 0;
+            }
+            return handler.invoke(storage, method, args);
+        });
+    }
+
     void attach(Player player) {
-        var crafting = new View(0, player, new CraftInventoryCustom(player, InventoryType.CRAFTING),
-            InventoryType.CRAFTING.defaultTitle());
+        personal.put(player.getEntityId(), new NativeView(player, 0, 0,
+            new NativeTop(player, InventoryType.CRAFTING, 5), Component.translatable("container.crafting")));
         doAnswer(call -> {
-            var plugin = active.get(player.getEntityId());
-            if (plugin != null) return plugin;
             var eventView = RecipeEvents.view(player);
-            return eventView == null ? crafting : eventView;
+            if (eventView != null && !active.containsKey(player.getEntityId()) && dispatchView.get() == null) return eventView;
+            return current(player);
         }).when(player).getOpenInventory();
+        doAnswer(call -> current(player).getCursor()).when(player).getItemOnCursor();
         doAnswer(call -> {
-            var view = active.get(player.getEntityId());
-            return (view == null ? crafting : view).getCursor();
-        }).when(player).getItemOnCursor();
-        doAnswer(call -> {
-            var view = active.get(player.getEntityId());
-            (view == null ? crafting : view).setCursor(call.getArgument(0));
+            current(player).setCursor(call.getArgument(0));
             return null;
         }).when(player).setItemOnCursor(nullable(org.bukkit.inventory.ItemStack.class));
         doAnswer(call -> open(player, call.getArgument(0))).when(player).openInventory(nullable(Inventory.class));
@@ -243,6 +418,7 @@ final class PluginMenus {
         if (!event.callEvent() || active.get(id) != previous) return null;
         if (previous != null) close(view.player, Reason.OPEN_NEW);
         if (active.putIfAbsent(id, view) != null) return null;
+        view.menus = this;
         if (view.player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
             var inventory = ((CraftInventory) view.top).getInventory();
             synchronized (inventory) {
@@ -277,6 +453,7 @@ final class PluginMenus {
         }
         int token = tokens.updateAndGet(value -> value == Integer.MAX_VALUE ? 1 : value + 1);
         var view = new View(token, player, inventory, title);
+        view.menus = this;
         var event = new InventoryOpenEvent(view);
         if (!event.callEvent() || active.get(id) != previous) return null;
 
@@ -308,21 +485,35 @@ final class PluginMenus {
     private void close(Player player, Reason reason) {
         requireOwner(player);
         Objects.requireNonNull(reason, "reason");
-        var view = active.get(player.getEntityId());
-        if (view == null || view.closing) return;
-        if (view.token != 0 && host.api.closeMenu(player.getEntityId(), view.token) != 1) {
-            throw new IllegalStateException("Live custom menu close was rejected");
-        }
+        closeView(current(player), reason);
+    }
+
+    private boolean closeView(View view, Reason reason) {
+        requireOwner(view.player);
+        int id = view.player.getEntityId();
+        if (view.closing || view.token == 0 && view instanceof NativeView) return false;
+        if (view instanceof NativeView nativeView) {
+            if (active.containsKey(id)) return false;
+            var state = snapshot(view.player, false);
+            if (state == null || state.token != view.token || state.window != nativeView.window) return false;
+            nativeView.refresh(state);
+        } else if (active.get(id) != view) return false;
+        if (view.token != 0 && host.api.closeMenu(id, view.token) != 1) return false;
         fireClose(view, reason);
+        return true;
     }
 
     private void fireClose(View view, Reason reason) {
         if (view.closing) return;
         view.closing = true;
+        var before = dispatchView.get();
+        dispatchView.set(view);
         try {
             new InventoryCloseEvent(view, reason).callEvent();
         } finally {
-            if (view.getTopInventory() instanceof CraftInventory craft
+            dispatchView.set(before);
+            if (view instanceof NativeView) external.remove(view.player.getEntityId(), view);
+            else if (view.getTopInventory() instanceof CraftInventory craft
                 && view.player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
                 synchronized (craft.getInventory()) {
                     craft.getInventory().onClose(viewer);
@@ -332,9 +523,18 @@ final class PluginMenus {
         }
     }
 
-    void disconnect(Player player) {
+    InventoryView disconnect(Player player) {
+        var state = snapshot(player, false);
         var view = active.get(player.getEntityId());
         if (view != null) fireClose(view, Reason.DISCONNECT);
+        return view == null && state != null && state.window == 0 && (state.flags & EXTERNAL_ON_QUIT) == 0
+            ? nativeView(player, state) : null;
+    }
+
+    void detach(Player player) {
+        personal.remove(player.getEntityId());
+        external.remove(player.getEntityId());
+        active.remove(player.getEntityId());
     }
 
     private static RegistryFriendlyByteBuf buffer() {
@@ -394,6 +594,7 @@ final class PluginMenus {
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length),
             CraftRegistry.getMinecraftRegistry());
         try {
+            if (action == PERSONAL_CLICK) return personalClick(player, input);
             var view = active.get(player.getEntityId());
             int token = input.readInt();
             if (view == null || view.token != token) return null;
@@ -434,6 +635,33 @@ final class PluginMenus {
         boolean dragging = input.readBoolean();
         view.cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
         var current = CraftItemStack.asNMSCopy(view.getItem(slot));
+        return callClick(view, slot, button, mode, current, dragging);
+    }
+
+    private byte[] personalClick(Player player, RegistryFriendlyByteBuf input) {
+        int slot = input.readInt(), button = input.readUnsignedByte(), mode = input.readUnsignedByte();
+        if (slot < 0 || slot > 45 || mode == 5 || active.containsKey(player.getEntityId())) return DENY;
+        var current = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+        var cursor = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
+        if (input.isReadable()) return DENY;
+        var state = snapshot(player, false);
+        if (state == null || state.window != 0) return DENY;
+        var view = nativeView(player, state);
+        view.cursor = cursor;
+        var before = dispatchView.get();
+        var previous = preClick.get();
+        dispatchView.set(view);
+        preClick.set(new PreClick(slot, current));
+        try {
+            return callClick(view, slot, button, mode, current, false);
+        } finally {
+            preClick.set(previous);
+            dispatchView.set(before);
+        }
+    }
+
+    private byte[] callClick(View view, int slot, int button, int mode, ItemStack current, boolean dragging) {
+        int writes = view.cursorWrites;
         var details = describe(view, slot, button, mode, current);
         var action = dragging ? InventoryAction.NOTHING : details.action();
         var type = view.getSlotType(slot);
@@ -442,7 +670,9 @@ final class PluginMenus {
             : new InventoryClickEvent(view, type, slot, details.click(), action);
         event.setCancelled(view.player.getGameMode() == GameMode.SPECTATOR);
         host.manager.callEvent(event);
-        return !event.isCancelled() && active.get(view.player.getEntityId()) == view ? ALLOW : DENY;
+        var custom = active.get(view.player.getEntityId());
+        return !event.isCancelled() && view.cursorWrites == writes
+            && (view instanceof NativeView ? custom == null : custom == view) ? ALLOW : DENY;
     }
 
     private byte[] drag(View view, RegistryFriendlyByteBuf input) {
@@ -464,16 +694,17 @@ final class PluginMenus {
             CraftItemStack.asBukkitCopy(oldCursor), mode == 1, items);
         // CraftBukkit exposes the proposed carried stack through the view during dispatch.
         view.cursor = cursor;
+        int writes = view.cursorWrites;
         try {
             host.manager.callEvent(event);
-            if (event.isCancelled() || active.get(view.player.getEntityId()) != view) return DENY;
+            if (view.cursorWrites != writes || event.isCancelled() || active.get(view.player.getEntityId()) != view) return DENY;
             var stack = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(event.getCursor()));
             var reply = new byte[stack.length + 1];
             reply[0] = 1;
             System.arraycopy(stack, 0, reply, 1, stack.length);
             return reply;
         } finally {
-            view.cursor = oldCursor;
+            if (view.cursorWrites == writes) view.cursor = oldCursor;
         }
     }
 

@@ -108,6 +108,7 @@ pub(super) struct Life {
     pub respawn_experience: crate::player_data::RespawnExperience,
     pub effects: ActiveEffects,
     pub glowing_tag: bool,
+    pub effect_invisible: Option<bool>,
     pub(super) rockets: Vec<super::boost::Rocket>,
     // ServerPlayer.reset reuses the player and leaves this field intact.
     pub raid_omen_position: Option<[i32; 3]>,
@@ -472,7 +473,10 @@ impl Player {
                     break;
                 }
                 self.update_boots(session, None)?;
-                if !self.life.effects.is_empty() || session.slot.effects.pending_effects() {
+                if self.effect_invisible()
+                    || !self.life.effects.is_empty()
+                    || session.slot.effects.pending_effects()
+                {
                     self.tick_effects(session)?;
                     // LivingEntity.aiStep resets the accumulated distance each
                     // tick. The player's subsequent movement packet still
@@ -2039,6 +2043,7 @@ impl Player {
             self.life.respawn_experience = pending;
             self.experience = experience;
             let removed_effects = self.life.effects.clear();
+            self.refresh_effect_invisibility();
             self.xp_delay = 0;
             self.life.exposure.respawn();
             self.motion = Default::default();

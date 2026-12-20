@@ -14,6 +14,8 @@ import io.papermc.paper.event.player.PlayerServerFullCheckEvent;
 import io.papermc.paper.event.world.WorldGameRuleChangeEvent;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.io.StringReader;
@@ -25,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Optional;
@@ -51,6 +54,7 @@ import net.kyori.adventure.util.TriState;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -62,8 +66,12 @@ import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundCommandSuggestionPacket;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.GameRules;
@@ -99,6 +107,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
@@ -107,6 +116,7 @@ import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.PrepareInventoryResultEvent;
 import org.bukkit.event.player.PlayerChatEvent;
+import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.InventoryView;
@@ -394,7 +404,7 @@ public final class CanvasApiComplianceProbe {
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();
-            try (var connection = client.getOutputStream()) {
+            try (var connection = new DataOutputStream(client.getOutputStream())) {
                 var player = awaitPlayer(server);
                 check(capacityChecks.get() == 1, "Server capacity event during live login");
                 verifyMobEvents(host, player, plugin);
@@ -408,8 +418,7 @@ public final class CanvasApiComplianceProbe {
 
                 var suggestions = registerSuggestionCheck(player, plugin);
                 try {
-                    connection.write(1);
-                    connection.flush();
+                    verifyBlockPlacement(player, plugin, connection);
                     check(client.waitFor(20, TimeUnit.SECONDS) && client.exitValue() == 0, "Client routing checks");
                 } finally {
                     HandlerList.unregisterAll(suggestions);
@@ -837,6 +846,8 @@ public final class CanvasApiComplianceProbe {
             verifyRecipes(server, world, player);
             verifyPlayer(server, player, plugin);
             verifyEventDispatch(server, world, player, plugin);
+            verifyGameModeChange(player, plugin);
+            verifyPlayerInventory(player);
         });
         verifySchedulers(server, player, plugin);
     }
@@ -1010,7 +1021,12 @@ public final class CanvasApiComplianceProbe {
                     break;
                 }
             }
-            if (System.in.read() < 0) return;
+            var input = new DataInputStream(System.in);
+            if (input.read() < 0) return;
+            var target = new BlockPos(input.readInt(), input.readInt(), input.readInt());
+            var hit = new BlockHitResult(Vec3.atBottomCenterOf(target), Direction.UP, target.below(), false);
+            client.send(client.server, new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND, hit, 1));
+            if (input.read() < 0) return;
             boolean receivedLook = false;
             boolean receivedBroadcast = false;
             boolean receivedVarargsBroadcast = false;
@@ -1305,6 +1321,183 @@ public final class CanvasApiComplianceProbe {
         equipment.setHelmet(helmet);
         check(helmet.equals(equipment.getItem(EquipmentSlot.HEAD)), "Equipment slot round trip");
         equipment.setHelmet(null);
+    }
+
+    private static void verifyGameModeChange(CraftPlayer player, Plugin plugin) {
+        var previous = player.getGameMode();
+        var requested = previous == GameMode.CREATIVE ? GameMode.SURVIVAL : GameMode.CREATIVE;
+        var calls = new AtomicInteger();
+        var listener = listen(plugin, PlayerGameModeChangeEvent.class, event -> {
+            if (event.getPlayer() == player && event.getNewGameMode() == requested
+                    && event.getCause() == PlayerGameModeChangeEvent.Cause.PLUGIN && calls.incrementAndGet() == 1) {
+                event.setCancelled(true);
+            }
+        });
+        try {
+            player.setGameMode(requested);
+            check(calls.get() == 1 && player.getGameMode() == previous, "Game mode event cancels inside the setter");
+            player.setGameMode(requested);
+            check(calls.get() == 2 && player.getGameMode() == requested, "Game mode setter publishes before returning");
+        } finally {
+            HandlerList.unregisterAll(listener);
+            player.setGameMode(previous);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void verifyPlayerInventory(CraftPlayer player) {
+        var inventory = player.getInventory();
+        var equipment = player.getEquipment();
+        var air = ItemStack.of(Material.AIR);
+        var diamond = ItemStack.of(Material.DIAMOND, 2);
+        var sticks = ItemStack.of(Material.STICK, 3);
+        inventory.clear();
+        for (var slot : List.of(EquipmentSlot.HAND, EquipmentSlot.OFF_HAND, EquipmentSlot.BODY, EquipmentSlot.SADDLE)) {
+            check(air.equals(inventory.getItem(slot)) && air.equals(equipment.getItem(slot)), "Empty " + slot + " returns AIR");
+        }
+        check(air.equals(inventory.getItemInMainHand()) && air.equals(equipment.getItemInMainHand())
+            && air.equals(inventory.getItemInOffHand()) && air.equals(equipment.getItemInOffHand())
+            && inventory.getItem(inventory.getHeldItemSlot()) == null, "Empty named hands and indexed slot");
+
+        var limit = inventory.getMaxStackSize();
+        inventory.setMaxStackSize(16);
+        expectThrows(IllegalArgumentException.class, () -> inventory.setMaxStackSize(-2));
+        check(inventory.getMaxStackSize() == 16, "Negative maximum stack size preserves previous limit");
+        inventory.setMaxStackSize(limit);
+        expectThrows(ArrayIndexOutOfBoundsException.class, () -> inventory.setItem(-1, sticks));
+        expectThrows(ArrayIndexOutOfBoundsException.class, () -> inventory.setItem(inventory.getSize(), sticks));
+
+        check(inventory.addItem(sticks).isEmpty() && sticks.equals(inventory.getItem(0)), "addItem on an empty inventory");
+        inventory.clear(0);
+        inventory.setItem(1, ItemStack.of(Material.DIAMOND, 61));
+        inventory.setItem(2, ItemStack.of(Material.STICK, 62));
+        inventory.setItemInOffHand(diamond);
+        check(inventory.addItem(ItemStack.of(Material.DIAMOND, 5), ItemStack.of(Material.STICK, 2)).isEmpty()
+            && diamond.equals(inventory.getItem(0)) && ItemStack.of(Material.DIAMOND, 64).equals(inventory.getItem(1))
+            && ItemStack.of(Material.STICK, 64).equals(inventory.getItem(2)) && diamond.equals(inventory.getItemInOffHand()),
+            "addItem merges partial stacks and uses free storage");
+
+        var iterator = inventory.iterator(1);
+        expectThrows(IllegalStateException.class, () -> iterator.set(sticks));
+        iterator.next();
+        iterator.set(sticks);
+        check(sticks.equals(inventory.getItem(1)), "Iterator set after next");
+        iterator.previous();
+        iterator.set(diamond);
+        check(diamond.equals(inventory.getItem(1)), "Iterator set after previous");
+
+        inventory.clear();
+        for (int write = 0; write < 36; write++) inventory.setItem(1, null);
+        for (int amount = 1; amount <= 36; amount++) inventory.setItem(1, ItemStack.of(Material.STICK, amount));
+        check(ItemStack.of(Material.STICK, 36).equals(inventory.getItem(1)), "Repeated writes to one inventory slot");
+        for (int slot = 0; slot < 36; slot++) inventory.setItem(slot, sticks);
+        check(Arrays.stream(inventory.getStorageContents()).allMatch(sticks::equals), "Repeated indexed writes fill storage");
+        inventory.setItem(41, diamond);
+        inventory.setItem(42, sticks);
+        check(diamond.equals(inventory.getItem(41)) && sticks.equals(inventory.getItem(42))
+            && Arrays.equals(inventory.getExtraContents(), new ItemStack[] {null, diamond, sticks}),
+            "Indexed writes to body and saddle");
+        var extra = new ItemStack[] {sticks, sticks, diamond};
+        inventory.setExtraContents(extra);
+        check(Arrays.equals(inventory.getExtraContents(), extra) && sticks.equals(inventory.getItem(EquipmentSlot.BODY))
+            && diamond.equals(equipment.getItem(EquipmentSlot.SADDLE)), "Replace all extra slots");
+
+        var contents = new ItemStack[inventory.getSize()];
+        contents[1] = sticks;
+        contents[35] = diamond;
+        contents[40] = sticks;
+        inventory.setContents(contents);
+        check(Arrays.equals(inventory.getContents(), contents), "Full inventory replacement");
+        inventory.setContents(new ItemStack[] {null, diamond, sticks});
+        Arrays.fill(contents, null);
+        contents[1] = diamond;
+        contents[2] = sticks;
+        check(Arrays.equals(inventory.getContents(), contents), "Short inventory replacement clears trailing slots");
+        inventory.setExtraContents(extra);
+        inventory.setContents(new ItemStack[0]);
+        check(Arrays.stream(inventory.getContents()).allMatch(item -> item == null), "Empty replacement clears all slots");
+
+        var armor = new ItemStack[] {ItemStack.of(Material.IRON_BOOTS), ItemStack.of(Material.IRON_LEGGINGS),
+            ItemStack.of(Material.IRON_CHESTPLATE), ItemStack.of(Material.IRON_HELMET)};
+        var armorSlots = List.of(EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD);
+        for (boolean silent : new boolean[] {false, true}) {
+            equipment.setBoots(armor[0], silent);
+            equipment.setLeggings(armor[1], silent);
+            equipment.setChestplate(armor[2], silent);
+            equipment.setHelmet(armor[3], silent);
+            check(Arrays.equals(inventory.getArmorContents(), armor), "Named armor setters with silent=" + silent);
+            inventory.clear();
+            for (int index = 0; index < armor.length; index++) equipment.setItem(armorSlots.get(index), armor[index], silent);
+            check(Arrays.equals(inventory.getArmorContents(), armor), "Slot armor setter with silent=" + silent);
+            inventory.clear();
+        }
+
+        check(equipment.getItemInHandDropChance() == 1.0F && equipment.getItemInMainHandDropChance() == 1.0F
+            && equipment.getItemInOffHandDropChance() == 1.0F && equipment.getBootsDropChance() == 1.0F
+            && equipment.getLeggingsDropChance() == 1.0F && equipment.getChestplateDropChance() == 1.0F
+            && equipment.getHelmetDropChance() == 1.0F, "Named player equipment drop chances");
+        expectThrows(UnsupportedOperationException.class, () -> equipment.setItemInMainHandDropChance(0.25F));
+        for (var slot : EquipmentSlot.values()) {
+            check(equipment.getDropChance(slot) == 1.0F, "Default player drop chance for " + slot);
+            expectThrows(UnsupportedOperationException.class, () -> equipment.setDropChance(slot, 0.25F));
+            check(equipment.getDropChance(slot) == 1.0F, "Rejected drop chance write for " + slot);
+        }
+
+        inventory.setExtraContents(extra);
+        inventory.setArmorContents(armor);
+        inventory.setItem(0, sticks);
+        inventory.clear();
+        check(Arrays.stream(inventory.getContents()).allMatch(item -> item == null), "clear removes storage, armor and extras");
+    }
+
+    private static void verifyBlockPlacement(CraftPlayer player, Plugin plugin, DataOutputStream client) throws Exception {
+        var at = player.getLocation();
+        int x = at.getBlockX() + ((at.getBlockX() & 15) == 15 ? -1 : 1);
+        var target = at.getWorld().getBlockAt(x, at.getBlockY(), at.getBlockZ());
+        var support = target.getRelative(org.bukkit.block.BlockFace.DOWN);
+        var placed = new CompletableFuture<Void>();
+        var listener = listen(plugin, BlockPlaceEvent.class, event -> {
+            if (event.getPlayer() != player || !target.equals(event.getBlockPlaced())) return;
+            finish(placed, () -> {
+                var replaced = event.getBlockReplacedState();
+                check(replaced.getType() == Material.AIR && replaced.isPlaced()
+                    && replaced.getWorld() == target.getWorld() && replaced.getBlock().equals(target),
+                    "BlockPlaceEvent replaced state retains the placed block and world");
+            });
+        });
+        try {
+            owned(player, plugin, () -> {
+                support.setType(Material.STONE, true);
+                check(support.getType() == Material.STONE, "Explicit physics block write");
+                target.setType(Material.STONE);
+                check(target.getType() == Material.STONE, "Default physics block write");
+                target.setType(Material.ENDER_CHEST, false);
+                check(target.getType() == Material.ENDER_CHEST, "Ender chest write without physics");
+                target.setType(Material.AIR, false);
+                player.getInventory().setItemInMainHand(ItemStack.of(Material.STONE));
+            });
+            client.write(1);
+            client.writeInt(target.getX());
+            client.writeInt(target.getY());
+            client.writeInt(target.getZ());
+            client.flush();
+            placed.get(15, TimeUnit.SECONDS);
+            owned(player, plugin, () -> check(target.getType() == Material.STONE, "Client placement committed"));
+            client.write(1);
+            client.flush();
+        } finally {
+            HandlerList.unregisterAll(listener);
+        }
+    }
+
+    private static void expectThrows(Class<? extends RuntimeException> type, Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException error) {
+            if (type.isInstance(error)) return;
+            throw error;
+        }
+        throw new AssertionError("Expected " + type.getSimpleName());
     }
 
     private static void verifyMenus(CraftPlayer player) {

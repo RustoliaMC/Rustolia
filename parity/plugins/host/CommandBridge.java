@@ -371,7 +371,7 @@ final class CommandBridge {
             return null;
         }).when(player).damage(anyDouble(), nullable(Entity.class));
         menus.attach(player);
-        var personal = ender.view(player, id);
+        var personal = menus.enderChest(player, ender.view(player, id));
         doReturn(personal).when(player).getEnderChest();
         doReturn(true).when(player).getCanPickupItems();
         doAnswer(call -> org.bukkit.GameMode.getByValue((int) state(id) & 255)).when(player).getGameMode();
@@ -863,8 +863,15 @@ final class CommandBridge {
                 }
                 var player = onlinePlayer(id);
                 var level = host.worlds.level((int) (header >>> 48) & 255);
-                line(level == null || InventoryExtraEvents.needsPlayer(sub) && player == null ? "allow"
-                    : InventoryExtraEvents.dispatch(host.manager, level.world, player, rawInput(length), length));
+                if (level == null || InventoryExtraEvents.needsPlayer(sub) && player == null) {
+                    line("allow");
+                } else if (sub == 0 || sub == 1) {
+                    var payload = rawInput(length);
+                    line(menus.lifecycle(player, sub == 0, () ->
+                        InventoryExtraEvents.dispatch(host.manager, level.world, player, payload, length)));
+                } else {
+                    line(InventoryExtraEvents.dispatch(host.manager, level.world, player, rawInput(length), length));
+                }
                 return 1;
             }
             if (action == 256) {

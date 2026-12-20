@@ -22,6 +22,19 @@ struct Storage {
 }
 
 impl Storage {
+    fn layout(&self, rows: EnderRows, registry: &RegistrySnapshot) -> Option<(usize, usize)> {
+        let visible = usize::from(rows.visible) * 9;
+        let stored = usize::from(rows.stored) * 9;
+        if self.sealed || visible > stored || stored > self.slots.len() {
+            return None;
+        }
+        self.slots[..visible]
+            .iter()
+            .flatten()
+            .all(|item| crate::menu::supported_with_registry(item, registry))
+            .then_some((visible, stored))
+    }
+
     fn snapshot(&self) -> EnderSnapshot {
         EnderSnapshot {
             slots: self.slots[..self.visible].to_vec(),
@@ -88,6 +101,19 @@ impl EnderChest {
         data.set_ender_items(&slots)
     }
 
+    /// Resolve the candidate without changing the active viewer, visible
+    /// prefix or persistence policy. Re-read after the cancellable callback
+    /// so edits made by an open listener are included in the first packet.
+    pub(in crate::play) fn preview(
+        &self,
+        rows: EnderRows,
+        registry: &RegistrySnapshot,
+    ) -> Option<Vec<Option<Item>>> {
+        let state = self.0.lock().ok()?;
+        let (visible, _) = state.layout(rows, registry)?;
+        Some(state.slots[..visible].to_vec())
+    }
+
     pub(in crate::play) fn open(
         &self,
         rows: EnderRows,
@@ -95,18 +121,7 @@ impl EnderChest {
         registry: &RegistrySnapshot,
     ) -> Option<EnderSnapshot> {
         let mut state = self.0.lock().ok()?;
-        let visible = usize::from(rows.visible) * 9;
-        let stored = usize::from(rows.stored) * 9;
-        if state.sealed
-            || visible > stored
-            || stored > state.slots.len()
-            || state.slots[..visible]
-                .iter()
-                .flatten()
-                .any(|item| !crate::menu::supported_with_registry(item, registry))
-        {
-            return None;
-        }
+        let (visible, stored) = state.layout(rows, registry)?;
         state.visible = visible;
         state.stored = stored;
         state.position = Some(pos);

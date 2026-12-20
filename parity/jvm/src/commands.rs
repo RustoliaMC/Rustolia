@@ -314,11 +314,16 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             | PlayerControl::Heal { .. }
             | PlayerControl::Exhaust { .. }
             | PlayerControl::Consume { .. }) => return life::send(dispatch, id, event),
+            event @ PlayerControl::InventoryClick { .. } => {
+                let Some(live) = crate::plugins::live_access() else {
+                    return ControlReply::default();
+                };
+                return personal_click(dispatch, id, event, &live.registry);
+            }
             // Routed by the gameplay bridge after native controls have run.
             PlayerControl::Food { .. }
             | PlayerControl::InventoryOpen { .. }
             | PlayerControl::InventoryClose { .. }
-            | PlayerControl::InventoryClick { .. }
             | PlayerControl::LeftClickBlock { .. }
             | PlayerControl::LeftClickAir { .. }
             | PlayerControl::EmptyRightClickAir { .. }
@@ -398,6 +403,46 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
         }
         result
     })
+}
+
+fn personal_click(
+    dispatch: Dispatch,
+    id: i32,
+    event: PlayerControl,
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> ControlReply {
+    let PlayerControl::InventoryClick {
+        id: 0,
+        slot: slot @ 0..=45,
+        button,
+        mode,
+        clicked,
+        cursor,
+    } = event
+    else {
+        return ControlReply::default();
+    };
+    // Drag and occupied crafting results have their own callbacks.
+    let valid = match mode {
+        0 | 1 | 4 | 6 => button <= 1,
+        2 => button <= 8 || button == 40,
+        3 => button == 0 || button == 2,
+        _ => false,
+    };
+    if !valid || slot == 0 && clicked.is_some() {
+        return ControlReply::default();
+    }
+    let mut payload = slot.to_be_bytes().to_vec();
+    payload.extend([button, mode]);
+    for item in [&clicked, &cursor] {
+        if rustolia::menu::write_stack(&mut payload, registry, item.as_ref()).is_err() {
+            return ControlReply::default();
+        }
+    }
+    ControlReply {
+        cancelled: menu_exchange(dispatch, id, 3005, payload).as_deref() == Some(&[0]),
+        ..Default::default()
+    }
 }
 
 fn bed(
@@ -1302,6 +1347,61 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn personal_hotbar_click_exchanges_pre_click_stacks_and_veto() -> std::io::Result<()> {
+        use rustolia::player_data::Item;
+        use rustolia::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+        thread_local! {
+            static INPUT: RefCell<Vec<(i32, i32, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+        }
+        extern "C" fn dispatch(id: i32, action: i32, length: i32) -> i32 {
+            let mut input = Vec::new();
+            for offset in (0..length).step_by(8) {
+                input.extend(rustolia_command_read(offset).to_be_bytes());
+            }
+            input.truncate(length as usize);
+            let allow = INPUT.with_borrow_mut(|calls| {
+                calls.push((id, action, input));
+                calls.len() > 1
+            });
+            i32::from(rustolia_command_write(i64::from(allow) << 56, 1) == 0)
+        }
+        let registry = RegistrySnapshot::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(VANILLA_SNAPSHOT),
+        )?;
+        let stack = Some(Item::new("diamond", 5)?);
+        let click = |id, slot, button, mode, clicked, cursor| {
+            personal_click(
+                dispatch,
+                42,
+                PlayerControl::InventoryClick {
+                    id,
+                    slot,
+                    button,
+                    mode,
+                    clicked,
+                    cursor,
+                },
+                &registry,
+            )
+        };
+        assert!(click(0, 36, 1, 0, stack.clone(), None).cancelled);
+        assert!(!click(0, 37, 0, 0, None, stack.clone()).cancelled);
+        for (id, slot, mode) in [(1, 36, 0), (0, 46, 0), (0, 0, 0), (0, 37, 5)] {
+            assert!(!click(id, slot, 0, mode, stack.clone(), None).cancelled);
+        }
+        let mut pickup = vec![0, 0, 0, 36, 1, 0];
+        rustolia::menu::write_stack(&mut pickup, &registry, stack.as_ref())?;
+        pickup.push(0);
+        let mut deposit = vec![0, 0, 0, 37, 0, 0, 0];
+        rustolia::menu::write_stack(&mut deposit, &registry, stack.as_ref())?;
+        assert_eq!(INPUT.take(), [(42, 3005, pickup), (42, 3005, deposit)]);
+        Ok(())
+    }
+
+    #[test]
     fn wave_two_events_dispatch_exact_bytes_and_honor_cancel() {
         use rustolia::level::BuiltinDimension::{End, Nether, Overworld};
         use rustolia::play::{
@@ -1686,7 +1786,8 @@ mod gameplay_tests {
         }
         player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
         expect(42, 262, 7, &[]);
-        let mask = u64::MAX & !(event_mask::BIT_PLAYER_CLIENT_TICK_END | event_mask::BIT_PLAYER_MOVE);
+        let mask =
+            u64::MAX & !(event_mask::BIT_PLAYER_CLIENT_TICK_END | event_mask::BIT_PLAYER_MOVE);
         let clear_status = event_mask::rustolia_live_set_event_mask(mask);
         player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
         let control = controls(dispatch);
