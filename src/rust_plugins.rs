@@ -756,24 +756,29 @@ impl WasmPluginManager {
             .iter()
             .filter(|plugin| plugin.enabled.load(Ordering::Acquire))
             .flat_map(|plugin| {
+                // Permission lookup can lock this plugin's registrations again.
                 plugin
                     .registrations
                     .lock()
                     .unwrap()
                     .commands
                     .iter()
-                    .filter(|(_, (tree, _))| self.allowed(sender, &tree[0]))
-                    .map(|(label, _)| label.clone())
+                    .map(|(label, (tree, _))| (label.clone(), tree[0].clone()))
                     .collect::<Vec<_>>()
             })
+            .filter(|(_, root)| self.allowed(sender, root))
+            .map(|(label, _)| label)
             .collect()
     }
 
     /// Default registered for `node` by any enabled plugin.
     fn registered_default(&self, node: &str) -> Option<abi::permissions::PermissionDefault> {
-        self.plugins.iter().find_map(|plugin| {
-            permission_default(&plugin.registrations.lock().unwrap().permissions, node)
-        })
+        self.plugins
+            .iter()
+            .filter(|plugin| plugin.enabled.load(Ordering::Acquire))
+            .find_map(|plugin| {
+                permission_default(&plugin.registrations.lock().unwrap().permissions, node)
+            })
     }
 
     fn allowed(&self, sender: &CommandSender, node: &Node) -> bool {
@@ -1058,8 +1063,8 @@ struct Backend {
 }
 
 impl Backend {
-    /// Own registrations first, then every plugin's (via the manager);
-    /// unregistered nodes fall back to operator status.
+    /// Own registrations first, then enabled plugins' (via the manager).
+    /// Unregistered nodes fall back to operator status.
     fn check_permission(&self, player: Uuid, node: &str) -> bool {
         let own = permission_default(&self.registrations.lock().unwrap().permissions, node);
         let default = own.or_else(|| {

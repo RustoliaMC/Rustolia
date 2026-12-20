@@ -10,24 +10,27 @@ fn registry() -> io::Result<RegistrySnapshot> {
 }
 
 fn backend(server: &LocalServer) -> io::Result<Backend> {
-    let access = server.world_access();
+    Ok(backend_for(LiveServer {
+        players: server.player_entities(),
+        snapshots: Arc::new(Vec::new),
+        worlds: vec![LiveWorld {
+            name: "world".into(),
+            access: server.world_access(),
+            rules: server.game_rule_access(),
+            border: Box::new(|_| None),
+        }],
+        operators: None,
+        registry: registry()?,
+        manager: OnceLock::new(),
+    }))
+}
+
+fn backend_for(live: LiveServer) -> Backend {
     let store = Arc::new(OnceLock::new());
     assert!(store.set(Weak::new()).is_ok());
-    Ok(Backend {
+    Backend {
         name: "owner-test".into(),
-        live: Arc::new(LiveServer {
-            players: server.player_entities(),
-            snapshots: Arc::new(Vec::new),
-            worlds: vec![LiveWorld {
-                name: "world".into(),
-                access,
-                rules: server.game_rule_access(),
-                border: Box::new(|_| None),
-            }],
-            operators: None,
-            registry: registry()?,
-            manager: OnceLock::new(),
-        }),
+        live: Arc::new(live),
         hud: Arc::default(),
         menus: Arc::default(),
         metadata: Arc::default(),
@@ -39,7 +42,114 @@ fn backend(server: &LocalServer) -> io::Result<Backend> {
         tasks: BTreeMap::new(),
         visible_player: None,
         terrain_event: false,
-    })
+    }
+}
+
+#[test]
+fn labels_respect_registered_permission_defaults_without_deadlocking() {
+    use abi::permissions::PermissionDefault;
+    use wit_component::{
+        ComponentEncoder, IndexType, StringEncoding, dummy_module, embed_component_metadata,
+    };
+    use wit_parser::{ManglingAndAbi, Resolve};
+
+    let root = tempfile::tempdir().unwrap();
+    let plugins = root.path().join("plugins");
+    fs::create_dir(&plugins).unwrap();
+    fs::write(
+        plugins.join("plugin.toml"),
+        "name = 'LabelTest'\nversion = '1'\napi_version = '0.1.0'\nfolia_supported = true\n",
+    )
+    .unwrap();
+    let mut wit = Resolve::default();
+    let (package, _) = wit.push_path("wit/rustolia-plugin").unwrap();
+    let world = wit.select_world(&[package], Some("runtime")).unwrap();
+    let mut module = dummy_module(&wit, world, ManglingAndAbi::Standard32, IndexType::I32);
+    embed_component_metadata(&mut module, &wit, world, StringEncoding::UTF8, false).unwrap();
+    let component = ComponentEncoder::default()
+        .module(&module)
+        .unwrap()
+        .encode()
+        .unwrap();
+    fs::write(plugins.join("label-test.wasm"), component).unwrap();
+
+    let operator = [1; 16];
+    fs::write(
+        root.path().join("ops.json"),
+        r#"[{"uuid":"01010101-0101-0101-0101-010101010101","name":"Operator","level":4,"bypassesPlayerLimit":false}]"#,
+    )
+    .unwrap();
+    let mut backend = backend_for(LiveServer {
+        players: PlayerEntities::empty(),
+        snapshots: Arc::new(Vec::new),
+        worlds: Vec::new(),
+        operators: Some(Arc::new(
+            crate::play::Operators::load(root.path(), 4).unwrap(),
+        )),
+        registry: crate::registry::terrain_registry(&[]),
+        manager: OnceLock::new(),
+    });
+    backend.name = "LabelTest".into();
+    let permission = "labeltest.use";
+    // Exercise the host registrations directly, since labels never runs guest code.
+    abi::permissions::Host::register(&mut backend, permission.into(), PermissionDefault::NonOp)
+        .unwrap();
+    abi::command::Host::register(
+        &mut backend,
+        vec![Node {
+            parent: None,
+            name: "labeltest".into(),
+            kind: NodeKind::Literal,
+            permission: Some(permission.into()),
+            executable: true,
+        }],
+        0,
+    )
+    .unwrap();
+    let enabled = backend.enabled.clone();
+    let host = Host::new().unwrap();
+    let candidates = host.discover(root.path()).unwrap();
+    let live = backend.live.clone();
+    let pool = backend.pool.clone();
+    let hud = backend.hud.clone();
+    let menus = backend.menus.clone();
+    let registrations = backend.registrations.clone();
+    let instance = host
+        .instantiate(root.path(), &candidates[0], backend)
+        .unwrap();
+    let manager = WasmPluginManager {
+        plugins: vec![Plugin {
+            name: "LabelTest".into(),
+            store: Arc::new(StoreLock::new(instance)),
+            registrations,
+            enabled: enabled.clone(),
+        }],
+        live,
+        pool,
+        hud,
+        menus,
+    };
+
+    // A detached worker lets the test fail even if a regression blocks in labels.
+    let (send, recv) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let op_labels = manager.labels(&CommandSender::Player(uuid(operator)));
+        let non_op_labels = manager.labels(&CommandSender::Player(uuid([2; 16])));
+        enabled.store(false, Ordering::Release);
+        send.send((
+            op_labels,
+            non_op_labels,
+            manager.registered_default(permission),
+        ))
+        .unwrap();
+    });
+    let (op_labels, non_op_labels, disabled_default) = recv
+        .recv_timeout(Duration::from_secs(5))
+        .expect("permission-gated command labels did not return");
+    worker.join().unwrap();
+    assert!(op_labels.is_empty());
+    assert_eq!(non_op_labels, ["labeltest"]);
+    assert_eq!(disabled_default, None);
 }
 
 #[test]

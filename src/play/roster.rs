@@ -646,6 +646,11 @@ impl DetailSource<'_> {
 }
 
 impl PlayerEntities {
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Roster::default().entities()
+    }
+
     pub(super) fn operator_name(&self, id: i32, uuid: [u8; 16]) -> Option<String> {
         let peers = self.peers.upgrade()?;
         let peers = peers.lock().ok()?;

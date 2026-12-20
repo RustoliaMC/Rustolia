@@ -77,3 +77,5 @@ nix = { version = "0.32.0", features = ["fs"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
+wit-component = { version = "0.264", features = ["dummy-module"] }
+wit-parser = "0.264"
