@@ -102,6 +102,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final ConcurrentHashMap<UUID, String> deathTrials = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Boolean> respawns = new ConcurrentHashMap<>();
     private final Set<UUID> placed = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, org.bukkit.Location> dirtClicks = new ConcurrentHashMap<>();
     private final Set<UUID> heals = ConcurrentHashMap.newKeySet();
     private final Set<UUID> meals = ConcurrentHashMap.newKeySet();
     private final Set<UUID> tasting = ConcurrentHashMap.newKeySet();
@@ -901,6 +902,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
 
     @EventHandler public void onQuit(PlayerQuitEvent event) {
         var player = event.getPlayer();
+        dirtClicks.remove(player.getUniqueId());
         difficulties.remove(player.getUniqueId());
         warned.remove(player.getUniqueId());
         guarded.remove(player.getUniqueId());
@@ -1131,6 +1133,10 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     public void onPlace(BlockPlaceEvent event) {
         if (event.getBlock().getType() == Material.DIRT) {
             event.setCancelled(true);
+            var support = dirtClicks.remove(event.getPlayer().getUniqueId());
+            if (support == null || !support.equals(event.getBlockAgainst().getLocation())) {
+                throw new AssertionError("Expected a matching dirt right click before placement");
+            }
             getLogger().info("GardenGuard denied dirt");
         }
     }
@@ -1139,6 +1145,10 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final java.util.concurrent.atomic.AtomicBoolean firstBook = new java.util.concurrent.atomic.AtomicBoolean(true);
 
     @EventHandler public void useBlock(PlayerInteractEvent event) {
+        if (event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
+            && event.getMaterial() == Material.DIRT && event.getClickedBlock() != null) {
+            dirtClicks.put(event.getPlayer().getUniqueId(), event.getClickedBlock().getLocation());
+        }
         if (!"SignalTrial".equals(event.getPlayer().getName())) return;
         var block = event.getClickedBlock();
         if (block == null || (block.getType() != Material.RESPAWN_ANCHOR && block.getType() != Material.CHISELED_BOOKSHELF)) return;
