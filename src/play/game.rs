@@ -12,6 +12,8 @@ use crate::protocol_game::{ClientboundSectionBlocksUpdatePacket, SectionBlockCha
 use crate::protocol_game::{SERVERBOUND_TEMPLATE, ServerboundPingRequestPacket, WireCodec};
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub(super) mod advancements;
@@ -496,7 +498,7 @@ fn send_center(conn: &mut Socket, center: ChunkPos) -> io::Result<()> {
 }
 
 /// Per-connection state. An owner publishes immutable chunk snapshots and
-/// queues edits. Packet encoding and network writes stay on this thread.
+/// queues edits. Only the connection thread writes prepared packets.
 struct Session<'a> {
     conn: &'a mut Socket,
     registry: &'a RegistrySnapshot,
@@ -1330,6 +1332,80 @@ impl Player {
     }
 }
 
+type InitialView = (View, Vec<Arc<crate::chunk::ChunkData>>);
+
+pub(super) struct Prewarm {
+    center: ChunkPos,
+    dimension: BuiltinDimension,
+    budget: Arc<world::streaming::Budget>,
+    cancel: Arc<AtomicBool>,
+    result: mpsc::Receiver<io::Result<InitialView>>,
+}
+
+impl Prewarm {
+    pub(super) fn start(
+        world: &Arc<World>,
+        settings: &PlaySettings,
+        slot: &Slot,
+        saved: Option<&crate::player_data::PlayerData>,
+    ) -> Option<Self> {
+        if saved.is_some_and(|data| GameMode::from_id(data.game_type) == Some(GameMode::Spectator))
+            || ((saved.is_none() || settings.force_mode)
+                && *world.default_mode.lock().unwrap() == GameMode::Spectator)
+        {
+            return None;
+        }
+        let dimension = world.dimension();
+        let center = saved
+            .filter(|data| {
+                data.builtin_dimension().ok() == Some(dimension)
+                    && data.pose.pos.iter().all(|v| v.is_finite())
+            })
+            .map(|data| {
+                let [x, _, z] = data.pose.pos;
+                ChunkPos::new((x.floor() as i32) >> 4, (z.floor() as i32) >> 4)
+            })
+            .unwrap_or_else(|| world.spawn().chunk());
+        let distances = slot.distances_for(world, settings.chunk_delivery.auto_distance);
+        let budget = Arc::new(world::streaming::Budget::new(settings.chunk_delivery));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (send, result) = mpsc::channel();
+        let handle = Self {
+            center,
+            dimension,
+            budget: budget.clone(),
+            cancel: cancel.clone(),
+            result,
+        };
+        let world = world.clone();
+        std::thread::Builder::new()
+            .name("login-terrain".into())
+            .spawn(move || {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                let result = world.watch(center).and_then(|(mut view, chunks)| {
+                    if !cancel.load(Ordering::Acquire) && world.staged_loading() {
+                        view.sync_simulation(&world, distances, true, &budget)?;
+                    }
+                    Ok((view, chunks))
+                });
+                if !cancel.load(Ordering::Acquire) {
+                    let _ = send.send(result);
+                }
+            })
+            .ok()?;
+        Some(handle)
+    }
+}
+
+impl Drop for Prewarm {
+    fn drop(&mut self) {
+        // Dropping the receiver also releases any queued view and its lease.
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
 pub(super) fn run(
     client: ConfiguredClient<'_, transport::Transport>,
     profile: &Profile,
@@ -1338,8 +1414,18 @@ pub(super) fn run(
     slot: &Slot,
     runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
     saved: Option<crate::player_data::PlayerData>,
+    prewarm: Option<Prewarm>,
 ) -> io::Result<()> {
-    let result = run_session(client, profile, destination, registry, slot, runtime, saved);
+    let result = run_session(
+        client,
+        profile,
+        destination,
+        registry,
+        slot,
+        runtime,
+        saved,
+        prewarm,
+    );
     match &result {
         Ok(()) => {
             let message = format!(
@@ -1365,6 +1451,7 @@ fn run_session(
     slot: &Slot,
     runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
     saved: Option<crate::player_data::PlayerData>,
+    prewarm: Option<Prewarm>,
 ) -> io::Result<()> {
     let (worlds, vanilla) = runtime;
     let mut world = destination.world.as_ref();
@@ -1415,10 +1502,35 @@ fn run_session(
     }
     let center = player.pose.chunk();
     slot.set_loading_mode(player.abilities.mode);
-    let (view, chunks) = world.watch_player(slot, center, None)?;
+    let generate = slot.can_generate(world);
+    let prewarmed = prewarm
+        .filter(|warm| {
+            warm.center == center
+                && warm.dimension == world.dimension()
+                && !player.dead()
+                && generate
+                && player.abilities.mode != GameMode::Spectator
+        })
+        .and_then(|warm| {
+            let view = warm.result.recv().ok()?.ok()?;
+            Some((view, warm.budget.clone()))
+        });
+    let ((view, chunks), budget) = match prewarmed {
+        Some((view, budget)) => (view, Some(budget)),
+        None => (world.watch_player(slot, center, None)?, None),
+    };
     slot.move_to(center)?;
     conn.batch_play();
     let mut session = Session::new(conn, registry, world, slot, time, settings, view);
+    if let Some(budget) = budget {
+        session.load_budget = budget;
+    }
+    session.view.sync_simulation(
+        world,
+        slot.distances_for(world, session.delivery.auto_distance),
+        generate,
+        &session.load_budget,
+    )?;
     session.worlds = Some(worlds);
     session.vanilla = Some(vanilla);
     vanilla.remember(profile);
@@ -1461,6 +1573,7 @@ fn run_session(
     session.send_join_terrain(&chunks)?;
     drop(chunks);
     if !player.dead() {
+        session.prewarm_stream_terrain()?;
         session.slot.remember_attributes(&player.attributes);
         player.publish_attributes(&mut session)?;
     }
@@ -1755,8 +1868,12 @@ fn run_session(
                     slot.refresh_plugin_state(player.plugin_snapshot(flags));
                 }
                 session.flush()?;
-                if !player.waiting && !player.dead() {
-                    session.stream_terrain()?;
+                if !player.dead() {
+                    if player.waiting {
+                        session.prewarm_stream_terrain()?;
+                    } else {
+                        session.stream_terrain()?;
+                    }
                 }
                 for message in slot.announcements.try_iter() {
                     session.conn.send(124, &message)?;
@@ -1880,11 +1997,12 @@ fn run_session(
                     return Err(SessionError::Disconnect("disconnect.idling".into()));
                 }
             }
-            let poll_interval = if !player.watching_credits()
-                && !player.waiting
-                && !player.dead()
-                && session.stream_active()
-            {
+            let streaming = if player.waiting {
+                session.stream_prewarming()
+            } else {
+                session.stream_active()
+            };
+            let poll_interval = if !player.watching_credits() && !player.dead() && streaming {
                 STREAM_POLL_INTERVAL
             } else {
                 NETWORK_POLL_INTERVAL

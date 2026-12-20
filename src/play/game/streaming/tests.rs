@@ -1,6 +1,113 @@
 use super::*;
 
 #[test]
+fn join_batches_start_at_center_and_cover_the_core_once() {
+    let center = ChunkPos::new(-12, 8);
+    let chunks = world::grid(center)
+        .map(|pos| Arc::new(crate::storage::flat_chunk(pos)))
+        .collect::<Vec<_>>();
+    let (inner, outer) = join_batches(center, &chunks);
+    assert_eq!((inner.len(), outer.len()), (9, 16));
+    assert_eq!(inner[0].pos(), center);
+    assert!(inner.iter().all(|c| distance(center, c.pos()).0 <= 1));
+    assert!(outer.iter().all(|c| distance(center, c.pos()).0 == 2));
+    let keys = inner
+        .iter()
+        .chain(&outer)
+        .map(|c| distance(center, c.pos()))
+        .collect::<Vec<_>>();
+    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(join_batches(center, &inner[..1]).1.is_empty());
+}
+
+#[test]
+fn configuration_prewarm_skips_spectators_and_releases_unclaimed_views() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    let properties = crate::properties::ServerProperties::from_bytes(
+        b"online-mode=false\nview-distance=3\nsimulation-distance=2",
+    )?;
+    world.configure_distances(Some(&properties))?;
+    let world = Arc::new(world);
+    world.bind_simulation();
+    let settings = PlaySettings::default();
+    let roster = Roster::default();
+    let profile = Profile {
+        name: "Prewarm".into(),
+        id: [1; 16],
+        properties: vec![],
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let mut pose = world.spawn();
+    pose.pos = [-16.5, 70., 32.];
+    let mut data =
+        crate::player_data::PlayerData::new_creative(&profile.name, profile.id, pose.into())?;
+    data.set_abilities(PlayerAbilities::new(GameMode::Spectator))?;
+    assert!(Prewarm::start(&world, &settings, &slot, Some(&data)).is_none());
+    data.set_abilities(PlayerAbilities::new(GameMode::Survival))?;
+    let warm = Prewarm::start(&world, &settings, &slot, Some(&data)).unwrap();
+    assert_eq!(warm.center, ChunkPos::new(-2, 2));
+    let budget = Arc::downgrade(&warm.budget);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while world.loaded_tiles_epoch() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "prewarm did not start staged loading"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(world.diagnostics().active_windows, 1);
+    drop(warm);
+    while budget.strong_count() != 0 {
+        assert!(
+            Instant::now() < deadline,
+            "cancelled prewarm retained its budget"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(world.diagnostics().active_windows, 0);
+    drop(slot);
+    world.stop_simulation()?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn prewarming_collects_ready_columns_without_spending_join_credit() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let world = Arc::new(world);
+    let center = ChunkPos::new(0, 0);
+    let (view, _) = world.watch(center)?;
+    let mut stream = Stream::joining(256);
+    stream.location = Some((center, 8, view.load_bounds(8)));
+    stream.sent_batch();
+    stream.sent_batch();
+    let tile = ChunkPos::new(4, 4);
+    let wanted = (3..=5).map(|x| ChunkPos::new(x, 4)).collect::<Vec<_>>();
+    let (job, reply) = Job::test_channel(tile, wanted.clone());
+    stream.waiting.extend(&wanted);
+    stream.jobs.push(job);
+    reply
+        .send(Ok(wanted
+            .iter()
+            .map(|&p| world::streaming::test_column(&world, p))
+            .collect::<io::Result<_>>()?))
+        .unwrap();
+    stream.prewarm_pipeline(&world, false)?;
+    assert!(stream.waiting.is_empty() && stream.jobs.is_empty() && stream.sent.is_empty());
+    assert_eq!(stream.ready.len(), 3);
+    assert_eq!((stream.pending, stream.limit, stream.quota), (2, 2, 24.));
+    assert_eq!(stream.next_batch_count(75.), 0);
+    stream.acknowledged(24.);
+    assert_eq!(stream.next_batch_count(0.), 0);
+    assert_eq!(stream.next_batch_count(75.), 3);
+    drop((stream, view));
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
 fn mounted_pipeline_finds_ready_tiles_beyond_first_96_columns() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let (world, executor) = World::open(dir.path(), TickRate::default())?;
@@ -400,19 +507,19 @@ fn unsolicited_batch_ack_does_not_grant_credit() {
     stream.acknowledged(64.);
     assert_eq!(
         (stream.pending, stream.rate, stream.quota, stream.limit),
-        (0, 24., 0., 1)
+        (0, 24., 24., 2)
     );
 
     stream.sent_batch();
     stream.acknowledged(2.);
     assert_eq!(
         (stream.pending, stream.rate, stream.quota, stream.limit),
-        (0, 2., 1., 10)
+        (0, 2., 24., 10)
     );
     stream.acknowledged(f32::NAN);
     assert_eq!(
         (stream.pending, stream.rate, stream.quota, stream.limit),
-        (0, 2., 1., 10)
+        (0, 2., 24., 10)
     );
 }
 

@@ -9,7 +9,9 @@
 use super::*;
 use crate::chunk_wire::{ChunkAntiXray, LightPacket};
 use crate::generation::{SHARDS, chunk_cache_shard};
-use crate::protocol::{Connection, PreparedFrame};
+#[cfg(test)]
+use crate::protocol::Connection;
+use crate::protocol::PreparedFrame;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Condvar;
@@ -298,7 +300,7 @@ fn tile_lock(tiles: &mut HashMap<ChunkPos, Weak<Mutex<()>>>, center: ChunkPos) -
     tile
 }
 
-pub(super) fn terrain_workers() -> usize {
+pub(in crate::play) fn terrain_workers() -> usize {
     static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *WORKERS.get_or_init(|| thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 16)))
 }
@@ -1047,7 +1049,7 @@ fn ready_lights(
     let inputs: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.pos(), chunk)).collect();
     wanted
         .iter()
-        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, dim))
+        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, dim, |_| false))
         .collect()
 }
 
@@ -1056,7 +1058,9 @@ fn reusable_light(
     inputs: &HashMap<ChunkPos, &Arc<ChunkData>>,
     holders: &HashMap<ChunkPos, Published>,
     dim: crate::level::BuiltinDimension,
+    unloaded: impl Fn(ChunkPos) -> bool,
 ) -> Option<LightPacket> {
+    let source = inputs.get(&pos)?;
     let cached = holders
         .get(&pos)?
         .light_data
@@ -1070,14 +1074,17 @@ fn reusable_light(
         let pristine = (-1..=1).all(|dz| {
             (-1..=1).all(|dx| {
                 let p = ChunkPos::new(pos.x + dx, pos.z + dz);
-                holders
-                    .get(&p)
-                    .is_some_and(|c| c.light.load(Ordering::Acquire) == 0)
-                    && inputs.get(&p).is_some_and(|c| c.block_revision() == 0)
+                match (holders.get(&p), inputs.get(&p)) {
+                    (Some(holder), Some(input)) => {
+                        holder.light.load(Ordering::Acquire) == 0 && input.block_revision() == 0
+                    }
+                    (None, None) => unloaded(p),
+                    _ => false,
+                }
             })
         });
         pristine
-            .then(|| stored_light(inputs[&pos], dim.sections(), dim.skylight()))
+            .then(|| stored_light(source, dim.sections(), dim.skylight()))
             .flatten()
     })
 }
@@ -1087,7 +1094,7 @@ impl World {
         &self,
         chunks: &[Arc<ChunkData>],
         inputs: &[Arc<ChunkData>],
-    ) -> Option<Vec<LightPacket>> {
+    ) -> HashMap<ChunkPos, LightPacket> {
         let inputs: HashMap<_, _> = inputs.iter().map(|chunk| (chunk.pos(), chunk)).collect();
         let holders = {
             let index = self.index.lock().unwrap();
@@ -1098,7 +1105,15 @@ impl World {
         };
         chunks
             .iter()
-            .map(|chunk| reusable_light(chunk.pos(), &inputs, &holders, self.dimension()))
+            .filter_map(|chunk| {
+                let pos = chunk.pos();
+                // A missing fringe snapshot is safe only if neither the live
+                // index nor a pending save has a publication for this column.
+                let packet = reusable_light(pos, &inputs, &holders, self.dimension(), |p| {
+                    self.current_column(p).is_none()
+                })?;
+                Some((pos, packet))
+            })
             .collect()
     }
 
@@ -1396,11 +1411,6 @@ impl World {
             .as_ref()
             .map(|_| Arc::<[_]>::from(chunks.as_slice()));
         let mut packets = Vec::with_capacity(request.wanted.len());
-        let framer = request.compression.map(|threshold| {
-            let mut connection = Connection::new(io::Cursor::new(Vec::new()));
-            connection.set_compression(threshold);
-            connection
-        });
         for ((pos, (revision, biome_revision)), light) in
             request.wanted.iter().zip(revisions).zip(packets_light)
         {
@@ -1438,9 +1448,11 @@ impl World {
                         request.compression,
                         || {
                             let payload = light.chunk(&chunks[i], registry)?;
-                            let frame = framer
-                                .as_ref()
-                                .map(|conn| conn.prepare(46, &payload).map(Arc::new))
+                            let frame = request
+                                .compression
+                                .map(|threshold| {
+                                    PreparedFrame::chunk(Some(threshold), &payload).map(Arc::new)
+                                })
                                 .transpose()?;
                             Ok(EncodedPacket { payload, frame })
                         },

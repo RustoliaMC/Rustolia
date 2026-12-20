@@ -9,6 +9,26 @@ pub(crate) struct PreparedFrame {
     bytes: Box<[u8]>,
 }
 
+pub(crate) fn prepare_frame(
+    compression: Option<i32>,
+    id: u32,
+    payload: &[u8],
+) -> io::Result<PreparedFrame> {
+    let compression = compression.and_then(|threshold| usize::try_from(threshold).ok());
+    let mut bytes = Vec::new();
+    append(&mut bytes, compression, id, payload)?;
+    Ok(PreparedFrame {
+        compression,
+        bytes: bytes.into_boxed_slice(),
+    })
+}
+
+impl PreparedFrame {
+    pub(crate) fn chunk(compression: Option<i32>, payload: &[u8]) -> io::Result<Self> {
+        prepare_frame(compression, 46, payload)
+    }
+}
+
 fn width(value: usize) -> usize {
     (usize::BITS - value.leading_zeros()).div_ceil(7).max(1) as usize
 }
@@ -65,13 +85,12 @@ impl<S: Read + Write> Connection<S> {
         Ok(())
     }
 
+    pub(crate) fn compression(&self) -> Option<i32> {
+        self.compression.map(|threshold| threshold as i32)
+    }
+
     pub(crate) fn prepare(&self, id: u32, payload: &[u8]) -> io::Result<PreparedFrame> {
-        let mut bytes = Vec::new();
-        append(&mut bytes, self.compression, id, payload)?;
-        Ok(PreparedFrame {
-            compression: self.compression,
-            bytes: bytes.into_boxed_slice(),
-        })
+        prepare_frame(self.compression(), id, payload)
     }
 
     pub(crate) fn send_prepared(&mut self, frame: &PreparedFrame) -> io::Result<()> {

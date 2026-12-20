@@ -669,8 +669,13 @@ public final class LocalClient {
     }
 
     <T extends Packet<?>> T next(Class<T> type) throws Exception {
+        return next(type, null);
+    }
+
+    private <T extends Packet<?>> T next(Class<? extends T> expected, Class<? extends T> alternative) throws Exception {
         while (true) {
             var packet = receive(client);
+            var type = alternative != null && alternative.isInstance(packet) ? alternative : expected;
             if (packet instanceof ClientboundLevelChunkWithLightPacket chunk && type.isInstance(packet))
                 fringeChunks.remove(new ChunkPos(chunk.x(), chunk.z()));
             if (craftingClickId >= 0 && packet instanceof ClientboundContainerSetSlotPacket update) {
@@ -1730,16 +1735,27 @@ public final class LocalClient {
     }
 
     private void batch(Set<ChunkPos> chunks, Block target, Block placed) throws Exception {
-        next(ClientboundChunkBatchStartPacket.class);
         var palettes = PalettedContainerFactory.create(registries);
         int count = chunks.size();
-        int before = compressed;
-        for (int i = 0; i < count; ++i) {
-            readChunk(next(ClientboundLevelChunkWithLightPacket.class), palettes, chunks, target, placed);
+        int total = 0;
+        while (!chunks.isEmpty()) {
+            next(ClientboundChunkBatchStartPacket.class);
+            int before = compressed;
+            int batchCount = 0;
+            while (true) {
+                var packet = next(ClientboundLevelChunkWithLightPacket.class, ClientboundChunkBatchFinishedPacket.class);
+                if (packet instanceof ClientboundChunkBatchFinishedPacket finish) {
+                    check(batchCount > 0 && finish.batchSize() == batchCount && compressed - before == batchCount,
+                        "incomplete compressed batch");
+                    send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
+                    break;
+                }
+                readChunk((ClientboundLevelChunkWithLightPacket) packet, palettes, chunks, target, placed);
+                ++batchCount;
+            }
+            total += batchCount;
         }
-        var finish = next(ClientboundChunkBatchFinishedPacket.class);
-        check(chunks.isEmpty() && finish.batchSize() == count && compressed - before == count, "incomplete compressed batch");
-        send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
+        check(chunks.isEmpty() && total == count, "incomplete chunk set");
     }
 
     ClientboundPlayerPositionPacket join(Vec3 expected) throws Exception {
@@ -9050,34 +9066,45 @@ public final class LocalClient {
         int centerX = 6;
         var teleport = checkPosition(new Vec3(104.5, 150, 40.5));
         initialLevel(compass, GameType.CREATIVE, centerX, () -> {});
-        next(ClientboundChunkBatchStartPacket.class);
         var remaining = grid(centerX);
         var palettes = PalettedContainerFactory.create(registries);
         boolean expectedStone = false;
-        for (int i = 0; i < 25; ++i) {
-            var chunk = next(ClientboundLevelChunkWithLightPacket.class);
-            check(remaining.remove(new ChunkPos(chunk.x(), chunk.z())), "wrong mounted chunk");
-            var light = chunk.lightData();
-            checkLayers(light.blockYMask(), light.emptyBlockYMask(), light.blockUpdates(), 18);
-            checkLayers(light.skyYMask(), light.emptySkyYMask(), light.skyUpdates(), nether ? 0 : 18);
-            if (nether) check(light.skyUpdates().isEmpty(), "skylight in Nether");
-            var data = chunk.chunkData().getReadBuffer();
-            try {
-                for (int y = 0; y < 16; y++) {
-                    var section = new LevelChunkSection(palettes, null, null, y);
-                    section.read(data);
-                    expectedStone |= section.maybeHas(state -> state.is(nether ? Blocks.NETHERRACK : Blocks.END_STONE));
+        int total = 0;
+        while (!remaining.isEmpty()) {
+            next(ClientboundChunkBatchStartPacket.class);
+            int batchCount = 0;
+            while (true) {
+                var packet = next(ClientboundLevelChunkWithLightPacket.class, ClientboundChunkBatchFinishedPacket.class);
+                if (packet instanceof ClientboundChunkBatchFinishedPacket finish) {
+                    check(batchCount > 0 && finish.batchSize() == batchCount, "mounted batch");
+                    send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
+                    break;
                 }
-                check(!data.isReadable(), "trailing dimension section bytes");
-            } finally {
-                data.release();
+                var chunk = (ClientboundLevelChunkWithLightPacket) packet;
+                check(remaining.remove(new ChunkPos(chunk.x(), chunk.z())), "wrong mounted chunk");
+                var light = chunk.lightData();
+                checkLayers(light.blockYMask(), light.emptyBlockYMask(), light.blockUpdates(), 18);
+                checkLayers(light.skyYMask(), light.emptySkyYMask(), light.skyUpdates(), nether ? 0 : 18);
+                if (nether) check(light.skyUpdates().isEmpty(), "skylight in Nether");
+                var data = chunk.chunkData().getReadBuffer();
+                try {
+                    for (int y = 0; y < 16; y++) {
+                        var section = new LevelChunkSection(palettes, null, null, y);
+                        section.read(data);
+                        expectedStone |= section.maybeHas(state -> state.is(nether ? Blocks.NETHERRACK : Blocks.END_STONE));
+                    }
+                    check(!data.isReadable(), "trailing dimension section bytes");
+                } finally {
+                    data.release();
+                }
+                ++batchCount;
             }
+            total += batchCount;
         }
         check(expectedStone && remaining.isEmpty(), "missing dimension terrain");
-        check(next(ClientboundChunkBatchFinishedPacket.class).batchSize() == 25, "mounted batch");
+        check(total == 25, "mounted chunk count");
         chunkCenter = new ChunkPos(centerX, 2);
         chunkRadius = 2;
-        send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
         accept(teleport);
         send(server, new ServerboundSetCarriedItemPacket(4));
         if (!nether) {
@@ -9113,49 +9140,60 @@ public final class LocalClient {
         int top = (int)spawn.y;
         var edit = new BlockPos(42,top+3,40);
         initialLevel(spawn, GameType.CREATIVE);
-        next(ClientboundChunkBatchStartPacket.class);
         var remaining = grid(2);
         var palettes = PalettedContainerFactory.create(registries);
         boolean biome = false;
         boolean ore = false;
         boolean vegetation = false;
         var heights = new HashSet<Integer>();
-        for (int i = 0; i < 25; i++) {
-            var chunk = next(ClientboundLevelChunkWithLightPacket.class);
-            check(remaining.remove(new ChunkPos(chunk.x(),chunk.z())), "unexpected terrain chunk");
-            checkLight(chunk.lightData());
-            var data = chunk.chunkData().getReadBuffer();
-            int surface = -65;
-            try {
-                for (int y = -4; y < 20; ++y) {
-                    var section = new LevelChunkSection(palettes, null, null, y);
-                    section.read(data);
-                    biome |= !section.getNoiseBiome(0,0,0).is(Biomes.PLAINS);
-                    vegetation |= section.maybeHas(state -> state.is(Blocks.SHORT_GRASS) || state.is(Blocks.FERN)
-                        || state.is(Blocks.TALL_GRASS) || state.is(Blocks.POPPY) || state.is(Blocks.DANDELION));
-                    ore |= section.maybeHas(state -> state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_DIAMOND_ORE));
-                    if (y == -4) check(section.getBlockState(8,0,8).is(Blocks.BEDROCK), "missing bottom bedrock");
-                    for (int k = 0; k < 16; ++k) {
-                        if (!section.getBlockState(8,k,8).isAir()) surface = y*16+k;
-                    }
-                    if (chunk.x() == 2 && chunk.z() == 2 && y == edit.getY() >> 4) {
-                        check(section.getBlockState(10,edit.getY() & 15,8).is(Blocks.GOLD_BLOCK) == reopened,
-                              "saved preview edit");
-                    }
+        int total = 0;
+        while (!remaining.isEmpty()) {
+            next(ClientboundChunkBatchStartPacket.class);
+            int batchCount = 0;
+            while (true) {
+                var packet = next(ClientboundLevelChunkWithLightPacket.class, ClientboundChunkBatchFinishedPacket.class);
+                if (packet instanceof ClientboundChunkBatchFinishedPacket finish) {
+                    check(batchCount > 0 && finish.batchSize() == batchCount, "terrain batch");
+                    send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
+                    break;
                 }
-                check(!data.isReadable(), "trailing terrain bytes");
-            } finally {
-                data.release();
+                var chunk = (ClientboundLevelChunkWithLightPacket) packet;
+                check(remaining.remove(new ChunkPos(chunk.x(),chunk.z())), "unexpected terrain chunk");
+                checkLight(chunk.lightData());
+                var data = chunk.chunkData().getReadBuffer();
+                int surface = -65;
+                try {
+                    for (int y = -4; y < 20; ++y) {
+                        var section = new LevelChunkSection(palettes, null, null, y);
+                        section.read(data);
+                        biome |= !section.getNoiseBiome(0,0,0).is(Biomes.PLAINS);
+                        vegetation |= section.maybeHas(state -> state.is(Blocks.SHORT_GRASS) || state.is(Blocks.FERN)
+                            || state.is(Blocks.TALL_GRASS) || state.is(Blocks.POPPY) || state.is(Blocks.DANDELION));
+                        ore |= section.maybeHas(state -> state.is(Blocks.COAL_ORE) || state.is(Blocks.DEEPSLATE_DIAMOND_ORE));
+                        if (y == -4) check(section.getBlockState(8,0,8).is(Blocks.BEDROCK), "missing bottom bedrock");
+                        for (int k = 0; k < 16; ++k) {
+                            if (!section.getBlockState(8,k,8).isAir()) surface = y*16+k;
+                        }
+                        if (chunk.x() == 2 && chunk.z() == 2 && y == edit.getY() >> 4) {
+                            check(section.getBlockState(10,edit.getY() & 15,8).is(Blocks.GOLD_BLOCK) == reopened,
+                                  "saved preview edit");
+                        }
+                    }
+                    check(!data.isReadable(), "trailing terrain bytes");
+                } finally {
+                    data.release();
+                }
+                heights.add(surface);
+                if (chunk.x() == 2 && chunk.z() == 2) {
+                    check(surface + 1 == top, "spawn height does not match terrain");
+                    check(sky(chunk.lightData(), new BlockPos(40,top,40)) == 15, "dark surface");
+                }
+                ++batchCount;
             }
-            heights.add(surface);
-            if (chunk.x() == 2 && chunk.z() == 2) {
-                check(surface + 1 == top, "spawn height does not match terrain");
-                check(sky(chunk.lightData(), new BlockPos(40,top,40)) == 15, "dark surface");
-            }
+            total += batchCount;
         }
         check(remaining.isEmpty() && vegetation && ore && biome && heights.size() > 1, "flat or incomplete terrain");
-        check(next(ClientboundChunkBatchFinishedPacket.class).batchSize() == 25, "terrain batch");
-        send(server, new ServerboundChunkBatchReceivedPacket(10.0f));
+        check(total == 25, "terrain chunk count");
         accept(teleport);
         command("seed");
         message("Seed: [-123456789]");
