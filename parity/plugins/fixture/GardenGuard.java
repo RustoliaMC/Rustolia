@@ -277,6 +277,22 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
             return true;
         }
+        if (args[0].equals("emptyview")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var view = player.getOpenInventory();
+            if (player.getGameMode() != org.bukkit.GameMode.SURVIVAL || view.getType() != InventoryType.CRAFTING
+                    || player.getInventory().getItem(0) != null) {
+                player.sendMessage("Empty view requires Survival with an empty first hotbar slot");
+                return true;
+            }
+            // InventoryView permits null. Check the pinned Canvas representation for a visible empty slot.
+            var item = view.getItem(36);
+            if (item == null || item.getType() != Material.AIR) {
+                throw new AssertionError("Empty view slot 36 expected AIR, got " + (item == null ? "null" : item.getType()));
+            }
+            player.sendMessage("Empty view verified");
+            return true;
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
