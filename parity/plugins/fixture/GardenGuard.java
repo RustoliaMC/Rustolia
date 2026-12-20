@@ -247,6 +247,17 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         }
         if (args[0].equals("inspect")) {
             var view = player.getInventory();
+            if (args.length == 2 && args[1].equals("writes")) {
+                if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory write owner");
+                if (view.getItem(1) != null) {
+                    sender.sendMessage("Writes need an empty second hotbar slot");
+                    return true;
+                }
+                for (int i = 0; i < 36; i++) view.setItem(1, null);
+                if (view.getItem(1) != null) throw new AssertionError("Cleared slot must stay empty");
+                sender.sendMessage("Writes 36");
+                return true;
+            }
             var contents = view.getContents();
             int held = view.getHeldItemSlot();
             var main = view.getItemInMainHand();
