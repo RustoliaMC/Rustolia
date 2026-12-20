@@ -277,6 +277,23 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
             return true;
         }
+        if (args[0].equals("bounds") && args.length == 2 && Set.of("-1", "43").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var inventory = player.getInventory();
+            if (inventory.getSize() != 43) throw new AssertionError("Player inventory size");
+            if (!inventory.isEmpty()) {
+                player.sendMessage("Bounds check requires an empty inventory");
+                return true;
+            }
+            int index = Integer.parseInt(args[1]);
+            try {
+                inventory.setItem(index, null);
+            } catch (ArrayIndexOutOfBoundsException expected) {
+                player.sendMessage("Bounds verified " + index);
+                return true;
+            }
+            throw new AssertionError("Accepted player inventory index " + index);
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
