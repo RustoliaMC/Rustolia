@@ -381,8 +381,15 @@ public final class GardenGuard extends JavaPlugin implements Listener {
 
     @EventHandler public void onHeld(PlayerItemHeldEvent event) {
         if (!Bukkit.isOwnedByCurrentRegion(event.getPlayer())) throw new AssertionError("Held-slot owner");
-        if (event.getPlayer().getInventory().getHeldItemSlot() != event.getPreviousSlot()) {
+        var inventory = event.getPlayer().getInventory();
+        if (inventory.getHeldItemSlot() != event.getPreviousSlot()) {
             throw new AssertionError("Incorrect previous hotbar slot");
+        }
+        if (inventory.getItem(event.getPreviousSlot()) == null) {
+            var main = inventory.getItemInMainHand();
+            if (main == null || main.getType() != Material.AIR) {
+                throw new AssertionError("Empty main hand must be AIR");
+            }
         }
         if (event.getPreviousSlot() == 1 && event.getNewSlot() == 8) event.setCancelled(true);
     }
