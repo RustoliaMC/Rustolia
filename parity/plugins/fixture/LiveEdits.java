@@ -77,6 +77,14 @@ public final class LiveEdits extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.NORMAL)
     public void place(BlockPlaceEvent event) {
+        var before = event.getBlockReplacedState();
+        var placed = event.getBlockPlaced();
+        if (!before.isPlaced()) {
+            throw new AssertionError("Replaced state must be placed");
+        }
+        if (!before.getWorld().equals(placed.getWorld()) || !before.getBlock().equals(placed)) {
+            throw new AssertionError("Replaced state must refer to the placement block and world");
+        }
         events.add("held " + event.getPlayer().getName() + " " + event.getItemInHand().getAmount());
     }
 

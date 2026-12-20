@@ -1,10 +1,13 @@
 package fixture;
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import java.util.ArrayList;
+import java.util.List;
 import org.bukkit.Bukkit;
 import org.bukkit.Difficulty;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginIdentifiableCommand;
@@ -32,6 +35,16 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
     @EventHandler public void onJoin(PlayerJoinEvent event) {
         var player = event.getPlayer();
         check(Bukkit.isOwnedByCurrentRegion(player.getLocation()), "Join region");
+        var inventory = player.getInventory();
+        int limit = inventory.getMaxStackSize();
+        try {
+            inventory.setMaxStackSize(-1);
+            throw new AssertionError("Accepted negative player inventory stack limit");
+        } catch (IllegalArgumentException expected) {
+            check(inventory.getMaxStackSize() == limit, "Rejected stack limit changed the inventory");
+        } finally {
+            if (inventory.getMaxStackSize() != limit) inventory.setMaxStackSize(limit);
+        }
         player.sendMessage("Workflow joined");
     }
 
@@ -47,12 +60,66 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
 
         @Override public boolean execute(CommandSender sender, String label, String[] args) {
             if (!(sender instanceof Player player) || !testPermission(sender)) return false;
+            if (args.length == 1 && args[0].equals("kit")) {
+                check(Bukkit.isOwnedByCurrentRegion(player), "Kit player region");
+                var inventory = player.getInventory();
+                var kit = inventory.getContents();
+                for (var item : kit) {
+                    if (item != null) {
+                        player.sendMessage("Kit test requires an empty inventory");
+                        return true;
+                    }
+                }
+                kit[0] = ItemStack.of(Material.STICK, 1);
+                try {
+                    inventory.setContents(kit);
+                    var first = inventory.getItem(0);
+                    check(first != null && first.getType() == Material.STICK && first.getAmount() == 1,
+                        "Kit first slot");
+                } finally {
+                    inventory.setItem(0, null);
+                }
+                player.sendMessage("Workflow kit verified");
+                return true;
+            }
             runWorkflow(player);
             return true;
         }
     }
 
+    private static void checkBlockWrites(Block target) {
+        var rejected = new ArrayList<String>();
+        for (var material : List.of(Material.STONE, Material.ENDER_CHEST)) {
+            checkWrite(target, material, "false", () -> target.setType(material, false), rejected);
+            checkWrite(target, material, "default", () -> target.setType(material), rejected);
+            checkWrite(target, material, "true", () -> target.setType(material, true), rejected);
+        }
+        check(rejected.isEmpty(), "Unsupported Block.setType calls " + rejected);
+    }
+
+    private static void checkWrite(Block target, Material material, String physics, Runnable write,
+                                   List<String> rejected) {
+        check(target.getType() == Material.AIR, "Expected air above the workflow surface");
+        try {
+            write.run();
+        } catch (UnsupportedOperationException failure) {
+            rejected.add(material + " (" + physics + ")");
+            return;
+        }
+        check(target.getType() == material, "Wrong type after setting " + material + " (" + physics + ")");
+        target.setType(Material.AIR, false);
+        check(target.getType() == Material.AIR, "Could not clear " + material);
+    }
+
     private void runWorkflow(Player player) {
+        var inventory = player.getInventory();
+        check(inventory.getItem(0) == null, "Workflow empty first slot");
+        var leftovers = inventory.addItem(ItemStack.of(Material.STICK));
+        var inserted = inventory.getItem(0);
+        check(leftovers.isEmpty() && inserted != null && inserted.getType() == Material.STICK
+            && inserted.getAmount() == 1, "Workflow player inventory insertion");
+        inventory.setItem(0, null);
+
         var world = player.getWorld();
         var location = player.getLocation();
         int x = location.getBlockX() + 2;
@@ -61,6 +128,7 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
         var edit = world.getBlockAt(x, y, z);
         check(Bukkit.isOwnedByCurrentRegion(edit.getLocation()) && edit.getType() == Material.GRASS_BLOCK,
             "Workflow surface");
+        checkBlockWrites(edit.getRelative(0, 1, 0));
         edit.setType(Material.OAK_LOG, false);
         check(edit.getType() == Material.OAK_LOG, "Workflow setType");
         var birch = Material.BIRCH_LOG.createBlockData("[axis=x]");
@@ -80,6 +148,7 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
             "Workflow permissions");
         player.sendMessage("Workflow spawned " + sheep.getEntityId() + " " + dropped.getEntityId());
         player.setGameMode(GameMode.ADVENTURE);
+        check(player.getGameMode() == GameMode.ADVENTURE, "Workflow game mode immediately after setGameMode");
         player.getInventory().setItemInOffHand(new ItemStack(Material.DIAMOND, 3));
         player.setHealth(14.0);
         player.setFoodLevel(12);

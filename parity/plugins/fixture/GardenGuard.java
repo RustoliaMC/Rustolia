@@ -69,6 +69,7 @@ import org.bukkit.block.data.Levelled;
 import org.bukkit.block.data.type.Bamboo;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.InventoryType;
@@ -95,6 +96,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final Set<UUID> warned = ConcurrentHashMap.newKeySet();
     private final Set<UUID> guarded = ConcurrentHashMap.newKeySet();
     private final Set<UUID> tracing = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> waitingForClose = ConcurrentHashMap.newKeySet();
     private final Set<UUID> pours = ConcurrentHashMap.newKeySet();
     private final Set<UUID> fills = ConcurrentHashMap.newKeySet();
     private final Set<UUID> falls = ConcurrentHashMap.newKeySet();
@@ -102,6 +104,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final ConcurrentHashMap<UUID, String> deathTrials = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, Boolean> respawns = new ConcurrentHashMap<>();
     private final Set<UUID> placed = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, org.bukkit.Location> dirtClicks = new ConcurrentHashMap<>();
     private final Set<UUID> heals = ConcurrentHashMap.newKeySet();
     private final Set<UUID> meals = ConcurrentHashMap.newKeySet();
     private final Set<UUID> tasting = ConcurrentHashMap.newKeySet();
@@ -113,6 +116,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final ConcurrentHashMap<UUID, Integer> throwsOfCoal = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, org.bukkit.permissions.PermissionAttachment> rowGrants = new ConcurrentHashMap<>();
     private final Set<UUID> vaultTests = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> awaitingInventoryUnload = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, UUID> pickups = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicBoolean firstLever = new java.util.concurrent.atomic.AtomicBoolean(true);
     private final java.util.concurrent.atomic.AtomicBoolean firstPush = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -181,6 +185,14 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 || location.getBlock().getType() != Material.ENDER_CHEST) {
                 throw new AssertionError("Wrong Ender Chest location or viewers");
             }
+            if (location != null) {
+                var view = player.getOpenInventory();
+                var top = view.getTopInventory();
+                if (view.getType() != InventoryType.ENDER_CHEST || top.getType() != InventoryType.ENDER_CHEST
+                    || !java.util.Arrays.equals(top.getContents(), chest.getContents())) {
+                    throw new AssertionError("Open Ender Chest view is " + view.getType() + " with " + top.getSize() + " slots");
+                }
+            }
             if (args.length > 1 && args[1].equals("edit")) {
                 if (chest.getSize() != 9 || chest.getItem(8) != null) return false;
                 chest.setItem(8, org.bukkit.inventory.ItemStack.of(Material.EMERALD, 2));
@@ -212,6 +224,19 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             player.sendMessage("Next fall unmodified");
             return true;
         }
+        if (args[0].equals("close") && args.length == 1) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory close owner");
+            var id = player.getUniqueId();
+            waitingForClose.add(id);
+            try {
+                player.closeInventory();
+                if (waitingForClose.contains(id)) throw new AssertionError("Missing PLUGIN inventory close");
+            } finally {
+                waitingForClose.remove(id);
+            }
+            player.sendMessage("Closed by plugin");
+            return true;
+        }
         if (args[0].equals("taste")) {
             tasting.add(player.getUniqueId());
             player.sendMessage("Tasting enabled");
@@ -227,6 +252,27 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             freefall.add(player.getUniqueId());
             deathTrials.put(player.getUniqueId(), args[1]);
             player.sendMessage("Next death " + args[1]);
+            return true;
+        }
+        if (args[0].equals("iterator") && args.length == 1) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory iterator owner");
+            var inventory = player.getInventory();
+            if (inventory.getItem(0) != null) {
+                player.sendMessage("Iterator needs an empty first hotbar slot");
+                return true;
+            }
+            var items = inventory.iterator();
+            if (items.next() != null) throw new AssertionError("Iterator expected an empty first slot");
+            try {
+                items.set(org.bukkit.inventory.ItemStack.of(Material.STICK, 1));
+                var first = inventory.getItem(0);
+                if (first == null || first.getType() != Material.STICK || first.getAmount() != 1) {
+                    throw new AssertionError("Iterator did not replace the first slot");
+                }
+            } finally {
+                inventory.setItem(0, null);
+            }
+            player.sendMessage("Iterator replaced first slot");
             return true;
         }
         if (args[0].equals("status")) {
@@ -245,8 +291,32 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             sender.sendMessage(Component.text(String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length))));
             return true;
         }
+        if (args[0].equals("selectfirst")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Selection owner");
+            var inventory = player.getInventory();
+            if (inventory.getHeldItemSlot() != 1) {
+                player.sendMessage("Select hotbar slot 1 first");
+                return true;
+            }
+            // A client replying with the new slot should not trigger onHeld again.
+            inventory.setHeldItemSlot(0);
+            if (inventory.getHeldItemSlot() != 0) throw new AssertionError("Expected slot 0");
+            player.sendMessage("Selected slot 0");
+            return true;
+        }
         if (args[0].equals("inspect")) {
             var view = player.getInventory();
+            if (args.length == 2 && args[1].equals("writes")) {
+                if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory write owner");
+                if (view.getItem(1) != null) {
+                    sender.sendMessage("Writes need an empty second hotbar slot");
+                    return true;
+                }
+                for (int i = 0; i < 36; i++) view.setItem(1, null);
+                if (view.getItem(1) != null) throw new AssertionError("Cleared slot must stay empty");
+                sender.sendMessage("Writes 36");
+                return true;
+            }
             var contents = view.getContents();
             int held = view.getHeldItemSlot();
             var main = view.getItemInMainHand();
@@ -275,6 +345,172 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             sender.sendMessage("Guard " + guarded.contains(id) + " " + player.getPose()
                 + " " + player.isSneaking() + " " + player.isSprinting() + " " + player.isSwimming()
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
+            return true;
+        }
+        if (args[0].equals("boots") && args.length == 2 && Set.of("true", "false").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Boots owner");
+            var inventory = player.getInventory();
+            if (inventory.getItem(36) != null) {
+                player.sendMessage("Boots check requires an empty feet slot");
+                return true;
+            }
+            var equipment = player.getEquipment();
+            boolean silent = Boolean.parseBoolean(args[1]);
+            try {
+                equipment.setBoots(org.bukkit.inventory.ItemStack.of(Material.DIAMOND_BOOTS), silent);
+                var feet = inventory.getItem(36);
+                if (feet == null || feet.getType() != Material.DIAMOND_BOOTS) {
+                    throw new AssertionError("Expected diamond boots in slot 36");
+                }
+            } finally {
+                inventory.setBoots(null);
+            }
+            player.sendMessage("Boots verified with silent " + silent);
+            return true;
+        }
+        if (args[0].equals("extra") && args.length == 2 && Set.of("40", "41", "42").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Extra slot owner");
+            var inventory = player.getInventory();
+            int index = Integer.parseInt(args[1]);
+            if (inventory.getItem(index) != null) {
+                player.sendMessage("Extra slot " + index + " must be empty");
+                return true;
+            }
+            var type = index == 42 ? Material.SADDLE : Material.DIAMOND_HORSE_ARMOR;
+            inventory.setItem(index, org.bukkit.inventory.ItemStack.of(type));
+            try {
+                var item = inventory.getItem(index);
+                if (item == null || item.getType() != type) throw new AssertionError("Extra slot " + index);
+            } finally {
+                inventory.setItem(index, null);
+            }
+            player.sendMessage("Extra slot " + index + " verified");
+            return true;
+        }
+        if (args[0].equals("extraarray") && args.length == 2 && Set.of("0", "1", "2").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var inventory = player.getInventory();
+            var extra = inventory.getExtraContents();
+            if (extra.length != 3) throw new AssertionError("Extra contents size");
+            for (var item : extra) {
+                if (item != null) {
+                    player.sendMessage("Extra slots must be empty");
+                    return true;
+                }
+            }
+            int index = Integer.parseInt(args[1]);
+            var type = index == 2 ? Material.SADDLE : Material.DIAMOND_HORSE_ARMOR;
+            var replacement = extra.clone();
+            replacement[index] = org.bukkit.inventory.ItemStack.of(type);
+            try {
+                inventory.setExtraContents(replacement);
+                var item = inventory.getExtraContents()[index];
+                if (item == null || item.getType() != type) throw new AssertionError("Extra entry " + index);
+            } finally {
+                inventory.setExtraContents(extra);
+            }
+            player.sendMessage("Extra entry " + index + " verified");
+            return true;
+        }
+        if (args[0].equals("bounds") && args.length == 2 && Set.of("-1", "43").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var inventory = player.getInventory();
+            if (inventory.getSize() != 43) throw new AssertionError("Player inventory size");
+            if (!inventory.isEmpty()) {
+                player.sendMessage("Bounds check requires an empty inventory");
+                return true;
+            }
+            int index = Integer.parseInt(args[1]);
+            try {
+                inventory.setItem(index, null);
+            } catch (ArrayIndexOutOfBoundsException expected) {
+                player.sendMessage("Bounds verified " + index);
+                return true;
+            }
+            throw new AssertionError("Accepted player inventory index " + index);
+        }
+        if (args[0].equals("chance") && args.length == 2 && Set.of("read", "write").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Equipment owner");
+            var equipment = player.getEquipment();
+            float named = equipment.getItemInMainHandDropChance();
+            if (args[1].equals("write")) {
+                try {
+                    equipment.setItemInMainHandDropChance(0.5f);
+                } catch (UnsupportedOperationException expected) {
+                    player.sendMessage("Player drop chance write rejected");
+                    return true;
+                }
+                try {
+                    throw new AssertionError("Player drop chance write accepted " + equipment.getItemInMainHandDropChance());
+                } finally {
+                    equipment.setItemInMainHandDropChance(named);
+                }
+            }
+            float slot = equipment.getDropChance(org.bukkit.inventory.EquipmentSlot.HAND);
+            if (named != 1.0f || slot != 1.0f) {
+                throw new AssertionError("Player main hand drop chances " + named + " and " + slot);
+            }
+            player.sendMessage("Player drop chances verified");
+            return true;
+        }
+        if (args[0].equals("emptycheck") && args.length == 2 && Set.of("inventory", "equipment").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var inventory = player.getInventory();
+            if (!inventory.isEmpty()
+                    || java.util.Arrays.stream(inventory.getContents()).anyMatch(java.util.Objects::nonNull)) {
+                player.sendMessage("Empty check requires a fresh inventory");
+                return true;
+            }
+            if (args[1].equals("inventory")) {
+                inventory.clear();
+            } else {
+                player.getEquipment().clear();
+            }
+            if (!inventory.isEmpty()) throw new AssertionError("Player inventory changed after clear");
+            player.sendMessage("Empty check verified " + args[1]);
+            return true;
+        }
+        if (args[0].equals("creativeview")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            if (player.getGameMode() != org.bukkit.GameMode.CREATIVE) {
+                player.sendMessage("Creative view requires Creative mode");
+                return true;
+            }
+            var type = player.getOpenInventory().getType();
+            if (type != InventoryType.CREATIVE) throw new AssertionError("Creative view type " + type);
+            player.sendMessage("Creative view verified");
+            return true;
+        }
+        if (args[0].equals("emptyview")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var view = player.getOpenInventory();
+            if (player.getGameMode() != org.bukkit.GameMode.SURVIVAL || view.getType() != InventoryType.CRAFTING
+                    || player.getInventory().getItem(0) != null) {
+                player.sendMessage("Empty view requires Survival with an empty first hotbar slot");
+                return true;
+            }
+            // InventoryView permits null. Check the pinned Canvas representation for a visible empty slot.
+            var item = view.getItem(36);
+            if (item == null || item.getType() != Material.AIR) {
+                throw new AssertionError("Empty view slot 36 expected AIR, got " + (item == null ? "null" : item.getType()));
+            }
+            player.sendMessage("Empty view verified");
+            return true;
+        }
+        if (args[0].equals("viewtitle")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var view = player.getOpenInventory();
+            if (player.getGameMode() != org.bukkit.GameMode.SURVIVAL || view.getType() != InventoryType.CRAFTING) {
+                player.sendMessage("View title requires the personal Survival inventory");
+                return true;
+            }
+            // Compare the component itself. The legacy title renders as Crafting in both cases.
+            var title = view.title();
+            if (!Component.translatable("container.crafting").equals(title)) {
+                String actual = Component.text("Crafting").equals(title) ? "literal Crafting" : "another component";
+                throw new AssertionError("View title expected translatable container.crafting, got " + actual);
+            }
+            player.sendMessage("View title verified");
             return true;
         }
         if (args[0].equals("path")) {
@@ -381,8 +617,15 @@ public final class GardenGuard extends JavaPlugin implements Listener {
 
     @EventHandler public void onHeld(PlayerItemHeldEvent event) {
         if (!Bukkit.isOwnedByCurrentRegion(event.getPlayer())) throw new AssertionError("Held-slot owner");
-        if (event.getPlayer().getInventory().getHeldItemSlot() != event.getPreviousSlot()) {
+        var inventory = event.getPlayer().getInventory();
+        if (inventory.getHeldItemSlot() != event.getPreviousSlot()) {
             throw new AssertionError("Incorrect previous hotbar slot");
+        }
+        if (inventory.getItem(event.getPreviousSlot()) == null) {
+            var main = inventory.getItemInMainHand();
+            if (main == null || main.getType() != Material.AIR) {
+                throw new AssertionError("Empty main hand must be AIR");
+            }
         }
         if (event.getPreviousSlot() == 1 && event.getNewSlot() == 8) event.setCancelled(true);
     }
@@ -901,6 +1144,10 @@ public final class GardenGuard extends JavaPlugin implements Listener {
 
     @EventHandler public void onQuit(PlayerQuitEvent event) {
         var player = event.getPlayer();
+        if (event.getReason() == PlayerQuitEvent.QuitReason.DISCONNECTED) {
+            awaitingInventoryUnload.add(player.getUniqueId());
+        }
+        dirtClicks.remove(player.getUniqueId());
         difficulties.remove(player.getUniqueId());
         warned.remove(player.getUniqueId());
         guarded.remove(player.getUniqueId());
@@ -1131,6 +1378,10 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     public void onPlace(BlockPlaceEvent event) {
         if (event.getBlock().getType() == Material.DIRT) {
             event.setCancelled(true);
+            var support = dirtClicks.remove(event.getPlayer().getUniqueId());
+            if (support == null || !support.equals(event.getBlockAgainst().getLocation())) {
+                throw new AssertionError("Expected a matching dirt right click before placement");
+            }
             getLogger().info("GardenGuard denied dirt");
         }
     }
@@ -1139,6 +1390,10 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final java.util.concurrent.atomic.AtomicBoolean firstBook = new java.util.concurrent.atomic.AtomicBoolean(true);
 
     @EventHandler public void useBlock(PlayerInteractEvent event) {
+        if (event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
+            && event.getMaterial() == Material.DIRT && event.getClickedBlock() != null) {
+            dirtClicks.put(event.getPlayer().getUniqueId(), event.getClickedBlock().getLocation());
+        }
         if (!"SignalTrial".equals(event.getPlayer().getName())) return;
         var block = event.getClickedBlock();
         if (block == null || (block.getType() != Material.RESPAWN_ANCHOR && block.getType() != Material.CHISELED_BOOKSHELF)) return;
@@ -1565,8 +1820,21 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         }
     }
 
+    @EventHandler public void onInventoryClose(InventoryCloseEvent event) {
+        if (event.getReason() == InventoryCloseEvent.Reason.UNLOADED
+            && event.getInventory().getType() == InventoryType.CRAFTING) {
+            awaitingInventoryUnload.remove(event.getPlayer().getUniqueId());
+        }
+        if (event.getReason() == InventoryCloseEvent.Reason.PLUGIN) {
+            waitingForClose.remove(event.getPlayer().getUniqueId());
+        }
+    }
+
     @Override public void onDisable() {
         if (first != null) getLogger().info("GardenGuard terminal " + first.getExecutionState() + " " + first.cancel());
+        if (!awaitingInventoryUnload.isEmpty()) {
+            throw new AssertionError("Missing crafting inventory close after quit for " + awaitingInventoryUnload.size() + " players");
+        }
         getLogger().info("GardenGuard disabled");
     }
 }
