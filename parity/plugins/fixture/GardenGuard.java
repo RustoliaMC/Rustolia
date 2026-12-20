@@ -229,6 +229,27 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             player.sendMessage("Next death " + args[1]);
             return true;
         }
+        if (args[0].equals("iterator") && args.length == 1) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory iterator owner");
+            var inventory = player.getInventory();
+            if (inventory.getItem(0) != null) {
+                player.sendMessage("Iterator needs an empty first hotbar slot");
+                return true;
+            }
+            var items = inventory.iterator();
+            if (items.next() != null) throw new AssertionError("Iterator expected an empty first slot");
+            try {
+                items.set(org.bukkit.inventory.ItemStack.of(Material.STICK, 1));
+                var first = inventory.getItem(0);
+                if (first == null || first.getType() != Material.STICK || first.getAmount() != 1) {
+                    throw new AssertionError("Iterator did not replace the first slot");
+                }
+            } finally {
+                inventory.setItem(0, null);
+            }
+            player.sendMessage("Iterator replaced first slot");
+            return true;
+        }
         if (args[0].equals("status")) {
             var world = player.getWorld();
             if (player.getName().equals("Gardener") && Bukkit.isOwnedByCurrentRegion(world, 98, 2)
