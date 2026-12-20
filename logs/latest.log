@@ -1,8 +1,0 @@
-[14:35:36] [main/INFO]: [CanvasMC] Loading Canvas server configuration
-[14:35:36] [main/WARN]: [CanvasMC] SIMD operations are available for your server, but are not configured!
-[14:35:36] [main/WARN]: [CanvasMC] To enable additional optimizations, add "--add-modules=jdk.incubator.vector" to your startup flags, BEFORE the "-jar".
-[14:35:36] [main/WARN]: [CanvasMC] If you have already added this flag, then SIMD operations are not supported on your JVM or CPU.
-[14:35:36] [main/WARN]: [CanvasMC] Debug: Java: 25.0.1, test run: true
-[14:35:36] [main/INFO]: [CanvasMC] Registered all Canvas commands
-[14:35:36] [main/INFO]: [CanvasMC] Server will autosave enabled selection every 5m
-[14:35:36] [main/INFO]: [CanvasMC] Using 20.0 as default tick rate
