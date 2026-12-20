@@ -277,6 +277,30 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
             return true;
         }
+        if (args[0].equals("chance") && args.length == 2 && Set.of("read", "write").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Equipment owner");
+            var equipment = player.getEquipment();
+            float named = equipment.getItemInMainHandDropChance();
+            if (args[1].equals("write")) {
+                try {
+                    equipment.setItemInMainHandDropChance(0.5f);
+                } catch (UnsupportedOperationException expected) {
+                    player.sendMessage("Player drop chance write rejected");
+                    return true;
+                }
+                try {
+                    throw new AssertionError("Player drop chance write accepted " + equipment.getItemInMainHandDropChance());
+                } finally {
+                    equipment.setItemInMainHandDropChance(named);
+                }
+            }
+            float slot = equipment.getDropChance(org.bukkit.inventory.EquipmentSlot.HAND);
+            if (named != 1.0f || slot != 1.0f) {
+                throw new AssertionError("Player main hand drop chances " + named + " and " + slot);
+            }
+            player.sendMessage("Player drop chances verified");
+            return true;
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
