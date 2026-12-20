@@ -181,6 +181,14 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 || location.getBlock().getType() != Material.ENDER_CHEST) {
                 throw new AssertionError("Wrong Ender Chest location or viewers");
             }
+            if (location != null) {
+                var view = player.getOpenInventory();
+                var top = view.getTopInventory();
+                if (view.getType() != InventoryType.ENDER_CHEST || top.getType() != InventoryType.ENDER_CHEST
+                    || !java.util.Arrays.equals(top.getContents(), chest.getContents())) {
+                    throw new AssertionError("Open Ender Chest view is " + view.getType() + " with " + top.getSize() + " slots");
+                }
+            }
             if (args.length > 1 && args[1].equals("edit")) {
                 if (chest.getSize() != 9 || chest.getItem(8) != null) return false;
                 chest.setItem(8, org.bukkit.inventory.ItemStack.of(Material.EMERALD, 2));
