@@ -452,6 +452,10 @@ final class LiveApiProbe {
             13, 0, 0, 0, 0, dust, false);
         world.spawnParticle(Particle.DUST, List.of(player), player, near.getX(), near.getY(), near.getZ(),
             14, 0, 0, 0, 0, dust, false);
+        CompletableFuture.runAsync(() -> world.spawnParticle(Particle.DUST, null, player,
+            far.getX(), far.getY(), far.getZ(), 16, 0, 0, 0, 0, dust, false)).join();
+        world.spawnParticle(Particle.DUST, null, player, near.getX(), near.getY(), near.getZ(),
+            17, 0, 0, 0, 0, dust, false);
         for (var otherWorld : host.worlds.list()) {
             if (otherWorld == world) continue;
             otherWorld.playSound(near, pickup, players, 1.0f, 1.25f, 45L);
@@ -492,7 +496,7 @@ final class LiveApiProbe {
                 }
             } else if (packet instanceof ClientboundLevelParticlesPacket dust && dust.particle() instanceof DustParticleOptions options) {
                 int count = dust.count();
-                if ((count != 3 && count != 12 && !(self && count == 14)) || !particles.add(count)
+                if ((count != 3 && count != 12 && count != 17 && !(self && count == 14)) || !particles.add(count)
                     || dust.overrideLimiter() != (count == 12) || dust.alwaysShow()
                     || dust.xDist() != (count == 3 ? 0.25f : 0) || dust.yDist() != (count == 3 ? 0.5f : 0)
                     || dust.zDist() != (count == 3 ? 0.75f : 0)
@@ -501,7 +505,7 @@ final class LiveApiProbe {
                     throw new AssertionError("Unexpected world dust packet " + dust);
                 }
             } else if (packet instanceof ClientboundSystemChatPacket chat && chat.content().getString().equals(WORLD_EFFECTS_END)) {
-                var expectedParticles = self ? Set.of(3, 12, 14) : Set.of(3, 12);
+                var expectedParticles = self ? Set.of(3, 12, 14, 17) : Set.of(3, 12, 17);
                 if (!directSound || !sounds.equals(Set.of(42L, 44L, 99L)) || !particles.equals(expectedParticles)) {
                     throw new AssertionError("Missing world effects, received sounds " + sounds + " and particles " + particles);
                 }
@@ -4301,7 +4305,9 @@ final class LiveApiProbe {
         expectFailure(UnsupportedOperationException.class, () -> dropped.setItemStack(emeralds));
         var nearby = org.bukkit.util.BoundingBox.of(spawnLocation, 2, 2, 2);
         var selected = world.getEntitiesByClasses(Player.class, org.bukkit.entity.Item.class);
+        var chunkEntities = List.of(spawnLocation.getChunk().getEntities());
         if (dropped.getUniqueId() == null || world.getEntity(dropped.getUniqueId()) != dropped
+            || !chunkEntities.containsAll(List.of(player, cow, dropped))
             || !world.getEntities().containsAll(List.of(player, cow, dropped))
             || !world.getLivingEntities().containsAll(List.of(player, cow))
             || world.getLivingEntities().contains(dropped)

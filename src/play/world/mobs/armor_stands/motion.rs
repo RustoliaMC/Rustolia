@@ -187,7 +187,9 @@ impl Simulation {
                 return Ok(());
             }
             chunks
-                .keys()
+                .entity_ticking_keys()
+                .iter()
+                .filter(|key| chunks.contains_key(key))
                 .filter_map(|key| Some((*key, all.get(key)?.clone())))
                 .collect()
         };

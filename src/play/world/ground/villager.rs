@@ -11,13 +11,15 @@ impl Ground {
         if state.items.is_empty() {
             return HashMap::new();
         }
-        chunks
+        state
+            .items
             .iter()
-            .filter_map(|(&cell, loaded)| {
+            .filter_map(|(&cell, group)| {
+                let loaded = chunks.get(&cell)?;
                 if !loaded.editable || loaded.copied {
                     return None;
                 }
-                Some((cell, state.items.get(&cell)?.clone()))
+                Some((cell, group.clone()))
             })
             .collect()
     }

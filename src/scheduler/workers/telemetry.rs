@@ -81,15 +81,24 @@ impl RegionTopology {
     }
 }
 
-fn region_sources(world: &Scheduler) -> Vec<(RegionSource, RegionTopology)> {
+fn region_sources(
+    world: &Scheduler,
+    entities: HashMap<ChunkPos, usize>,
+) -> Vec<(RegionSource, RegionTopology)> {
+    let mut simulated = HashMap::<RegionId, usize>::new();
+    for (pos, count) in entities {
+        if let Some(id) = world.regions.owner(pos) {
+            *simulated.entry(id).or_default() += count;
+        }
+    }
     world
         .regions
         .region_ids()
         .filter_map(|id| {
-            Some((
-                RegionSource::read(world, id)?,
-                RegionTopology::read(world, id),
-            ))
+            let source = RegionSource::read(world, id)?;
+            let mut topology = RegionTopology::read(world, id);
+            topology.tracked_entities += simulated.remove(&id).unwrap_or_default();
+            Some((source, topology))
         })
         .collect()
 }
@@ -157,6 +166,15 @@ fn world_snapshot(
 }
 
 impl TickWorld {
+    // Sample gameplay stores before taking any scheduler locks. Attribute the
+    // resulting sparse counts under the same topology lock as player holds.
+    fn simulated_entities(&self) -> HashMap<ChunkPos, usize> {
+        self.entity_counts
+            .get()
+            .map(|sample| sample())
+            .unwrap_or_default()
+    }
+
     /// Take an opportunistic bar sample without waiting for the scheduler or Spark.
     pub fn region_bar_snapshot(&self, id: RegionId) -> Option<RegionBarSample> {
         let (source, rate, chunks, tracked_entities) = {
@@ -202,12 +220,13 @@ impl TickWorld {
     /// Read topology and timing snapshots without entering a region or queuing a task.
     pub fn spark_world_snapshot(&self) -> Option<SparkWorldSnapshot> {
         self.enable_region_reports();
+        let entities = self.simulated_entities();
         let (sources, rate) = {
             let batch = self.batch.lock().ok()?;
             if batch.stopped {
                 return None;
             }
-            (region_sources(&batch.world), batch.world.rate)
+            (region_sources(&batch.world, entities), batch.world.rate)
         };
         Some(world_snapshot(sources, self.epoch, rate))
     }
@@ -217,6 +236,7 @@ impl TickWorld {
         profiler: &RegionProfiler,
     ) -> Option<SparkSnapshot> {
         let (global_queue, global_control) = self.global.as_ref()?;
+        let entities = self.simulated_entities();
         let (runtime, sources, rate, worker_names) = {
             // Use the resize lock order for a consistent slot count and names.
             let pool = self.pool.as_ref()?.lock().ok()?;
@@ -228,7 +248,7 @@ impl TickWorld {
                 .iter()
                 .filter_map(|worker| worker.thread.thread().name().map(str::to_owned))
                 .collect();
-            (runtime, region_sources(world), world.rate, names)
+            (runtime, region_sources(world, entities), world.rate, names)
         };
 
         Some(SparkSnapshot {

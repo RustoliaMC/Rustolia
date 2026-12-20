@@ -128,6 +128,10 @@ impl Budget {
         }
     }
 
+    pub(in crate::play::world) fn auto_distance(&self) -> bool {
+        self.settings.auto_distance
+    }
+
     pub(in crate::play::world) fn permit(&self, center: ChunkPos, radius: u8) -> Permit<'_> {
         let concurrency = |limit: i32| match limit {
             0 => ((2 * (usize::from(radius) + 1) + 1).pow(2) / 5).max(5),

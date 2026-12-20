@@ -97,7 +97,10 @@ impl Simulation {
         ground: &ground::Ground,
     ) -> io::Result<()> {
         let mut updates = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.get_mut(&key) else {
+                continue;
+            };
             if !loaded.editable || !self.allows_chunk(loaded) || loaded.writing.strong_count() != 0
             {
                 continue;

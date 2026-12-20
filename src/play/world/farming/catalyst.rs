@@ -191,13 +191,16 @@ pub(in crate::play::world) fn tick_catalysts(
 ) -> io::Result<()> {
     let Some(power) = power else { return Ok(()) };
     let mut due = Vec::new();
-    for (&key, loaded) in chunks.iter() {
+    for &key in chunks.ticking_keys().iter() {
+        let Some(loaded) = chunks.get(&key) else {
+            continue;
+        };
         if !writable(loaded, ground.in_place_java) {
             continue;
         }
         let entries = listeners(loaded);
         if !entries.is_empty()
-            && live.chunk_state(key).is_some_and(|s| {
+            && live.tick_readiness(key).is_some_and(|s| {
                 matches!(
                     s.status,
                     FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking

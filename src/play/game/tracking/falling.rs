@@ -43,9 +43,11 @@ impl Tracker {
             self.ready = false;
             return Ok(());
         }
-        let view = session
-            .stream
-            .tracking(session.view.anchor(), session.send_distance());
+        let view = session.stream.tracking(
+            session.view.anchor(),
+            session.send_distance(),
+            &session.revisions,
+        );
         let falls = session.world.falling_snapshot(view);
         let mut send = |kind, data: &[u8]| session.conn.send(kind, data);
         let snapshot: BTreeMap<_, _> = falls

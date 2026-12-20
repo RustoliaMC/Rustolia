@@ -363,7 +363,11 @@ fn spawn_abi_rejects_invalid_arguments_and_inactive_sessions() {
 
 #[test]
 fn entity_view_abi_rejects_invalid_arguments_and_inactive_sessions() {
-    use crate::rustolia_plugin_api_entity_views as views;
+    use crate::{
+        rustolia_plugin_api_entity_views as views,
+        rustolia_plugin_api_entity_views_in_box as boxed,
+        rustolia_plugin_api_entity_views_in_chunk as chunk, test_nearby_players as nearby,
+    };
 
     let _serial = LIVE_API_TEST.lock().unwrap();
     extern "C" fn unexpected(_: i32, _: i32, _: i64) {
@@ -373,6 +377,15 @@ fn entity_view_abi_rejects_invalid_arguments_and_inactive_sessions() {
         assert_eq!(views(dimension, id, Some(unexpected)), -1);
     }
     assert_eq!(views(0, 0, None), -1);
+    assert_eq!(chunk(0, 0, 0, None), -1);
+    assert_eq!(chunk(0, 0, 0, Some(unexpected)), -1);
+    assert_eq!(boxed(0, 0., 0., 0., 1., 1., 1., Some(unexpected)), -1);
+    assert_eq!(boxed(0, 0., 0., 0., f64::NAN, 1., 1., Some(unexpected)), -1);
+    assert_eq!(boxed(0, 1., 0., 0., 0., 1., 1., Some(unexpected)), -1);
+    assert_eq!(nearby(0, [0.; 3], 1., &mut []), -1);
+    let mut output = [0; 2];
+    assert_eq!(nearby(0, [0., f64::INFINITY, 0.], 1., &mut output), -1);
+    assert_eq!(output, [0; 2]);
 }
 
 #[test]
@@ -2275,6 +2288,15 @@ fn active_plugin_abi_queries_read_the_joining_players_owner() {
                     rustolia_plugin_api_player_health(event.id),
                 );
                 let id = event.id;
+                let mut ids = [0; 2];
+                let [px, py, pz] = SPAWN;
+                assert_eq!(crate::test_nearby_players(0, SPAWN, 32. * 32., &mut ids), 1);
+                assert_eq!(ids, [id, 0]);
+                assert_eq!(
+                    crate::test_nearby_players(0, [px + 1000., py, pz], 32. * 32., &mut []),
+                    0
+                );
+
                 let length = malformed_patch.len() as i32;
                 STACK_PAYLOAD.set(malformed_patch.clone());
                 let [drop_x, drop_y, drop_z] = SPAWN;
@@ -3789,6 +3811,41 @@ fn verify_spawned_entity_abi_packets(
         .schedule(source, 1, None, move |_, _| {
             let view = || edit_world.plugin_entities(mob).pop().unwrap();
             let before = view();
+            let [px, py, pz] = before.pose.pos;
+            extern "C" fn entity_id(_: i32, offset: i32, word: i64) {
+                if offset == 0 {
+                    EQUIPMENT_BYTES
+                        .with_borrow_mut(|bytes| bytes.extend_from_slice(&word.to_be_bytes()[..4]));
+                }
+            }
+            let check_views = |count: i32| {
+                EQUIPMENT_BYTES.with_borrow_mut(|bytes| {
+                    assert!(count > 0);
+                    assert_eq!(bytes.len(), count as usize * 4);
+                    assert!(
+                        bytes
+                            .chunks_exact(4)
+                            .any(|entry| entry == mob.to_be_bytes())
+                    );
+                    bytes.clear();
+                });
+            };
+            check_views(crate::rustolia_plugin_api_entity_views_in_chunk(
+                0,
+                source.x,
+                source.z,
+                Some(entity_id),
+            ));
+            check_views(crate::rustolia_plugin_api_entity_views_in_box(
+                0,
+                px - 0.1,
+                py - 0.1,
+                pz - 0.1,
+                px + 0.1,
+                py + 0.1,
+                pz + 0.1,
+                Some(entity_id),
+            ));
             assert_eq!(owner(0, mob), 1);
             assert_eq!(teleport(0, mob, x, y, z, f32::NAN, 0.), -1);
             assert_eq!(teleport(0, mob, f64::INFINITY, y, z, 0., 0.), -1);

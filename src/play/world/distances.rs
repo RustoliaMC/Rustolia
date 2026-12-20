@@ -247,7 +247,7 @@ impl View {
     pub(in crate::play) fn sync_simulation(
         &mut self,
         world: &World,
-        [load, _, radius]: [u8; 3],
+        [load, send, radius]: [u8; 3],
         generate: bool,
         budget: &Arc<streaming::Budget>,
     ) -> io::Result<()> {
@@ -257,6 +257,13 @@ impl View {
         if !world.staged_loading() {
             return self.sync_core(world, radius.min(VIEW_RADIUS));
         }
+        // Keep explicit load and send settings independent in manual mode.
+        // Automatic send already includes the client's extra column.
+        let load = if budget.auto_distance() {
+            send.max(radius).min(load)
+        } else {
+            load
+        };
         // The foreground window already has a level-31 ticket at its
         // center. Every other cell waits for a complete two-column halo.
         if self.expansion.as_ref().is_none_or(|lease| {
@@ -418,5 +425,41 @@ fn only_donor_copies_keep_the_core_simulation_limit() -> io::Result<()> {
         assert_eq!(world.staged_loading(), mounted);
         executor.shutdown().unwrap();
     }
+    Ok(())
+}
+
+#[test]
+fn automatic_tile_load_follows_client_and_preserves_simulation() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    let properties = ServerProperties::from_bytes(b"view-distance=32\nsimulation-distance=3\n")?;
+    world.configure_distances(Some(&properties))?;
+    let world = Arc::new(world);
+    world.bind_simulation();
+    let (mut view, _) = world.watch(ChunkPos::new(0, 0))?;
+    let budget = Arc::new(streaming::Budget::new(crate::config::ChunkDelivery {
+        auto_distance: true,
+        ..Default::default()
+    }));
+    for (client, expected) in [(11, 12), (1, 3), (32, 32)] {
+        let distances = world.player_distances([-1; 3], Some(client));
+        view.sync_simulation(&world, distances, false, &budget)?;
+        assert_eq!(view.expansion.as_ref().unwrap().load, expected);
+    }
+    assert!(world.access().set_send_view_distance(6));
+    let manual = Arc::new(streaming::Budget::new(crate::config::ChunkDelivery {
+        auto_distance: false,
+        ..Default::default()
+    }));
+    view.sync_simulation(
+        &world,
+        world.player_distances([-1; 3], None),
+        false,
+        &manual,
+    )?;
+    assert_eq!(view.expansion.as_ref().unwrap().load, 32);
+    drop(view);
+    world.stop_simulation()?;
+    executor.shutdown().unwrap();
     Ok(())
 }

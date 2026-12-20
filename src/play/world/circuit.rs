@@ -144,6 +144,25 @@ impl Shape {
 }
 
 impl Queue {
+    pub(super) fn needs_clock(&self, activation: u64) -> bool {
+        !self.observed
+            || (!self.unpacked && activation != 0)
+            || self.registration.is_some()
+            || !self.torches.is_empty()
+            || !self.resume.is_empty()
+            || !self.deferred.is_empty()
+    }
+
+    pub(super) fn has_updates(&self) -> bool {
+        !self.containers.is_empty()
+            || !self.shapes.is_empty()
+            || !self.songs.is_empty()
+            || !self.compost.is_empty()
+            || !self.shelves.is_empty()
+            || !self.lids.is_empty()
+            || self.pistons.as_ref().is_some_and(|p| !p.tones.is_empty())
+    }
+
     #[cfg(test)]
     pub(super) fn tick_order(&self, index: usize) -> i64 {
         self.orders[index]
@@ -1404,7 +1423,7 @@ impl Simulation {
         let mut songs = Vec::new();
         let mut compost = Vec::new();
         let mut shelves = Vec::new();
-        for loaded in chunks.values_mut() {
+        chunks.visit_pending(|loaded| {
             if (!loaded.circuit.containers.is_empty()
                 || !loaded.circuit.shapes.is_empty()
                 || !loaded.circuit.songs.is_empty()
@@ -1422,7 +1441,7 @@ impl Simulation {
                 shelves.append(&mut loaded.circuit.shelves);
                 shapes.append(&mut loaded.circuit.shapes);
             }
-        }
+        });
         // A hopper may hold the ground publication guard while committing
         // the new slot. Deliver callbacks here, outside that transaction.
         if !songs.is_empty()
@@ -1506,7 +1525,10 @@ impl Simulation {
         let mut deferred = Vec::new();
         let mut fresh = HashSet::new();
         let mut resume = Vec::new();
-        for (key, loaded, visible) in chunks.clocks() {
+        let clocks = chunks.clocks();
+        for &key in clocks.iter().chain(&chunks.dormant_keys()) {
+            let visible = chunks.contains_key(&key);
+            let loaded = chunks.clock(key);
             if !loaded.editable || !self.allows_chunk(loaded) {
                 continue;
             }

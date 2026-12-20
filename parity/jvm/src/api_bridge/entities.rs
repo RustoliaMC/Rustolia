@@ -15,6 +15,34 @@ use rustolia::{
 
 use super::menus::{LIMIT, ReadWord};
 
+pub(crate) fn nearby_players(
+    dimension: i32,
+    pos: [f64; 3],
+    max_distance_sq: f64,
+) -> Option<Vec<i32>> {
+    if pos.iter().any(|value| !value.is_finite())
+        || !max_distance_sq.is_finite()
+        || max_distance_sq < 0.
+    {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let dimension = live.dimension(dimension)?.dimension();
+    Some(
+        live.players
+            .nearby_player_ids(dimension, pos, max_distance_sq),
+    )
+}
+
+pub(crate) fn players_in_chunk(dimension: i32, cx: i32, cz: i32) -> Option<Vec<i32>> {
+    let live = crate::plugins::live_access()?;
+    let dimension = live.dimension(dimension)?.dimension();
+    Some(
+        live.players
+            .player_ids_in_chunk(dimension, rustolia::region::ChunkPos::new(cx, cz)),
+    )
+}
+
 pub fn spawn_live_entity(
     dimension: i32,
     entity_id: &str,
@@ -84,6 +112,12 @@ fn custom_name(name: &str) -> Option<&str> {
     (!name.is_empty() && name.len() <= 32767 && !name.contains('\0')).then_some(name)
 }
 
+enum EntityQuery {
+    Id(i32),
+    Chunk(i32, i32),
+    Box([f64; 3], [f64; 3]),
+}
+
 pub(crate) fn entity_views(
     dimension: i32,
     id: i32,
@@ -92,12 +126,47 @@ pub(crate) fn entity_views(
     if id < 0 {
         return None;
     }
+    visit_entity_views(dimension, EntityQuery::Id(id), visit)
+}
+
+pub(crate) fn entity_views_in_chunk(
+    dimension: i32,
+    cx: i32,
+    cz: i32,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    visit_entity_views(dimension, EntityQuery::Chunk(cx, cz), visit)
+}
+
+pub(crate) fn entity_views_in_box(
+    dimension: i32,
+    min: [f64; 3],
+    max: [f64; 3],
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
+    if (0..3).any(|axis| !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis])
+    {
+        return None;
+    }
+    visit_entity_views(dimension, EntityQuery::Box(min, max), visit)
+}
+
+fn visit_entity_views(
+    dimension: i32,
+    query: EntityQuery,
+    visit: super::containers::VisitWord,
+) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     let world = live.dimension(dimension)?;
-    let mut views = world.plugin_entities(id);
+    let mut views = match query {
+        EntityQuery::Id(id) => world.plugin_entities(id),
+        EntityQuery::Chunk(cx, cz) => world.plugin_entities_in_chunk(cx, cz),
+        EntityQuery::Box(min, max) => world.plugin_entities_in_box(min, max),
+    };
     views.retain(|v| valid_entity(v.id, v.health));
+    let mut bytes = Vec::new();
     for view in &views {
-        let mut bytes = Vec::new();
+        bytes.clear();
         bytes.extend(view.id.to_be_bytes());
         bytes.extend(view.uuid);
         bytes.push(view.flags);

@@ -384,7 +384,10 @@ impl Simulation {
         ground: &ground::Ground,
     ) -> io::Result<()> {
         let mut keys = Vec::new();
-        for (&key, loaded) in &*chunks {
+        for &key in chunks.entity_ticking_keys().iter() {
+            let Some(loaded) = chunks.get(&key) else {
+                continue;
+            };
             if loaded.circuit.plates != 0
                 && loaded.editable
                 && self.allows_chunk(loaded)

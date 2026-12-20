@@ -701,6 +701,81 @@ impl PlayerEntities {
             .filter(move |(_, peer)| dimension.is_none_or(|dim| peer.dimension == dim))
     }
 
+    /// Read online players' published positions without dispatching to their owners.
+    pub fn nearby_player_ids(
+        &self,
+        dimension: BuiltinDimension,
+        pos: [f64; 3],
+        max_distance_sq: f64,
+    ) -> Vec<i32> {
+        self.player_ids_matching(dimension, |pose| {
+            let [dx, dy, dz] = std::array::from_fn(|axis| pose.pos[axis] - pos[axis]);
+            dx * dx + dy * dy + dz * dz <= max_distance_sq
+        })
+    }
+
+    pub fn player_ids_in_chunk(&self, dimension: BuiltinDimension, chunk: ChunkPos) -> Vec<i32> {
+        self.player_ids_matching(dimension, |pose| pose.chunk() == chunk)
+    }
+
+    fn player_ids_matching(
+        &self,
+        dimension: BuiltinDimension,
+        matches: impl Fn(Pose) -> bool,
+    ) -> Vec<i32> {
+        if self.dimension.is_some_and(|world| world != dimension) {
+            return Vec::new();
+        }
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        let mut ids = Vec::new();
+        let mut candidates = [const { None }; 16];
+        let mut after = Unbounded;
+        loop {
+            let mut count = 0;
+            {
+                let peers = players.lock().unwrap();
+                for (&id, peer) in peers.range((after, Unbounded)) {
+                    if peer.dimension != dimension
+                        || peer.joining
+                        || peer.quitting
+                        || peer.kick.get().is_some()
+                    {
+                        continue;
+                    }
+                    if let Some(staged) = peer.staged.upgrade() {
+                        candidates[count] = Some((id, staged));
+                        count += 1;
+                        if count == candidates.len() {
+                            after = Excluded(id);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Bukkit's getLocation reads staged state, including during the
+            // join event before a tracking pose exists. Take these locks
+            // after releasing the roster to preserve the publisher's order.
+            for candidate in &mut candidates[..count] {
+                let (id, staged) = candidate.take().unwrap();
+                if staged
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|player| player.dimension == dimension && matches(player.pose))
+                {
+                    ids.push(id);
+                }
+            }
+            if count < candidates.len() {
+                return ids;
+            }
+        }
+    }
+
     /// Queue a plugin teleport against one login. False means no callback
     /// was retained. Accepted requests complete once, even on retirement.
     pub fn teleport(
@@ -3040,6 +3115,76 @@ impl Drop for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearby_player_ids_use_dimension_and_three_dimensional_distance() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let roster = Roster::default();
+        let players = roster.entities();
+        let dimension = BuiltinDimension::Overworld;
+        let center = [-1., 64., -1.];
+        assert_eq!(
+            players.nearby_player_ids(dimension, center, 25.).capacity(),
+            0
+        );
+
+        let mut slots = Vec::new();
+        for id in 1..=4 {
+            slots.push(
+                roster
+                    .reserve(
+                        &world,
+                        &Profile {
+                            name: format!("Player{id}"),
+                            id: [id; 16],
+                            properties: Vec::new(),
+                        },
+                    )?
+                    .unwrap(),
+            );
+        }
+        slots[2].dimension.set(BuiltinDimension::Nether);
+        for (slot, pos) in slots
+            .iter()
+            .zip([[2., 68., -1.], [-1., 70., -1.], center, center])
+        {
+            slot.stage(
+                Pose {
+                    pos,
+                    ..Default::default()
+                },
+                Default::default(),
+                GameMode::Survival,
+                Default::default(),
+            );
+            slot.finish_joining();
+        }
+        {
+            let mut peers = roster.peers.lock().unwrap();
+            peers.get_mut(&slots[2].id).unwrap().dimension = BuiltinDimension::Nether;
+            peers.get_mut(&slots[3].id).unwrap().quitting = true;
+        }
+        assert_eq!(
+            players.nearby_player_ids(dimension, center, 25.),
+            [slots[0].id]
+        );
+        let empty = players.nearby_player_ids(dimension, center, 24.99);
+        assert!(empty.is_empty());
+        assert_eq!(empty.capacity(), 0);
+        assert_eq!(
+            players.nearby_player_ids(BuiltinDimension::Nether, center, 0.),
+            [slots[2].id]
+        );
+        assert_eq!(
+            players.player_ids_in_chunk(dimension, ChunkPos::new(-1, -1)),
+            [slots[1].id]
+        );
+
+        drop(slots);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     fn tracking_filters_spatial_peers_and_shares_the_global_tab_snapshot() -> io::Result<()> {

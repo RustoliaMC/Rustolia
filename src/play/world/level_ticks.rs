@@ -3,6 +3,7 @@
 //! compete across chunks whose heads are already due.
 use super::*;
 use crate::region::RegionId;
+use std::collections::HashSet;
 
 // Release large bursts of unreferenced palettes and NBT away from the
 // owner. The last publisher is consumed on the owner so weak handles expire
@@ -55,7 +56,13 @@ impl Drop for RegionChunks {
 // terrain to block lookups, entity simulation, edits or neighbor checks.
 #[derive(Default)]
 pub(super) struct Chunks {
-    visible: HashMap<ChunkPos, Loaded>,
+    pub(super) visible: HashMap<ChunkPos, Loaded>,
+    pub(super) tick_lists: TickLists,
+    pub(super) farm_active: HashSet<ChunkPos>,
+    pub(super) terrain: Arc<Mutex<TerrainCache>>,
+    pub(super) claims: HashSet<ChunkPos>,
+    // Edits can queue work outside simulation distance, even between ticks.
+    pending: HashSet<ChunkPos>,
     dormant: HashMap<ChunkPos, Loaded>,
     // A retained holder with no scheduled work only needs its delay.
     lightning: HashMap<ChunkPos, i32>,
@@ -135,7 +142,187 @@ impl<'a> IntoIterator for &'a mut Chunks {
     }
 }
 
+type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
+
+#[derive(Clone, Copy)]
+pub(super) enum TerrainKind {
+    Gameplay,
+    Residents,
+}
+
+// Long range navigation and staged crop edits can read beyond a fixed
+// halo. Reuse their maps, refreshing only changed publications. Take the
+// map out while using it so callbacks never run under the cache lock.
+#[derive(Default)]
+struct Columns {
+    map: Option<Terrain>,
+    changed: HashSet<ChunkPos>,
+}
+
+#[derive(Default)]
+pub(super) struct TerrainCache {
+    farm: Columns,
+    residents: Columns,
+    pub(super) sites: HashSet<ChunkPos>,
+}
+
+impl TerrainCache {
+    pub(super) fn invalidate(&mut self, key: ChunkPos) {
+        for columns in [&mut self.farm, &mut self.residents] {
+            if let Some(map) = &mut columns.map {
+                map.remove(&key);
+            }
+            columns.changed.insert(key);
+        }
+        self.sites.insert(key);
+    }
+
+    fn remove(&mut self, key: ChunkPos) {
+        for columns in [&mut self.farm, &mut self.residents] {
+            if let Some(map) = &mut columns.map {
+                map.remove(&key);
+                shrink_sparse(map);
+            }
+            columns.changed.remove(&key);
+        }
+        self.sites.remove(&key);
+    }
+
+    fn columns(&mut self, kind: TerrainKind) -> &mut Columns {
+        match kind {
+            TerrainKind::Gameplay => &mut self.farm,
+            TerrainKind::Residents => &mut self.residents,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct TickLists {
+    pub(super) ready: bool,
+    ticking: Arc<Vec<ChunkPos>>,
+    entities: Arc<Vec<ChunkPos>>,
+    clocks: Arc<Vec<ChunkPos>>,
+}
+
+impl TickLists {
+    pub(super) fn clear(&mut self) {
+        self.ready = false;
+        Arc::make_mut(&mut self.ticking).clear();
+        Arc::make_mut(&mut self.entities).clear();
+        Arc::make_mut(&mut self.clocks).clear();
+    }
+
+    pub(super) fn record(&mut self, key: ChunkPos, status: FullChunkStatus, clock: bool) {
+        let ticking = matches!(
+            status,
+            FullChunkStatus::EntityTicking | FullChunkStatus::BlockTicking
+        );
+        if ticking {
+            Arc::make_mut(&mut self.ticking).push(key);
+        }
+        if status == FullChunkStatus::EntityTicking {
+            Arc::make_mut(&mut self.entities).push(key);
+        }
+        if ticking || clock {
+            Arc::make_mut(&mut self.clocks).push(key);
+        }
+    }
+}
+
 impl Chunks {
+    pub(super) fn attach_terrain(&mut self, key: ChunkPos) {
+        let loaded = &self.visible[&key];
+        *loaded.chunk.terrain.lock().unwrap() = Arc::downgrade(&self.terrain);
+        self.terrain.lock().unwrap().invalidate(key);
+        if !loaded.village_claims.is_empty() {
+            self.claims.insert(key);
+        }
+    }
+
+    pub(super) fn take_terrain(
+        &self,
+        kind: TerrainKind,
+        include: impl Fn(ChunkPos, &Loaded) -> bool,
+    ) -> Terrain {
+        let (map, changed) = {
+            let mut cache = self.terrain.lock().unwrap();
+            let columns = cache.columns(kind);
+            (columns.map.take(), std::mem::take(&mut columns.changed))
+        };
+        let snapshot = |key, loaded: &Loaded| {
+            include(key, loaded).then(|| (key, loaded.chunk.read().unwrap().clone()))
+        };
+        let Some(mut map) = map else {
+            return self
+                .visible
+                .iter()
+                .filter_map(|(&key, loaded)| snapshot(key, loaded))
+                .collect();
+        };
+        for key in changed {
+            if let Some(entry) = self
+                .visible
+                .get(&key)
+                .and_then(|loaded| snapshot(key, loaded))
+            {
+                map.insert(entry.0, entry.1);
+            } else {
+                map.remove(&key);
+            }
+        }
+        map
+    }
+
+    pub(super) fn return_terrain(&self, kind: TerrainKind, map: Terrain) {
+        let mut cache = self.terrain.lock().unwrap();
+        let columns = cache.columns(kind);
+        let mut map = map;
+        for key in &columns.changed {
+            map.remove(key);
+        }
+        columns.map = Some(map);
+    }
+
+    // Readers can mutate individual holders without copying the key buffers.
+    // Outside a scheduler claim callers still apply their own readiness tests.
+    fn keys_for(&self, keys: &Arc<Vec<ChunkPos>>) -> Arc<Vec<ChunkPos>> {
+        if self.tick_lists.ready {
+            keys.clone()
+        } else {
+            Arc::new(self.visible.keys().copied().collect())
+        }
+    }
+
+    pub(super) fn ticking_keys(&self) -> Arc<Vec<ChunkPos>> {
+        self.keys_for(&self.tick_lists.ticking)
+    }
+
+    pub(super) fn entity_ticking_keys(&self) -> Arc<Vec<ChunkPos>> {
+        self.keys_for(&self.tick_lists.entities)
+    }
+
+    pub(super) fn get_mut(&mut self, key: &ChunkPos) -> Option<&mut Loaded> {
+        let loaded = self.visible.get_mut(key)?;
+        self.pending.insert(*key);
+        Some(loaded)
+    }
+
+    pub(super) fn visit_pending(&mut self, mut visit: impl FnMut(&mut Loaded)) {
+        self.pending.retain(|key| {
+            let Some(loaded) = self.visible.get_mut(key) else {
+                return false;
+            };
+            visit(loaded);
+            loaded.farm.has_updates()
+                || loaded.circuit.has_updates()
+                || loaded.circuit.registration.is_some()
+                || loaded
+                    .liquid
+                    .as_ref()
+                    .is_some_and(|queue| queue.registration.is_some())
+        });
+    }
+
     pub(super) fn key(stores: ChunkStores) -> DataKey<RegionChunks> {
         DataKey::new(
             move |owner| {
@@ -154,7 +341,12 @@ impl Chunks {
                 // Topology changes wait for both owners to release their claims.
                 let from = std::mem::take(&mut *from.lock());
                 let mut to = to.lock();
-                to.visible.extend(from.visible);
+                for (pos, loaded) in from.visible {
+                    to.visible.insert(pos, loaded);
+                    to.attach_terrain(pos);
+                }
+                to.pending.extend(from.pending);
+                to.farm_active.extend(from.farm_active);
                 to.dormant.extend(from.dormant);
                 to.lightning.extend(from.lightning);
                 to.patrol_spawn_delay = to.patrol_spawn_delay.max(from.patrol_spawn_delay);
@@ -167,7 +359,14 @@ impl Chunks {
                         let mut child = child.lock();
                         child.patrol_spawn_delay = from.patrol_spawn_delay;
                         child.cat_spawn_delay = from.cat_spawn_delay;
+                        if from.pending.contains(&pos) {
+                            child.pending.insert(pos);
+                        }
+                        if from.farm_active.contains(&pos) {
+                            child.farm_active.insert(pos);
+                        }
                         child.visible.insert(pos, value);
+                        child.attach_terrain(pos);
                     }
                 }
                 for (pos, delay) in from.lightning {
@@ -201,13 +400,32 @@ impl Chunks {
         };
         self.lightning.retain(|&pos, _| resident(pos));
         let mut batch = Vec::new();
+        let mut evicted = false;
         for (_, loaded) in self.dormant.extract_if(|&pos, _| !resident(pos)) {
             if let Some(snapshot) = Arc::into_inner(loaded.chunk) {
                 batch.push(snapshot);
             }
         }
-        for (pos, mut loaded) in self.visible.extract_if(|pos, loaded| !keep(pos, loaded)) {
-            index.lock().unwrap().remove(&pos);
+        for (pos, mut loaded) in self.visible.extract_if(|pos, loaded| {
+            if !loaded.lids.is_empty() || !loaded.barrels.is_empty() {
+                self.pending.insert(*pos);
+            }
+            if keep(pos, loaded) {
+                return false;
+            }
+            self.pending.remove(pos);
+            true
+        }) {
+            evicted = true;
+            self.farm_active.remove(&pos);
+            self.claims.remove(&pos);
+            *loaded.chunk.terrain.lock().unwrap() = Weak::new();
+            self.terrain.lock().unwrap().remove(pos);
+            {
+                let mut index = index.lock().unwrap();
+                index.remove(&pos);
+                shrink_sparse(&mut index);
+            }
             if (loaded.gateways.active()
                 || loaded.circuit.registration.is_some()
                 || loaded
@@ -234,6 +452,15 @@ impl Chunks {
                 }
             }
         }
+        if evicted && self.tick_lists.ready {
+            // A former visible holder can now be in the dormant queue.
+            let lists = &mut self.tick_lists;
+            for list in [&mut lists.ticking, &mut lists.entities, &mut lists.clocks] {
+                Arc::make_mut(list).retain(|key| self.visible.contains_key(key));
+            }
+        }
+        shrink_sparse(&mut self.visible);
+        shrink_sparse(&mut self.dormant);
         retired.release(batch);
     }
 
@@ -246,6 +473,7 @@ impl Chunks {
         gateway::Clocks,
         Option<i32>,
     ) {
+        self.pending.insert(pos);
         self.dormant.remove(&pos).map_or_else(
             || {
                 (
@@ -268,15 +496,12 @@ impl Chunks {
         )
     }
 
-    pub(super) fn clocks(&mut self) -> impl Iterator<Item = (ChunkPos, &mut Loaded, bool)> {
-        self.visible
-            .iter_mut()
-            .map(|(&key, loaded)| (key, loaded, true))
-            .chain(
-                self.dormant
-                    .iter_mut()
-                    .map(|(&key, loaded)| (key, loaded, false)),
-            )
+    pub(super) fn clocks(&self) -> Arc<Vec<ChunkPos>> {
+        self.keys_for(&self.tick_lists.clocks)
+    }
+
+    pub(super) fn dormant_keys(&self) -> Vec<ChunkPos> {
+        self.dormant.keys().copied().collect()
     }
 
     pub(super) fn clock(&mut self, key: ChunkPos) -> &mut Loaded {
@@ -351,7 +576,15 @@ impl TickIndex {
             self.0.remove_key(key);
         }
         let mut added = Vec::new();
-        for (&key, loaded) in chunks.iter().chain(&chunks.dormant) {
+        let clocks = chunks.clocks();
+        let candidates = clocks
+            .iter()
+            .chain(&chunks.pending)
+            .chain(chunks.dormant.keys());
+        for &key in candidates {
+            let Some(loaded) = chunks.get(&key).or_else(|| chunks.dormant.get(&key)) else {
+                continue;
+            };
             if let Some(order) = registration(loaded)
                 && !self.0.contains(key)
             {
@@ -359,6 +592,7 @@ impl TickIndex {
             }
         }
         added.sort_unstable();
+        added.dedup();
         for (_, z, x) in added {
             self.add(ChunkPos::new(x, z));
         }
@@ -648,6 +882,51 @@ fn first_activation_with_writer_and_dormant_view_clocks() -> io::Result<()> {
     assert!(world.live.chunk_state(WEST).is_none());
     assert!(world.call(far, |chunks| !chunks.dormant.contains_key(&WEST))?);
     drop(distant);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn tick_lists_distinguish_demotion_and_queue_only_columns() {
+    let mut lists = TickLists::default();
+    let [entity, block, queue, idle] = [0, 1, 2, 3].map(|x| ChunkPos::new(x, 0));
+    lists.record(entity, FullChunkStatus::EntityTicking, false);
+    lists.record(block, FullChunkStatus::BlockTicking, false);
+    lists.record(queue, FullChunkStatus::Full, true);
+    lists.record(idle, FullChunkStatus::Full, false);
+    assert_eq!(lists.entities.as_slice(), &[entity]);
+    assert_eq!(lists.ticking.as_slice(), &[entity, block]);
+    assert_eq!(lists.clocks.as_slice(), &[entity, block, queue]);
+    let capacity = lists.ticking.capacity();
+    lists.clear();
+    lists.record(entity, FullChunkStatus::Full, false);
+    assert!(lists.entities.is_empty() && lists.ticking.is_empty());
+    assert_eq!(lists.ticking.capacity(), capacity);
+}
+
+#[test]
+fn terrain_maps_refresh_publications_changed_during_and_between_passes() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let (_view, _) = world.watch(CENTER)?;
+    world.call(CENTER, |chunks| {
+        for kind in [TerrainKind::Residents, TerrainKind::Gameplay] {
+            let first = chunks.take_terrain(kind, |_, _| true);
+            let len = first.len();
+            let data = &chunks[&CENTER].chunk;
+            let fresh = Arc::new((*first[&CENTER]).clone());
+            *data.write().unwrap() = fresh.clone();
+            chunks.return_terrain(kind, first);
+            let second = chunks.take_terrain(kind, |_, _| true);
+            assert!(Arc::ptr_eq(&second[&CENTER], &fresh));
+            assert_eq!(second.len(), len);
+            chunks.return_terrain(kind, second);
+            *data.write().unwrap() = Arc::new((*fresh).clone());
+            let third = chunks.take_terrain(kind, |_, _| true);
+            assert!(!Arc::ptr_eq(&third[&CENTER], &fresh));
+            assert_eq!(third.len(), len);
+        }
+    })?;
     executor.shutdown().unwrap();
     Ok(())
 }

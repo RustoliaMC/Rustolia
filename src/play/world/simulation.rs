@@ -6,10 +6,12 @@ use crate::ticket::FULL_CHUNK_LEVEL;
 use std::collections::HashSet;
 use std::thread::{self, JoinHandle};
 
+type TileCache = Mutex<HashMap<ChunkPos, Weak<Tile>>>;
+
 #[derive(Default)]
 pub(super) struct Loader {
     level: std::sync::OnceLock<Weak<World>>,
-    tiles: Mutex<HashMap<ChunkPos, Weak<Tile>>>,
+    tiles: Arc<TileCache>,
     epoch: AtomicU64,
     worker: Mutex<Option<Worker>>,
 }
@@ -246,6 +248,7 @@ impl World {
 // The simulation and send queues share this FULL-only lease. Only promote()
 // adds entity-ticking tickets, independently of the number of viewers.
 pub(super) struct Tile {
+    cache: Weak<TileCache>,
     pub(super) center: ChunkPos,
     live: Arc<TickWorld>,
     ticket: u32,
@@ -262,6 +265,17 @@ impl Tile {
 
 impl Drop for Tile {
     fn drop(&mut self) {
+        // A newer lease may already have replaced this center.
+        if let Some(cache) = self.cache.upgrade() {
+            let mut cache = cache.lock().unwrap();
+            if cache
+                .get(&self.center)
+                .is_some_and(|old| std::ptr::eq(old.as_ptr(), self))
+            {
+                cache.remove(&self.center);
+                shrink_sparse(&mut cache);
+            }
+        }
         let _ = self.live.column_tickets(self.ticket, &self.columns, false);
     }
 }
@@ -467,6 +481,7 @@ impl World {
             .column_tickets(ticket, &columns, true)
             .map_err(io::Error::other)?;
         let mut tile = Tile {
+            cache: Arc::downgrade(tiles),
             center,
             live: self.live.clone(),
             ticket,
@@ -489,9 +504,6 @@ impl World {
         let mut cache = tiles.lock().unwrap();
         if let Some(active) = cache.get(&center).and_then(Weak::upgrade) {
             return Ok(active);
-        }
-        if cache.len().is_multiple_of(64) {
-            cache.retain(|_, old| old.strong_count() > 0);
         }
         cache.insert(center, Arc::downgrade(&tile));
         self.simulation_loader.epoch.fetch_add(1, Ordering::Release);
@@ -603,6 +615,7 @@ fn coordinate(
                 // Drop surplus leases and retry against the current view union.
                 wanted = state.wanted();
                 tiles.retain(|pos, _| wanted.contains_key(pos));
+                shrink_sparse(&mut tiles);
                 blocked.clear();
                 for &center in tiles.keys() {
                     if let Err(error) = state.promote(center, &tiles) {
@@ -775,6 +788,16 @@ fn parallel_reservations_share_centers_and_promote_only_complete_halos() -> io::
     wait_for_level(ChunkPos::new(fast.x + 3, fast.z), FULL_CHUNK_LEVEL)?;
     drop((duplicate, independent));
     world.stop_simulation()?;
+    let center = tile.center;
+    drop(tile);
+    assert!(
+        !world
+            .simulation_loader
+            .tiles
+            .lock()
+            .unwrap()
+            .contains_key(&center)
+    );
     executor.shutdown().unwrap();
     Ok(())
 }

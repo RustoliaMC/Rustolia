@@ -81,16 +81,16 @@ struct Area<'a> {
 
 impl<'a> Area<'a> {
     fn new(sim: &Simulation, chunks: &Chunks, players: &'a [Target]) -> Self {
-        let terrain: HashMap<_, _> = chunks
-            .iter()
-            .filter(|(_, c)| sim.gameplay_editable(c))
-            .map(|(&key, c)| (key, c.chunk.read().unwrap().clone()))
-            .collect();
+        let terrain = chunks.take_terrain(TerrainKind::Gameplay, |_, loaded| {
+            sim.gameplay_editable(loaded)
+        });
         let residents: Vec<_> = {
             let state = sim.state.lock().unwrap();
-            terrain
-                .keys()
-                .filter_map(|pos| state.by_chunk.get(pos).cloned())
+            state
+                .by_chunk
+                .iter()
+                .filter(|(pos, _)| terrain.contains_key(pos))
+                .map(|(_, group)| group.clone())
                 .collect()
         };
         let mobs = residents
@@ -259,7 +259,10 @@ impl Simulation {
         let ordinary = self.spawners_enabled();
         let mut trials = Vec::new();
         let mut keys = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !self.gameplay_editable(loaded) || loaded.writing.strong_count() != 0 {
                 continue;
             }
@@ -349,6 +352,9 @@ impl Simulation {
             if changed {
                 self.dirty.mark(key, loaded);
             }
+        }
+        if let Some(area) = area {
+            chunks.return_terrain(TerrainKind::Gameplay, area.terrain);
         }
         Ok(())
     }

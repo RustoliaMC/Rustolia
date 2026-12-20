@@ -38,10 +38,11 @@ impl Drop for ColumnScope<'_> {
 }
 
 impl TickWorld {
-    pub(crate) fn tick_columns(
+    pub(crate) fn tick_columns<T>(
         &self,
         owner: RegionId,
-        columns: impl ExactSizeIterator<Item = ChunkPos>,
+        columns: impl ExactSizeIterator<Item = (ChunkPos, T)>,
+        mut visit: impl FnMut(ChunkPos, T, FullChunkStatus, u64),
     ) -> Option<ColumnScope<'_>> {
         if columns.len() == 0 || !LEVEL.get().is_null() {
             return None;
@@ -50,10 +51,11 @@ impl TickWorld {
             ready.clear();
             ready.reserve(columns.len());
             let state = self.lock();
-            for pos in columns {
+            for (pos, value) in columns {
                 if state.world.regions.owner(pos) == Some(owner)
                     && let Some(column) = state.world.chunk_state(pos)
                 {
+                    visit(pos, value, column.status, column.tick_activation);
                     ready.insert(pos, column.into());
                 }
             }

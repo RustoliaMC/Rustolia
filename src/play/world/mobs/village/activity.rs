@@ -154,15 +154,11 @@ impl Village {
             return None;
         }
         let origin = mob.pose.chunk();
-        let bed = chunks
-            .iter()
-            .filter(|(key, loaded)| {
-                loaded.editable
-                    && !loaded.copied
-                    && key.x.abs_diff(origin.x) <= 1
-                    && key.z.abs_diff(origin.z) <= 1
-            })
-            .flat_map(|(_, loaded)| &loaded.village_sites.points)
+        let bed = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(origin.x + dx, origin.z + dz)))
+            .filter_map(|key| chunks.get(&key))
+            .filter(|loaded| loaded.editable && !loaded.copied)
+            .flat_map(|loaded| &loaded.village_sites.points)
             .filter(|site| site.kind.id == HOME && !site.occupied)
             .map(|site| (distance(mob.pose.pos, site.pos), site.pos))
             .filter(|(d, [x, y, z])| {

@@ -234,7 +234,8 @@ impl Stream {
     }
 
     pub(super) fn sent_batch(&mut self) {
-        self.pending = self.pending.saturating_add(1);
+        debug_assert!(self.pending < self.limit);
+        self.pending += 1;
     }
 
     #[cfg(test)]
@@ -324,7 +325,7 @@ impl Stream {
         let outer =
             |pos| load.covers(pos) && visible(center, pos, radius) && !world::visible(center, pos);
         for (p, _) in self.sent.extract_if(|p, _| !outer(*p)) {
-            // Promoted columns receive the authoritative snapshot immediately.
+            // Promoted columns stay installed while the core takes over delivery.
             if !world::visible(center, p) {
                 forget(conn, p, self.events.as_ref())?;
             }
@@ -389,10 +390,20 @@ impl Stream {
         Ok(())
     }
 
-    pub(super) fn tracking(&self, center: ChunkPos, radius: u8) -> world::TrackingView<'_> {
+    pub(super) fn promoted_revision(&self, pos: ChunkPos) -> Option<u64> {
+        self.sent.get(&pos).map(Stamp::block_revision)
+    }
+
+    pub(super) fn tracking<'a>(
+        &'a self,
+        center: ChunkPos,
+        radius: u8,
+        core: &'a HashMap<ChunkPos, u64>,
+    ) -> world::TrackingView<'a> {
         world::TrackingView {
             center,
             radius: i32::from(radius),
+            core: Some(core),
             sent: Some(&self.sent),
         }
     }
@@ -415,7 +426,7 @@ impl Stream {
         self.refill = true;
     }
 
-    fn batch_blocked(&mut self) -> bool {
+    pub(super) fn batch_blocked(&mut self) -> bool {
         if self.pending >= self.limit {
             let since = *self.blocked_since.get_or_insert_with(Instant::now);
             let elapsed = since.elapsed();
@@ -435,8 +446,8 @@ impl Stream {
                     elapsed.as_secs()
                 ));
             }
-            if elapsed >= Duration::from_secs(10) {
-                self.pending = self.pending.saturating_sub(1);
+            if elapsed >= Duration::from_secs(5) {
+                self.pending = self.limit.saturating_sub(2);
                 self.blocked_since = (self.pending >= self.limit).then(Instant::now);
                 crate::util_runtime::eventlog::log_error(&format!(
                     "[WARN] Recovering stalled chunk batch window (pending -> {}/{})",
@@ -854,12 +865,12 @@ impl Session<'_> {
 
     pub(super) fn tracking_view(&self) -> world::TrackingView<'_> {
         self.stream
-            .tracking(self.view.anchor(), self.send_distance())
+            .tracking(self.view.anchor(), self.send_distance(), &self.revisions)
     }
 
     pub(super) fn sent_chunk(&self, pos: ChunkPos) -> bool {
         self.send_distance() != 0
-            && (world::visible(self.view.anchor(), pos) || self.stream.contains(pos))
+            && (self.revisions.contains_key(&pos) || self.stream.contains(pos))
     }
 
     /// A plugin can suppress sending entirely by requesting zero. Keep
@@ -867,7 +878,7 @@ impl Session<'_> {
     pub(super) fn transition_send_distance(&mut self, radius: u8) -> io::Result<()> {
         if radius == 0 {
             self.stream.reset(self.conn, None)?;
-            for pos in self.lights.keys() {
+            for pos in self.revisions.keys() {
                 self.stream.forget(self.conn, *pos)?;
             }
             self.lights.clear();
@@ -920,6 +931,13 @@ impl Session<'_> {
             return Ok(());
         }
         self.stream.relocate(self.conn, &self.view, radius)?;
+        // Give deferred terrain under the player first use of a renewed slot.
+        if !self.core_refresh.is_empty() && !self.stream.batch_blocked() {
+            let core: Vec<_> = world::grid(self.view.anchor())
+                .filter_map(|pos| self.view.chunk(pos))
+                .collect();
+            self.refresh_core(&core)?;
+        }
         let tick = self.slot.tick();
         let mut stale = HashSet::new();
         for change in self.stream.collect_changes(self.world, tick) {
@@ -1098,22 +1116,20 @@ mod recovery_tests {
 
     #[test]
     fn stream_ack_stall_recovery_decays_pending() {
-        let mut stream = Stream {
-            pending: 2,
-            blocked_since: Instant::now().checked_sub(Duration::from_secs(11)),
-            ..Stream::default()
-        };
-        assert!(stream.batch_blocked());
-        assert_eq!(stream.pending, 1);
-        assert!(stream.blocked_since.is_some());
-        assert!(stream.batch_blocked());
-        assert_eq!(stream.pending, 1);
-
-        stream.blocked_since = Instant::now().checked_sub(Duration::from_secs(11));
-        assert!(!stream.batch_blocked());
-        assert_eq!(stream.pending, 0);
-        assert!(stream.blocked_since.is_none());
-        assert!(stream.last_stall_warn.is_none());
+        for (pending, limit, expected) in [(25, 10, 8), (2, 2, 0), (1, 1, 0)] {
+            let mut stream = Stream {
+                pending,
+                limit,
+                ..Stream::default()
+            };
+            assert!(stream.batch_blocked());
+            assert_eq!(stream.pending, pending);
+            stream.blocked_since = Instant::now().checked_sub(Duration::from_secs(5));
+            assert!(!stream.batch_blocked());
+            assert_eq!(stream.pending, expected);
+            assert!(stream.blocked_since.is_none());
+            assert!(stream.last_stall_warn.is_none());
+        }
     }
 }
 

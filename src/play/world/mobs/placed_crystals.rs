@@ -79,11 +79,14 @@ impl Simulation {
         let mut result = self.spike_crystals();
         result.retain(|c| chunks.contains_key(&c.pose.chunk()));
         let placed = self.placed_crystals.lock().unwrap();
-        if placed.by_id.len() <= chunks.len() {
+        if placed.by_chunk.len() <= chunks.len() {
             result.extend(
                 placed
-                    .entities()
-                    .filter(|c| chunks.contains_key(&c.pose.chunk()))
+                    .by_chunk
+                    .iter()
+                    .filter(|(key, _)| chunks.contains_key(key))
+                    .flat_map(|(_, ids)| ids)
+                    .filter_map(|id| placed.by_id.get(id))
                     .copied(),
             );
         } else {

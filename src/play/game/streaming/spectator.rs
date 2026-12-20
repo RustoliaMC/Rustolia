@@ -33,7 +33,8 @@ impl Session<'_> {
                 self.view.center = at;
                 self.view.sync_simulation(
                     self.world,
-                    self.slot.distances_for(self.world, false),
+                    self.slot
+                        .distances_for(self.world, self.delivery.auto_distance),
                     false,
                     &self.load_budget,
                 )?;

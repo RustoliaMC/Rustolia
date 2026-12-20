@@ -309,7 +309,10 @@ impl Simulation {
         }
         let now = self.clock.game_time();
         let mut due = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !available(self, loaded) {
                 continue;
             }

@@ -420,7 +420,7 @@ final class RustWorld {
             }
             case "spawnParticle" -> {
                 if (!live) throw new UnsupportedOperationException(method.toString());
-                ViewerEffects.spawnWorldParticle((World) proxy, viewerChanges, method, args);
+                ViewerEffects.spawnWorldParticle((World) proxy, viewerChanges, api, dimension, method, args);
                 yield null;
             }
             case "spawnEntity" -> {
@@ -1153,7 +1153,7 @@ final class RustWorld {
 
     private List<Entity> nearbyEntities(BoundingBox area, Predicate<? super Entity> filter) {
         var result = new ArrayList<Entity>();
-        for (var player : world.getPlayers()) {
+        for (var player : potentialViewers(area)) {
             BoundingBox body;
             try {
                 if (player.getWorld() != world) continue;
@@ -1163,12 +1163,33 @@ final class RustWorld {
             }
             if (area.overlaps(body) && (filter == null || filter.test(player))) result.add(player);
         }
-        for (var view : api.entityViews(dimension, 0)) {
-            if (!area.overlaps(entityBounds(view))) continue;
+        for (var view : api.entityViewsInBox(dimension, area.getMinX(), area.getMinY(), area.getMinZ(),
+                area.getMaxX(), area.getMaxY(), area.getMaxZ())) {
             var entity = entityHandle(view);
             if (filter == null || filter.test(entity)) result.add(entity);
         }
         return result;
+    }
+
+    private List<Player> potentialViewers(BoundingBox area) {
+        double x = area.getCenterX(), y = area.getCenterY(), z = area.getCenterZ();
+        // Include players whose feet are outside the box while their body overlaps it.
+        double dx = area.getWidthX() * 0.5 + 0.31;
+        double dy = area.getHeight() * 0.5 + 1.81;
+        double dz = area.getWidthZ() * 0.5 + 0.31;
+        double distanceSquared = dx * dx + dy * dy + dz * dz;
+        if (!Double.isFinite(distanceSquared) || !Double.isFinite(x)
+            || !Double.isFinite(y) || !Double.isFinite(z)) return world.getPlayers();
+        return playersById(api.nearbyPlayers(dimension, x, y, z, distanceSquared));
+    }
+
+    private static List<Player> playersById(int[] ids) {
+        if (ids.length == 0) return List.of();
+        var players = new ArrayList<Player>(ids.length);
+        for (var player : Bukkit.getOnlinePlayers()) {
+            if (Arrays.binarySearch(ids, player.getEntityId()) >= 0) players.add(player);
+        }
+        return players;
     }
 
     private static BoundingBox entityBounds(RustApiBridge.EntityView view) {
@@ -1854,22 +1875,9 @@ final class RustWorld {
     }
 
     private Entity[] chunkEntities(int x, int z) {
-        var entities = new ArrayList<Entity>();
-        for (var player : world.getPlayers()) {
-            Location at;
-            try {
-                at = player.getLocation();
-            } catch (IllegalStateException disconnected) {
-                continue;
-            }
-            if (at.getWorld() == world && (at.getBlockX() >> 4) == x && (at.getBlockZ() >> 4) == z) {
-                entities.add(player);
-            }
-        }
-        for (var view : api.entityViews(dimension, 0)) {
-            if (((int) Math.floor(view.x()) >> 4) == x && ((int) Math.floor(view.z()) >> 4) == z) {
-                entities.add(entityHandle(view));
-            }
+        var entities = new ArrayList<Entity>(playersById(api.playersInChunk(dimension, x, z)));
+        for (var view : api.entityViewsInChunk(dimension, x, z)) {
+            entities.add(entityHandle(view));
         }
         return entities.toArray(Entity[]::new);
     }

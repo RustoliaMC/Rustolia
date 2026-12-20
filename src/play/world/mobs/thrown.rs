@@ -386,9 +386,10 @@ impl Simulation {
             if shots.is_empty() {
                 return Ok(());
             }
-            chunks
-                .keys()
-                .filter_map(|pos| shots.get(pos).map(|v| (*pos, v.clone())))
+            shots
+                .iter()
+                .filter(|(key, _)| chunks.contains_key(key))
+                .map(|(&key, group)| (key, group.clone()))
                 .collect::<Vec<_>>()
         };
         if groups.is_empty() {

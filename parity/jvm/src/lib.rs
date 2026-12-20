@@ -256,6 +256,147 @@ pub extern "C" fn rustolia_plugin_api_entity_views(
     plugins::ffi(|| api_bridge::entities::entity_views(dimension, id, visit?))
 }
 
+/// Copy nearby player IDs and return the total number of matches.
+///
+/// # Safety
+/// When `max_out` is positive, `out_ids` must point to writable, aligned
+/// storage for at least `max_out` consecutive i32 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_plugin_api_nearby_players(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    max_distance_sq: f64,
+    out_ids: *mut i32,
+    max_out: i32,
+) -> i32 {
+    // SAFETY: The output buffer contract is the same for this helper.
+    unsafe {
+        write_player_ids(out_ids, max_out, || {
+            api_bridge::entities::nearby_players(dimension, [x, y, z], max_distance_sq)
+        })
+    }
+}
+
+/// Copy the player IDs in a resident column and return the total count.
+///
+/// # Safety
+/// When `max_out` is positive, `out_ids` must point to writable, aligned
+/// storage for at least `max_out` consecutive i32 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustolia_plugin_api_players_in_chunk(
+    dimension: i32,
+    cx: i32,
+    cz: i32,
+    out_ids: *mut i32,
+    max_out: i32,
+) -> i32 {
+    // SAFETY: The output buffer contract is the same for this helper.
+    unsafe {
+        write_player_ids(out_ids, max_out, || {
+            api_bridge::entities::players_in_chunk(dimension, cx, cz)
+        })
+    }
+}
+
+unsafe fn write_player_ids(
+    out_ids: *mut i32,
+    max_out: i32,
+    lookup: impl FnOnce() -> Option<Vec<i32>> + std::panic::UnwindSafe,
+) -> i32 {
+    plugins::ffi(|| {
+        let capacity = usize::try_from(max_out).ok()?;
+        if capacity != 0 && (out_ids.is_null() || !out_ids.is_aligned()) {
+            return None;
+        }
+        let ids = lookup()?;
+        let count = i32::try_from(ids.len()).ok()?;
+        let len = ids.len().min(capacity);
+        if len != 0 {
+            // SAFETY: The caller provides writable storage, separate from the owned Vec.
+            unsafe { std::ptr::copy_nonoverlapping(ids.as_ptr(), out_ids, len) };
+        }
+        Some(count)
+    })
+}
+
+#[cfg(test)]
+fn test_nearby_players(
+    dimension: i32,
+    [x, y, z]: [f64; 3],
+    max_distance_sq: f64,
+    output: &mut [i32],
+) -> i32 {
+    let (pointer, capacity) = if output.is_empty() {
+        (std::ptr::null_mut(), 0)
+    } else {
+        (output.as_mut_ptr(), i32::try_from(output.len()).unwrap())
+    };
+    // SAFETY: The slice is writable for the advertised capacity.
+    unsafe {
+        rustolia_plugin_api_nearby_players(dimension, x, y, z, max_distance_sq, pointer, capacity)
+    }
+}
+
+#[cfg(test)]
+mod player_id_ffi_tests {
+    #[test]
+    fn player_id_buffer_returns_total_without_writing_past_capacity() {
+        let mut output = [0; 3];
+        // SAFETY: The output array has three writable slots.
+        assert_eq!(
+            unsafe { crate::write_player_ids(output.as_mut_ptr(), 2, || Some(vec![3, 5, 7])) },
+            3
+        );
+        assert_eq!(output, [3, 5, 0]);
+        // SAFETY: No output space is needed for a count-only query.
+        assert_eq!(
+            unsafe { crate::write_player_ids(std::ptr::null_mut(), 0, || Some(vec![3])) },
+            1
+        );
+        // SAFETY: The output array has three writable slots.
+        assert_eq!(
+            unsafe { crate::write_player_ids(output.as_mut_ptr(), 3, || Some(Vec::new())) },
+            0
+        );
+        assert_eq!(output, [3, 5, 0]);
+    }
+}
+
+/// Stream entity views in one resident column. The visitor is synchronous.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_entity_views_in_chunk(
+    dimension: i32,
+    cx: i32,
+    cz: i32,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| api_bridge::entities::entity_views_in_chunk(dimension, cx, cz, visit?))
+}
+
+/// Stream overlapping resident entity views. The visitor is synchronous.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_entity_views_in_box(
+    dimension: i32,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64,
+    visit: Option<api_bridge::containers::VisitWord>,
+) -> i32 {
+    plugins::ffi(|| {
+        api_bridge::entities::entity_views_in_box(
+            dimension,
+            [min_x, min_y, min_z],
+            [max_x, max_y, max_z],
+            visit?,
+        )
+    })
+}
+
 /// Mutate entity metadata on its tick owner.
 /// SAFETY: this library owns this symbol and never retains the reader.
 #[unsafe(no_mangle)]

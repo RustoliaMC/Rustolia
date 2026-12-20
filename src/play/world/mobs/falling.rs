@@ -237,7 +237,9 @@ impl Simulation {
                 return Ok(());
             }
             chunks
-                .keys()
+                .entity_ticking_keys()
+                .iter()
+                .filter(|key| chunks.contains_key(key))
                 .filter_map(|key| falls.get(key).map(|group| (*key, group.clone())))
                 .collect::<Vec<_>>()
         };

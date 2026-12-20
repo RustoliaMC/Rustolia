@@ -343,9 +343,11 @@ impl Ground {
             if state.orbs.is_empty() {
                 return Ok(());
             }
-            let entries = chunks
-                .keys()
-                .filter_map(|p| state.orbs.get(p).map(|list| (*p, list.clone())))
+            let entries = state
+                .orbs
+                .iter()
+                .filter(|(key, _)| chunks.contains_key(key))
+                .map(|(&key, group)| (key, group.clone()))
                 .collect::<Vec<_>>();
             if entries.is_empty() {
                 return Ok(());

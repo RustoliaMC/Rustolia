@@ -243,7 +243,10 @@ impl Simulation {
         farming::frogspawn::contacts(sim, chunks, live, ground, self)?;
         sim.trident_contacts(chunks, live, ground, self)?;
         let mut work = Vec::new();
-        for (&key, loaded) in &mut *chunks {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if loaded
                 .circuit
                 .pistons

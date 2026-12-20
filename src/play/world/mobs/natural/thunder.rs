@@ -102,7 +102,10 @@ impl Simulation {
         caps: &[Cap],
     ) -> io::Result<()> {
         let mut attempts = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        for &key in chunks.entity_ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !loaded.editable
                 || loaded.copied
                 || loaded.writing.strong_count() != 0
@@ -112,7 +115,7 @@ impl Simulation {
             {
                 continue;
             }
-            if let Some(state) = live.chunk_state(key)
+            if let Some(state) = live.tick_readiness(key)
                 && state.status == FullChunkStatus::EntityTicking
                 && live.owns(key)
                 && due(&mut loaded.lightning_tick)?
@@ -126,18 +129,23 @@ impl Simulation {
         attempts.sort_unstable();
         // Never force or read foreign chunks for attraction. Ordinary ticks
         // with no due strike haven't cloned terrain or inspected any palette.
-        let terrain: Terrain = chunks
-            .iter()
-            .filter(|&(&key, loaded)| {
-                loaded.editable
-                    && !loaded.copied
-                    && attempts.iter().any(|(_, center)| {
-                        center.x.abs_diff(key.x) <= 8 && center.z.abs_diff(key.z) <= 8
-                    })
-                    && live.owns(key)
-            })
-            .map(|(&key, loaded)| (key, loaded.chunk.read().unwrap().clone()))
-            .collect();
+        let mut terrain = Terrain::new();
+        for &(_, center) in &attempts {
+            for x in center.x - 8..=center.x + 8 {
+                for z in center.z - 8..=center.z + 8 {
+                    let key = ChunkPos::new(x, z);
+                    if let Some(loaded) = chunks.get(&key)
+                        && loaded.editable
+                        && !loaded.copied
+                        && live.owns(key)
+                    {
+                        terrain
+                            .entry(key)
+                            .or_insert_with(|| loaded.chunk.read().unwrap().clone());
+                    }
+                }
+            }
+        }
         let rods = rods(self, &terrain)?;
         for (_, key) in attempts {
             let Some(chunk) = terrain.get(&key) else {

@@ -24,6 +24,48 @@ use habitat::{Charge, Habitat};
 
 type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
 
+// Attempts are clamped to the source column. The 14-block light search,
+// zoomed biomes and entity collision checks fit within its eight neighbors.
+fn spawn_terrain(
+    chunks: &Chunks,
+    ticking: &[(u64, ChunkPos)],
+    charges: impl Iterator<Item = ChunkPos>,
+) -> Terrain {
+    let mut terrain = Terrain::new();
+    let halo = ticking.iter().flat_map(|&(_, key)| {
+        (-1..=1).flat_map(move |dx| (-1..=1).map(move |dz| ChunkPos::new(key.x + dx, key.z + dz)))
+    });
+    for key in halo.chain(charges) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = terrain.entry(key)
+            && let Some(loaded) = chunks.get(&key)
+            && loaded.editable
+            && !loaded.copied
+        {
+            entry.insert(loaded.chunk.read().unwrap().clone());
+        }
+    }
+    terrain
+}
+
+#[test]
+fn spawn_terrain_only_snapshots_ticking_halo_and_charge_columns() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let center = ChunkPos::new(-2, 0);
+    let (_view, _) = world.watch(center)?;
+    world.call(center, move |chunks| {
+        let charge = ChunkPos::new(-4, 0);
+        let terrain = spawn_terrain(chunks, &[(1, center)], [charge].into_iter());
+        assert_eq!(terrain.len(), 10);
+        assert!(terrain.contains_key(&charge));
+        assert!(terrain.contains_key(&ChunkPos::new(-3, -1)));
+        assert!(!terrain.contains_key(&ChunkPos::new(0, 0)));
+        assert!(spawn_terrain(chunks, &[], std::iter::empty()).is_empty());
+    })?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
 fn nearest(players: &[Target], [x, y, z]: [f64; 3]) -> Option<f64> {
     players
         .iter()
@@ -392,8 +434,10 @@ impl Simulation {
         }
         spawn_map.build();
         let mut ticking: Vec<_> = chunks
+            .entity_ticking_keys()
             .iter()
-            .filter_map(|(&key, loaded)| {
+            .filter_map(|&key| {
+                let loaded = chunks.get(&key)?;
                 if !spawn_map.contains(key)
                     || !live.owns(key)
                     || !loaded.editable
@@ -422,19 +466,26 @@ impl Simulation {
                 .filter(|mob| mob.health > 0.)
                 .map(|mob| mob.body(mob.pose.pos)),
         );
+        let charge_columns = groups
+            .iter()
+            .filter(|_| self.dimension == BuiltinDimension::Nether)
+            .flat_map(|(_, group)| group.iter())
+            .filter(|mob| counts_toward_cap(mob))
+            .flat_map(|mob| {
+                let [x, _, z] = self
+                    .biomes
+                    .zoomed_cell(mob.pose.pos.map(|n| n.floor() as i32));
+                [mob.pose.chunk(), ChunkPos::new(x >> 4, z >> 4)]
+            });
+        let terrain = spawn_terrain(chunks, &ticking, charge_columns);
         {
             let boats = self.boats.lock().unwrap();
-            for key in chunks.keys() {
+            for key in terrain.keys() {
                 if let Some(group) = boats.get(key) {
                     bodies.extend(group.iter().map(Boat::body));
                 }
             }
         }
-        let terrain = chunks
-            .iter()
-            .filter(|(_, c)| c.editable && !c.copied)
-            .map(|(&key, c)| (key, c.chunk.read().unwrap().clone()))
-            .collect();
         let mut charges = Vec::new();
         if self.dimension == BuiltinDimension::Nether {
             for mob in groups

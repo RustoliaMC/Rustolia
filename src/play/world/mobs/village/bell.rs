@@ -120,6 +120,7 @@ impl Simulation {
         if !rings.iter().any(|&(p, _)| p == pos) {
             rings.push((pos, now));
         }
+        chunks.terrain.lock().unwrap().sites.insert(key(pos));
         if let Some(holder) = self.circuit.upgrade()
             && let Some(power) = holder.get()
         {

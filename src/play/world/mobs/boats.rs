@@ -385,23 +385,22 @@ impl Simulation {
             if boats.is_empty() {
                 return Ok(());
             }
-            chunks
-                .keys()
-                .filter(|key| live.owns(**key))
-                .filter_map(|key| boats.get(key).map(|group| (*key, group.clone())))
+            boats
+                .iter()
+                .filter(|(key, _)| chunks.contains_key(key) && live.owns(**key))
+                .map(|(&key, group)| (key, group.clone()))
                 .collect::<HashMap<_, _>>()
         };
         if groups.is_empty() {
             return Ok(());
         }
-        let terrain = if ground.in_place_java {
-            chunks
-                .iter()
-                .filter(|(key, loaded)| {
-                    live.owns(**key) && loaded.editable && ground.writable_entities(**key)
-                })
-                .map(|(&key, loaded)| (key, loaded.chunk.read().unwrap().clone()))
-                .collect()
+        // The resident map has the same write policy on native and
+        // mounted levels. Donor copies additionally restrict vehicle motion.
+        let shared = ground.in_place_java || !groups.keys().any(|key| chunks[key].copied);
+        let terrain = if shared {
+            chunks.take_terrain(TerrainKind::Residents, |key, loaded| {
+                loaded.editable && ground.writable_entities(key)
+            })
         } else {
             terrain(self, chunks, live)
         };
@@ -500,7 +499,11 @@ impl Simulation {
         }
         let (cauldrons, feedback, contacts) = exposure.publish();
         drop(_rewards);
-        drop(terrain);
+        if shared {
+            chunks.return_terrain(TerrainKind::Residents, terrain);
+        } else {
+            drop(terrain);
+        }
         for event in feedback {
             event.send(self, chunks);
         }

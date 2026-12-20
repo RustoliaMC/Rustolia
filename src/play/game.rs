@@ -743,7 +743,8 @@ impl<'a> Session<'a> {
         next.center = center;
         next.sync_simulation(
             self.world,
-            self.slot.distances_for(self.world, false),
+            self.slot
+                .distances_for(self.world, self.delivery.auto_distance),
             self.slot.can_generate(self.world),
             &self.load_budget,
         )?;
@@ -763,6 +764,13 @@ impl<'a> Session<'a> {
             self.lights.remove(&old);
             self.revisions.remove(&old);
             self.core_refresh.remove(&old);
+        }
+        // A promoted outer column remains visible to the client even if
+        // its authoritative core replacement has to wait for an ACK.
+        for pos in world::grid(anchor) {
+            if let Some(revision) = self.stream.promoted_revision(pos) {
+                self.revisions.insert(pos, revision);
+            }
         }
         self.stream.relocate(self.conn, &next, radius)?;
         self.view = next;
@@ -2247,7 +2255,8 @@ impl<'a> Session<'a> {
             // overlapping simulation chunks keep their queues and clocks.
             view.sync_simulation(
                 destination,
-                self.slot.distances_for(destination, false),
+                self.slot
+                    .distances_for(destination, self.delivery.auto_distance),
                 self.slot.can_generate(destination),
                 &self.load_budget,
             )?;

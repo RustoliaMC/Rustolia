@@ -502,6 +502,36 @@ impl Mob {
 }
 
 impl Simulation {
+    pub(super) fn entity_counts(&self, counts: &mut HashMap<ChunkPos, usize>) {
+        for (&pos, group) in &self.state.lock().unwrap().by_chunk {
+            *counts.entry(pos).or_default() += group.iter().filter(|mob| mob.health > 0.).count();
+        }
+        // Take only one store lock at a time. Each group represents live
+        // entities, independent of the number of viewers tracking them.
+        macro_rules! count_groups {
+            ($($field:ident),*) => {$(
+                for (&pos, group) in self.$field.lock().unwrap().iter() {
+                    *counts.entry(pos).or_default() += group.len();
+                }
+            )*};
+        }
+        count_groups!(
+            boats, stands, displays, shots, clouds, bullets, eyes, falls, tnt
+        );
+        for frame in self.frames.lock().unwrap().values().flatten() {
+            *counts.entry(frame.pose().chunk()).or_default() += 1;
+        }
+        for painting in self.paintings.lock().unwrap().values() {
+            *counts.entry(painting.pose.chunk()).or_default() += 1;
+        }
+        for cushion in self.cushions.lock().unwrap().values() {
+            *counts.entry(cushion.pose.chunk()).or_default() += 1;
+        }
+        for crystal in self.placed_crystals.lock().unwrap().entities() {
+            *counts.entry(crystal.pose.chunk()).or_default() += 1;
+        }
+    }
+
     fn gameplay_editable(&self, loaded: &Loaded) -> bool {
         loaded.editable && (!loaded.copied || self.in_place_java)
     }
@@ -555,20 +585,22 @@ impl Simulation {
         listeners: &mut Vec<ChunkPos>,
     ) -> Vec<Arc<Vec<Mob>>> {
         let state = self.state.lock().unwrap();
-        for key in chunks.keys() {
-            if state.by_chunk.get(key).is_some_and(|group| {
-                group
+        for (key, group) in &state.by_chunk {
+            if chunks.contains_key(key)
+                && group
                     .iter()
                     .any(|mob| mob.health > 0. && mob.kind.id() == "minecraft:warden")
-            }) {
+            {
                 listeners.push(*key);
             }
         }
         if listeners.is_empty() && self.game_events.is_none() {
             return Vec::new();
         }
-        let mut groups: Vec<_> = chunks
+        let mut groups: Vec<_> = state
+            .by_chunk
             .keys()
+            .filter(|key| chunks.contains_key(key))
             .filter(|key| {
                 self.game_events.is_some()
                     || listeners
@@ -1292,9 +1324,11 @@ impl Simulation {
             if state.by_chunk.is_empty() {
                 return Ok(());
             }
-            chunks
-                .keys()
-                .filter_map(|key| state.by_chunk.get(key).map(|v| (*key, v.clone())))
+            state
+                .by_chunk
+                .iter()
+                .filter(|(key, _)| chunks.contains_key(key))
+                .map(|(&key, group)| (key, group.clone()))
                 .collect::<Vec<_>>()
         };
         if groups.is_empty() {
@@ -1312,11 +1346,9 @@ impl Simulation {
         let mut wither_actions = Vec::new();
         // Ghast flight can probe destinations more than two columns away.
         // Capture the published Arc handles for the full loaded area.
-        let terrain: HashMap<_, _> = chunks
-            .iter()
-            .filter(|(pos, loaded)| loaded.editable && ground.writable_entities(**pos))
-            .map(|(&pos, loaded)| (pos, loaded.chunk.read().unwrap().clone()))
-            .collect();
+        let terrain = chunks.take_terrain(TerrainKind::Residents, |pos, loaded| {
+            loaded.editable && ground.writable_entities(pos)
+        });
         let mut climate = self.climate().with_neighbors(&terrain);
         climate.eye_light = std::mem::take(&mut chunks.eye_light);
         // Navigation, travel and collision repeatedly probe the same small
@@ -2790,6 +2822,7 @@ impl Simulation {
                 self.players.mob_strike(strike);
             }
         }
+        chunks.return_terrain(TerrainKind::Residents, terrain);
         Ok(())
     }
 
@@ -3970,4 +4003,60 @@ impl World {
             Ok(id)
         })?
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn health_region_entities_include_simulated_mobs_and_ground() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let center = ChunkPos::new(0, 0);
+    let (_view, _) = world.watch(center)?;
+    let live = world.live.clone();
+    let residents = world.mobs.clone();
+    let items = world.ground.clone();
+    world.call(center, move |chunks| -> io::Result<()> {
+        let owner = live.owner(center).unwrap();
+        let count = || {
+            live.spark_snapshot()
+                .unwrap()
+                .world
+                .regions
+                .into_iter()
+                .find(|r| r.id == owner)
+                .unwrap()
+                .tracked_entities
+        };
+        let before = count();
+        let sim = residents.get().unwrap();
+        let pos = [4., 70., 4.];
+        let mob = sim.spawn(Kind::Cow, pos, true)?;
+        let mut dead = sim.spawn(Kind::Cow, pos, true)?;
+        dead.health = 0.;
+        sim.state.lock().unwrap().insert(mob);
+        sim.state.lock().unwrap().insert(dead);
+        let ground = items.get().unwrap();
+        ground.publish_trade_orbs(ground.trade_orbs(chunks, pos, &[1, 2], [1; 16], [2; 16])?);
+        assert_eq!(count(), before + 3);
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

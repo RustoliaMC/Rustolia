@@ -100,7 +100,10 @@ fn tinted(
 ) -> io::Result<()> {
     let bounds = sim.dimension.build_range();
     let mut due = Vec::new();
-    for (&key, loaded) in chunks.iter_mut() {
+    for &key in chunks.ticking_keys().iter() {
+        let Some(loaded) = chunks.visible.get_mut(&key) else {
+            continue;
+        };
         if !live.owns(key)
             || !loaded.editable
             || !power.allows_chunk(loaded)

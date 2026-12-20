@@ -201,7 +201,10 @@ pub(super) fn tick(
 ) -> io::Result<()> {
     let mut events = Vec::new();
     let mut eggs = Vec::new();
-    for (&key, loaded) in chunks.iter_mut() {
+    for &key in chunks.ticking_keys().iter() {
+        let Some(loaded) = chunks.visible.get_mut(&key) else {
+            continue;
+        };
         if !live.owns(key)
             || !loaded.editable
             || (loaded.copied && !ground.in_place_java)

@@ -20,6 +20,10 @@ pub(in crate::play::world::farming) struct Updates {
 }
 
 impl Updates {
+    pub(in crate::play::world::farming) fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub(in crate::play::world::farming) fn prepared(
         &mut self,
         request: Option<(u64, u8)>,
@@ -120,9 +124,9 @@ pub(in crate::play::world::farming) fn flush(
     power: &circuit::Simulation,
 ) -> io::Result<Vec<Pos>> {
     let mut pending = Vec::new();
-    for loaded in chunks.values_mut() {
+    chunks.visit_pending(|loaded| {
         pending.append(&mut loaded.farm.timers.pending);
-    }
+    });
     pending.sort_unstable_by_key(|request| request.0);
     let mut checks = Vec::new();
     for (order, pos, request) in pending {

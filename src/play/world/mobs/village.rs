@@ -94,7 +94,7 @@ fn reservations(chunks: &Chunks, groups: &[Group]) -> HashMap<Pos, i32> {
     let mut used = memory_tickets(groups.iter().flat_map(|(_, group)| group.iter()));
     // A saved ticket may correspond to the memory just counted. Never
     // debit both the external record and its loaded villager twice.
-    for loaded in chunks.values().filter(|l| !l.village_claims.is_empty()) {
+    for loaded in chunks.claims.iter().filter_map(|key| chunks.get(key)) {
         let data = loaded.chunk.read().unwrap();
         for claim in &loaded.village_claims {
             let [x, y, z] = claim.pos;
@@ -111,12 +111,14 @@ fn reservations(chunks: &Chunks, groups: &[Group]) -> HashMap<Pos, i32> {
 /// unclaimed bell. Resolve only columns on this owner.
 pub(super) fn meeting(chunks: &mut Chunks, origin: Pos) -> Option<Pos> {
     let mut best = None;
-    for (cell, loaded) in chunks.iter_mut() {
-        if !loaded.editable
-            || loaded.copied
-            || cell.x.abs_diff(origin[0] >> 4) > 3
-            || cell.z.abs_diff(origin[2] >> 4) > 3
-        {
+    let center = key(origin);
+    for cell in
+        (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| ChunkPos::new(center.x + dx, center.z + dz)))
+    {
+        let Some(loaded) = chunks.get_mut(&cell) else {
+            continue;
+        };
+        if !loaded.editable || loaded.copied {
             continue;
         }
         loaded.village_sites.refresh(&loaded.chunk);
@@ -143,9 +145,11 @@ pub(super) fn meeting(chunks: &mut Chunks, origin: Pos) -> Option<Pos> {
 fn occupied(sim: &Simulation, chunks: &Chunks, point: Pos) -> Vec<(Pos, PoiType)> {
     let groups: Vec<_> = {
         let state = sim.state.lock().unwrap();
-        chunks
-            .keys()
-            .filter_map(|&key| Some((key, state.by_chunk.get(&key)?.clone())))
+        state
+            .by_chunk
+            .iter()
+            .filter(|(key, _)| chunks.contains_key(key))
+            .map(|(&key, group)| (key, group.clone()))
             .collect()
     };
     let mut sites = Vec::new();
@@ -275,7 +279,15 @@ impl Village {
         }
         let now = sim.clock.game_time();
         let mut rings = Vec::new();
-        for loaded in chunks.values_mut().filter(|l| l.editable && !l.copied) {
+        let changed = std::mem::take(&mut chunks.terrain.lock().unwrap().sites);
+        for key in changed {
+            let Some(loaded) = chunks
+                .visible
+                .get_mut(&key)
+                .filter(|l| l.editable && !l.copied)
+            else {
+                continue;
+            };
             loaded.village_sites.refresh(&loaded.chunk);
             // No historical rings for newly loaded villagers.
             rings.extend(

@@ -31,8 +31,10 @@ pub(super) fn active_chunks(
     live: &TickWorld,
 ) -> HashSet<ChunkPos> {
     chunks
+        .entity_ticking_keys()
         .iter()
-        .filter_map(|(&key, chunk)| {
+        .filter_map(|&key| {
+            let chunk = chunks.get(&key)?;
             (sim.gameplay_editable(chunk)
                 && live.owns(key)
                 && live

@@ -65,6 +65,7 @@ impl View {
 pub(in crate::play) struct TrackingView<'a> {
     pub center: ChunkPos,
     pub radius: i32,
+    pub core: Option<&'a HashMap<ChunkPos, u64>>,
     pub sent: Option<&'a HashMap<ChunkPos, Stamp>>,
 }
 
@@ -73,6 +74,7 @@ impl From<ChunkPos> for TrackingView<'_> {
         Self {
             center,
             radius: i32::from(VIEW_RADIUS),
+            core: None,
             sent: None,
         }
     }
@@ -80,7 +82,9 @@ impl From<ChunkPos> for TrackingView<'_> {
 
 impl TrackingView<'_> {
     pub fn visible(self, pos: ChunkPos) -> bool {
-        self.radius > 0 && super::visible(self.center, pos)
+        self.radius > 0
+            && super::visible(self.center, pos)
+            && self.core.is_none_or(|core| core.contains_key(&pos))
             || self.sent.is_some_and(|sent| sent.contains_key(&pos))
     }
 
@@ -778,6 +782,10 @@ pub(in crate::play) struct Stamp {
 }
 
 impl Stamp {
+    pub(in crate::play) fn block_revision(&self) -> u64 {
+        self.block_revision
+    }
+
     pub(in crate::play) fn retained_core(view: &View, pos: ChunkPos, block_revision: u64) -> Self {
         Self {
             core: Some(Arc::downgrade(&view.window.visible[&pos])),

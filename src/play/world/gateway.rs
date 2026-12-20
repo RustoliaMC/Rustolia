@@ -32,6 +32,10 @@ impl Clocks {
         self.current = false;
     }
 
+    pub(super) fn needs_tick(&self) -> bool {
+        !self.current || self.active()
+    }
+
     pub(super) fn active(&self) -> bool {
         !self.clocks.is_empty()
     }

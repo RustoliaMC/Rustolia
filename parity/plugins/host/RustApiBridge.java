@@ -74,7 +74,7 @@ final class RustApiBridge {
     private final MethodHandle pdcRead, pdcWrite, tileRead, tileWrite;
 
     private final MethodHandle containerRead, containerWrite, receiveContainer;
-    private final MethodHandle entityViews, receiveEntity, editEntity;
+    private final MethodHandle entityViews, entityViewsInChunk, entityViewsInBox, nearbyPlayers, playersInChunk, editEntity;
     private static final FunctionDescriptor CHUNK_TICKET_ROW =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private final MethodHandle unloadCheck, unloadWorld, chunkTicket, chunkForce, chunkTicketRows, receiveChunkTicket;
@@ -87,6 +87,12 @@ final class RustApiBridge {
     private final MethodHandle worldChunkLoaded, entityCheckOwner, teleportEntity, mobEquipmentRead, mobEquipmentWrite;
     private static final FunctionDescriptor CONTAINER_WORD =
         FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
+    private static final ThreadLocal<EntityViewDispatcher> ENTITY_VIEW_DISPATCH =
+        ThreadLocal.withInitial(EntityViewDispatcher::new);
+    private static final MemorySegment RECEIVE_ENTITY_STUB = createEntityVisitor();
+    private static final int[] NO_PLAYERS = new int[0];
+    private static final ThreadLocal<MemorySegment> PLAYER_IDS = ThreadLocal.withInitial(() ->
+        Arena.ofAuto().allocate(JAVA_INT, 64));
     private static final FunctionDescriptor MENU_WORD = FunctionDescriptor.of(JAVA_LONG, JAVA_INT);
     private static final FunctionDescriptor RECEIVE_EFFECT = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_INT);
     private static final FunctionDescriptor DECIDE_EFFECT = FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT);
@@ -194,6 +200,16 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_INT));
         entityViews = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        entityViewsInChunk = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views_in_chunk"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
+        entityViewsInBox = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_entity_views_in_box"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, ADDRESS));
+        nearbyPlayers = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_nearby_players"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE,
+                ADDRESS, JAVA_INT));
+        playersInChunk = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_players_in_chunk"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
         editEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_edit_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
         spawnEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_entity"),
@@ -261,7 +277,6 @@ final class RustApiBridge {
         menuWord = lookup.findStatic(RustApiBridge.class, "menuWord", MENU_WORD.toMethodType()
             .insertParameterTypes(0, byte[].class));
         receiveAdmission = lookup.findVirtual(AdmissionRows.class, "receive", CONTAINER_WORD.toMethodType());
-        receiveEntity = lookup.findVirtual(EntityViews.class, "receive", CONTAINER_WORD.toMethodType());
         receiveContainer = lookup.findVirtual(ContainerBytes.class, "receive", CONTAINER_WORD.toMethodType());
         readDescriptor = lookup.findVirtual(PreflightCallbacks.class, "read", READ_DESCRIPTOR.toMethodType());
         visit = lookup.findVirtual(PreflightCallbacks.class, "visit", VISIT.toMethodType());
@@ -961,17 +976,85 @@ final class RustApiBridge {
         }
     }
 
+    private static MemorySegment createEntityVisitor() {
+        try {
+            var receive = MethodHandles.lookup().findStatic(RustApiBridge.class, "receiveEntity",
+                CONTAINER_WORD.toMethodType());
+            return Linker.nativeLinker().upcallStub(receive, CONTAINER_WORD, Arena.global());
+        } catch (ReflectiveOperationException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
+
+    private static void receiveEntity(int length, int offset, long word) {
+        ENTITY_VIEW_DISPATCH.get().active.receive(length, offset, word);
+    }
+
     List<EntityView> entityViews(int dimension, int id) {
+        return readEntityViews(visit -> (int) entityViews.invokeExact(dimension, id, visit));
+    }
+
+    List<EntityView> entityViewsInChunk(int dimension, int x, int z) {
+        return readEntityViews(visit -> (int) entityViewsInChunk.invokeExact(dimension, x, z, visit));
+    }
+
+    List<EntityView> entityViewsInBox(int dimension, double minX, double minY, double minZ,
+                                      double maxX, double maxY, double maxZ) {
+        return readEntityViews(visit ->
+            (int) entityViewsInBox.invokeExact(dimension, minX, minY, minZ, maxX, maxY, maxZ, visit));
+    }
+
+    @FunctionalInterface
+    private interface EntityLookup {
+        int read(MemorySegment visit) throws Throwable;
+    }
+
+    private static final class EntityViewDispatcher {
+        EntityViews active;
+    }
+
+    private static List<EntityView> readEntityViews(EntityLookup lookup) {
         var receiver = new EntityViews();
-        try (var arena = Arena.ofConfined()) {
-            var visit = linker.upcallStub(receiveEntity.bindTo(receiver), CONTAINER_WORD, arena);
-            int count = (int) entityViews.invokeExact(dimension, id, visit);
+        var dispatcher = ENTITY_VIEW_DISPATCH.get();
+        var previous = dispatcher.active;
+        dispatcher.active = receiver;
+        try {
+            int count = lookup.read(RECEIVE_ENTITY_STUB);
             if (receiver.failure != null) throw receiver.failure;
             if (count == -1) return List.of();
             if (count != receiver.views.size()) throw new IllegalStateException("Invalid entity view count");
-            return receiver.views;
+            return count == 0 ? List.of() : receiver.views;
         } catch (Throwable error) {
             throw new IllegalStateException("Rust entity lookup failed", error);
+        } finally {
+            dispatcher.active = previous;
+        }
+    }
+
+    int[] nearbyPlayers(int dimension, double x, double y, double z, double maxDistanceSquared) {
+        return readPlayerIds(dimension, x, y, z, maxDistanceSquared, false, 0, 0);
+    }
+
+    int[] playersInChunk(int dimension, int x, int z) {
+        return readPlayerIds(dimension, 0, 0, 0, 0, true, x, z);
+    }
+
+    private int[] readPlayerIds(int dimension, double x, double y, double z, double maxDistanceSquared,
+                                boolean inChunk, int cx, int cz) {
+        var ids = PLAYER_IDS.get();
+        try {
+            while (true) {
+                int capacity = (int) (ids.byteSize() / JAVA_INT.byteSize());
+                int count = inChunk
+                    ? (int) playersInChunk.invokeExact(dimension, cx, cz, ids, capacity)
+                    : (int) nearbyPlayers.invokeExact(dimension, x, y, z, maxDistanceSquared, ids, capacity);
+                if (count <= 0) return NO_PLAYERS;
+                if (count <= capacity) return ids.asSlice(0, count * JAVA_INT.byteSize()).toArray(JAVA_INT);
+                ids = Arena.ofAuto().allocate(JAVA_INT, count);
+                PLAYER_IDS.set(ids);
+            }
+        } catch (Throwable error) {
+            throw new IllegalStateException("Rust player lookup failed", error);
         }
     }
 

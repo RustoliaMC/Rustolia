@@ -154,7 +154,9 @@ impl Simulation {
                 return Ok(());
             }
             chunks
-                .keys()
+                .entity_ticking_keys()
+                .iter()
+                .filter(|key| chunks.contains_key(key))
                 .filter_map(|&key| {
                     let group = shots.get(&key)?;
                     (live.owns(key)

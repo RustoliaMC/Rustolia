@@ -206,6 +206,10 @@ pub(super) struct Queue {
 }
 
 impl Queue {
+    pub(super) fn needs_clock(&self) -> bool {
+        !self.ticks.is_empty() || self.registration.is_some()
+    }
+
     fn schedule(&mut self, tick: FluidTick, counter: &AtomicI64) -> bool {
         let order = counter.fetch_add(1, Ordering::Relaxed);
         if !self.ticks.schedule_ordered(self.now, tick, order) {
@@ -541,7 +545,10 @@ impl Simulation {
         let mut inactive = Vec::new();
         let mut activations = Vec::new();
         let mut writing = Vec::new();
-        for (key, loaded, visible) in chunks.clocks() {
+        let clocks = chunks.clocks();
+        for &key in clocks.iter().chain(&chunks.dormant_keys()) {
+            let visible = chunks.contains_key(&key);
+            let loaded = chunks.clock(key);
             if loaded.writing.strong_count() != 0 {
                 // Unpack in promotion order. The writable filter below
                 // still protects this column's clock, dispatch and NBT.

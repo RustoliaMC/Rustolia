@@ -171,6 +171,16 @@ pub(super) fn spawning(world: crate::level::BuiltinDimension, id: i32) -> Option
 }
 
 impl Ground {
+    pub(super) fn entity_counts(&self, counts: &mut HashMap<ChunkPos, usize>) {
+        let state = self.state.lock().unwrap();
+        for (&pos, items) in &state.items {
+            *counts.entry(pos).or_default() += items.len();
+        }
+        for (&pos, orbs) in &state.orbs {
+            *counts.entry(pos).or_default() += orbs.len();
+        }
+    }
+
     fn actor(&self, id: i32) -> GameplayActor {
         GameplayActor {
             world: self.dimension,
@@ -482,9 +492,11 @@ impl Ground {
             if state.items.is_empty() {
                 return Ok(());
             }
-            chunks
-                .keys()
-                .filter_map(|p| state.items.get(p).map(|items| (*p, items.clone())))
+            state
+                .items
+                .iter()
+                .filter(|(key, _)| chunks.contains_key(key))
+                .map(|(&key, group)| (key, group.clone()))
                 .collect::<Vec<_>>()
         };
         if entries.is_empty() {

@@ -77,6 +77,7 @@ impl ViewLights {
         }) {
             return entry.batch.clone();
         }
+        recent.retain(|entry| entry.inputs.iter().all(|input| input.strong_count() != 0));
         if recent.len() == MAX_PLAYERS {
             recent.pop_front();
         }
@@ -231,7 +232,9 @@ impl Session<'_> {
     }
 
     pub(super) fn refresh_core(&mut self, chunks: &[Arc<ChunkData>]) -> io::Result<()> {
-        if self.core_retry_at.is_some_and(|next| Instant::now() < next) {
+        if self.stream.batch_blocked()
+            || self.core_retry_at.is_some_and(|next| Instant::now() < next)
+        {
             return Ok(());
         }
         self.relight_view(chunks, true)?;
@@ -277,6 +280,7 @@ impl Session<'_> {
             .collect();
         let edge: Vec<_> = core
             .iter()
+            .filter(|c| self.lights.contains_key(&c.pos()))
             .filter(|c| changed.iter().any(|&other| adjacent(c.pos(), other)))
             .cloned()
             .collect();
@@ -294,6 +298,30 @@ impl Session<'_> {
         inputs: &[Arc<ChunkData>],
         refresh: bool,
     ) -> io::Result<()> {
+        // Movement can outrun ACKs. Queue positions, never prepared frames,
+        // so a later flush uses the latest view and discards departed columns.
+        let known;
+        let chunks = if self.stream.batch_blocked() {
+            known = chunks
+                .iter()
+                .filter(|chunk| {
+                    let pos = chunk.pos();
+                    if !self.lights.contains_key(&pos) {
+                        self.core_refresh.insert(pos);
+                        false
+                    } else {
+                        !refresh || !self.core_refresh.contains(&pos)
+                    }
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            &known[..]
+        } else {
+            chunks
+        };
+        if chunks.is_empty() {
+            return Ok(());
+        }
         let prepared = match self.prepare_lights(chunks, inputs, refresh) {
             Ok(prepared) => prepared,
             Err(error) if refresh => {
@@ -478,6 +506,48 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot for world clocks"]
+    fn send_lights_defers_refresh_and_movement_until_ack() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let settings = PlaySettings::default();
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "AckProbe".into(),
+            id: [2; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let center = world.spawn().chunk();
+        let (view, chunks) = world.watch_player(&slot, center, None)?;
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        session.send_join_terrain(&chunks)?;
+        assert!(session.stream.batch_blocked());
+        session.core_refresh.insert(center);
+        session.send_lights(&chunks, &chunks, true)?;
+        assert!(session.core_refresh.contains(&center));
+        for dx in 1..=2 {
+            session.recenter(ChunkPos::new(center.x + dx, center.z))?;
+        }
+        let edge = ChunkPos::new(center.x + 4, center.z);
+        assert!(!session.tracking_view().visible(edge));
+        assert!(session.core_refresh.contains(&edge));
+        assert!(session.core_retry_at.is_none());
+        session.stream.acknowledged(10.);
+        session.flush()?;
+        assert!(session.core_refresh.is_empty());
+        assert!(session.tracking_view().visible(edge));
+        assert_eq!(session.revisions.len(), 25);
+        drop(session);
+        drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the vanilla registry snapshot for world clocks"]
@@ -750,7 +820,10 @@ mod tests {
         assert!(!Arc::ptr_eq(&original, &next));
         chunks[0] = Arc::new((*chunks[0]).clone());
         assert!(!Arc::ptr_eq(&next, &cache.batch(&chunks)));
+        assert_eq!(cache.0.lock().unwrap().len(), 1);
+        let mut live = Vec::new();
         for _ in 0..MAX_PLAYERS {
+            live.push(chunks[0].clone());
             chunks[0] = Arc::new((*chunks[0]).clone());
             cache.batch(&chunks);
         }

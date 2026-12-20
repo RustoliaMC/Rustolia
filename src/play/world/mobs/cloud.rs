@@ -261,7 +261,9 @@ impl Simulation {
                 return Ok(());
             }
             chunks
-                .keys()
+                .entity_ticking_keys()
+                .iter()
+                .filter(|key| chunks.contains_key(key))
                 .filter_map(|pos| clouds.get(pos).map(|g| (*pos, g.clone())))
                 .collect::<Vec<_>>()
         };

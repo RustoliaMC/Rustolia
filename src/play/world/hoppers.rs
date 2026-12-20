@@ -120,7 +120,10 @@ impl<'a> Context<'a> {
         simulation: Option<&mobs::Simulation>,
     ) -> io::Result<()> {
         let mut work = Vec::new();
-        for (&key, loaded) in &mut *chunks {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !available_in_world(loaded, ground.in_place_java)
                 || loaded.hoppers.as_ref().is_some_and(Vec::is_empty)
             {

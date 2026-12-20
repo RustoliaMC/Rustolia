@@ -44,6 +44,117 @@ fn relocate<T: Default, E>(
     true
 }
 
+#[derive(Clone, Copy)]
+struct ChunkRange {
+    min: ChunkPos,
+    max: ChunkPos,
+}
+
+impl ChunkRange {
+    fn around(min: [f64; 3], max: [f64; 3], margin: f64) -> Self {
+        let chunk = |v: f64| (v.floor() as i32) >> 4;
+        Self {
+            min: ChunkPos::new(chunk(min[0] - margin), chunk(min[2] - margin)),
+            max: ChunkPos::new(chunk(max[0] + margin), chunk(max[2] + margin)),
+        }
+    }
+
+    fn contains(self, pos: ChunkPos) -> bool {
+        (self.min.x..=self.max.x).contains(&pos.x) && (self.min.z..=self.max.z).contains(&pos.z)
+    }
+
+    fn expanded(self, chunks: i32) -> Self {
+        Self {
+            min: ChunkPos::new(
+                self.min.x.saturating_sub(chunks),
+                self.min.z.saturating_sub(chunks),
+            ),
+            max: ChunkPos::new(
+                self.max.x.saturating_add(chunks),
+                self.max.z.saturating_add(chunks),
+            ),
+        }
+    }
+
+    fn count(self) -> u64 {
+        let width = u64::from(self.max.x.abs_diff(self.min.x)) + 1;
+        let depth = u64::from(self.max.z.abs_diff(self.min.z)) + 1;
+        width.saturating_mul(depth)
+    }
+
+    fn chunks(self) -> impl Iterator<Item = ChunkPos> {
+        (self.min.z..=self.max.z)
+            .flat_map(move |z| (self.min.x..=self.max.x).map(move |x| ChunkPos::new(x, z)))
+    }
+}
+
+fn visit_groups<T>(
+    groups: &HashMap<ChunkPos, T>,
+    range: Option<ChunkRange>,
+    mut visit: impl FnMut(&T),
+) {
+    match range {
+        // For huge boxes, visit only the resident keys inside the query.
+        Some(range) if range.count() <= groups.capacity().max(1) as u64 => {
+            range
+                .chunks()
+                .filter_map(|key| groups.get(&key))
+                .for_each(visit);
+        }
+        Some(range) => {
+            for (&key, group) in groups {
+                if range.contains(key) {
+                    visit(group);
+                }
+            }
+        }
+        None => groups.values().for_each(visit),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ViewQuery {
+    Id(i32),
+    Chunk(ChunkPos),
+    Box(crate::registry::CollisionBox),
+}
+
+impl ViewQuery {
+    fn chunks(self) -> Option<ChunkRange> {
+        match self {
+            Self::Id(_) => None,
+            Self::Chunk(chunk) => Some(ChunkRange {
+                min: chunk,
+                max: chunk,
+            }),
+            // Entities centered outside the box can still overlap it.
+            Self::Box(area) => Some(ChunkRange::around(area.min, area.max, 16.)),
+        }
+    }
+
+    fn wants(self, id: i32, pose: EntityPose) -> bool {
+        match self {
+            Self::Id(wanted) => wanted == 0 || wanted == id,
+            Self::Chunk(chunk) => pose.chunk() == chunk,
+            Self::Box(_) => true,
+        }
+    }
+
+    fn matches(self, view: &PluginEntityView) -> bool {
+        self.wants(view.id, view.pose)
+            && match self {
+                Self::Box(area) => area.intersects_entity(&view.bounds),
+                _ => true,
+            }
+    }
+
+    fn push(self, views: &mut Vec<PluginEntityView>, view: PluginEntityView) {
+        if self.matches(&view) {
+            views.push(view);
+        }
+    }
+}
+
 impl Simulation {
     pub(in crate::play::world) fn plugin_persistent_data(
         &self,
@@ -134,31 +245,65 @@ impl Simulation {
     }
 
     pub(in crate::play::world) fn plugin_views(&self, id: i32, views: &mut Vec<PluginEntityView>) {
-        let wanted = |entity_id| id == 0 || id == entity_id;
-        let mobs: Vec<_> = self
-            .state
-            .lock()
-            .unwrap()
-            .by_chunk
-            .values()
-            .cloned()
-            .collect();
+        self.collect_plugin_views(ViewQuery::Id(id), views);
+    }
+
+    pub(in crate::play::world) fn plugin_views_in_chunk(
+        &self,
+        chunk: ChunkPos,
+        views: &mut Vec<PluginEntityView>,
+    ) {
+        self.collect_plugin_views(ViewQuery::Chunk(chunk), views);
+    }
+
+    pub(in crate::play::world) fn plugin_views_in_box(
+        &self,
+        min: [f64; 3],
+        max: [f64; 3],
+        views: &mut Vec<PluginEntityView>,
+    ) {
+        self.collect_plugin_views(
+            ViewQuery::Box(crate::registry::CollisionBox { min, max }),
+            views,
+        );
+    }
+
+    fn collect_plugin_views(&self, query: ViewQuery, views: &mut Vec<PluginEntityView>) {
+        let range = query.chunks();
+        // A leash knot belongs to its post, which can be across a chunk
+        // boundary from its animal or boat. Look through the leash search grid.
+        let leads = range.map(|range| range.expanded(i32::from(super::super::VIEW_RADIUS)));
+        // Saved slimes can reach size 128 with an attribute scale of 16.
+        let mob_range = match query {
+            ViewQuery::Box(area) => Some(ChunkRange::around(area.min, area.max, 533.)),
+            _ => range,
+        };
         let mut knots = HashMap::new();
-        for mob in mobs
-            .iter()
-            .flat_map(|group| group.iter())
-            .filter(|mob| mob.health > 0.)
-        {
+        let mut add_mob = |mob: &Mob| {
+            if mob.health <= 0. || mob.health.is_nan() {
+                return;
+            }
             if let Some(knot) = mob.leash.and_then(Leash::knot)
-                && wanted(knot.entity)
+                && query.wants(
+                    knot.entity,
+                    EntityPose {
+                        pos: knot.target().pos,
+                        ..Default::default()
+                    },
+                )
             {
                 knots.insert(knot.entity, knot);
             }
-            if !wanted(mob.id) {
-                continue;
+            if !query.wants(mob.id, mob.pose)
+                || mob_range.is_some_and(|range| !range.contains(mob.pose.chunk()))
+            {
+                return;
             }
             let mut view =
                 PluginEntityView::new(mob.id, mob.uuid, mob.kind.id(), mob.pose, mob.dimensions());
+            if !query.matches(&view) {
+                return;
+            }
             view.name.clone_from(&mob.custom_name);
             view.flags = metadata_flags(
                 mob.name_visible,
@@ -175,72 +320,100 @@ impl Simulation {
                 ),
             ));
             views.push(view);
+        };
+        if let ViewQuery::Id(_) = query {
+            let groups: Vec<_> = self
+                .state
+                .lock()
+                .unwrap()
+                .by_chunk
+                .values()
+                .cloned()
+                .collect();
+            groups
+                .iter()
+                .flat_map(|group| group.iter())
+                .for_each(&mut add_mob);
+        } else {
+            let read_range = if matches!(query, ViewQuery::Box(_)) {
+                mob_range
+            } else {
+                leads
+            };
+            visit_groups(&self.state.lock().unwrap().by_chunk, read_range, |group| {
+                group.iter().for_each(&mut add_mob);
+            });
         }
-        for stand in self
-            .stands
-            .lock()
-            .unwrap()
-            .values()
-            .flatten()
-            .filter(|stand| wanted(stand.id) && stand.health > 0.)
-        {
-            let mut view =
-                PluginEntityView::new(stand.id, stand.uuid, armor_stands::ID, stand.pose, [0.; 2]);
-            view.bounds = stand.body();
-            view.name.clone_from(&stand.name);
-            view.flags = metadata_flags(
-                stand.appearance.name_visible,
-                stand.glowing,
-                stand.silent,
-                stand.invulnerable,
-            );
-            view.health = Some(stand.health);
-            views.push(view);
-        }
-        for boat in self.boats.lock().unwrap().values().flatten() {
-            if let Some(knot) = boat.leash.and_then(Leash::knot)
-                && wanted(knot.entity)
+        visit_groups(&self.stands.lock().unwrap(), range, |group| {
+            for stand in group
+                .iter()
+                .filter(|stand| stand.health > 0. && query.wants(stand.id, stand.pose))
             {
-                knots.insert(knot.entity, knot);
+                let mut view = PluginEntityView::new(
+                    stand.id,
+                    stand.uuid,
+                    armor_stands::ID,
+                    stand.pose,
+                    [0.; 2],
+                );
+                view.bounds = stand.body();
+                view.name.clone_from(&stand.name);
+                view.flags = metadata_flags(
+                    stand.appearance.name_visible,
+                    stand.glowing,
+                    stand.silent,
+                    stand.invulnerable,
+                );
+                view.health = Some(stand.health);
+                query.push(views, view);
             }
-            if !wanted(boat.id) {
-                continue;
+        });
+        visit_groups(&self.boats.lock().unwrap(), leads, |group| {
+            for boat in group {
+                if let Some(knot) = boat.leash.and_then(Leash::knot)
+                    && query.wants(
+                        knot.entity,
+                        EntityPose {
+                            pos: knot.target().pos,
+                            ..Default::default()
+                        },
+                    )
+                {
+                    knots.insert(knot.entity, knot);
+                }
+                if !query.wants(boat.id, boat.pose)
+                    || range.is_some_and(|range| !range.contains(boat.pose.chunk()))
+                {
+                    continue;
+                }
+                let mut view =
+                    PluginEntityView::new(boat.id, boat.uuid, boat.kind, boat.pose, [0.; 2]);
+                view.bounds = boat.body();
+                view.name = boat.name.as_deref().map(str::to_owned);
+                view.flags = u8::from(boat.name_visible);
+                query.push(views, view);
             }
-            let mut view = PluginEntityView::new(boat.id, boat.uuid, boat.kind, boat.pose, [0.; 2]);
-            view.bounds = boat.body();
-            view.name = boat.name.as_deref().map(str::to_owned);
-            view.flags = u8::from(boat.name_visible);
-            views.push(view);
-        }
-        for shot in self
-            .shots
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|group| group.iter())
-            .map(|flight| &flight.shot)
-            .filter(|shot| wanted(shot.id) && shot.hit.is_none())
-        {
-            views.push(PluginEntityView::new(
-                shot.id,
-                shot.uuid,
-                shot.kind.id(),
-                shot.pose,
-                [0.25; 2],
-            ));
-        }
-        for bolt in self
-            .lightning
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|bolt| wanted(bolt.source.0) && bolt.cell.strong_count() != 0)
-        {
+        });
+        visit_groups(&self.shots.lock().unwrap(), range, |group| {
+            for shot in group
+                .iter()
+                .map(|flight| &flight.shot)
+                .filter(|shot| shot.hit.is_none())
+            {
+                query.push(
+                    views,
+                    PluginEntityView::new(shot.id, shot.uuid, shot.kind.id(), shot.pose, [0.25; 2]),
+                );
+            }
+        });
+        for bolt in self.lightning.lock().unwrap().iter().filter(|bolt| {
+            query.wants(bolt.source.0, bolt.source.2) && bolt.cell.strong_count() != 0
+        }) {
             let (id, uuid, pose) = bolt.source;
             let mut view =
                 PluginEntityView::new(id, uuid, "minecraft:lightning_bolt", pose, [0.; 2]);
             view.flags = u8::from(bolt.effect_only) << 4;
-            views.push(view);
+            query.push(views, view);
         }
         for knot in knots.into_values() {
             let target = knot.target();
@@ -256,22 +429,38 @@ impl Simulation {
                 [0.; 2],
             );
             view.bounds = target.body;
-            views.push(view);
+            query.push(views, view);
         }
-        self.plugin_fishing_views(id, views);
-        self.plugin_other_views(id, views);
+        if let ViewQuery::Id(id) = query {
+            self.plugin_fishing_views(id, views);
+        } else {
+            let mut bobbers = Vec::new();
+            self.plugin_fishing_views(0, &mut bobbers);
+            views.extend(bobbers.into_iter().filter(|view| query.matches(view)));
+        }
+        self.plugin_other_views(query, views);
     }
 
-    fn plugin_other_views(&self, id: i32, views: &mut Vec<PluginEntityView>) {
-        let wanted = |entity_id| id == 0 || id == entity_id;
+    fn plugin_other_views(&self, query: ViewQuery, views: &mut Vec<PluginEntityView>) {
+        let range = query.chunks();
         let mut add = |entity, uuid, kind, pose, size| {
-            if wanted(entity) {
-                views.push(PluginEntityView::new(entity, uuid, kind, pose, size));
-            }
+            query.push(views, PluginEntityView::new(entity, uuid, kind, pose, size));
         };
-        for frame in self.frames.lock().unwrap().values().flatten() {
+        let frames = self.frames.lock().unwrap();
+        // Frames are keyed by block position, ordered by X first.
+        let (first, last) = range.map_or((i32::MIN, i32::MAX), |range| {
+            (
+                range.min.x.saturating_mul(16),
+                range.max.x.saturating_mul(16).saturating_add(15),
+            )
+        });
+        for frame in frames
+            .range(([first, i32::MIN, i32::MIN], 0)..=([last, i32::MAX, i32::MAX], u8::MAX))
+            .filter_map(|(_, frame)| frame.as_ref())
+        {
             add(frame.id, frame.uuid, frame.kind(), frame.pose(), [0.5; 2]);
         }
+        drop(frames);
         for painting in self.paintings.lock().unwrap().values() {
             add(
                 painting.id,
@@ -290,7 +479,9 @@ impl Simulation {
                 [0.75, 0.25],
             );
         }
-        for crystal in self.all_crystals() {
+        let spikes = self.spike_crystals();
+        let placed = self.placed_crystals.lock().unwrap();
+        for crystal in spikes.iter().chain(placed.entities()) {
             add(
                 crystal.id,
                 crystal.uuid,
@@ -299,18 +490,23 @@ impl Simulation {
                 [2.; 2],
             );
         }
-        for tnt in self.tnt.lock().unwrap().values().flatten() {
-            add(tnt.id, tnt.uuid, "minecraft:tnt", tnt.pose, [0.98; 2]);
-        }
-        for bullet in self.bullets.lock().unwrap().values().flatten() {
-            add(
-                bullet.id,
-                bullet.uuid,
-                "minecraft:shulker_bullet",
-                bullet.pose,
-                [0.3125; 2],
-            );
-        }
+        drop(placed);
+        visit_groups(&self.tnt.lock().unwrap(), range, |group| {
+            for tnt in group {
+                add(tnt.id, tnt.uuid, "minecraft:tnt", tnt.pose, [0.98; 2]);
+            }
+        });
+        visit_groups(&self.bullets.lock().unwrap(), range, |group| {
+            for bullet in group {
+                add(
+                    bullet.id,
+                    bullet.uuid,
+                    "minecraft:shulker_bullet",
+                    bullet.pose,
+                    [0.3125; 2],
+                );
+            }
+        });
         for fang in self.fangs.lock().unwrap().iter() {
             add(
                 fang.id,
@@ -320,36 +516,28 @@ impl Simulation {
                 [0.5, 0.8],
             );
         }
-        for fall in self
-            .falls
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|group| group.iter())
-        {
-            add(
-                fall.id,
-                fall.uuid,
-                "minecraft:falling_block",
-                fall.pose,
-                [0.98; 2],
-            );
-        }
-        for eye in self
-            .eyes
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|group| group.iter())
-        {
-            add(
-                eye.id,
-                eye.uuid,
-                "minecraft:eye_of_ender",
-                eye.pose,
-                [0.25; 2],
-            );
-        }
+        visit_groups(&self.falls.lock().unwrap(), range, |group| {
+            for fall in group.iter() {
+                add(
+                    fall.id,
+                    fall.uuid,
+                    "minecraft:falling_block",
+                    fall.pose,
+                    [0.98; 2],
+                );
+            }
+        });
+        visit_groups(&self.eyes.lock().unwrap(), range, |group| {
+            for eye in group.iter() {
+                add(
+                    eye.id,
+                    eye.uuid,
+                    "minecraft:eye_of_ender",
+                    eye.pose,
+                    [0.25; 2],
+                );
+            }
+        });
         for spawner in self.ominous.lock().unwrap().iter() {
             add(
                 spawner.id,
@@ -364,7 +552,7 @@ impl Simulation {
             .get()
             .and_then(Weak::upgrade)
             .and_then(|world| world.dragon())
-            .filter(|dragon| wanted(dragon.id) && dragon.health > 0.)
+            .filter(|dragon| query.wants(dragon.id, dragon.pose) && dragon.health > 0.)
         {
             let mut view = PluginEntityView::new(
                 dragon.id,
@@ -374,30 +562,25 @@ impl Simulation {
                 [16., 8.],
             );
             view.health = Some(dragon.health);
-            views.push(view);
+            query.push(views, view);
         }
-        for cloud in self
-            .clouds
-            .lock()
-            .unwrap()
-            .values()
-            .flat_map(|group| group.iter())
-            .filter(|cloud| wanted(cloud.id))
-        {
-            let pose = EntityPose {
-                pos: cloud.pos,
-                ..Default::default()
-            };
-            let mut view = PluginEntityView::new(
-                cloud.id,
-                cloud.uuid,
-                "minecraft:area_effect_cloud",
-                pose,
-                [0.; 2],
-            );
-            view.bounds = cloud.body();
-            views.push(view);
-        }
+        visit_groups(&self.clouds.lock().unwrap(), range, |group| {
+            for cloud in group.iter() {
+                let pose = EntityPose {
+                    pos: cloud.pos,
+                    ..Default::default()
+                };
+                let mut view = PluginEntityView::new(
+                    cloud.id,
+                    cloud.uuid,
+                    "minecraft:area_effect_cloud",
+                    pose,
+                    [0.; 2],
+                );
+                view.bounds = cloud.body();
+                query.push(views, view);
+            }
+        });
     }
 
     pub(in crate::play::world) fn plugin_discard(
@@ -1126,6 +1309,115 @@ fn editable_column(chunks: &Chunks, key: ChunkPos) -> bool {
 }
 
 impl WorldAccess {
+    /// Copy resident entity views from a single column without loading it.
+    pub fn plugin_entities_in_chunk(&self, cx: i32, cz: i32) -> Vec<PluginEntityView> {
+        let chunk = ChunkPos::new(cx, cz);
+        let mut views = Vec::new();
+        if let Some(sim) = self.mobs.upgrade().as_ref().and_then(|mobs| mobs.get()) {
+            sim.plugin_views_in_chunk(chunk, &mut views);
+        }
+        self.plugin_ground_views(ViewQuery::Chunk(chunk), &mut views);
+        views
+    }
+
+    /// Copy resident entities whose bounds overlap the supplied box.
+    pub fn plugin_entities_in_box(&self, min: [f64; 3], max: [f64; 3]) -> Vec<PluginEntityView> {
+        if (0..3)
+            .any(|axis| !min[axis].is_finite() || !max[axis].is_finite() || min[axis] > max[axis])
+        {
+            return Vec::new();
+        }
+        let mut views = Vec::new();
+        if let Some(sim) = self.mobs.upgrade().as_ref().and_then(|mobs| mobs.get()) {
+            sim.plugin_views_in_box(min, max, &mut views);
+        }
+        self.plugin_ground_views(
+            ViewQuery::Box(crate::registry::CollisionBox { min, max }),
+            &mut views,
+        );
+        views
+    }
+
+    fn plugin_ground_views(&self, query: ViewQuery, views: &mut Vec<PluginEntityView>) {
+        let range = match query {
+            ViewQuery::Box(area) => ChunkRange::around(area.min, area.max, 0.25),
+            _ => query.chunks().unwrap(),
+        };
+        let mut add = |id, uuid, kind, pos, size| {
+            let pose = EntityPose {
+                pos,
+                ..Default::default()
+            };
+            query.push(views, PluginEntityView::new(id, uuid, kind, pose, size));
+        };
+        // Very large boxes should cost at most one scan of the resident ground store.
+        if range.count() > 4096 {
+            for candidate in self.plugin_ground_candidates(0) {
+                let size = if candidate.kind == "minecraft:item" {
+                    0.25
+                } else {
+                    0.5
+                };
+                add(
+                    candidate.id,
+                    candidate.uuid,
+                    candidate.kind,
+                    candidate.pos,
+                    [size; 2],
+                );
+            }
+            return;
+        }
+        let Some(world) = self.world.upgrade() else {
+            return;
+        };
+        let Some(ground) = world.ground.get() else {
+            return;
+        };
+        let mut sent = HashMap::new();
+        for chunk in range.chunks() {
+            if !ground.obscures_view(&[chunk], |_| true) {
+                continue;
+            }
+            // The item index excludes transient /give visuals. The tracking
+            // snapshot also supplies experience orbs for the same column.
+            for group in ground.hook_items(chunk) {
+                for item in group
+                    .iter()
+                    .filter(|item| item.chunk() == chunk && !item.is_removed())
+                {
+                    add(
+                        item.id(),
+                        item.uuid(),
+                        "minecraft:item",
+                        item.pos(),
+                        [0.25; 2],
+                    );
+                }
+            }
+            sent.insert(chunk, super::super::streaming::Stamp::default());
+            let snapshot = world.drops(
+                TrackingView {
+                    center: chunk,
+                    radius: 0,
+                    core: None,
+                    sent: Some(&sent),
+                },
+                u64::MAX,
+            );
+            sent.clear();
+            for orb in snapshot.orbs.values().filter(|orb| !orb.is_removed()) {
+                add(
+                    orb.id(),
+                    orb.uuid(),
+                    "minecraft:experience_orb",
+                    orb.pos(),
+                    [0.5; 2],
+                );
+            }
+        }
+    }
+
     pub fn plugin_entity_owner_task(
         &self,
         id: i32,
@@ -1210,5 +1502,122 @@ impl WorldAccess {
             complete(result.as_ref().copied().unwrap_or(0));
             result.map(|_| ())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::experience::OrbOrigin;
+    use std::collections::BTreeSet;
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn spatial_plugin_views_match_resident_mobs_items_and_orbs() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        let roster = Roster::default();
+        world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+        world.install_mobs(
+            dir.path(),
+            registry,
+            roster.entities(),
+            &Default::default(),
+            false,
+        )?;
+
+        let world = Arc::new(world);
+        world.weak.set(Arc::downgrade(&world)).unwrap();
+        let chunk = ChunkPos::new(2, 2);
+        let (_view, _) = world.watch(chunk)?;
+        let access = world.access();
+        let ground = world.ground.clone();
+        let mobs = world.mobs.clone();
+        world.call(chunk, move |chunks| -> io::Result<()> {
+            let ground = ground.get().unwrap();
+            let sim = mobs.get().unwrap();
+            let pos = [47.95, 64., 40.5];
+            let cow = sim
+                .summon_record(
+                    chunks,
+                    Some(ground),
+                    "minecraft:cow",
+                    EntityPose {
+                        pos,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                )?
+                .spawned()
+                .unwrap();
+            let stack = Item::new("minecraft:diamond", 2)?;
+            let item = ground.publish_plugin_drop(ground.prepare_plugin_drop(
+                pos,
+                stack.clone(),
+                false,
+            )?);
+            let other = ground.publish_plugin_drop(ground.prepare_plugin_drop(
+                [48.5, 64., 40.5],
+                stack.clone(),
+                false,
+            )?);
+            ground.award(chunks, [42., 65., 41.], &[3], OrbOrigin::BlockBreak(None))?;
+
+            let all = access.plugin_entities(0);
+            let scoped = access.plugin_entities_in_chunk(chunk.x, chunk.z);
+            let ids =
+                |views: &[PluginEntityView]| views.iter().map(|v| v.id).collect::<BTreeSet<_>>();
+            assert_eq!(
+                ids(&scoped),
+                all.iter()
+                    .filter(|v| v.pose.chunk() == chunk)
+                    .map(|v| v.id)
+                    .collect()
+            );
+            assert!(ids(&scoped).is_superset(&BTreeSet::from([cow, item])));
+            assert!(scoped.iter().any(|v| v.kind == "minecraft:experience_orb"));
+            assert!(!ids(&scoped).contains(&other));
+            assert!(scoped.iter().all(|v| v.item.is_none()));
+            assert_eq!(access.plugin_entities(item)[0].item.as_ref(), Some(&stack));
+            assert!(access.plugin_entities_in_chunk(-100, -100).is_empty());
+
+            for area in [
+                crate::registry::CollisionBox {
+                    min: [32., 63., 32.],
+                    max: [49., 66., 48.],
+                },
+                crate::registry::CollisionBox {
+                    min: [48., 64., 40.],
+                    max: [48.05, 65., 41.],
+                },
+                crate::registry::CollisionBox {
+                    min: [48., 70., 40.],
+                    max: [49., 71., 41.],
+                },
+            ] {
+                let scoped = access.plugin_entities_in_box(area.min, area.max);
+                assert_eq!(
+                    ids(&scoped),
+                    all.iter()
+                        .filter(|v| area.intersects_entity(&v.bounds))
+                        .map(|v| v.id)
+                        .collect()
+                );
+                if area.max[0] == 48.05 {
+                    assert_eq!(ids(&scoped), BTreeSet::from([cow, item]));
+                }
+            }
+            Ok(())
+        })??;
+        executor.shutdown().unwrap();
+        Ok(())
     }
 }

@@ -219,6 +219,10 @@ pub(super) struct Local {
 }
 
 impl Local {
+    pub(super) fn has_updates(&self) -> bool {
+        self.leaves.pending() || self.timers.pending()
+    }
+
     pub(super) fn new(schedule_blocks: bool) -> Self {
         Self {
             schedule_blocks,
@@ -525,6 +529,7 @@ struct Patch<'a> {
     cactus_check_survival_before_growth: bool,
     registry: &'a RegistrySnapshot,
     terrain: HashMap<ChunkPos, Arc<ChunkData>>,
+    tick_patch: bool,
     writing: HashSet<ChunkPos>,
     blocked_fruit: Vec<Pos>,
     fire_players: std::cell::OnceCell<(i32, Vec<[f64; 3]>)>,
@@ -538,13 +543,37 @@ struct Patch<'a> {
 
 impl<'a> Patch<'a> {
     fn new(sim: &'a mobs::Simulation, chunks: &Chunks, ground: &'a ground::Ground) -> Self {
+        Self::snapshot(sim, chunks, ground, false)
+    }
+
+    fn for_tick(sim: &'a mobs::Simulation, chunks: &Chunks, ground: &'a ground::Ground) -> Self {
+        Self::snapshot(sim, chunks, ground, chunks.tick_lists.ready)
+    }
+
+    fn snapshot(
+        sim: &'a mobs::Simulation,
+        chunks: &Chunks,
+        ground: &'a ground::Ground,
+        tick_patch: bool,
+    ) -> Self {
         let mut terrain = HashMap::new();
         let mut writing = HashSet::new();
-        for (&key, loaded) in chunks {
-            if loaded.editable && (!loaded.copied || ground.in_place_java) {
-                terrain.insert(key, loaded.chunk.read().unwrap().clone());
-                if loaded.writing.strong_count() != 0 {
+        if tick_patch {
+            terrain = chunks.take_terrain(TerrainKind::Gameplay, |_, loaded| {
+                loaded.editable && (!loaded.copied || ground.in_place_java)
+            });
+            for &key in chunks.clocks().iter() {
+                if chunks[&key].writing.strong_count() != 0 {
                     writing.insert(key);
+                }
+            }
+        } else {
+            for (&key, loaded) in chunks {
+                if loaded.editable && (!loaded.copied || ground.in_place_java) {
+                    terrain.insert(key, loaded.chunk.read().unwrap().clone());
+                    if loaded.writing.strong_count() != 0 {
+                        writing.insert(key);
+                    }
                 }
             }
         }
@@ -560,6 +589,7 @@ impl<'a> Patch<'a> {
                 }),
             registry: &sim.registry,
             terrain,
+            tick_patch,
             writing,
             blocked_fruit: Vec::new(),
             fire_players: Default::default(),
@@ -714,6 +744,15 @@ impl<'a> Patch<'a> {
             if let Some(data) = self.terrain.remove(&key) {
                 self.batch.updated.insert(key, data);
             }
+        }
+        if self.tick_patch {
+            // Only the random tick pass lends out this map. Never cache a
+            // staged edit before its publication succeeds.
+            for &key in self.batch.updated.keys() {
+                self.terrain
+                    .insert(key, chunks[&key].chunk.read().unwrap().clone());
+            }
+            chunks.return_terrain(TerrainKind::Gameplay, self.terrain);
         }
         if !self.drops.is_empty() && self.sim.clock.rules().block_drops {
             for (source, item) in self.drops {
@@ -931,7 +970,24 @@ pub(super) fn tick(
     let mut support = Vec::new();
     let mut changed = Vec::new();
     let mut fire_vetoes = HashMap::new();
-    for (&key, loaded) in chunks.iter_mut() {
+    chunks.farm_active.retain(|key| {
+        let Some(loaded) = chunks.visible.get_mut(key) else {
+            return false;
+        };
+        if !live.tick_readiness(*key).is_some_and(|s| {
+            matches!(
+                s.status,
+                FullChunkStatus::EntityTicking | FullChunkStatus::BlockTicking
+            )
+        }) {
+            loaded.farm.ticking = false;
+        }
+        loaded.farm.ticking
+    });
+    for &key in chunks.ticking_keys().iter() {
+        let Some(loaded) = chunks.visible.get_mut(&key) else {
+            continue;
+        };
         if !loaded.editable || (loaded.copied && !ground.in_place_java) {
             continue;
         }
@@ -952,6 +1008,7 @@ pub(super) fn tick(
             }
             Local::activate(&loaded.chunk.read().unwrap(), &mut support);
             loaded.farm.ticking = true;
+            chunks.farm_active.insert(key);
             activations += 1;
         }
         changed.append(&mut loaded.farm.changed);
@@ -980,7 +1037,7 @@ pub(super) fn tick(
                 {
                     let state = state.clone();
                     drop(chunk);
-                    let staged = patch.get_or_insert_with(|| Patch::new(sim, chunks, ground));
+                    let staged = patch.get_or_insert_with(|| Patch::for_tick(sim, chunks, ground));
                     grass::update_shape(staged, pos, &state)?;
                 }
             }
@@ -1011,7 +1068,7 @@ pub(super) fn tick(
                 .block(x, y, z)
                 .is_some_and(plant::needs_support)
             {
-                let staged = patch.get_or_insert_with(|| Patch::new(sim, chunks, ground));
+                let staged = patch.get_or_insert_with(|| Patch::for_tick(sim, chunks, ground));
                 if !fire::replayed_veto(staged, pos, &mut fire_vetoes) {
                     staged.check_support(pos)?;
                 }
@@ -1037,7 +1094,7 @@ pub(super) fn tick(
             .unwrap_or_else(|| loaded.chunk.read().unwrap().clone());
         let mut index = std::mem::take(&mut loaded.farm.index);
         index.tick(&snapshot, speed, rng, |pos, random| {
-            let staged = patch.get_or_insert_with(|| Patch::new(sim, chunks, ground));
+            let staged = patch.get_or_insert_with(|| Patch::for_tick(sim, chunks, ground));
             let Some(state) = staged.block(pos) else {
                 return Ok(false);
             };

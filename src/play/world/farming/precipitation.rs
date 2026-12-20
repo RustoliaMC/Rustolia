@@ -226,7 +226,7 @@ pub(super) fn tick<'a>(
         let bits = level_draw()? >> 2;
         let (dx, dz) = ((bits & 15) as i32, ((bits >> 8) & 15) as i32);
         let (x, z) = (x0 + dx, z0 + dz);
-        let staged = patch.get_or_insert_with(|| Patch::new(sim, chunks, ground));
+        let staged = patch.get_or_insert_with(|| Patch::for_tick(sim, chunks, ground));
         let Some(chunk) = staged.terrain.get(&key) else {
             continue;
         };

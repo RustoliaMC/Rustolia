@@ -47,7 +47,7 @@ fn active(sim: &Simulation, loaded: &Loaded, key: ChunkPos, live: &TickWorld) ->
         && sim.allows_chunk(loaded)
         && loaded.writing.strong_count() == 0
         && live.owns(key)
-        && live.chunk_state(key).is_some_and(|s| {
+        && live.tick_readiness(key).is_some_and(|s| {
             matches!(
                 s.status,
                 FullChunkStatus::BlockTicking | FullChunkStatus::EntityTicking
@@ -170,7 +170,10 @@ impl Simulation {
         // currently executing batch, not ahead of another chunk's event.
         let mut budget = 1024usize;
         while budget != 0 {
-            for (&key, loaded) in &mut *chunks {
+            for &key in chunks.ticking_keys().iter() {
+                let Some(loaded) = chunks.visible.get_mut(&key) else {
+                    continue;
+                };
                 if loaded
                     .circuit
                     .pistons

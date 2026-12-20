@@ -36,6 +36,10 @@ fn target(state: &BlockState) -> bool {
 }
 
 impl Updates {
+    pub(super) fn pending(&self) -> bool {
+        !self.changes.is_empty() || !self.deferred.is_empty()
+    }
+
     pub(super) fn notify(&mut self, pos: Pos, new: &BlockState) {
         if self.has_targets != Some(true) && target(new) {
             self.has_targets = Some(true);
@@ -230,7 +234,7 @@ pub(super) fn flush_leaves(
     let mut immediate = Vec::new();
     let mut changed = Vec::new();
     let mut deferred = Vec::new();
-    for loaded in chunks.values_mut() {
+    chunks.visit_pending(|loaded| {
         let updates = &mut loaded.farm.leaves;
         changed.append(&mut updates.changes);
         if loaded.writing.strong_count() == 0 && !updates.deferred.is_empty() {
@@ -241,7 +245,7 @@ pub(super) fn flush_leaves(
                     .map(|(pos, (order, up))| (order, pos, up)),
             );
         }
-    }
+    });
     deferred.sort_unstable();
     for (_, pos, vertical) in deferred {
         schedule(chunks, power, pos, None, vertical, &mut immediate)?;

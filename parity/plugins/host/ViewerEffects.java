@@ -1,5 +1,6 @@
 import io.netty.buffer.Unpooled;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.IntStream;
 import net.minecraft.core.particles.ParticleTypes;
@@ -38,7 +39,7 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
     }
 
     private Void particle(org.mockito.invocation.InvocationOnMock call) {
-        particle(changes, IntStream.of(id), call.getArgument(0),
+        particle(changes, new int[] { id }, call.getArgument(0),
             call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4),
             call.getArgument(5), call.getArgument(6), call.getArgument(7),
             call.getArgument(8), call.getArgument(9), call.getArgument(10),
@@ -47,12 +48,17 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
     }
 
     @SuppressWarnings("unchecked")
-    static void spawnWorldParticle(World world, ViewerChanges changes, java.lang.reflect.Method method, Object[] args) {
-        var params = method.getParameterTypes();
-        if (params.length == 16) {
-            spawnWorldParticle(world, changes, args);
+    static void spawnWorldParticle(World world, ViewerChanges changes, RustApiBridge api, int dimension,
+                                   java.lang.reflect.Method method, Object[] args) {
+        if (args.length == 16) {
+            spawnWorldParticle(world, changes, api, dimension, (Particle) args[0], (List<Player>) args[1],
+                (Player) args[2], (double) args[3], (double) args[4], (double) args[5], (int) args[6],
+                (double) args[7], (double) args[8], (double) args[9],
+                (double) args[10], (double) args[11], (double) args[12], args[13], (boolean) args[14],
+                (Particle.RandomizationType) args[15]);
             return;
         }
+        var params = method.getParameterTypes();
         var type = (Particle) args[0];
         List<Player> receivers = null;
         Player sender = null;
@@ -105,38 +111,55 @@ record ViewerEffects(ViewerChanges changes, ComponentWriter writer, int id) {
                 force = (boolean) args[idx + 2];
             }
         }
-        spawnWorldParticle(world, changes, new Object[] {
-            type, receivers, sender, x, y, z, count,
+        spawnWorldParticle(world, changes, api, dimension, type, receivers, sender, x, y, z, count,
             offsetX, offsetY, offsetZ, extra, extra, extra,
-            data, force, Particle.RandomizationType.DEFAULT
-        });
+            data, force, Particle.RandomizationType.DEFAULT);
     }
 
-    @SuppressWarnings("unchecked")
-    static void spawnWorldParticle(World world, ViewerChanges changes, Object[] args) {
-        var receivers = (List<Player>) args[1];
-        var sender = (Player) args[2];
-        double x = (double) args[3], y = (double) args[4], z = (double) args[5];
-        boolean force = (boolean) args[14];
+    private static void spawnWorldParticle(World world, ViewerChanges changes, RustApiBridge api, int dimension,
+                                           Particle type, List<Player> receivers, Player sender,
+                                           double x, double y, double z, int count,
+                                           double offsetX, double offsetY, double offsetZ,
+                                           double speedX, double speedY, double speedZ, Object data,
+                                           boolean force, Particle.RandomizationType randomization) {
         double range = force ? 512.0 : 32.0;
-        var viewers = (receivers == null ? world.getPlayers() : receivers).stream()
-            .filter(player -> RustWorld.viewerDistanceSquared(world, player, x, y, z) <= range * range)
-            .filter(player -> sender == null || player.canSee(sender))
-            .mapToInt(Player::getEntityId);
-        particle(changes, viewers, (Particle) args[0], x, y, z, (int) args[6],
-            (double) args[7], (double) args[8], (double) args[9],
-            (double) args[10], (double) args[11], (double) args[12],
-            args[13], force, (Particle.RandomizationType) args[15]);
+        int[] ids;
+        if (receivers == null && api != null) {
+            ids = api.nearbyPlayers(dimension, x, y, z, range * range);
+            if (ids.length != 0 && sender != null) ids = visibleViewers(ids, sender);
+        } else {
+            ids = (receivers == null ? world.getPlayers() : receivers).stream()
+                .filter(player -> RustWorld.viewerDistanceSquared(world, player, x, y, z) <= range * range)
+                .filter(player -> sender == null || player.canSee(sender))
+                .mapToInt(Player::getEntityId).toArray();
+        }
+        particle(changes, ids, type, x, y, z, count, offsetX, offsetY, offsetZ,
+            speedX, speedY, speedZ, data, force, randomization);
     }
 
-    private static void particle(ViewerChanges changes, IntStream viewers, Particle type,
+    private static int[] visibleViewers(int[] ids, Player sender) {
+        // Rust returns IDs in roster order (ascending entity ID).
+        var visible = IntStream.builder();
+        for (var player : org.bukkit.Bukkit.getOnlinePlayers()) {
+            int id = player.getEntityId();
+            if (Arrays.binarySearch(ids, id) >= 0 && player.canSee(sender)) visible.add(id);
+        }
+        return visible.build().toArray();
+    }
+
+    private static void particle(ViewerChanges changes, int[] ids, Particle type,
                                  double x, double y, double z, int count,
                                  double offsetX, double offsetY, double offsetZ,
                                  double speedX, double speedY, double speedZ, Object data,
                                  boolean force, Particle.RandomizationType randomization) {
+        if (ids.length == 0) {
+            // Keep CraftBukkit's data validation, including legacy conversions.
+            if (type == null || data != null || type.getDataType() != Void.class) {
+                CraftParticle.createParticleParam(type, data);
+            }
+            return;
+        }
         var options = CraftParticle.createParticleParam(type, data);
-        var ids = viewers.toArray();
-        if (ids.length == 0) return;
         var out = new RegistryFriendlyByteBuf(Unpooled.buffer(128, 1024 * 1024), CraftRegistry.getMinecraftRegistry());
         try {
             out.writeDouble(x).writeDouble(y).writeDouble(z);

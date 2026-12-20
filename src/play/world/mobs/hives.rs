@@ -276,7 +276,10 @@ impl Simulation {
         live: &TickWorld,
     ) -> io::Result<()> {
         let mut active = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !writable(self, loaded) {
                 continue;
             }

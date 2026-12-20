@@ -147,6 +147,7 @@ struct Watch {
 // A view may clone a published chunk while a world worker builds its successor.
 // Hold the per-chunk lock only for the pointer swap or clone.
 struct Snapshot {
+    terrain: Mutex<Weak<Mutex<level_ticks::TerrainCache>>>,
     data: RwLock<Arc<ChunkData>>,
     // Block entity and saved tick edits can leave block_revision unchanged.
     revision: AtomicU64,
@@ -164,6 +165,7 @@ struct Snapshot {
 impl Snapshot {
     fn new(data: Arc<ChunkData>, generated: bool) -> Self {
         Self {
+            terrain: Mutex::default(),
             data: RwLock::new(data),
             revision: AtomicU64::new(0),
             generated,
@@ -206,6 +208,7 @@ impl Snapshot {
     fn write_guard<'a>(&'a self, data: RwLockWriteGuard<'a, Arc<ChunkData>>) -> SnapshotWrite<'a> {
         SnapshotWrite {
             data,
+            terrain: &self.terrain,
             revision: &self.revision,
             changed: false,
         }
@@ -213,6 +216,7 @@ impl Snapshot {
 }
 
 struct SnapshotWrite<'a> {
+    terrain: &'a Mutex<Weak<Mutex<level_ticks::TerrainCache>>>,
     data: RwLockWriteGuard<'a, Arc<ChunkData>>,
     revision: &'a AtomicU64,
     changed: bool,
@@ -228,7 +232,13 @@ impl std::ops::Deref for SnapshotWrite<'_> {
 
 impl std::ops::DerefMut for SnapshotWrite<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.changed = true;
+        // Release cached snapshots before Arc::make_mut checks uniqueness.
+        if !self.changed {
+            if let Some(cache) = self.terrain.lock().unwrap().upgrade() {
+                cache.lock().unwrap().invalidate(self.data.pos());
+            }
+            self.changed = true;
+        }
         &mut self.data
     }
 }
@@ -243,6 +253,12 @@ impl Drop for SnapshotWrite<'_> {
 
 type Published = Arc<Snapshot>;
 type Index = Arc<Mutex<HashMap<ChunkPos, Weak<Snapshot>>>>;
+
+fn shrink_sparse<T>(map: &mut HashMap<ChunkPos, T>) {
+    if map.capacity() > 4096 && map.len() * 4 < map.capacity() {
+        map.shrink_to(map.len() * 2);
+    }
+}
 
 #[derive(Default)]
 pub(super) struct LiveAntiXray {
@@ -1498,7 +1514,7 @@ impl Loaded {
     }
 }
 
-use level_ticks::{ChunkStores, Chunks, RegionChunks};
+use level_ticks::{ChunkStores, Chunks, RegionChunks, TerrainKind};
 type ContainerUpdate = (Arc<ChunkData>, crate::furnace::ResultAwards);
 
 pub(super) const SHRIEKER: &str = "minecraft:sculk_shrieker";
@@ -2018,10 +2034,9 @@ fn indexed_chunks_excludes_dead_entries_and_activation_prunes_them() -> io::Resu
     assert!(live > 0);
     {
         let mut index = world.index.lock().unwrap();
-        for x in 100..1124 {
-            index.insert(ChunkPos::new(x, 0), Weak::new());
-        }
-        assert!(index.len() >= 1024);
+        index.reserve(5000);
+        index.insert(ChunkPos::new(100, 0), Weak::new());
+        assert!(index.len() < 1024);
     }
     assert_eq!(world.diagnostics().indexed_chunks, live);
 
@@ -2030,6 +2045,7 @@ fn indexed_chunks_excludes_dead_entries_and_activation_prunes_them() -> io::Resu
         let index = world.index.lock().unwrap();
         assert!(index.values().all(|chunk| chunk.strong_count() != 0));
         assert!(index.len() > live);
+        assert!(index.capacity() <= 4096);
     }
     drop((view, other));
     executor.shutdown().unwrap();
@@ -2224,18 +2240,48 @@ impl World {
                 let chunks = &mut *storage;
                 let _publication = pending_chunks.publication();
                 let readiness = if tick.runs_game_elements {
-                    live.tick_columns(tick.region, chunks.keys().copied())
+                    let lists = &mut chunks.tick_lists;
+                    lists.clear();
+                    let visible = &chunks.visible;
+                    let circuits_enabled = circuits.get().is_some();
+                    let fluids_enabled = flows.get().is_some();
+                    let scope = live.tick_columns(
+                        tick.region,
+                        visible.iter().map(|(&pos, value)| (pos, value)),
+                        |key, loaded, status, activation| {
+                            let clock = loaded.writing.strong_count() != 0
+                                || loaded.editable
+                                    && (circuits_enabled && loaded.circuit.needs_clock(activation)
+                                        || fluids_enabled
+                                            && loaded
+                                                .liquid
+                                                .as_ref()
+                                                .is_none_or(liquid::Queue::needs_clock));
+                            lists.record(key, status, clock);
+                        },
+                    );
+                    lists.ready = scope.is_some();
+                    scope
                 } else {
                     None
                 };
                 crate::scheduler::trace::mark("tick_columns");
                 let mut unloaded = Vec::new();
-                chunks.retain_views(live, &published, &retired, |&key, value| {
-                    if tick.runs_game_elements {
-                        value.recheck_lids(key, live);
-                        value.tick_gateways(key, live, &pending_chunks);
+                if tick.runs_game_elements {
+                    for &key in chunks.ticking_keys().iter() {
+                        let value = chunks.visible.get_mut(&key).unwrap();
+                        if value.gateways.needs_tick() {
+                            value.tick_gateways(key, live, &pending_chunks);
+                        }
                     }
-                    if let Err(error) = value.recheck_barrels(key, &pending_chunks) {
+                }
+                chunks.retain_views(live, &published, &retired, |&key, value| {
+                    if tick.runs_game_elements && !value.lids.is_empty() {
+                        value.recheck_lids(key, live);
+                    }
+                    if !value.barrels.is_empty()
+                        && let Err(error) = value.recheck_barrels(key, &pending_chunks)
+                    {
                         eprintln!("Barrel recheck failed with {error}");
                         live.request_stop();
                     }
@@ -2481,6 +2527,7 @@ impl World {
                 }
                 crate::scheduler::trace::mark("block_entities");
                 phases.finish_phase(TickPhase::BlockEntities, &mut phase_start);
+                chunks.tick_lists.ready = false;
                 drop(readiness);
                 let mut due = Vec::new();
                 let mut pending = queue.lock().unwrap();
@@ -2547,6 +2594,30 @@ impl World {
         )?;
         let live = executor.handle();
         live.enable_region_reports();
+        let residents = Arc::downgrade(&mobs);
+        let items = Arc::downgrade(&ground);
+        let visible = Arc::downgrade(&index);
+        let _ = live.entity_counts.set(Box::new(move || {
+            let mut counts = HashMap::new();
+            if let Some(mobs) = residents.upgrade()
+                && let Some(sim) = mobs.get()
+            {
+                sim.entity_counts(&mut counts);
+            }
+            if let Some(items) = items.upgrade()
+                && let Some(ground) = items.get()
+            {
+                ground.entity_counts(&mut counts);
+            }
+            // Saved groups can outlive their last active publication.
+            if let Some(index) = visible.upgrade() {
+                let index = index.lock().unwrap();
+                counts.retain(|pos, count| {
+                    *count != 0 && index.get(pos).is_some_and(|weak| weak.strong_count() > 0)
+                });
+            }
+            counts
+        }));
         save.track_phases(live.phases.clone());
         Ok((
             Self {
@@ -3508,9 +3579,8 @@ impl World {
                 sim.activate_frames(frames, chunks);
             }
             let mut index = index.lock().unwrap();
-            if index.len() >= 1024 {
-                index.retain(|_, handle| handle.strong_count() != 0);
-            }
+            index.retain(|_, handle| handle.strong_count() != 0);
+            shrink_sparse(&mut index);
             let mut activated = Vec::new();
             for prepared in prepared {
                 let pos = prepared.data.pos();
@@ -3557,6 +3627,9 @@ impl World {
                     || matches!(activation, Activation::Plugin { fresh: true, .. })
                 {
                     dirty.mark(pos, loaded);
+                }
+                if fresh {
+                    chunks.attach_terrain(pos);
                 }
             }
             let mut visible = HashMap::new();

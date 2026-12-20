@@ -72,7 +72,10 @@ impl Cooking {
         ground: &ground::Ground,
     ) -> io::Result<()> {
         let mut drops = Vec::new();
-        for (&key, loaded) in &mut *chunks {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !loaded.editable
                 || loaded.writing.strong_count() != 0
                 || !live.tick_readiness(key).is_some_and(|s| {

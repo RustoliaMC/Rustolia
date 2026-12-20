@@ -495,7 +495,11 @@ impl Simulation {
             }
         }
         let boats = self.boats.lock().unwrap();
-        for boat in chunks.keys().filter_map(|key| boats.get(key)).flatten() {
+        for boat in boats
+            .iter()
+            .filter(|(key, _)| chunks.contains_key(key))
+            .flat_map(|(_, group)| group)
+        {
             if !boat.is_cart()
                 && let Some(link) = boat.leash
             {

@@ -125,9 +125,11 @@ impl Tracker {
         }
         self.sample(
             session.registry,
-            session
-                .stream
-                .tracking(session.view.anchor(), session.send_distance()),
+            session.stream.tracking(
+                session.view.anchor(),
+                session.send_distance(),
+                &session.revisions,
+            ),
             player.pose.pos,
             clouds,
             |kind, body| session.conn.send(kind, body),

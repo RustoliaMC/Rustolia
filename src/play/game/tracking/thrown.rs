@@ -77,9 +77,11 @@ impl Tracker {
         self.sample(
             session.registry,
             session.world.brewing().map(Arc::as_ref),
-            session
-                .stream
-                .tracking(session.view.anchor(), session.send_distance()),
+            session.stream.tracking(
+                session.view.anchor(),
+                session.send_distance(),
+                &session.revisions,
+            ),
             (session.slot.id, player.pose.pos),
             shots,
             |kind, data| session.conn.send(kind, data),

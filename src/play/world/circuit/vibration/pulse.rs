@@ -5,7 +5,7 @@ use crate::random::RandomSource;
 
 fn ticking(live: &TickWorld, key: ChunkPos) -> bool {
     live.owns(key)
-        && live.chunk_state(key).is_some_and(|s| {
+        && live.tick_readiness(key).is_some_and(|s| {
             matches!(
                 s.status,
                 FullChunkStatus::EntityTicking | FullChunkStatus::BlockTicking
@@ -36,10 +36,15 @@ impl Simulation {
         self.drain_entity_events(chunks, live, sim);
         let mut listeners = Vec::new();
         let mut tones = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        chunks.visit_pending(|loaded| {
             if let Some(state) = loaded.circuit.pistons.as_mut() {
                 tones.append(&mut state.tones);
             }
+        });
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !self.sensor_writable(loaded) {
                 continue;
             }

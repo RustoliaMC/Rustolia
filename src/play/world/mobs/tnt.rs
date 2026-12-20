@@ -245,7 +245,10 @@ impl Simulation {
             if all.is_empty() {
                 return Ok(());
             }
-            for (&key, loaded) in chunks.iter() {
+            for &key in chunks.entity_ticking_keys().iter() {
+                let Some(loaded) = chunks.get(&key) else {
+                    continue;
+                };
                 if let Some(group) = all.get(&key)
                     && self.gameplay_editable(loaded)
                     && loaded.writing.strong_count() == 0
@@ -288,17 +291,17 @@ impl Simulation {
             else {
                 continue;
             };
-            if terrain.is_empty() {
-                terrain.extend(
-                    chunks
-                        .iter()
-                        .filter(|(p, l)| {
-                            self.gameplay_editable(l)
-                                && l.writing.strong_count() == 0
-                                && live.owns(**p)
-                        })
-                        .map(|(&p, l)| (p, l.chunk.read().unwrap().clone())),
-                );
+            // Motion is bounded to 16 blocks per axis. Two columns cover
+            // the swept body plus overhanging collision and fluid neighbors.
+            for pos in grid(key) {
+                if let std::collections::hash_map::Entry::Vacant(entry) = terrain.entry(pos)
+                    && let Some(loaded) = chunks.get(&pos)
+                    && self.gameplay_editable(loaded)
+                    && loaded.writing.strong_count() == 0
+                    && live.owns(pos)
+                {
+                    entry.insert(loaded.chunk.read().unwrap().clone());
+                }
             }
             t.pose.motion = crate::drops::motion::bounded_motion(t.pose.motion);
             let start = t.pose.pos;

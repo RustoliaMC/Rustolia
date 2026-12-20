@@ -138,6 +138,7 @@ impl Batch {
 /// finishes before returning. An observed ID may retire before the next call.
 pub struct TickWorld {
     batch: Mutex<Batch>,
+    pub(crate) entity_counts: OnceLock<Box<dyn Fn() -> HashMap<ChunkPos, usize> + Send + Sync>>,
     pub(crate) phases: Arc<TickPhaseTracker>,
     startup_thread: thread::ThreadId,
     started: AtomicBool,
@@ -197,6 +198,7 @@ impl TickWorld {
         let watchdog_stopped = Arc::new(AtomicBool::new(false));
         Self {
             phases: Arc::default(),
+            entity_counts: OnceLock::new(),
             startup_thread: thread::current().id(),
             started: AtomicBool::new(false),
             epoch: world.epoch,

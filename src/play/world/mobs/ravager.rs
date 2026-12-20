@@ -451,7 +451,8 @@ impl Simulation {
             let falls = self.falls.lock().unwrap();
             if !falls.is_empty() {
                 for group in chunks
-                    .keys()
+                    .entity_ticking_keys()
+                    .iter()
                     .filter(|&&key| active(key))
                     .filter_map(|key| falls.get(key))
                 {
@@ -470,7 +471,8 @@ impl Simulation {
         let boats = self.boats.lock().unwrap();
         if !boats.is_empty() {
             for boat in chunks
-                .keys()
+                .entity_ticking_keys()
+                .iter()
                 .filter(|&&key| active(key))
                 .filter_map(|key| boats.get(key))
                 .flatten()
@@ -495,10 +497,10 @@ impl Simulation {
             if shots.is_empty() {
                 return Ok(());
             }
-            chunks
-                .keys()
-                .filter(|&&key| live.owns(key))
-                .filter_map(|k| shots.get(k).cloned())
+            shots
+                .iter()
+                .filter(|(key, _)| chunks.contains_key(key) && live.owns(**key))
+                .map(|(_, group)| group.clone())
                 .collect::<Vec<_>>()
         };
         for group in groups {

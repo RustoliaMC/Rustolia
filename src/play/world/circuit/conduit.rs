@@ -119,7 +119,10 @@ impl Simulation {
         let refresh = time % 40 == 0;
         let mut due = Vec::new();
         let mut geysers = Vec::new();
-        for (&key, loaded) in chunks.iter_mut() {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(&key) else {
+                continue;
+            };
             if !loaded.editable || !self.allows_chunk(loaded) || loaded.writing.strong_count() != 0
             {
                 continue;

@@ -72,7 +72,10 @@ impl Simulation {
             return Ok(());
         }
         let mut ready = Vec::new();
-        for (&key, loaded) in chunks.iter() {
+        for &key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.get(&key) else {
+                continue;
+            };
             if Self::has_posts(loaded)
                 && let Some(state) = live.tick_readiness(key)
                 && matches!(
