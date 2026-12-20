@@ -277,6 +277,31 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
             return true;
         }
+        if (args[0].equals("extraarray") && args.length == 2 && Set.of("0", "1", "2").contains(args[1])) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var inventory = player.getInventory();
+            var extra = inventory.getExtraContents();
+            if (extra.length != 3) throw new AssertionError("Extra contents size");
+            for (var item : extra) {
+                if (item != null) {
+                    player.sendMessage("Extra slots must be empty");
+                    return true;
+                }
+            }
+            int index = Integer.parseInt(args[1]);
+            var type = index == 2 ? Material.SADDLE : Material.DIAMOND_HORSE_ARMOR;
+            var replacement = extra.clone();
+            replacement[index] = org.bukkit.inventory.ItemStack.of(type);
+            try {
+                inventory.setExtraContents(replacement);
+                var item = inventory.getExtraContents()[index];
+                if (item == null || item.getType() != type) throw new AssertionError("Extra entry " + index);
+            } finally {
+                inventory.setExtraContents(extra);
+            }
+            player.sendMessage("Extra entry " + index + " verified");
+            return true;
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
