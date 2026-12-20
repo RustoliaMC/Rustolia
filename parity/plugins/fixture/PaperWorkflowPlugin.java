@@ -80,6 +80,7 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
             "Workflow permissions");
         player.sendMessage("Workflow spawned " + sheep.getEntityId() + " " + dropped.getEntityId());
         player.setGameMode(GameMode.ADVENTURE);
+        check(player.getGameMode() == GameMode.ADVENTURE, "Workflow game mode immediately after setGameMode");
         player.getInventory().setItemInOffHand(new ItemStack(Material.DIAMOND, 3));
         player.setHealth(14.0);
         player.setFoodLevel(12);
