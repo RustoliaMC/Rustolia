@@ -1,10 +1,13 @@
 package fixture;
 
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import java.util.ArrayList;
+import java.util.List;
 import org.bukkit.Bukkit;
 import org.bukkit.Difficulty;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
+import org.bukkit.block.Block;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginIdentifiableCommand;
@@ -52,6 +55,30 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
         }
     }
 
+    private static void checkBlockWrites(Block target) {
+        var rejected = new ArrayList<String>();
+        for (var material : List.of(Material.STONE, Material.ENDER_CHEST)) {
+            checkWrite(target, material, "false", () -> target.setType(material, false), rejected);
+            checkWrite(target, material, "default", () -> target.setType(material), rejected);
+            checkWrite(target, material, "true", () -> target.setType(material, true), rejected);
+        }
+        check(rejected.isEmpty(), "Unsupported Block.setType calls " + rejected);
+    }
+
+    private static void checkWrite(Block target, Material material, String physics, Runnable write,
+                                   List<String> rejected) {
+        check(target.getType() == Material.AIR, "Expected air above the workflow surface");
+        try {
+            write.run();
+        } catch (UnsupportedOperationException failure) {
+            rejected.add(material + " (" + physics + ")");
+            return;
+        }
+        check(target.getType() == material, "Wrong type after setting " + material + " (" + physics + ")");
+        target.setType(Material.AIR, false);
+        check(target.getType() == Material.AIR, "Could not clear " + material);
+    }
+
     private void runWorkflow(Player player) {
         var world = player.getWorld();
         var location = player.getLocation();
@@ -61,6 +88,7 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
         var edit = world.getBlockAt(x, y, z);
         check(Bukkit.isOwnedByCurrentRegion(edit.getLocation()) && edit.getType() == Material.GRASS_BLOCK,
             "Workflow surface");
+        checkBlockWrites(edit.getRelative(0, 1, 0));
         edit.setType(Material.OAK_LOG, false);
         check(edit.getType() == Material.OAK_LOG, "Workflow setType");
         var birch = Material.BIRCH_LOG.createBlockData("[axis=x]");
