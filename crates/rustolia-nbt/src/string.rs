@@ -104,7 +104,13 @@ impl Borrow<[u16]> for NbtString {
 }
 
 impl PartialEq<&str> for NbtString {
+    #[inline]
     fn eq(&self, other: &&str) -> bool {
+        // Most comparisons are against literal ASCII keys and block names.
+        if other.is_ascii() {
+            return self.0.len() == other.len()
+                && self.0.iter().copied().eq(other.bytes().map(u16::from));
+        }
         self.0.iter().copied().eq(other.encode_utf16())
     }
 }

@@ -18,24 +18,28 @@ impl ChunkIds for RegistrySnapshot {
         Some(self)
     }
     fn block_id(&self, state: &BlockState) -> Option<u32> {
-        let name = state.name().to_string_lossy();
-        let id = if let Some(properties) = state.properties() {
-            let strings: Vec<_> = properties
-                .iter()
-                .filter_map(|(key, value)| match value {
-                    Tag::String(value) => Some((key.to_string_lossy(), value.to_string_lossy())),
-                    _ => None,
-                })
-                .collect();
-            let pairs: Vec<_> = strings
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect();
-            self.resolve_block_state_id(&name, &pairs)
-        } else {
-            self.default_block_state(&name)
-        };
-        id.or_else(|| self.default_block_state("minecraft:air"))
+        state.runtime_id(self.block_table_id(), || {
+            let name = state.name().to_string_lossy();
+            let id = if let Some(properties) = state.properties() {
+                let strings: Vec<_> = properties
+                    .iter()
+                    .filter_map(|(key, value)| match value {
+                        Tag::String(value) => {
+                            Some((key.to_string_lossy(), value.to_string_lossy()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let pairs: Vec<_> = strings
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                self.resolve_block_state_id(&name, &pairs)
+            } else {
+                self.default_block_state(&name)
+            };
+            id.or_else(|| self.default_block_state("minecraft:air"))
+        })
     }
 
     fn block_entity_id(&self, name: &str) -> Option<u32> {
@@ -74,6 +78,25 @@ impl ChunkIds for RegistrySnapshot {
 mod tests {
     use super::*;
     use crate::registry::terrain_registry;
+
+    #[test]
+    fn palette_ids_follow_the_registry_and_state_edits() {
+        let a = terrain_registry(&["minecraft:stone", "minecraft:dirt"]);
+        let b = terrain_registry(&["minecraft:dirt", "minecraft:stone"]);
+        let stone = BlockState::new("minecraft:stone");
+        assert_eq!(a.block_id(&stone), Some(1));
+        assert_eq!(b.block_id(&stone), Some(2));
+        assert_eq!(
+            a.block_id(&stone.clone().with_name("minecraft:dirt")),
+            Some(2)
+        );
+        assert_eq!(
+            stone
+                .with_property("test", "true")
+                .runtime_id(a.block_table_id(), || Some(9)),
+            Some(9)
+        );
+    }
 
     #[test]
     fn chunk_ids_use_registry_defaults_for_unrecognized_names_and_properties() {

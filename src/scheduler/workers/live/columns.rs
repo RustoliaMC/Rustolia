@@ -62,6 +62,12 @@ impl TickWorld {
         Some(ColumnScope(PhantomData, PhantomData))
     }
 
+    // The claim is stable until this worker returns to the dispatcher.
+    // A miss says nothing about ownership of a buffer or dormant column.
+    pub(super) fn owns_tick_column(&self, pos: ChunkPos) -> bool {
+        std::ptr::eq(LEVEL.get(), self) && READY.with_borrow(|ready| ready.contains_key(&pos))
+    }
+
     pub(crate) fn tick_readiness(&self, pos: ChunkPos) -> Option<Readiness> {
         if std::ptr::eq(LEVEL.get(), self)
             && let Some(state) = READY.with_borrow(|ready| ready.get(&pos).copied())

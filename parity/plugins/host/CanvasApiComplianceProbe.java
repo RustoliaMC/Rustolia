@@ -159,7 +159,7 @@ public final class CanvasApiComplianceProbe {
               "load_rate": 12.26, "gen_rate": 2.58,
               "global": {"tps_5s": 20, "mspt_5s": 0.5, "util_5s": 0.01,
                          "tps_15s": 19.75, "mspt_15s": 0.5, "util_15s": 0.01, "tps_1m": 20},
-              "phases": {"ticks": 4, "avg_total_ms": 3, "max_total_ms": 6, "avg_tasks_ms": 0.35,
+              "phases": {"ticks": 4, "region_ticks": 1, "avg_total_ms": 3, "max_total_ms": 6, "avg_region_tasks_ms": 0.35,
                          "avg_players_ms": 0.21, "avg_chunks_ms": 0.18, "avg_entities_ms": 0.17,
                          "avg_block_entities_ms": 0.16, "avg_autosave_ms": 0.15, "avg_jvm_bridge_ms": 0.14,
                          "stream_q_fg": 2, "stream_q_bg": 3, "gen_fg": 5, "gen_bg": 7},
@@ -267,11 +267,13 @@ public final class CanvasApiComplianceProbe {
             profiler.execute(player, "profiler", new String[] {"start", "1"});
             check(filter.serialize(messages.removeFirst()).equals("Sampling JVM stacks for 1 seconds"), "Profiler start");
             snapshot.set(snapshot.get().replace("\"ticks\": 4", "\"ticks\": 8")
+                .replace("\"region_ticks\": 1", "\"region_ticks\": 3").replace("\"avg_chunks_ms\": 0.18", "\"avg_chunks_ms\": 0.30")
                 .replace("\"avg_total_ms\": 3", "\"avg_total_ms\": 4").replace("\"max_total_ms\": 6", "\"max_total_ms\": 9"));
             long busyUntil = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(150);
             while (System.nanoTime() < busyUntil) Thread.onSpinWait();
             var sampled = filter.serialize(report.get().get(5, TimeUnit.SECONDS));
             check(sampled.contains("Top 12 Hot JVM Methods") && sampled.contains("CanvasApiComplianceProbe.verifyHealthCommands")
+                && sampled.contains("Chunks (avg ms): 0.36")
                 && sampled.contains("Total (avg/window max ms): 5.00 / 9.00")
                 && sampled.contains("Top Slowest Regions"), "Profiler sampling report: " + sampled);
             report.set(new CompletableFuture<>());

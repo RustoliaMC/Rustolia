@@ -60,8 +60,22 @@ struct Family {
     ids: Vec<u32>,
 }
 
+// Clones share the immutable mapping. Independently decoded snapshots can
+// assign different numeric IDs to the same saved block.
+#[derive(Clone, Copy)]
+struct StateTableId(u64);
+
+impl Default for StateTableId {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Default)]
 struct States {
+    identity: StateTableId,
     entries: Vec<BlockState>,
     families: HashMap<String, Family>,
 }
@@ -152,6 +166,10 @@ impl RegistrySnapshot {
 
     pub fn name(&self, registry: &str, id: u32) -> Option<&str> {
         Some(self.entries(registry)?.get(id as usize)?)
+    }
+
+    pub(crate) fn block_table_id(&self) -> u64 {
+        self.blocks.identity.0
     }
 
     pub fn block_states(&self) -> &[BlockState] {

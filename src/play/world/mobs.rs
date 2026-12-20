@@ -74,6 +74,7 @@ mod enderman;
 mod endermite;
 mod equine;
 mod exposure;
+pub(super) use exposure::EyeLight;
 mod eyes;
 mod falling;
 mod fang_damage;
@@ -1264,6 +1265,7 @@ impl Simulation {
         // support, allocate its transient ID and fire a break event once.
         let mut knots = leads::Knots::default();
         self.tick_residents(chunks, live, ground, flow, &mut knots)?;
+        crate::scheduler::trace::mark("mob_publish");
         self.tick_boats(chunks, live, ground, flow, &mut knots)
     }
 
@@ -1283,6 +1285,7 @@ impl Simulation {
         self.tick_hooks(chunks, live, ground)?;
         self.tick_stands(chunks, live, ground)?;
         let signals = self.warden_signals(chunks);
+        crate::scheduler::trace::mark("mob_init");
         let mut groups = {
             let mut state = self.state.lock().unwrap();
             self.portals.resume(&mut state, chunks, live);
@@ -1300,7 +1303,9 @@ impl Simulation {
         groups.sort_unstable_by_key(|(pos, _)| *pos);
         let players = self.players.mob_targets();
         let leash_holders = self.quad_leashes(&groups, chunks);
+        crate::scheduler::trace::mark("mob_groups");
         let mut village = village::Village::begin(self, chunks, &groups, ground)?;
+        crate::scheduler::trace::mark("village");
         let mut strikes = Vec::new();
         let mut knockback = HashMap::new();
         let mut elders = Vec::new();
@@ -1312,17 +1317,32 @@ impl Simulation {
             .filter(|(pos, loaded)| loaded.editable && ground.writable_entities(**pos))
             .map(|(&pos, loaded)| (pos, loaded.chunk.read().unwrap().clone()))
             .collect();
-        let climate = self.climate().with_neighbors(&terrain);
+        let mut climate = self.climate().with_neighbors(&terrain);
+        climate.eye_light = std::mem::take(&mut chunks.eye_light);
+        // Navigation, travel and collision repeatedly probe the same small
+        // footprint. Never reuse a result beyond this immutable terrain view.
+        let cells = [const { std::cell::Cell::new(None) }; 128];
         let block = |x: i32, y: i32, z: i32| {
+            let slot = &cells[((x & 3) | ((z & 3) << 2) | ((y & 7) << 4)) as usize];
+            if let Some((pos, id)) = slot.get()
+                && pos == [x, y, z]
+            {
+                return Some(id);
+            }
             let chunk = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
-            self.registry.block_id(chunk.block(x, y, z)?)
+            let id = self.registry.block_id(chunk.block(x, y, z)?)?;
+            slot.set(Some(([x, y, z], id)));
+            Some(id)
         };
+        crate::scheduler::trace::mark("terrain");
         let sun = sun_flee::Sun::new(self, &terrain);
         let (mut lid_boxes, lid_pushes) = chunks.moving_lids();
         let mut sentries = shulker::Lids::default();
         sentries.collect(&groups, &mut lid_boxes);
         let mut alerts = alerts::Batch::default();
+        crate::scheduler::trace::mark("sun_lids");
         let decisions = targeting::Decisions::new(self, live, &terrain, &players, &groups);
+        crate::scheduler::trace::mark("targeting");
         let filter = |mob: &Mob, old, next, reason| decisions.decide(mob, old, next, reason);
         let hunt = enderman::Hunt::new(&groups, &players);
         let dolphin_items = if groups
@@ -1378,7 +1398,7 @@ impl Simulation {
         let mut removals = Vec::new();
         let mut detonations = Vec::new();
         let mut departures = Vec::new();
-        let mut next = HashMap::<ChunkPos, Vec<Mob>>::new();
+        let mut next = HashMap::<ChunkPos, Vec<Mob>>::with_capacity(groups.len());
         let mut horsemen = Vec::new();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         let mut mates = breeding::Mates::collect(&groups, live);
@@ -1394,9 +1414,11 @@ impl Simulation {
             .map_or(self.remove_red_death_animation, |s| {
                 s.combat.remove_red_death_animation
             });
+        crate::scheduler::trace::mark("mob_setup");
         for &(pos, ref group) in &groups {
             debug_assert!(live.owns(pos));
-            next.entry(pos).or_default();
+            next.entry(pos)
+                .or_insert_with(|| Vec::with_capacity(group.len()));
             let ticking = live
                 .tick_readiness(pos)
                 .is_some_and(|s| s.status == FullChunkStatus::EntityTicking);
@@ -2488,6 +2510,7 @@ impl Simulation {
                 next.entry(mob.pose.chunk()).or_default().push(mob);
             }
         }
+        crate::scheduler::trace::mark("mob_loop");
         sentries.push_mobs(&mut next, &self.registry, &block, &lid_boxes, live)?;
         let released = wolves.resolve(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
         hunt.resolve(
@@ -2589,6 +2612,8 @@ impl Simulation {
         )?;
         village.queue_defense(&mut next, live);
         village.births(self, chunks, &mut next, &terrain, &block, live)?;
+        chunks.eye_light = climate.eye_light;
+        crate::scheduler::trace::mark("mob_collisions");
         let breeding = mates.finish(self, &mut next, &terrain, live)?;
         let publication = if deaths.is_empty()
             && staged_drops.is_empty()

@@ -388,6 +388,15 @@ impl ChunkData {
     }
 
     pub fn section(&self, section_y: i32) -> Option<&ChunkSection> {
+        // Generated columns usually store consecutive layers in height
+        // order. Sparse, light-only and out-of-order sections use the index.
+        if let Some(section) = self
+            .sections
+            .get(section_y.wrapping_sub(self.min_y) as usize)
+            && i32::from(section.y()) == section_y
+        {
+            return Some(section);
+        }
         let index = self.by_y.get(&i8::try_from(section_y).ok()?)?;
         self.sections.get(*index)
     }

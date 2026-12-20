@@ -503,6 +503,7 @@ impl Simulation {
 // LevelChunk.getHeight(WORLD_SURFACE) + 1. Block edits invalidate the
 // saved map. Skip empty sections when scanning a modified or void column.
 pub(super) fn surface(chunk: &ChunkData, sim: &Simulation, x: i32, z: i32) -> io::Result<i32> {
+    let _trace = crate::scheduler::trace::span("surface");
     let range = sim.dimension.build_range();
     if let Some(top) = chunk
         .heightmap("WORLD_SURFACE", x, z, range.len() as u32)
@@ -511,15 +512,17 @@ pub(super) fn surface(chunk: &ChunkData, sim: &Simulation, x: i32, z: i32) -> io
         return Ok(top);
     }
     for layer in sim.dimension.section_range().rev() {
-        if chunk
-            .section(layer)
-            .and_then(|s| s.block_palette())
+        let Some(section) = chunk.section(layer) else {
+            continue;
+        };
+        if section
+            .block_palette()
             .is_none_or(|palette| matches!(palette,[only] if *only.name()=="minecraft:air"))
         {
             continue;
         }
         for y in (layer * 16..layer * 16 + 16).rev() {
-            if let Some(state) = chunk.block(x, y, z)
+            if let Some(state) = section.block(x, y, z)
                 && *state.name() != "minecraft:air"
                 && sim
                     .registry
@@ -629,6 +632,7 @@ impl Pass<'_> {
         rng: &mut impl RandomSource,
         data: &mut SpawnGroup,
     ) -> io::Result<bool> {
+        let _trace = crate::scheduler::trace::span("attempt");
         let species = kind.id().trim_start_matches("minecraft:");
         if !kind.guardian()
             && !kind.aquatic()

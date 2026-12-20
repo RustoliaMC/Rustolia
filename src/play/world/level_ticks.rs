@@ -4,6 +4,32 @@
 use super::*;
 use crate::region::RegionId;
 
+// Release large bursts of unreferenced palettes and NBT away from the
+// owner. The last publisher is consumed on the owner so weak handles expire
+// immediately. Backpressure or thread startup failure falls back to local drop.
+#[derive(Default)]
+pub(super) struct Retired(std::sync::OnceLock<mpsc::SyncSender<Vec<Snapshot>>>);
+
+impl Retired {
+    fn release(&self, batch: Vec<Snapshot>) {
+        if batch.len() < 32 {
+            return;
+        }
+        let sender = self.0.get_or_init(|| {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let _ = std::thread::Builder::new()
+                .name("chunk-release".into())
+                .spawn(move || {
+                    for batch in rx {
+                        drop(batch);
+                    }
+                });
+            tx
+        });
+        let _ = sender.try_send(batch);
+    }
+}
+
 pub(super) type ChunkStores = Arc<Mutex<HashMap<RegionId, Weak<Mutex<Chunks>>>>>;
 
 pub(super) struct RegionChunks {
@@ -37,6 +63,7 @@ pub(super) struct Chunks {
     pub(super) phantom_spawn_delay: i32,
     // Scratch for the local-player draw, emptied after each selection.
     pub(super) patrol_players: Vec<([i32; 3], bool)>,
+    pub(super) eye_light: mobs::EyeLight,
     pub(super) sensor_motion: Option<Box<circuit::Movement>>,
     // Transient FIFO while a powered TNT removal is notifying neighbors.
     pub(super) priming: Option<VecDeque<[i32; 3]>>,
@@ -164,6 +191,7 @@ impl Chunks {
         &mut self,
         live: &TickWorld,
         index: &Index,
+        retired: &Retired,
         mut keep: impl FnMut(&ChunkPos, &mut Loaded) -> bool,
     ) {
         let resident = |pos| {
@@ -172,7 +200,12 @@ impl Chunks {
             })
         };
         self.lightning.retain(|&pos, _| resident(pos));
-        self.dormant.retain(|&pos, _| resident(pos));
+        let mut batch = Vec::new();
+        for (_, loaded) in self.dormant.extract_if(|&pos, _| !resident(pos)) {
+            if let Some(snapshot) = Arc::into_inner(loaded.chunk) {
+                batch.push(snapshot);
+            }
+        }
         for (pos, mut loaded) in self.visible.extract_if(|pos, loaded| !keep(pos, loaded)) {
             index.lock().unwrap().remove(&pos);
             if (loaded.gateways.active()
@@ -190,12 +223,18 @@ impl Chunks {
                 loaded.stands = Default::default();
                 loaded.farm = Default::default();
                 self.dormant.insert(pos, loaded);
-            } else if let Some(delay) = loaded.lightning_tick
-                && resident(pos)
-            {
-                self.lightning.insert(pos, delay);
+            } else {
+                if let Some(delay) = loaded.lightning_tick
+                    && resident(pos)
+                {
+                    self.lightning.insert(pos, delay);
+                }
+                if let Some(snapshot) = Arc::into_inner(loaded.chunk) {
+                    batch.push(snapshot);
+                }
             }
         }
+        retired.release(batch);
     }
 
     pub(super) fn resume(

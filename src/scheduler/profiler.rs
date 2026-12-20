@@ -177,6 +177,7 @@ impl Executor {
 #[derive(Clone, Copy)]
 pub(crate) enum TickPhase {
     Tasks,
+    GlobalTasks,
     Players,
     Chunks,
     Entities,
@@ -185,7 +186,7 @@ pub(crate) enum TickPhase {
     JvmBridge,
 }
 
-const PHASE_COUNT: usize = 7;
+const PHASE_COUNT: usize = 8;
 const RATE_BUCKETS: usize = 50;
 
 struct RecentChunks {
@@ -241,6 +242,7 @@ impl RecentChunks {
 pub struct TickPhaseTracker {
     epoch: Instant,
     ticks: AtomicU64,
+    region_ticks: AtomicU64,
     total_ns: AtomicU64,
     max_ns: AtomicU64,
     phase_ns: [AtomicU64; PHASE_COUNT],
@@ -253,6 +255,7 @@ impl Default for TickPhaseTracker {
         Self {
             epoch: Instant::now(),
             ticks: AtomicU64::new(0),
+            region_ticks: AtomicU64::new(0),
             total_ns: AtomicU64::new(0),
             max_ns: AtomicU64::new(0),
             phase_ns: Default::default(),
@@ -267,9 +270,11 @@ impl Default for TickPhaseTracker {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TickPhaseSnapshot {
     pub ticks: u64,
+    pub region_ticks: u64,
     pub total_tick_ns: u64,
     pub max_tick_ns: u64,
     pub tasks_ns: u64,
+    pub region_tasks_ns: u64,
     pub players_ns: u64,
     pub chunks_ns: u64,
     pub entities_ns: u64,
@@ -283,9 +288,11 @@ pub struct TickPhaseSnapshot {
 impl TickPhaseSnapshot {
     pub(crate) fn merge(&mut self, other: Self) {
         self.ticks += other.ticks;
+        self.region_ticks += other.region_ticks;
         self.total_tick_ns += other.total_tick_ns;
         self.max_tick_ns = self.max_tick_ns.max(other.max_tick_ns);
         self.tasks_ns += other.tasks_ns;
+        self.region_tasks_ns += other.region_tasks_ns;
         self.players_ns += other.players_ns;
         self.chunks_ns += other.chunks_ns;
         self.entities_ns += other.entities_ns;
@@ -294,6 +301,10 @@ impl TickPhaseSnapshot {
         self.jvm_bridge_ns += other.jvm_bridge_ns;
         self.load_rate_per_sec += other.load_rate_per_sec;
         self.gen_rate_per_sec += other.gen_rate_per_sec;
+    }
+
+    pub fn region_average_ms(self, nanos: u64) -> f64 {
+        nanos as f64 / self.region_ticks.max(1) as f64 / 1e6
     }
 
     pub fn average_ms(self, nanos: u64) -> f64 {
@@ -339,11 +350,14 @@ impl TickPhaseTracker {
     pub fn snapshot(&self) -> TickPhaseSnapshot {
         let slot = self.rate_slot();
         let phase = |phase: TickPhase| self.phase_ns[phase as usize].load(Ordering::Relaxed);
+        let region_tasks_ns = phase(TickPhase::Tasks);
         TickPhaseSnapshot {
             ticks: self.ticks.load(Ordering::Relaxed),
+            region_ticks: self.region_ticks.load(Ordering::Relaxed),
             total_tick_ns: self.total_ns.load(Ordering::Relaxed),
             max_tick_ns: self.max_ns.load(Ordering::Relaxed),
-            tasks_ns: phase(TickPhase::Tasks),
+            tasks_ns: region_tasks_ns + phase(TickPhase::GlobalTasks),
+            region_tasks_ns,
             players_ns: phase(TickPhase::Players),
             chunks_ns: phase(TickPhase::Chunks),
             entities_ns: phase(TickPhase::Entities),
@@ -379,6 +393,11 @@ pub(super) struct PhaseTick<'a> {
 }
 
 impl PhaseTick<'_> {
+    pub(super) fn finish_region(self, nanos: u64) {
+        self.tracker.region_ticks.fetch_add(1, Ordering::Relaxed);
+        self.finish(nanos);
+    }
+
     pub(super) fn finish(self, nanos: u64) {
         self.tracker
             .record_phase(TickPhase::JvmBridge, JVM_BRIDGE_NS.get().unwrap_or(0));
@@ -403,6 +422,25 @@ impl TickWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn region_averages_exclude_global_ticks_and_global_tasks() {
+        let world = TickPhaseTracker::default();
+        world.record_phase(TickPhase::Chunks, 5_000_000);
+        world.record_phase(TickPhase::Tasks, 2_000_000);
+        world.begin_tick().finish_region(7_000_000);
+        let mut snapshot = world.snapshot();
+        let global = TickPhaseTracker::default();
+        global.record_phase(TickPhase::GlobalTasks, 3_000_000);
+        for _ in 0..3 {
+            global.begin_tick().finish(1_000_000);
+        }
+        snapshot.merge(global.snapshot());
+        assert_eq!(snapshot.region_average_ms(snapshot.chunks_ns), 5.0);
+        assert_eq!(snapshot.region_average_ms(snapshot.region_tasks_ns), 2.0);
+        assert_eq!(snapshot.average_ms(snapshot.tasks_ns), 1.25);
+        assert_eq!(snapshot.average_ms(snapshot.total_tick_ns), 2.5);
+    }
 
     #[test]
     fn chunk_rate_slots_expire_and_reject_late_writers() {
