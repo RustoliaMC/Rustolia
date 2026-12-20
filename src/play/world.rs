@@ -2198,6 +2198,7 @@ impl World {
         let circuits = circuit.clone();
         let dirty = Arc::new(Dirty::default());
         let pending_chunks = dirty.clone();
+        let retired = level_ticks::Retired::default();
         let sign_seams = Arc::new(signs::Seams::open(&save)?);
         let deferred_signs = sign_seams.clone();
         let index = Index::default();
@@ -2227,8 +2228,9 @@ impl World {
                 } else {
                     None
                 };
+                crate::scheduler::trace::mark("tick_columns");
                 let mut unloaded = Vec::new();
-                chunks.retain_views(live, &published, |&key, value| {
+                chunks.retain_views(live, &published, &retired, |&key, value| {
                     if tick.runs_game_elements {
                         value.recheck_lids(key, live);
                         value.tick_gateways(key, live, &pending_chunks);
@@ -2255,6 +2257,7 @@ impl World {
                 for (key, events, save) in unloaded {
                     events.chunk(key, false, save);
                 }
+                crate::scheduler::trace::mark("retain_views");
                 if tick.runs_game_elements
                     && let Some(ground) = items.get()
                 {
@@ -2266,7 +2269,9 @@ impl World {
                         if let Some(flow) = flow {
                             flow.tick_posts(live, chunks, ground)?;
                         }
+                        crate::scheduler::trace::mark("flow_posts");
                         let fluids = flow.map(|f| f.begin_tick(chunks, live)).transpose()?;
+                        crate::scheduler::trace::mark("flow_begin");
                         if let Some(power) = circuits.get() {
                             power.tick(
                                 chunks,
@@ -2276,9 +2281,11 @@ impl World {
                                 residents.get().map(|sim| farming::Scheduled { sim, flow }),
                             )?;
                         }
+                        crate::scheduler::trace::mark("power");
                         if let Some((flow, ready)) = flow.zip(fluids) {
                             flow.tick(chunks, ground, ready, &mut fluid_index)?;
                         }
+                        crate::scheduler::trace::mark("flow");
                         deferred_signs.tick(
                             chunks,
                             live,
@@ -2294,14 +2301,17 @@ impl World {
                         return;
                     }
                 }
+                crate::scheduler::trace::mark("signs");
                 if tick.runs_game_elements
                     && let (Some(sim), Some(ground)) = (residents.get(), items.get())
                     && let Err(error) = sim
                         .tick_raids(chunks, live)
                         .and_then(|()| {
+                            crate::scheduler::trace::mark("raids");
                             sim.tick_natural_spawns(chunks, live, redstone_time, &mut farm_random)
                         })
                         .and_then(|()| {
+                            crate::scheduler::trace::mark("natural");
                             if live.has_players(tick.region) {
                                 sim.tick_phantom_spawner(chunks, live)?;
                                 sim.tick_patrol_spawner(chunks, live)?;
@@ -2309,8 +2319,10 @@ impl World {
                                 sim.tick_siege(chunks, live)?;
                                 sim.tick_trader_spawner(chunks, live)?;
                             }
+                            crate::scheduler::trace::mark("spawners_misc");
                             farming::tick(sim, chunks, live, ground, flows.get(), &mut farm_random)
                         })
+                        .inspect(|_| crate::scheduler::trace::mark("farming_tick"))
                         .and_then(|()| match circuits.get() {
                             Some(power) => power.piston_events(chunks, live, sim, ground),
                             None => Ok(()),
@@ -2320,6 +2332,7 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                crate::scheduler::trace::mark("piston_events");
                 phases.finish_phase(TickPhase::Chunks, &mut phase_start);
                 if tick.runs_game_elements
                     && let Some(ground) = items.get()
@@ -2334,13 +2347,16 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                crate::scheduler::trace::mark("ground_tick");
                 if tick.runs_game_elements
                     && let (Some(mobs), Some(ground)) = (residents.get(), items.get())
                     && let Err(error) = mobs
                         .tick_bullets(chunks, live, ground)
                         .and_then(|()| mobs.tick_eyes(chunks, live, ground))
                         .and_then(|()| mobs.tick_fangs(chunks, live, ground))
+                        .inspect(|_| crate::scheduler::trace::mark("projectiles"))
                         .and_then(|()| mobs.tick(chunks, live, ground, flows.get()))
+                        .inspect(|_| crate::scheduler::trace::mark("boats"))
                         .and_then(|()| mobs.tick_frames(chunks, live, ground))
                         .and_then(|()| mobs.tick_cushions(chunks, live, ground))
                         .and_then(|()| mobs.tick_paintings(chunks, live, ground))
@@ -2351,7 +2367,9 @@ impl World {
                         .and_then(|()| mobs.tick_clouds(chunks, live, ground))
                         .and_then(|()| mobs.tick_shots(chunks, live, ground, flows.get()))
                         .and_then(|()| mobs.tick_ominous(chunks, live))
+                        .inspect(|_| crate::scheduler::trace::mark("frames_to_ominous"))
                         .and_then(|()| mobs.tick_hives(chunks, live))
+                        .inspect(|_| crate::scheduler::trace::mark("hives"))
                         .and_then(|()| mobs.tick_hearts(chunks, live, ground, flows.get()))
                         .and_then(|()| {
                             farming::tick_catalysts(
@@ -2363,17 +2381,22 @@ impl World {
                                 circuits.get(),
                             )
                         })
+                        .inspect(|_| crate::scheduler::trace::mark("hearts_catalysts"))
                         .and_then(|()| mobs.tick_vaults(chunks, live, ground))
+                        .inspect(|_| crate::scheduler::trace::mark("vaults"))
                         .and_then(|()| mobs.tick_spawners(chunks, live, ground))
+                        .inspect(|_| crate::scheduler::trace::mark("spawners"))
                         .and_then(|()| match circuits.get() {
                             Some(power) => power
                                 .pressure_plates(chunks, live, mobs, ground)
+                                .inspect(|_| crate::scheduler::trace::mark("pressure_plates"))
                                 .and_then(|()| power.tick_sensors(chunks, live, mobs, ground))
                                 .and_then(|()| {
                                     beacons::tick(power, chunks, live, mobs, ground, redstone_time)
                                 }),
                             None => Ok(()),
                         })
+                        .inspect(|_| crate::scheduler::trace::mark("sensors_beacons"))
                         .and_then(|()| battle.tick(chunks, live, mobs, ground, flows.get()))
                         .and_then(|()| match circuits.get() {
                             Some(power) => {
@@ -2386,6 +2409,7 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                crate::scheduler::trace::mark("dragon_piston");
                 phases.finish_phase(TickPhase::Entities, &mut phase_start);
                 if tick.runs_game_elements
                     && let (Some(furnaces), Some(ground)) = (ovens.get(), items.get())
@@ -2455,6 +2479,7 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                crate::scheduler::trace::mark("block_entities");
                 phases.finish_phase(TickPhase::BlockEntities, &mut phase_start);
                 drop(readiness);
                 let mut due = Vec::new();
@@ -2496,11 +2521,13 @@ impl World {
                     live.request_stop();
                     return;
                 }
+                crate::scheduler::trace::mark("pending_select");
                 for job in due {
                     if Instant::now() < job.expires {
                         (job.run)(chunks);
                     }
                 }
+                crate::scheduler::trace::mark("pending_jobs");
                 if let (Some(power), Some(sim), Some(ground)) =
                     (circuits.get(), residents.get(), items.get())
                     && let Err(error) =
@@ -2509,6 +2536,7 @@ impl World {
                     eprintln!("Block scheduling failed with {error}");
                     live.request_stop();
                 }
+                crate::scheduler::trace::mark("flush_scheduled");
                 drop(storage);
                 *data.get_or_create(&tick_key) = tick_index;
                 *data.get_or_create(&fluid_key) = fluid_index;

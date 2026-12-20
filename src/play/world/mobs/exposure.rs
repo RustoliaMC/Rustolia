@@ -119,11 +119,23 @@ impl World {
     }
 }
 
+// Despawn, targeting and sunburn can all sample the same eye cell. Keep
+// the bounded cache on the owner and validate precisely the columns within
+// the largest search radius (15 - 10), including absent neighbors.
+#[derive(Default)]
+pub(in crate::play::world) struct EyeLight(std::cell::RefCell<HashMap<[i32; 3], EyeSample>>);
+
+struct EyeSample {
+    inputs: Vec<Option<std::sync::Weak<ChunkData>>>,
+    levels: (u8, u8, u8),
+}
+
 pub(super) struct Climate<'a> {
     dimension: BuiltinDimension,
     day: i32,
     levels: WeatherLevels,
     biomes: &'a Biomes,
+    pub(super) eye_light: EyeLight,
     neighbors: Option<&'a HashMap<ChunkPos, Arc<ChunkData>>>,
 }
 
@@ -150,6 +162,7 @@ impl Simulation {
             day,
             levels,
             biomes: &self.biomes,
+            eye_light: EyeLight::default(),
             neighbors: None,
         }
     }
@@ -305,12 +318,6 @@ impl<'a> Climate<'a> {
         registry: &RegistrySnapshot,
     ) -> io::Result<(u8, u8, u8)> {
         let point @ [x, eye, z] = mob.eyes().map(|v| v.floor() as i32);
-        let sky = if self.dimension.skylight() {
-            chunk.sky_light(x, eye, z)
-        } else {
-            Some(0)
-        };
-        let block = chunk.block_light(x, eye, z);
         // EnvironmentAttributes.SKY_LIGHT_LEVEL is fixed outside the Overworld.
         let dark = match self.dimension {
             BuiltinDimension::Overworld => {
@@ -319,6 +326,26 @@ impl<'a> Climate<'a> {
             BuiltinDimension::Nether => 11,
             BuiltinDimension::End => 0,
         };
+        let inputs = || {
+            (x.saturating_sub(5) >> 4..=x.saturating_add(5) >> 4).flat_map(|cx| {
+                (z.saturating_sub(5) >> 4..=z.saturating_add(5) >> 4)
+                    .map(move |cz| self.neighbors?.get(&ChunkPos::new(cx, cz)))
+            })
+        };
+        if let Some(sample) = self.eye_light.0.borrow().get(&point)
+            && sample.levels.2 == dark
+            && inputs().zip(&sample.inputs).all(|(current, saved)| {
+                current.map(Arc::as_ptr) == saved.as_ref().map(std::sync::Weak::as_ptr)
+            })
+        {
+            return Ok(sample.levels);
+        }
+        let sky = if self.dimension.skylight() {
+            chunk.sky_light(x, eye, z)
+        } else {
+            Some(0)
+        };
+        let block = chunk.block_light(x, eye, z);
         let direct = sky.unwrap_or_else(|| {
             if eye < direct_sky(chunk, registry, x, eye, z).sky {
                 0
@@ -344,7 +371,21 @@ impl<'a> Climate<'a> {
             };
             levels = (direct.max(side), block.unwrap_or(emitted));
         }
-        Ok((levels.0, levels.1, dark))
+        let result = (levels.0, levels.1, dark);
+        if self.neighbors.is_some() {
+            let mut cache = self.eye_light.0.borrow_mut();
+            if cache.len() >= 1024 {
+                cache.clear();
+            }
+            cache.insert(
+                point,
+                EyeSample {
+                    inputs: inputs().map(|c| c.map(Arc::downgrade)).collect(),
+                    levels: result,
+                },
+            );
+        }
+        Ok(result)
     }
 
     // SpiderTargetGoal checks light before travel. Mob.burnUndead checks
@@ -484,6 +525,7 @@ fn mob_daylight_shade_rain_and_loaded_edge() -> io::Result<()> {
         day: 6000,
         levels: WeatherLevels::default(),
         biomes: &biomes,
+        eye_light: EyeLight::default(),
         neighbors: Some(&terrain),
     };
     // Raw Legacy state zero forces the next float to zero. Light from
@@ -518,6 +560,7 @@ fn mob_daylight_shade_rain_and_loaded_edge() -> io::Result<()> {
         day: 18000,
         levels: WeatherLevels::default(),
         biomes: &biomes,
+        eye_light: EyeLight::default(),
         neighbors: Some(&terrain),
     };
     // Three edges reach raw 12, the last level that keeps SpiderTargetGoal off.
@@ -526,6 +569,20 @@ fn mob_daylight_shade_rain_and_loaded_edge() -> io::Result<()> {
         climate.eye_light(&mut spider, &terrain[&west], &registry, false)?;
         assert_eq!(spider.brain.spider_dark, dark);
     }
+    // Reuse the same owner cache at the same light level. A missing
+    // neighbor and an edited neighbor must both invalidate the eye sample.
+    let mut without = terrain.clone();
+    without.remove(&east);
+    let mut edited = terrain.clone();
+    Arc::make_mut(edited.get_mut(&east).unwrap())
+        .set_block(18, 64, 8, BlockState::new("minecraft:air"))
+        .unwrap();
+    for (inputs, dark) in [(&without, true), (&terrain, false), (&edited, true)] {
+        climate.neighbors = Some(inputs);
+        climate.eye_light(&mut spider, &inputs[&west], &registry, false)?;
+        assert_eq!(spider.brain.spider_dark, dark);
+    }
+    climate.neighbors = Some(&terrain);
     // A midday thunderstorm in the shared clock cannot light undead
     // or extinguish them in another dimension, even in a plains biome.
     climate.levels.rain = 1.;

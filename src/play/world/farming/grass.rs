@@ -104,9 +104,16 @@ pub(super) fn random_tick(
         .get(patch.sim.disable_grass_light_checks, |s| {
             s.disable_grass_light_checks
         })
-        && patch.local_brightness([x, y + 1, z])? < 9
     {
-        return Ok(());
+        let (sky, block) =
+            patch
+                .light
+                .threshold::<9>(&patch.terrain, patch.registry, [x, y + 1, z], true)?;
+        let (day, weather) = patch.sim.clock.climate();
+        let dark = crate::mobs::sky_darkening(day, weather.rain, weather.thunder);
+        if sky.saturating_sub(dark).max(block) < 9 {
+            return Ok(());
+        }
     }
     for _ in 0..4 {
         let target @ [tx, ty, tz] = [

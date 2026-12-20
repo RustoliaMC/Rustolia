@@ -12,6 +12,7 @@ mod loads;
 mod metrics;
 pub mod moonrise;
 pub mod profiler;
+pub(crate) mod trace;
 mod work;
 pub use loads::ChunkTarget;
 mod workers;
@@ -179,6 +180,7 @@ impl Handle {
         results: &mut TickResults,
     ) {
         let start = nanos(live.epoch);
+        trace::start();
         let phases = live.tick_phase_tracker();
         let phase_tick = phases.begin_tick();
         let control = self.schedule.begin(&mut self.state, start, rate, threshold);
@@ -206,8 +208,11 @@ impl Handle {
             }),
             || live.run_world_task(),
         );
+        crate::scheduler::trace::mark("sched_queue");
         results.released = self.tasks.run_due(tick);
+        crate::scheduler::trace::mark("sched_tasks");
         let players_ns = self.entities.tick(tick, results);
+        crate::scheduler::trace::mark("sched_entities");
         let now = nanos(live.epoch);
         phases.record_phase(profiler::TickPhase::Players, players_ns);
         phases.record_phase(
@@ -221,7 +226,8 @@ impl Handle {
         self.schedule.advance(start, end, control.interval_ns);
         self.state.tick_end(end);
         self.timings.lock().unwrap().finish(end);
-        phase_tick.finish((end - start) as u64);
+        phase_tick.finish_region((end - start) as u64);
+        trace::finish(tick, end - start);
     }
 }
 

@@ -34,6 +34,37 @@ pub(super) fn eligible(state: &BlockState) -> bool {
         || super::copper::weathering(state).is_some()
 }
 
+// Visit the padded words in YZX order. Division and remainder per block
+// dominate a cold section scan. The final word can contain unused high bits.
+pub(super) fn scan(section: &ChunkSection, selected: &[bool], mut visit: impl FnMut(usize, usize)) {
+    let (bits, words) = section.block_storage().expect("section with block palette");
+    if bits == 0 {
+        if selected[0] {
+            for i in 0..4096 {
+                visit(i, 0);
+            }
+        }
+        return;
+    }
+    let per_word = 64 / bits as usize;
+    let mask = (1u64 << bits) - 1;
+    let mut base = 0;
+    for &word in words {
+        let mut values = word as u64;
+        let end = (base + per_word).min(4096);
+        if values != 0 || selected[0] {
+            for i in base..end {
+                let id = (values & mask) as usize;
+                if selected[id] {
+                    visit(i, id);
+                }
+                values >>= bits;
+            }
+        }
+        base = end;
+    }
+}
+
 /// SimpleBitStorage.countBlocks groups by the first occurrence of each
 /// palette id, then visits that group's coordinates in ascending order.
 fn initial(section: &ChunkSection, ticks: &[bool]) -> Vec<u16> {
@@ -42,18 +73,13 @@ fn initial(section: &ChunkSection, ticks: &[bool]) -> Vec<u16> {
     }
     let mut groups = Vec::<Vec<u16>>::new();
     let mut ids = vec![None; ticks.len()];
-    for location in 0..4096 {
-        let id = section
-            .block_index(location)
-            .expect("section with block palette");
-        if ticks[id] {
-            let group = ids[id].get_or_insert_with(|| {
-                groups.push(Vec::new());
-                groups.len() - 1
-            });
-            groups[*group].push(location as u16);
-        }
-    }
+    scan(section, ticks, |location, id| {
+        let group = ids[id].get_or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[*group].push(location as u16);
+    });
     groups.into_iter().flatten().collect()
 }
 
@@ -72,11 +98,11 @@ fn reconcile(section: &ChunkSection, ticks: &[bool], cells: &mut Vec<u16>) {
             cells.swap_remove(i);
         }
     }
-    for (location, already) in present.into_iter().enumerate() {
-        if !already && active(location) {
+    scan(section, ticks, |location, _| {
+        if !present[location] {
             cells.push(location as u16);
         }
-    }
+    });
 }
 
 impl Index {
@@ -84,15 +110,18 @@ impl Index {
         if self.revision == Some(chunk.block_revision()) {
             return;
         }
+        let _trace = crate::scheduler::trace::span("refresh");
         let mut previous = std::mem::take(&mut self.sections);
         for section in chunk.sections() {
             let Some(palette) = section.block_palette() else {
                 continue;
             };
-            if !palette.iter().any(eligible) {
+            let Some(first) = palette.iter().position(eligible) else {
                 continue;
-            }
-            let ticks: Vec<_> = palette.iter().map(eligible).collect();
+            };
+            let mut ticks = vec![false; first];
+            ticks.push(true);
+            ticks.extend(palette[first + 1..].iter().map(eligible));
             let cells = match previous.remove(&section.y()) {
                 Some(mut cells) => {
                     reconcile(section, &ticks, &mut cells);
@@ -231,4 +260,45 @@ fn jdk_farm_selection_interleaves_growth_draws_across_three_words() {
         ]
     );
     assert_eq!(random.next_long() as u64, 0x1363_7663_ceeb_432d);
+}
+
+#[test]
+fn packed_scan_matches_random_access_including_partial_words() {
+    use crate::region::ChunkPos;
+
+    let mut chunk = ChunkData::new_flat(
+        ChunkPos::new(0, 0),
+        0,
+        1,
+        &[(16, BlockState::new("minecraft:air"))],
+        "minecraft:plains",
+    )
+    .unwrap();
+    for n in 0..=65 {
+        if n > 0 {
+            chunk
+                .set_block(
+                    15,
+                    15 - (n - 1) / 16,
+                    (n - 1) % 16,
+                    BlockState::new(format!("test:{n}")),
+                )
+                .unwrap();
+        }
+        if [0, 1, 16, 32, 64].contains(&n) {
+            let section = chunk.section(0).unwrap();
+            let selected: Vec<_> = (0..section.block_palette().unwrap().len())
+                .map(|i| i % 2 == 0)
+                .collect();
+            let mut seen = Vec::new();
+            scan(section, &selected, |i, id| seen.push((i, id)));
+            let expected: Vec<_> = (0..4096)
+                .filter_map(|i| {
+                    let id = section.block_index(i).unwrap();
+                    selected[id].then_some((i, id))
+                })
+                .collect();
+            assert_eq!(seen, expected);
+        }
+    }
 }

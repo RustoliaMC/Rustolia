@@ -47,7 +47,9 @@ pub(super) fn random_tick(patch: &mut Patch<'_>, pos: Pos, state: &BlockState) -
     {
         return Ok(());
     }
-    let (_, block) = patch.light.sample(&patch.terrain, patch.registry, pos)?;
+    let (_, block) = patch
+        .light
+        .threshold::<12>(&patch.terrain, patch.registry, pos, false)?;
     if block > 11 {
         let air = BlockState::new("minecraft:air");
         if patch.allow_decay(pos, state, Some(air.clone())) {

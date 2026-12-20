@@ -14,7 +14,7 @@ import org.bukkit.command.CommandSender;
 
 final class ProfilerCommand extends Command implements AutoCloseable {
     private static final String[] PHASE_NAMES = {
-        "Total", "Tasks", "Players", "Chunks", "Entities", "Block Entities", "Autosave", "JVM Bridge"
+        "Total", "Region Tasks", "Players", "Chunks", "Entities", "Block Entities", "Autosave", "JVM Bridge"
     };
     private static final long INTERVAL = TimeUnit.MILLISECONDS.toNanos(10);
     private final Supplier<String> healthJson;
@@ -285,7 +285,7 @@ final class ProfilerCommand extends Command implements AutoCloseable {
     }
 
     private static double[] phaseAverages(CanvasTpsCommand.Phases phases) {
-        return new double[] {phases.avg_total_ms(), phases.avg_tasks_ms(), phases.avg_players_ms(),
+        return new double[] {phases.avg_total_ms(), phases.avg_region_tasks_ms(), phases.avg_players_ms(),
             phases.avg_chunks_ms(), phases.avg_entities_ms(), phases.avg_block_entities_ms(),
             phases.avg_autosave_ms(), phases.avg_jvm_bridge_ms()};
     }
@@ -303,7 +303,12 @@ final class ProfilerCommand extends Command implements AutoCloseable {
             line(out, "Sampling window: ", ticks + " Rust phase samples");
             var previous = phaseAverages(before);
             for (int i = 0; i < averages.length; ++i) {
-                averages[i] = Math.max(0.0, (averages[i] * after.ticks() - previous[i] * before.ticks()) / ticks);
+                // Tasks through Block Entities run once per region tick.
+                boolean region = i >= 1 && i <= 5;
+                long end = region ? after.region_ticks() : after.ticks();
+                long start = region ? before.region_ticks() : before.ticks();
+                averages[i] = end <= start ? 0.0
+                    : Math.max(0.0, (averages[i] * end - previous[i] * start) / (end - start));
             }
         }
         String maxLabel = "max";

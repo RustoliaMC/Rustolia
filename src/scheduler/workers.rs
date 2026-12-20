@@ -370,7 +370,7 @@ impl TickWorld {
         visit(tick, self);
         let end = nanos(self.epoch);
         self.phases
-            .record_phase(TickPhase::Tasks, (end - tasks_start) as u64);
+            .record_phase(TickPhase::GlobalTasks, (end - tasks_start) as u64);
         phase_tick.finish((end - start) as u64);
         let periods = clock.schedule.advance(start, end, control.interval_ns);
         clock.state.tick_end(end);

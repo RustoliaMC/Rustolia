@@ -57,7 +57,7 @@ final class CanvasTpsCommand extends Command {
         }
     }
 
-    record Phases(long ticks, double avg_total_ms, double max_total_ms, double avg_tasks_ms,
+    record Phases(long ticks, long region_ticks, double avg_total_ms, double max_total_ms, double avg_region_tasks_ms,
                   double avg_players_ms, double avg_chunks_ms, double avg_entities_ms,
                   double avg_block_entities_ms, double avg_autosave_ms, double avg_jvm_bridge_ms,
                   int stream_q_fg, int stream_q_bg, int gen_fg, int gen_bg) {}

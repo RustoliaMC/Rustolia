@@ -14,6 +14,8 @@ pub struct BlockState {
     name: NbtString,
     // BlockState.CODEC uses a plain registry ID for a default state.
     fields: Option<Compound>,
+    // Derived only. Neither palette equality nor serialization uses this.
+    runtime: std::sync::OnceLock<(u64, u32)>,
 }
 
 impl PartialEq for BlockState {
@@ -31,6 +33,7 @@ impl BlockState {
         Self {
             name: name.into(),
             fields: None,
+            runtime: Default::default(),
         }
     }
 
@@ -54,7 +57,21 @@ impl BlockState {
         Ok(Self {
             name,
             fields: Some(fields),
+            runtime: Default::default(),
         })
+    }
+
+    pub(crate) fn runtime_id(
+        &self,
+        table: u64,
+        resolve: impl FnOnce() -> Option<u32>,
+    ) -> Option<u32> {
+        if let Some(&(cached, id)) = self.runtime.get() {
+            return if cached == table { Some(id) } else { resolve() };
+        }
+        let id = resolve()?;
+        let _ = self.runtime.set((table, id));
+        Some(id)
     }
 
     pub fn into_tag(self) -> Tag {
@@ -71,6 +88,7 @@ impl BlockState {
     /// Change only a compatible block's identifier. Preserve the original
     /// palette spelling and fields when copper changes finish.
     pub(crate) fn with_name(mut self, name: impl Into<NbtString>) -> Self {
+        self.runtime.take();
         self.name = name.into();
         if let Some(fields) = &mut self.fields {
             let key = if fields.get("id").is_some() {
@@ -104,6 +122,7 @@ impl BlockState {
     }
 
     pub fn with_property(mut self, key: impl Into<NbtString>, value: impl Into<NbtString>) -> Self {
+        self.runtime.take();
         let fields = self.fields.get_or_insert_with(|| {
             [("id", Tag::String(self.name.clone()))]
                 .into_iter()
@@ -351,7 +370,7 @@ impl ChunkSection {
         changed
     }
 
-    pub(super) fn block(&self, x: i32, y: i32, z: i32) -> Option<&BlockState> {
+    pub(crate) fn block(&self, x: i32, y: i32, z: i32) -> Option<&BlockState> {
         Some(self.blocks.as_ref()?.get(index(x, y, z)))
     }
 

@@ -302,6 +302,9 @@ impl TickWorld {
     /// A claim covers every owned section, including buffer sections, and
     /// remains stable until this worker returns to the dispatcher.
     pub fn owns(&self, chunk: ChunkPos) -> bool {
+        if self.owns_tick_column(chunk) {
+            return true;
+        }
         let batch = self.lock();
         if let Some(id) = batch.shutdown_owner() {
             return batch.world.regions.owner(chunk) == Some(id);

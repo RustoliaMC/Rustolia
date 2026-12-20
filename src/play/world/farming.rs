@@ -253,6 +253,7 @@ impl Local {
     // checks for live plants on activation, including mature crops that no
     // longer random tick. Skip sections without relevant palette entries.
     fn activate(data: &ChunkData, support: &mut Vec<Pos>) {
+        let _trace = crate::scheduler::trace::span("activate");
         let key = data.pos();
         for section in data.sections() {
             let Some(palette) = section.block_palette() else {
@@ -264,16 +265,14 @@ impl Local {
             let mut relevant = vec![false; first];
             relevant.push(true);
             relevant.extend(palette[first + 1..].iter().map(plant::needs_support));
-            for i in 0..4096 {
-                if section.block_index(i).is_some_and(|id| relevant[id]) {
-                    let n = i as i32;
-                    support.push([
-                        (key.x << 4) | (n & 15),
-                        (i32::from(section.y()) << 4) | (n >> 8),
-                        (key.z << 4) | ((n >> 4) & 15),
-                    ]);
-                }
-            }
+            index::scan(section, &relevant, |i, _| {
+                let n = i as i32;
+                support.push([
+                    (key.x << 4) | (n & 15),
+                    (i32::from(section.y()) << 4) | (n >> 8),
+                    (key.z << 4) | ((n >> 4) & 15),
+                ]);
+            });
         }
     }
 }

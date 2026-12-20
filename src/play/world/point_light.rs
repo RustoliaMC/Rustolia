@@ -42,6 +42,7 @@ impl Light {
         registry: &RegistrySnapshot,
         point @ [x, _, z]: Point,
     ) -> io::Result<(u8, u8)> {
+        let _trace = crate::scheduler::trace::span("light");
         if !terrain.contains_key(&ChunkPos::new(x >> 4, z >> 4)) {
             return Err(invalid("light sample outside loaded terrain"));
         }
@@ -73,6 +74,21 @@ impl Light {
         };
         self.samples.insert(point, levels);
         Ok(levels)
+    }
+
+    // Threshold-only callers do not need dimmer sources. Retain the
+    // published halo check, including after local edits in a farming patch.
+    pub(super) fn threshold<const FLOOR: u8>(
+        &self,
+        terrain: &Terrain,
+        registry: &RegistrySnapshot,
+        point: Point,
+        sky: bool,
+    ) -> io::Result<(u8, u8)> {
+        if let Some(levels) = self.published(terrain, point) {
+            return Ok(levels);
+        }
+        above_threshold::<FLOOR>(terrain, registry, point, sky && !self.no_sky)
     }
 
     fn peak_emission(
@@ -134,6 +150,7 @@ impl Light {
         emission: u8,
         include_sky: bool,
     ) -> io::Result<(u8, u8)> {
+        let _trace = crate::scheduler::trace::span("bfs");
         let radius = i32::from(15 - FLOOR);
         let size = 2 * radius + 1;
         let index = |[x, y, z]: Point| {
@@ -267,7 +284,7 @@ pub(super) fn direct_sky(
         }
         let base = layer << 4;
         for y in (bottom.max(base)..base + 16).rev() {
-            let state = chunk.block(x, y, z);
+            let state = section.and_then(|s| s.block(x, y, z));
             let id = match state {
                 None => 0,
                 Some(s) if *s.name() == "minecraft:air" => 0,
@@ -295,4 +312,46 @@ pub(super) fn direct_sky(
         }
     }
     column
+}
+
+#[test]
+fn threshold_matches_full_sky_across_a_roof_edge() -> io::Result<()> {
+    use crate::chunk::BlockState;
+
+    let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+    let key = ChunkPos::new(0, 0);
+    let mut chunk = ChunkData::new_flat(
+        key,
+        0,
+        1,
+        &[(16, BlockState::new("minecraft:air"))],
+        "minecraft:plains",
+    )
+    .unwrap();
+    for x in 0..12 {
+        for z in 0..16 {
+            chunk
+                .set_block(x, 10, z, BlockState::new("minecraft:stone"))
+                .unwrap();
+        }
+    }
+    let terrain = HashMap::from([(key, Arc::new(chunk))]);
+    let mut light = Light::default();
+    for x in 3..=12 {
+        let point = [x, 9, 8];
+        let full = light.sample(&terrain, &registry, point)?;
+        let bounded = light.threshold::<9>(&terrain, &registry, point, true)?;
+        assert_eq!(full.0, (x + 3) as u8);
+        for dark in 0..=11 {
+            assert_eq!(
+                full.0.saturating_sub(dark) >= 9,
+                bounded.0.saturating_sub(dark) >= 9
+            );
+        }
+        assert_eq!(
+            light.threshold::<12>(&terrain, &registry, point, false)?.1,
+            0
+        );
+    }
+    Ok(())
 }
