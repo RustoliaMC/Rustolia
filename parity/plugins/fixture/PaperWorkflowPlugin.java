@@ -32,6 +32,16 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
     @EventHandler public void onJoin(PlayerJoinEvent event) {
         var player = event.getPlayer();
         check(Bukkit.isOwnedByCurrentRegion(player.getLocation()), "Join region");
+        var inventory = player.getInventory();
+        int limit = inventory.getMaxStackSize();
+        try {
+            inventory.setMaxStackSize(-1);
+            throw new AssertionError("Accepted negative player inventory stack limit");
+        } catch (IllegalArgumentException expected) {
+            check(inventory.getMaxStackSize() == limit, "Rejected stack limit changed the inventory");
+        } finally {
+            if (inventory.getMaxStackSize() != limit) inventory.setMaxStackSize(limit);
+        }
         player.sendMessage("Workflow joined");
     }
 
