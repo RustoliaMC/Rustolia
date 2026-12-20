@@ -69,6 +69,7 @@ import org.bukkit.block.data.Levelled;
 import org.bukkit.block.data.type.Bamboo;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.event.inventory.InventoryType;
@@ -113,6 +114,7 @@ public final class GardenGuard extends JavaPlugin implements Listener {
     private final ConcurrentHashMap<UUID, Integer> throwsOfCoal = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, org.bukkit.permissions.PermissionAttachment> rowGrants = new ConcurrentHashMap<>();
     private final Set<UUID> vaultTests = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> awaitingInventoryUnload = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<UUID, UUID> pickups = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicBoolean firstLever = new java.util.concurrent.atomic.AtomicBoolean(true);
     private final java.util.concurrent.atomic.AtomicBoolean firstPush = new java.util.concurrent.atomic.AtomicBoolean(true);
@@ -901,6 +903,9 @@ public final class GardenGuard extends JavaPlugin implements Listener {
 
     @EventHandler public void onQuit(PlayerQuitEvent event) {
         var player = event.getPlayer();
+        if (event.getReason() == PlayerQuitEvent.QuitReason.DISCONNECTED) {
+            awaitingInventoryUnload.add(player.getUniqueId());
+        }
         difficulties.remove(player.getUniqueId());
         warned.remove(player.getUniqueId());
         guarded.remove(player.getUniqueId());
@@ -1565,8 +1570,18 @@ public final class GardenGuard extends JavaPlugin implements Listener {
         }
     }
 
+    @EventHandler public void onInventoryClose(InventoryCloseEvent event) {
+        if (event.getReason() == InventoryCloseEvent.Reason.UNLOADED
+            && event.getInventory().getType() == InventoryType.CRAFTING) {
+            awaitingInventoryUnload.remove(event.getPlayer().getUniqueId());
+        }
+    }
+
     @Override public void onDisable() {
         if (first != null) getLogger().info("GardenGuard terminal " + first.getExecutionState() + " " + first.cancel());
+        if (!awaitingInventoryUnload.isEmpty()) {
+            throw new AssertionError("Missing crafting inventory close after quit for " + awaitingInventoryUnload.size() + " players");
+        }
         getLogger().info("GardenGuard disabled");
     }
 }
