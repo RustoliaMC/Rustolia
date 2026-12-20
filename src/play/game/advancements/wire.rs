@@ -52,7 +52,10 @@ impl State {
         }
         self.pending.retain(|index| self.visible.contains(index));
         let first = std::mem::take(&mut self.first);
-        if !first && self.pending.is_empty() && added.is_empty() && removed.is_empty() {
+        // A new connection has no client state to reset. A datapack reload
+        // can still need a reset when the replacement tree is empty.
+        let reset_client = std::mem::take(&mut self.reset_client);
+        if !reset_client && self.pending.is_empty() && added.is_empty() && removed.is_empty() {
             return None;
         }
         let nodes = &tree.nodes;
@@ -85,6 +88,24 @@ impl State {
         body.push(u8::from(show));
         Some(body)
     }
+}
+
+#[test]
+fn empty_advancement_updates_only_reset_a_client_with_existing_state() {
+    let tree = Advancements::single_test_definition();
+    let mut state = State {
+        first: true,
+        layout_changed: true,
+        ..State::default()
+    };
+    assert!(state.packet(&tree, true).is_none());
+    assert!(!state.first);
+
+    state.first = true;
+    state.layout_changed = true;
+    state.reset_client = true;
+    assert_eq!(state.packet(&tree, true), Some(vec![1, 0, 0, 0, 1]));
+    assert!(state.packet(&tree, true).is_none());
 }
 
 impl Player {

@@ -35,6 +35,7 @@ struct State {
     pending: HashSet<usize>,
     layout_changed: bool,
     first: bool,
+    reset_client: bool,
     granting: HashMap<Target, i64>,
     rewards: VecDeque<(usize, AdvancementDecision)>,
     original: Value,
@@ -52,6 +53,7 @@ impl Progress {
         let mut state = State {
             first: true,
             layout_changed: true,
+            reset_client: previous.reset_client || !previous.visible.is_empty(),
             original: previous.original.clone(),
             source: previous.source,
             writable: previous.writable,
