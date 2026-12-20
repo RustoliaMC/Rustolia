@@ -16,7 +16,7 @@ final class BeeEvents {
     static CraftMob actor(LiveHost host, org.bukkit.World world, RegistryFriendlyByteBuf input, String cause) {
         var actor = MobSnapshot.read(host, input.readInt(), input, 0, null, null, world);
         if (actor.isDead()) return null;
-        var settings = withSettings().stubOnly();
+        var settings = EntityAdapterDefaults.mockSettings();
         boolean guardian = cause.equals("mob_attack") || cause.equals("indirect_magic") || cause.equals("thorns");
         CraftMob entity;
         net.minecraft.world.entity.Mob handle;
@@ -90,6 +90,7 @@ final class BeeEvents {
         doReturn(handle).when(entity).getHandle();
         doReturn(actor.getEntityId()).when(entity).getEntityId();
         doReturn(actor.getUniqueId()).when(entity).getUniqueId();
+        doAnswer(call -> actor.getPersistentDataContainer()).when(entity).getPersistentDataContainer();
         doReturn(actor.getType()).when(entity).getType();
         doReturn(actor.getWorld()).when(entity).getWorld();
         doReturn(actor.getX()).when(entity).getX();

@@ -124,7 +124,7 @@ final class CraftHandles {
     }
 
     static CraftPlayer player(int id, GameProfile profile) {
-        var player = mock(CraftPlayer.class, withSettings().stubOnly());
+        var player = mock(CraftPlayer.class, EntityAdapterDefaults.mockSettings());
         var handle = mock(ServerPlayer.class, withSettings().stubOnly());
         var server = Bukkit.getServer();
         if (server instanceof CraftServer craftServer) {

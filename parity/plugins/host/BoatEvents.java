@@ -353,6 +353,8 @@ final class BoatEvents {
         return RustWorld.adapter(type.getEntityClass().asSubclass(Vehicle.class), (proxy, method, args) -> switch (method.getName()) {
             case "getEntityId" -> id;
             case "getUniqueId" -> uuid;
+            case "getPersistentDataContainer", "getPersistentDataView" ->
+                EntityAdapterDefaults.eventPersistentData(host, (Vehicle) proxy);
             case "getType" -> type;
             case "getWorld" -> world;
             case "getInventory" -> HopperEvents.inventory(proxy);

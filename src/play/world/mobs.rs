@@ -63,11 +63,13 @@ mod cloud_apply;
 mod cloud_overlap;
 mod contact;
 mod conversion;
+mod cramming;
 mod creeper;
 mod creeper_blast;
 mod crystals;
 mod cure;
 mod reputation;
+mod terrain_ids;
 pub(in crate::play) use crystals::Crystal;
 mod creaking;
 mod egg_goal;
@@ -128,6 +130,7 @@ mod lightning;
 mod mounts;
 pub(in crate::play) use mounts::Parked;
 mod natural;
+mod nearby;
 pub(super) use natural::{Claim, Fortress, claims, fortresses};
 mod oozing;
 mod pearl_log;
@@ -817,38 +820,42 @@ impl Simulation {
         snapshot: &[Arc<Vec<Mob>>],
         active: &HashMap<ChunkPos, Vec<Mob>>,
         players: &[crate::mobs::Target],
+        probe: Option<crate::registry::CollisionBox>,
         include_mob: impl Fn(ChunkPos) -> bool,
-    ) -> HashMap<ChunkPos, Vec<(i32, crate::registry::CollisionBox)>> {
+    ) -> cramming::Contacts {
         let exclude_spawners = self
             .reload
             .get(self.spawner.spawned_entities_have_no_collision, |s| {
                 s.spawner.spawned_entities_have_no_collision
             });
-        let mut bodies = HashMap::<_, Vec<_>>::new();
+        let mut bodies = cramming::Contacts::default();
         let mut passenger_ids = HashSet::new();
-        for mob in snapshot
-            .iter()
-            .flat_map(|group| group.iter())
-            .chain(active.values().flatten())
-        {
-            let key = mob.pose.chunk();
+        for group in snapshot.iter().map(Arc::as_ref).chain(active.values()) {
+            let Some(first) = group.first() else {
+                continue;
+            };
+            let key = first.pose.chunk();
             if !columns.contains(&key) {
                 continue;
             }
-            passenger_ids.extend(
-                [mob.brain.rider.upgrade(), mob.camel.rear.upgrade()]
-                    .into_iter()
-                    .flatten()
-                    .map(|seat| seat.player),
-            );
-            if include_mob(key)
-                && crate::mobs::cramming_candidate(mob)
-                && !(exclude_spawners && mob.from_spawner)
-            {
-                bodies
-                    .entry(key)
-                    .or_default()
-                    .push((mob.id, mob.body(mob.pose.pos)));
+            // All members of a published or moved group share its chunk.
+            let include = include_mob(key);
+            for mob in group {
+                passenger_ids.extend(
+                    [mob.brain.rider.upgrade(), mob.camel.rear.upgrade()]
+                        .into_iter()
+                        .flatten()
+                        .map(|seat| seat.player),
+                );
+                if include
+                    && crate::mobs::cramming_candidate(mob)
+                    && !(exclude_spawners && mob.from_spawner)
+                {
+                    let body = mob.body(mob.pose.pos);
+                    if probe.is_none_or(|bounds| bounds.intersects_entity(&body)) {
+                        bodies.insert(key, mob.id, body);
+                    }
+                }
             }
         }
         let vehicles = self.boats.lock().unwrap();
@@ -856,7 +863,7 @@ impl Simulation {
             if let Some(group) = vehicles.get(key) {
                 for boat in group {
                     passenger_ids.extend(boat.driver_seats().map(|seat| seat.player));
-                    bodies.entry(*key).or_default().push((boat.id, boat.body()));
+                    bodies.insert(*key, boat.id, boat.body());
                 }
             }
         }
@@ -867,10 +874,7 @@ impl Simulation {
             let [x, _, z] = player.pos.map(|coord| coord.floor() as i32);
             let key = ChunkPos::new(x >> 4, z >> 4);
             if columns.contains(&key) {
-                bodies
-                    .entry(key)
-                    .or_default()
-                    .push((player.id, player.body));
+                bodies.insert(key, player.id, player.body);
             }
         }
         bodies
@@ -1428,21 +1432,7 @@ impl Simulation {
         });
         let mut climate = self.climate().with_neighbors(&terrain);
         climate.eye_light = std::mem::take(&mut chunks.eye_light);
-        // Navigation, travel and collision repeatedly probe the same small
-        // footprint. Never reuse a result beyond this immutable terrain view.
-        let cells = [const { std::cell::Cell::new(None) }; 128];
-        let block = |x: i32, y: i32, z: i32| {
-            let slot = &cells[((x & 3) | ((z & 3) << 2) | ((y & 7) << 4)) as usize];
-            if let Some((pos, id)) = slot.get()
-                && pos == [x, y, z]
-            {
-                return Some(id);
-            }
-            let chunk = terrain.get(&ChunkPos::new(x >> 4, z >> 4))?;
-            let id = self.registry.block_id(chunk.block(x, y, z)?)?;
-            slot.set(Some(([x, y, z], id)));
-            Some(id)
-        };
+        let block = terrain_ids::reader(&terrain, &self.registry);
         crate::scheduler::trace::mark("terrain");
         let sun = sun_flee::Sun::new(self, &terrain);
         let (mut lid_boxes, lid_pushes) = chunks.moving_lids();
@@ -1510,6 +1500,7 @@ impl Simulation {
         let mut next = HashMap::<ChunkPos, Vec<Mob>>::with_capacity(groups.len());
         let mut horsemen = Vec::new();
         let peaceful = self.difficulty() == Difficulty::Peaceful;
+        let cats = std::cell::OnceCell::new();
         let mut mates = breeding::Mates::collect(&groups, live);
         let parents = family::Parents::collect(&groups, live);
         let mut food = tempt::Foods::collect(&players, |pos| terrain.contains_key(&pos));
@@ -1524,10 +1515,13 @@ impl Simulation {
                 s.combat.remove_red_death_animation
             });
         crate::scheduler::trace::mark("mob_setup");
+        // An arrival can precede its destination's turn. Reserve every
+        // source up front to avoid repeated growth of large Mob buffers.
+        for (pos, group) in &groups {
+            next.insert(*pos, Vec::with_capacity(group.len() + group.len() / 16));
+        }
         for &(pos, ref group) in &groups {
             debug_assert!(live.owns(pos));
-            next.entry(pos)
-                .or_insert_with(|| Vec::with_capacity(group.len()));
             for source in group.iter() {
                 // Mob.checkDespawn precedes ticking, including for persistent
                 // monsters. Discard without death animation, loot or XP.
@@ -1538,6 +1532,8 @@ impl Simulation {
                     continue;
                 }
                 riding |= source.brain.mob_mount.is_some() || source.mob_passenger().is_some();
+                // Keep the published Arc immutable for concurrent observers
+                // and this tick's pre-movement AI and collision queries.
                 let mut mob = source.clone();
                 // Aerial goals may cross empty sections without a palette.
                 // Missing chunks still stop movement at the loaded boundary.
@@ -1624,7 +1620,9 @@ impl Simulation {
                             next.entry(pos).or_default().push(mob);
                             continue;
                         }
-                        mob.brain.nearby_cat = creeper::nearby_cat(&mob, &groups);
+                        mob.brain.nearby_cat = cats
+                            .get_or_init(|| creeper::Cats::collect(&groups))
+                            .nearby(&mob);
                     }
                     // ZombieVillager.tick advances an existing cure before super.tick.
                     if mob.kind == Kind::ZombieVillager
@@ -1806,7 +1804,7 @@ impl Simulation {
                                 Kind::Zombie | Kind::ZombieVillager | Kind::Drowned | Kind::Husk
                             )
                         {
-                            wolves.resident_target(&mut mob)
+                            wolves.resident_target(&mut mob, &decisions)
                         } else {
                             None
                         };
@@ -2680,11 +2678,11 @@ impl Simulation {
                         .filter_map(|pos| state.by_chunk.get(pos).cloned())
                         .collect::<Vec<_>>()
                 };
-                self.cramming_contacts(&columns, &snapshot, &next, &players, |key| {
+                self.cramming_contacts(&columns, &snapshot, &next, &players, None, |key| {
                     !next.contains_key(&key) || !ticking(key)
                 })
             } else {
-                HashMap::new()
+                cramming::Contacts::default()
             };
         crate::mobs::push_groups(
             &mut next,
@@ -2695,14 +2693,7 @@ impl Simulation {
                 }),
             max_cramming,
             ticking,
-            |key, bounds, limit| {
-                grid(key)
-                    .filter_map(|pos| contacts.get(&pos))
-                    .flatten()
-                    .filter(|(_, body)| bounds.intersects_entity(body))
-                    .take(limit)
-                    .count()
-            },
+            |key, bounds, limit| contacts.overlaps(key, bounds, None, limit),
             |mob, previous| {
                 self.hurt_effects(chunks, mob, previous, &mut silverfish)?;
                 if mob.health <= 0. {
@@ -2897,6 +2888,7 @@ impl Simulation {
                 self.players.mob_strike(strike);
             }
         }
+        drop(block);
         chunks.return_terrain(TerrainKind::Residents, terrain);
         Ok(())
     }
@@ -3899,14 +3891,10 @@ impl World {
             &sim.mob_snapshot(key),
             &HashMap::new(),
             &sim.players.mob_targets(),
+            Some(body),
             |_| true,
         );
-        contacts
-            .values()
-            .flatten()
-            .filter(|(other, bounds)| *other != id && body.intersects_entity(bounds))
-            .nth(limit - 1)
-            .is_some()
+        contacts.overlaps(key, body, Some(id), limit) == limit
     }
 
     pub(in crate::play) fn mob_snapshot(&self, center: ChunkPos) -> Vec<Arc<Vec<Mob>>> {

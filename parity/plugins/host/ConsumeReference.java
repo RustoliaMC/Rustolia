@@ -38,7 +38,7 @@ public final class ConsumeReference {
         var minecraft = mock(MinecraftServer.class);
         when(level.getServer()).thenReturn(minecraft);
         when(minecraft.getPlayerList()).thenReturn(mock(PlayerList.class));
-        var view = mock(CraftPlayer.class);
+        var view = mock(CraftPlayer.class, EntityAdapterDefaults::mockDefault);
         when(view.getServer()).thenReturn(server);
         when(view.getUniqueId()).thenReturn(new UUID(0, 4));
         when(server.isOwnedByCurrentRegion(view)).thenReturn(true);

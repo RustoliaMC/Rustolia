@@ -8,7 +8,7 @@ mod spawn;
 
 #[derive(Default)]
 pub(super) struct Defense {
-    threats: Vec<(Point, Point, f64)>,
+    threats: nearby::Cells<(Point, Point, f64)>,
     pub(super) children: Vec<Child>,
     golems: Vec<CollisionBox>,
     requests: Vec<(ChunkPos, i32, usize)>,
@@ -70,7 +70,8 @@ impl Defense {
                 Kind::Zombie | Kind::Drowned | Kind::Husk | Kind::ZombieVillager | Kind::Vex => 8.,
                 _ => continue,
             };
-            seen.threats.push((mob.pose.pos, mob.eyes(), range * range));
+            seen.threats
+                .insert(mob.pose.pos, (mob.pose.pos, mob.eyes(), range * range));
         }
         seen
     }
@@ -91,15 +92,21 @@ impl Defense {
         }
         // Golems are detected through walls; hostiles require sight.
         if danger
-            && self.threats.iter().any(|&(pos, eyes, range_sq)| {
-                (0..3)
-                    .map(|i| (mob.pose.pos[i] - pos[i]).powi(2))
-                    .sum::<f64>()
-                    <= range_sq
-                    && crate::targeting::clear_path(&sim.registry, mob.eyes(), eyes, |[x, y, z]| {
-                        block(x, y, z)
-                    }) == Some(true)
-            })
+            && self
+                .threats
+                .around(mob.pose.pos, 15.)
+                .any(|&(pos, eyes, range_sq)| {
+                    (0..3)
+                        .map(|i| (mob.pose.pos[i] - pos[i]).powi(2))
+                        .sum::<f64>()
+                        <= range_sq
+                        && crate::targeting::clear_path(
+                            &sim.registry,
+                            mob.eyes(),
+                            eyes,
+                            |[x, y, z]| block(x, y, z),
+                        ) == Some(true)
+                })
         {
             if mob.brain.panic <= 0 {
                 mob.brain.path.clear();

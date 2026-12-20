@@ -93,7 +93,7 @@ final class FishingEvents {
             });
             current.set(hook);
             if (kind >= 11) {
-                var hit = new ProjectileHitEvent(hook, target);
+                var hit = new ProjectileHitEvent(hook, target, null, null);
                 host.manager.callEvent(hit);
                 return hit.isCancelled() || item != null && item.change() != 0 ? "cancel" : "allow 0";
             }

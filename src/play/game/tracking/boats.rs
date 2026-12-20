@@ -9,6 +9,7 @@ use std::collections::btree_map::Entry;
 
 pub(in crate::play::game) struct Tracker {
     seen: BTreeMap<i32, Seen>,
+    spawns: SpawnBudget,
     filter_velocity: bool,
     ready: bool,
 }
@@ -177,6 +178,7 @@ impl Tracker {
     pub(in crate::play::game) fn new(filter_velocity: bool) -> Self {
         Self {
             seen: BTreeMap::new(),
+            spawns: Default::default(),
             filter_velocity,
             ready: false,
         }
@@ -216,15 +218,22 @@ impl Tracker {
             visible.insert(boat.id, (boat, seats));
         }
         let conn = &mut *session.conn;
-        for (id, _) in self.seen.extract_if(.., |id, seen| {
-            !self.ready || visible.get(id).is_none_or(|(b, _)| b.uuid != seen.uuid)
-        }) {
-            conn.send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
-        }
+        self.spawns.begin(session.slot.tick());
+        let removed: Vec<_> = self
+            .seen
+            .extract_if(.., |id, seen| {
+                !self.ready || visible.get(id).is_none_or(|(b, _)| b.uuid != seen.uuid)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        remove_entities(conn, &removed)?;
         self.ready = true;
         // Both endpoints must be paired before an attachment can be sent.
         let mut links = Vec::new();
         for (id, (boat, seats)) in visible {
+            if !self.seen.contains_key(&id) && !self.spawns.take() {
+                continue;
+            }
             let leash = boat.leash.and_then(|l| l.holder);
             if leash.is_some() || self.seen.get(&id).is_some_and(|s| s.sent_leash.is_some()) {
                 links.push((id, leash));

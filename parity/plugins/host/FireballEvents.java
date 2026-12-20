@@ -43,16 +43,17 @@ final class FireballEvents {
             : large ? mock(net.minecraft.world.entity.monster.Ghast.class, withSettings().stubOnly())
             : mock(Blaze.class, withSettings().stubOnly());
         CraftLivingEntity actor = wither
-            ? mock(org.bukkit.craftbukkit.entity.CraftWither.class, withSettings().stubOnly())
-            : breeze ? mock(CraftBreeze.class, withSettings().stubOnly())
-            : large ? mock(CraftGhast.class, withSettings().stubOnly())
-            : mock(CraftBlaze.class, withSettings().stubOnly());
+            ? mock(org.bukkit.craftbukkit.entity.CraftWither.class, EntityAdapterDefaults.mockSettings())
+            : breeze ? mock(CraftBreeze.class, EntityAdapterDefaults.mockSettings())
+            : large ? mock(CraftGhast.class, EntityAdapterDefaults.mockSettings())
+            : mock(CraftBlaze.class, EntityAdapterDefaults.mockSettings());
         doReturn(actor).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();
         doReturn(handle).when(actor).getHandle();
         doReturn(id).when(actor).getEntityId();
         doReturn(uuid).when(actor).getUniqueId();
+        doAnswer(call -> mob.getPersistentDataContainer()).when(actor).getPersistentDataContainer();
         doReturn(world).when(actor).getWorld();
         doReturn(mob.getType()).when(actor).getType();
         doAnswer(call -> mob.getLocation()).when(actor).getLocation();
@@ -109,23 +110,23 @@ final class FireballEvents {
         CraftFireball shot;
         if (breeze) {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge.class, withSettings().stubOnly());
-            shot = mock(CraftBreezeWindCharge.class, withSettings().stubOnly());
+            shot = mock(CraftBreezeWindCharge.class, EntityAdapterDefaults.mockSettings());
         } else if (wind) {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class, withSettings().stubOnly());
-            shot = mock(CraftWindCharge.class, withSettings().stubOnly());
+            shot = mock(CraftWindCharge.class, EntityAdapterDefaults.mockSettings());
         } else if (skull || spawn) {
             var skullHandle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull.class, withSettings().stubOnly());
-            var skullShot = mock(org.bukkit.craftbukkit.entity.CraftWitherSkull.class, withSettings().stubOnly());
+            var skullShot = mock(org.bukkit.craftbukkit.entity.CraftWitherSkull.class, EntityAdapterDefaults.mockSettings());
             doReturn((flags & 64) != 0).when(skullHandle).isDangerous();
             doReturn((flags & 64) != 0).when(skullShot).isCharged();
             handle = skullHandle;
             shot = skullShot;
         } else if (large) {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball.class, withSettings().stubOnly());
-            shot = mock(CraftLargeFireball.class, withSettings().stubOnly());
+            shot = mock(CraftLargeFireball.class, EntityAdapterDefaults.mockSettings());
         } else {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball.class, withSettings().stubOnly());
-            shot = mock(CraftSmallFireball.class, withSettings().stubOnly());
+            shot = mock(CraftSmallFireball.class, EntityAdapterDefaults.mockSettings());
         }
         doReturn(shot).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();

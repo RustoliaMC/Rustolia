@@ -41,6 +41,8 @@ final class SpectatorEvents {
         return RustWorld.adapter(type.getEntityClass(), (proxy, method, args) -> switch (method.getName()) {
             case "getEntityId" -> id;
             case "getUniqueId" -> uuid;
+            case "getPersistentDataContainer", "getPersistentDataView" ->
+                EntityAdapterDefaults.eventPersistentData(host, (Entity) proxy);
             case "getType" -> type;
             case "getWorld" -> where.getWorld();
             case "getServer" -> player.getServer();

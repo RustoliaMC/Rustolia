@@ -27,7 +27,7 @@ final class ExperienceEvents {
             reason = SpawnReason.UNKNOWN;
         }
         var pos = tag.read("Pos", Vec3.CODEC).orElseThrow();
-        var orb = mock(CraftExperienceOrb.class, withSettings().stubOnly());
+        var orb = mock(CraftExperienceOrb.class, EntityAdapterDefaults.mockSettings());
         doReturn(id).when(orb).getEntityId();
         doReturn(tag.read("UUID", UUIDUtil.CODEC).orElseThrow()).when(orb).getUniqueId();
         doReturn(tag.getIntOr("Value", 0)).when(orb).getExperience();
@@ -51,7 +51,7 @@ final class ExperienceEvents {
 
     static Integer pluginMend(org.bukkit.entity.Player player, ItemStack stack, int slot, int amount, int repair, int cost) {
         var at = player.getLocation();
-        var orb = mock(CraftExperienceOrb.class, withSettings().stubOnly());
+        var orb = mock(CraftExperienceOrb.class, EntityAdapterDefaults.mockSettings());
         doReturn(virtualId.decrementAndGet()).when(orb).getEntityId();
         doReturn(java.util.UUID.randomUUID()).when(orb).getUniqueId();
         doReturn(amount).when(orb).getExperience();

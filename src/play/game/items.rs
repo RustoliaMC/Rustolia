@@ -10,6 +10,7 @@ mod pickup;
 
 #[derive(Default)]
 pub(super) struct Tracker {
+    spawns: SpawnBudget,
     known: BTreeMap<i32, TrackedItem>,
     known_orbs: BTreeMap<i32, TrackedOrb>,
     filter_velocity: bool,
@@ -82,6 +83,12 @@ impl Tracker {
         }
     }
 
+    pub(super) fn suspend(&mut self) {
+        if let Some(collector) = &mut self.collector {
+            collector.update(None);
+        }
+    }
+
     pub(super) fn sync(
         &mut self,
         session: &mut Session<'_>,
@@ -89,6 +96,7 @@ impl Tracker {
     ) -> io::Result<()> {
         let mut snapshot = session.world.drops(session.tracking_view(), self.sequence);
         let tick = session.slot.tick();
+        self.spawns.begin(tick);
         let area = player.pickup_area();
         let active =
             !player.waiting && !player.dead() && player.abilities.mode != GameMode::Spectator;
@@ -179,6 +187,7 @@ impl Tracker {
                 if orb.touches_area(area)
                     && let std::collections::btree_map::Entry::Vacant(entry) =
                         self.known_orbs.entry(id)
+                    && self.spawns.take()
                 {
                     entry.insert(Self::send_orb(session, orb, self.filter_velocity)?);
                 }
@@ -286,15 +295,18 @@ impl Tracker {
                 .conn
                 .send(experience::SET_EXPERIENCE, &player.experience.packet())?;
         }
+        let removed: Vec<_> = self
+            .known_orbs
+            .extract_if(.., |id, _| !snapshot.orbs.contains_key(id))
+            .map(|(id, _)| id)
+            .chain(
+                self.known
+                    .extract_if(.., |id, _| !snapshot.items.contains_key(id))
+                    .map(|(id, _)| id),
+            )
+            .collect();
+        remove_entities(session.conn, &removed)?;
         self.sync_orbs(session, snapshot.orbs)?;
-        for &id in self.known.keys() {
-            if !snapshot.items.contains_key(&id) {
-                session
-                    .conn
-                    .send(drops::REMOVE_ENTITIES, &wire::remove(id))?;
-            }
-        }
-        self.known.retain(|id, _| snapshot.items.contains_key(id));
         for (id, item) in snapshot.items {
             let pose = item.tracking_pose();
             let stack = item
@@ -302,6 +314,7 @@ impl Tracker {
                 .ok_or_else(|| invalid("empty item in ground snapshot"))?;
             let flags = item.item_flags();
             let tracked = match self.known.entry(id) {
+                Entry::Vacant(_) if !self.spawns.take() => continue,
                 Entry::Vacant(entry) => {
                     session
                         .conn
@@ -362,16 +375,9 @@ impl Tracker {
     }
 
     fn sync_orbs(&mut self, session: &mut Session<'_>, orbs: BTreeMap<i32, Orb>) -> io::Result<()> {
-        for &id in self.known_orbs.keys() {
-            if !orbs.contains_key(&id) {
-                session
-                    .conn
-                    .send(drops::REMOVE_ENTITIES, &wire::remove(id))?;
-            }
-        }
-        self.known_orbs.retain(|id, _| orbs.contains_key(id));
         for (id, orb) in orbs {
             match self.known_orbs.entry(id) {
+                Entry::Vacant(_) if !self.spawns.take() => continue,
                 Entry::Vacant(entry) => {
                     entry.insert(Self::send_orb(session, &orb, self.filter_velocity)?);
                 }

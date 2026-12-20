@@ -94,7 +94,7 @@ impl<'a> Goals<'a> {
         }) == Some(true)
     }
 
-    fn enemy(&self, mob: &mut Mob) -> Option<Target> {
+    fn enemy(&self, mob: &mut Mob, decisions: &targeting::Decisions<'_>) -> Option<Target> {
         let vex = mob.kind == Kind::Vex;
         let spellcaster = matches!(mob.kind, Kind::Evoker | Kind::Illusioner);
         let witch = mob.kind == Kind::Witch;
@@ -206,7 +206,25 @@ impl<'a> Goals<'a> {
             }
             consider(p, None);
         }
-        for m in self.nearby_within(mob.pose.chunk(), if wide { 2 } else { 1 }) {
+        let radius = if wide { 2 } else { 1 };
+        let origin = mob.pose.chunk();
+        // Johnny can attack arbitrary kinds. Other goals need only their
+        // previous IDs, villagers, traders and golems.
+        let all = find_any.then(|| self.nearby_within(origin, radius));
+        let targets = (!find_any).then(|| {
+            decisions.candidates(
+                origin,
+                radius,
+                [hurt, copied, current],
+                find_villager,
+                find_golem,
+            )
+        });
+        for m in all
+            .into_iter()
+            .flatten()
+            .chain(targets.into_iter().flatten())
+        {
             if mob.kind == Kind::Ravager && m.kind == Kind::Villager && m.baby() {
                 continue;
             }
@@ -301,9 +319,9 @@ impl<'a> Goals<'a> {
         }
         let previous = mob.brain.prey;
         let prey = if mob.kind == Kind::Witch {
-            self.witch_target(mob, chunks)?
+            self.witch_target(mob, chunks, decisions)?
         } else {
-            self.enemy(mob)
+            self.enemy(mob, decisions)
         };
         let prey = decisions.opponent(mob, previous, prey);
         if let Some(witch) = mob.brain.witch.as_deref_mut()

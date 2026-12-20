@@ -214,6 +214,7 @@ final class RuleBridge {
             throw new IllegalArgumentException("GameRule cannot be null");
         }
         if (op.equals("isGameRule") && args[0].equals("")) throw new IllegalArgumentException("Empty rule");
+        @SuppressWarnings("removal")
         org.bukkit.GameRule bukkit = legacy
             ? org.bukkit.GameRule.getByName((String) args[0]) : (org.bukkit.GameRule) args[0];
         if (bukkit == null) {

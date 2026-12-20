@@ -219,3 +219,137 @@ fn dormant_columns_preserve_snapshots_and_accept_arrivals() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+// RUSTOLIA_TICK_TRACE=all cargo test --release --lib dense_resident_ticks -- --ignored --nocapture
+// Use the real scheduler so the mob_init through mob_publish splits include
+// publication and contention with observers, and exclude ticket setup.
+#[test]
+#[ignore = "release benchmark requiring the vanilla registry snapshot"]
+fn dense_resident_ticks() -> io::Result<()> {
+    const COUNT: usize = 3306;
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let center = ChunkPos::new(4, 4);
+    let mut views = Vec::new();
+    for z in 2..6 {
+        for x in 2..6 {
+            views.push(world.watch(ChunkPos::new(x, z))?.0);
+        }
+    }
+    let player = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Alex".into(),
+                id: [1; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    player.move_to(center)?;
+    player.stage(
+        roster::Pose {
+            pos: [64.5, 64., 64.5],
+            ..Default::default()
+        },
+        Default::default(),
+        GameMode::Survival,
+        Default::default(),
+    );
+    player.set_mob_active(true);
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while roster.entities().mob_targets().is_empty() {
+        assert!(Instant::now() < deadline);
+        world.call(center, |_| ())?;
+    }
+    let sim = world.mobs.get().unwrap();
+    let kinds = [
+        Kind::Zombie,
+        Kind::Cow,
+        Kind::Pig,
+        Kind::Sheep,
+        Kind::Chicken,
+        Kind::Villager,
+        Kind::Bat,
+        Kind::Skeleton,
+    ];
+    let mut batch = Vec::with_capacity(COUNT);
+    for i in 0..COUNT {
+        let pos = [35.5 + (i % 58) as f64, 64., 35.5 + (i / 58) as f64];
+        batch.push(sim.spawn(kinds[i % kinds.len()], pos, true)?);
+    }
+    let first = batch[0].id;
+    let residents = world.mobs.clone();
+    world.call(center, move |_| {
+        let mut state = residents.get().unwrap().state.lock().unwrap();
+        for mob in batch {
+            state.insert(mob);
+        }
+    })?;
+    let mut verified = false;
+    loop {
+        assert!(Instant::now() < deadline);
+        world.call(center, |_| ())?;
+        let state = sim.state.lock().unwrap();
+        let sample = state
+            .by_chunk
+            .values()
+            .flat_map(|g| g.iter())
+            .filter(|m| (first..first + COUNT as i32).contains(&m.id));
+        let ticks = sample.clone().map(|m| m.ticks).max().unwrap();
+        if !verified && ticks > 0 {
+            assert_eq!(sample.filter(|m| m.ticks > 0).count(), COUNT);
+            verified = true;
+        }
+        if ticks >= 48 {
+            break;
+        }
+    }
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+impl World {
+    // Publish the whole fixture on the owner, including the empty snapshot
+    // used to verify a single removal packet. Keep the nearest IDs last.
+    pub(in crate::play) fn join_test_herd(&self, count: usize) -> io::Result<Vec<i32>> {
+        let spawn = self.spawn();
+        let key = spawn.chunk();
+        let residents = self.mobs.clone();
+        self.call(key, move |_| {
+            let sim = residents.get().unwrap();
+            let mut state = sim.state.lock().unwrap();
+            state.by_chunk.remove(&key);
+            let mut ids = Vec::with_capacity(count);
+            for i in 0..count {
+                let mut pos = spawn.pos;
+                if i + 128 < count {
+                    pos[0] += if pos[0].rem_euclid(16.) < 8. { 4. } else { -4. };
+                }
+                let mut mob = sim.spawn(Kind::Cow, pos, true)?;
+                mob.invulnerable = true;
+                mob.no_ai = true;
+                ids.push(mob.id);
+                state.insert(mob);
+            }
+            Ok(ids)
+        })?
+    }
+}

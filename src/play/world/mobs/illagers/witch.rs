@@ -10,6 +10,7 @@ impl Goals<'_> {
         &self,
         mob: &mut Mob,
         chunks: &Chunks,
+        decisions: &targeting::Decisions<'_>,
     ) -> io::Result<Option<Target>> {
         self.drink(mob, chunks)?;
         let w = mob.brain.witch.as_deref_mut().unwrap();
@@ -68,7 +69,7 @@ impl Goals<'_> {
             mob.brain.target = None;
             mob.brain.path.clear();
         }
-        let enemy = self.enemy(mob);
+        let enemy = self.enemy(mob, decisions);
         if enemy.is_none() {
             let w = mob.brain.witch.as_deref_mut().unwrap();
             w.attack_time = 0;

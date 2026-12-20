@@ -39,7 +39,7 @@ final class BlockEvents implements AutoCloseable {
     private final Plugin plugin, observer;
     private final World world;
     private final RustWorld rust;
-    private final Player player = mock(Player.class);
+    private final Player player = mock(Player.class, EntityAdapterDefaults::mockDefault);
     private final PermissibleBase permissions;
     private final List<String> observed = new ArrayList<>();
 

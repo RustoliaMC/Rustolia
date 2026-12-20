@@ -162,7 +162,7 @@ final class LightningEvents {
         if (id <= 0 || current.get() != null || !host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
             throw new IllegalArgumentException("Invalid lightning strike");
         var handle = mock(LightningBolt.class, withSettings().stubOnly());
-        var bolt = mock(CraftLightningStrike.class, withSettings().stubOnly());
+        var bolt = mock(CraftLightningStrike.class, EntityAdapterDefaults.mockSettings());
         doReturn(bolt).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();

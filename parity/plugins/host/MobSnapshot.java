@@ -350,6 +350,8 @@ final class MobSnapshot {
             (proxy, method, args) -> switch (method.getName()) {
                 case "getEntityId" -> id;
                 case "getUniqueId" -> uuid;
+                case "getPersistentDataContainer", "getPersistentDataView" ->
+                    EntityAdapterDefaults.eventPersistentData(host, (Mob) proxy);
                 case "getType" -> type;
                 case "getRecipe" -> TradeSelection.recipe(proxy, (int) args[0]);
                 case "getWorld" -> world;

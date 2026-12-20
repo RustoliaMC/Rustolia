@@ -34,7 +34,7 @@ final class CreeperEvents {
             || !host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
             throw new IllegalArgumentException("Invalid creeper snapshot");
         var handle = mock(net.minecraft.world.entity.monster.Creeper.class, withSettings().stubOnly());
-        var mob = mock(CraftCreeper.class, withSettings().stubOnly());
+        var mob = mock(CraftCreeper.class, EntityAdapterDefaults.mockSettings());
         doReturn(mob).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();
@@ -42,6 +42,7 @@ final class CreeperEvents {
         doReturn(handle).when(mob).getHandle();
         doReturn(id).when(mob).getEntityId();
         doReturn(uuid).when(mob).getUniqueId();
+        doAnswer(call -> EntityAdapterDefaults.eventPersistentData(host, mob)).when(mob).getPersistentDataContainer();
         doReturn(EntityType.CREEPER).when(mob).getType();
         doReturn(world).when(mob).getWorld();
         doAnswer(call -> at.clone()).when(mob).getLocation();

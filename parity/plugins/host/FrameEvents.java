@@ -91,8 +91,8 @@ final class FrameEvents {
                                             int rotation, ItemStack item, boolean placed) {
         ItemFrame handle = glow ? mock(GlowItemFrame.class, withSettings().stubOnly())
             : mock(ItemFrame.class, withSettings().stubOnly());
-        CraftItemFrame frame = glow ? mock(CraftGlowItemFrame.class, withSettings().stubOnly())
-            : mock(CraftItemFrame.class, withSettings().stubOnly());
+        CraftItemFrame frame = glow ? mock(CraftGlowItemFrame.class, EntityAdapterDefaults.mockSettings())
+            : mock(CraftItemFrame.class, EntityAdapterDefaults.mockSettings());
         doReturn(frame).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();

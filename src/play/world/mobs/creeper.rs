@@ -4,34 +4,32 @@ use crate::play::events::{CreeperAction, CreeperEvent};
 use crate::protocol::{Packet, sound};
 use crate::random::RandomSource;
 
-/// Owner groups are sorted at the start of the tick. Avoid a global
-/// all-pairs scan when several creepers and cats are active.
-pub(super) fn nearby_cat(mob: &Mob, groups: &[(ChunkPos, Arc<Vec<Mob>>)]) -> Option<[f64; 3]> {
-    let origin = mob.pose.chunk();
-    let [x, y, z] = mob.pose.pos;
-    let mut best = 36.;
-    let mut nearest = None;
-    for dx in -1..=1 {
-        for dz in -1..=1 {
-            let key = ChunkPos::new(origin.x + dx, origin.z + dz);
-            let Ok(i) = groups.binary_search_by_key(&key, |(p, _)| *p) else {
-                continue;
-            };
-            for cat in groups[i]
-                .1
-                .iter()
-                .filter(|m| matches!(m.kind, Kind::Cat | Kind::Ocelot) && m.health > 0.)
-            {
-                let [cx, cy, cz] = cat.pose.pos;
-                let distance = (x - cx).powi(2) + (y - cy).powi(2) + (z - cz).powi(2);
-                if distance < best {
-                    nearest = Some(cat.pose.pos);
-                    best = distance;
+pub(super) struct Cats(nearby::Cells<([f64; 3], (i32, i32, usize))>);
+
+impl Cats {
+    pub(super) fn collect(groups: &[(ChunkPos, Arc<Vec<Mob>>)]) -> Self {
+        let mut cats = nearby::Cells::default();
+        for (key, group) in groups {
+            for (index, cat) in group.iter().enumerate() {
+                if matches!(cat.kind, Kind::Cat | Kind::Ocelot) && cat.health > 0. {
+                    cats.insert(cat.pose.pos, (cat.pose.pos, (key.x, key.z, index)));
                 }
             }
         }
+        Self(cats)
     }
-    nearest
+
+    pub(super) fn nearby(&self, mob: &Mob) -> Option<[f64; 3]> {
+        let [x, y, z] = mob.pose.pos;
+        self.0
+            .around(mob.pose.pos, 6.)
+            .filter_map(|&(pos @ [cx, cy, cz], order)| {
+                let d = (x - cx).powi(2) + (y - cy).powi(2) + (z - cz).powi(2);
+                (d < 36.).then_some((d, order, pos))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, _, pos)| pos)
+    }
 }
 
 impl Simulation {

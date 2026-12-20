@@ -67,11 +67,11 @@ impl Candidate {
         self,
         sim: &Simulation,
         block: &Read<'_>,
-        candidates: &[Self],
+        candidates: &nearby::Cells<Self>,
         busy: &HashSet<i32>,
     ) -> Option<(Self, f64)> {
         candidates
-            .iter()
+            .around(self.pos, if self.pair.is_some() { 16. } else { 8. })
             .filter(|other| {
                 other.id != self.id
                     && !busy.contains(&other.id)
@@ -101,7 +101,7 @@ impl Candidate {
                 }) == Some(true))
                 .then_some((other, d))
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.id.cmp(&b.0.id)))
     }
 }
 
@@ -155,6 +155,10 @@ impl Village {
             return Ok(());
         }
         let candidates = Candidate::collect(groups, live, self.now);
+        let mut local = nearby::Cells::default();
+        for &candidate in &candidates {
+            local.insert(candidate.pos, candidate);
+        }
         let mut busy = HashSet::new();
         // Keep the same initiating villager and RNG when a pair crosses a
         // chunk boundary. Recheck both actors after this tick's movement.
@@ -162,7 +166,7 @@ impl Village {
             if busy.contains(&source.id) {
                 continue;
             }
-            let Some((target, d)) = source.mate(sim, block, &candidates, &busy) else {
+            let Some((target, d)) = source.mate(sim, block, &local, &busy) else {
                 let first = source.get(groups);
                 let mut random = first.brain.rng();
                 first.villager.ai.plan().next_partner =

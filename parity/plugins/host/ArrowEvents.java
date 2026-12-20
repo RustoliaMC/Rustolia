@@ -62,21 +62,22 @@ final class ArrowEvents {
             : stray ? mock(net.minecraft.world.entity.monster.skeleton.Stray.class, withSettings().stubOnly())
             : mock(net.minecraft.world.entity.monster.skeleton.Skeleton.class, withSettings().stubOnly());
         CraftMonster mob = drowned
-            ? mock(CraftDrowned.class, withSettings().stubOnly())
-            : piglin ? mock(org.bukkit.craftbukkit.entity.CraftPiglin.class, withSettings().stubOnly())
+            ? mock(CraftDrowned.class, EntityAdapterDefaults.mockSettings())
+            : piglin ? mock(org.bukkit.craftbukkit.entity.CraftPiglin.class, EntityAdapterDefaults.mockSettings())
             : pillager
-            ? mock(CraftPillager.class, withSettings().stubOnly())
-            : parched ? mock(org.bukkit.craftbukkit.entity.CraftParched.class, withSettings().stubOnly())
+            ? mock(CraftPillager.class, EntityAdapterDefaults.mockSettings())
+            : parched ? mock(org.bukkit.craftbukkit.entity.CraftParched.class, EntityAdapterDefaults.mockSettings())
             : bogged
-            ? mock(org.bukkit.craftbukkit.entity.CraftBogged.class, withSettings().stubOnly())
-            : stray ? mock(CraftStray.class, withSettings().stubOnly())
-            : mock(CraftSkeleton.class, withSettings().stubOnly());
+            ? mock(org.bukkit.craftbukkit.entity.CraftBogged.class, EntityAdapterDefaults.mockSettings())
+            : stray ? mock(CraftStray.class, EntityAdapterDefaults.mockSettings())
+            : mock(CraftSkeleton.class, EntityAdapterDefaults.mockSettings());
         doReturn(mob).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();
         doReturn(handle).when(mob).getHandle();
         doReturn(id).when(mob).getEntityId();
         doReturn(uuid).when(mob).getUniqueId();
+        doAnswer(call -> actor.getPersistentDataContainer()).when(mob).getPersistentDataContainer();
         doReturn(actor.getType()).when(mob).getType();
         doReturn(world).when(mob).getWorld();
         doAnswer(call -> actor.getLocation()).when(mob).getLocation();
@@ -199,9 +200,9 @@ final class ArrowEvents {
             : spectral
             ? mock(net.minecraft.world.entity.projectile.arrow.SpectralArrow.class, withSettings().stubOnly())
             : mock(net.minecraft.world.entity.projectile.arrow.Arrow.class, withSettings().stubOnly());
-        CraftAbstractArrow arrow = trident ? mock(CraftTrident.class, withSettings().stubOnly())
-            : spectral ? mock(CraftSpectralArrow.class, withSettings().stubOnly())
-            : mock(CraftArrow.class, withSettings().stubOnly());
+        CraftAbstractArrow arrow = trident ? mock(CraftTrident.class, EntityAdapterDefaults.mockSettings())
+            : spectral ? mock(CraftSpectralArrow.class, EntityAdapterDefaults.mockSettings())
+            : mock(CraftArrow.class, EntityAdapterDefaults.mockSettings());
         doReturn(arrow).when(handle).getBukkitEntity();
         doAnswer(call -> actor == null ? null : actor.getHandle()).when(handle).getOwner();
         doReturn(id).when(handle).getId();

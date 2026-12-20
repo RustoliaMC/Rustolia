@@ -10,7 +10,7 @@ use crate::mobs::{ChickenVariant, Kind, Mob};
 use crate::nbt::{self, Compound, Tag};
 use crate::player_data::Item;
 use effects::{Appearance, Modifiers};
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::HashMap;
 use tracking::movement::{delta, position_changed, relative};
 
 mod effects;
@@ -48,7 +48,8 @@ pub(super) fn send_link(conn: &mut Socket, id: i32, holder: Option<i32>) -> io::
 pub(super) struct Tracker {
     withers: crate::protocol::boss::Tracker,
     knots: BTreeMap<i32, [u8; 16]>,
-    known: BTreeMap<i32, Observed>,
+    known: HashMap<i32, Observed>,
+    spawns: SpawnBudget,
     filter_velocity: bool,
     was_dead: bool,
 }
@@ -208,11 +209,14 @@ impl Tracker {
             .world
             .tracked_mobs(center, blocks, |p| session.sent_chunk(p));
         let hidden = session.slot.visibility.hidden_mobs();
-        let snapshot: BTreeMap<_, _> = groups
-            .iter()
-            .flat_map(|g| g.iter().map(|mob| (mob.id, mob)))
-            .filter(|(_, mob)| hidden.is_empty() || !hidden.contains(&mob.uuid))
-            .collect();
+        let tick = session.slot.tick();
+        self.spawns.begin(tick);
+        let mut snapshot = HashMap::with_capacity(groups.iter().map(|g| g.len()).sum());
+        for mob in groups.iter().flat_map(|g| g.iter()) {
+            if hidden.is_empty() || !hidden.contains(&mob.uuid) {
+                snapshot.insert(mob.id, mob);
+            }
+        }
         let in_range = |kind: Kind, pos: [f64; 3]| {
             let policy = if kind.hostile() {
                 ranges.monster
@@ -255,16 +259,15 @@ impl Tracker {
                 session.conn.send(0, &[])?;
             }
         }
-        for &id in self.knots.keys() {
-            if !knots.contains_key(&id) {
-                session
-                    .conn
-                    .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
-            }
-        }
+        let mut removed: Vec<_> = self
+            .knots
+            .keys()
+            .copied()
+            .filter(|id| !knots.contains_key(id))
+            .collect();
         self.knots = knots;
         // Re-pair even overlapping chunks when the client reloads its view.
-        for (id, mut seen) in self.known.extract_if(.., |id, seen| {
+        for (id, mut seen) in self.known.extract_if(|id, seen| {
             respawn
                 || snapshot.get(id).is_none_or(|mob| {
                     mob.uuid != seen.uuid
@@ -287,7 +290,7 @@ impl Tracker {
                     && session.sent_chunk(dead.pose.chunk())
                     && in_range(dead.kind, dead.pose.pos)
                 {
-                    seen.update(session, &dead, self.filter_velocity)?;
+                    seen.update(session, &dead, self.filter_velocity, false)?;
                 }
                 if seen.metadata.health <= 0. {
                     // Canvas checks disableDeathParticles in handleEntityEvent.
@@ -295,16 +298,52 @@ impl Tracker {
                     event(session.conn, id, 60)?;
                 }
             }
-            session
-                .conn
-                .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
+            removed.push(id);
             session.slot.visibility.untrack(id, seen.uuid);
         }
+        remove_entities(session.conn, &removed)?;
+        let dense = self.known.len() > 64;
+        let mut pending = if self.spawns.remaining == 0 {
+            Vec::new()
+        } else {
+            Vec::with_capacity(snapshot.len().saturating_sub(self.known.len()))
+        };
         let mut bars = Vec::new();
         for (id, mob) in snapshot {
-            if !in_range(mob.kind, mob.pose.pos) {
-                continue;
+            if let Some(seen) = self.known.get_mut(&id) {
+                seen.update(session, mob, self.filter_velocity, dense)?;
+                if mob.wither.is_some() {
+                    bars.push(mob);
+                }
+            } else if self.spawns.remaining > 0 && in_range(mob.kind, mob.pose.pos) {
+                pending.push(mob);
             }
+        }
+        let budget = self.spawns.admit(pending.len());
+        if pending.len() > budget {
+            let distance = |mob: &Mob| {
+                let [x, y, z] = mob.pose.pos;
+                let [px, py, pz] = player.pose.pos;
+                (x - px).powi(2) + (y - py).powi(2) + (z - pz).powi(2)
+            };
+            pending.select_nth_unstable_by(budget, |a, b| {
+                distance(a).total_cmp(&distance(b)).then(a.id.cmp(&b.id))
+            });
+            pending.truncate(budget);
+        }
+        // Preserve deterministic pairing for small groups and equal distances.
+        pending.sort_unstable_by_key(|m| m.id);
+        self.known.reserve(pending.len());
+        for mob in pending {
+            self.known.insert(mob.id, Observed::pair(session, mob)?);
+            session.slot.visibility.track(mob.id, mob.uuid);
+            if mob.wither.is_some() {
+                bars.push(mob);
+            }
+        }
+        bars.sort_unstable_by_key(|m| m.id);
+        let mut active = Vec::with_capacity(bars.len());
+        for mob in bars {
             if let Some(state) = &mob.wither {
                 use crate::nbt::Tag;
                 use crate::protocol::boss::{Bar, Color};
@@ -329,20 +368,11 @@ impl Tracker {
                     mob.health / mob.max_health()
                 }
                 .clamp(0., 1.);
-                bars.push(bar);
-            }
-            match self.known.entry(id) {
-                Entry::Vacant(entry) => {
-                    entry.insert(Observed::pair(session, mob)?);
-                    session.slot.visibility.track(id, mob.uuid);
-                }
-                Entry::Occupied(mut entry) => {
-                    entry.get_mut().update(session, mob, self.filter_velocity)?;
-                }
+                active.push(bar);
             }
         }
         self.withers
-            .sync(&bars, |id, body| session.conn.send(id, body))
+            .sync(&active, |id, body| session.conn.send(id, body))
     }
 }
 
@@ -1645,6 +1675,7 @@ impl Observed {
         session: &mut Session<'_>,
         mob: &Mob,
         filter_velocity: bool,
+        dense: bool,
     ) -> io::Result<()> {
         let metadata = Metadata::of(
             mob,
@@ -1843,7 +1874,14 @@ impl Observed {
         let previous = self.clock;
         self.clock += u64::from(mob.ticks.wrapping_sub(self.ticks) as u32);
         self.ticks = mob.ticks;
-        let periods = self.clock / interval - previous / interval;
+        // Shift the existing interval, rather than adding a second gate.
+        // Crossing a boundary also catches up after skipped observer polls.
+        let periods = if dense {
+            let phase = (mob.id as u64).wrapping_add(mob.ticks as u64) % 3;
+            (self.clock - previous + 2 - phase) / 3
+        } else {
+            self.clock / interval - previous / interval
+        };
         self.passengers.current = mob.rider_ids();
         self.leash = mob.leash_holder();
         let pushed = self.impulse_revision != mob.brain.impulse_revision;
@@ -1882,7 +1920,10 @@ impl Observed {
             event(session.conn, mob.id, 3)?; // EntityEvent.DEATH
         }
 
-        self.delay += periods.max(1);
+        let movement = !dense || periods != 0 || exited || pushed || teleported || hit;
+        if movement {
+            self.delay += periods.max(1);
+        }
         let pose = mob.pose;
         let force = teleported
             || self.delay > 400
@@ -1892,17 +1933,18 @@ impl Observed {
                 && (!self.metadata.ghast_still || self.base.pos != pose.pos));
         // The client positions passengers from their vehicle. On release
         // restart with an absolute baseline before ordinary relative moves.
-        let moved = !in_cart
+        let moved = movement
+            && !in_cart
             && (self.clock / 60 != previous / 60 || position_changed(self.base.pos, pose.pos));
         let before = wire::angles(self.base);
         let after = wire::angles(pose);
-        let rotated = before != after;
+        let rotated = movement && before != after;
         let axes = moved.then(|| delta(self.base.pos, pose.pos)).flatten();
-        let absolute = exited || (!in_cart && (force || (moved && axes.is_none())));
+        let absolute = exited || (movement && !in_cart && (force || (moved && axes.is_none())));
 
         // None of these kinds is an exception to Canvas's velocity filter.
         let conn = &mut *session.conn;
-        if !in_cart && !filter_velocity && mob.kind != Kind::Bat {
+        if movement && !in_cart && !filter_velocity && mob.kind != Kind::Bat {
             let diff = self
                 .base
                 .motion
@@ -1955,7 +1997,7 @@ impl Observed {
             self.command_attributes = command_attributes;
         }
         let head_yaw = wire::pack_degrees(mob.brain.head_yaw);
-        if head_yaw != self.head_yaw {
+        if movement && head_yaw != self.head_yaw {
             let mut head = wire::header(mob.id);
             head.push(head_yaw);
             conn.send(85, &head)?;
@@ -1972,7 +2014,9 @@ impl Observed {
         if absolute || rotated {
             self.base.rotation = pose.rotation;
         }
-        self.base.grounded = pose.grounded;
+        if movement {
+            self.base.grounded = pose.grounded;
+        }
         Ok(())
     }
 }
@@ -1980,6 +2024,46 @@ impl Observed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn dense_movement_staggers_without_delaying_health_or_death() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "Alex".into(),
+            id: [3; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let (view, _) = world.watch(CENTER)?;
+        let settings = PlaySettings::default();
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut mob = Mob::new(3, Kind::Cow, EntityPose::default(), false)?;
+        let mut seen = Observed::pair(&mut session, &mob)?;
+        mob.ticks = 1;
+        mob.health = 7.;
+        mob.pose.pos[0] = 1.;
+        mob.brain.head_yaw = 90.;
+        seen.update(&mut session, &mob, false, true)?;
+        assert_eq!(seen.metadata.health, 7.);
+        assert_eq!(seen.base.pos[0], 0.);
+        assert_eq!(seen.head_yaw, 0);
+        mob.ticks = 3;
+        seen.update(&mut session, &mob, false, true)?;
+        assert_eq!(seen.base.pos[0], 1.);
+        assert_eq!(seen.head_yaw, wire::pack_degrees(90.));
+        mob.ticks = 4;
+        mob.health = 0.;
+        seen.update(&mut session, &mob, false, true)?;
+        assert_eq!(seen.metadata.health, 0.);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 
     fn metadata_packet(
         mob: &Mob,

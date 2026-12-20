@@ -48,7 +48,7 @@ final class CommandDamage {
         }
         // Preserve the selector identity after its source has moved or
         // retired. This snapshot grants no permission to query that owner.
-        var snapshot = mock(CraftEntity.class, withSettings().stubOnly().extraInterfaces(contract));
+        var snapshot = mock(CraftEntity.class, EntityAdapterDefaults.mockSettings().extraInterfaces(contract));
         Entity entity;
         if (type == EntityType.TNT) entity = mock(PrimedTnt.class, withSettings().stubOnly());
         else if (org.bukkit.entity.Projectile.class.isAssignableFrom(contract))

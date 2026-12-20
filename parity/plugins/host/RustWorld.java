@@ -1222,6 +1222,17 @@ final class RustWorld {
         return views.isEmpty() ? null : entityHandle(views.getFirst());
     }
 
+    org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer entityPersistentData(Entity entity) {
+        // An unpublished entity or a simulation lock held by the callback can make native data unavailable.
+        var holder = RustApiBridge.PersistentHolder.ENTITY;
+        int id = entity.getEntityId();
+        if (EntityAdapterDefaults.hasNativePersistentData(entity)
+            && api.persistentDataIfAvailable(holder, dimension, id, 0) != null) {
+            return new LivePersistentData(api, holder, dimension, id, 0);
+        }
+        return EntityAdapterDefaults.persistentData(entity);
+    }
+
     private Entity spawnedEntity(int id) {
         var views = api.entityViews(dimension, id);
         if (views.isEmpty()) throw new IllegalStateException("Spawned entity is unavailable");
@@ -1259,8 +1270,7 @@ final class RustWorld {
                 return switch (method.getName()) {
                 case "getEntityId" -> view.id();
                 case "getUniqueId" -> view.uuid();
-                case "getPersistentDataContainer" ->
-                    new LivePersistentData(api, RustApiBridge.PersistentHolder.ENTITY, dimension, view.id(), 0);
+                case "getPersistentDataContainer", "getPersistentDataView" -> level.entityPersistentData((Entity) proxy);
                 case "getType" -> entityType;
                 case "getWorld" -> level.world;
                 case "isEffect" -> view.flag(4);

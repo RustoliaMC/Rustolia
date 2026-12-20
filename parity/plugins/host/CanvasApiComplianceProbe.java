@@ -89,6 +89,7 @@ import org.bukkit.damage.DamageType;
 import org.bukkit.entity.Ageable;
 import org.bukkit.entity.Bat;
 import org.bukkit.entity.Cow;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.SpawnCategory;
@@ -99,7 +100,11 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityShootBowEvent;
+import org.bukkit.event.entity.ProjectileHitEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.PrepareInventoryResultEvent;
 import org.bukkit.event.player.PlayerChatEvent;
 import org.bukkit.event.server.ServerLoadEvent;
@@ -107,6 +112,7 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.ShapelessRecipe;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginDescriptionFile;
 import org.bukkit.plugin.PluginManager;
@@ -392,6 +398,7 @@ public final class CanvasApiComplianceProbe {
                 var player = awaitPlayer(server);
                 check(capacityChecks.get() == 1, "Server capacity event during live login");
                 verifyMobEvents(host, player, plugin);
+                owned(player, plugin, () -> verifyEntityData(host, player, plugin));
                 verifyApi(server, player, (CraftWorld) player.getWorld(), plugin);
                 verifyRichChatComponent(host, server, player, plugin);
                 owned(player, plugin, () -> {
@@ -457,6 +464,18 @@ public final class CanvasApiComplianceProbe {
                 var health = bat.getAttribute(Attribute.MAX_HEALTH);
                 check(health != null && health.getValue() == bat.getMaxHealth() && health.getValue() == 6.0,
                     "Live Bat maximum health attribute");
+                var snapshot = new FriendlyByteBuf(Unpooled.buffer());
+                try {
+                    writeMobSnapshot(snapshot, bat.getUniqueId(), EntityType.BAT, bat.getLocation(), 6);
+                    var eventBat = MobSnapshot.read(host, bat.getEntityId(), snapshot, 0, null, null, bat.getWorld());
+                    verifyEntityDataContracts(eventBat);
+                    eventBat.getPersistentDataContainer().set(ENTITY_TAG, PersistentDataType.STRING, "snapshot");
+                    var live = bat.getPersistentDataContainer();
+                    check("snapshot".equals(live.get(ENTITY_TAG, PersistentDataType.STRING)), "Mob snapshot uses live PDC");
+                    live.remove(ENTITY_TAG);
+                } finally {
+                    snapshot.release();
+                }
             });
             var result = host.runNativeConsoleCommand("kill @e[type=bat]");
             check(result != null && result.contains("Killed"), "Kill command completed: " + result);
@@ -465,6 +484,258 @@ public final class CanvasApiComplianceProbe {
         } finally {
             HandlerList.unregisterAll(listener);
         }
+    }
+
+    private static final NamespacedKey ENTITY_TAG = new NamespacedKey("canvas_probe", "entity_tag");
+
+    private static void verifyEntityData(LiveHost host, CraftPlayer player, Plugin plugin) {
+        verifyEntityDataContracts(player);
+        // Synthetic callbacks need an explicit world because the scheduler task has no native event frame.
+        var callbacks = mock(LiveHost.class);
+        try {
+            var blocks = LiveHost.class.getDeclaredField("blocks");
+            var manager = LiveHost.class.getDeclaredField("manager");
+            blocks.setAccessible(true);
+            manager.setAccessible(true);
+            blocks.set(callbacks, host.blocks);
+            manager.set(callbacks, host.manager);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError("Bind synthetic event host", error);
+        }
+        doReturn(List.of(player)).when(callbacks).onlinePlayers();
+        doReturn(true).when(callbacks).ownsEntity(player);
+        var at = player.getLocation();
+        doReturn(true).when(callbacks).owns(at.getWorld(), at.getBlockX() >> 4, at.getBlockZ() >> 4);
+        verifyOtherEntityData(callbacks, player);
+        verifyGenericProjectileData(callbacks, player, plugin);
+        var types = List.of(EntityType.ARROW, EntityType.SPECTRAL_ARROW, EntityType.TRIDENT);
+        for (int index = 0; index < types.size(); index++) {
+            var type = types.get(index);
+            var uuid = UUID.randomUUID();
+            var owner = UUID.randomUUID();
+            var mobType = type == EntityType.TRIDENT ? EntityType.DROWNED : EntityType.SKELETON;
+            int id = Integer.MAX_VALUE - 10 - index, ownerId = id - 10;
+            var launch = new AtomicReference<Entity>();
+            var damage = new AtomicInteger();
+            var hit = new AtomicInteger();
+            var bow = listen(plugin, EntityShootBowEvent.class, event -> {
+                if (uuid.equals(event.getProjectile().getUniqueId())) {
+                    event.getProjectile().getPersistentDataContainer().set(ENTITY_TAG, PersistentDataType.STRING, "bow");
+                }
+            });
+            var launched = listen(plugin, ProjectileLaunchEvent.class, event -> {
+                var shot = event.getEntity();
+                if (!uuid.equals(shot.getUniqueId())) return;
+                check(shot.getType() == type, "Arrow launch entity type");
+                verifyEntityDataContracts(shot);
+                var data = shot.getPersistentDataContainer();
+                if (type != EntityType.TRIDENT) {
+                    check("bow".equals(data.get(ENTITY_TAG, PersistentDataType.STRING)), "Bow tag reaches launch");
+                }
+                data.set(ENTITY_TAG, PersistentDataType.STRING, "launch");
+                var archer = (Entity) shot.getShooter();
+                check(archer.getType() == mobType && owner.equals(archer.getUniqueId()), "Arrow launch archer");
+                verifyEntityDataContracts(archer);
+                archer.getPersistentDataContainer().set(ENTITY_TAG, PersistentDataType.STRING, "archer");
+                launch.set(shot);
+            });
+            var damaged = listen(plugin, EntityDamageByEntityEvent.class, event -> {
+                var shot = event.getDamager();
+                if (!uuid.equals(shot.getUniqueId())) return;
+                check(shot != launch.get() && shot.getType() == type, "Damage uses a new arrow wrapper");
+                check("launch".equals(shot.getPersistentDataContainer().get(ENTITY_TAG, PersistentDataType.STRING)),
+                    "Launch tag reaches damage");
+                var archer = event.getDamageSource().getCausingEntity();
+                check(owner.equals(archer.getUniqueId())
+                    && "archer".equals(archer.getPersistentDataContainer().get(ENTITY_TAG, PersistentDataType.STRING)),
+                    "Archer tag reaches damage");
+                shot.getPersistentDataContainer().set(ENTITY_TAG, PersistentDataType.STRING, "damage");
+                damage.incrementAndGet();
+            });
+            var collided = listen(plugin, ProjectileHitEvent.class, event -> {
+                var shot = event.getEntity();
+                if (!uuid.equals(shot.getUniqueId())) return;
+                var data = shot.getPersistentDataContainer();
+                check(shot != launch.get() && "damage".equals(data.get(ENTITY_TAG, PersistentDataType.STRING)),
+                    "Arrow tag reaches hit");
+                check(data.has(ENTITY_TAG, PersistentDataType.STRING), "Arrow tag is present");
+                data.remove(ENTITY_TAG);
+                check(!launch.get().getPersistentDataContainer().has(ENTITY_TAG), "Hit removes the launch tag");
+                hit.incrementAndGet();
+            });
+            var arrow = new RegistryFriendlyByteBuf(Unpooled.buffer(), CraftRegistry.getMinecraftRegistry());
+            var attack = new FriendlyByteBuf(Unpooled.buffer());
+            try {
+                arrow.writeInt(id).writeUUID(uuid);
+                arrow.writeDouble(at.getX()).writeDouble(at.getY()).writeDouble(at.getZ());
+                arrow.writeDouble(0).writeDouble(0).writeDouble(1).writeFloat(0).writeFloat(0);
+                arrow.writeInt(ownerId).writeUUID(owner).writeInt(0).writeByte(2);
+                int ammo = switch (type) {
+                    case SPECTRAL_ARROW -> 2;
+                    case TRIDENT -> 4;
+                    default -> 0;
+                };
+                arrow.writeDouble(2).writeByte(0).writeByte(ammo).writeInt(-1);
+                writeMobSnapshot(arrow, owner, mobType, at, 20);
+                check(ArrowEvents.dispatch(host, player, 130, arrow.array(), arrow.writerIndex()).startsWith("velocity ")
+                    && launch.get() != null, "Arrow launch PDC callback for " + type);
+                attack.writeFloat(2).writeFloat(0).writeInt(-1).writeByte(6).writeFloat(0);
+                attack.writeBytes(arrow, 0, arrow.writerIndex());
+                attack.writeCharSequence(type == EntityType.TRIDENT ? "trident" : "arrow", StandardCharsets.US_ASCII);
+                check(LifeEvents.dispatch(host, player, 16, attack.array(), attack.writerIndex()).startsWith("damage ")
+                    && damage.get() == 1, "Arrow damage PDC callback for " + type);
+                arrow.writeInt(player.getEntityId());
+                check("allow".equals(ArrowEvents.dispatch(host, player, 131, arrow.array(), arrow.writerIndex()))
+                    && hit.get() == 1, "Arrow impact PDC callback for " + type);
+            } finally {
+                arrow.release();
+                attack.release();
+                for (var listener : List.of(bow, launched, damaged, collided)) HandlerList.unregisterAll(listener);
+            }
+        }
+    }
+
+    private static void writeMobSnapshot(FriendlyByteBuf buffer, UUID uuid, EntityType type,
+                                         org.bukkit.Location at, float health) {
+        var key = CraftNamespacedKey.toMinecraft(type.getKey());
+        buffer.writeUUID(uuid);
+        buffer.writeInt(BuiltInRegistries.ENTITY_TYPE.getId(BuiltInRegistries.ENTITY_TYPE.getValue(key)));
+        buffer.writeDouble(at.getX()).writeDouble(at.getY()).writeDouble(at.getZ()).writeZero(32).writeFloat(health);
+    }
+
+    private static void verifyGenericProjectileData(LiveHost host, CraftPlayer player, Plugin plugin) {
+        var uuid = UUID.randomUUID();
+        var at = player.getLocation();
+        var launch = new AtomicReference<Entity>();
+        var hit = new AtomicInteger();
+        var launched = listen(plugin, ProjectileLaunchEvent.class, event -> {
+            var shot = event.getEntity();
+            if (!uuid.equals(shot.getUniqueId())) return;
+            verifyEntityDataContracts(shot);
+            shot.getPersistentDataContainer().set(ENTITY_TAG, PersistentDataType.STRING, "snowball");
+            launch.set(shot);
+        });
+        var collided = listen(plugin, ProjectileHitEvent.class, event -> {
+            var shot = event.getEntity();
+            if (!uuid.equals(shot.getUniqueId())) return;
+            check(shot != launch.get() && "snowball".equals(shot.getPersistentDataContainer().get(ENTITY_TAG, PersistentDataType.STRING)),
+                "Snowball launch tag reaches hit");
+            hit.incrementAndGet();
+        });
+        var input = new RegistryFriendlyByteBuf(Unpooled.buffer(), CraftRegistry.getMinecraftRegistry());
+        try {
+            input.writeInt(Integer.MAX_VALUE - 200).writeUUID(uuid);
+            input.writeDouble(at.getX()).writeDouble(at.getY()).writeDouble(at.getZ()).writeZero(32);
+            int header = input.writerIndex();
+            var snowball = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SNOWBALL);
+            net.minecraft.world.item.ItemStack.STREAM_CODEC.encode(input, snowball);
+            check(LaunchEvents.dispatch(host, player, input.array(), input.writerIndex(), 55).startsWith("consume ")
+                && launch.get() != null, "Snowball launch PDC callback");
+            input.writerIndex(header).writeInt(1).writeByte(0).writeByte(2).writeUUID(player.getUniqueId());
+            net.minecraft.world.item.ItemStack.STREAM_CODEC.encode(input, snowball);
+            input.writeInt(player.getEntityId());
+            check("allow".equals(LaunchEvents.dispatch(host, player, input.array(), input.writerIndex(), 63))
+                && hit.get() == 1, "Snowball hit PDC callback");
+        } finally {
+            input.release();
+            HandlerList.unregisterAll(launched);
+            HandlerList.unregisterAll(collided);
+        }
+    }
+
+    private static void verifyOtherEntityData(LiveHost host, CraftPlayer player) {
+        var at = player.getLocation();
+        var world = at.getWorld();
+        int id = Integer.MAX_VALUE - 100;
+        var input = new RegistryFriendlyByteBuf(Unpooled.buffer(), CraftRegistry.getMinecraftRegistry());
+        var stack = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE);
+        try {
+            writeEntityPosition(input, id, at);
+            input.writeByte(1);
+            verifyEntityDataContracts(CrystalEvents.read(host, world, input.nioBuffer(), true, false));
+
+            writeEntityPosition(input, id, at);
+            int positionEnd = input.writerIndex();
+            input.writeZero(32);
+            verifyEntityDataContracts(LightningEvents.read(host, world, input.nioBuffer(), true));
+            input.writeInt(80).writeFloat(4).writeByte(0);
+            verifyEntityDataContracts(TntEvents.portal(host, world, input.nioBuffer()));
+            input.writerIndex(positionEnd).writeZero(32).writeByte(0)
+                .writeInt(net.minecraft.world.level.block.Block.getId(net.minecraft.world.level.block.Blocks.POINTED_DRIPSTONE.defaultBlockState()))
+                .writeInt(1);
+            verifyEntityDataContracts(FallingEvents.read(host, world, input.nioBuffer(), null));
+            verifyEntityDataContracts(FallingEvents.read(host, world, input.nioBuffer(), BlockPos.containing(at.getX(), at.getY(), at.getZ())));
+
+            writeEntityPosition(input, id, at);
+            input.writeZero(24).writeShort(0).writeBoolean(false).writeBoolean(false);
+            net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.encode(input, stack);
+            verifyEntityDataContracts(new GroundItemView(input, world, false).view);
+            for (boolean glow : new boolean[]{false, true}) {
+                verifyEntityDataContracts(FrameEvents.snapshot(id, UUID.randomUUID(), at,
+                    net.minecraft.core.Direction.NORTH, glow, 0, stack, true));
+            }
+
+            input.clear().writeByte(0);
+            appendEntityPosition(input, id, at);
+            input.writeZero(32);
+            verifyEntityDataContracts(FangEvents.source(host, player, input).eventEntityDamager().getBukkitEntity());
+
+            writeEntityPosition(input, id, at);
+            input.writeZero(32).writeInt(-1).writeUUID(new UUID(0, 0)).writeByte(0).writeInt(1);
+            verifyEntityDataContracts(FireballEvents.sourceIn(host, world, input).getDirectEntity().getBukkitEntity());
+
+            input.clear().writeUUID(player.getUniqueId()).writeByte(0);
+            appendEntityPosition(input, id, at);
+            input.writeZero(32).writeInt(10).writeInt(1);
+            net.minecraft.world.item.ItemStack.STREAM_CODEC.encode(input,
+                new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.FIREWORK_ROCKET));
+            verifyEntityDataContracts(RocketEvents.source(host, player, -1, input).getDirectEntity().getBukkitEntity());
+
+            input.clear();
+            writeMobSnapshot(input, UUID.randomUUID(), EntityType.ARMOR_STAND, at, 20);
+            input.writeZero(8); // Fire ticks, appearance flags and disabled slots
+            for (int slot = 0; slot < 6; slot++) net.minecraft.core.Rotations.STREAM_CODEC.encode(input, new net.minecraft.core.Rotations(0, 0, 0));
+            input.writeZero(6); // Empty equipment stacks
+            verifyEntityDataContracts(StandEvents.target(host, world, id, input));
+
+            input.clear().writeInt(id);
+            writeMobSnapshot(input, UUID.randomUUID(), EntityType.BEE, at, 10);
+            verifyEntityDataContracts(BeeEvents.actor(host, world, input, "sting"));
+
+            input.clear().writeByte(0).writeInt(id);
+            writeMobSnapshot(input, UUID.randomUUID(), EntityType.OAK_BOAT, at, 0);
+            verifyEntityDataContracts(BoatEvents.contact(host, input));
+
+            input.clear().writeInt(id).writeUUID(UUID.randomUUID());
+            input.writeInt(at.getBlockX()).writeInt(at.getBlockY()).writeInt(at.getBlockZ());
+            verifyEntityDataContracts(KnotEvents.read(host, input, true));
+        } finally {
+            input.release();
+        }
+    }
+
+    private static void writeEntityPosition(FriendlyByteBuf input, int id, org.bukkit.Location at) {
+        input.clear();
+        appendEntityPosition(input, id, at);
+    }
+
+    private static void appendEntityPosition(FriendlyByteBuf input, int id, org.bukkit.Location at) {
+        input.writeInt(id).writeUUID(UUID.randomUUID());
+        input.writeDouble(at.getX()).writeDouble(at.getY()).writeDouble(at.getZ());
+    }
+
+    private static void verifyEntityDataContracts(Entity entity) {
+        var data = entity.getPersistentDataContainer();
+        check(data != null && entity.getScoreboardTags() != null && entity.getMetadata(ENTITY_TAG.toString()) != null,
+            "Non-null entity containers for " + entity.getClass().getSimpleName());
+        var view = ((io.papermc.paper.persistence.PersistentDataViewHolder) entity).getPersistentDataContainer();
+        var key = new NamespacedKey("canvas_probe", "round_trip");
+        check(view != null && !data.has(key) && data.get(key, PersistentDataType.INTEGER) == null, "Empty entity PDC key");
+        data.set(key, PersistentDataType.INTEGER, 42);
+        check(view.has(key, PersistentDataType.INTEGER)
+            && Integer.valueOf(42).equals(data.get(key, PersistentDataType.INTEGER)), "Entity PDC round trip");
+        data.remove(key);
+        check(!view.has(key), "PDC removal is visible through the read-only view");
     }
 
     private static void verifyConversionSpawn(LiveHost host, CraftPlayer player, Plugin plugin, EntityType original,

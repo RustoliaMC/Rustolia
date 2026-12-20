@@ -17,7 +17,7 @@ final class CauldronEvents {
     static final ThreadLocal<CauldronLevelChangeEvent> current = new ThreadLocal<>();
 
     // Detached identity and position, valid for this callback only.
-    private static Entity mob(org.bukkit.World world, ByteBuffer input) {
+    private static Entity mob(LiveHost host, org.bukkit.World world, ByteBuffer input) {
         int id = input.getInt();
         var uuid = new UUID(input.getLong(), input.getLong());
         var key = BuiltInRegistries.ENTITY_TYPE.get(input.getInt()).orElseThrow().key().identifier();
@@ -26,9 +26,10 @@ final class CauldronEvents {
             throw new IllegalArgumentException("Invalid extinguishing mob " + key);
         }
         double x = input.getDouble(), y = input.getDouble(), z = input.getDouble();
-        var entity = mock(type.getEntityClass(), withSettings().stubOnly());
+        var entity = mock(type.getEntityClass(), EntityAdapterDefaults.mockSettings());
         doReturn(type).when(entity).getType();
         doReturn(uuid).when(entity).getUniqueId();
+        doAnswer(call -> EntityAdapterDefaults.eventPersistentData(host, entity)).when(entity).getPersistentDataContainer();
         doReturn(id).when(entity).getEntityId();
         doReturn(world).when(entity).getWorld();
         doReturn(x).when(entity).getX();
@@ -74,7 +75,7 @@ final class CauldronEvents {
                 } finally {
                     bytes.release();
                 }
-            } else if (marker != -1) actor = mob(world, input);
+            } else if (marker != -1) actor = mob(host, world, input);
             else {
                 if (HopperEvents.current.get() != null) return "cancel";
                 input.getInt();

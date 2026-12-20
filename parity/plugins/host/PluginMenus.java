@@ -116,6 +116,7 @@ final class PluginMenus {
         @Override public void setCursor(org.bukkit.inventory.ItemStack item) {
             cursor = CraftItemStack.asNMSCopy(item);
         }
+        @SuppressWarnings("removal")
         @Override public boolean setProperty(Property property, int value) { return false; }
     }
 

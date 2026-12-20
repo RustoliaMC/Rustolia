@@ -27,7 +27,7 @@ import static org.mockito.Mockito.*;
  * transfer of edited XP into the server player, with the same API listener. */
 public final class DeathReference {
     private static void run(CraftServer server, ServerLevel level, JavaPlugin listener) {
-        var player = mock(CraftPlayer.class);
+        var player = mock(CraftPlayer.class, EntityAdapterDefaults::mockDefault);
         var world = Bukkit.getWorld("fixture");
         when(player.getWorld()).thenReturn(world);
         when(player.getUniqueId()).thenReturn(new UUID(0, 1));

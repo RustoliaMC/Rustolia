@@ -35,14 +35,16 @@ impl Simulation {
         };
         let ticking = |key: ChunkPos| live.owns(key) && loaded(key);
         let mut opportunities = Vec::new();
+        let mut social = nearby::Cells::default();
         for (&key, group) in next.iter() {
             for (i, mob) in group.iter().enumerate() {
+                if !village::Village::social(mob, now) {
+                    continue;
+                }
+                social.insert(mob.pose.pos, (key, i));
                 // Stagger sensor updates. Walking targets come from the
                 // existing idle and meeting-point activities.
-                if mob.ticks.wrapping_add(mob.id).rem_euclid(20) == 0
-                    && village::Village::social(mob, now)
-                    && ticking(key)
-                {
+                if mob.ticks.wrapping_add(mob.id).rem_euclid(20) == 0 && ticking(key) {
                     opportunities.push((mob.id, key, i));
                 }
             }
@@ -53,29 +55,31 @@ impl Simulation {
             if !village::Village::social(mob, now) {
                 continue;
             }
-            let mut nearest = None;
-            for cell in adjacent(key) {
-                let Some(neighbors) = next.get(&cell) else {
-                    continue;
-                };
-                // Neighbouring villagers in loaded chunks owned by another
-                // region may be heard, but only as a read-only snapshot.
-                if !loaded(cell) {
-                    continue;
-                }
-                for (j, other) in neighbors.iter().enumerate() {
+            // Earlier conversations may have made a neighbor unavailable.
+            // Preserve the old Z/X/member tie break across cell boundaries.
+            let nearest = social
+                .around(mob.pose.pos, 5_f64.sqrt())
+                .filter_map(|&(cell, j)| {
+                    let other = &next[&cell][j];
                     if other.id == id || !village::Village::social(other, now) {
-                        continue;
+                        return None;
                     }
                     let d = distance(mob.pose.pos, other.pose.pos);
-                    if d <= 5.
-                        && nearest.is_none_or(|(best, _, _)| d < best)
-                        && self.visible_villager(mob.eyes(), other, read)
-                    {
-                        nearest = Some((d, cell, j));
-                    }
-                }
-            }
+                    (d <= 5. && loaded(cell)).then_some((d, cell, j))
+                })
+                .fold(
+                    None,
+                    |best: Option<(f64, ChunkPos, usize)>, (d, cell, j)| {
+                        if best
+                            .is_none_or(|(old, p, n)| (d, cell.z, cell.x, j) < (old, p.z, p.x, n))
+                            && self.visible_villager(mob.eyes(), &next[&cell][j], read)
+                        {
+                            Some((d, cell, j))
+                        } else {
+                            best
+                        }
+                    },
+                );
             let Some((_, cell, j)) = nearest else {
                 continue;
             };

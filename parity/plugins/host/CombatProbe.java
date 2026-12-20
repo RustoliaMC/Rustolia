@@ -15,7 +15,7 @@ import static org.mockito.Mockito.*;
 
 final class CombatProbe {
     private static CraftPlayer actor(LiveHost host, int id) {
-        var player = mock(CraftPlayer.class, withSettings().stubOnly());
+        var player = mock(CraftPlayer.class, EntityAdapterDefaults.mockSettings());
         var handle = mock(ServerPlayer.class, withSettings().stubOnly());
         when(handle.getBukkitEntity()).thenReturn(player);
         when(player.getHandle()).thenReturn(handle);

@@ -85,7 +85,7 @@ final class LifeEvents {
     private static CraftEnderPearl pearl(CraftPlayer player, int id, java.util.UUID uuid) {
         var entity = mock(net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl.class,
             withSettings().stubOnly());
-        var pearl = mock(CraftEnderPearl.class, withSettings().stubOnly());
+        var pearl = mock(CraftEnderPearl.class, EntityAdapterDefaults.mockSettings());
         doReturn(pearl).when(entity).getBukkitEntity();
         doReturn(id).when(entity).getId();
         doReturn(uuid).when(entity).getUUID();

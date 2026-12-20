@@ -7,6 +7,7 @@ use crate::play::world::ArmorStand;
 #[derive(Default)]
 pub(in crate::play::game) struct Tracker {
     seen: BTreeMap<i32, ArmorStand>,
+    spawns: SpawnBudget,
 }
 
 impl Tracker {
@@ -26,20 +27,23 @@ impl Tracker {
         }
         let range = session.world.tracking.other;
         let distance = session.send_distance();
-        let current: BTreeMap<_, _> = session
+        let mut current: BTreeMap<_, _> = session
             .world
             .armor_stands(session.tracking_view())
             .into_iter()
             .filter(|s| range.contains(player.pose.pos, s.pose.pos, distance))
             .map(|s| (s.id, s))
             .collect();
-        for (&id, previous) in &self.seen {
-            if current.get(&id).is_none_or(|s| s.uuid != previous.uuid) {
-                session
-                    .conn
-                    .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
-            }
-        }
+        let removed: Vec<_> = self
+            .seen
+            .extract_if(.., |id, previous| {
+                current.get(id).is_none_or(|s| s.uuid != previous.uuid)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        remove_entities(session.conn, &removed)?;
+        self.spawns.begin(session.slot.tick());
+        current.retain(|id, _| self.seen.contains_key(id) || self.spawns.take());
         for (&id, stand) in &current {
             let old = self.seen.get(&id).filter(|s| s.uuid == stand.uuid);
             let conn = &mut *session.conn;

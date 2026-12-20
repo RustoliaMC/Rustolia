@@ -31,7 +31,7 @@ final class GroundItemView {
         original = ItemStack.OPTIONAL_STREAM_CODEC.decode(bytes);
         if (original.isEmpty()) throw new IllegalStateException("Missing proposed item");
         stack = CraftItemStack.asBukkitCopy(original);
-        view = mock(CraftItem.class, withSettings().stubOnly());
+        view = mock(CraftItem.class, EntityAdapterDefaults.mockSettings());
         doReturn(id).when(view).getEntityId();
         doReturn(uuid).when(view).getUniqueId();
         doReturn(published).when(view).isValid();

@@ -62,9 +62,10 @@ final class TntEvents {
         net.minecraft.world.entity.Entity handle;
         if (kind == 1) {
             var minecart = mock(net.minecraft.world.entity.vehicle.minecart.MinecartTNT.class, withSettings().stubOnly());
-            var cart = mock(org.bukkit.craftbukkit.entity.CraftMinecartTNT.class, withSettings().stubOnly());
+            var cart = mock(org.bukkit.craftbukkit.entity.CraftMinecartTNT.class, EntityAdapterDefaults.mockSettings());
             actor = cart;
             handle = minecart;
+            doAnswer(call -> EntityAdapterDefaults.eventPersistentData(host, cart)).when(cart).getPersistentDataContainer();
             // The proposed fuse is committed only after EntityIgniteEvent.
             int currentFuse = igniting ? -1 : fuse;
             doReturn(minecart).when(cart).getHandle();
@@ -79,7 +80,7 @@ final class TntEvents {
             doReturn(true).when(cart).isEmpty();
         } else {
             var primed = mock(PrimedTnt.class, withSettings().stubOnly());
-            var tnt = mock(CraftTNTPrimed.class, withSettings().stubOnly());
+            var tnt = mock(CraftTNTPrimed.class, EntityAdapterDefaults.mockSettings());
             actor = tnt;
             handle = primed;
             doReturn(primed).when(tnt).getHandle();
@@ -105,7 +106,6 @@ final class TntEvents {
         doAnswer(call -> at.getChunk()).when(actor).getChunk();
         doReturn(org.bukkit.Bukkit.getServer()).when(actor).getServer();
         doReturn(1).when(actor).getTicksLived();
-        doReturn(java.util.Set.of()).when(actor).getScoreboardTags();
         doReturn(kind == 1 ? EntityType.TNT_MINECART.name() : EntityType.TNT.name()).when(actor).getName();
         doAnswer(call -> at.clone()).when(actor).getLocation();
         doAnswer(call -> velocity.clone()).when(actor).getVelocity();

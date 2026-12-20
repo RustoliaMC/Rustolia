@@ -4,14 +4,11 @@ use super::*;
 
 type Point = [f64; 3];
 
-struct Family {
-    group: Arc<Vec<Mob>>,
-    adults: Vec<usize>,
-}
-
 #[derive(Default)]
 pub(super) struct Parents {
-    nearby: HashMap<ChunkPos, Family>,
+    nearby: HashMap<ChunkPos, Arc<Vec<Mob>>>,
+    adults: nearby::Cells<(ChunkPos, usize)>,
+    max_radius: f64,
     by_id: HashMap<i32, (ChunkPos, usize)>,
 }
 
@@ -67,17 +64,15 @@ impl Parents {
                     continue;
                 }
                 let group = &groups[i].1;
-                let mut adults = Vec::new();
+
                 for (index, mob) in group.iter().enumerate() {
                     if mob.kind.farm_animal() && !mob.baby() {
                         parents.by_id.insert(mob.id, (cell, index));
-                        adults.push(index);
+                        parents.max_radius = parents.max_radius.max(mob.dimensions()[0] * 0.5);
+                        parents.adults.insert(mob.pose.pos, (cell, index));
                     }
                 }
-                slot.insert(Family {
-                    group: group.clone(),
-                    adults,
-                });
+                slot.insert(group.clone());
             }
         }
         parents
@@ -91,23 +86,30 @@ impl Parents {
         }
         let mut closest: Option<&Mob> = None;
         let mut best = f64::INFINITY;
-        for family in neighbors(baby.pose.chunk()).filter_map(|pos| self.nearby.get(&pos)) {
-            for &index in &family.adults {
-                let adult = &family.group[index];
-                if adult.kind != baby.kind || !bounds.intersects_entity(&adult.body(adult.pose.pos))
-                {
-                    continue;
-                }
-                let d = distance_sq(baby.pose.pos, adult.pose.pos);
-                // The closest adult is selected before testing distance.
-                // A closer one disqualifies every more distant candidate.
-                if d < 9. {
-                    return None;
-                }
-                if d < best || d == best && closest.is_some_and(|old| order(adult) >= order(old)) {
-                    best = d;
-                    closest = Some(adult);
-                }
+        let mut last_index = 0;
+        let origin = baby.pose.chunk();
+        let radius = 8. + baby.dimensions()[0] * 0.5 + self.max_radius;
+        for &(cell, index) in self.adults.around(baby.pose.pos, radius) {
+            if cell.x.abs_diff(origin.x) > 1 || cell.z.abs_diff(origin.z) > 1 {
+                continue;
+            }
+            let adult = &self.nearby[&cell][index];
+            if adult.kind != baby.kind || !bounds.intersects_entity(&adult.body(adult.pose.pos)) {
+                continue;
+            }
+            let d = distance_sq(baby.pose.pos, adult.pose.pos);
+            // The closest adult is selected before testing distance.
+            // A closer one disqualifies every more distant candidate.
+            if d < 9. {
+                return None;
+            }
+            if d < best
+                || d == best
+                    && closest.is_some_and(|old| (order(adult), index) >= (order(old), last_index))
+            {
+                best = d;
+                closest = Some(adult);
+                last_index = index;
             }
         }
         closest
@@ -126,7 +128,7 @@ impl Parents {
         }
         let current = mob.brain.parent.and_then(|id| {
             let &(cell, index) = self.by_id.get(&id)?;
-            let adult = &self.nearby.get(&cell)?.group[index];
+            let adult = &self.nearby.get(&cell)?[index];
             (adult.kind == mob.kind
                 && adult.health > 0.
                 && (9.0..=256.0).contains(&distance_sq(mob.pose.pos, adult.pose.pos)))

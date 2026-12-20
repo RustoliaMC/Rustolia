@@ -126,13 +126,13 @@ final class RecipeEvents {
         return "allow";
     }
 
-    @SuppressWarnings("removal") // Canvas still forwards clicks to registered Bukkit listeners.
     static int discover(LiveHost host, Player player, org.bukkit.NamespacedKey key, boolean notify) {
         var event = new PlayerRecipeDiscoverEvent(player, key, notify);
         host.manager.callEvent(event);
         return event.isCancelled() ? -1 : event.shouldShowNotification() ? 1 : 0;
     }
 
+    @SuppressWarnings("removal") // Canvas still forwards clicks to registered Bukkit listeners.
     static String recipe(LiveHost host, Player player, byte[] data, int length) {
         if (length != 5 || data.length < length || !host.ownsEntity(player)) return "cancel";
         var registry = CraftRegistry.getMinecraftRegistry(Registries.RECIPE);

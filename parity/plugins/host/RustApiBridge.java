@@ -820,6 +820,12 @@ final class RustApiBridge {
     }
 
     byte[] persistentData(PersistentHolder holder, int dimension, int x, int z) {
+        var data = persistentDataIfAvailable(holder, dimension, x, z);
+        if (data == null) throw new IllegalStateException("Live persistent data is unavailable");
+        return data;
+    }
+
+    byte[] persistentDataIfAvailable(PersistentHolder holder, int dimension, int x, int z) {
         var receiver = new ContainerBytes();
         int length;
         try (var arena = Arena.ofConfined()) {
@@ -828,9 +834,9 @@ final class RustApiBridge {
         } catch (Throwable error) {
             throw new IllegalStateException("Rust persistent data read failed", error);
         }
-        if (length < 2 || length > PDC_LIMIT || receiver.bytes == null) {
-            throw new IllegalStateException("Live persistent data is unavailable");
-        }
+        if (length == -1) return null;
+        if (length < 2 || length > PDC_LIMIT || receiver.bytes == null)
+            throw new IllegalStateException("Invalid live persistent data payload");
         return Arrays.copyOf(receiver.bytes.array(), length);
     }
 

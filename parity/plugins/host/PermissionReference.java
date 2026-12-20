@@ -25,7 +25,7 @@ public final class PermissionReference {
             switch (call.getMethod().getName()) {
                 case "addAttachment", "removeAttachment", "recalculatePermissions", "getEffectivePermissions",
                      "hasPermission", "isPermissionSet" -> call.callRealMethod();
-                default -> RETURNS_DEFAULTS.answer(call);
+                default -> EntityAdapterDefaults.mockDefault(call);
             }));
         var perm = CraftHumanEntity.class.getDeclaredField("perm");
         perm.setAccessible(true);

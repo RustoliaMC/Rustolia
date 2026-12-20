@@ -91,7 +91,7 @@ final class StandEvents {
             var drops = new ArrayList<ItemStack>(count);
             for (int i = 0; i < count; i++) drops.add(stack(input));
             if (input.isReadable()) return "cancel";
-            var stand = snapshot(id, uuid, at, velocity, armor, action != 0, health, fire, appearance);
+            var stand = snapshot(host, id, uuid, at, velocity, armor, action != 0, health, fire, appearance);
             current.set(stand);
             var used = hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND;
             if (action == 0) {
@@ -194,7 +194,7 @@ final class StandEvents {
                      "removeDisabledSlots", "hasEquipmentLock", "addEquipmentLock", "removeEquipmentLock" -> {
                     return call.callRealMethod();
                 }
-                default -> { return RETURNS_DEFAULTS.answer(call); }
+                default -> { return EntityAdapterDefaults.mockDefault(call); }
             }
             return null;
         }
@@ -221,7 +221,7 @@ final class StandEvents {
         var appearance = new Appearance(input);
         var armor = new ItemStack[6];
         Arrays.setAll(armor, i -> ItemStack.empty());
-        var stand = snapshot(id, uuid, at, motion, armor, false, 20, 0, appearance);
+        var stand = snapshot(host, id, uuid, at, motion, armor, false, 20, 0, appearance);
         if (input.isReadable()) {
             var name = input.readCharSequence(input.readUnsignedShort(), java.nio.charset.StandardCharsets.UTF_8).toString();
             if (input.isReadable()) return "cancel";
@@ -259,10 +259,10 @@ final class StandEvents {
         var appearance = new Appearance(input);
         var equipment = new ItemStack[6];
         Arrays.setAll(equipment, i -> stack(input));
-        return snapshot(id, uuid, at, motion, equipment, true, health, fire, appearance);
+        return snapshot(host, id, uuid, at, motion, equipment, true, health, fire, appearance);
     }
 
-    private static CraftArmorStand snapshot(int id, java.util.UUID uuid, Location at, Vector motion,
+    private static CraftArmorStand snapshot(LiveHost host, int id, java.util.UUID uuid, Location at, Vector motion,
                                              ItemStack[] armor, boolean live, float hitpoints, int fire, Appearance appearance) {
         var stand = mock(CraftArmorStand.class, withSettings().stubOnly().defaultAnswer(appearance::api));
         var handle = mock(net.minecraft.world.entity.decoration.ArmorStand.class,
@@ -275,6 +275,7 @@ final class StandEvents {
         doReturn(handle).when(stand).getHandle();
         doReturn(id).when(stand).getEntityId();
         doReturn(uuid).when(stand).getUniqueId();
+        doAnswer(call -> EntityAdapterDefaults.eventPersistentData(host, stand)).when(stand).getPersistentDataContainer();
         doReturn(EntityType.ARMOR_STAND).when(stand).getType();
         doReturn(at.getWorld()).when(stand).getWorld();
         doAnswer(call -> at.clone()).when(stand).getLocation();

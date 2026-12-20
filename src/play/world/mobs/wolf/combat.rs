@@ -131,7 +131,19 @@ impl Pack<'_> {
         // Wild wolves hunt sheep; both tame and wild wolves hunt skeletons.
         let cell = mob.pose.chunk();
         let radius = if bear { 2 } else { 1 };
+        // No mob in any group can qualify on an idle selector pass.
+        let inspect = bear
+            || (golem && select && !mob.golem.player_created)
+            || owner.is_some()
+            || retaliate.is_some()
+            || mob.brain.prey.is_some()
+            || search_enemy
+            || search_sheep
+            || search_chicken
+            || search_turtle
+            || search_skeleton;
         for key in (-radius..=radius)
+            .filter(|_| inspect)
             .flat_map(|z| (-radius..=radius).map(move |x| ChunkPos::new(cell.x + x, cell.z + z)))
         {
             let Ok(index) = self.groups.binary_search_by_key(&key, |(k, _)| *k) else {
@@ -207,7 +219,7 @@ impl Pack<'_> {
                     continue;
                 };
                 let d = distance(mob.pose.pos, other.pose.pos);
-                if d <= range_sq && !ally(&format_uuid(other.uuid)) {
+                if d <= range_sq && (team.is_none() || !ally(&format_uuid(other.uuid))) {
                     offer(rank, d, candidate(other), other.uuid);
                 }
             }

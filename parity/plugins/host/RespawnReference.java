@@ -51,7 +51,7 @@ import static org.mockito.Mockito.*;
 public final class RespawnReference implements Listener {
     private final ServerLevel level;
     private final CraftWorld world;
-    private final CraftPlayer view = mock(CraftPlayer.class);
+    private final CraftPlayer view = mock(CraftPlayer.class, EntityAdapterDefaults::mockDefault);
     private final ServerPlayer player;
     private final Location position;
     private final ThreadedRegionizer<TickRegionData, TickRegionSectionData> grid;

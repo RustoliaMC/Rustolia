@@ -332,6 +332,46 @@ fn prepare_block_details(
 }
 
 const OVERWORLD: &str = BuiltinDimension::Overworld.id();
+// Network polls can run several times per owner tick (streaming or inbound traffic).
+const MAX_SPAWNS_PER_TICK: usize = 128;
+
+#[derive(Default)]
+struct SpawnBudget {
+    tick: Option<i64>,
+    remaining: usize,
+}
+
+impl SpawnBudget {
+    fn begin(&mut self, tick: i64) {
+        if self.tick != Some(tick) {
+            self.tick = Some(tick);
+            self.remaining = MAX_SPAWNS_PER_TICK;
+        }
+    }
+
+    fn admit(&mut self, count: usize) -> usize {
+        let accepted = self.remaining.min(count);
+        self.remaining -= accepted;
+        accepted
+    }
+
+    fn take(&mut self) -> bool {
+        self.admit(1) == 1
+    }
+}
+
+fn remove_entities(conn: &mut Socket, ids: &[i32]) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut data = Vec::with_capacity(5 + ids.len() * 5);
+    put_varint(&mut data, ids.len());
+    for &id in ids {
+        put_varint(&mut data, id as u32 as usize);
+    }
+    conn.send(crate::drops::REMOVE_ENTITIES, &data)
+}
+
 const NETWORK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const SERVERBOUND_PUNCH: u32 = 46;
@@ -1658,6 +1698,20 @@ fn run_session(
         let mut bullets = tracking::bullets::Tracker::default();
         let mut last_teleport = player.teleport;
         loop {
+            let conn = &mut *session.conn;
+            let poll = keepalive.poll(start.elapsed().as_nanos() as i64);
+            if let Some(id) = poll.challenge {
+                conn.send(45, &id.to_be_bytes())?;
+                conn.flush_packets()?;
+            }
+            if poll.disconnect {
+                if session
+                    .disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)?
+                {
+                    return Err(SessionError::Disconnect("disconnect.timeout".into()));
+                }
+                keepalive.restart_timeout(start.elapsed().as_nanos() as i64);
+            }
             player.refresh_plugin_flight(&mut session, &mut last_teleport)?;
             if !std::ptr::eq(world, session.world) {
                 if !player.arriving_ride(session.world) {
@@ -1845,29 +1899,35 @@ fn run_session(
                 // player tick as its initial surface sample.
                 let map_tick = session.slot.tick();
                 painter.update(&session, &player, map_tick)?;
-                ground.sync(&mut session, &mut player)?;
+                if player.waiting {
+                    ground.suspend();
+                } else {
+                    ground.sync(&mut session, &mut player)?;
+                }
                 player.check_recipe_triggers(&mut session, settings.disable_criterion_trigger)?;
                 player.flush_advancements(&mut session, true)?;
-                raid.sync(&mut session, &player)?;
-                dragon.sync(
-                    &mut session,
-                    &player,
-                    settings.entity_broadcast_range_percentage,
-                )?;
-                mobs.sync(&mut session, &player)?;
-                falling.sync(&mut session, &player)?;
-                primed.sync(&mut session, &player, settings)?;
-                lightning.sync(&mut session, &player)?;
-                crystals.sync(&mut session, &player)?;
-                frames.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
-                stands.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
-                displays.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
-                viewer.sync(&mut session, &player, map_tick, frames.maps())?;
-                let shots = session.world.shot_snapshot(session.tracking_view());
-                thrown.sync(&mut session, &player, &shots)?;
-                bullets.sync(&mut session, &player)?;
-                let nearby = session.world.cloud_snapshot(session.tracking_view());
-                clouds.sync(&mut session, &player, &nearby)?;
+                if !player.waiting {
+                    raid.sync(&mut session, &player)?;
+                    dragon.sync(
+                        &mut session,
+                        &player,
+                        settings.entity_broadcast_range_percentage,
+                    )?;
+                    mobs.sync(&mut session, &player)?;
+                    falling.sync(&mut session, &player)?;
+                    primed.sync(&mut session, &player, settings)?;
+                    lightning.sync(&mut session, &player)?;
+                    crystals.sync(&mut session, &player)?;
+                    frames.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
+                    stands.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
+                    displays.sync(&mut session, &player, settings.strip_lore_from_entity_items)?;
+                    viewer.sync(&mut session, &player, map_tick, frames.maps())?;
+                    let shots = session.world.shot_snapshot(session.tracking_view());
+                    thrown.sync(&mut session, &player, &shots)?;
+                    bullets.sync(&mut session, &player)?;
+                    let nearby = session.world.cloud_snapshot(session.tracking_view());
+                    clouds.sync(&mut session, &player, &nearby)?;
+                }
                 // A passive tick can change hunger, health or inventory in the
                 // absence of any client packets.
                 if session.player_details && !player.waiting {
@@ -1951,21 +2011,23 @@ fn run_session(
                 for packet in slot.chat_inbox.try_iter() {
                     session.deliver_chat(&packet)?;
                 }
-                boats.sync(&mut session, &player, &tracker, &mobs)?;
-                mobs.passengers(session.conn, slot.id, &tracker, &boats)?;
-                cushions.sync(&mut session, &player, &tracker)?;
-                paintings.sync(&mut session, &player)?;
-                fishing.sync(&mut session, &player, &tracker)?;
-                player.pair_camera(&mut session, |id| {
-                    tracker.shown(id)
-                        || mobs.shown(id)
-                        || stands.shown(id)
-                        || boats.shown(id)
-                        || thrown.shown(id)
-                        || ground.shown(id)
-                        || dragon.shown(id)
-                        || crystals.shown(id)
-                })?;
+                if !player.waiting {
+                    boats.sync(&mut session, &player, &tracker, &mobs)?;
+                    mobs.passengers(session.conn, slot.id, &tracker, &boats)?;
+                    cushions.sync(&mut session, &player, &tracker)?;
+                    paintings.sync(&mut session, &player)?;
+                    fishing.sync(&mut session, &player, &tracker)?;
+                    player.pair_camera(&mut session, |id| {
+                        tracker.shown(id)
+                            || mobs.shown(id)
+                            || stands.shown(id)
+                            || boats.shown(id)
+                            || thrown.shown(id)
+                            || ground.shown(id)
+                            || dragon.shown(id)
+                            || crystals.shown(id)
+                    })?;
+                }
                 let conn = &mut *session.conn;
                 if let Some((id, motion)) = player.life.dismount_correction.take()
                     && player.waiting
@@ -1978,19 +2040,6 @@ fn run_session(
                 if let Ok(payload) = slot.latency.try_recv() {
                     conn.send(71, &payload)?;
                 }
-            }
-            let conn = &mut *session.conn;
-            let poll = keepalive.poll(start.elapsed().as_nanos() as i64);
-            if let Some(id) = poll.challenge {
-                conn.send(45, &id.to_be_bytes())?;
-            }
-            if poll.disconnect {
-                if session
-                    .disconnect_player("TIMEOUT", &chat::translated("disconnect.timeout", false)?)?
-                {
-                    return Err(SessionError::Disconnect("disconnect.timeout".into()));
-                }
-                keepalive.restart_timeout(start.elapsed().as_nanos() as i64);
             }
             let idle_minutes = slot.roster.limits.idle_minutes();
             if idle_minutes > 0
@@ -2128,6 +2177,15 @@ fn run_session(
                         } else {
                             player.confirm_pose(session.world);
                         }
+                    }
+                    // Acknowledging a teleport can share a read with a keepalive.
+                    // Drain complete frames before starting the first pairing pass.
+                    if id == 0
+                        && transition.1
+                        && !player.waiting
+                        && std::ptr::eq(world, session.world)
+                    {
+                        continue;
                     }
                     if !std::ptr::eq(world, session.world)
                         || transition
@@ -2373,5 +2431,200 @@ mod tests {
         player.teleport = i32::MAX as u32 - 1;
         player.begin_teleport(SPAWN);
         assert_eq!(player.teleport, 0);
+    }
+}
+
+#[cfg(test)]
+mod dense_join {
+    use super::*;
+    use crate::drops::wire;
+    use std::net::TcpStream;
+
+    #[test]
+    fn repeated_network_polls_share_one_spawn_budget() {
+        let mut budget = SpawnBudget::default();
+        for tick in 0..12 {
+            let mut sent = 0;
+            for _ in 0..10 {
+                budget.begin(tick);
+                sent += budget.admit(70);
+            }
+            assert_eq!(sent, 128);
+        }
+    }
+
+    fn login(server: &LocalServer) -> io::Result<(Connection<TcpStream>, Vec<u8>)> {
+        let socket = TcpStream::connect(server.address())?;
+        socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let mut client = Connection::new(socket);
+        let mut handshake = b"\x89\x06\x09localhost".to_vec();
+        handshake.extend(server.address().port().to_be_bytes());
+        handshake.push(2);
+        client.send(0, &handshake)?;
+        let mut hello = b"\x04Alex".to_vec();
+        hello.extend([0; 16]);
+        client.send(0, &hello)?;
+        assert_eq!(client.receive()?.id, 2);
+        client.send(3, &[])?;
+        loop {
+            let packet = client.receive()?;
+            match packet.id {
+                3 => break,
+                4 => client.send(4, &packet.payload)?,
+                15 => client.send(7, &[0])?,
+                _ => (),
+            }
+        }
+        client.send(3, &[])?;
+        let mut ack = Vec::new();
+        let mut chunks = 0;
+        let mut keepalive = false;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while ack.is_empty() || chunks < 25 || !keepalive {
+            assert!(Instant::now() < deadline);
+            let packet = client.receive()?;
+            match packet.id {
+                wire::ADD_ENTITY => panic!("entity arrived before teleport acknowledgement"),
+                73 => {
+                    ack.clear();
+                    let mut data = packet.payload.as_slice();
+                    let id = varint(&mut data, 5)?;
+                    put_varint(&mut ack, id as usize);
+                    ack.extend(&data[..24]);
+                    ack.extend(&data[48..56]);
+                }
+                46 => chunks += 1,
+                45 => {
+                    client.send(28, &packet.payload)?;
+                    keepalive = true;
+                }
+                11 => client.send(11, &32_f32.to_be_bytes())?,
+                _ => (),
+            }
+        }
+        Ok((client, ack))
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn dense_rejoin_waits_for_teleport_then_streams_and_batches_removal() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (send, events) = mpsc::channel();
+        let settings = PlaySettings {
+            threshold: -1,
+            player_events: Some(Arc::new(move |event| {
+                let _ = send.send(event.kind);
+            })),
+            ..Default::default()
+        };
+        let server = LocalServer::with_settings(dir.path(), 0, registry, settings)?;
+        let wait = |kind| {
+            while events.recv_timeout(Duration::from_secs(15)).unwrap() != kind {}
+        };
+        let (mut first, ack) = login(&server)?;
+        first.send(0, &ack)?;
+        wait(roster::PlayerEventKind::Join);
+        // The quit hook runs before the login reservation is released.
+        // Drain the server's final writes and wait for the session to close.
+        first.stream().shutdown(std::net::Shutdown::Write)?;
+        io::copy(&mut first.stream(), &mut io::sink())?;
+        wait(roster::PlayerEventKind::Quit);
+        let profile = crate::protocol::Profile::offline("Alex")?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while server.worlds.claim(profile.id).is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let (view, _) = server.world.watch(server.world.spawn().chunk())?;
+        let ids = server.world.join_test_herd(1536)?;
+        let (mut client, ack) = login(&server)?;
+        assert!(
+            !events
+                .try_iter()
+                .any(|kind| kind == roster::PlayerEventKind::Join)
+        );
+        client.send(0, &ack)?;
+        client.send(44, &[])?;
+        let join_deadline = Instant::now() + Duration::from_secs(15);
+        client
+            .stream()
+            .set_read_timeout(Some(Duration::from_millis(50)))?;
+        loop {
+            if events
+                .try_iter()
+                .any(|kind| kind == roster::PlayerEventKind::Join)
+            {
+                break;
+            }
+            assert!(Instant::now() < join_deadline, "timed out waiting for Join");
+            match client.receive() {
+                Ok(packet) => match packet.id {
+                    73 => {
+                        let mut data = packet.payload.as_slice();
+                        let id = varint(&mut data, 5)?;
+                        let mut retry = Vec::new();
+                        put_varint(&mut retry, id as usize);
+                        retry.extend(&data[..24]);
+                        retry.extend(&data[48..56]);
+                        client.send(0, &retry)?;
+                    }
+                    45 => client.send(28, &packet.payload)?,
+                    11 => client.send(11, &32_f32.to_be_bytes())?,
+                    _ => (),
+                },
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        client
+            .stream()
+            .set_read_timeout(Some(Duration::from_secs(15)))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut paired = Vec::new();
+        let mut ping = false;
+        loop {
+            assert!(Instant::now() < deadline);
+            let packet = client.receive()?;
+            match packet.id {
+                wire::ADD_ENTITY => {
+                    let id = varint(&mut packet.payload.as_slice(), 5)? as i32;
+                    paired.push(id);
+                    if paired.len() == 128 {
+                        assert_eq!(paired, &ids[ids.len() - 128..]);
+                        client.send(38, &[42; 8])?;
+                    }
+                    if paired.len() == ids.len() {
+                        assert!(ping);
+                        paired.sort_unstable();
+                        assert_eq!(paired, ids);
+                        server.world.join_test_herd(0)?;
+                    }
+                }
+                63 => ping = packet.payload == [42; 8],
+                45 => client.send(28, &packet.payload)?,
+                11 => client.send(11, &32_f32.to_be_bytes())?,
+                wire::REMOVE_ENTITIES => {
+                    let mut data = packet.payload.as_slice();
+                    let count = varint(&mut data, 5)?;
+                    let mut removed = (0..count)
+                        .map(|_| varint(&mut data, 5).map(|v| v as i32))
+                        .collect::<io::Result<Vec<_>>>()?;
+                    removed.sort_unstable();
+                    assert_eq!(removed, ids);
+                    assert!(data.is_empty());
+                    break;
+                }
+                _ => (),
+            }
+        }
+        client.stream().shutdown(std::net::Shutdown::Write)?;
+        io::copy(&mut client.stream(), &mut io::sink())?;
+        drop(view);
+        server.shutdown()
     }
 }

@@ -374,6 +374,8 @@ final class AnimalEvents {
             (proxy, method, args) -> switch (method.getName()) {
                 case "getEntityId" -> id;
                 case "getUniqueId" -> uuid;
+                case "getPersistentDataContainer", "getPersistentDataView" ->
+                    EntityAdapterDefaults.eventPersistentData(host, (Animals) proxy);
                 case "getType" -> type;
                 case "isValid" -> current.get() == proxy;
                 case "getWorld" -> world;

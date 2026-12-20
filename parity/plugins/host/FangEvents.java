@@ -30,7 +30,7 @@ final class FangEvents {
         if (owned && (owner == null || id == owner.getEntityId())) return null;
 
         var handle = mock(EvokerFangs.class, withSettings().stubOnly());
-        var fang = mock(CraftEvokerFangs.class, withSettings().stubOnly());
+        var fang = mock(CraftEvokerFangs.class, EntityAdapterDefaults.mockSettings());
         doReturn(fang).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();
@@ -94,7 +94,7 @@ final class FangEvents {
         var owner = owned ? (org.bukkit.craftbukkit.entity.CraftLlama) BeeEvents.actor(host, world, input, "spit") : null;
         if (owned && (owner == null || id == owner.getEntityId())) return null;
         var handle = mock(net.minecraft.world.entity.projectile.LlamaSpit.class, withSettings().stubOnly());
-        var actor = mock(org.bukkit.craftbukkit.entity.CraftLlamaSpit.class, withSettings().stubOnly());
+        var actor = mock(org.bukkit.craftbukkit.entity.CraftLlamaSpit.class, EntityAdapterDefaults.mockSettings());
         doReturn(actor).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();

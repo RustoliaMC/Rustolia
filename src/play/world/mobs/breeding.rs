@@ -93,7 +93,7 @@ impl Simulation {
 
 #[derive(Default)]
 pub(super) struct Mates<'a> {
-    by_chunk: HashMap<ChunkPos, Vec<&'a Mob>>,
+    candidates: nearby::Cells<(&'a Mob, usize)>,
     by_id: HashMap<i32, &'a Mob>,
     ready: Vec<(i32, i32)>,
 }
@@ -130,49 +130,40 @@ impl<'a> Mates<'a> {
     pub(super) fn collect(groups: &'a [(ChunkPos, Arc<Vec<Mob>>)], live: &TickWorld) -> Self {
         let mut mates = Self::default();
         for (pos, group) in groups {
-            for mob in group.iter().filter(|m| eligible(m)) {
-                if !live
-                    .tick_readiness(*pos)
-                    .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
-                {
-                    break;
-                }
+            if !live
+                .tick_readiness(*pos)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+            {
+                continue;
+            }
+            for (index, mob) in group.iter().enumerate().filter(|(_, m)| eligible(m)) {
                 mates.by_id.insert(mob.id, mob);
-                mates.by_chunk.entry(*pos).or_default().push(mob);
+                mates.candidates.insert(mob.pose.pos, (mob, index));
             }
         }
         mates
     }
 
     fn nearest(&self, mob: &Mob) -> Option<&'a Mob> {
-        let cell = mob.pose.chunk();
-        let mut best = None;
-        let mut limit = 64.;
-        for z in cell.z - 1..=cell.z + 1 {
-            for x in cell.x - 1..=cell.x + 1 {
-                let Some(candidates) = self.by_chunk.get(&ChunkPos::new(x, z)) else {
-                    continue;
-                };
-                for &other in candidates {
-                    if other.id == mob.id
-                        || (other.kind != mob.kind
-                            && !(mob.kind.llama() && other.kind.llama())
-                            && !matches!(
-                                (other.kind, mob.kind),
-                                (Kind::Horse, Kind::Donkey) | (Kind::Donkey, Kind::Horse)
-                            ))
-                    {
-                        continue;
-                    }
-                    let d = distance(mob, other);
-                    if d <= limit && (best.is_none() || d < limit) {
-                        limit = d;
-                        best = Some(other);
-                    }
+        self.candidates
+            .around(mob.pose.pos, 8.)
+            .filter_map(|&(other, index)| {
+                if other.id == mob.id
+                    || (other.kind != mob.kind
+                        && !(mob.kind.llama() && other.kind.llama())
+                        && !matches!(
+                            (other.kind, mob.kind),
+                            (Kind::Horse, Kind::Donkey) | (Kind::Donkey, Kind::Horse)
+                        ))
+                {
+                    return None;
                 }
-            }
-        }
-        best
+                let d = distance(mob, other);
+                let key = other.pose.chunk();
+                (d <= 64.).then_some((d, (key.z, key.x, index), other))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, _, other)| other)
     }
 
     pub(super) fn approach(&mut self, mob: &mut Mob) -> Option<(Point, Point)> {

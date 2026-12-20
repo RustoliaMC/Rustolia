@@ -31,7 +31,7 @@ final class CrystalEvents {
         if (id <= 0 || (base & ~1) != 0 || !removed && !host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
             throw new IllegalArgumentException("Invalid crystal owner");
         var handle = mock(EndCrystal.class, withSettings().stubOnly());
-        var actor = mock(CraftEnderCrystal.class, withSettings().stubOnly());
+        var actor = mock(CraftEnderCrystal.class, EntityAdapterDefaults.mockSettings());
         doReturn(actor).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
         doReturn(uuid).when(handle).getUUID();

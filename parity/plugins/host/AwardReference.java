@@ -84,7 +84,7 @@ final class AwardReference {
             if (event.isDropItems()) diamonds += drop(level, handle, i);
             if (event.getExpToDrop() == 0) continue;
             var orb = mock(ExperienceOrb.class);
-            var view = mock(CraftExperienceOrb.class);
+            var view = mock(CraftExperienceOrb.class, EntityAdapterDefaults::mockDefault);
             when(orb.getBukkitEntity()).thenReturn(view);
             when(orb.level()).thenReturn(level);
             when(orb.getValue()).thenReturn(event.getExpToDrop());
@@ -117,7 +117,7 @@ final class AwardReference {
         for (int pass = 1; pass <= 3; ++pass) {
             var removed = inventory.removeFromSelected(pass == 2);
             var entity = mock(ItemEntity.class);
-            var view = mock(CraftItem.class);
+            var view = mock(CraftItem.class, EntityAdapterDefaults::mockDefault);
             when(player.createItemStackToDrop(removed, false, true)).thenReturn(entity);
             when(entity.getBukkitEntity()).thenReturn(view);
             when(view.getHandle()).thenReturn(entity);
@@ -156,7 +156,7 @@ final class AwardReference {
         when(before.getType()).thenReturn(Material.DIAMOND_ORE);
         when(before.getBlock()).thenReturn(after);
         var item = mock(ItemEntity.class);
-        var view = mock(CraftItem.class);
+        var view = mock(CraftItem.class, EntityAdapterDefaults::mockDefault);
         when(item.getBukkitEntity()).thenReturn(view);
         when(item.level()).thenReturn(level);
         when(view.getUniqueId()).thenReturn(new UUID(1, pass));

@@ -12,6 +12,7 @@ pub(super) struct Decisions<'a> {
     groups: &'a [(ChunkPos, Arc<Vec<Mob>>)],
     entities: OnceCell<HashMap<i32, &'a Mob>>,
     dead_players: OnceCell<HashSet<i32>>,
+    residents: OnceCell<HashMap<ChunkPos, Vec<&'a Mob>>>,
 }
 
 fn snapshot(mob: &Mob) -> events::HitMob {
@@ -39,6 +40,7 @@ impl<'a> Decisions<'a> {
             groups,
             entities: OnceCell::new(),
             dead_players: OnceCell::new(),
+            residents: OnceCell::new(),
         }
     }
 
@@ -49,14 +51,78 @@ impl<'a> Decisions<'a> {
         let groups = self.groups;
         self.entities
             .get_or_init(|| {
-                groups
-                    .iter()
-                    .filter(|(pos, _)| self.live.owns(*pos))
-                    .flat_map(|(_, group)| group.iter().map(|m| (m.id, m)))
-                    .collect()
+                let mut index = HashMap::with_capacity(groups.iter().map(|(_, g)| g.len()).sum());
+                for (pos, group) in groups {
+                    if self.live.owns(*pos) {
+                        index.extend(group.iter().map(|m| (m.id, m)));
+                    }
+                }
+                index
             })
             .get(&id)
             .copied()
+    }
+
+    // Existing targets and attackers are ID lookups. Only a new search
+    // visits the resident buckets, in the original chunk and member order.
+    pub(super) fn candidates(
+        &self,
+        origin: ChunkPos,
+        radius: i32,
+        ids: [Option<i32>; 3],
+        villagers: bool,
+        golems: bool,
+    ) -> impl Iterator<Item = &Mob> {
+        let active = |key| {
+            self.live
+                .chunk_state(key)
+                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+        };
+        let known = ids
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.entity(id))
+            .filter(move |m| {
+                let p = m.pose.chunk();
+                m.health > 0.
+                    && p.x.abs_diff(origin.x) <= radius as u32
+                    && p.z.abs_diff(origin.z) <= radius as u32
+                    && active(p)
+            });
+        let residents = (villagers || golems).then(|| {
+            self.residents.get_or_init(|| {
+                let mut index = HashMap::<_, Vec<_>>::new();
+                for (pos, group) in self.groups {
+                    for mob in group.iter() {
+                        if mob.health > 0.
+                            && matches!(
+                                mob.kind,
+                                Kind::Villager | Kind::WanderingTrader | Kind::IronGolem
+                            )
+                        {
+                            index.entry(*pos).or_default().push(mob);
+                        }
+                    }
+                }
+                index
+            })
+        });
+        known.chain(residents.into_iter().flat_map(move |index| {
+            (-radius..=radius)
+                .flat_map(move |z| {
+                    (-radius..=radius).map(move |x| ChunkPos::new(origin.x + x, origin.z + z))
+                })
+                .filter_map(move |p| index.get(&p).filter(|_| active(p)))
+                .flatten()
+                .copied()
+                .filter(move |m| {
+                    (if m.kind == Kind::IronGolem {
+                        golems
+                    } else {
+                        villagers
+                    }) && !ids.contains(&Some(m.id))
+                })
+        }))
     }
 
     fn dead(&self, id: i32) -> bool {

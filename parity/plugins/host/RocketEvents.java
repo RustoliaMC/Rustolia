@@ -41,6 +41,7 @@ final class RocketEvents {
         return actor;
     }
 
+    @SuppressWarnings("removal") // Preserve the legacy Firework life getters on event snapshots.
     private static Snapshot read(LiveHost host, org.bukkit.World world, CraftLivingEntity owner, UUID shooter,
                                  RegistryFriendlyByteBuf input, boolean placed, boolean attached) {
         int id = input.readInt();
@@ -61,7 +62,7 @@ final class RocketEvents {
             throw new IllegalArgumentException("Invalid attached rocket");
 
         var handle = mock(FireworkRocketEntity.class, withSettings().stubOnly());
-        var actor = mock(CraftFirework.class, withSettings().stubOnly());
+        var actor = mock(CraftFirework.class, EntityAdapterDefaults.mockSettings());
         doReturn(actor).when(handle).getBukkitEntity();
         doReturn(uuid).when(handle).getUUID();
         doReturn(id).when(handle).getId();

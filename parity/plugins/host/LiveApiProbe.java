@@ -2629,6 +2629,7 @@ final class LiveApiProbe {
                     default -> event.setTo(target);
                 }
             }, plugin);
+            @SuppressWarnings("removal")
             var flag = io.papermc.paper.entity.TeleportFlag.EntityState.RETAIN_PASSENGERS;
             zombie.teleportAsync(requested).thenCompose(cancelled -> {
                 if (cancelled) throw new AssertionError("Vetoed mob teleport succeeded");
@@ -3457,6 +3458,7 @@ final class LiveApiProbe {
     private static final NamespacedKey COOLDOWN_GROUP = new NamespacedKey("probe", "shared");
     private static final NamespacedKey SHORT_COOLDOWN = new NamespacedKey("probe", "short");
 
+    @SuppressWarnings("removal")
     private static void verifyBiomes(Player player) {
         var world = player.getWorld();
         var at = new Location(world, 40.75, 80.25, 40.5);

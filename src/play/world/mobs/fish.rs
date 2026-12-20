@@ -44,6 +44,7 @@ pub(super) struct Schools<'a> {
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
     dolphin_items: &'a dolphin::Items,
     members: HashMap<i32, &'a Mob>,
+    schools: HashMap<(ChunkPos, std::mem::Discriminant<Kind>), Vec<&'a Mob>>,
     leaders: HashMap<i32, i32>,
     followers: HashMap<i32, usize>,
     puffers: Vec<(ChunkPos, i32)>,
@@ -72,6 +73,7 @@ impl<'a> Schools<'a> {
             block,
             dolphin_items,
             members: HashMap::new(),
+            schools: HashMap::new(),
             leaders: HashMap::new(),
             followers: HashMap::new(),
             puffers: Vec::new(),
@@ -91,6 +93,11 @@ impl<'a> Schools<'a> {
                     schools.puffers.push((*key, mob.id));
                 } else if mob.kind.schooling() && mob.health > 0. {
                     schools.members.insert(mob.id, mob);
+                    schools
+                        .schools
+                        .entry((*key, std::mem::discriminant(&mob.kind)))
+                        .or_default()
+                        .push(mob);
                 }
             }
         }
@@ -143,8 +150,14 @@ impl<'a> Schools<'a> {
         let capacity = if mob.kind == Kind::Salmon { 5 } else { 8 };
         let area = inflate(mob.body(mob.pose.pos), 8.);
         let mut leader = mob.id;
-        let mut available = Vec::with_capacity(capacity);
-        for other in self.nearby(mob.pose.chunk()) {
+        let mut available = [0; 8];
+        let mut count = 0;
+        // Keep the original chunk/member order for leader and follower selection.
+        let kind = std::mem::discriminant(&mob.kind);
+        for other in grid(mob.pose.chunk())
+            .filter_map(|p| self.schools.get(&(p, kind)))
+            .flatten()
+        {
             if other.kind != mob.kind
                 || self.leaders.contains_key(&other.id)
                 || !area.intersects_entity(&other.body(other.pose.pos))
@@ -155,13 +168,18 @@ impl<'a> Schools<'a> {
                 if leader == mob.id && followers + 1 < capacity {
                     leader = other.id;
                 }
-            } else if available.len() < capacity {
-                available.push(other.id);
+            } else if count < capacity {
+                available[count] = other.id;
+                count += 1;
+            }
+            if count == capacity && leader != mob.id {
+                break;
             }
         }
         let used = self.followers.get(&leader).copied().unwrap_or(0) + 1;
         for id in available
             .into_iter()
+            .take(count)
             .filter(|&id| id != leader)
             .take(capacity - used)
         {

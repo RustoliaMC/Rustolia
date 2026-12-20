@@ -43,7 +43,7 @@ public final class LifeReference {
         when(level.getGameRules()).thenReturn(rules);
         when(level.getDifficulty()).thenReturn(Difficulty.NORMAL);
         when(level.getCraftServer()).thenReturn(server);
-        var player = mock(CraftPlayer.class);
+        var player = mock(CraftPlayer.class, EntityAdapterDefaults::mockDefault);
         when(server.isOwnedByCurrentRegion(player)).thenReturn(true);
         when(player.getServer()).thenReturn(server);
         when(player.getUniqueId()).thenReturn(new UUID(0, 1));

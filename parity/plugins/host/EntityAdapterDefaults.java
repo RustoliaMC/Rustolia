@@ -2,6 +2,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.EnumMap;
 import java.util.WeakHashMap;
 import java.util.UUID;
@@ -62,6 +63,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntitySnapshot;
 import org.bukkit.entity.EntityType;
@@ -77,6 +80,10 @@ import io.papermc.paper.entity.LookAnchor;
 import io.papermc.paper.math.Position;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.event.HoverEvent;
+import org.mockito.MockSettings;
+import org.mockito.invocation.InvocationOnMock;
+import static org.mockito.Mockito.RETURNS_DEFAULTS;
+import static org.mockito.Mockito.withSettings;
 
 /** Common API behavior for entity views whose snapshots omit these fields. */
 @SuppressWarnings({"deprecation", "removal"})
@@ -85,6 +92,51 @@ final class EntityAdapterDefaults {
     static final int BABY_AGE = -24000;
     private static final Map<LivingEntity, LivingState> LIVING = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Entity, EntityState> ENTITIES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final int MAX_EVENT_DATA = 4096;
+    private static final CraftPersistentDataTypeRegistry DATA_TYPES = new CraftPersistentDataTypeRegistry();
+    private static final Map<UUID, CraftPersistentDataContainer> EVENT_DATA =
+        Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75F, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<UUID, CraftPersistentDataContainer> entry) {
+                return size() > MAX_EVENT_DATA;
+            }
+        });
+    private static final Map<Entity, CraftPersistentDataContainer> UNIDENTIFIED_DATA =
+        Collections.synchronizedMap(new WeakHashMap<>());
+
+    // Distinct event wrappers for the same projectile must see the tags set at launch.
+    static CraftPersistentDataContainer persistentData(Entity entity) {
+        var uuid = entity.getUniqueId();
+        return uuid == null
+            ? UNIDENTIFIED_DATA.computeIfAbsent(entity, ignored -> new CraftPersistentDataContainer(DATA_TYPES))
+            : EVENT_DATA.computeIfAbsent(uuid, ignored -> new CraftPersistentDataContainer(DATA_TYPES));
+    }
+
+    static boolean hasNativePersistentData(Entity entity) {
+        return entity instanceof LivingEntity && !(entity instanceof Player)
+            || entity instanceof org.bukkit.entity.Boat || entity instanceof org.bukkit.entity.Minecart;
+    }
+
+    static CraftPersistentDataContainer eventPersistentData(LiveHost host, Entity entity) {
+        if (host.worlds != null && hasNativePersistentData(entity)) {
+            var level = host.worlds.level(entity.getWorld());
+            if (level != null) return level.entityPersistentData(entity);
+        }
+        return persistentData(entity);
+    }
+
+    static MockSettings mockSettings() {
+        return withSettings().stubOnly().defaultAnswer(EntityAdapterDefaults::mockDefault);
+    }
+
+    static Object mockDefault(InvocationOnMock call) throws Throwable {
+        return switch (call.getMethod().getName()) {
+            case "getPersistentDataContainer", "getPersistentDataView" -> persistentData((Entity) call.getMock());
+            case "getMetadata" -> List.of();
+            case "hasMetadata" -> false;
+            case "getScoreboardTags" -> Set.of();
+            default -> RETURNS_DEFAULTS.answer(call);
+        };
+    }
 
     private static EntityState state(Entity entity) {
         return ENTITIES.computeIfAbsent(entity, ignored -> new EntityState());
@@ -191,6 +243,7 @@ final class EntityAdapterDefaults {
         var value = entity(entity, method.getName(), args);
         if (value != UNHANDLED) return value;
         switch (method.getName()) {
+            case "getPersistentDataContainer", "getPersistentDataView": return persistentData(entity);
             case "getScheduler": return scheduler(entity);
             case "getWidth": return entity.getBoundingBox().getWidthX();
             case "getHeight": return entity.getBoundingBox().getHeight();

@@ -24,7 +24,11 @@ impl Pack<'_> {
         roll < chance
     }
 
-    pub(in crate::play::world::mobs) fn resident_target(&self, mob: &mut Mob) -> Option<Target> {
+    pub(in crate::play::world::mobs) fn resident_target(
+        &self,
+        mob: &mut Mob,
+        decisions: &targeting::Decisions<'_>,
+    ) -> Option<Target> {
         const RANGE: f64 = 35.;
         let select = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) & 1 == 0;
         let current = mob.brain.prey;
@@ -71,50 +75,35 @@ impl Pack<'_> {
         let team = teams.by_member(&format_uuid(mob.uuid));
         let origin = mob.pose.chunk();
         let mut best = None;
-        for key in
-            (-3..=3).flat_map(|z| (-3..=3).map(move |x| ChunkPos::new(origin.x + x, origin.z + z)))
-        {
-            let Ok(index) = self.groups.binary_search_by_key(&key, |(key, _)| *key) else {
+        for other in decisions.candidates(origin, 3, [hurt_by, current, None], villagers, golems) {
+            if !matches!(other.kind, Kind::Villager | Kind::IronGolem) || other.health <= 0. {
+                continue;
+            }
+            let priority = if hurt_by == Some(other.id) {
+                0
+            } else if current == Some(other.id) {
+                1
+            } else if villagers && other.kind == Kind::Villager {
+                2
+            } else if golems && other.kind == Kind::IronGolem {
+                3
+            } else {
                 continue;
             };
-            if !self
-                .live
-                .chunk_state(key)
-                .is_some_and(|s| s.status == FullChunkStatus::EntityTicking)
+            let d = distance(mob.pose.pos, other.pose.pos);
+            if d > RANGE * RANGE
+                || best
+                    .is_some_and(|(rank, dist, _)| rank < priority || rank == priority && dist <= d)
+                || team.is_some_and(|ours| {
+                    teams
+                        .by_member(&format_uuid(other.uuid))
+                        .is_some_and(|theirs| std::ptr::eq(ours, theirs))
+                })
+                || priority == 3 && !visible(other.eyes())
             {
                 continue;
             }
-            for other in self.groups[index].1.iter() {
-                if !matches!(other.kind, Kind::Villager | Kind::IronGolem) || other.health <= 0. {
-                    continue;
-                }
-                let priority = if hurt_by == Some(other.id) {
-                    0
-                } else if current == Some(other.id) {
-                    1
-                } else if villagers && other.kind == Kind::Villager {
-                    2
-                } else if golems && other.kind == Kind::IronGolem {
-                    3
-                } else {
-                    continue;
-                };
-                let d = distance(mob.pose.pos, other.pose.pos);
-                if d > RANGE * RANGE
-                    || best.is_some_and(|(rank, dist, _)| {
-                        rank < priority || rank == priority && dist <= d
-                    })
-                    || team.is_some_and(|ours| {
-                        teams
-                            .by_member(&format_uuid(other.uuid))
-                            .is_some_and(|theirs| std::ptr::eq(ours, theirs))
-                    })
-                    || priority == 3 && !visible(other.eyes())
-                {
-                    continue;
-                }
-                best = Some((priority, d, candidate(other)));
-            }
+            best = Some((priority, d, candidate(other)));
         }
         let (rank, _, target) = best?;
         if current != Some(target.id) {

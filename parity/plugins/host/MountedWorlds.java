@@ -184,6 +184,10 @@ final class MountedWorlds {
         return index < 0 || index >= levels.length || (mounted() & (1 << index)) == 0 ? null : levels[index];
     }
 
+    RustWorld level(World world) {
+        return level(identityIndex(world));
+    }
+
     World world(int index) {
         var level = level(index);
         if (level == null) throw new IllegalStateException("Unloaded world");
