@@ -33,12 +33,13 @@ pub(super) struct Devices {
 }
 
 impl Devices {
-    fn refresh(&mut self, data: &ChunkData) {
-        if self.revision == Some(data.block_revision()) {
+    fn refresh(&mut self, published: &Snapshot) {
+        if self.revision == Some(published.revision()) {
             return;
         }
         let restoring = self.revision.is_none();
-        self.revision = Some(data.block_revision());
+        let data = published.read().unwrap();
+        self.revision = Some(published.revision());
         self.positions.clear();
         for entry in data.block_entities().unwrap_or_default() {
             let Tag::Compound(fields) = entry else {
@@ -231,7 +232,7 @@ impl Simulation {
                 continue;
             };
             let devices = &mut loaded.circuit.commands;
-            devices.refresh(&loaded.chunk.read().unwrap());
+            devices.refresh(&loaded.chunk);
             positions.extend_from_slice(&devices.positions);
         }
         if positions.is_empty() {

@@ -72,7 +72,8 @@ impl ChunkData {
                 section.fill(air);
             }
             let y = (min_section_y + i as i32) as i8;
-            result.sections[i] = ChunkSection::generated(y, &section, biome, registry)?;
+            Arc::make_mut(&mut result.sections)[i] =
+                ChunkSection::generated(y, &section, biome, registry)?;
         }
         let mut maps = Compound::new();
         let bits = usize::BITS - (count * 16).leading_zeros();
@@ -83,20 +84,16 @@ impl ChunkData {
             }
             maps.insert(name, Tag::LongArray(words));
         }
-        result.fields.insert("Heightmaps", Tag::Compound(maps));
-        result.fields.insert(
+        Arc::make_mut(&mut result.fields).insert("Heightmaps", Tag::Compound(maps));
+        Arc::make_mut(&mut result.fields).insert(
             "PostProcessing",
             Tag::List(post.into_iter().map(Tag::List).collect()),
         );
         // 26.3 runs density, surface and carvers together under TERRAIN.
         // Keep the partial export at BIOMES, pending structure integration.
         result.status = "minecraft:biomes".into();
-        result
-            .fields
-            .insert("rustolia:terrain", Tag::String("density".into()));
-        result
-            .fields
-            .insert("Status", Tag::String(result.status.clone()));
+        Arc::make_mut(&mut result.fields).insert("rustolia:terrain", Tag::String("density".into()));
+        Arc::make_mut(&mut result.fields).insert("Status", Tag::String(result.status.clone()));
         Ok(result)
     }
 
@@ -118,9 +115,7 @@ impl ChunkData {
             &decorated.volume.biomes,
             registry,
         )?;
-        result
-            .fields
-            .insert("rustolia:terrain", Tag::String(stage.into()));
+        Arc::make_mut(&mut result.fields).insert("rustolia:terrain", Tag::String(stage.into()));
         // A tree originating in another chunk can still place its nest
         // here. Never serialize a duplicate, orphaned or out-of-chunk entity.
         let mut positions = std::collections::HashSet::new();
@@ -230,8 +225,7 @@ impl ChunkData {
                         .map(|s| Tag::Compound(s.request_nbt())),
                 );
             }
-            result
-                .fields
+            Arc::make_mut(&mut result.fields)
                 .insert("structures", Tag::Compound(generated.to_nbt()));
         }
         for entry in structures
@@ -255,12 +249,12 @@ impl ChunkData {
             entities.push(Tag::Compound(entry.data.clone()));
         }
         if !pending.is_empty() {
-            result
-                .fields
+            Arc::make_mut(&mut result.fields)
                 .insert("rustolia:pending_structure_spawns", Tag::List(pending));
         }
-        result.fields.insert("block_entities", Tag::List(entities));
-        let Some(Tag::List(sections)) = result.fields.get_mut("PostProcessing") else {
+        Arc::make_mut(&mut result.fields).insert("block_entities", Tag::List(entities));
+        let Some(Tag::List(sections)) = Arc::make_mut(&mut result.fields).get_mut("PostProcessing")
+        else {
             return Err(ChunkError::InvalidField("PostProcessing"));
         };
         for &[x, y, z] in &decorated.post_processing {
@@ -297,7 +291,7 @@ impl ChunkData {
                 pending.push(pending_tick(tick.pos, id, tick.delay, 0));
             }
         }
-        result.fields.insert("fluid_ticks", Tag::List(pending));
+        Arc::make_mut(&mut result.fields).insert("fluid_ticks", Tag::List(pending));
         let mut seen = std::collections::HashSet::new();
         let mut pending = Vec::new();
         for tick in &decorated.block_ticks {
@@ -312,7 +306,7 @@ impl ChunkData {
                 pending.push(pending_tick(tick.pos, &tick.id, tick.delay, tick.priority));
             }
         }
-        result.fields.insert("block_ticks", Tag::List(pending));
+        Arc::make_mut(&mut result.fields).insert("block_ticks", Tag::List(pending));
         Ok(result)
     }
 
@@ -329,15 +323,15 @@ impl ChunkData {
             return Err(ChunkError::InvalidField("rustolia:terrain"));
         }
         self.status = "minecraft:full".into();
-        self.fields
-            .insert("Status", Tag::String(self.status.clone()));
+        let status = self.status.clone();
+        Arc::make_mut(&mut self.fields).insert("Status", Tag::String(status));
         // Initial preview generation carries worldgen maps. An edited preview
         // also carries the live maps saved by the region owner.
-        if let Some(Tag::Compound(maps)) = self.fields.get_mut("Heightmaps") {
+        if let Some(Tag::Compound(maps)) = Arc::make_mut(&mut self.fields).get_mut("Heightmaps") {
             maps.remove("WORLD_SURFACE_WG");
             maps.remove("OCEAN_FLOOR_WG");
             if maps.is_empty() {
-                self.fields.remove("Heightmaps");
+                Arc::make_mut(&mut self.fields).remove("Heightmaps");
             }
         }
         // Keep scheduled updates in the edited preview until they can run.

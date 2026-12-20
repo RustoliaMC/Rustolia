@@ -4,6 +4,7 @@ use super::{ChunkData, Compound, PUBLIC_BUKKIT_VALUES, Tag, tile_data};
 use crate::player_data::DYE_COLORS;
 use crate::protocol::invalid;
 use std::io;
+use std::sync::Arc;
 
 pub const SIGN: &str = "minecraft:sign";
 pub const HANGING_SIGN: &str = "minecraft:hanging_sign";
@@ -389,7 +390,8 @@ impl ChunkData {
         }
         let text = messages(&side.lines)?;
         let filtered = side.filtered.as_ref().map(messages).transpose()?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(missing());
         };
         let Tag::Compound(root) = &mut entries[index] else {
@@ -417,7 +419,8 @@ impl ChunkData {
     pub(crate) fn remove_plugin_sign(&mut self, pos: [i32; 3], kind: &str) -> io::Result<()> {
         let (index, fields) = self.find_block_entity_id(pos, kind)?.ok_or_else(missing)?;
         Sign::client_tag(fields, kind)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(missing());
         };
         entries.remove(index);
@@ -460,9 +463,10 @@ impl ChunkData {
         }
         let next = Tag::Compound(next);
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         if let Some((index, _)) = previous {
@@ -480,7 +484,8 @@ impl ChunkData {
         if !tile_data(self.tile_record(pos, kind)?)?.is_empty() {
             return Err(invalid("removing sign would discard persistent data"));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -605,13 +610,11 @@ mod tests {
         custom.insert("PublicBukkitValues", Tag::Compound(Compound::new()));
         let mut op = plain;
         op.insert("allow_op_features", Tag::Byte(1));
-        chunk
-            .fields
+        Arc::make_mut(&mut chunk.fields)
             .insert("block_entities", Tag::List(vec![Tag::Compound(custom)]));
         assert_eq!(chunk.sign(-2, 64, 1).unwrap(), sign);
         for opaque in [rich, op] {
-            chunk
-                .fields
+            Arc::make_mut(&mut chunk.fields)
                 .insert("block_entities", Tag::List(vec![Tag::Compound(opaque)]));
             let before = chunk.fields.clone();
             assert!(chunk.sign(-2, 64, 1).is_err());

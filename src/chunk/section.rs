@@ -1,6 +1,7 @@
 use super::palette::Palette;
 use super::{ChunkError, field_string};
 use crate::nbt::{Compound, NbtString, Tag};
+use std::sync::Arc;
 
 static EMPTY_LAYER: [u8; 2048] = [0; 2048];
 const BLOCK_STATE: &str = "starlight.blocklight_state";
@@ -129,12 +130,12 @@ impl BlockState {
 pub struct ChunkSection {
     y: i8,
     // Optional palettes allow light-only sections outside the build limits.
-    blocks: Option<Palette<BlockState>>,
+    blocks: Option<Arc<Palette<BlockState>>>,
     // Copied barrel viewers change the live palette only. Keep the exact
     // original palette (including unknown fields and unused entries) for disk.
-    saved_blocks: Option<Box<Palette<BlockState>>>,
-    biomes: Option<Palette<NbtString>>,
-    fields: Compound,
+    saved_blocks: Option<Arc<Palette<BlockState>>>,
+    biomes: Option<Arc<Palette<NbtString>>>,
+    fields: Arc<Compound>,
 }
 
 pub(super) fn index(x: i32, y: i32, z: i32) -> usize {
@@ -168,21 +169,22 @@ impl ChunkSection {
         }
         Ok(Self {
             y,
-            blocks,
+            blocks: blocks.map(Arc::new),
             saved_blocks: None,
-            biomes,
-            fields,
+            biomes: biomes.map(Arc::new),
+            fields: Arc::new(fields),
         })
     }
 
-    pub fn into_nbt(mut self) -> Compound {
-        if let Some(blocks) = self.saved_blocks.map(|blocks| *blocks).or(self.blocks) {
-            blocks.store(&mut self.fields);
+    pub fn into_nbt(self) -> Compound {
+        let mut fields = Arc::unwrap_or_clone(self.fields);
+        if let Some(blocks) = self.saved_blocks.or(self.blocks) {
+            Arc::unwrap_or_clone(blocks).store(&mut fields);
         }
         if let Some(biomes) = self.biomes {
-            biomes.store(&mut self.fields);
+            Arc::unwrap_or_clone(biomes).store(&mut fields);
         }
-        self.fields
+        fields
     }
 
     pub(super) fn flat(y: i8, rows: &[&BlockState], biome: &str) -> Self {
@@ -198,18 +200,18 @@ impl ChunkSection {
         fields.insert("Y", Tag::Byte(y));
         Self {
             y,
-            blocks: Some(blocks),
+            blocks: Some(Arc::new(blocks)),
             saved_blocks: None,
-            biomes: Some(Palette::single(biome.into())),
-            fields,
+            biomes: Some(Arc::new(Palette::single(biome.into()))),
+            fields: Arc::new(fields),
         }
     }
 
     pub(super) fn fill_missing_palettes(&mut self, air: &BlockState, biome: &str) {
         self.blocks
-            .get_or_insert_with(|| Palette::single(air.clone()));
+            .get_or_insert_with(|| Arc::new(Palette::single(air.clone())));
         self.biomes
-            .get_or_insert_with(|| Palette::single(biome.into()));
+            .get_or_insert_with(|| Arc::new(Palette::single(biome.into())));
     }
 
     pub(super) fn generated(
@@ -235,10 +237,10 @@ impl ChunkSection {
         })?;
         Ok(Self {
             y,
-            blocks: Some(blocks),
+            blocks: Some(Arc::new(blocks)),
             saved_blocks: None,
-            biomes: Some(biomes),
-            fields: [("Y", Tag::Byte(y))].into_iter().collect(),
+            biomes: Some(Arc::new(biomes)),
+            fields: Arc::new([("Y", Tag::Byte(y))].into_iter().collect()),
         })
     }
 
@@ -248,7 +250,7 @@ impl ChunkSection {
             blocks: None,
             saved_blocks: None,
             biomes: None,
-            fields: [("Y", Tag::Byte(y))].into_iter().collect(),
+            fields: Arc::new([("Y", Tag::Byte(y))].into_iter().collect()),
         }
     }
 
@@ -257,11 +259,11 @@ impl ChunkSection {
     }
 
     pub fn block_palette(&self) -> Option<&[BlockState]> {
-        self.blocks.as_ref().map(Palette::entries)
+        self.blocks.as_deref().map(Palette::entries)
     }
 
     pub fn biome_palette(&self) -> Option<&[NbtString]> {
-        self.biomes.as_ref().map(Palette::entries)
+        self.biomes.as_deref().map(Palette::entries)
     }
 
     /// The in-memory palette IDs use YZX order with X varying fastest.
@@ -286,11 +288,11 @@ impl ChunkSection {
     /// Bits per entry and padded longs. The words hold local palette IDs,
     /// including when the Java network representation uses global IDs.
     pub fn block_storage(&self) -> Option<(u32, &[i64])> {
-        self.blocks.as_ref().map(Palette::storage)
+        self.blocks.as_deref().map(Palette::storage)
     }
 
     pub fn biome_storage(&self) -> Option<(u32, &[i64])> {
-        self.biomes.as_ref().map(Palette::storage)
+        self.biomes.as_deref().map(Palette::storage)
     }
 
     pub fn block_light_bytes(&self) -> Option<&[u8]> {
@@ -321,8 +323,12 @@ impl ChunkSection {
             ("SkyLight", SKY_STATE, sky),
         ] {
             let Some(bytes) = bytes else {
-                changed |= self.fields.remove(field).is_some();
-                changed |= self.fields.remove(key).is_some();
+                if self.fields.get(field).is_some() || self.fields.get(key).is_some() {
+                    let fields = Arc::make_mut(&mut self.fields);
+                    fields.remove(field);
+                    fields.remove(key);
+                    changed = true;
+                }
                 continue;
             };
             // SWMRNibbleArray.getSaveState collapses initialized all-zero
@@ -333,11 +339,12 @@ impl ChunkSection {
             {
                 continue;
             }
-            self.fields.insert(key, Tag::Int(state));
+            let fields = Arc::make_mut(&mut self.fields);
+            fields.insert(key, Tag::Int(state));
             if state == 1 {
-                self.fields.remove(field);
+                fields.remove(field);
             } else {
-                self.fields.insert(field, Tag::ByteArray(bytes));
+                fields.insert(field, Tag::ByteArray(bytes));
             }
             changed = true;
         }
@@ -366,9 +373,10 @@ impl ChunkSection {
         if *old.name() != "minecraft:barrel" || old.name() != state.name() {
             return Err(ChunkError::InvalidField("barrel"));
         }
-        self.saved_blocks
-            .get_or_insert_with(|| Box::new(blocks.clone()));
-        blocks.set(slot, state);
+        self.saved_blocks.get_or_insert_with(|| Arc::clone(blocks));
+        if &old != state {
+            Arc::make_mut(blocks).set(slot, state);
+        }
         Ok(old)
     }
 
@@ -385,9 +393,13 @@ impl ChunkSection {
             .ok_or(ChunkError::MissingPalette("block_states"))?;
         let slot = index(x, y, z);
         let old = blocks.get(slot).clone();
-        blocks.set(slot, state);
-        if let Some(saved) = &mut self.saved_blocks {
-            saved.set(slot, state);
+        if &old != state {
+            Arc::make_mut(blocks).set(slot, state);
+        }
+        if let Some(saved) = &mut self.saved_blocks
+            && saved.get(slot) != state
+        {
+            Arc::make_mut(saved).set(slot, state);
         }
         Ok(old)
     }
@@ -405,7 +417,9 @@ impl ChunkSection {
             .ok_or(ChunkError::MissingPalette("biomes"))?;
         let slot = biome_index(x, y, z);
         let old = biomes.get(slot).clone();
-        biomes.set(slot, biome);
+        if &old != biome {
+            Arc::make_mut(biomes).set(slot, biome);
+        }
         Ok(old)
     }
 
@@ -422,7 +436,9 @@ impl ChunkSection {
             "starlight.blocklight_state",
             "starlight.skylight_state",
         ] {
-            self.fields.remove(field);
+            if self.fields.get(field).is_some() {
+                Arc::make_mut(&mut self.fields).remove(field);
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::{borrow::Cow, io};
+use std::sync::Arc;
 
 pub(super) fn label(fields: &Compound) -> io::Result<Option<String>> {
     let text = match fields.get("CustomName") {
@@ -90,7 +91,8 @@ impl ChunkData {
         let name = item
             .custom_name()
             .ok_or_else(|| invalid("missing machine name"))?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(root) = &mut entries[index] else {
@@ -103,7 +105,9 @@ impl ChunkData {
     pub(crate) fn take_machine_name(&mut self, pos: [i32; 3]) -> io::Result<Option<String>> {
         let (index, name) = self.machine_label(pos)?;
         if name.is_some() {
-            let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+            let Some(Tag::List(entries)) =
+                Arc::make_mut(&mut self.fields).get_mut("block_entities")
+            else {
                 unreachable!()
             };
             let Tag::Compound(root) = &mut entries[index] else {
@@ -199,7 +203,8 @@ impl ChunkData {
                 contents.push(stack.compound(Some(index)));
             }
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(root) = &mut entries[index] else {

@@ -284,6 +284,10 @@ impl Simulation {
                 limits[i] = self.spawn_limits.due(i, redstone_time);
             }
         }
+        let spawning = limits.iter().any(|&n| n != 0);
+        if !spawning && !thunder {
+            return Ok(());
+        }
         let (players, radii) = self.players.spawn_targets();
         let mut caps: Vec<_> = players
             .iter()
@@ -307,54 +311,7 @@ impl Simulation {
         if thunder {
             self.tick_thunder(chunks, live, &players, &caps)?;
         }
-        if !monsters && !creatures && !fish {
-            return Ok(());
-        }
-        let border = self.border.at(self.clock.game_time());
-        let half = border.size * 0.5;
-        // WorldBorder.isWithinBounds(ChunkPos) checks both opposite corners.
-        let inside = |center: f64, n: i32| {
-            let min = f64::from(n << 4);
-            min >= center - half && min + 15. < center + half
-        };
-        let mut spawn_map = NatureSpawnChunkMap::default();
-        for cap in &caps {
-            spawn_map.add_player(
-                cap.center,
-                false, // spawn_targets has already excluded spectators.
-                Some(SpawnRadiusEvent {
-                    radius: default_spawn_radius(self.mob_spawn_range, cap.view_radius),
-                    cancelled: false,
-                }),
-            );
-        }
-        spawn_map.build();
-        let mut ticking: Vec<_> = chunks
-            .iter()
-            .filter_map(|(&key, loaded)| {
-                if !live.owns(key)
-                    || !loaded.editable
-                    || loaded.copied
-                    || loaded.writing.strong_count() != 0
-                    || !inside(border.center_x, key.x)
-                    || !inside(border.center_z, key.z)
-                {
-                    return None;
-                }
-                let state = live.tick_readiness(key)?;
-                (state.status == FullChunkStatus::EntityTicking)
-                    .then_some((state.tick_activation, key))
-            })
-            .collect();
-        // The owner exposes activation IDs for ordering the visible holders.
-        ticking.sort_unstable();
-        let mut keys = Vec::new();
-        spawn_map.collect_spawning_chunks(
-            ticking.into_iter().map(|(_, key)| key),
-            |key| *key,
-            &mut keys,
-        );
-        if keys.is_empty() {
+        if !spawning {
             return Ok(());
         }
         // Adjacent owners share these per-player limits. Keep the cap snapshot
@@ -383,7 +340,6 @@ impl Simulation {
                 (count || chunks.contains_key(&pos)).then_some((count, group))
             })
             .collect();
-        let mut bodies: Vec<_> = players.iter().map(|p| p.body).collect();
         for (count, mob) in groups
             .iter()
             .flat_map(|(count, g)| g.iter().map(|mob| (*count, mob)))
@@ -412,13 +368,60 @@ impl Simulation {
                     cap.debit(category, mob.pose.chunk(), 1);
                 }
             }
-            if mob.health > 0. {
-                bodies.push(mob.body(mob.pose.pos));
-            }
         }
         if caps.iter().all(|p| p.remaining == [0; CATEGORIES.len()]) {
             return Ok(());
         }
+        let border = self.border.at(self.clock.game_time());
+        let half = border.size * 0.5;
+        // WorldBorder.isWithinBounds(ChunkPos) checks both opposite corners.
+        let inside = |center: f64, n: i32| {
+            let min = f64::from(n << 4);
+            min >= center - half && min + 15. < center + half
+        };
+        let mut spawn_map = NatureSpawnChunkMap::default();
+        for cap in &caps {
+            spawn_map.add_player(
+                cap.center,
+                false, // spawn_targets has already excluded spectators.
+                Some(SpawnRadiusEvent {
+                    radius: default_spawn_radius(self.mob_spawn_range, cap.view_radius),
+                    cancelled: false,
+                }),
+            );
+        }
+        spawn_map.build();
+        let mut ticking: Vec<_> = chunks
+            .iter()
+            .filter_map(|(&key, loaded)| {
+                if !spawn_map.contains(key)
+                    || !live.owns(key)
+                    || !loaded.editable
+                    || loaded.copied
+                    || loaded.writing.strong_count() != 0
+                    || !inside(border.center_x, key.x)
+                    || !inside(border.center_z, key.z)
+                {
+                    return None;
+                }
+                let state = live.tick_readiness(key)?;
+                (state.status == FullChunkStatus::EntityTicking)
+                    .then_some((state.tick_activation, key))
+            })
+            .collect();
+        // The owner exposes activation IDs for ordering the visible holders.
+        ticking.sort_unstable();
+        if ticking.is_empty() {
+            return Ok(());
+        }
+        let mut bodies: Vec<_> = players.iter().map(|p| p.body).collect();
+        bodies.extend(
+            groups
+                .iter()
+                .flat_map(|(_, group)| group.iter())
+                .filter(|mob| mob.health > 0.)
+                .map(|mob| mob.body(mob.pose.pos)),
+        );
         {
             let boats = self.boats.lock().unwrap();
             for key in chunks.keys() {
@@ -460,7 +463,7 @@ impl Simulation {
             ));
         }
         let rng = random.as_mut().unwrap();
-        for key in keys {
+        for (_, key) in ticking {
             // NaturalSpawner.spawnForChunk visits categories in enum order.
             for category in CATEGORIES {
                 if limits[category as usize] == 0 {

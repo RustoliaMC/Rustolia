@@ -2,6 +2,7 @@
 //! hidden inventory stack are independent. Only sides are client-visible.
 use super::{ChunkData, chest};
 use crate::crafting::pot;
+use std::sync::Arc;
 pub(crate) use crate::crafting::pot::ITEM as ID;
 use crate::loot::treasure::{ChestRoll, ChestTable};
 use crate::nbt::{Compound, Tag};
@@ -191,9 +192,10 @@ impl ChunkData {
         }
         .save(pos, registry)?;
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(invalid("invalid pot list"));
         };
         entries.push(entity);
@@ -218,7 +220,8 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<Pot> {
         let (index, pot) = self.find_pot(pos, registry)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -232,7 +235,8 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
         let (index, _) = self.find_pot(pos, registry)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries[index] = pot.save(pos, registry)?;

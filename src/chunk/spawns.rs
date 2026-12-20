@@ -76,13 +76,13 @@ impl ChunkData {
             }
         }
         if !cities.is_empty() {
-            self.fields.insert(ANCIENT_CITIES, Tag::IntArray(cities));
+            Arc::make_mut(&mut self.fields).insert(ANCIENT_CITIES, Tag::IntArray(cities));
         }
         if !outposts.is_empty() {
-            self.fields.insert(OUTPOSTS, Tag::IntArray(outposts));
+            Arc::make_mut(&mut self.fields).insert(OUTPOSTS, Tag::IntArray(outposts));
         }
         if !bounds.is_empty() {
-            self.fields.insert(TRIAL, Tag::IntArray(bounds));
+            Arc::make_mut(&mut self.fields).insert(TRIAL, Tag::IntArray(bounds));
         }
         Ok(())
     }
@@ -598,12 +598,12 @@ impl ChunkData {
 
     /// Remove just the committed kind, retaining the order of other requests.
     pub(crate) fn consume_structure_spawns(&mut self, id: &str) {
-        if let Some(Tag::List(entries)) = self.fields.get_mut(PENDING) {
+        if let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut(PENDING) {
             entries.retain(|entry| {
                 !matches!(entry, Tag::Compound(c) if matches!(c.get("id"), Some(Tag::String(s)) if *s == id))
             });
             if entries.is_empty() {
-                self.fields.remove(PENDING);
+                Arc::make_mut(&mut self.fields).remove(PENDING);
             }
         }
     }

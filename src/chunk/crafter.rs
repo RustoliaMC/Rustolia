@@ -6,6 +6,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const CRAFTER: &str = "minecraft:crafter";
 
@@ -138,7 +139,8 @@ impl ChunkData {
             self.add_empty_entity(pos, CRAFTER)?;
             self.find_block_entity(pos, CRAFTER)?.unwrap().0
         };
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -159,7 +161,8 @@ impl ChunkData {
             .find_block_entity(pos, CRAFTER)?
             .ok_or_else(|| invalid("missing crafter"))?;
         let crafter = Crafter::read(fields, registry)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

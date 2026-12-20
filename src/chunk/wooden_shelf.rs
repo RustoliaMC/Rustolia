@@ -6,6 +6,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::io;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WoodenShelf {
@@ -110,7 +111,8 @@ impl ChunkData {
         {
             return Ok(false);
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Some(Tag::Compound(root)) = entries.last_mut() else {
@@ -134,7 +136,8 @@ impl ChunkData {
             }
             chest::validate(stack, registry)?;
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(root) = &mut entries[index] else {
@@ -153,7 +156,8 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<WoodenShelf> {
         let (index, shelf) = self.read_wooden_shelf(pos, registry)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &entries[index] else {

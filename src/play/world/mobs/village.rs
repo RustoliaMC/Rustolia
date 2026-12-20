@@ -55,13 +55,14 @@ pub(in crate::play::world) struct Sites {
 }
 
 impl Sites {
-    fn refresh(&mut self, chunk: &ChunkData) {
-        if self.revision == Some(chunk.block_revision()) {
+    fn refresh(&mut self, published: &Snapshot) {
+        if self.revision == Some(published.revision()) {
             return;
         }
+        let chunk = published.read().unwrap();
+        self.revision = Some(published.revision());
         self.points.clear();
-        self.revision = Some(chunk.block_revision());
-        PoiType::visit(chunk, true, |pos, kind, occupied| {
+        PoiType::visit(&chunk, true, |pos, kind, occupied| {
             self.points.push(Site {
                 pos,
                 kind,
@@ -118,7 +119,7 @@ pub(super) fn meeting(chunks: &mut Chunks, origin: Pos) -> Option<Pos> {
         {
             continue;
         }
-        loaded.village_sites.refresh(&loaded.chunk.read().unwrap());
+        loaded.village_sites.refresh(&loaded.chunk);
         for site in &loaded.village_sites.points {
             if site.kind.id != MEETING {
                 continue;
@@ -275,7 +276,7 @@ impl Village {
         let now = sim.clock.game_time();
         let mut rings = Vec::new();
         for loaded in chunks.values_mut().filter(|l| l.editable && !l.copied) {
-            loaded.village_sites.refresh(&loaded.chunk.read().unwrap());
+            loaded.village_sites.refresh(&loaded.chunk);
             // No historical rings for newly loaded villagers.
             rings.extend(
                 loaded

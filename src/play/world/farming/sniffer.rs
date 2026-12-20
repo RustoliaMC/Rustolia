@@ -52,6 +52,13 @@ fn egg_tick(entry: &Tag) -> Option<(Pos, i32)> {
     Some(([int("x")?, int("y")?, int("z")?], int("t")?))
 }
 
+pub(in crate::play::world) fn has_saved_ticks(data: &ChunkData) -> bool {
+    // Preserve the tick path's error for malformed SavedTicks.
+    data.block_ticks().map_or(true, |entries| {
+        entries.iter().any(|entry| egg_tick(entry).is_some())
+    })
+}
+
 // The circuit queue leaves unrecognised SavedTicks untouched. Advance
 // only our entries, retaining their relative order and extra fields.
 pub(in crate::play::world) fn advance(
@@ -59,6 +66,12 @@ pub(in crate::play::world) fn advance(
     power: &circuit::Simulation,
     due: &mut Vec<Pos>,
 ) -> io::Result<()> {
+    if loaded.jukeboxes.is_some() && loaded.farm.changed.is_empty() {
+        loaded.tick_entities.refresh(&loaded.chunk);
+        if !loaded.tick_entities.sniffer_egg_ticks {
+            return Ok(());
+        }
+    }
     let mut schedule = Vec::new();
     let snapshot = loaded.chunk.read().unwrap();
     let key = snapshot.pos();

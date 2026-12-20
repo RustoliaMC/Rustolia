@@ -76,6 +76,7 @@ use crate::nbt::{Compound, NbtString, Tag};
 use crate::region::ChunkPos;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 /// SharedConstants.getCurrentVersion().dataVersion() for the pinned Canvas build.
 pub const DATA_VERSION: i32 = 5023;
@@ -208,16 +209,17 @@ impl ChunkStatus {
 
 #[derive(Clone, Debug)]
 pub struct ChunkData {
-    fields: Compound,
+    fields: Arc<Compound>,
     version: i32,
     pos: ChunkPos,
     min_y: i32,
     status: NbtString,
-    sections: Vec<ChunkSection>,
-    by_y: BTreeMap<i8, usize>,
+    // Section payloads are shared independently, keeping sections() a slice.
+    sections: Arc<Vec<ChunkSection>>,
+    by_y: Arc<BTreeMap<i8, usize>>,
     invalidated: bool,
     block_revision: u64,
-    live_blocks: Option<heightmap::LiveBlocks>,
+    live_blocks: Option<Arc<heightmap::LiveBlocks>>,
 }
 
 impl ChunkData {
@@ -226,7 +228,7 @@ impl ChunkData {
     }
 
     pub(crate) fn set_persistent_data(&mut self, data: &crate::auxiliary::PersistentData) {
-        data.write(&mut self.fields, "ChunkBukkitValues");
+        data.write(Arc::make_mut(&mut self.fields), "ChunkBukkitValues");
     }
 
     /// Parse the current named-palette layout without upgrading the file's
@@ -262,13 +264,13 @@ impl ChunkData {
             sections.push(section);
         }
         Ok(Self {
-            fields,
+            fields: Arc::new(fields),
             version,
             pos,
             min_y,
             status,
-            sections,
-            by_y,
+            sections: Arc::new(sections),
+            by_y: Arc::new(by_y),
             invalidated: false,
             block_revision: 0,
             live_blocks: None,
@@ -322,24 +324,22 @@ impl ChunkData {
         let mut result = Self::from_nbt(fields)?;
         for (index, section_rows) in rows.as_chunks::<16>().0.iter().enumerate() {
             let y = (min_section_y + index as i32) as i8;
-            result.by_y.insert(y, index);
-            result
-                .sections
-                .push(ChunkSection::flat(y, section_rows, biome));
+            Arc::make_mut(&mut result.by_y).insert(y, index);
+            Arc::make_mut(&mut result.sections).push(ChunkSection::flat(y, section_rows, biome));
         }
         Ok(result)
     }
 
-    pub fn into_nbt(mut self) -> Compound {
+    pub fn into_nbt(self) -> Compound {
+        let mut fields = Arc::unwrap_or_clone(self.fields);
         if !self.sections.is_empty() {
-            let sections = self
-                .sections
+            let sections = Arc::unwrap_or_clone(self.sections)
                 .into_iter()
                 .map(|s| Tag::Compound(s.into_nbt()))
                 .collect();
-            self.fields.insert("sections", Tag::List(sections));
+            fields.insert("sections", Tag::List(sections));
         }
-        self.fields
+        fields
     }
 
     pub fn to_nbt(&self) -> Compound {
@@ -411,7 +411,7 @@ impl ChunkData {
             .ok()
             .and_then(|key| self.by_y.get(&key))
             .ok_or(ChunkError::MissingSection(y >> 4))?;
-        Ok(&mut self.sections[*index])
+        Ok(&mut Arc::make_mut(&mut self.sections)[*index])
     }
 
     /// Accessors use absolute coordinates. Active chunks treat omitted
@@ -465,15 +465,16 @@ impl ChunkData {
             None if block.is_none() && sky.is_none() => return Ok(false),
             None => {
                 let index = self.sections.len();
-                self.sections.push(ChunkSection::light_only(y));
-                self.by_y.insert(y, index);
+                Arc::make_mut(&mut self.sections).push(ChunkSection::light_only(y));
+                Arc::make_mut(&mut self.by_y).insert(y, index);
                 index
             }
         };
-        let changed = self.sections[index].set_light(block, sky);
+        let changed = Arc::make_mut(&mut self.sections)[index].set_light(block, sky);
         if changed {
-            self.fields.remove("isLightOn");
-            self.fields.remove("starlight.light_version");
+            let fields = Arc::make_mut(&mut self.fields);
+            fields.remove("isLightOn");
+            fields.remove("starlight.light_version");
             self.invalidated = false;
         }
         Ok(changed)
@@ -492,9 +493,9 @@ impl ChunkData {
         let changed = self.fields.get("isLightOn") != Some(&Tag::Byte(0))
             || self.fields.get("starlight.light_version") != Some(&Tag::Int(LIGHT_VERSION));
         if changed {
-            self.fields.insert("isLightOn", Tag::Byte(0));
-            self.fields
-                .insert("starlight.light_version", Tag::Int(LIGHT_VERSION));
+            let fields = Arc::make_mut(&mut self.fields);
+            fields.insert("isLightOn", Tag::Byte(0));
+            fields.insert("starlight.light_version", Tag::Int(LIGHT_VERSION));
         }
         self.invalidated = false;
         changed
@@ -520,12 +521,12 @@ impl ChunkData {
     }
 
     pub(crate) fn set_block_ticks(&mut self, entries: Vec<Tag>) {
-        self.fields.insert("block_ticks", Tag::List(entries));
+        Arc::make_mut(&mut self.fields).insert("block_ticks", Tag::List(entries));
     }
 
     /// The caller has checked the field and duplicates through block_ticks.
     pub(crate) fn push_block_tick(&mut self, entry: Tag) {
-        match self.fields.get_mut("block_ticks") {
+        match Arc::make_mut(&mut self.fields).get_mut("block_ticks") {
             Some(Tag::List(entries)) => entries.push(entry),
             None => self.set_block_ticks(vec![entry]),
             _ => unreachable!("validated block_ticks"),
@@ -542,7 +543,7 @@ impl ChunkData {
     }
 
     pub(crate) fn set_fluid_ticks(&mut self, entries: Vec<Tag>) {
-        self.fields.insert("fluid_ticks", Tag::List(entries));
+        Arc::make_mut(&mut self.fields).insert("fluid_ticks", Tag::List(entries));
     }
 
     pub fn block_entities(&self) -> Result<&[Tag], ChunkError> {
@@ -582,9 +583,10 @@ impl ChunkData {
         self.block_revision = self.block_revision.wrapping_add(1);
         self.refresh_heightmaps([x, y, z], &state);
         if !self.invalidated {
-            self.fields.remove("isLightOn");
-            self.fields.remove("starlight.light_version");
-            for section in &mut self.sections {
+            let fields = Arc::make_mut(&mut self.fields);
+            fields.remove("isLightOn");
+            fields.remove("starlight.light_version");
+            for section in Arc::make_mut(&mut self.sections) {
                 section.invalidate_light();
             }
             self.invalidated = true;
@@ -652,6 +654,50 @@ impl ChunkData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_clone_shares_storage_and_isolates_block_edits() {
+        let mut original =
+            ChunkData::new_flat(ChunkPos::new(0, 0), -4, 24, &[], "minecraft:plains").unwrap();
+        original.bind_live_blocks(
+            crate::level::BuiltinDimension::Overworld,
+            Arc::new(crate::registry::heightmap_registry()),
+        );
+        original
+            .set_section_light(0, None, Some(vec![255; 2048]))
+            .unwrap();
+        let before = original.to_nbt();
+        let mut edited = original.clone();
+
+        assert!(Arc::ptr_eq(&original.fields, &edited.fields));
+        assert!(Arc::ptr_eq(&original.sections, &edited.sections));
+        assert!(Arc::ptr_eq(&original.by_y, &edited.by_y));
+        assert!(Arc::ptr_eq(
+            original.live_blocks.as_ref().unwrap(),
+            edited.live_blocks.as_ref().unwrap(),
+        ));
+
+        let [x, y, z] = [1, 2, 3];
+        let air = BlockState::new("minecraft:air");
+        let stone = BlockState::new("minecraft:stone");
+        assert_eq!(edited.set_block(x, y, z, stone.clone()).unwrap(), air);
+        assert_eq!(edited.block(x, y, z), Some(&stone));
+        assert_eq!(original.block(x, y, z), Some(&air));
+        assert_eq!(original.to_nbt(), before);
+        assert_eq!(original.block_revision(), 0);
+        assert_eq!(edited.block_revision(), 1);
+        assert!(!Arc::ptr_eq(&original.sections, &edited.sections));
+        assert!(Arc::ptr_eq(&original.by_y, &edited.by_y));
+        assert!(std::ptr::eq(
+            original
+                .section(1)
+                .unwrap()
+                .block_palette()
+                .unwrap()
+                .as_ptr(),
+            edited.section(1).unwrap().block_palette().unwrap().as_ptr(),
+        ));
+    }
 
     #[test]
     fn chunk_status_orders_generation_stages_and_preserves_raw_names() {

@@ -3,7 +3,7 @@
 use super::*;
 use crate::chunk::{BEACON, Beacon};
 use crate::effects::Kind as Power;
-use crate::nbt::{Tag, write_network};
+use crate::nbt::write_network;
 use crate::play::{BeaconAction, BeaconEvent};
 use crate::protocol::{Packet, pack_position, put_varint};
 
@@ -27,27 +27,6 @@ impl Scan {
             beam: false,
             active: false,
         }
-    }
-
-    fn discover(data: &ChunkData) -> Box<[Self]> {
-        let mut scans = Vec::new();
-        if let Ok(entries) = data.block_entities() {
-            for tag in entries {
-                let Tag::Compound(fields) = tag else { continue };
-                if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == BEACON) {
-                    continue;
-                }
-                if let (Some(&Tag::Int(x)), Some(&Tag::Int(y)), Some(&Tag::Int(z))) =
-                    (fields.get("x"), fields.get("y"), fields.get("z"))
-                {
-                    let pos = [x, y, z];
-                    if chunk(pos) == data.pos() && data.beacon(pos).is_ok() {
-                        scans.push(Self::new(pos));
-                    }
-                }
-            }
-        }
-        scans.into_boxed_slice()
     }
 
     fn check_column(&mut self, data: &ChunkData, registry: &RegistrySnapshot, max_y: i32) -> bool {
@@ -228,10 +207,27 @@ impl Simulation {
             {
                 continue;
             }
-            let group = loaded
-                .circuit
-                .beacons
-                .get_or_insert_with(|| Scan::discover(&loaded.chunk.read().unwrap()));
+            loaded.tick_entities.refresh(&loaded.chunk);
+            let positions = &loaded.tick_entities.beacons;
+            let group = loaded.circuit.beacons.get_or_insert_with(Box::default);
+            if !group
+                .iter()
+                .map(|scan| scan.pos)
+                .eq(positions.iter().copied())
+            {
+                // Data-only replacements can add or remove a beacon outside
+                // the placement hook. Keep beam progress for retained positions.
+                *group = positions
+                    .iter()
+                    .map(|&pos| {
+                        group
+                            .iter()
+                            .find(|scan| scan.pos == pos)
+                            .copied()
+                            .unwrap_or_else(|| Scan::new(pos))
+                    })
+                    .collect();
+            }
             if group.is_empty()
                 || !live.owns(key)
                 || !live.tick_readiness(key).is_some_and(|s| {

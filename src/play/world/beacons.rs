@@ -6,7 +6,7 @@
 use super::*;
 use crate::chunk::BEACON;
 use crate::chunk_wire::ChunkIds;
-use crate::nbt::{Tag, write_network};
+use crate::nbt::write_network;
 use crate::play::{BeaconAction, BeaconEvent};
 use crate::protocol::{Packet, pack_position, put_varint};
 
@@ -100,7 +100,7 @@ fn tinted(
 ) -> io::Result<()> {
     let bounds = sim.dimension.build_range();
     let mut due = Vec::new();
-    for (&key, loaded) in chunks.iter() {
+    for (&key, loaded) in chunks.iter_mut() {
         if !live.owns(key)
             || !loaded.editable
             || !power.allows_chunk(loaded)
@@ -114,25 +114,17 @@ fn tinted(
         {
             continue;
         }
+        loaded.tick_entities.refresh(&loaded.chunk);
+        if loaded.tick_entities.beacons.is_empty() {
+            continue;
+        }
         let data = loaded.chunk.read().unwrap();
-        for entry in data.block_entities().unwrap_or_default() {
-            let Tag::Compound(fields) = entry else {
-                continue;
-            };
-            if !matches!(fields.get("id"),Some(Tag::String(id)) if *id==BEACON) {
+        for &pos @ [x, y, z] in &loaded.tick_entities.beacons {
+            if !bounds.contains(&y) {
                 continue;
             }
-            let [Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))] =
-                ["x", "y", "z"].map(|k| fields.get(k))
-            else {
-                continue;
-            };
-            let pos = [*x, *y, *z];
-            if ChunkPos::new(*x >> 4, *z >> 4) != key || !bounds.contains(y) {
-                continue;
-            }
-            let beam = column((*y + 1..bounds.end).filter_map(|h| {
-                let b = data.block(*x, h, *z)?;
+            let beam = column((y + 1..bounds.end).filter_map(|h| {
+                let b = data.block(x, h, z)?;
                 if sim
                     .registry
                     .chunk_metadata(b)
@@ -430,4 +422,38 @@ mod tests {
         executor.shutdown().unwrap();
         Ok(())
     }
+}
+
+#[test]
+fn discovery_tracks_block_entity_only_writes() {
+    let key = ChunkPos::new(0, 0);
+    let data = ChunkData::new_flat(
+        key,
+        0,
+        1,
+        &[(1, BlockState::new(BEACON))],
+        "minecraft:plains",
+    )
+    .unwrap();
+    let snapshot = Snapshot::new(Arc::new(data), false);
+    let mut entities = TickEntities::default();
+    entities.refresh(&snapshot);
+    assert!(entities.beacons.is_empty());
+
+    let pos = [1, 0, 1];
+    {
+        let mut data = snapshot.write().unwrap();
+        Arc::make_mut(&mut data).place_beacon(pos).unwrap();
+        assert_eq!(data.block_revision(), 0);
+    }
+    entities.refresh(&snapshot);
+    assert_eq!(entities.beacons, [pos]);
+
+    {
+        let mut data = snapshot.try_write().unwrap();
+        Arc::make_mut(&mut data).remove_beacon(pos).unwrap();
+        assert_eq!(data.block_revision(), 0);
+    }
+    entities.refresh(&snapshot);
+    assert!(entities.beacons.is_empty());
 }

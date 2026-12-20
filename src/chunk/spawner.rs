@@ -5,6 +5,7 @@ use crate::nbt::{Compound, Tag};
 use crate::protocol::invalid;
 use std::collections::HashSet;
 use std::io;
+use std::sync::Arc;
 
 const ID: &str = "minecraft:mob_spawner";
 const MARKER: &str = "rustolia:spawners";
@@ -256,12 +257,13 @@ impl ChunkData {
         let fields = crate::terrain::structure::spawner_nbt_with_defaults(pos, None, settings);
         Spawner::parse(&fields)?;
         if !self.has_spawner_profile() {
-            self.fields.insert(MARKER, Tag::Byte(1));
+            Arc::make_mut(&mut self.fields).insert(MARKER, Tag::Byte(1));
         }
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.push(Tag::Compound(fields));
@@ -270,7 +272,8 @@ impl ChunkData {
 
     fn spawner_fields(&mut self, pos: [i32; 3]) -> io::Result<&mut Compound> {
         let (index, _) = self.find_spawner(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {
@@ -313,7 +316,8 @@ impl ChunkData {
 
     pub(crate) fn remove_spawner(&mut self, pos: [i32; 3]) -> io::Result<()> {
         let (index, _) = self.find_spawner(pos)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -391,8 +395,7 @@ mod tests {
     #[test]
     fn monster_room_spawner_rejects_custom_and_duplicate_records_before_edits() {
         let mut chunk = fixture();
-        chunk
-            .fields
+        Arc::make_mut(&mut chunk.fields)
             .insert("rustolia:terrain", Tag::String("monster_rooms".into()));
         let mut original = spawner_nbt(POS, "minecraft:spider");
         original.insert("Delay", Tag::Short(-1));
@@ -414,7 +417,7 @@ mod tests {
             vec![unknown],
             vec![original.clone(), original.clone()],
         ] {
-            chunk.fields.insert(
+            Arc::make_mut(&mut chunk.fields).insert(
                 "block_entities",
                 Tag::List(entries.into_iter().map(Tag::Compound).collect()),
             );
@@ -425,7 +428,7 @@ mod tests {
             assert!(chunk.remove_spawner(POS).is_err());
             assert_eq!(chunk.to_nbt(), before);
         }
-        chunk.fields.insert(
+        Arc::make_mut(&mut chunk.fields).insert(
             "block_entities",
             Tag::List(vec![Tag::Compound(original.clone())]),
         );

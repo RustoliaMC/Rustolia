@@ -120,6 +120,7 @@ pub(super) mod dimensions;
 pub(super) mod drops;
 mod endermen;
 mod environment;
+pub(crate) mod event_mask;
 pub(super) mod explosion;
 mod eyes;
 pub(super) mod feedback;

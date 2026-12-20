@@ -1,5 +1,6 @@
 //! Section-local PostProcessing offsets in the order saved by the generator.
 use super::*;
+use std::sync::Arc;
 
 const DONE: &str = "rustolia:fluid_post_processed";
 
@@ -41,7 +42,8 @@ impl ChunkData {
     /// Keep non-liquid positions (including waterlogged shapes) available
     /// for later shape processing, without repeating their fluid pass.
     pub(crate) fn finish_fluid_posts(&mut self, consumed: &[bool]) {
-        let Some(Tag::List(sections)) = self.fields.get_mut("PostProcessing") else {
+        let Some(Tag::List(sections)) = Arc::make_mut(&mut self.fields).get_mut("PostProcessing")
+        else {
             return;
         };
         let mut mask = consumed.iter();
@@ -52,7 +54,7 @@ impl ChunkData {
         }
         debug_assert!(mask.next().is_none());
         if consumed.contains(&false) {
-            self.fields.insert(DONE, Tag::Byte(1));
+            Arc::make_mut(&mut self.fields).insert(DONE, Tag::Byte(1));
         }
     }
 }

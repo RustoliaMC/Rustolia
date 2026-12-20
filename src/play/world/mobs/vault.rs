@@ -304,14 +304,17 @@ impl Simulation {
         live: &TickWorld,
         ground: &ground::Ground,
     ) -> io::Result<()> {
+        if !self.vaults_enabled {
+            return Ok(());
+        }
         let now = self.clock.game_time();
         let mut due = Vec::new();
-        for (&key, loaded) in chunks.iter() {
+        for (&key, loaded) in chunks.iter_mut() {
             if !available(self, loaded) {
                 continue;
             }
-            let entries = loaded.chunk.read().unwrap().due_vaults(now);
-            if !entries.is_empty()
+            loaded.tick_entities.refresh(&loaded.chunk);
+            if !loaded.tick_entities.vaults.is_empty()
                 && live.tick_readiness(key).is_some_and(|s| {
                     matches!(
                         s.status,
@@ -319,10 +322,16 @@ impl Simulation {
                     )
                 })
             {
-                due.extend(entries);
+                due.extend(
+                    loaded
+                        .chunk
+                        .read()
+                        .unwrap()
+                        .due_vaults(now, &loaded.tick_entities.vaults),
+                );
             }
         }
-        if due.is_empty() || !self.vaults_enabled {
+        if due.is_empty() {
             return Ok(());
         }
         let players = self.players.trial_all_players();

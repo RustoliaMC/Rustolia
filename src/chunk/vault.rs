@@ -7,6 +7,7 @@ use crate::player_data::Item;
 use crate::protocol::invalid;
 use std::collections::HashSet;
 use std::io;
+use std::sync::Arc;
 
 pub(crate) const ID: &str = "minecraft:vault";
 pub(crate) const MAX_REWARDED: usize = 128;
@@ -262,7 +263,8 @@ impl ChunkData {
         if ominous {
             config.insert("loot_table", Tag::String(OMINOUS.into()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Some(Tag::Compound(fields)) = entries.last_mut() else {
@@ -281,7 +283,8 @@ impl ChunkData {
         let Some((index, _)) = self.find_block_entity_id(pos, ID)? else {
             return Ok(());
         };
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -290,19 +293,36 @@ impl ChunkData {
 
     /// Check the two tick gates on the stored fields first. Large item
     /// components need decoding only for a due transition or display roll.
-    pub(crate) fn due_vaults(&self, now: i64) -> Vec<Vault> {
+    pub(crate) fn due_vaults(&self, now: i64, indices: &[usize]) -> Vec<Vault> {
         if !self.has_vaults() {
             return Vec::new();
         }
-        self.block_entities().unwrap_or_default().iter().filter_map(|tag|{
-            let Tag::Compound(fields)=tag else {return None};
-            if !matches!(fields.get("id"),Some(Tag::String(s)) if *s==ID){return None;}
-            let (Some(&Tag::Int(x)),Some(&Tag::Int(y)),Some(&Tag::Int(z)))=(fields.get("x"),fields.get("y"),fields.get("z")) else {return None};
-            let Some(Tag::Compound(server))=fields.get("server_data") else{return None;};
-            if matches!(server.get("state_updating_resumes_at"),Some(&Tag::Long(resumes)) if resumes>now)
-                && !(now%20==0 && Phase::parse(self.block(x,y,z)?).ok()?==Phase::Active) {return None;}
-            self.vault([x,y,z]).ok()
-        }).collect()
+        let entries = self.block_entities().unwrap_or_default();
+        indices
+            .iter()
+            .filter_map(|&index| {
+                let Tag::Compound(fields) = entries.get(index)? else {
+                    return None;
+                };
+                if !matches!(fields.get("id"), Some(Tag::String(id)) if *id == ID) {
+                    return None;
+                }
+                let [Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))] =
+                    ["x", "y", "z"].map(|key| fields.get(key))
+                else {
+                    return None;
+                };
+                let Some(Tag::Compound(server)) = fields.get("server_data") else {
+                    return None;
+                };
+                if matches!(server.get("state_updating_resumes_at"), Some(&Tag::Long(resumes)) if resumes > now)
+                    && !(now % 20 == 0 && Phase::parse(self.block(*x, *y, *z)?).ok()? == Phase::Active)
+                {
+                    return None;
+                }
+                self.vault([*x, *y, *z]).ok()
+            })
+            .collect()
     }
 
     pub(crate) fn vault(&self, pos: [i32; 3]) -> io::Result<Vault> {
@@ -328,7 +348,8 @@ impl ChunkData {
                 .with_property("vault_state", vault.phase.name());
             self.set_block(x, y, z, updated).map_err(io::Error::other)?;
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(fields) = &mut entries[index] else {

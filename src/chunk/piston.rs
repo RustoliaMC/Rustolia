@@ -5,6 +5,7 @@ use crate::chunk_wire::ChunkIds;
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use std::{collections::BTreeMap, io};
+use std::sync::Arc;
 
 type Pos = [i32; 3];
 const ID: &str = "minecraft:piston";
@@ -236,9 +237,10 @@ impl ChunkData {
         fields.insert("z", Tag::Int(z));
         fields.insert("keepPacked", Tag::Byte(0));
         if self.fields.get("block_entities").is_none() {
-            self.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(malformed());
         };
         if let Some(i) = index {
@@ -255,7 +257,8 @@ impl ChunkData {
         registry: &RegistrySnapshot,
     ) -> io::Result<MovingPiston> {
         let (index, piston) = self.piston_record(pos, registry)?.ok_or_else(malformed)?;
-        let Some(Tag::List(entries)) = self.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
+        else {
             return Err(malformed());
         };
         entries.remove(index);

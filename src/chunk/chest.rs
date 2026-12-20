@@ -10,6 +10,7 @@ use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use crate::terrain::structure::GeneratedChest;
 use std::io;
+use std::sync::Arc;
 
 pub const CHEST_SLOTS: usize = 27;
 const CHEST: &str = "minecraft:chest";
@@ -371,7 +372,8 @@ impl StorageGrid {
         let Some((index, roll)) = self.deferred(chunk, pos)? else {
             return Ok(None);
         };
-        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);
@@ -395,7 +397,8 @@ impl StorageGrid {
             return Ok(false);
         }
         let items = self.encode_items(slots, registry)?;
-        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         let Tag::Compound(entity) = &mut entries[index] else {
@@ -451,7 +454,9 @@ impl StorageGrid {
                 return Ok(false);
             }
             let items = self.encode_items(slots, registry)?;
-            let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+            let Some(Tag::List(entries)) =
+                Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+            else {
                 unreachable!()
             };
             let Tag::Compound(entity) = &mut entries[index] else {
@@ -486,9 +491,10 @@ impl StorageGrid {
         entity.insert("z", Tag::Int(z));
         entity.insert("keepPacked", Tag::Byte(0));
         if chunk.fields.get("block_entities").is_none() {
-            chunk.fields.insert("block_entities", Tag::List(Vec::new()));
+            Arc::make_mut(&mut chunk.fields).insert("block_entities", Tag::List(Vec::new()));
         }
-        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.push(Tag::Compound(entity));
@@ -658,7 +664,8 @@ impl StorageGrid {
                 "removing the container would discard custom block data",
             ));
         }
-        let Some(Tag::List(entries)) = chunk.fields.get_mut("block_entities") else {
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else {
             unreachable!()
         };
         entries.remove(index);

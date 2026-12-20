@@ -1,4 +1,5 @@
 //! Chunk lifecycle notifications must never wait for a JVM listener.
+use super::event_mask::{self, BIT_PLAYER_STATISTIC};
 use crate::commands::{self, Dispatch, gameplay};
 use rustolia::play::{ChunkLifecycleEvent, GameplayActor, PlaySettings, ReloadCause};
 use std::io;
@@ -52,7 +53,7 @@ impl Bridge {
             if let Some(previous) = &previous {
                 previous(event);
             }
-            if enabled() {
+            if event_mask::enabled(event_mask::chunk_bit(event.loaded)) && enabled() {
                 let _ = queue.send(Some(Notification::Chunk(event)));
             }
         }));
@@ -186,7 +187,7 @@ impl Bridge {
             {
                 return false;
             }
-            if !enabled() {
+            if !event_mask::enabled(BIT_PLAYER_STATISTIC) || !enabled() {
                 return true;
             }
             let Some(world) =

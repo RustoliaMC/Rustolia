@@ -1305,6 +1305,8 @@ impl Simulation {
         let mut knockback = HashMap::new();
         let mut elders = Vec::new();
         let mut wither_actions = Vec::new();
+        // Ghast flight can probe destinations more than two columns away.
+        // Capture the published Arc handles for the full loaded area.
         let terrain: HashMap<_, _> = chunks
             .iter()
             .filter(|(pos, loaded)| loaded.editable && ground.writable_entities(**pos))
