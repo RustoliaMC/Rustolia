@@ -277,6 +277,22 @@ public final class GardenGuard extends JavaPlugin implements Listener {
                 + " air " + player.getRemainingAir() + " frozen " + player.getFreezeTicks());
             return true;
         }
+        if (args[0].equals("viewtitle")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var view = player.getOpenInventory();
+            if (player.getGameMode() != org.bukkit.GameMode.SURVIVAL || view.getType() != InventoryType.CRAFTING) {
+                player.sendMessage("View title requires the personal Survival inventory");
+                return true;
+            }
+            // Compare the component itself. The legacy title renders as Crafting in both cases.
+            var title = view.title();
+            if (!Component.translatable("container.crafting").equals(title)) {
+                String actual = Component.text("Crafting").equals(title) ? "literal Crafting" : "another component";
+                throw new AssertionError("View title expected translatable container.crafting, got " + actual);
+            }
+            player.sendMessage("View title verified");
+            return true;
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
