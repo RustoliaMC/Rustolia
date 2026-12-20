@@ -47,6 +47,28 @@ public final class PaperWorkflowPlugin extends JavaPlugin implements Listener {
 
         @Override public boolean execute(CommandSender sender, String label, String[] args) {
             if (!(sender instanceof Player player) || !testPermission(sender)) return false;
+            if (args.length == 1 && args[0].equals("kit")) {
+                check(Bukkit.isOwnedByCurrentRegion(player), "Kit player region");
+                var inventory = player.getInventory();
+                var kit = inventory.getContents();
+                for (var item : kit) {
+                    if (item != null) {
+                        player.sendMessage("Kit test requires an empty inventory");
+                        return true;
+                    }
+                }
+                kit[0] = ItemStack.of(Material.STICK, 1);
+                try {
+                    inventory.setContents(kit);
+                    var first = inventory.getItem(0);
+                    check(first != null && first.getType() == Material.STICK && first.getAmount() == 1,
+                        "Kit first slot");
+                } finally {
+                    inventory.setItem(0, null);
+                }
+                player.sendMessage("Workflow kit verified");
+                return true;
+            }
             runWorkflow(player);
             return true;
         }
