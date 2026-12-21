@@ -111,7 +111,17 @@ impl Attached {
         })
     }
 
+    fn fixed(&self) -> bool {
+        matches!(self, Self::Frame(frame) if frame.fixed())
+    }
+
+    // Ordinary contacts, piston movement and support loss cannot dislodge
+    // fixed frames. Commands can explicitly bypass invulnerability.
     fn live(&self, sim: &Simulation, chunks: &Chunks, owner: &TickWorld) -> bool {
+        !self.fixed() && self.loaded(sim, chunks, owner)
+    }
+
+    fn loaded(&self, sim: &Simulation, chunks: &Chunks, owner: &TickWorld) -> bool {
         let [x, _, z] = self.anchor();
         [ChunkPos::new(x >> 4, z >> 4), self.pose().chunk()]
             .into_iter()
@@ -140,11 +150,13 @@ impl Attached {
         let pos = match &self {
             Self::Frame(f) => {
                 keep = matches!(cause, Cause::Projectile) && f.item.is_some();
-                if drop_item {
+                if drop_item && !f.fixed() {
                     if !keep {
                         stacks.push(f.stack()?);
                     }
-                    if let Some(mut item) = displayed.take() {
+                    if let Some(mut item) = displayed.take()
+                        && f.drops_displayed_item()?
+                    {
                         item.count = 1;
                         crate::menu::metadata(&sim.registry, &item)?;
                         stacks.push(item);
@@ -284,7 +296,7 @@ impl Simulation {
         ) else {
             return Ok(None);
         };
-        if !d.live(self, chunks, &owner) || d.pose().chunk() != key {
+        if !d.loaded(self, chunks, &owner) || d.pose().chunk() != key {
             return Ok(None);
         }
         let info = d.target()?;
@@ -292,8 +304,20 @@ impl Simulation {
             return Ok(None);
         }
         let player = hit.cause_player().map_or(-1, |t| t.actor.id);
+        let fixed = d.fixed();
+        if fixed
+            && !hit.kill
+            && !crate::armor::tags::bypasses_invulnerability(hit.kind)
+            && !(player > 0
+                && self
+                    .players
+                    .state(player)
+                    .is_some_and(|p| p.mode == GameMode::Creative))
+        {
+            return Ok(Some(false));
+        }
         let blast = crate::armor::tags::is_explosion(hit.kind);
-        let keep = info.displayed.is_some() && !blast && !hit.kill;
+        let keep = info.displayed.is_some() && !fixed && !blast && !hit.kill;
         if !keep
             && !self.clock.rules().mob_griefing
             && hit
@@ -489,5 +513,119 @@ impl World {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::commands::{Command, CommandSet};
+    use crate::play::{CENTER, Roster, time};
+
+    // Pause before installing residents so each test controls the first
+    // support check or release tick, including after a checkpoint reopen.
+    pub(in crate::play::world::mobs) fn with_world(
+        root: &tempfile::TempDir,
+        settings: &PlaySettings,
+        test: impl FnOnce(&Arc<World>, &View, &Roster) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let root = root.path();
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (mut world, executor) = World::open(root, settings.rate)?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            root,
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(time::Time::start(root, &registry, &world, None)?);
+        let (view, _) = world.watch(CENTER)?;
+        let control = world.live.control(CENTER).unwrap();
+        control.post(crate::tick::Action::Pause).unwrap();
+        world.call(CENTER, |_| ())?;
+        world.call(CENTER, |_| ())?;
+        assert!(control.is_frozen());
+        let roster = Roster::default();
+        world.install_mobs(root, registry, roster.entities(), settings, false)?;
+        let world = Arc::new(world);
+        world.bind_projectile_gateways();
+        let result = test(&world, &view, &roster);
+        executor.shutdown().unwrap();
+        result
+    }
+
+    pub(in crate::play::world::mobs) fn summon(
+        world: &World,
+        view: &View,
+        input: &str,
+    ) -> io::Result<i32> {
+        let Command::Summon { entity, pos } = CommandSet::all()
+            .parse(input, [40.5, 94., 40.5], world.registry.as_deref().unwrap())
+            .unwrap()
+        else {
+            panic!("expected summon")
+        };
+        world.summon_command(view, &entity, pos)
+    }
+
+    #[test]
+    fn support_loss_keeps_fixed_frames_and_rolls_only_the_displayed_item() -> io::Result<()> {
+        with_world(
+            &tempfile::tempdir()?,
+            &PlaySettings::default(),
+            |world, view, _| {
+                for (offset, kind, fixed, chance) in [
+                    (0, "item_frame", 1, 1),
+                    (1, "glow_item_frame", 1, 1),
+                    (2, "item_frame", 0, 0),
+                    (3, "glow_item_frame", 0, 1),
+                ] {
+                    summon(
+                        world,
+                        view,
+                        &format!(
+                            r#"/summon {kind} ~{offset} ~ ~ {{Facing:3b,Fixed:{fixed}b,ItemDropChance:{chance}f,Item:{{id:"diamond"}}}}"#
+                        ),
+                    )?;
+                }
+                let owner = world.clone();
+                world.call(CENTER, move |chunks| {
+                    let sim = owner.mobs.get().unwrap();
+                    for frame in sim.frames.lock().unwrap().values_mut().flatten() {
+                        frame.checks = Some(sim.hanging_tick_frequency);
+                    }
+                    sim.tick_frames(chunks, &owner.live, owner.ground.get().unwrap())
+                })??;
+                let remaining = world.item_frames(CENTER);
+                assert_eq!(remaining.len(), 2);
+                assert!(remaining.iter().all(|f| f.fixed() && f.item.is_some()));
+                let drops = world.drops(CENTER, 0);
+                let mut items = drops
+                    .items
+                    .values()
+                    .map(|d| d.item().unwrap().id.as_str())
+                    .collect::<Vec<_>>();
+                items.sort_unstable();
+                assert_eq!(
+                    items,
+                    [
+                        "minecraft:diamond",
+                        "minecraft:glow_item_frame",
+                        "minecraft:item_frame"
+                    ]
+                );
+                assert_eq!(
+                    drops
+                        .items
+                        .values()
+                        .find(|d| d.item().unwrap().id == "minecraft:diamond")
+                        .unwrap()
+                        .pos()[0],
+                    43.5
+                );
+                Ok(())
+            },
+        )
     }
 }

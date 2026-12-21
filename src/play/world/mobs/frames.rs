@@ -4,6 +4,7 @@
 use super::*;
 use crate::level::BuiltinDimension;
 use crate::player_data::Item;
+use crate::random::RandomSource;
 use crate::registry::CollisionBox;
 use std::collections::BTreeMap;
 
@@ -62,6 +63,14 @@ impl Frame {
         let mut stack = Item::new(self.kind(), 1)?;
         stack.set_custom_name(self.name.as_deref())?;
         Ok(stack)
+    }
+
+    pub(super) fn drops_displayed_item(&self) -> io::Result<bool> {
+        let chance = self.drop_chance();
+        if chance == 0. || chance == 1. {
+            return Ok(chance == 1.);
+        }
+        farming::precipitation::with_level_random(|random| Ok(random.next_float() < chance))
     }
 
     pub(super) fn sound(&self, sim: &Simulation, action: &str) {
@@ -275,7 +284,9 @@ impl World {
             return Ok(None);
         };
         let denied = Some(FrameResult::Denied);
-        if self.copied() && !self.in_place_java()
+        let fixed = frame.fixed();
+        if fixed && !(creative && matches!(action, FrameAction::Hit(_)))
+            || self.copied() && !self.in_place_java()
             || !roster::combat::reachable(eye, &frame.bounds(), reach)
             || matches!(action, FrameAction::Hit(_))
                 && self
@@ -325,7 +336,7 @@ impl World {
             }
             let (event, mut proposed, hand, damage) = match &action {
                 FrameAction::Hit(amount) if *amount >= 0. && amount.is_finite() => {
-                    let action = if frame.item.is_none() {
+                    let action = if fixed || frame.item.is_none() {
                         Event::Break
                     } else {
                         Event::Remove
@@ -388,18 +399,19 @@ impl World {
                 }
             }
             let mut next = frame.clone();
-            let mut broken = false;
+            let broken = event == Event::Break;
             let mut result = FrameResult::Handled;
             let mut drops = Vec::new();
             let sound = match action {
                 FrameAction::Hit(_) => {
-                    broken = frame.item.is_none();
                     next.item = None;
                     if !creative && sim.clock.rules().entity_drops {
                         let stack = if broken {
                             Some(frame.stack()?)
-                        } else {
+                        } else if proposed.is_some() && frame.drops_displayed_item()? {
                             proposed
+                        } else {
+                            None
                         };
                         if let Some(stack) = stack {
                             drops = ground.prepare(
@@ -475,6 +487,114 @@ impl World {
                         );
                     }
                 }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::{CENTER, Profile};
+    use decorations::tests::{summon, with_world};
+
+    fn with_player(
+        test: impl FnOnce(&World, &View, &roster::Slot) -> io::Result<()>,
+    ) -> io::Result<()> {
+        with_world(
+            &tempfile::tempdir()?,
+            &PlaySettings::default(),
+            |world, view, roster| {
+                let slot = roster
+                    .reserve(
+                        world,
+                        &Profile {
+                            name: "Visitor".into(),
+                            id: [9; 16],
+                            properties: vec![],
+                        },
+                    )?
+                    .unwrap();
+                slot.move_to(CENTER)?;
+                test(world, view, &slot)
+            },
+        )
+    }
+
+    #[test]
+    fn fixed_frames_deny_survival_hits_rotation_and_insertion() -> io::Result<()> {
+        with_player(|world, view, slot| {
+            for kind in ["item_frame", "glow_item_frame"] {
+                for contents in ["", r#",Item:{id:"diamond"}"#] {
+                    let id = summon(
+                        world,
+                        view,
+                        &format!(
+                            "/summon {kind} ~ ~ ~ {{Facing:3b,Fixed:1b,ItemRotation:2b{contents}}}"
+                        ),
+                    )?;
+                    let before = world.item_frames(CENTER).pop().unwrap();
+                    let act = |creative, action| {
+                        world.use_frame(view, slot, id, before.pose().pos, 3., creative, action)
+                    };
+                    for action in [
+                        FrameAction::Hit(1.),
+                        FrameAction::Use(Some(Item::new("stone", 1)?), 0),
+                    ] {
+                        assert!(matches!(act(false, action)?, Some(FrameResult::Denied)));
+                    }
+                    assert_eq!(world.item_frames(CENTER), [before.clone()]);
+                    assert!(matches!(
+                        act(true, FrameAction::Hit(1.))?,
+                        Some(FrameResult::Handled)
+                    ));
+                    assert!(world.item_frames(CENTER).is_empty());
+                    assert!(world.drops(CENTER, 0).items.is_empty());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn survival_pop_respects_item_drop_chance_and_still_empties_frame() -> io::Result<()> {
+        with_player(|world, view, slot| {
+            for (kind, chance) in [("item_frame", 0), ("glow_item_frame", 1)] {
+                let id = summon(
+                    world,
+                    view,
+                    &format!(
+                        r#"/summon {kind} ~{chance} ~ ~ {{Facing:3b,ItemDropChance:{chance}f,Item:{{id:"diamond"}}}}"#
+                    ),
+                )?;
+                let hit = world.use_frame(
+                    view,
+                    slot,
+                    id,
+                    [40.5, 94.5, 40.5],
+                    3.,
+                    false,
+                    FrameAction::Hit(1.),
+                )?;
+                assert!(matches!(hit, Some(FrameResult::Handled)));
+                assert!(
+                    world
+                        .item_frames(CENTER)
+                        .iter()
+                        .find(|f| f.id == id)
+                        .unwrap()
+                        .item
+                        .is_none()
+                );
+                let drops = world.drops(CENTER, 0);
+                assert_eq!(drops.items.len(), chance);
+                assert!(
+                    drops
+                        .items
+                        .values()
+                        .all(|d| d.item().unwrap().id == "minecraft:diamond")
+                );
             }
             Ok(())
         })

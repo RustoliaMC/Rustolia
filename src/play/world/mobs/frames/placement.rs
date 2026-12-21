@@ -12,6 +12,9 @@ impl Frame {
     }
 
     fn survives(&self, chunks: &Chunks, live: &TickWorld, sim: &Simulation) -> Option<bool> {
+        if self.fixed() {
+            return Some(true);
+        }
         let read = |pos @ [x, y, z]: Pos| {
             let at = key(pos);
             if !live.owns(at) {

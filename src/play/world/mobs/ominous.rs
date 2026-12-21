@@ -55,18 +55,6 @@ impl World {
 }
 
 impl Simulation {
-    fn supports_ominous(&self, item: &Item) -> bool {
-        match item.id.as_str() {
-            "minecraft:arrow" => crate::thrown::coating::valid(item, self.potions.as_deref()),
-            "minecraft:lingering_potion" => {
-                item.potion().is_some()
-                    && crate::thrown::Kind::Lingering.supports(item, self.potions.as_deref())
-            }
-            "minecraft:fire_charge" | "minecraft:wind_charge" => !item.has_components(),
-            _ => false,
-        }
-    }
-
     fn dispensing_items(&self, pos: Pos, loaded: &Loaded) -> io::Result<Arc<[Item]>> {
         let current = Arc::downgrade(&loaded.chunk);
         if let Some((column, items)) = self.dispensing.lock().unwrap().get(&pos)
@@ -242,7 +230,7 @@ impl Simulation {
                 .unwrap()
                 .clone();
             item.count = 1;
-            if !self.supports_ominous(&item) {
+            if crate::drops::stack_limit(&item, &self.registry).is_err() {
                 return Ok(false);
             }
             let mut uuid = [0; 16];
@@ -279,7 +267,7 @@ impl Simulation {
 
     pub(in crate::play::world) fn tick_ominous(
         &self,
-        chunks: &Chunks,
+        chunks: &mut Chunks,
         live: &TickWorld,
     ) -> io::Result<()> {
         if self.ominous.lock().unwrap().is_empty() {
@@ -293,15 +281,17 @@ impl Simulation {
         self.ominous
             .lock()
             .unwrap()
-            .retain_active(chunks, live, |_, s| {
+            .retain_active(chunks, live, |key, s| {
+                if !self.gameplay_editable(&chunks[&key]) {
+                    return true;
+                }
                 s.age = s.age.wrapping_add(1);
-                s.ticks += 1;
+                s.ticks = (s.ticks + 1).min(s.delay);
                 if s.ticks == s.delay - 36 {
                     warn.push(s.pose.pos);
                 }
                 if s.ticks >= s.delay {
                     due.push(s.clone());
-                    return false;
                 }
                 true
             });
@@ -315,33 +305,245 @@ impl Simulation {
             );
         }
         for spawner in due {
+            let point = spawner.pose.pos;
             let key = spawner.pose.chunk();
             let loaded = &chunks[&key];
-            let pos = spawner.pose.pos.map(|v| v.floor() as i32);
-            let sound = match spawner.item.id.as_str() {
-                "minecraft:fire_charge" => Some(1018),
-                "minecraft:wind_charge" => Some(1051),
-                _ => None,
-            };
-            if let Some(sound) = sound {
-                loaded.effects.level_event_data(pos, sound, 0);
+            let pos = point.map(|v| v.floor() as i32);
+            if let Some((flight, sound)) = self.ominous_projectile(&spawner)? {
+                // Only explicit ProjectileItem overrides play a dispense event.
+                if sound != 1002 {
+                    loaded.effects.level_event_data(pos, sound, 0);
+                }
+                // The mob launch helper only accepts a subset of ownerless
+                // projectile kinds. Every spawner launch has the same event.
+                let allowed = self.wind_launch_events.as_ref().is_none_or(|callback| {
+                    let Some(owner) = self.owner.upgrade() else {
+                        return false;
+                    };
+                    let shot = &flight.shot;
+                    let chunk = loaded.chunk.read().unwrap().clone();
+                    callback(crate::play::WindLaunchEvent {
+                        id: shot.id,
+                        uuid: shot.uuid,
+                        pose: shot.pose,
+                        item: shot.item.clone(),
+                        shooter: None,
+                        chunk,
+                        owner,
+                    })
+                });
+                if allowed {
+                    let mut shots = self.shots.lock().unwrap();
+                    Arc::make_mut(shots.entry(key).or_default()).push(flight);
+                }
+            } else {
+                let Some(world) = self.gateway_world.get().and_then(Weak::upgrade) else {
+                    continue;
+                };
+                let Some(ground) = world.ground.get().filter(|g| g.writable_entities(key)) else {
+                    continue;
+                };
+                let mut drops =
+                    ground.prepare(chunks, ground::Source::Mob(point), vec![spawner.item])?;
+                // ItemEntity's constructor leaves the pickup delay at zero.
+                for drop in &mut drops {
+                    drop.set_pickup_delay(0);
+                }
+                ground.publish(drops);
             }
-            let shot = farming::precipitation::with_level_random(|random| {
-                Thrown::ominous(
-                    self.allocate()?,
-                    spawner.id,
-                    spawner.pose.pos,
-                    spawner.item,
-                    random,
-                )
-            })?;
-            if self.wind_launch(chunks, &shot, None) {
-                let mut shots = self.shots.lock().unwrap();
-                Arc::make_mut(shots.entry(key).or_default())
-                    .push(thrown::Flight::new(shot, spawner.uuid));
-            }
+            self.ominous.lock().unwrap().remove(&spawner.id);
             loaded.effects.level_event_data(pos, 3021, 1);
+            if let Some(circuit) = self.circuit.upgrade()
+                && let Some(power) = circuit.get()
+            {
+                power.game_event(chunks, point, "minecraft:entity_place", None);
+            }
         }
         Ok(())
+    }
+
+    fn ominous_projectile(&self, spawner: &Spawner) -> io::Result<Option<(thrown::Flight, i32)>> {
+        let Some(sound) = Thrown::dispense_sound(&spawner.item.id) else {
+            return Ok(None);
+        };
+        let mut item = spawner.item.clone();
+        item.count = 1;
+        // A small fireball carries no stack components in its saved data.
+        if item.id == "minecraft:fire_charge" {
+            item = Item::new(&item.id, 1)?;
+        }
+        let mut shot = farming::precipitation::with_level_random(|random| {
+            Thrown::ominous(self.allocate()?, spawner.id, spawner.pose.pos, item, random)
+        })?;
+        // Preserve the original stack if the projectile codec cannot represent it.
+        if !shot.kind.supports(&shot.item, self.potions.as_deref())
+            || self
+                .registry
+                .id("minecraft:entity_type", shot.kind.id())
+                .is_none()
+        {
+            return Ok(None);
+        }
+        // The native checkpoint only encodes a spawner owner for plain
+        // arrows. Use its weaponless dispenser form for the other arrows
+        // once the spawner disappears. Java records support either form.
+        let shooter = if !self.in_place_java
+            && matches!(shot.kind, crate::thrown::Kind::Arrow(_))
+            && shot.item.id != "minecraft:arrow"
+        {
+            shot.owner = 0;
+            [0; 16]
+        } else {
+            spawner.uuid
+        };
+        Ok(Some((thrown::Flight::new(shot, shooter), sound)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::{CENTER, PearlSave};
+    use decorations::tests::{summon, with_world};
+
+    fn tick(world: &Arc<World>, count: usize) -> io::Result<()> {
+        let owner = world.clone();
+        world.call(CENTER, move |chunks| {
+            let sim = owner.mobs.get().unwrap();
+            for _ in 0..count {
+                sim.tick_ominous(chunks, &owner.live)?;
+            }
+            Ok(())
+        })?
+    }
+
+    #[test]
+    fn ominous_item_spawner_launches_and_restores_dispenser_projectiles() -> io::Result<()> {
+        let launches = Arc::new(Mutex::new(Vec::new()));
+        let log = launches.clone();
+        let settings = PlaySettings {
+            wind_launch_events: Some(Arc::new(move |event| {
+                assert!(event.shooter.is_none());
+                log.lock().unwrap().push(event.item.id.clone());
+                event.item.id != "minecraft:brown_egg"
+            })),
+            ..Default::default()
+        };
+        let root = tempfile::tempdir()?;
+        let items = [
+            "arrow",
+            "fire_charge",
+            "wind_charge",
+            "lingering_potion",
+            "snowball",
+            "egg",
+            "spectral_arrow",
+            "experience_bottle",
+            "firework_rocket",
+            "tipped_arrow",
+            "splash_potion",
+            "brown_egg",
+        ];
+        with_world(&root, &settings, |world, view, _| {
+            // Separate the trajectories so shots cannot strike the charges.
+            for (index, item) in items.iter().enumerate() {
+                let x = 34 + index;
+                summon(
+                    world,
+                    view,
+                    &format!(
+                        r#"/summon ominous_item_spawner {x}.5 ~ ~ {{item:{{id:"{item}"}},spawn_item_after_ticks:60L}}"#
+                    ),
+                )?;
+            }
+            tick(world, 60)?;
+            assert!(world.ominous_snapshot(CENTER).is_empty());
+            assert_eq!(
+                *launches.lock().unwrap(),
+                items.map(|id| format!("minecraft:{id}"))
+            );
+            let shots = world.shot_snapshot(CENTER);
+            assert_eq!(shots.len(), items.len() - 1);
+            for (index, item) in items[..items.len() - 1].iter().enumerate() {
+                let id = format!("minecraft:{item}");
+                let shot = shots.iter().find(|s| s.item.id == id).unwrap();
+                assert_eq!(shot.pose.pos, [34.5 + index as f64, 94., 40.5]);
+                assert!(shot.pose.motion[1] < 0.);
+            }
+            assert!(world.drops(CENTER, 0).items.is_empty());
+            world.save_ground_and_chunks(PearlSave::All)
+        })?;
+        with_world(&root, &settings, |world, _, _| {
+            let owner = world.clone();
+            world.call(CENTER, move |chunks| {
+                owner.mobs.get().unwrap().tick_shots(
+                    chunks,
+                    &owner.live,
+                    owner.ground.get().unwrap(),
+                    None,
+                )
+            })??;
+            let shots = world.shot_snapshot(CENTER);
+            assert_eq!(shots.len(), items.len() - 1);
+            assert!(shots.iter().all(|s| s.ticks == 1 && s.pose.pos[1] < 94.));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn ominous_item_spawner_releases_saved_stack_and_projectile_once() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let settings = PlaySettings::default();
+        let mut expected = Vec::new();
+        with_world(&root, &settings, |world, view, _| {
+            for item in [
+                r#"{id:"diamond",count:4,components:{"minecraft:custom_name":"Prize"}}"#,
+                r#"{id:"snowball",count:3}"#,
+            ] {
+                summon(
+                    world,
+                    view,
+                    &format!(
+                        "/summon ominous_item_spawner ~ ~ ~ {{item:{item},spawn_item_after_ticks:67L}}"
+                    ),
+                )?;
+            }
+            tick(world, 10)?;
+            for s in world.ominous_snapshot(CENTER) {
+                expected.push((s.uuid, s.item));
+            }
+            assert_eq!(expected.len(), 2);
+            world.save_ground_and_chunks(PearlSave::All)
+        })?;
+        with_world(&root, &settings, |world, _, _| {
+            let restored = world.ominous_snapshot(CENTER);
+            assert_eq!(restored.len(), 2);
+            for s in restored {
+                assert_eq!((s.age, s.ticks, s.delay), (10, 0, 67));
+                assert!(expected.contains(&(s.uuid, s.item)));
+            }
+            tick(world, 66)?;
+            assert!(world.shot_snapshot(CENTER).is_empty());
+            assert!(world.drops(CENTER, 0).items.is_empty());
+            tick(world, 2)?;
+            assert!(world.ominous_snapshot(CENTER).is_empty());
+            let drops = world.drops(CENTER, 0);
+            assert_eq!(drops.items.len(), 1);
+            let drop = drops.items.values().next().unwrap();
+            assert_eq!(drop.item(), Some(&expected[0].1));
+            assert_eq!(drop.item().unwrap().count, 4);
+            assert_eq!(drop.pickup_delay(), 0);
+            assert_eq!(drop.pos(), [40.5, 94., 40.5]);
+            let shots = world.shot_snapshot(CENTER);
+            assert_eq!(shots.len(), 1);
+            assert_eq!(shots[0].item, Item::new("snowball", 1)?);
+            world.save_ground_and_chunks(PearlSave::All)
+        })?;
+        with_world(&root, &settings, |world, _, _| {
+            assert!(world.ominous_snapshot(CENTER).is_empty());
+            assert_eq!(world.drops(CENTER, 0).items.len(), 1);
+            assert_eq!(world.shot_snapshot(CENTER).len(), 1);
+            Ok(())
+        })
     }
 }

@@ -12,14 +12,7 @@ impl Spawner {
             || self.pose.motion != [0.; 3]
             || self.age < 0
             || !(60..=120).contains(&self.delay)
-            || self.item.count != 1
-            || !matches!(
-                self.item.id.as_str(),
-                "minecraft:arrow"
-                    | "minecraft:fire_charge"
-                    | "minecraft:wind_charge"
-                    | "minecraft:lingering_potion"
-            )
+            || !(1..=99).contains(&self.item.count)
         {
             return Err(invalid("invalid ominous item spawner"));
         }
@@ -91,9 +84,7 @@ impl Simulation {
         spawners: Vec<Spawner>,
     ) -> io::Result<()> {
         for spawner in &spawners {
-            let item = &spawner.item;
-            if !self.supports_ominous(item)
-                || self.registry.id("minecraft:entity_type", TYPE).is_none()
+            if self.registry.id("minecraft:entity_type", TYPE).is_none()
                 || !self
                     .dimension
                     .build_range()
@@ -101,7 +92,7 @@ impl Simulation {
             {
                 return Err(invalid("unsupported saved ominous item spawner"));
             }
-            crate::menu::metadata(&self.registry, item)?;
+            spawner.validate_java(self)?;
         }
         let index = self.ominous.get_mut().unwrap();
         for entity in spawners {
@@ -113,9 +104,7 @@ impl Simulation {
 
 impl Spawner {
     pub(in crate::play::world::mobs) fn validate_java(&self, sim: &Simulation) -> io::Result<()> {
-        if !sim.supports_ominous(&self.item) {
-            return Err(invalid("unsupported Java ominous item"));
-        }
+        crate::drops::stack_limit(&self.item, &sim.registry)?;
         Ok(())
     }
 }
