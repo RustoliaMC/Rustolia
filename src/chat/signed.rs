@@ -502,6 +502,7 @@ mod tests {
             signature: Some(signature),
             seen: &body.last_seen,
         };
+        decoder.set_clock(body.timestamp_millis);
         let decoded = decoder
             .unpack(sender, packet_body(&body.content, signature), true, false)
             .unwrap();
