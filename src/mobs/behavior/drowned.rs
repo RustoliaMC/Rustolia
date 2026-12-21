@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Drowned {
+    coat: Coat,
     pub water: bool,
     pub swimming: bool,
     pub aiming: bool,
@@ -262,10 +263,15 @@ impl Mob {
         terrain: &Terrain<'_>,
         targets: &[Target],
         next: Option<Point>,
+        random: &mut LegacyRandomSource,
     ) -> bool {
-        let target = targets.iter().find(|p| Some(p.id) == self.brain.prey);
+        let target = targets
+            .iter()
+            .find(|p| Some(p.id) == self.brain.prey)
+            .copied()
+            .or_else(|| terrain.residents?(self, Some(self.brain.prey?), random));
         let moving =
-            self.brain.drowned.ascending || target.is_some_and(|p| terrain.swimming_target(p));
+            self.brain.drowned.ascending || target.is_some_and(|p| terrain.swimming_target(&p));
         self.brain.drowned.swimming = moving && self.brain.eyes_in_water;
         if !moving || !self.brain.drowned.water {
             self.brain.drowned.speed = 0.;
@@ -294,5 +300,35 @@ impl Mob {
             self.pose.motion[2] += speed * dz * 0.005;
         }
         true
+    }
+}
+
+// Transient water contact travels with the resident across region handoffs.
+#[derive(Clone, Copy, Debug, Default)]
+enum Coat {
+    #[default]
+    Dry,
+    Wet,
+    Shaking(u8),
+}
+
+impl Mob {
+    pub(crate) fn wolf_wetness(&mut self, wet: bool) -> Option<u8> {
+        let coat = &mut self.brain.drowned.coat;
+        if wet {
+            let cancel = matches!(coat, Coat::Shaking(_));
+            *coat = Coat::Wet;
+            return cancel.then_some(56);
+        }
+        match *coat {
+            Coat::Wet if self.pose.grounded && self.brain.path.is_empty() => {
+                *coat = Coat::Shaking(40);
+                return Some(8);
+            }
+            Coat::Shaking(1) => *coat = Coat::Dry,
+            Coat::Shaking(left) => *coat = Coat::Shaking(left - 1),
+            _ => {}
+        }
+        None
     }
 }

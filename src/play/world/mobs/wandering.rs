@@ -14,6 +14,50 @@ fn center([x, y, z]: Pos) -> Point {
     [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5]
 }
 
+fn threat_radius(kind: Kind) -> Option<f64> {
+    Some(match kind {
+        Kind::Zombie
+        | Kind::Drowned
+        | Kind::Husk
+        | Kind::ZombieVillager
+        | Kind::Vindicator
+        | Kind::Vex => 8.,
+        Kind::Zoglin => 10.,
+        Kind::Evoker | Kind::Illusioner => 12.,
+        Kind::Pillager => 15.,
+        _ => return None,
+    })
+}
+
+fn nearest_threat(mob: &Mob, groups: &[(ChunkPos, Arc<Vec<Mob>>)]) -> Option<(Point, f64)> {
+    let from = mob.pose.pos;
+    let mut closest = f64::INFINITY;
+    let mut threat = None;
+    for key in grid(mob.pose.chunk()) {
+        let Ok(i) = groups.binary_search_by_key(&key, |(pos, _)| *pos) else {
+            continue;
+        };
+        for other in groups[i].1.iter() {
+            let Some(radius) = threat_radius(other.kind) else {
+                continue;
+            };
+            if other.health <= 0. || other.invulnerable || (from[1] - other.pose.pos[1]).abs() > 3.
+            {
+                continue;
+            }
+            let d = (0..3)
+                .map(|i| (from[i] - other.pose.pos[i]).powi(2))
+                .sum::<f64>();
+            if d > 0. && d <= radius * radius && d < closest {
+                closest = d;
+                threat = Some(other.pose.pos)
+            }
+        }
+    }
+
+    threat.map(|pos| (pos, closest))
+}
+
 impl Mob {
     pub(super) fn trader_expired(&mut self) -> bool {
         if self.kind != Kind::WanderingTrader
@@ -209,29 +253,7 @@ impl Simulation {
         }
         let from = mob.pose.pos;
         let dist = |other: Point| (0..3).map(|i| (from[i] - other[i]).powi(2)).sum::<f64>();
-        let mut closest = 64.;
-        let mut threat = None;
-        for (cell, group) in groups {
-            if cell.x.abs_diff(mob.pose.chunk().x) > 1 || cell.z.abs_diff(mob.pose.chunk().z) > 1 {
-                continue;
-            }
-            for other in group.iter() {
-                if other.health <= 0.
-                    || !matches!(
-                        other.kind,
-                        Kind::Zombie | Kind::Drowned | Kind::Husk | Kind::ZombieVillager
-                    )
-                {
-                    continue;
-                }
-                let d = dist(other.pose.pos);
-                if d > 0. && d < closest {
-                    closest = d;
-                    threat = Some(other.pose.pos)
-                }
-            }
-        }
-        if let Some(enemy) = threat {
+        if let Some((enemy, closest)) = nearest_threat(mob, groups) {
             let point = std::array::from_fn(|i| {
                 if i == 1 {
                     from[i]
@@ -262,4 +284,41 @@ impl Simulation {
         let point = std::array::from_fn(|i| from[i] + (target[i] - from[i]) * scale);
         Ok(Some((point, target)))
     }
+}
+
+#[test]
+fn wandering_trader_uses_each_avoidance_radius() {
+    for kind in [
+        Kind::Zombie,
+        Kind::ZombieVillager,
+        Kind::Husk,
+        Kind::Drowned,
+        Kind::Vindicator,
+        Kind::Vex,
+    ] {
+        assert_eq!(threat_radius(kind), Some(8.));
+    }
+    assert_eq!(threat_radius(Kind::Pillager), Some(15.));
+    assert_eq!(threat_radius(Kind::Zoglin), Some(10.));
+    for kind in [Kind::Evoker, Kind::Illusioner] {
+        assert_eq!(threat_radius(kind), Some(12.));
+    }
+    assert_eq!(threat_radius(Kind::Villager), None);
+}
+
+#[test]
+fn wandering_trader_spots_raiders_and_zoglins_across_chunk_boundary() -> io::Result<()> {
+    let mut trader = Mob::new(1, Kind::WanderingTrader, EntityPose::default(), false)?;
+    trader.pose.pos = [15.5, 64., 0.5];
+    for kind in [Kind::Pillager, Kind::Evoker, Kind::Vex, Kind::Zoglin] {
+        let mut other = Mob::new(2, kind, EntityPose::default(), false)?;
+        other.pose.pos = [21.5, 64., 0.5];
+        let pos = other.pose.pos;
+        let groups = [(other.pose.chunk(), Arc::new(vec![other]))];
+        assert_eq!(nearest_threat(&trader, &groups), Some((pos, 36.)));
+        trader.pose.pos[0] -= 10.;
+        assert!(nearest_threat(&trader, &groups).is_none());
+        trader.pose.pos[0] += 10.;
+    }
+    Ok(())
 }

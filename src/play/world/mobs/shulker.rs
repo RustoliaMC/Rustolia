@@ -55,14 +55,21 @@ impl Simulation {
         block: &dyn Fn(i32, i32, i32) -> Option<u32>,
         players: &[Target],
         peaceful: bool,
-        filter: &crate::mobs::TargetFilter<'_>,
+        decisions: &targeting::Decisions<'_>,
     ) -> io::Result<()> {
         let select = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) & 1 == 0;
         let target = if peaceful {
             mob.brain.prey = None;
             None
         } else {
-            mob.shulker_target(&self.registry, block, players, select, filter)
+            mob.shulker_target(
+                &self.registry,
+                block,
+                players,
+                select,
+                &|mob, old, next, reason| decisions.decide(mob, old, next, reason),
+                &|mob, id, rng| decisions.prey(mob, id, rng, block),
+            )
         };
         if let Some(target) = target {
             if mob.brain.attack_delay <= 0 {

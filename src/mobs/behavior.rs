@@ -43,6 +43,13 @@ fn host(name: &str) -> bool {
 const HEAD_LIMIT: f32 = 75.;
 const HEAD_SPEED: f32 = 10.;
 impl Kind {
+    pub(crate) fn skeleton_family(self) -> bool {
+        matches!(
+            self,
+            Self::Skeleton | Self::Stray | Self::Bogged | Self::Parched | Self::WitherSkeleton
+        )
+    }
+
     // Mob.doHurtTarget reads the modified ATTACK_DAMAGE attribute.
     // Strength and Weakness both add
     // to the base before the attribute is clamped.
@@ -237,7 +244,12 @@ fn constrain(angle: f32, target: f32, limit: f32) -> f32 {
     target - turn_delta(angle, target, limit)
 }
 
+// A known ID resolves an existing target or attacker. Only an idle
+// selector asks for a new resident, after the player goal has failed.
+type ResidentQuery<'a> = dyn Fn(&Mob, Option<i32>, &mut LegacyRandomSource) -> Option<Target> + 'a;
+
 pub(super) struct Terrain<'a> {
+    residents: Option<&'a ResidentQuery<'a>>,
     target_filter: Option<&'a TargetFilter<'a>>,
     home_limit: Option<([i32; 3], f64)>,
     kind: Kind,
@@ -256,6 +268,7 @@ impl<'a> Terrain<'a> {
     ) -> Self {
         Self {
             target_filter: None,
+            residents: None,
             home_limit: mob.creaking_home.map(|home| {
                 let start = mob.pose.pos.map(f64::floor);
                 (home, distance_sq(start, home.map(f64::from)))
@@ -263,6 +276,7 @@ impl<'a> Terrain<'a> {
             kind: mob.kind,
             follow_range: mob.follow_range(),
             open_doors: mob.kind == Kind::Villager
+                || mob.breaks_wooden_doors() && mob.brain.march.is_some()
                 || (mob.kind == Kind::Vindicator
                     && mob.brain.raid.is_some()
                     && mob.brain.march.is_some()),
@@ -415,7 +429,8 @@ impl<'a> Terrain<'a> {
                 if self.open_doors && name.ends_with("_door") {
                     // Pathfinding may plan through a closed hand-operated door.
                     // Actual motion still collides until the owner opens it.
-                    return crate::redstone::door::mob_interactable(name)
+                    return (crate::redstone::door::mob_interactable(name)
+                        && (!self.kind.zombie() || !name.contains("copper")))
                         || (self.block)(p[0], p[1], p[2])
                             .and_then(|id| self.registry.block_state(id))
                             .is_some_and(crate::redstone::door::open);
@@ -704,6 +719,18 @@ impl Mob {
                     1.
                 } else {
                     0.3
+                }
+            }
+            (Kind::Wolf, false) if self.brain.avoiding => 1.5,
+            (kind, _) if self.brain.avoiding && (kind.spider() || kind.skeleton_family()) => {
+                if self
+                    .brain
+                    .avoid_target
+                    .is_some_and(|p| distance_sq(self.pose.pos, p) < 49.)
+                {
+                    1.2
+                } else {
+                    1.
                 }
             }
             (Kind::Rabbit, _) => self.rabbit_pace(),
@@ -1196,9 +1223,35 @@ impl Mob {
         }
     }
 
+    pub(crate) fn breaks_wooden_doors(&self) -> bool {
+        self.gear.break_doors
+            && matches!(self.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager)
+    }
+
+    pub(crate) fn start_avoidance(
+        &mut self,
+        registry: &RegistrySnapshot,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        threat: Point,
+    ) -> bool {
+        let terrain = Terrain::for_mob(self, registry, block);
+        let mut random = self.brain.rng();
+        let fleeing = terrain.flee(&mut self.brain, self.pose.pos, threat, &mut random);
+        self.brain.random = random.state().seed;
+        if fleeing {
+            self.brain.avoiding = true;
+            self.brain.avoid_target = Some(threat);
+            self.brain.leaping = false;
+            if self.armed_archer() {
+                self.reset_bow();
+            }
+        }
+        fleeing
+    }
+
     /// HurtByTargetGoal takes priority over NearestAttackableTargetGoal.
     /// Only the alternating full selector ticks advance unseen memory, but
-    /// every melee tick needs a fresh sight check and a still eligible player.
+    /// every melee tick needs a fresh sight check and a still eligible target.
     fn select_prey(
         &mut self,
         terrain: &Terrain<'_>,
@@ -1225,6 +1278,7 @@ impl Mob {
                     .iter()
                     .find(|p| Some(p.id) == old && p.vulnerable)
                     .copied()
+                    .or_else(|| terrain.residents?(self, Some(old?), random))
             }
             Some(next) => {
                 if next.map(|p| p.id) == self.brain.prey {
@@ -1249,14 +1303,22 @@ impl Mob {
         let eyes = self.eyes();
         let range = terrain.follow_range;
         let aquatic_only = self.kind == Kind::Drowned && self.brain.drowned.bright;
+        let cube = self.kind.cube_size().is_some();
         let eligible = |player: &Target| {
             player.vulnerable
+                && (!cube || (player.pos[1] - self.pose.pos[1]).abs() <= 4.)
                 && (!aquatic_only || terrain.swimming_target(player))
                 && distance_sq(self.pose.pos, player.pos) <= range * range
                 && terrain.cell(player.pos.map(|v| v.floor() as i32)).is_some()
         };
         let visible = |player: Target| terrain.visible(eyes, player.eyes());
-        let brain = &mut self.brain;
+        let find = |mob: &Mob, id, random: &mut LegacyRandomSource| {
+            players
+                .iter()
+                .find(|p| p.id == id && eligible(p))
+                .copied()
+                .or_else(|| terrain.residents?(mob, Some(id), random))
+        };
         // EndermanLookForPlayerGoal runs on the owner with the viewer's
         // equipment and gaze. Never auto-acquire a nearby neutral player.
         if matches!(
@@ -1276,56 +1338,92 @@ impl Mob {
             let target = players
                 .iter()
                 .copied()
-                .find(|p| Some(p.id) == brain.prey && eligible(p))?;
+                .find(|p| Some(p.id) == self.brain.prey && eligible(p))?;
             return Some((target, visible(target)));
         }
         // advance_damage decrements the ten-tick hurt timer before steering.
         if select
             && self.kind != Kind::Ghast
+            && self.kind.cube_size().is_none()
             && self.hurt_ticks >= 8
             && let Some(attacker) = self.attacker
-            && let Some(&player) = players.iter().find(|p| p.id == attacker && eligible(p))
+            && let Some(player) = find(self, attacker, random)
         {
-            brain.prey = Some(attacker);
-            brain.retaliating = true;
-            brain.unseen_ticks = 0;
+            self.brain.prey = Some(attacker);
+            self.brain.retaliating = true;
+            self.brain.unseen_ticks = 0;
             return Some((player, visible(player)));
         }
+        let nearest_player = |random: &mut LegacyRandomSource| {
+            if !cube && random.next_bounded(5) != 0 {
+                return None;
+            }
+            players
+                .iter()
+                .copied()
+                .filter(eligible)
+                .filter(|player| {
+                    self.kind != Kind::Ghast || (player.pos[1] - self.pose.pos[1]).abs() <= 4.
+                })
+                .filter(|&p| visible(p))
+                .min_by(|a, b| distance_sq(eyes, a.pos).total_cmp(&distance_sq(eyes, b.pos)))
+        };
         // SpiderTargetGoal only starts in the dark. SpiderAttackGoal can
         // keep an existing target in light, with a 1/100 chance to stop.
-        let bright = self.kind.spider() && !brain.spider_dark;
-        if bright && select && brain.pursuing && random.next_bounded(100) == 0 {
-            brain.prey = None;
+        let bright = self.kind.spider() && !self.brain.spider_dark;
+        if bright && select && self.brain.pursuing && random.next_bounded(100) == 0 {
+            self.brain.prey = None;
         }
-        if let Some(id) = brain.prey
-            && let Some(&player) = players.iter().find(|p| p.id == id && eligible(p))
+        if let Some(id) = self.brain.prey
+            && let Some(current) = find(self, id, random)
         {
-            let seen = visible(player);
-            if select {
-                brain.unseen_ticks = if seen { 0 } else { brain.unseen_ticks + 1 };
+            // A higher-priority player goal can replace village prey. Keep
+            // retaliation and equal-priority killer rabbit targets intact.
+            if select
+                && !bright
+                && !self.brain.retaliating
+                && self.kind != Kind::Rabbit
+                && terrain.residents.is_some()
+                && !players.is_empty()
+                && !players.iter().any(|p| p.id == id)
+                && let Some(player) = nearest_player(random)
+            {
+                self.brain.prey = Some(player.id);
+                self.brain.unseen_ticks = 0;
+                return Some((player, true));
             }
-            let memory = if brain.retaliating { 300 } else { 60 };
-            if brain.unseen_ticks <= memory / 2 {
-                return Some((player, seen));
+            let seen = visible(current);
+            if select {
+                let breaking = self.kind.zombie()
+                    && self
+                        .brain
+                        .march
+                        .as_ref()
+                        .is_some_and(|m| m.breach.is_some());
+                self.brain.unseen_ticks = if seen || breaking {
+                    0
+                } else {
+                    self.brain.unseen_ticks + 1
+                };
+            }
+            let memory = if self.brain.retaliating { 300 } else { 60 };
+            if self.brain.unseen_ticks <= memory / 2 && (seen || !cube) {
+                return Some((current, seen));
             }
         }
-        brain.prey = None;
-        brain.retaliating = false;
-        brain.unseen_ticks = 0;
-        if !select || bright || random.next_bounded(5) != 0 {
+        self.brain.prey = None;
+        self.brain.retaliating = false;
+        self.brain.unseen_ticks = 0;
+        if !select || bright {
             return None;
         }
-        let player = players
-            .iter()
-            .copied()
-            .filter(eligible)
-            .filter(|player| {
-                self.kind != Kind::Ghast || (player.pos[1] - self.pose.pos[1]).abs() <= 4.
-            })
-            .filter(|&p| visible(p))
-            .min_by(|a, b| distance_sq(eyes, a.pos).total_cmp(&distance_sq(eyes, b.pos)))?;
-        brain.prey = Some(player.id);
-        Some((player, true))
+        if let Some(player) = nearest_player(random) {
+            self.brain.prey = Some(player.id);
+            return Some((player, true));
+        }
+        let other = terrain.residents?(self, None, random)?;
+        self.brain.prey = Some(other.id);
+        Some((other, visible(other)))
     }
 
     /// The player branch of NearestAttackableTargetGoal uses direct
@@ -1337,8 +1435,9 @@ impl Mob {
         players: &[Target],
         select: bool,
         filter: &TargetFilter<'_>,
+        residents: &ResidentQuery<'_>,
     ) -> Option<Target> {
-        self.ranged_target(registry, block, players, select, filter)
+        self.ranged_target(registry, block, players, select, filter, Some(residents))
             .map(|(player, _)| player)
     }
 
@@ -1350,7 +1449,7 @@ impl Mob {
         filter: &TargetFilter<'_>,
     ) -> Option<(Target, bool)> {
         let select = self.ticks <= 1 || self.ticks.wrapping_add(self.id) & 1 == 0;
-        self.ranged_target(registry, block, players, select, filter)
+        self.ranged_target(registry, block, players, select, filter, None)
     }
 
     fn ranged_target(
@@ -1360,9 +1459,11 @@ impl Mob {
         players: &[Target],
         select: bool,
         filter: &TargetFilter<'_>,
+        residents: Option<&ResidentQuery<'_>>,
     ) -> Option<(Target, bool)> {
         let mut terrain = Terrain::for_mob(self, registry, block);
         terrain.target_filter = Some(filter);
+        terrain.residents = residents;
         let mut random = self.brain.rng();
         let target = self.select_prey(&terrain, players, select, &mut random);
         self.brain.random = random.state().seed;
@@ -1590,16 +1691,9 @@ impl Mob {
         random: &mut LegacyRandomSource,
     ) -> ([f32; 2], bool, Option<Strike>) {
         let pos = self.pose.pos;
-        let eyes = self.eyes();
-        let target = players
-            .iter()
-            .filter(|p| {
-                p.vulnerable
-                    && (pos[1] - p.pos[1]).abs() <= 4.
-                    && distance_sq(pos, p.pos) <= 256.
-                    && terrain.visible(eyes, p.eyes())
-            })
-            .min_by(|a, b| distance_sq(pos, a.pos).total_cmp(&distance_sq(pos, b.pos)));
+        let target = self
+            .select_prey(terrain, players, true, random)
+            .and_then(|(target, visible)| visible.then_some(target));
         let magma = matches!(self.kind, Kind::MagmaCube(_));
         let attacks = size > 1 || magma;
         let strike = target.filter(|_| attacks).and_then(|player| {
@@ -1689,6 +1783,32 @@ impl Mob {
     ) -> ([f32; 2], bool, Option<Strike>) {
         let mut terrain = Terrain::for_mob(self, registry, block);
         terrain.target_filter = filter;
+        self.steer_ground(terrain, players, family_goal, merge)
+    }
+
+    pub(crate) fn steer_residents(
+        &mut self,
+        registry: &RegistrySnapshot,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        players: &[Target],
+        family_goal: Option<(Point, Point)>,
+        filter: &TargetFilter<'_>,
+        residents: &ResidentQuery<'_>,
+    ) -> ([f32; 2], bool, Option<Strike>) {
+        let mut terrain = Terrain::for_mob(self, registry, block);
+        terrain.target_filter = Some(filter);
+        terrain.residents = Some(residents);
+        self.steer_ground(terrain, players, family_goal, None)
+    }
+
+    fn steer_ground(
+        &mut self,
+        terrain: Terrain<'_>,
+        players: &[Target],
+        family_goal: Option<(Point, Point)>,
+        merge: Option<&mut Option<Cell>>,
+    ) -> ([f32; 2], bool, Option<Strike>) {
+        let (registry, block) = (terrain.registry, terrain.block);
         let mut start = self.pose.pos.map(|v| v.floor() as i32);
         // Walk nodes use the space above farmland even when the feet rest
         // on its 15/16-high surface in the block below that node.
@@ -1714,7 +1834,12 @@ impl Mob {
             return step;
         }
         let drowned = self.kind == Kind::Drowned;
-        let strike = if drowned && self.seek_water(&terrain, start, select, &mut random) {
+        let fleeing = self.brain.avoiding
+            && (self.kind.spider() || self.kind.skeleton_family() || self.kind == Kind::Wolf);
+        let family_goal = if fleeing { None } else { family_goal };
+        let strike = if fleeing {
+            None
+        } else if drowned && self.seek_water(&terrain, start, select, &mut random) {
             None
         } else if drowned && self.gear.trident() {
             self.trident_goal(&terrain, players, select, &mut random);
@@ -1805,6 +1930,7 @@ impl Mob {
             && (self.kind != Kind::Panda || self.fire_ticks > 0)
             && (self.kind != Kind::Llama || (brain.prey.is_none() && brain.caravan.is_none()))
             && !self.kind.hostile()
+            && !(self.kind == Kind::Rabbit && self.rabbit.variant == 99)
             && (self.kind != Kind::Wolf || wolf_panics)
         {
             brain.panic = 40;
@@ -1865,7 +1991,7 @@ impl Mob {
                 brain.cooldown = 100;
             }
         }
-        if select && !brain.pursuing {
+        if select && !brain.pursuing && !fleeing {
             if brain.path.is_empty() || brain.panic > 0 || family_goal.is_some() {
                 brain.avoiding = false;
             }
@@ -1908,6 +2034,7 @@ impl Mob {
             }
         }
         if brain.path.is_empty()
+            && !fleeing
             && !brain.pursuing
             && !brain.leaping
             && brain.mate.is_none()
@@ -1993,7 +2120,7 @@ impl Mob {
             input[1] = 1.;
             brain.cooldown = (brain.cooldown - 1).max(0);
         }
-        if drowned && self.drive_drowned(&terrain, players, next) {
+        if drowned && self.drive_drowned(&terrain, players, next, &mut random) {
             jump = false;
         }
         self.look(&terrain, players, select, &mut random);

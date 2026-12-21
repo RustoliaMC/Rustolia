@@ -38,6 +38,15 @@ pub(super) fn candidate(mob: &Mob) -> Target {
     }
 }
 
+fn wolf_prey(other: &Mob, animals: bool, turtles: bool, skeletons: bool) -> Option<u8> {
+    match other.kind {
+        Kind::Sheep | Kind::Rabbit | Kind::Fox if animals => Some(5),
+        Kind::Turtle if turtles && other.baby() && !other.fish.in_water => Some(6),
+        kind if skeletons && kind.skeleton_family() => Some(7),
+        _ => None,
+    }
+}
+
 impl Pack<'_> {
     pub(in crate::play::world::mobs) fn opponent(
         &self,
@@ -61,6 +70,13 @@ impl Pack<'_> {
             calm(mob);
             angry_at = None;
         }
+        if mob.kind == Kind::Wolf && mob.brain.avoiding {
+            // Keep the escape route while dropping the combat target.
+            mob.brain.prey = None;
+            mob.brain.retaliating = false;
+            mob.brain.unseen_ticks = 0;
+            return None;
+        }
         if mob.brain.panic > 0
             || mob.wolf.sitting
             || bear && mob.baby()
@@ -81,7 +97,9 @@ impl Pack<'_> {
             .flatten();
         let mut rng = mob.brain.rng();
         let search_player = select && angry_at.is_some() && rng.next_bounded(5) == 0;
-        let search_sheep = mob.kind == Kind::Wolf && !tamed && select && rng.next_bounded(5) == 0;
+        let search_prey = mob.kind == Kind::Wolf && !tamed && select && rng.next_bounded(5) == 0;
+        let search_baby_turtle =
+            mob.kind == Kind::Wolf && !tamed && select && rng.next_bounded(5) == 0;
         let search_skeleton = mob.kind == Kind::Wolf && select && rng.next_bounded(5) == 0;
         let guard_cubs = bear && select && rng.next_bounded(10) == 0;
         let search_fox = bear && select && rng.next_bounded(5) == 0;
@@ -128,7 +146,7 @@ impl Pack<'_> {
         };
 
         // OwnerHurtByTargetGoal, OwnerHurtTargetGoal, HurtByTargetGoal.
-        // Wild wolves hunt sheep; both tame and wild wolves hunt skeletons.
+        // Wild wolves hunt animals; both tame and wild wolves hunt skeletons.
         let cell = mob.pose.chunk();
         let radius = if bear { 2 } else { 1 };
         // No mob in any group can qualify on an idle selector pass.
@@ -138,7 +156,8 @@ impl Pack<'_> {
             || retaliate.is_some()
             || mob.brain.prey.is_some()
             || search_enemy
-            || search_sheep
+            || search_prey
+            || search_baby_turtle
             || search_chicken
             || search_turtle
             || search_skeleton;
@@ -159,6 +178,7 @@ impl Pack<'_> {
             for other in self.groups[index].1.iter() {
                 if other.id == mob.id
                     || other.health <= 0.
+                    || other.invulnerable
                     || other.kind == Kind::Creeper
                     || other.kind.equine() && other.horse.tamed
                     || other.wolf.owner.is_some()
@@ -195,26 +215,20 @@ impl Pack<'_> {
                 } else if mob.brain.prey == Some(other.id) {
                     3
                 } else if search_enemy && (other.kind.hostile() || other.kind == Kind::Shulker)
-                    || search_sheep && matches!(other.kind, Kind::Sheep | Kind::Rabbit)
                     || search_fox && other.kind == Kind::Fox && visible(other.eyes())
                     || search_chicken && other.kind == Kind::Chicken
-                    || search_turtle
-                        && other.kind == Kind::Turtle
-                        && other.baby()
-                        && !other.fish.in_water
                 {
                     5
-                } else if search_skeleton
-                    && matches!(
-                        other.kind,
-                        Kind::Skeleton
-                            | Kind::Stray
-                            | Kind::Bogged
-                            | Kind::Parched
-                            | Kind::WitherSkeleton
-                    )
+                } else if search_turtle
+                    && other.kind == Kind::Turtle
+                    && other.baby()
+                    && !other.fish.in_water
                 {
                     6
+                } else if let Some(priority) =
+                    wolf_prey(other, search_prey, search_baby_turtle, search_skeleton)
+                {
+                    priority
                 } else {
                     continue;
                 };
@@ -354,6 +368,16 @@ impl Pack<'_> {
                     | Kind::ZombieVillager
                     | Kind::Drowned
                     | Kind::Husk
+                    | Kind::Rabbit
+                    | Kind::Slime(_)
+                    | Kind::MagmaCube(_)
+                    | Kind::Skeleton
+                    | Kind::WitherSkeleton
+                    | Kind::Bogged
+                    | Kind::Parched
+                    | Kind::Stray
+                    | Kind::Spider
+                    | Kind::CaveSpider
                     | Kind::Vex
                     | Kind::Pillager
                     | Kind::Vindicator
@@ -537,4 +561,62 @@ impl Pack<'_> {
         }
         Ok(released)
     }
+}
+
+impl Simulation {
+    pub(in crate::play::world::mobs) fn wolf_shake(&self, mob: &mut Mob, wet: bool) {
+        let Some(event) = mob.wolf_wetness(wet) else {
+            return;
+        };
+        // Entity events drive the client's shake animation and splash particles.
+        let mut payload = mob.id.to_be_bytes().to_vec();
+        payload.push(event);
+        self.players.broadcast(
+            mob.pose.pos,
+            64.,
+            crate::protocol::Packet {
+                id: crate::armor::ENTITY_EVENT,
+                payload,
+            },
+        );
+        if event == 8 && !mob.silent {
+            let mut rng = mob.brain.rng();
+            let pitch = (rng.next_float() - rng.next_float()) * 0.2 + 1.;
+            mob.brain.random = rng.state().seed;
+            self.play_sound("minecraft:entity.wolf.shake", 6, mob.pose.pos, 0.4, pitch);
+        }
+    }
+}
+
+#[test]
+fn wolf_wild_prey_and_skeleton_priority() -> io::Result<()> {
+    for kind in [
+        Kind::Sheep,
+        Kind::Rabbit,
+        Kind::Fox,
+        Kind::Turtle,
+        Kind::Skeleton,
+        Kind::WitherSkeleton,
+    ] {
+        let mut other = Mob::new(1, kind, EntityPose::default(), false)?;
+        if kind == Kind::Turtle {
+            assert_eq!(wolf_prey(&other, true, true, true), None);
+            other.age = -1;
+        }
+        assert_eq!(
+            wolf_prey(&other, true, true, true),
+            Some(if kind.skeleton_family() {
+                7
+            } else if kind == Kind::Turtle {
+                6
+            } else {
+                5
+            })
+        );
+        assert_eq!(
+            wolf_prey(&other, false, false, true),
+            kind.skeleton_family().then_some(7)
+        );
+    }
+    Ok(())
 }

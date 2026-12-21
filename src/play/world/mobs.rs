@@ -1421,6 +1421,7 @@ impl Simulation {
         crate::scheduler::trace::mark("mob_groups");
         let mut village = village::Village::begin(self, chunks, &groups, ground)?;
         crate::scheduler::trace::mark("village");
+        let mut zombie_doors = egg_goal::Doors::default();
         let mut strikes = Vec::new();
         let mut knockback = HashMap::new();
         let mut elders = Vec::new();
@@ -1443,6 +1444,9 @@ impl Simulation {
         let decisions = targeting::Decisions::new(self, live, &terrain, &players, &groups);
         crate::scheduler::trace::mark("targeting");
         let filter = |mob: &Mob, old, next, reason| decisions.decide(mob, old, next, reason);
+        let resident = |mob: &Mob, id, rng: &mut crate::random::LegacyRandomSource| {
+            decisions.prey(mob, id, rng, &block)
+        };
         let hunt = enderman::Hunt::new(&groups, &players);
         let dolphin_items = if groups
             .iter()
@@ -1664,6 +1668,9 @@ impl Simulation {
                     {
                         continue;
                     }
+                    if mob.kind == Kind::Spider && mob.ticks == 0 {
+                        self.natural_spider(&mut mob)?;
+                    }
                     mob.ticks = mob.ticks.wrapping_add(1);
                     if mob.kind == Kind::Parrot {
                         mob.brain.shoulder_ticks = mob.brain.shoulder_ticks.saturating_add(1);
@@ -1672,6 +1679,9 @@ impl Simulation {
                         mob.brain.spawn_animation = false;
                     }
                     mob.advance_damage();
+                    if mob.kind.zombie() && (mob.gear.break_doors || mob.brain.march.is_some()) {
+                        egg_goal::Doors::prepare(self, &mut mob);
+                    }
                     mob.kill_credit = mob
                         .kill_credit
                         .and_then(|(uuid, ticks)| (ticks > 1).then(|| (uuid, ticks - 1)));
@@ -1770,6 +1780,7 @@ impl Simulation {
                                 &mut animal_events,
                             )?;
                         }
+                        decisions.avoid(&mut mob, &block);
                         let previous_prey = mob.brain.prey;
                         let caravan = if mob.kind.llama() {
                             caravans.follow(&wolves, &mut mob)
@@ -1798,13 +1809,6 @@ impl Simulation {
                                 ground,
                                 &mut staged_drops,
                             )?
-                        } else if residents
-                            && matches!(
-                                mob.kind,
-                                Kind::Zombie | Kind::ZombieVillager | Kind::Drowned | Kind::Husk
-                            )
-                        {
-                            wolves.resident_target(&mut mob, &decisions)
                         } else {
                             None
                         };
@@ -2035,6 +2039,7 @@ impl Simulation {
                                 &players,
                                 self.difficulty() == Difficulty::Hard,
                                 &filter,
+                                &resident,
                             );
                             if let Some(target) = shot
                                 && self.mob_projectile(chunks, live, &mut mob, target)?
@@ -2141,7 +2146,9 @@ impl Simulation {
                             }
                             steering
                         } else if mob.kind == Kind::Shulker {
-                            self.shulker_ai(&mut mob, chunks, &block, &players, peaceful, &filter)?;
+                            self.shulker_ai(
+                                &mut mob, chunks, &block, &players, peaceful, &decisions,
+                            )?;
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::Enderman {
                             let light = terrain.get(&pos).map_or(0., |chunk| {
@@ -2201,13 +2208,13 @@ impl Simulation {
                         {
                             ([0., 0.], false, None)
                         } else {
-                            mob.steer_with_merge(
+                            mob.steer_residents(
                                 &self.registry,
                                 &block,
                                 &players,
                                 goal,
-                                None,
-                                Some(&filter),
+                                &filter,
+                                &resident,
                             )
                         };
                         let (input, jump) = if sun.restrict(&mut mob, &block) {
@@ -2226,7 +2233,7 @@ impl Simulation {
                             && let Some(id) = mob.brain.prey
                             && let Some(target) = opponent
                                 .filter(|t| t.id == id)
-                                .or_else(|| players.iter().copied().find(|t| t.id == id))
+                                .or_else(|| decisions.resolve(id))
                         {
                             self.mob_projectile(chunks, live, &mut mob, target)?;
                             self.play_sound(
@@ -2360,6 +2367,9 @@ impl Simulation {
                             }
                             mob.brain.was_on_ground = mob.pose.grounded;
                         }
+                        if mob.kind.zombie() && mob.brain.march.is_some() {
+                            zombie_doors.tick(self, &mut mob, chunks, &block);
+                        }
                         if mob.kind == Kind::Ravager {
                             ravagers.tick(self, &mut mob);
                         }
@@ -2481,6 +2491,13 @@ impl Simulation {
                                 ),
                             },
                         )?;
+                        if mob.kind == Kind::Wolf && mob.health > 0. {
+                            let wet = mob.immersion(&self.registry, &block)[0] > 0.
+                                || terrain.get(&mob.pose.chunk()).is_some_and(|chunk| {
+                                    climate.in_rain(&mob, chunk, &self.registry)
+                                });
+                            self.wolf_shake(&mut mob, wet);
+                        }
                         if mob.kind.sensitive_to_water()
                             && mob.health > 0.
                             && let Some(chunk) = terrain.get(&mob.pose.chunk())
@@ -2793,6 +2810,7 @@ impl Simulation {
         village.defend(self, chunks, live)?;
         village.update_doors(self, chunks, live, ground)?;
         raid_doors.apply(self, chunks, live, ground, flow)?;
+        zombie_doors.apply(self, chunks, live, ground, flow)?;
         village.update_beds(self, chunks, live, ground, &released)?;
         infestation.publish(self, chunks, live, ground, flow)?;
         sentries.push_vehicles(self, chunks, live, &lid_boxes);

@@ -29,9 +29,13 @@ impl Mob {
         players: &[Target],
         hard: bool,
         filter: &TargetFilter<'_>,
+        residents: &ResidentQuery<'_>,
     ) -> (([f32; 2], bool, Option<Strike>), Option<Target>) {
+        if self.brain.avoiding {
+            return (self.steer(registry, block, players, None), None);
+        }
         let select = self.ticks <= 1 || self.ticks.wrapping_add(self.id) & 1 == 0;
-        let target = self.ranged_target(registry, block, players, select, filter);
+        let target = self.ranged_target(registry, block, players, select, filter, Some(residents));
         self.bow_attack_target(registry, block, players, target, hard)
     }
 
