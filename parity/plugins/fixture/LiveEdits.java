@@ -123,10 +123,17 @@ public final class LiveEdits extends JavaPlugin implements Listener {
             if (broken.getType() != Material.AIR) return;
             var stone = world.getBlockAt(broken.getX(), broken.getY() + 1, broken.getZ() + 1);
             var distant = world.getBlockAt(broken.getX() + 1536, broken.getY(), broken.getZ());
-            var outsideView = world.getBlockAt((cx + 3) << 4, broken.getY(), broken.getZ());
+            // The server retains a neighboring column beyond the client's two-chunk send radius.
+            int outsideViewX = cx + 3;
+            var outsideView = world.getBlockAt(outsideViewX << 4, broken.getY(), broken.getZ());
             published.complete("published " + Bukkit.isPrimaryThread() + " " + Bukkit.isGlobalTickThread()
-                + " " + broken.getType() + " " + stone.getType() + " " + denied(distant)
-                + " " + Bukkit.isOwnedByCurrentRegion(world, cx + 3, cz) + " " + denied(outsideView)
+                + " " + broken.getType() + " " + stone.getType()
+                + " distant-owned=" + Bukkit.isOwnedByCurrentRegion(distant)
+                + " distant-denied=" + denied(distant)
+                + " outside-view-loaded=" + world.isChunkLoaded(outsideViewX, cz)
+                + " outside-view-owned=" + Bukkit.isOwnedByCurrentRegion(world, outsideViewX, cz)
+                + " outside-view-visible=" + !world.getPlayersSeeingChunk(outsideViewX, cz).isEmpty()
+                + " outside-view-type=" + outsideView.getType()
                 + " " + task.cancel());
             Bukkit.getGlobalRegionScheduler().run(this, inner -> {
                 nested.complete("nested " + Bukkit.isGlobalTickThread() + " "

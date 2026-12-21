@@ -165,7 +165,9 @@ final class LiveGame extends LiveHost {
         var expected = List.of(
             "global true true true NEXT_RUNS_CANCELLED",
             "immediate true GRASS_BLOCK",
-            "published true false AIR STONE true true true NEXT_RUNS_CANCELLED",
+            "published true false AIR STONE distant-owned=false distant-denied=true"
+                + " outside-view-loaded=true outside-view-owned=true outside-view-visible=false"
+                + " outside-view-type=GRASS_BLOCK NEXT_RUNS_CANCELLED",
             "nested true false true",
             "delayed RUNNING true STONE");
         var trace = plugin.getClass().getMethod("awaitTasks").invoke(plugin);
