@@ -249,6 +249,49 @@ impl RegistrySnapshot {
             .next())
     }
 
+    /// Cache the exact synced definitions, including replacements of
+    /// built-in keys. A datapack overlay gets a fresh cache.
+    pub(crate) fn damage_definition(&self, id: u32) -> Option<&DamageDefinition> {
+        self.damage_types
+            .get_or_init(|| self.read_damage_types().unwrap_or_default())
+            .get(id as usize)
+    }
+
+    fn read_damage_types(&self) -> io::Result<Vec<DamageDefinition>> {
+        for packet in self
+            .configuration_packets()
+            .iter()
+            .filter(|packet| packet.id == 7)
+        {
+            let mut reader = Reader(&packet.payload);
+            if reader.identifier()? != "minecraft:damage_type" {
+                continue;
+            }
+            return (0..reader.varint()?)
+                .map(|_| {
+                    reader.identifier()?;
+                    let (Tag::Compound(fields), _) = reader.registry_entry()? else {
+                        return Err(invalid("invalid damage type"));
+                    };
+                    let string = |field: &str| match fields.get(field) {
+                        Some(Tag::String(s)) => s.to_string_lossy(),
+                        _ => String::new(),
+                    };
+                    Ok(DamageDefinition {
+                        exhaustion: match fields.get("exhaustion") {
+                            Some(Tag::Float(bits)) => f32::from_bits(*bits),
+                            _ => 0.,
+                        },
+                        scaling: string("scaling"),
+                        message_id: string("message_id"),
+                        fall_message: string("death_message_type") == "fall_variants",
+                    })
+                })
+                .collect();
+        }
+        Ok(Vec::new())
+    }
+
     /// Component validation also runs during item ticks. Keep the synced
     /// damage tags for this registry rather than rescanning UPDATE_TAGS.
     pub(crate) fn damage_tag(&self, name: &str) -> Option<&[u32]> {

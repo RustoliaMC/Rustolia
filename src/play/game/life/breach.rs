@@ -20,18 +20,12 @@ impl Player {
         let mut stats = armor.stats(&self.inventory, session.registry)?;
         self.attributes.apply_armor(&mut stats, 0.);
         let physical = Mob::damage_after_breach(amount, stats.absorb(amount), breach);
-        let resisted = resist(cause, physical, self.life.effects.level(Kind::Resistance));
-        let protection = if source.bypass_magic {
-            0
-        } else {
-            self.inventory[36..40]
-                .iter()
-                .flatten()
-                .map(|item| i32::from(item.enchantment("minecraft:protection")))
-                .sum::<i32>()
-                .min(20)
-        };
-        let mitigated = resisted * (1. - protection as f32 / 25.);
+        let resisted = resist(
+            crate::armor::tags::DamageTags::new(session.registry, cause),
+            physical,
+            self.life.effects.level(Kind::Resistance),
+        );
+        let mitigated = source.after_magic(&self.inventory, resisted);
 
         // Use the ordinary raw-damage wear and break callbacks. Restore the
         // pre-hit absorption so it is spent once, against the adjusted damage.

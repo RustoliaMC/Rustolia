@@ -20,6 +20,8 @@ pub(in crate::play) use displays::Display;
 mod attributes;
 mod bat;
 mod command_ride;
+#[cfg(test)]
+mod death_loot;
 mod harm;
 mod phantom;
 mod protection;
@@ -936,9 +938,9 @@ impl Simulation {
 
     fn player_damage(&self, mob: &mut Mob, damage: f32, knockback: [f64; 2], player: i32) -> bool {
         if mob.invulnerable && self.creative_damage(player) {
-            mob.creative_hit(damage, knockback, player)
+            mob.creative_hit(&self.registry, damage, knockback, player)
         } else {
-            mob.hurt(damage, knockback, Some(player))
+            mob.hurt(&self.registry, damage, knockback, Some(player))
         }
     }
 
@@ -1700,13 +1702,10 @@ impl Simulation {
                     if mob.kind.zombie() && (mob.gear.break_doors || mob.brain.march.is_some()) {
                         egg_goal::Doors::prepare(self, &mut mob);
                     }
-                    mob.kill_credit = mob
-                        .kill_credit
-                        .and_then(|(uuid, ticks)| (ticks > 1).then(|| (uuid, ticks - 1)));
-                    mob.tick_effects();
+                    mob.tick_effects(&self.registry);
                     if mob.kind == Kind::Bee && mob.health > 0. {
                         let wet = mob.immersion(&self.registry, &block)[0] > 0.;
-                        mob.tick_bee(wet);
+                        mob.tick_bee(&self.registry, wet);
                     }
                     let mut sequence = source.damage_sequence;
                     if mob.brain.infested_hits > 0
@@ -2542,7 +2541,7 @@ impl Simulation {
                             && let Some(chunk) = terrain.get(&mob.pose.chunk())
                             && climate.in_rain(&mob, chunk, &self.registry)
                         {
-                            mob.hurt_water();
+                            mob.hurt_water(&self.registry);
                         }
                         if mob.kind == Kind::SnowGolem && mob.health > 0. {
                             let pos = mob.pose.pos.map(|v| v.floor() as i32);
@@ -2562,7 +2561,7 @@ impl Simulation {
                                     },
                                 )
                             {
-                                mob.melt_snow();
+                                mob.melt_snow(&self.registry);
                             }
                             if self.clock.rules().mob_griefing {
                                 snow_trails.push((
@@ -2577,7 +2576,7 @@ impl Simulation {
                             }
                         }
                         if self.outside_world(mob.pose.pos[1]) {
-                            mob.hurt_void();
+                            mob.hurt_void(&self.registry);
                         }
                         self.hurt_effects(chunks, &mut mob, sequence, &mut silverfish)?;
                         if mob.health <= 0. {
@@ -2750,6 +2749,7 @@ impl Simulation {
                 cramming::Contacts::default()
             };
         crate::mobs::push_groups(
+            &self.registry,
             &mut next,
             collision_mode,
             self.reload
@@ -2790,7 +2790,7 @@ impl Simulation {
             let guard = self.rewards.read().unwrap();
             ground.award_breeding(chunks, &breeding)?;
             if !deaths.is_empty() {
-                self.loot(chunks, ground, &mut deaths, false)?;
+                self.loot(chunks, ground, &mut deaths)?;
                 for death in &deaths {
                     if let Some(mob) = next
                         .get_mut(&death.pose.chunk())
@@ -3029,7 +3029,6 @@ impl Simulation {
                 chunks,
                 ground.ok_or_else(|| invalid("missing ground store"))?,
                 deaths,
-                true,
             )?;
             Some(guard)
         } else {
@@ -3074,12 +3073,47 @@ impl Simulation {
         kills
     }
 
+    fn death_rewards(
+        &self,
+        mob: &Mob,
+        rng: &mut crate::random::XoroshiroRandomSource,
+    ) -> io::Result<(Vec<crate::player_data::Item>, i32)> {
+        let player = mob
+            .kill_credit
+            .filter(|(_, ticks)| *ticks > 0)
+            .and_then(|(uuid, _)| self.players.loot_player(uuid));
+        let attacker = mob
+            .attacker
+            .filter(|&id| player.as_ref().is_none_or(|p| p.id != id))
+            .and_then(|id| {
+                self.mob_snapshot(mob.pose.chunk())
+                    .iter()
+                    .find_map(|group| {
+                        group
+                            .iter()
+                            .find(|m| m.id == id)
+                            .map(|m| crate::mobs::DamageActor {
+                                id,
+                                kind: m.kind.id(),
+                                pos: m.pose.pos,
+                            })
+                    })
+            });
+        crate::loot::LootTables::mob_drops(
+            self.loot.as_deref(),
+            &self.registry,
+            mob,
+            player.as_ref(),
+            attacker,
+            rng,
+        )
+    }
+
     fn loot<'a>(
         &self,
         chunks: &Chunks,
         ground: &ground::Ground,
         deaths: impl IntoIterator<Item = &'a mut Mob>,
-        direct: bool,
     ) -> io::Result<()> {
         use crate::experience::OrbOrigin;
         let mob_drops = self.clock.rules().mob_drops;
@@ -3088,47 +3122,16 @@ impl Simulation {
         let mut captures = Vec::new();
         let mut credits = Vec::new();
         for mob in deaths {
+            // XP provenance and raid participation still distinguish the
+            // actual causing player from an earlier player who earned loot.
+            let direct = mob.kill_credit.is_some_and(|(uuid, _)| {
+                mob.attacker
+                    .is_some_and(|id| self.players.plugin_player_uuid(id) == Some(uuid))
+            });
             let (mut items, mut xp) = if !mob_drops {
                 (Vec::new(), 0)
-            } else if matches!(
-                mob.kind,
-                Kind::ZombifiedPiglin
-                    | Kind::Piglin
-                    | Kind::PiglinBrute
-                    | Kind::Hoglin
-                    | Kind::Zoglin
-                    | Kind::Parrot
-                    | Kind::Creeper
-                    | Kind::Blaze
-                    | Kind::Ghast
-                    | Kind::Breeze
-                    | Kind::Spider
-                    | Kind::CaveSpider
-                    | Kind::Guardian
-                    | Kind::ElderGuardian
-                    | Kind::Pillager
-                    | Kind::Vindicator
-                    | Kind::Evoker
-                    | Kind::Illusioner
-                    | Kind::WitherSkeleton
-                    | Kind::Zombie
-                    | Kind::ZombieVillager
-                    | Kind::Drowned
-                    | Kind::Husk
-                    | Kind::Skeleton
-                    | Kind::Stray
-                    | Kind::Bogged
-                    | Kind::Parched
-                    | Kind::Enderman
-                    | Kind::MagmaCube(_)
-            ) && direct
-                && let Some((uuid, _)) = mob.kill_credit
-                && let Some(attacker) = mob.attacker
-                && let Some((_, level)) = self.players.kill_gear(attacker, uuid)
-            {
-                mob.loot_with_enchantment(&mut reward_random()?, true, level)?
             } else {
-                mob.death_drops(&mut reward_random()?, mob.kill_credit.is_some())?
+                self.death_rewards(mob, &mut reward_random()?)?
             };
             use crate::play::{MobDeathDecision, MobDeathEvent};
             let decision = self.mob_death_events.as_ref().and_then(|callback| {
@@ -3141,7 +3144,10 @@ impl Simulation {
                     uuid: mob.uuid,
                     damage_type: mob.damage_type,
                     attacker: mob.attacker,
-                    projectile: mob.damage_projectile,
+                    projectile: mob
+                        .direct_hit
+                        .filter(|actor| Some(actor.id) != mob.attacker)
+                        .map(|actor| actor.id),
                     drops: &items,
                     experience: xp,
                 })

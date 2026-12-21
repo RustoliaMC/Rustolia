@@ -36,13 +36,19 @@ fn canvas_0108_bullet_bubbles_use_the_moved_position_and_velocity() {
 }
 
 impl BulletHit {
-    fn damage_mob(self, mob: &mut Mob, protect: impl FnOnce(&mut Mob)) -> io::Result<bool> {
+    fn damage_mob(
+        self,
+        registry: &RegistrySnapshot,
+        mob: &mut Mob,
+        protect: impl FnOnce(&mut Mob),
+    ) -> io::Result<bool> {
         let [x, _, z] = self.pose.motion;
-        if !mob.hurt_shulker_bullet(self.owner.map(|owner| owner.0), self.id, |mob| {
+        if !mob.hurt_shulker_bullet(registry, self.owner.map(|owner| owner.0), self.id, |mob| {
             sweep::push(mob, [x, z])
         }) {
             return Ok(false);
         }
+        mob.record_direct(self.id, "minecraft:shulker_bullet", self.pose.pos);
         protect(mob);
         if mob.health > 0. {
             mob.effects
@@ -80,13 +86,13 @@ impl Simulation {
             self.publish_impacts(vec![impact], Vec::new());
             return Ok(());
         }
-        if hit.damage_mob(&mut impact.mob, |mob| {
+        if hit.damage_mob(&self.registry, &mut impact.mob, |mob| {
             self.check_mob_protection(chunks, mob);
         })? {
             if impact.mob.kind == Kind::Shulker && impact.mob.health > 0. {
                 self.publish_shulker_hit(chunks, live, impact)?;
             } else {
-                self.publish_area_impacts(chunks, ground, vec![impact], false)?;
+                self.publish_area_impacts(chunks, ground, vec![impact])?;
             }
             if self.reload.get(self.mc227337, |s| s.mc227337) {
                 self.bullet_feedback(hit.pose.pos, false);
@@ -244,7 +250,7 @@ fn shulker_bullet_homes_on_mob_then_damages_and_levitates() -> io::Result<()> {
         pose: bullet.pose,
         owner: Some((12, bullet.shooter, EntityPose::default(), 30.)),
     };
-    assert!(hit.damage_mob(&mut villager, |_| {})?);
+    assert!(hit.damage_mob(&registry, &mut villager, |_| {})?);
     assert!(villager.health < health);
     assert_eq!(
         villager

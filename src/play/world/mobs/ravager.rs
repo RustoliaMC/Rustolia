@@ -97,7 +97,7 @@ impl Batch {
                         let [x, _, z] = mob.pose.pos;
                         let push = sweep::push(mob, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
                         let prior = mob.damage_sequence;
-                        if mob.hurt_by_mob(6., push, hit.source) {
+                        if mob.hurt_by_mob(&sim.registry, 6., push, hit.source) {
                             if mob.kind == Kind::Villager {
                                 mob.villager.hurt_by(hit.uuid);
                             }

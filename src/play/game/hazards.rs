@@ -26,8 +26,8 @@ impl Cooldown {
 
     /// Returns (health cost, broadcast hurt animation). A stronger hit
     /// within the first half of the cooldown charges only the difference.
-    pub fn apply_for(&mut self, amount: f32, cause: &str) -> Option<(f32, bool)> {
-        if crate::armor::tags::bypasses_cooldown(cause) {
+    pub fn apply_for(&mut self, amount: f32, bypass: bool) -> Option<(f32, bool)> {
+        if bypass {
             self.last = amount;
             self.remaining = 20;
             Some((amount, true))
@@ -636,11 +636,8 @@ mod tests {
 #[test]
 fn generic_kill_takes_full_player_damage_during_cooldown() {
     let mut cooldown = Cooldown::default();
-    assert_eq!(cooldown.apply_for(8., "generic"), Some((8., true)));
-    assert_eq!(cooldown.apply_for(2., "generic"), None);
-    assert_eq!(
-        cooldown.apply_for(2., "minecraft:generic_kill"),
-        Some((2., true))
-    );
-    assert_eq!(cooldown.apply_for(3., "generic"), Some((1., false)));
+    assert_eq!(cooldown.apply_for(8., false), Some((8., true)));
+    assert_eq!(cooldown.apply_for(2., false), None);
+    assert_eq!(cooldown.apply_for(2., true), Some((2., true)));
+    assert_eq!(cooldown.apply_for(3., false), Some((1., false)));
 }

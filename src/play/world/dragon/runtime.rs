@@ -188,6 +188,12 @@ impl World {
             return Ok(None);
         };
         let fight = Arc::ptr_eq(&handle, &self.dragon.actor);
+        let registry = self
+            .registry
+            .as_ref()
+            .ok_or_else(|| crate::protocol::invalid("missing dragon registry"))?;
+        let always_hurts = crate::armor::tags::DamageTags::new(registry, source.kind)
+            .has("minecraft:always_hurts_ender_dragons");
         let result = self.call(key, move |_| {
             let mut guard = handle.lock().unwrap();
             let dragon = guard.as_mut().filter(|a| {
@@ -203,7 +209,7 @@ impl World {
                 return Some((false, false));
             }
             let player = source.cause_player();
-            if player.is_some() || crate::armor::tags::is_explosion(source.kind) {
+            if player.is_some() || always_hurts {
                 dragon.hurt(
                     target.id,
                     source.amount,
@@ -623,7 +629,17 @@ impl mobs::Simulation {
                 .iter()
                 .find_map(|(uuid, n)| (*n == cause).then_some(*uuid));
             let prior = actor.body.hurts;
-            actor.hurt(actor.body.id + 1, 10., cause, credit);
+            let damage = if credit.is_some() {
+                "minecraft:player_explosion"
+            } else {
+                "minecraft:explosion"
+            };
+            if credit.is_some()
+                || crate::armor::tags::DamageTags::new(&self.registry, damage)
+                    .has("minecraft:always_hurts_ender_dragons")
+            {
+                actor.hurt(actor.body.id + 1, 10., cause, credit);
+            }
             if prior != actor.body.hurts {
                 actor.body.crystal = Some(id);
             }

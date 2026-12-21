@@ -111,11 +111,20 @@ pub(crate) struct JukeboxSong {
 }
 
 #[derive(Clone)]
+pub(crate) struct DamageDefinition {
+    pub exhaustion: f32,
+    pub scaling: String,
+    pub message_id: String,
+    pub fall_message: bool,
+}
+
+#[derive(Clone)]
 pub struct RegistrySnapshot {
     protocol: u32,
     data_version: u32,
     tables: std::sync::Arc<BTreeMap<String, Table>>,
     stat_names: std::sync::OnceLock<Vec<String>>,
+    damage_types: std::sync::OnceLock<Vec<DamageDefinition>>,
     damage_tags: std::sync::OnceLock<HashMap<String, Vec<u32>>>,
     blocks: States,
     fluids: States,

@@ -119,7 +119,7 @@ impl DamageType {
                 .is_some_and(|boots| boots.enchantment("minecraft:frost_walker") > 0)
     }
 
-    fn after_magic(self, inventory: &Inventory, damage: f32) -> f32 {
+    pub(crate) fn after_magic(self, inventory: &Inventory, damage: f32) -> f32 {
         if self.bypass_magic || damage <= 0. {
             return damage;
         }
@@ -156,16 +156,12 @@ struct Piece {
 #[derive(Debug)]
 pub struct Armor {
     pieces: Vec<Option<Piece>>,
-    sources: Vec<DamageType>,
 }
 
-/// The pinned vanilla BYPASSES_EFFECTS and BYPASSES_RESISTANCE tags.
-pub(crate) fn resist(cause: &str, damage: f32, level: i32) -> f32 {
+pub(crate) fn resist(tags: tags::DamageTags<'_>, damage: f32, level: i32) -> f32 {
     if level <= 0
-        || matches!(
-            cause.strip_prefix("minecraft:").unwrap_or(cause),
-            "starve" | "out_of_world" | "generic_kill"
-        )
+        || tags.has("minecraft:bypasses_effects")
+        || tags.has("minecraft:bypasses_resistance")
     {
         damage
     } else {
@@ -181,22 +177,26 @@ impl Armor {
         self.pieces.iter().all(Option::is_none)
     }
     fn source(&self, registry: &RegistrySnapshot, cause: &str) -> io::Result<(usize, DamageType)> {
-        let name;
-        let cause = if cause.contains(':') {
-            cause
-        } else {
-            name = format!("minecraft:{cause}");
-            name.as_str()
-        };
-        let id = registry
-            .id("minecraft:damage_type", cause)
-            .ok_or_else(|| invalid("unknown damage type"))? as usize;
+        let tags = tags::DamageTags::new(registry, cause);
+        let id = tags.id.ok_or_else(|| invalid("unknown damage type"))? as usize;
+        let exhaustion = registry
+            .damage_definition(id as u32)
+            .ok_or_else(|| invalid("missing damage type definition"))?
+            .exhaustion;
         Ok((
             id,
-            *self
-                .sources
-                .get(id)
-                .ok_or_else(|| invalid("incompatible damage registry"))?,
+            DamageType {
+                exhaustion,
+                bypass: tags.has("minecraft:bypasses_armor"),
+                helmet: tags.has("minecraft:damages_helmet"),
+                bypass_magic: tags.bypasses_protection(),
+                burn_from_stepping: tags.has("minecraft:burn_from_stepping")
+                    && !tags.has("minecraft:bypasses_invulnerability"),
+                fire: tags.has("minecraft:is_fire"),
+                fall: tags.has("minecraft:is_fall"),
+                explosion: tags.has("minecraft:is_explosion"),
+                projectile: tags.has("minecraft:is_projectile"),
+            },
         ))
     }
     pub fn damage_type(&self, registry: &RegistrySnapshot, cause: &str) -> io::Result<DamageType> {
@@ -372,7 +372,11 @@ impl Armor {
             stats.absorb(incoming) - incoming
         };
         let physical = incoming + reduction;
-        let resistance = resist(cause, physical, effects.level(Kind::Resistance)) - physical;
+        let resistance = resist(
+            tags::DamageTags::new(registry, cause),
+            physical,
+            effects.level(Kind::Resistance),
+        ) - physical;
         let remaining = physical + resistance;
         let magic = source.after_magic(inventory, remaining) - remaining;
         let absorbed = effects.absorb(remaining + magic);
@@ -392,7 +396,7 @@ impl Armor {
             let Some(piece) = pieces[index] else {
                 return Ok(());
             };
-            if !piece.wear || piece.resistant & (1u64 << id) != 0 || amount <= 0. {
+            if !piece.wear || (id < 64 && piece.resistant & (1u64 << id) != 0) || amount <= 0. {
                 return Ok(());
             }
             let request = wear::Wear {

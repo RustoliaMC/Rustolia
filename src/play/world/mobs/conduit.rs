@@ -74,14 +74,14 @@ impl Simulation {
         };
         let (index, source) = candidates[pick];
         let mut mob = source.clone();
-        if mob.hurt_by_conduit() {
+        if mob.hurt_by_conduit(&self.registry) {
             let impact = Impact {
                 pos: source.pose.chunk(),
                 index,
                 mob,
                 sequence: source.damage_sequence,
             };
-            self.publish_area_impacts(chunks, ground, vec![impact], false)?;
+            self.publish_area_impacts(chunks, ground, vec![impact])?;
             if let Some(sound) = self.registry.id(
                 "minecraft:sound_event",
                 "minecraft:block.conduit.attack.target",

@@ -544,10 +544,11 @@ impl CommandSet {
                     [_, _, kind] => Candidates::resources(
                         input,
                         kind,
-                        super::harm::TYPES
+                        registry
+                            .entries(super::harm::REGISTRY)
+                            .unwrap_or_default()
                             .iter()
-                            .copied()
-                            .filter(|id| registry.id(super::harm::REGISTRY, id).is_some()),
+                            .map(String::as_str),
                     ),
                     [_, _, _, where_] => Candidates::prefix(input, where_, ["at", "by"]),
                     [_, _, _, "by", _, from] => Candidates::prefix(input, from, ["from"]),

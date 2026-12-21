@@ -115,17 +115,8 @@ impl Goals<'_> {
         } else if let Some(brewing) = self.sim.potions.as_deref() {
             let fire = mob.fire_ticks > 0
                 || (mob.hurt_ticks > 0
-                    && matches!(
-                        mob.damage_type,
-                        "minecraft:in_fire"
-                            | "minecraft:campfire"
-                            | "minecraft:on_fire"
-                            | "minecraft:lava"
-                            | "minecraft:hot_floor"
-                            | "minecraft:sulfur_cube_hot"
-                            | "minecraft:unattributed_fireball"
-                            | "minecraft:fireball"
-                    ));
+                    && crate::armor::tags::DamageTags::new(&self.sim.registry, mob.damage_type)
+                        .has("minecraft:is_fire"));
             let potion = if random.next_float() < 0.15
                 && mob.brain.eyes_in_water
                 && mob.effects.get(Effect::WaterBreathing).is_none()

@@ -127,6 +127,7 @@ impl Simulation {
         let mut changed = false;
         for effect in effects {
             changed |= apply_dose(
+                &self.registry,
                 &mut mob,
                 effect,
                 Delivery::Cloud(duration_scale),
@@ -142,13 +143,16 @@ impl Simulation {
             }
         }
         if changed {
+            if mob.health <= 0. || mob.damage_projectile == Some(source.id) {
+                mob.record_direct(source.id, "minecraft:area_effect_cloud", source.pos);
+            }
             let hit = Impact {
                 pos,
                 index,
                 mob,
                 sequence,
             };
-            self.publish_area_impacts(chunks, ground, vec![hit], owner.is_some())?;
+            self.publish_area_impacts(chunks, ground, vec![hit])?;
         }
         Ok(true)
     }
@@ -196,8 +200,9 @@ impl Simulation {
             let mut mob = source.clone();
             // AbstractThrownPotion applies exactly one indirect magic point
             // before extinguishing. This includes lingering water impacts.
-            let mut changed =
-                contact && mob.kind.sensitive_to_water() && harm(&mut mob, 1., shot.id, at, owner);
+            let mut changed = contact
+                && mob.kind.sensitive_to_water()
+                && harm(&self.registry, &mut mob, 1., shot.id, at, owner);
             self.check_mob_protection(chunks, &mut mob);
             if contact && mob.kind == Kind::Enderman {
                 mob.brain.enderman.escape = Some("INDIRECT");
@@ -220,6 +225,7 @@ impl Simulation {
                         continue;
                     }
                     changed |= apply_dose(
+                        &self.registry,
                         &mut mob,
                         effect,
                         Delivery::Splash(scale, duration_scale),
@@ -231,6 +237,9 @@ impl Simulation {
                 }
             }
             if changed {
+                if mob.health <= 0. || mob.damage_projectile == Some(shot.id) {
+                    mob.record_direct(shot.id, shot.kind.id(), at);
+                }
                 impacts.push(Impact {
                     pos,
                     index,
@@ -239,7 +248,7 @@ impl Simulation {
                 });
             }
         });
-        self.publish_area_impacts(chunks, ground, impacts, owner.is_some())
+        self.publish_area_impacts(chunks, ground, impacts)
     }
 
     pub(super) fn publish_area_impacts(
@@ -247,9 +256,8 @@ impl Simulation {
         chunks: &Chunks,
         ground: &ground::Ground,
         impacts: Vec<Impact>,
-        credited: bool,
     ) -> io::Result<()> {
-        self.publish_area_deaths(chunks, ground, impacts, credited, |_| ())
+        self.publish_area_deaths(chunks, ground, impacts, |_| ())
     }
 
     pub(super) fn publish_area_deaths(
@@ -257,7 +265,6 @@ impl Simulation {
         chunks: &Chunks,
         ground: &ground::Ground,
         mut impacts: Vec<Impact>,
-        credited: bool,
         mut on_death: impl FnMut(&Mob),
     ) -> io::Result<()> {
         if !impacts.is_empty() {
@@ -268,7 +275,7 @@ impl Simulation {
                 .filter(|mob| mob.health <= 0.)
                 .peekable();
             if deaths.peek().is_some() {
-                self.loot(chunks, ground, deaths, credited)?;
+                self.loot(chunks, ground, deaths)?;
                 for impact in impacts.iter().filter(|impact| impact.mob.health <= 0.) {
                     on_death(&impact.mob);
                 }
@@ -296,6 +303,7 @@ pub(super) fn can_affect(kind: Kind, effect: &str) -> bool {
 }
 
 fn apply_dose(
+    registry: &RegistrySnapshot,
     mob: &mut Mob,
     effect: &Effect,
     dose: Delivery,
@@ -332,11 +340,12 @@ fn apply_dose(
         mob.brain.enderman.escape = Some("INDIRECT");
         true
     } else {
-        harm(mob, amount, source, point, owner)
+        harm(registry, mob, amount, source, point, owner)
     }
 }
 
 fn harm(
+    registry: &RegistrySnapshot,
     mob: &mut Mob,
     amount: f32,
     source: i32,
@@ -346,7 +355,7 @@ fn harm(
     if owner.is_some_and(|(_, player)| mob.likes(player)) {
         return false;
     }
-    if !mob.hurt_magic(amount, source, owner.map(|p| p.0), |mob| {
+    if !mob.hurt_magic(registry, amount, source, owner.map(|p| p.0), |mob| {
         let [mx, _, mz] = mob.pose.pos;
         sweep::push(mob, [x - mx, z - mz]).map(|v| -v)
     }) {
@@ -493,7 +502,10 @@ fn splash_mobs_apply_across_owner_edge_and_reward_once() -> io::Result<()> {
         // Only the increase above the preceding six-point hit applies.
         splash(73, "minecraft:strong_harming")?;
         assert_eq!((resident(zombie).health, resident(cow).health), (20., 0.));
+        // The cooldown suppresses a new hurt packet, but the lethal dose
+        // still supplies the direct entity for death loot.
         assert_eq!(resident(cow).damage_projectile, Some(72));
+        assert_eq!(resident(cow).direct_hit.unwrap().id, 73);
         assert!((resident(witch).health - 24.2).abs() < 1e-5);
         splash(74, "minecraft:healing")?;
         assert_eq!(resident(cow).health, 0.);

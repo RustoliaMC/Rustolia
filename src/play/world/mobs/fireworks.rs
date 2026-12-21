@@ -220,9 +220,10 @@ impl Simulation {
                 return;
             };
             let mut mob = target.clone();
-            if mob.hurt_firework(amount, source.id, cause, |mob| {
+            if mob.hurt_firework(&self.registry, amount, source.id, cause, |mob| {
                 sweep::push(mob, [center[0] - at[0], center[2] - at[2]]).map(|v| -v)
             }) {
+                mob.record_direct(source.id, "minecraft:firework_rocket", source.pose.pos);
                 impacts.push(Impact {
                     pos,
                     index,
@@ -241,7 +242,7 @@ impl Simulation {
             self.check_mob_protection(chunks, &mut impact.mob);
         }
         let kills = impacts.iter().filter(|hit| hit.mob.health <= 0.).count();
-        self.publish_area_impacts(chunks, ground, impacts, owner != 0)?;
+        self.publish_area_impacts(chunks, ground, impacts)?;
         let attached = source.attached;
         let attacker = self.players.firework_hits(
             &live,

@@ -117,9 +117,18 @@ impl Simulation {
         }
         let owner = (hit.owner > 0).then_some(hit.owner);
         let [x, _, z] = hit.pose.motion;
-        if !mob.hurt_wind_charge(owner, hit.id, |m| sweep::push(m, [x, z])) {
+        if !mob.hurt_wind_charge(&self.registry, owner, hit.id, |m| sweep::push(m, [x, z])) {
             return Ok(());
         }
+        mob.record_direct(
+            hit.id,
+            if hit.shooter_mob.is_some() {
+                "minecraft:breeze_wind_charge"
+            } else {
+                "minecraft:wind_charge"
+            },
+            hit.pose.pos,
+        );
         let player = owner.is_some() && hit.shooter_mob.is_none();
         if player {
             mob.kill_credit = Some((hit.shooter, 100));
@@ -135,11 +144,10 @@ impl Simulation {
                 mob,
                 sequence,
             }],
-            player,
         )?;
         if player
             && killed
-            && let Some((name, _)) = self.players.kill_gear(hit.owner, hit.shooter)
+            && let Some(name) = self.players.shooter_name(hit.owner, hit.shooter)
         {
             self.clock.score_mob_kill(&name);
         }

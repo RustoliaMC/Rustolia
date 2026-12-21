@@ -20,6 +20,7 @@ impl RegistrySnapshot {
     /// runtime IDs stay in place, including IDs used by the static snapshot.
     pub fn with_datapacks(&self, overlay: &DataPackOverlay) -> io::Result<Self> {
         let mut next = self.clone();
+        next.damage_types = Default::default();
         let mut synchronized = BTreeSet::new();
         for packet in next.packets.iter_mut().filter(|packet| packet.id == 7) {
             let mut reader = Reader(&packet.payload);

@@ -69,6 +69,7 @@ pub(crate) fn terrain_registry(solid: &[&str]) -> RegistrySnapshot {
             .into(),
         ),
         stat_names: Default::default(),
+        damage_types: Default::default(),
         damage_tags: Default::default(),
         blocks,
         fluids,

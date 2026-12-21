@@ -59,6 +59,7 @@ pub(crate) fn cramming_candidate(mob: &Mob) -> bool {
 }
 
 pub(crate) fn push_groups(
+    registry: &crate::registry::RegistrySnapshot,
     groups: &mut HashMap<ChunkPos, Vec<Mob>>,
     mode: EntityCollisionMode,
     spawned_entities_have_no_collision: bool,
@@ -156,7 +157,7 @@ pub(crate) fn push_groups(
             {
                 let mob = &mut mobs[i];
                 let previous = mob.damage_sequence;
-                if mob.hazard(6., "minecraft:cramming") {
+                if mob.hazard(registry, 6., "minecraft:cramming") {
                     crammed(mob, previous)?;
                 }
             }
@@ -235,6 +236,7 @@ fn cramming_counts_overlaps_before_the_push_limit() -> std::io::Result<()> {
         group.extend([exempt, rider]);
         let mut groups = HashMap::from([(key, group)]);
         push_groups(
+            &crate::registry::terrain_registry(&[]),
             &mut groups,
             EntityCollisionMode::Vanilla,
             false,

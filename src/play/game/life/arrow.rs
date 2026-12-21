@@ -71,10 +71,9 @@ impl Player {
                     .slot
                     .roster
                     .entities_for(session.world.dimension())
-                    .kill_gear(hit.owner, hit.shooter)
+                    .shooter_name(hit.owner, hit.shooter)
             })
-            .flatten()
-            .map(|(name, _)| name);
+            .flatten();
         if hit.player {
             let teams = session.time.teams();
             let team = attacker.as_deref().and_then(|name| teams.by_member(name));

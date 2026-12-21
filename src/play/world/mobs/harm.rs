@@ -1,7 +1,7 @@
 //! Re-resolve the UUID inside its owning region. Target positions are only
 //! routing hints and never authorize writes to a moved or replacement actor.
 use super::*;
-use crate::armor::tags;
+
 use crate::commands::data::{Candidate, Selector};
 use crate::play::game::command::mailbox::harm::Hit as CommandHit;
 
@@ -105,7 +105,7 @@ impl World {
             }
             let ground = ground.get();
             let group = sim.state.lock().unwrap().by_chunk.get(&key).cloned();
-            let (hits, impacts) = mob_impacts(key, group, &targets, &source);
+            let (hits, impacts) = mob_impacts(&sim.registry, key, group, &targets, &source);
             let player = source.cause_player().map(|t| t.actor.uuid);
             let commit = sim.commit_impacts(chunks, ground, player, impacts);
             targets
@@ -125,6 +125,7 @@ impl World {
 }
 
 fn mob_impacts(
+    registry: &RegistrySnapshot,
     key: ChunkPos,
     group: Option<Arc<Vec<Mob>>>,
     targets: &[Candidate],
@@ -149,9 +150,20 @@ fn mob_impacts(
             continue;
         };
         let mut mob = resident.clone();
-        let accepted = mob.command_damage(source.amount, source.kind, source.origin(), attacker);
+        let accepted = mob.command_damage(
+            registry,
+            source.amount,
+            source.kind,
+            source.origin(),
+            attacker,
+        );
         hits[slot] = Some(accepted);
         if accepted {
+            if let Some(direct) = &source.direct {
+                let actor = direct.actor;
+                mob.record_direct(actor.id, actor.kind, actor.pos);
+                mob.damage_projectile = (Some(actor.id) != attacker).then_some(actor.id);
+            }
             impacts.push(Impact {
                 pos: key,
                 index,
@@ -199,7 +211,9 @@ impl Simulation {
                 };
                 let player = source.cause_player().map(|t| t.actor.id);
                 if !source.kill
-                    && ((c.invulnerable && !tags::bypasses_invulnerability(source.kind))
+                    && ((c.invulnerable
+                        && !crate::armor::tags::DamageTags::new(&self.registry, source.kind)
+                            .has("minecraft:bypasses_invulnerability"))
                         || source
                             .cause
                             .as_ref()
@@ -222,7 +236,10 @@ impl Simulation {
                 {
                     return Ok(Some(false));
                 }
-                let prime = if source.kill || tags::is_explosion(source.kind) {
+                let prime = if source.kill
+                    || crate::armor::tags::DamageTags::new(&self.registry, source.kind)
+                        .has("minecraft:is_explosion")
+                {
                     None
                 } else {
                     if ground.is_none()
@@ -378,7 +395,13 @@ mod tests {
         stale.uuid[0] ^= 1;
         targets.insert(1, stale);
         let group = state.by_chunk.get(&key).cloned();
-        let (hits, impacts) = mob_impacts(key, group, &targets, &kill());
+        let (hits, impacts) = mob_impacts(
+            &crate::registry::terrain_registry(&[]),
+            key,
+            group,
+            &targets,
+            &kill(),
+        );
         assert_eq!(hits, [Some(true), None, Some(true), Some(true)]);
         assert_eq!(impacts.len(), 3);
         for impact in &impacts {

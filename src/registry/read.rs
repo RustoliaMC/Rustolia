@@ -247,6 +247,7 @@ impl RegistrySnapshot {
             data_version,
             tables: tables.into(),
             stat_names: Default::default(),
+            damage_types: Default::default(),
             damage_tags: Default::default(),
             blocks,
             fluids,

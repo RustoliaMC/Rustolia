@@ -230,15 +230,34 @@ impl Simulation {
                     let owner = (hit.owner > 0).then_some(hit.owner);
                     let push = |mob: &mut Mob| sweep::push(mob, [x, z]);
                     let hurt = if hit.wither.is_some() {
-                        impact.mob.hurt_wither_skull(owner, hit.id, push)
-                    } else if hit.power.is_some() {
                         impact
                             .mob
-                            .hurt_large_fireball(owner, hit.id, hit.player(), push)
+                            .hurt_wither_skull(&self.registry, owner, hit.id, push)
+                    } else if hit.power.is_some() {
+                        impact.mob.hurt_large_fireball(
+                            &self.registry,
+                            owner,
+                            hit.id,
+                            hit.player(),
+                            push,
+                        )
                     } else {
-                        impact.mob.hurt_small_fireball(owner, hit.id, push)
+                        impact
+                            .mob
+                            .hurt_small_fireball(&self.registry, owner, hit.id, push)
                     };
                     if hurt {
+                        impact.mob.record_direct(
+                            hit.id,
+                            if hit.wither.is_some() {
+                                "minecraft:wither_skull"
+                            } else if hit.power.is_some() {
+                                "minecraft:fireball"
+                            } else {
+                                "minecraft:small_fireball"
+                            },
+                            hit.pose.pos,
+                        );
                         if hit.player() {
                             impact.mob.kill_credit = Some((hit.shooter, 100));
                         }
@@ -255,7 +274,7 @@ impl Simulation {
                         }
                         let killed = (skull && owner.is_some() && impact.mob.health <= 0.)
                             .then(|| impact.mob.clone());
-                        self.publish_area_impacts(chunks, ground, vec![impact], hit.player())?;
+                        self.publish_area_impacts(chunks, ground, vec![impact])?;
                         if let Some(victim) = killed {
                             let dead = self
                                 .state

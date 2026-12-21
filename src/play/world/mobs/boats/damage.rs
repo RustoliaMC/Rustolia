@@ -389,8 +389,10 @@ impl Simulation {
             };
             damage = (damage + amount * 10.).min(f32::MAX);
             let ignites = boat.charge.is_some()
-                && (crate::armor::tags::is_fire(hit.kind)
-                    || crate::armor::tags::is_explosion(hit.kind));
+                && (crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                    .has("minecraft:is_fire")
+                    || crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                        .has("minecraft:is_explosion"));
             if damage > 40. || ignites {
                 if event(&boat, damage, true).is_none() {
                     damage = 40.;

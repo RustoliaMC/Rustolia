@@ -314,8 +314,10 @@ impl Player {
         // A listener may queue another hit while this batch is being applied.
         for damage in session.slot.take_plugin_combat() {
             let cause = damage.kind.trim_start_matches("minecraft:");
-            let key = format!("minecraft:{cause}");
-            if session.registry.id("minecraft:damage_type", &key).is_none() {
+            if crate::armor::tags::DamageTags::new(session.registry, cause)
+                .id
+                .is_none()
+            {
                 continue;
             }
             let actor = (damage.source > 0)
@@ -887,7 +889,7 @@ impl Player {
     ) -> io::Result<()> {
         // The exposure simulation resets spent air to zero immediately
         // before a drowning pulse. Resolve that change before applying damage.
-        if cause == "drown"
+        if crate::armor::tags::DamageTags::new(session.registry, cause).has("minecraft:is_drowning")
             && self.life.air_before_hazards.is_some()
             && (!self.review_air(session)? || self.life.exposure.air > 0)
         {
@@ -979,16 +981,21 @@ impl Player {
         source: &command::mailbox::harm::Hit,
     ) -> io::Result<bool> {
         let cause = source.kind.trim_start_matches("minecraft:");
-        let scale = matches!(
-            cause,
-            "explosion" | "player_explosion" | "sonic_boom" | "bad_respawn_point"
-        ) || source.cause.as_ref().is_some_and(|t| {
-            crate::mobs::Kind::from_id(t.actor.kind).is_some()
-                || matches!(
-                    t.actor.kind,
-                    "minecraft:ender_dragon" | "minecraft:armor_stand"
-                )
-        });
+        let scaling = crate::armor::tags::DamageTags::new(session.registry, cause)
+            .id
+            .and_then(|id| session.registry.damage_definition(id))
+            .map(|ty| ty.scaling.as_str());
+        let scale = match scaling {
+            Some("always") => true,
+            Some("never") => false,
+            _ => source.cause.as_ref().is_some_and(|t| {
+                crate::mobs::Kind::from_id(t.actor.kind).is_some()
+                    || matches!(
+                        t.actor.kind,
+                        "minecraft:ender_dragon" | "minecraft:armor_stand"
+                    )
+            }),
+        };
         let amount = if scale {
             strikes::scaled_damage(session.difficulty.0, source.amount)
         } else {
@@ -1028,9 +1035,10 @@ impl Player {
         strike: Option<Impact<'_>>,
         kill: bool,
     ) -> io::Result<DamageResult> {
+        let tags = crate::armor::tags::DamageTags::new(session.registry, cause);
         if !self.client_load.ready()
             || self.dead()
-            || (!kill && !self.vulnerable() && !crate::armor::tags::bypasses_invulnerability(cause))
+            || (!kill && !self.vulnerable() && !tags.has("minecraft:bypasses_invulnerability"))
         {
             return Ok(DamageResult::Ignored);
         }
@@ -1158,15 +1166,11 @@ impl Player {
             _ => None,
         };
         let rules = session.level_time.rules();
-        let enabled = match cause {
-            _ if crate::armor::tags::is_fall(cause) => rules.fall_damage,
-            "drown" => rules.drowning_damage,
-            "freeze" => rules.freeze_damage,
-            _ if crate::armor::tags::is_fire(cause) => {
-                rules.fire_damage && self.life.effects.level(Kind::FireResistance) == 0
-            }
-            _ => true,
-        };
+        let enabled = (rules.fall_damage || !tags.has("minecraft:is_fall"))
+            && (rules.drowning_damage || !tags.has("minecraft:is_drowning"))
+            && (rules.freeze_damage || !tags.has("minecraft:is_freezing"))
+            && (!tags.has("minecraft:is_fire")
+                || (rules.fire_damage && self.life.effects.level(Kind::FireResistance) == 0));
         if !kill && !enabled {
             return Ok(DamageResult::Ignored);
         }
@@ -1178,10 +1182,10 @@ impl Player {
         }
         self.leave_bed(session, beds::Wake::Forced)?;
         let block = match strike {
-            Some(Impact::Command(hit)) if !kill => hit
-                .origin()
-                .filter(|_| !crate::armor::tags::bypasses_shield(cause))
-                .and_then(|pos| self.blocking_item(pos, None)),
+            _ if tags.has("minecraft:bypasses_shield") => None,
+            Some(Impact::Command(hit)) if !kill => {
+                hit.origin().and_then(|pos| self.blocking_item(pos, None))
+            }
             Some(Impact::BlockBlast(center, _) | Impact::Crystal((_, _, center, _), _)) => {
                 self.blocking_item(center, None)
             }
@@ -1189,11 +1193,10 @@ impl Player {
             Some(Impact::Creeper(source)) => self.blocking_item(source.pose.pos, None),
             Some(Impact::Falling((_, _, pose, _, _))) => self.blocking_item(pose.pos, None),
             Some(Impact::Firework(rocket, _)) => self.blocking_item(rocket.pose.pos, None),
-            Some(Impact::Fangs(..)) => None,
+            Some(Impact::Fangs(hit, _)) => self.blocking_item(hit.pose.pos, None),
             Some(Impact::Mob(_, roster::MobContact::Spit(_, _, shot))) => {
                 self.blocking_item(std::array::from_fn(|i| shot.pos[i] - shot.motion[i]), None)
             }
-            Some(Impact::Mob(..)) if matches!(cause, "indirect_magic" | "sonic_boom") => None,
             Some(Impact::Mob(hit, _)) => self.blocking_item(
                 hit.pose.pos,
                 (hit.kind == crate::mobs::Kind::Warden).then_some(hit.source),
@@ -1207,22 +1210,10 @@ impl Player {
                 request.origin,
                 request.hit.disable_shield.then_some(request.hit.player),
             ),
-            // #bypasses_shield also names lightning directly.
-            Some(
-                Impact::Command(_) | Impact::Potion(_) | Impact::Pearl(..) | Impact::Lightning(_),
-            )
-            | None => None,
+            Some(Impact::Potion(hit)) => self.blocking_item(hit.point, None),
+            Some(Impact::Command(_) | Impact::Pearl(..) | Impact::Lightning(_)) | None => None,
         };
-        let explosion = crate::armor::tags::is_explosion(cause)
-            || matches!(
-                strike,
-                Some(
-                    Impact::BlockBlast(..)
-                        | Impact::Crystal(..)
-                        | Impact::Tnt(..)
-                        | Impact::Creeper(_)
-                )
-            );
+        let explosion = tags.has("minecraft:is_explosion");
         let warden = bee
             .as_ref()
             .map(|(_, mob)| mob)
@@ -1230,8 +1221,8 @@ impl Player {
         let ravager =
             matches!(strike, Some(Impact::Mob(hit, _)) if hit.kind == crate::mobs::Kind::Ravager);
         let mut cooldown = self.life.cooldown;
-        let cooldown_cause = if kill { "generic_kill" } else { cause };
-        let Some((cost, animate)) = cooldown.apply_for(amount, cooldown_cause) else {
+        let bypass = kill || tags.has("minecraft:bypasses_cooldown");
+        let Some((cost, animate)) = cooldown.apply_for(amount, bypass) else {
             // Paper still wears and disables the shield during damage immunity.
             if let Some(block) = block.filter(|_| amount > 0.) {
                 let stopped = block.reduction(amount);
@@ -1356,43 +1347,13 @@ impl Player {
             }
             hit.damage
         } else {
-            let exhaustion = if matches!(
-                cause,
-                "lava"
-                    | "in_fire"
-                    | "cactus"
-                    | "hot_floor"
-                    | "campfire"
-                    | "sweet_berry_bush"
-                    | "mob_attack"
-                    | "sting"
-                    | "thorns"
-                    | "mob_projectile"
-                    | "wind_charge"
-                    | "arrow"
-                    | "trident"
-                    | "fireball"
-                    | "unattributed_fireball"
-                    | "wither_skull"
-                    | "player_attack"
-                    | "mace_smash"
-                    | "spear"
-                    | "bad_respawn_point"
-                    | "explosion"
-                    | "player_explosion"
-                    | "fireworks"
-                    | "falling_stalactite"
-                    | "falling_anvil"
-                    | "falling_block"
-                    | "lightning_bolt"
-            ) {
-                0.1
-            } else {
-                0.
-            };
+            let exhaustion = tags
+                .id
+                .and_then(|id| session.registry.damage_definition(id))
+                .map_or(0., |ty| ty.exhaustion);
             let mut stats = crate::armor::ArmorStats::default();
             self.attributes.apply_armor(&mut stats, 0.);
-            let physical = if crate::armor::tags::bypasses_armor(cause) {
+            let physical = if tags.has("minecraft:bypasses_armor") {
                 amount
             } else {
                 let armored =
@@ -1407,9 +1368,9 @@ impl Player {
                 .life
                 .effects
                 .get(Kind::Resistance)
-                .filter(|_| !crate::armor::tags::bypasses_invulnerability(cause))
+                .filter(|_| !tags.has("minecraft:bypasses_resistance"))
                 .map(|effect| effect.current().amplifier);
-            let bypasses_effects = matches!(cause, "starve" | "minecraft:starve");
+            let bypasses_effects = tags.has("minecraft:bypasses_effects");
             let damage =
                 damage_after_magic_absorb(physical, resistance, 0., false, bypasses_effects);
             let damage = damage - self.life.effects.absorb(damage);
@@ -1499,10 +1460,7 @@ impl Player {
         if animate && !intact {
             let mut body = Vec::new();
             put_varint(&mut body, session.slot.id as usize);
-            let id = session
-                .registry
-                .id("minecraft:damage_type", &format!("minecraft:{cause}"))
-                .ok_or_else(|| invalid("missing damage type"))?;
+            let id = tags.id.ok_or_else(|| invalid("missing damage type"))?;
             put_varint(&mut body, id as usize);
             let sources = match strike {
                 Some(Impact::Command(hit)) => [
@@ -1686,6 +1644,17 @@ impl Player {
                 .record_mob_threat(id, uuid, session.level_time.game_time());
         }
         match strike {
+            Some(_) if tags.has("minecraft:no_knockback") => {
+                if animate && !intact {
+                    self.impact_sound(session);
+                }
+                if let Some(Impact::Mob(hit, _)) = strike
+                    && !self.dead()
+                    && hit.burning
+                {
+                    self.zombie_ignite(session);
+                }
+            }
             // These damage types are in #no_knockback. The explosion
             // computes its own impulse after the damage callback.
             Some(
@@ -1809,10 +1778,7 @@ impl Player {
                 }
             }
             Some(Impact::Command(hit)) if animate => {
-                if let Some(origin) = hit
-                    .origin()
-                    .filter(|_| !crate::armor::tags::no_knockback(cause))
-                {
+                if let Some(origin) = hit.origin() {
                     self.damage_impact(session, origin)?;
                 } else {
                     self.impact_sound(session);
@@ -2195,4 +2161,155 @@ fn gameplay_air_veto_prevents_drowning_damage() -> io::Result<()> {
         assert_eq!(player.life.state.health, old);
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry and armor snapshots"]
+fn datapack_damage_reaches_player_and_mob_armor_and_shields() -> io::Result<()> {
+    use crate::commands::{Command, CommandSet};
+    use crate::datapack::{DataPackOverlay, tests::write_pack};
+    use crate::mobs::{Kind as MobKind, Mob};
+    use crate::play::game::command::mailbox::harm::Hit;
+    let dir = tempfile::tempdir()?;
+    let definition = r#"{"message_id":"test","scaling":"never","exhaustion":0.25}"#;
+    write_pack(
+        dir.path(),
+        "damage",
+        None,
+        &[
+            ("demo/damage_type/plain.json", definition),
+            ("demo/damage_type/pierce.json", definition),
+            ("demo/damage_type/unguarded.json", definition),
+            ("demo/damage_type/both.json", definition),
+            (
+                "minecraft/tags/damage_type/bypasses_armor.json",
+                r#"{"values":["demo:pierce","demo:both"]}"#,
+            ),
+            (
+                "minecraft/tags/damage_type/bypasses_shield.json",
+                r#"{"values":["demo:unguarded","demo:both"]}"#,
+            ),
+            (
+                "minecraft/tags/damage_type/is_fire.json",
+                r#"{"replace":true,"values":[]}"#,
+            ),
+            (
+                "minecraft/tags/damage_type/bypasses_cooldown.json",
+                r#"{"values":["demo:both"]}"#,
+            ),
+        ],
+    )?;
+    let packs = DataPackOverlay::discover(dir.path(), &[], &[])?;
+    assert!(packs.diagnostics.is_empty(), "{:?}", packs.diagnostics);
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?
+        .with_datapacks(&packs.overlay)?;
+    let armor = crate::armor::Armor::load(crate::armor::VANILLA_ARMOR, &registry)?;
+    assert!(!armor.damage_type(&registry, "lava")?.fire);
+    assert_eq!(armor.damage_type(&registry, "demo:both")?.exhaustion, 0.25);
+    let settings = PlaySettings {
+        armor: Some(Arc::new(armor)),
+        ..Default::default()
+    };
+    let (world, executor) = World::open(dir.path(), settings.rate)?;
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let victim = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Target".into(),
+                id: [7; 16],
+                properties: vec![],
+            },
+        )?
+        .unwrap();
+    let (view, _) = world.watch(world.spawn().chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut session = Session::new(
+        &mut conn, &registry, &world, &victim, &time, &settings, view,
+    );
+    for (name, shield, blocked, bypass) in [
+        ("plain", false, false, false),
+        ("pierce", false, false, true),
+        ("plain", true, true, false),
+        ("pierce", true, true, true),
+        ("unguarded", true, false, false),
+        ("both", true, false, true),
+    ] {
+        let mut player = Player {
+            pose: world.spawn(),
+            ..Default::default()
+        };
+        player.pose.rotation = [0.; 2];
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.client_load.confirm();
+        player.inventory[38] = Some(Item::new("minecraft:diamond_chestplate", 1)?);
+        let mut mob = Mob::new(1, MobKind::Cow, Default::default(), false)?;
+        mob.pose.pos = player.pose.pos;
+        mob.plugin_equipment.get_or_insert_with(Default::default)[4] =
+            Some(player.inventory[38].clone());
+        if shield {
+            player.inventory[40] = Some(Item::new("minecraft:shield", 1)?);
+            player.life.active = Some((
+                eating::Active::Block {
+                    hand: crate::consumption::Hand::Off,
+                    guard: shield::Guard::Shield,
+                    elapsed: 5,
+                },
+                Instant::now(),
+            ));
+            mob.plugin_equipment.get_or_insert_with(Default::default)[1] =
+                Some(player.inventory[40].clone());
+        }
+        let [x, y, z] = player.pose.pos;
+        let origin = Some([x, y, z + 2.]);
+        let Command::Harm(command) = CommandSet::all()
+            .parse(
+                &format!("/damage @s 5 demo:{name} at ~ ~ ~2"),
+                player.pose.pos,
+                &registry,
+            )
+            .unwrap()
+        else {
+            panic!("expected /damage")
+        };
+        let hit = Hit {
+            kind: command.kind,
+            amount: command.amount,
+            kill: false,
+            direct: None,
+            cause: None,
+            at: origin,
+        };
+        let expected = if blocked {
+            0.
+        } else if bypass {
+            5.
+        } else {
+            3.8
+        };
+        let hp = player.life.state.health;
+        player.command_damage(&mut session, &hit)?;
+        mob.command_damage(&registry, hit.amount, hit.kind, origin, None);
+        assert!(
+            (hp - player.life.state.health - expected).abs() < 0.0001,
+            "player {name} {shield} lost {}",
+            hp - player.life.state.health
+        );
+        assert!(
+            (10. - mob.health - expected).abs() < 0.0001,
+            "mob {name} {shield} lost {}",
+            10. - mob.health
+        );
+        if name == "both" {
+            assert!(player.command_damage(&mut session, &hit)?);
+            assert!(mob.command_damage(&registry, hit.amount, hit.kind, origin, None));
+            assert_eq!(mob.health, 0.);
+            assert_eq!(player.life.state.health, hp - 10.);
+        }
+    }
+    drop(session);
+    drop(victim);
+    executor.shutdown().unwrap();
+    Ok(())
 }

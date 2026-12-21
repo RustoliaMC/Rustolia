@@ -1,5 +1,6 @@
 //! LivingEntity.hurtServer for mobs.
 use super::{Kind, Mob};
+use crate::armor::tags::DamageTags;
 use crate::effects::Kind as Effect;
 use crate::living_combat::{
     damage_after_armor_absorb, damage_after_magic_absorb, knockback_after_resistance,
@@ -32,6 +33,10 @@ fn vanilla_impaling_target(entity: &str) -> bool {
 }
 
 impl Mob {
+    pub(crate) fn record_direct(&mut self, id: i32, kind: &'static str, pos: [f64; 3]) {
+        self.direct_hit = Some(super::DamageActor { id, kind, pos });
+    }
+
     pub(crate) fn pet_owner(&self) -> Option<[u8; 16]> {
         match self.kind {
             Kind::Wolf | Kind::Cat | Kind::Parrot => self.wolf.owner,
@@ -64,22 +69,22 @@ impl Mob {
 #[test]
 fn stronger_hits_charge_only_the_mob_damage_delta() -> std::io::Result<()> {
     let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
-    assert!(mob.hurt(2., [0., 0.], None));
+    assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 2., [0., 0.], None));
     assert_eq!(mob.damage_cooldown, 20);
     for _ in 0..9 {
         mob.advance_damage();
     }
     let initial_health = mob.health;
     let initial_motion = mob.pose.motion;
-    assert!(!mob.hurt(2., [1., 0.], None));
-    assert!(mob.hurt(5., [1., 0.], None));
+    assert!(!mob.hurt(&crate::registry::terrain_registry(&[]), 2., [1., 0.], None));
+    assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 5., [1., 0.], None));
     assert_eq!(mob.health, initial_health - 3.);
     assert_eq!(mob.last_damage, 5.);
     assert_eq!(mob.damage_cooldown, 11);
     assert_eq!(mob.pose.motion, initial_motion);
-    assert!(!mob.hurt(4., [0., 0.], None));
+    assert!(!mob.hurt(&crate::registry::terrain_registry(&[]), 4., [0., 0.], None));
     mob.advance_damage();
-    assert!(mob.hurt(2., [0., 0.], None));
+    assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 2., [0., 0.], None));
     assert_eq!(mob.health, initial_health - 5.);
     assert_eq!(mob.damage_cooldown, 20);
     Ok(())
@@ -88,9 +93,21 @@ fn stronger_hits_charge_only_the_mob_damage_delta() -> std::io::Result<()> {
 #[test]
 fn generic_kill_ignores_the_previous_mob_hit() -> std::io::Result<()> {
     let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
-    assert!(mob.hurt(6., [0.; 2], None));
-    assert!(!mob.command_damage(4., "minecraft:generic", None, None));
-    assert!(mob.command_damage(4., "minecraft:generic_kill", None, None));
+    assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 6., [0.; 2], None));
+    assert!(!mob.command_damage(
+        &crate::registry::terrain_registry(&[]),
+        4.,
+        "minecraft:generic",
+        None,
+        None
+    ));
+    assert!(mob.command_damage(
+        &crate::registry::terrain_registry(&[]),
+        4.,
+        "minecraft:generic_kill",
+        None,
+        None
+    ));
     assert_eq!(mob.health, 0.);
     assert_eq!(mob.damage_type, "minecraft:generic_kill");
     Ok(())
@@ -110,7 +127,7 @@ fn equipped_mob_protection_applies_with_a_twenty_point_cap() -> std::io::Result<
             .collect(),
     );
     mob.plugin_equipment.get_or_insert_with(Default::default)[5] = Some(Some(helmet.clone()));
-    assert!(mob.hurt(5., [0.; 2], None));
+    assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 5., [0.; 2], None));
     assert!((mob.health - 5.8).abs() < 1e-5);
 
     let mut horse = Mob::new(2, Kind::Horse, Default::default(), false)?;
@@ -122,7 +139,15 @@ fn equipped_mob_protection_applies_with_a_twenty_point_cap() -> std::io::Result<
             .collect(),
     );
     horse.horse.armor = Some(body);
-    assert!((horse.after_armor_protection("minecraft:generic", 5.) - 4.2).abs() < 1e-5);
+    assert!(
+        (horse.after_armor_protection(
+            &crate::registry::terrain_registry(&[]),
+            "minecraft:generic",
+            5.
+        ) - 4.2)
+            .abs()
+            < 1e-5
+    );
 
     helmet.set_exact_levels(
         "minecraft:enchantments",
@@ -131,9 +156,21 @@ fn equipped_mob_protection_applies_with_a_twenty_point_cap() -> std::io::Result<
             .collect(),
     );
     mob.plugin_equipment.as_mut().unwrap()[5] = Some(Some(helmet));
-    assert!((mob.after_armor_protection("minecraft:generic", 10.) - 2.).abs() < 1e-5);
+    assert!(
+        (mob.after_armor_protection(
+            &crate::registry::terrain_registry(&[]),
+            "minecraft:generic",
+            10.
+        ) - 2.)
+            .abs()
+            < 1e-5
+    );
     assert_eq!(
-        mob.after_armor_protection("minecraft:generic_kill", 10.),
+        mob.after_armor_protection(
+            &crate::registry::terrain_registry(&[]),
+            "minecraft:generic_kill",
+            10.
+        ),
         10.
     );
     Ok(())
@@ -154,22 +191,41 @@ impl Mob {
     }
 
     /// Horizontal components are already scaled and point away from the hit.
-    pub fn hurt(&mut self, damage: f32, knockback: [f64; 2], attacker: Option<i32>) -> bool {
+    pub fn hurt(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        knockback: [f64; 2],
+        attacker: Option<i32>,
+    ) -> bool {
         let cause = if attacker.is_some() {
             "minecraft:player_attack"
         } else {
             "minecraft:generic"
         };
-        self.take_damage(damage, knockback, attacker, cause)
+        self.take_damage(registry, damage, knockback, attacker, cause)
     }
 
-    pub(crate) fn creative_hit(&mut self, damage: f32, knockback: [f64; 2], attacker: i32) -> bool {
-        self.hurt_living(damage, knockback, Some(attacker), "minecraft:player_attack")
+    pub(crate) fn creative_hit(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        knockback: [f64; 2],
+        attacker: i32,
+    ) -> bool {
+        self.hurt_living(
+            registry,
+            damage,
+            knockback,
+            Some(attacker),
+            "minecraft:player_attack",
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn hurt_by_weapon(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         knockback: [f64; 2],
         attacker: i32,
@@ -178,8 +234,18 @@ impl Mob {
         fire_aspect: u8,
         creative: bool,
     ) -> bool {
-        if (self.invulnerable && !creative)
-            || !self.living_hit(damage, knockback, Some(attacker), cause, false, breach)
+        if (self.invulnerable
+            && !creative
+            && !DamageTags::new(registry, cause).has("minecraft:bypasses_invulnerability"))
+            || !self.living_hit(
+                registry,
+                damage,
+                knockback,
+                Some(attacker),
+                cause,
+                false,
+                breach,
+            )
         {
             return false;
         }
@@ -194,33 +260,43 @@ impl Mob {
     /// No zero-damage hit can pass the stronger-hit cooldown check.
     pub fn hurt_thrown(
         &mut self,
+        registry: &RegistrySnapshot,
         projectile: i32,
         attacker: Option<i32>,
         knockback: [f64; 2],
     ) -> bool {
-        self.thrown_damage(0., projectile, attacker, knockback)
+        self.thrown_damage(registry, 0., projectile, attacker, knockback)
     }
 
     pub(crate) fn thrown_damage(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         projectile: i32,
         attacker: Option<i32>,
         knockback: [f64; 2],
     ) -> bool {
-        self.projectile_contact(damage, projectile, attacker, knockback, "minecraft:thrown")
+        self.projectile_contact(
+            registry,
+            damage,
+            projectile,
+            attacker,
+            knockback,
+            "minecraft:thrown",
+        )
     }
 
     pub(crate) fn projectile_contact(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         projectile: i32,
         attacker: Option<i32>,
         knockback: [f64; 2],
         cause: &'static str,
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
-        if !self.take_damage(damage, knockback, attacker, cause) {
+        let full = self.full_hit(registry, cause);
+        if !self.take_damage(registry, damage, knockback, attacker, cause) {
             return false;
         }
         if full {
@@ -233,14 +309,15 @@ impl Mob {
     /// damage packet and must not consume any knockback random draws.
     pub fn hurt_magic(
         &mut self,
+        registry: &RegistrySnapshot,
         amount: f32,
         projectile: i32,
         attacker: Option<i32>,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
+        let full = self.full_hit(registry, "minecraft:indirect_magic");
         let push = if full { impulse(self) } else { [0.; 2] };
-        if !self.take_damage(amount, push, attacker, "minecraft:indirect_magic") {
+        if !self.take_damage(registry, amount, push, attacker, "minecraft:indirect_magic") {
             return false;
         }
         if full {
@@ -249,9 +326,13 @@ impl Mob {
         true
     }
 
-    pub(crate) fn hurt_unowned_fangs(&mut self, projectile: i32) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
-        if !self.take_damage(6., [0.; 2], None, "minecraft:magic") {
+    pub(crate) fn hurt_unowned_fangs(
+        &mut self,
+        registry: &RegistrySnapshot,
+        projectile: i32,
+    ) -> bool {
+        let full = self.full_hit(registry, "minecraft:magic");
+        if !self.take_damage(registry, 6., [0.; 2], None, "minecraft:magic") {
             return false;
         }
         if full {
@@ -262,14 +343,16 @@ impl Mob {
 
     pub(crate) fn hurt_firework(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         projectile: i32,
         owner: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
+        let full = self.full_hit(registry, "minecraft:fireworks");
         let push = if full { impulse(self) } else { [0.; 2] };
         if !self.take_damage(
+            registry,
             damage,
             push,
             (owner > 0).then_some(owner),
@@ -284,12 +367,13 @@ impl Mob {
     }
 
     /// out_of_world bypasses armor and knockback but shares the normal cooldown.
-    pub fn hurt_void(&mut self) -> bool {
-        self.hazard(4., "minecraft:out_of_world")
+    pub fn hurt_void(&mut self, registry: &RegistrySnapshot) -> bool {
+        self.hazard(registry, 4., "minecraft:out_of_world")
     }
 
     pub(crate) fn hurt_arrow(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         owner: Option<i32>,
         projectile: i32,
@@ -297,17 +381,21 @@ impl Mob {
         creative: bool,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        if self.invulnerable && !creative || self.kind == Kind::Shulker && self.brain.peek == 0 {
-            return false;
-        }
-        let full = self.damage_cooldown <= COOLDOWN / 2;
-        let push = if full { impulse(self) } else { [0.; 2] };
         let cause = if trident {
             "minecraft:trident"
         } else {
             "minecraft:arrow"
         };
-        if !self.hurt_living(damage, push, owner, cause) {
+        if self.invulnerable
+            && !creative
+            && !DamageTags::new(registry, cause).has("minecraft:bypasses_invulnerability")
+            || self.kind == Kind::Shulker && self.brain.peek == 0
+        {
+            return false;
+        }
+        let full = self.full_hit(registry, cause);
+        let push = if full { impulse(self) } else { [0.; 2] };
+        if !self.hurt_living(registry, damage, push, owner, cause) {
             return false;
         }
         if full {
@@ -321,13 +409,14 @@ impl Mob {
 
     pub(crate) fn hurt_wind_charge(
         &mut self,
+        registry: &RegistrySnapshot,
         owner: Option<i32>,
         projectile: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
+        let full = self.full_hit(registry, "minecraft:wind_charge");
         let push = if full { impulse(self) } else { [0.; 2] };
-        if !self.take_damage(1., push, owner, "minecraft:wind_charge") {
+        if !self.take_damage(registry, 1., push, owner, "minecraft:wind_charge") {
             return false;
         }
         if full {
@@ -338,6 +427,7 @@ impl Mob {
 
     pub(crate) fn hurt_wither_skull(
         &mut self,
+        registry: &RegistrySnapshot,
         owner: Option<i32>,
         projectile: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
@@ -347,9 +437,9 @@ impl Mob {
         } else {
             (5., "minecraft:magic")
         };
-        let full = self.damage_cooldown <= COOLDOWN / 2;
+        let full = self.full_hit(registry, cause);
         let push = if full { impulse(self) } else { [0.; 2] };
-        if !self.take_damage(amount, push, owner, cause) {
+        if !self.take_damage(registry, amount, push, owner, cause) {
             return false;
         }
         if full {
@@ -360,21 +450,24 @@ impl Mob {
 
     pub(crate) fn hurt_large_fireball(
         &mut self,
+        registry: &RegistrySnapshot,
         owner: Option<i32>,
         projectile: i32,
         player: bool,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
-        let push = if full { impulse(self) } else { [0.; 2] };
         let cause = if owner.is_some() {
             "minecraft:fireball"
         } else {
             "minecraft:unattributed_fireball"
         };
+        let full = self.full_hit(registry, cause);
+        let push = if full { impulse(self) } else { [0.; 2] };
         let reflected = self.kind == Kind::Ghast && player;
         if self.invulnerable
+            && !DamageTags::new(registry, cause).has("minecraft:bypasses_invulnerability")
             || !self.living_hit(
+                registry,
                 if reflected { 1000. } else { 6. },
                 push,
                 owner,
@@ -394,18 +487,19 @@ impl Mob {
 
     pub(crate) fn hurt_small_fireball(
         &mut self,
+        registry: &RegistrySnapshot,
         owner: Option<i32>,
         projectile: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
-        let push = if full { impulse(self) } else { [0.; 2] };
         let cause = if owner.is_some() {
             "minecraft:fireball"
         } else {
             "minecraft:unattributed_fireball"
         };
-        if !self.take_damage(5., push, owner, cause) {
+        let full = self.full_hit(registry, cause);
+        let push = if full { impulse(self) } else { [0.; 2] };
+        if !self.take_damage(registry, 5., push, owner, cause) {
             return false;
         }
         self.ignite(100);
@@ -417,13 +511,14 @@ impl Mob {
 
     pub(crate) fn hurt_shulker_bullet(
         &mut self,
+        registry: &RegistrySnapshot,
         owner: Option<i32>,
         projectile: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
+        let full = self.full_hit(registry, "minecraft:mob_projectile");
         let push = if full { impulse(self) } else { [0.; 2] };
-        if !self.take_damage(4., push, owner, "minecraft:mob_projectile") {
+        if !self.take_damage(registry, 4., push, owner, "minecraft:mob_projectile") {
             return false;
         }
         if full {
@@ -434,61 +529,74 @@ impl Mob {
 
     pub(crate) fn hurt_by_falling_block(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         source: i32,
         cause: &'static str,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let push = if self.damage_cooldown <= COOLDOWN / 2 {
+        let push = if self.full_hit(registry, cause) {
             impulse(self)
         } else {
             [0.; 2]
         };
         // This entity is both the direct and causing entity. It grants
         // no player kill credit and is not an indirect projectile.
-        self.take_damage(damage, push, Some(source), cause)
+        self.take_damage(registry, damage, push, Some(source), cause)
     }
 
-    pub(crate) fn hurt_creeper_blast(&mut self, damage: f32, entity: i32) {
+    pub(crate) fn hurt_creeper_blast(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        entity: i32,
+    ) {
         // Both direct and indirect sources resolve to the Creeper itself.
         // ServerExplosion supplies the independent exposure-scaled impulse.
-        self.take_damage(damage, [0.; 2], Some(entity), "minecraft:player_explosion");
-    }
-
-    pub(crate) fn hurt_lightning(&mut self) {
-        // eventEntityDamager is only a Bukkit attribution. The vanilla
-        // damage type has no attacker, no knockback and no fire tag.
-        self.hazard(
-            if self.kind == Kind::Turtle {
-                f32::MAX
-            } else {
-                5.
-            },
-            "minecraft:lightning_bolt",
+        self.take_damage(
+            registry,
+            damage,
+            [0.; 2],
+            Some(entity),
+            "minecraft:player_explosion",
         );
     }
 
-    pub(crate) fn hurt_pillar(&mut self, damage: f32) {
-        self.hazard(damage, "minecraft:explosion");
+    pub(crate) fn hurt_lightning(&mut self, registry: &RegistrySnapshot) {
+        // eventEntityDamager is only a Bukkit attribution. The vanilla
+        // damage type has no attacker, no knockback and no fire tag.
+        self.hazard(registry, 5., "minecraft:lightning_bolt");
     }
 
-    pub(crate) fn hurt_anchor(&mut self, damage: f32) {
-        self.hazard(damage, "minecraft:bad_respawn_point");
+    pub(crate) fn hurt_pillar(&mut self, registry: &RegistrySnapshot, damage: f32) {
+        self.hazard(registry, damage, "minecraft:explosion");
+    }
+
+    pub(crate) fn hurt_anchor(&mut self, registry: &RegistrySnapshot, damage: f32) {
+        self.hazard(registry, damage, "minecraft:bad_respawn_point");
     }
 
     /// The directly damaging entity and the player who shattered it
     /// have separate network identities. ServerExplosion applies the push.
-    pub(crate) fn hurt_crystal(&mut self, damage: f32, crystal: i32, attacker: i32) {
-        let full = self.damage_cooldown <= COOLDOWN / 2;
+    pub(crate) fn hurt_crystal(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        crystal: i32,
+        attacker: i32,
+    ) -> bool {
         let cause = (attacker > 0).then_some(attacker);
         let kind = if cause.is_some() {
             "minecraft:player_explosion"
         } else {
             "minecraft:explosion"
         };
-        if self.take_damage(damage, [0.; 2], cause, kind) && full {
+        let full = self.full_hit(registry, kind);
+        let accepted = self.take_damage(registry, damage, [0.; 2], cause, kind);
+        if accepted && full {
             self.damage_projectile = Some(crystal);
         }
+        accepted
     }
 
     pub(crate) fn knockback_scale(&self) -> f64 {
@@ -496,7 +604,7 @@ impl Mob {
             .custom_value(crate::attributes::Key::Resistance)
             .unwrap_or_else(|| {
                 self.inherent_resistance()
-                    + f64::from(self.gear.stats().knockback_resistance)
+                    + f64::from(self.armor_stats().knockback_resistance)
                     + f64::from(self.horse.defense().2)
             });
         knockback_after_resistance(1., resistance)
@@ -504,27 +612,52 @@ impl Mob {
 
     pub(crate) fn hurt_sonic_boom(
         &mut self,
+        registry: &RegistrySnapshot,
         source: i32,
         impulse: impl FnOnce(&mut Self) -> [f64; 2],
     ) -> bool {
-        let push = if self.damage_cooldown <= COOLDOWN / 2 {
+        let push = if self.full_hit(registry, "minecraft:sonic_boom") {
             impulse(self)
         } else {
             [0.; 2]
         };
-        self.take_damage(10., push, Some(source), "minecraft:sonic_boom")
+        self.take_damage(registry, 10., push, Some(source), "minecraft:sonic_boom")
     }
 
-    pub(crate) fn hurt_by_thorns(&mut self, knockback: [f64; 2], source: i32) -> bool {
-        self.take_damage(2., knockback, Some(source), "minecraft:thorns")
+    pub(crate) fn hurt_by_thorns(
+        &mut self,
+        registry: &RegistrySnapshot,
+        knockback: [f64; 2],
+        source: i32,
+    ) -> bool {
+        self.take_damage(registry, 2., knockback, Some(source), "minecraft:thorns")
     }
 
-    pub(crate) fn hurt_by_mob(&mut self, damage: f32, knockback: [f64; 2], source: i32) -> bool {
-        self.take_damage(damage, knockback, Some(source), "minecraft:mob_attack")
-    }
-
-    pub(crate) fn hurt_by_ram(&mut self, damage: f32, knockback: [f64; 2], source: i32) -> bool {
+    pub(crate) fn hurt_by_mob(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        knockback: [f64; 2],
+        source: i32,
+    ) -> bool {
         self.take_damage(
+            registry,
+            damage,
+            knockback,
+            Some(source),
+            "minecraft:mob_attack",
+        )
+    }
+
+    pub(crate) fn hurt_by_ram(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        knockback: [f64; 2],
+        source: i32,
+    ) -> bool {
+        self.take_damage(
+            registry,
             damage,
             knockback,
             Some(source),
@@ -532,48 +665,34 @@ impl Mob {
         )
     }
 
-    pub(crate) fn hurt_by_conduit(&mut self) -> bool {
-        self.hazard(4., "minecraft:magic")
+    pub(crate) fn hurt_by_conduit(&mut self, registry: &RegistrySnapshot) -> bool {
+        self.hazard(registry, 4., "minecraft:magic")
     }
 
-    pub(super) fn hazard(&mut self, damage: f32, cause: &'static str) -> bool {
-        let result = self.take_damage(damage, [0.; 2], None, cause);
+    pub(super) fn hazard(
+        &mut self,
+        registry: &RegistrySnapshot,
+        damage: f32,
+        cause: &'static str,
+    ) -> bool {
+        let result = self.take_damage(registry, damage, [0.; 2], None, cause);
         if self.kind == Kind::Enderman && self.health > 0. {
             let mut random = self.brain.rng();
             if random.next_bounded(10) != 0 {
-                self.brain
-                    .enderman
-                    .escape
-                    .get_or_insert(if cause == "minecraft:drown" {
+                self.brain.enderman.escape.get_or_insert(
+                    if DamageTags::new(registry, cause).has("minecraft:is_drowning") {
                         "DROWN"
                     } else {
                         "CRITICAL_HIT"
-                    });
+                    },
+                );
             }
             self.brain.random = random.state().seed;
         }
         result
     }
 
-    fn absorb_wolf_hit(&mut self, cost: f32, cause: &str) -> bool {
-        if matches!(
-            cause,
-            "minecraft:out_of_world"
-                | "minecraft:generic_kill"
-                | "minecraft:cramming"
-                | "minecraft:drown"
-                | "minecraft:dry_out"
-                | "minecraft:freeze"
-                | "minecraft:in_wall"
-                | "minecraft:indirect_magic"
-                | "minecraft:magic"
-                | "minecraft:outside_border"
-                | "minecraft:starve"
-                | "minecraft:thorns"
-                | "minecraft:wither"
-        ) {
-            return false;
-        }
+    fn absorb_wolf_hit(&mut self, cost: f32) -> bool {
         let Some(item) = &mut self.wolf.armor else {
             return false;
         };
@@ -599,13 +718,14 @@ impl Mob {
 
     pub(crate) fn command_damage(
         &mut self,
+        registry: &RegistrySnapshot,
         amount: f32,
         cause: &'static str,
         origin: Option<[f64; 3]>,
         attacker: Option<i32>,
     ) -> bool {
         let mut push = [0.; 2];
-        if let Some([x, _, z]) = origin.filter(|_| !crate::armor::tags::no_knockback(cause)) {
+        if let Some([x, _, z]) = origin {
             let dx = self.pose.pos[0] - x;
             let dz = self.pose.pos[2] - z;
             let d = dx.hypot(dz);
@@ -613,36 +733,44 @@ impl Mob {
                 push = [dx / d * f64::from(0.4f32), dz / d * f64::from(0.4f32)];
             }
         }
-        self.take_damage(amount, push, attacker, cause)
+        self.take_damage(registry, amount, push, attacker, cause)
+    }
+
+    fn full_hit(&self, registry: &RegistrySnapshot, cause: &str) -> bool {
+        self.damage_cooldown <= COOLDOWN / 2
+            || DamageTags::new(registry, cause).has("minecraft:bypasses_cooldown")
     }
 
     fn take_damage(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         direction: [f64; 2],
         attacker: Option<i32>,
         cause: &'static str,
     ) -> bool {
         if self.invulnerable
-            && !matches!(cause, "minecraft:out_of_world" | "minecraft:generic_kill")
+            && !DamageTags::new(registry, cause).has("minecraft:bypasses_invulnerability")
         {
             return false;
         }
-        self.hurt_living(damage, direction, attacker, cause)
+        self.hurt_living(registry, damage, direction, attacker, cause)
     }
 
     fn hurt_living(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         direction: [f64; 2],
         attacker: Option<i32>,
         cause: &'static str,
     ) -> bool {
-        self.living_hit(damage, direction, attacker, cause, false, 0)
+        self.living_hit(registry, damage, direction, attacker, cause, false, 0)
     }
 
     fn living_hit(
         &mut self,
+        registry: &RegistrySnapshot,
         damage: f32,
         [x, z]: [f64; 2],
         attacker: Option<i32>,
@@ -650,10 +778,11 @@ impl Mob {
         reflected: bool,
         breach: u8,
     ) -> bool {
-        if self.kind == Kind::Wither && !self.wither_damage(cause) {
+        let tags = DamageTags::new(registry, cause);
+        if self.kind == Kind::Wither && !self.wither_damage(registry, cause) {
             return false;
         }
-        if self.creaking_home.is_some() && !crate::armor::tags::bypasses_invulnerability(cause) {
+        if self.creaking_home.is_some() && !tags.has("minecraft:bypasses_invulnerability") {
             return self.creaking_hit(attacker, cause);
         }
         if self.kind.guardian() {
@@ -679,17 +808,34 @@ impl Mob {
             self.brain.random = random.state().seed;
         }
         if self.warden.as_ref().is_some_and(|warden| warden.buried())
-            && !crate::armor::tags::bypasses_invulnerability(cause)
+            && !tags.has("minecraft:bypasses_invulnerability")
         {
             return false;
         }
-        let multiplier = self.knockback_scale();
+        // Mobs with a shield equipped guard the front half-plane. Test
+        // direction before resistance or #no_knockback removes the impulse.
+        if !tags.has("minecraft:bypasses_shield") && (x != 0. || z != 0.) {
+            let yaw = f64::from(self.pose.rotation[0]).to_radians();
+            if z * yaw.cos() - x * yaw.sin() < 0.
+                && (0..2).any(|slot| {
+                    self.equipped_item(slot)
+                        .is_some_and(|item| item.id == "minecraft:shield")
+                })
+            {
+                return false;
+            }
+        }
+        let multiplier = if tags.has("minecraft:no_knockback") {
+            0.
+        } else {
+            self.knockback_scale()
+        };
         let (x, z) = (x * multiplier, z * multiplier);
         let power = x.hypot(z);
         if self.health <= 0. || !power.is_finite() {
             return false;
         }
-        if crate::armor::tags::is_fire(cause)
+        if tags.has("minecraft:is_fire")
             && ((!reflected && self.kind.fire_immune())
                 || self.effects.level(Effect::FireResistance) > 0)
         {
@@ -702,12 +848,14 @@ impl Mob {
         // check. ALWAYS_TRIGGERS_SILVERFISH contains only magic.
         if self.kind == Kind::Silverfish
             && self.brain.wake_friends == 0
-            && (attacker.is_some() || cause == "minecraft:magic")
+            && (attacker.is_some() || tags.has("minecraft:always_triggers_silverfish"))
         {
             self.brain.wake_friends = 10; // Goal.adjustedTickDelay(20)
         }
         // Armadillo.hurtServer reduces raw damage even while unrolling.
-        let damage = if self.in_shell() {
+        let damage = if self.kind == Kind::Turtle && tags.has("minecraft:is_lightning") {
+            f32::MAX
+        } else if self.in_shell() {
             (damage - 1.) * 0.5
         } else {
             damage
@@ -722,7 +870,7 @@ impl Mob {
         // Paper subtracts the previous raw hit before armor. A stronger hit
         // during the first half does not restart the timer or knock back again.
         let partial =
-            self.damage_cooldown > COOLDOWN / 2 && !crate::armor::tags::bypasses_cooldown(cause);
+            self.damage_cooldown > COOLDOWN / 2 && !tags.has("minecraft:bypasses_cooldown");
         let mut cost = damage;
         if partial {
             if damage <= self.last_damage {
@@ -732,7 +880,7 @@ impl Mob {
         }
         // LivingEntity's freezing modifier applies after the raw hurt
         // cooldown comparison (#freeze_hurts_extra_types).
-        if cause == "minecraft:freeze"
+        if tags.has("minecraft:is_freezing")
             && matches!(self.kind, Kind::Blaze | Kind::Strider | Kind::MagmaCube(_))
         {
             cost *= 5.;
@@ -740,22 +888,17 @@ impl Mob {
         // Wolf.actuallyHurt intercepts the accepted raw delta before
         // LivingEntity armor, Resistance and absorption, including the
         // final blow which breaks the armor. Hurt cooldown remains active.
-        let armored_wolf = self.kind == Kind::Wolf && self.absorb_wolf_hit(cost, cause);
+        let armored_wolf = self.kind == Kind::Wolf
+            && !tags.has("minecraft:bypasses_wolf_armor")
+            && self.absorb_wolf_hit(cost);
         if armored_wolf {
             cost = 0.;
         }
-        if !crate::armor::tags::bypasses_armor(cause) {
-            if self.gear.helmet()
-                && matches!(
-                    cause,
-                    "minecraft:falling_stalactite"
-                        | "minecraft:falling_anvil"
-                        | "minecraft:falling_block"
-                )
-            {
+        if !tags.has("minecraft:bypasses_armor") {
+            if tags.has("minecraft:damages_helmet") && self.equipped_item(5).is_some() {
                 cost *= 0.75;
             }
-            let mut armor = self.gear.stats();
+            let mut armor = self.armor_stats();
             if self.kind.equine() || self.kind.nautilus() {
                 let (points, toughness, _) = self.horse.defense();
                 armor.armor += points;
@@ -783,25 +926,17 @@ impl Mob {
         }
         // Resistance and enchantment protection precede the witch modifier
         // and absorption. These reductions leave lastHurt at the raw damage.
-        let bypasses_effects = matches!(cause, "starve" | "minecraft:starve");
+        let bypasses_effects = tags.has("minecraft:bypasses_effects");
         let resistance = self
             .effects
             .get(Effect::Resistance)
-            .filter(|_| !crate::armor::tags::bypasses_invulnerability(cause))
+            .filter(|_| !tags.has("minecraft:bypasses_resistance"))
             .map(|effect| effect.current().amplifier);
         cost = damage_after_magic_absorb(cost, resistance, 0., false, bypasses_effects);
         if !bypasses_effects {
-            cost = self.after_armor_protection(cause, cost);
+            cost = self.after_armor_protection(registry, cause, cost);
         }
-        if self.kind == Kind::Witch
-            && matches!(
-                cause,
-                "minecraft:magic"
-                    | "minecraft:indirect_magic"
-                    | "minecraft:sonic_boom"
-                    | "minecraft:thorns"
-            )
-        {
+        if self.kind == Kind::Witch && tags.has("minecraft:witch_resistant_to") {
             cost *= 0.15;
         }
         cost -= self.effects.absorb(cost);
@@ -834,24 +969,16 @@ impl Mob {
         self.brain.revived_hit = false;
         // The region performs the event before committing loot.
         if self.health <= 0. {
-            self.brain.pending_protection = !crate::armor::tags::bypasses_invulnerability(cause);
+            self.brain.pending_protection = !tags.has("minecraft:bypasses_invulnerability");
         }
-        if !partial
-            || self.health <= 0.
-                && matches!(
-                    cause,
-                    "minecraft:mace_smash"
-                        | "minecraft:spear"
-                        | "minecraft:falling_anvil"
-                        | "minecraft:falling_block"
-                        | "minecraft:falling_stalactite"
-                )
-        {
+        // A lethal cooldown delta owns the death source even without a new hurt packet.
+        if !partial || self.health <= 0. {
+            self.direct_hit = None;
             self.attacker = attacker;
-            self.damage_projectile = None;
             self.damage_type = cause;
         }
         if !partial {
+            self.damage_projectile = None;
             self.damage_cooldown = COOLDOWN;
             self.hurt_ticks = 10;
             self.damage_sequence = self.damage_sequence.wrapping_add(1);
@@ -896,6 +1023,9 @@ impl Mob {
     }
 
     pub fn advance_damage(&mut self) {
+        self.kill_credit = self
+            .kill_credit
+            .and_then(|(uuid, ticks)| (ticks > 1).then(|| (uuid, ticks - 1)));
         if self.brain.arrows > 0 {
             if self.brain.remove_arrow_time == 0 {
                 self.brain.remove_arrow_time =
@@ -918,6 +1048,7 @@ fn fire_aspect_ignites_accepted_melee_and_preserves_longer_burns() -> std::io::R
     let mut cow = Mob::initialize(1, [1; 16], Kind::Cow, Default::default(), false);
     let hit = |mob: &mut Mob, amount, level| {
         mob.hurt_by_weapon(
+            &crate::registry::terrain_registry(&[]),
             amount,
             [0.; 2],
             7,
@@ -956,7 +1087,16 @@ fn breach_reduces_only_the_mitigation_of_the_accepted_melee_hit() {
         mob.attributes.set(crate::attributes::Key::Armor, 20.);
         mob.attributes.set(crate::attributes::Key::Toughness, 8.);
         let health = mob.health;
-        assert!(mob.hurt_by_weapon(10., [0.; 2], 7, "minecraft:mace_smash", level, 0, false));
+        assert!(mob.hurt_by_weapon(
+            &crate::registry::terrain_registry(&[]),
+            10.,
+            [0.; 2],
+            7,
+            "minecraft:mace_smash",
+            level,
+            0,
+            false
+        ));
         assert!((health - mob.health - expected).abs() < 1e-5);
         assert_eq!(mob.damage_type, "minecraft:mace_smash");
     }
@@ -970,8 +1110,14 @@ fn falling_blocks_keep_their_source_even_on_a_fatal_cooldown_delta() {
         "minecraft:falling_stalactite",
     ] {
         let mut mob = Mob::initialize(1, [1; 16], Kind::Cow, Default::default(), false);
-        assert!(mob.hurt(1., [0.; 2], None));
-        assert!(mob.hurt_by_falling_block(20., 8, cause, |_| [0.; 2]));
+        assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 1., [0.; 2], None));
+        assert!(mob.hurt_by_falling_block(
+            &crate::registry::terrain_registry(&[]),
+            20.,
+            8,
+            cause,
+            |_| [0.; 2]
+        ));
         assert_eq!(mob.health, 0.);
         assert_eq!(mob.damage_type, cause);
         assert_eq!(mob.attacker, Some(8));

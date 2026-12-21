@@ -110,7 +110,7 @@ impl Schools<'_> {
                     let source = &mut next.get_mut(&from).unwrap()[i];
                     let prev = source.damage_sequence;
                     let push = sweep::push(source, [sx - tx, sz - tz]);
-                    if source.hurt_by_thorns(push, hit.target) {
+                    if source.hurt_by_thorns(&self.sim.registry, push, hit.target) {
                         self.sim.hurt_effects(chunks, source, prev, silverfish)?;
                         if source.health <= 0. {
                             deaths.push(source.clone());
@@ -127,13 +127,18 @@ impl Schools<'_> {
                     if self.sim.difficulty() == Difficulty::Hard {
                         magic += 2.;
                     }
-                    target.hurt_magic(magic, hit.source, Some(hit.source), |m| {
-                        sweep::push(m, [tx - sx, tz - sz])
-                    });
+                    target.hurt_magic(
+                        &self.sim.registry,
+                        magic,
+                        hit.source,
+                        Some(hit.source),
+                        |m| sweep::push(m, [tx - sx, tz - sz]),
+                    );
                 }
                 if target.health > 0. {
                     let push = sweep::push(target, [tx - sx, tz - sz]);
-                    if target.hurt_by_mob(hit.damage, push, hit.source) && hit.kind == Kind::Axolotl
+                    if target.hurt_by_mob(&self.sim.registry, hit.damage, push, hit.source)
+                        && hit.kind == Kind::Axolotl
                     {
                         self.sim.play_sound(
                             "minecraft:entity.axolotl.attack",

@@ -436,7 +436,7 @@ impl Pack<'_> {
                 let source = &mut next.get_mut(&origin).unwrap()[i];
                 let prior = source.damage_sequence;
                 let push = sweep::push(source, [hit.pose.pos[0] - x, hit.pose.pos[2] - z]);
-                if source.hurt_by_thorns(push, hit.target) {
+                if source.hurt_by_thorns(&self.sim.registry, push, hit.target) {
                     self.sim
                         .play_sound("minecraft:enchant.thorns.hit", 5, source.pose.pos, 1., 1.);
                     self.sim
@@ -450,14 +450,21 @@ impl Pack<'_> {
             let push = sweep::push(victim, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
             let prior = victim.damage_sequence;
             let hit_landed = if hit.kind == Kind::Goat {
-                victim.hurt_by_ram(hit.damage, push, hit.source)
+                victim.hurt_by_ram(&self.sim.registry, hit.damage, push, hit.source)
             } else {
-                victim.hurt_by_mob(hit.damage, push, hit.source)
+                victim.hurt_by_mob(&self.sim.registry, hit.damage, push, hit.source)
             };
             if !hit_landed && hit.kind != Kind::Goat {
                 continue;
             }
-            if matches!(hit.kind, Kind::Hoglin | Kind::Zoglin) && !hit.baby_zombie {
+            let cause = if hit.kind == Kind::Goat {
+                "minecraft:mob_attack_no_aggro"
+            } else {
+                "minecraft:mob_attack"
+            };
+            let push_allowed = !crate::armor::tags::DamageTags::new(&self.sim.registry, cause)
+                .has("minecraft:no_knockback");
+            if push_allowed && matches!(hit.kind, Kind::Hoglin | Kind::Zoglin) && !hit.baby_zombie {
                 let resistance = 1. - victim.knockback_scale();
                 if resistance < knockback.unwrap_or(1.) {
                     let impulse =
@@ -476,7 +483,7 @@ impl Pack<'_> {
             let strength = (knockback.unwrap_or(ordinary) as f32
                 + f32::from(u8::from(hit.trial_knockback)))
                 * 0.5;
-            if strength > 0. && !matches!(hit.kind, Kind::Hoglin | Kind::Zoglin) {
+            if push_allowed && strength > 0. && !matches!(hit.kind, Kind::Hoglin | Kind::Zoglin) {
                 ravager::bite_impulse(victim, hit.pose.rotation[0], f64::from(strength));
                 if hit.kind != Kind::Goat {
                     let source = &mut next.get_mut(&origin).unwrap()[i];
@@ -488,13 +495,14 @@ impl Pack<'_> {
                 continue;
             }
             let victim = &mut next.get_mut(&to).unwrap()[j];
-            if hit.kind == Kind::IronGolem && victim.knockback_scale() > 0. {
+            if push_allowed && hit.kind == Kind::IronGolem && victim.knockback_scale() > 0. {
                 victim.pose.motion[1] += f64::from(0.4f32) * victim.knockback_scale();
                 victim.brain.impulse_revision = victim.brain.impulse_revision.wrapping_add(1);
             }
             if victim.kind == Kind::Villager {
                 victim.villager.hurt_by(hit.uuid);
             }
+            victim.record_direct(hit.source, hit.kind.id(), hit.pose.pos);
             if let Some(owner) = owner {
                 victim.kill_credit = Some((owner, 100));
             }

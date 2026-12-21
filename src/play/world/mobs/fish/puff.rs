@@ -142,7 +142,7 @@ impl Schools<'_> {
                     let prior = mob.damage_sequence;
                     let [x, _, z] = mob.pose.pos;
                     let push = sweep::push(mob, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
-                    if !mob.hurt_by_mob(hit.damage, push, id) {
+                    if !mob.hurt_by_mob(&self.sim.registry, hit.damage, push, id) {
                         continue;
                     }
                     if !mob.kind.undead() && !mob.kind.spider() && mob.health > 0. {

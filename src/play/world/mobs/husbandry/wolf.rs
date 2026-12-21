@@ -223,9 +223,9 @@ impl World {
                     sim.conversion_buff(chunks, &mut mob, crate::effects::Kind::Poison, 900)?;
                     if creative || !mob.invulnerable {
                         if creative {
-                            mob.creative_hit(f32::MAX, [0.; 2], player);
+                            mob.creative_hit(&sim.registry, f32::MAX, [0.; 2], player);
                         } else {
-                            mob.hurt(f32::MAX, [0.; 2], Some(player));
+                            mob.hurt(&sim.registry, f32::MAX, [0.; 2], Some(player));
                         }
                         mob.kill_credit = Some((profile, 100));
                     }
@@ -372,7 +372,7 @@ impl World {
             let mut committed = false;
             claim.commit(|| {
                 if mob.health <= 0. {
-                    sim.loot(chunks, ground, [&mut mob], true)?;
+                    sim.loot(chunks, ground, [&mut mob])?;
                     sim.hit_sound(&mut mob);
                 }
                 let mut state = sim.state.lock().unwrap();

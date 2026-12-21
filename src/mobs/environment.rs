@@ -246,12 +246,12 @@ impl Mob {
             });
     }
 
-    pub(crate) fn melt_snow(&mut self) {
-        self.hazard(1., "minecraft:on_fire");
+    pub(crate) fn melt_snow(&mut self, registry: &crate::registry::RegistrySnapshot) {
+        self.hazard(registry, 1., "minecraft:on_fire");
     }
 
-    pub(crate) fn hurt_water(&mut self) {
-        self.hazard(1., "minecraft:drown");
+    pub(crate) fn hurt_water(&mut self, registry: &crate::registry::RegistrySnapshot) {
+        self.hazard(registry, 1., "minecraft:drown");
     }
 
     pub fn daylight_check(&self, day_time: i32) -> bool {
@@ -377,9 +377,11 @@ impl Mob {
         if self.fire_ticks > 0 {
             if self.fire_ticks % 20 == 0
                 && !start.lava
-                && start_tick.effects.level(Buff::FireResistance) == 0
+                && (start_tick.effects.level(Buff::FireResistance) == 0
+                    || !crate::armor::tags::DamageTags::new(registry, "minecraft:on_fire")
+                        .has("minecraft:is_fire"))
             {
-                self.hazard(1., "minecraft:on_fire");
+                self.hazard(registry, 1., "minecraft:on_fire");
             }
             self.fire_ticks -= 1;
         }
@@ -389,11 +391,11 @@ impl Mob {
             *ticks -= 1;
             if *ticks <= 0 {
                 *ticks = 20;
-                self.hazard(1., "minecraft:starve");
+                self.hazard(registry, 1., "minecraft:starve");
             }
         }
         if start.suffocating && self.kind != Kind::Vex {
-            self.hazard(1., "minecraft:in_wall");
+            self.hazard(registry, 1., "minecraft:in_wall");
         }
         let mut exposure = Exposure {
             air: i32::from(self.air),
@@ -408,7 +410,7 @@ impl Mob {
             } else if exposure
                 .breathe_with_effects(true, true, &start_tick.effects, |current| current - 1)
             {
-                self.hazard(2., "minecraft:drown");
+                self.hazard(registry, 2., "minecraft:drown");
             }
             if let Some(dolphin) = &mut self.dolphin {
                 if end.water || self.fish.rain {
@@ -416,7 +418,7 @@ impl Mob {
                 } else {
                     dolphin.moistness = dolphin.moistness.wrapping_sub(1);
                     if dolphin.moistness <= 0 {
-                        self.hazard(1., "minecraft:dry_out");
+                        self.hazard(registry, 1., "minecraft:dry_out");
                     }
                 }
             }
@@ -435,6 +437,7 @@ impl Mob {
             if exposure.air <= -20 {
                 exposure.air = 0;
                 self.hazard(
+                    registry,
                     2.,
                     if axolotl || self.kind == Kind::Nautilus {
                         "minecraft:dry_out"
@@ -460,7 +463,7 @@ impl Mob {
                 next
             },
         ) {
-            self.hazard(2., "minecraft:drown");
+            self.hazard(registry, 2., "minecraft:drown");
         }
         self.air = exposure.air as i16;
         if self.health <= 0. {
@@ -532,7 +535,7 @@ impl Mob {
                     damage
                 };
                 if damage > 0. {
-                    self.hazard(damage, landing.cause);
+                    self.hazard(registry, damage, landing.cause);
                     // AbstractHorse propagates the original block landing only
                     // when the mount's own fall damage was positive.
                     if self.kind.horse_family() {
@@ -555,7 +558,7 @@ impl Mob {
                 return Ok(());
             }
             if support.is_some_and(|s| s.name == "minecraft:magma_block") {
-                self.hazard(1., "minecraft:hot_floor");
+                self.hazard(registry, 1., "minecraft:hot_floor");
             }
         }
 
@@ -571,28 +574,29 @@ impl Mob {
             }
         }
         if end.cactus {
-            self.hazard(1., "minecraft:cactus");
+            self.hazard(registry, 1., "minecraft:cactus");
         }
         if end.berries && moving && self.kind != Kind::Fox {
-            self.hazard(1., "minecraft:sweet_berry_bush");
+            self.hazard(registry, 1., "minecraft:sweet_berry_bush");
         }
         if end.burn_contact > 0 {
-            self.hazard(f32::from(end.burn_contact), "minecraft:campfire");
+            self.hazard(registry, f32::from(end.burn_contact), "minecraft:campfire");
         }
         // InsideBlockEffectType applies FIRE_IGNITE, LAVA_IGNITE, then
         // EXTINGUISH. Direct fire and lava contact can be reduced by armor.
-        if end.fire > 0 && self.creaking_home.is_none() && !self.kind.fire_immune() {
-            self.ignite(160);
-            self.hazard(f32::from(end.fire), "minecraft:in_fire");
+        if end.fire > 0 && self.creaking_home.is_none() {
+            if !self.kind.fire_immune() {
+                self.ignite(160);
+            }
+            self.hazard(registry, f32::from(end.fire), "minecraft:in_fire");
         }
         // A filled cauldron has no FluidState. It neither cushions a fall
         // nor suppresses the periodic on_fire hit in Entity.baseTick.
-        if (end.lava || end.lava_cauldron)
-            && self.creaking_home.is_none()
-            && !self.kind.fire_immune()
-        {
-            self.ignite(300);
-            self.hazard(4., "minecraft:lava");
+        if (end.lava || end.lava_cauldron) && self.creaking_home.is_none() {
+            if !self.kind.fire_immune() {
+                self.ignite(300);
+            }
+            self.hazard(registry, 4., "minecraft:lava");
         }
         // A successful cauldron extinguishes immediately. Powder schedules
         // the block change first and always extinguishes after all callbacks.
@@ -627,10 +631,10 @@ impl Mob {
             0.
         };
         if hurt && self.health > 0. {
-            self.hazard(1., "minecraft:freeze");
+            self.hazard(registry, 1., "minecraft:freeze");
         }
         if self.kind.sensitive_to_water() && start.water && self.health > 0. {
-            self.hurt_water();
+            self.hurt_water(registry);
         }
         Ok(())
     }

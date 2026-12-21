@@ -88,7 +88,10 @@ impl Simulation {
             let mut mob = source.clone();
             let [x, _, z] = mob.pose.pos;
             let away = [x - falling.pose.pos[0], z - falling.pose.pos[2]];
-            if mob.hurt_by_falling_block(damage, falling.id, cause, |mob| sweep::push(mob, away)) {
+            if mob.hurt_by_falling_block(&self.registry, damage, falling.id, cause, |mob| {
+                sweep::push(mob, away)
+            }) {
+                mob.record_direct(falling.id, "minecraft:falling_block", falling.pose.pos);
                 impacts.push(Impact {
                     pos,
                     index,
@@ -99,7 +102,7 @@ impl Simulation {
         });
         if !impacts.is_empty() {
             let _publication = self.rewards.read().unwrap();
-            self.publish_area_impacts(chunks, ground, impacts, false)?;
+            self.publish_area_impacts(chunks, ground, impacts)?;
         }
         self.players.falling_hit(&live, falling, state, damage);
         Ok(())

@@ -101,6 +101,57 @@ impl Mob {
         }
     }
 
+    // A plugin can replace (or explicitly clear) any generated slot.
+    // Use the same item for damage, native attributes and loot predicates.
+    pub(crate) fn armor_tiers(&self) -> [Option<u8>; 4] {
+        if self.plugin_equipment.is_none() {
+            return self.gear.tiers();
+        }
+        std::array::from_fn(|slot| {
+            let Some(equipment) = self.plugin_equipment_slot(slot + 2) else {
+                return self.gear.pieces[slot];
+            };
+            let item = equipment.as_ref()?;
+            let (material, piece) = item.id.strip_prefix("minecraft:")?.rsplit_once('_')?;
+            if piece != PIECES[slot].0 {
+                return None;
+            }
+            match material {
+                "netherite" => Some(6),
+                "turtle" if slot == 3 => Some(7),
+                _ => MATERIALS
+                    .iter()
+                    .position(|m| m.0 == material)
+                    .map(|tier| tier as u8),
+            }
+        })
+    }
+
+    pub(crate) fn armor_stats(&self) -> ArmorStats {
+        let mut result = ArmorStats::default();
+        for (slot, tier) in self.armor_tiers().into_iter().enumerate() {
+            let Some(tier) = tier else { continue };
+            let (defense, toughness, resistance) = match tier {
+                7 => (2, 0., 0.),                     // turtle shell
+                6 => (MATERIALS[5].2[slot], 3., 0.1), // netherite
+                _ => (
+                    MATERIALS[tier as usize].2[slot],
+                    if tier == 5 { 2. } else { 0. },
+                    0.,
+                ),
+            };
+            result.armor += i32::from(defense);
+            result.toughness += toughness;
+            result.knockback_resistance += resistance;
+            result.modifiers[slot] = Some([
+                f64::from(defense),
+                f64::from(toughness),
+                f64::from(resistance),
+            ]);
+        }
+        result
+    }
+
     pub(crate) fn arm_horseman(&mut self) {
         if self.kind == Kind::Skeleton {
             self.gear.pieces[3].get_or_insert(4);
@@ -214,20 +265,6 @@ impl Gear {
 
     pub(crate) fn tiers(self) -> [Option<u8>; 4] {
         self.pieces
-    }
-
-    pub(crate) fn stats(self) -> ArmorStats {
-        let mut result = ArmorStats::default();
-        for (slot, tier) in self.pieces.into_iter().enumerate() {
-            if let Some(tier) = tier {
-                let defense = MATERIALS[tier as usize].2[slot];
-                let toughness = if tier == 5 { 2. } else { 0. };
-                result.armor += i32::from(defense);
-                result.toughness += toughness;
-                result.modifiers[slot] = Some([f64::from(defense), f64::from(toughness), 0.]);
-            }
-        }
-        result
     }
 
     pub(super) fn leather_boots(self) -> bool {
@@ -366,10 +403,27 @@ impl Mob {
         Ok(())
     }
 
+    pub(super) fn drop_overrides(
+        &self,
+        rng: &mut impl RandomSource,
+        credit: super::LootCredit,
+        drops: &mut Vec<Item>,
+    ) {
+        if let Some(equipment) = self.plugin_equipment.as_deref() {
+            for item in equipment.iter().flatten().flatten() {
+                if item.enchantment("minecraft:vanishing_curse") == 0
+                    && rng.next_float() < credit.equipment_chance()
+                {
+                    drops.push(item.clone());
+                }
+            }
+        }
+    }
+
     pub(super) fn gear_loot(
         &self,
         rng: &mut impl RandomSource,
-        looting: u8,
+        credit: super::LootCredit,
         drops: &mut Vec<Item>,
     ) -> io::Result<i32> {
         let mut roll = |mut item: Item, max: i32, locked: bool| -> io::Result<()> {
@@ -378,14 +432,16 @@ impl Mob {
                 // still receives the occupied-slot experience bonus.
                 return Ok(());
             }
-            if rng.next_float() < 0.085 + f32::from(looting) * 0.01 {
+            if rng.next_float() < credit.equipment_chance() {
                 let upper = rng.next_bounded(max - 3);
                 item.set_damage((max - rng.next_bounded(1 + upper)) as u32)?;
                 drops.push(item);
             }
             Ok(())
         };
-        if let Some(item) = self.main_hand() {
+        if self.plugin_equipment_slot(0).is_none()
+            && let Some(item) = self.main_hand()
+        {
             let nether_weapon = match item.id.as_str() {
                 "minecraft:crossbow" => Some(465),
                 "minecraft:golden_axe" | "minecraft:golden_spear" | "minecraft:golden_sword" => {
@@ -408,7 +464,9 @@ impl Mob {
             )?;
         }
         for (slot, tier) in self.gear.pieces.into_iter().enumerate() {
-            if let Some(tier) = tier {
+            if self.plugin_equipment_slot(slot + 2).is_none()
+                && let Some(tier) = tier
+            {
                 roll(
                     self.gear.piece(slot).expect("occupied armor slot"),
                     i32::from(durability(tier, slot)),

@@ -506,7 +506,7 @@ impl Simulation {
                 }
                 let mut target = target.clone();
                 let sequence = target.damage_sequence;
-                if target.command_damage(hit.amount, hit.kind, None, None) {
+                if target.command_damage(&self.registry, hit.amount, hit.kind, None, None) {
                     impacts.push(Impact {
                         pos,
                         index,
@@ -595,7 +595,13 @@ fn absorbs_one_swallowable_block_and_emits_hot_damage() -> io::Result<()> {
     assert!(rules.contact(1).is_none());
     let hit = rules.contact(2).unwrap();
     let mut cow = Mob::new(2, Kind::Cow, Default::default(), false)?;
-    assert!(cow.command_damage(hit.amount, hit.kind, None, None));
+    assert!(cow.command_damage(
+        &crate::registry::terrain_registry(&[]),
+        hit.amount,
+        hit.kind,
+        None,
+        None
+    ));
     assert_eq!(cow.damage_type, "minecraft:sulfur_cube_hot");
     Ok(())
 }
@@ -642,8 +648,14 @@ fn valid_ground_accepts_only_open_sulfur_cave_columns() -> io::Result<()> {
         16,
         &[(1, BlockState::new("minecraft:stone"))],
         "minecraft:sulfur_caves",
-    ).unwrap();
-    assert!(super::population::valid_ground(&open, &registry, species, [8, 1, 8])?);
+    )
+    .unwrap();
+    assert!(super::population::valid_ground(
+        &open,
+        &registry,
+        species,
+        [8, 1, 8]
+    )?);
 
     // A solid block at the head cell (y=2) obstructs the cube.
     let blocked = ChunkData::new_flat(
@@ -656,8 +668,14 @@ fn valid_ground_accepts_only_open_sulfur_cave_columns() -> io::Result<()> {
             (1, BlockState::new("minecraft:stone")),
         ],
         "minecraft:sulfur_caves",
-    ).unwrap();
-    assert!(!super::population::valid_ground(&blocked, &registry, species, [8, 1, 8])?);
+    )
+    .unwrap();
+    assert!(!super::population::valid_ground(
+        &blocked,
+        &registry,
+        species,
+        [8, 1, 8]
+    )?);
 
     // Lava floor is not a valid standing surface for a sulfur cube.
     let flooded = ChunkData::new_flat(
@@ -666,7 +684,13 @@ fn valid_ground_accepts_only_open_sulfur_cave_columns() -> io::Result<()> {
         16,
         &[(1, BlockState::new("minecraft:lava"))],
         "minecraft:sulfur_caves",
-    ).unwrap();
-    assert!(!super::population::valid_ground(&flooded, &registry, species, [8, 1, 8])?);
+    )
+    .unwrap();
+    assert!(!super::population::valid_ground(
+        &flooded,
+        &registry,
+        species,
+        [8, 1, 8]
+    )?);
     Ok(())
 }

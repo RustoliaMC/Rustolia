@@ -106,7 +106,7 @@ impl Modifiers {
             ),
             health_boost: mob.effects.level(Effect::HealthBoost),
             covered: mob.brain.covered,
-            armor: mob.gear.tiers(),
+            armor: mob.armor_tiers(),
             body_defense: if mob.wolf.armor.is_some() {
                 11
             } else {
@@ -206,8 +206,7 @@ impl Modifiers {
         }
         let zombie = matches!(mob.kind, Kind::Zombie | Kind::Drowned | Kind::Husk);
         if self.armor != old.armor {
-            mob.gear
-                .stats()
+            mob.armor_stats()
                 .write_with_base(&mut body, registry, if zombie { 2. } else { 0. })?;
             body[count] += 2;
         } else if pair && zombie {

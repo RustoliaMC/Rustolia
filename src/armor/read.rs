@@ -1,4 +1,4 @@
-use super::{Armor, DamageType, MODIFIER_IDS, Piece};
+use super::{Armor, MODIFIER_IDS, Piece};
 use crate::protocol::invalid;
 use crate::registry::RegistrySnapshot;
 use serde::Deserialize;
@@ -22,20 +22,9 @@ struct Raw {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Source {
     name: String,
-    bypass: bool,
-    helmet: bool,
     exhaustion: f32,
-    bypass_effects: bool,
-    bypass_enchantments: bool,
-    bypass_invulnerability: bool,
-    fire: bool,
-    fall: bool,
-    explosion: bool,
-    projectile: bool,
-    burn_from_stepping: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,29 +67,16 @@ impl Armor {
             || raw.protocol != registry.protocol_version()
             || raw.data_version != registry.data_version()
             || raw.base != [0.; 3]
-            || raw.causes.len() != damage.len()
-            || damage.len() > 64
+            || raw.causes.len() > damage.len()
+            || raw.causes.len() > 64
         {
             return Err(invalid("incompatible armor metadata"));
         }
-        let mut sources = Vec::with_capacity(damage.len());
+        let source_count = raw.causes.len();
         for (cause, name) in raw.causes.into_iter().zip(damage) {
             if cause.name != *name || !(0.0..=40.0).contains(&cause.exhaustion) {
                 return Err(invalid("invalid damage type metadata"));
             }
-            sources.push(DamageType {
-                bypass: cause.bypass,
-                helmet: cause.helmet,
-                exhaustion: cause.exhaustion,
-                bypass_magic: cause.bypass_effects
-                    || cause.bypass_enchantments
-                    || cause.bypass_invulnerability,
-                burn_from_stepping: cause.burn_from_stepping && !cause.bypass_invulnerability,
-                fire: cause.fire,
-                fall: cause.fall,
-                explosion: cause.explosion,
-                projectile: cause.projectile,
-            });
         }
         let items = registry
             .entries("minecraft:item")
@@ -124,7 +100,7 @@ impl Armor {
             let slot = usize::from(entry.slot - 2);
             let mut resistant = 0u64;
             for cause in entry.resistant {
-                if cause >= sources.len() || resistant & (1 << cause) != 0 {
+                if cause >= source_count || resistant & (1 << cause) != 0 {
                     return Err(invalid("invalid damage resistance"));
                 }
                 resistant |= 1 << cause;
@@ -161,6 +137,6 @@ impl Armor {
                 return Err(invalid("incomplete armor snapshot"));
             }
         }
-        Ok(Self { pieces, sources })
+        Ok(Self { pieces })
     }
 }

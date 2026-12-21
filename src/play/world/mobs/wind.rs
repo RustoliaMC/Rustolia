@@ -302,29 +302,52 @@ impl Simulation {
             };
             let mut mob = source.clone();
             match blast {
-                BlastSource::Pillar | BlastSource::Plugin { .. } => mob.hurt_pillar(damage),
-                BlastSource::Block { .. } => mob.hurt_anchor(damage),
-                BlastSource::Creeper { entity, .. } => mob.hurt_creeper_blast(damage, entity),
+                BlastSource::Pillar | BlastSource::Plugin { .. } => {
+                    mob.hurt_pillar(&self.registry, damage)
+                }
+                BlastSource::Block { .. } => mob.hurt_anchor(&self.registry, damage),
+                BlastSource::Creeper { entity, .. } => {
+                    mob.hurt_creeper_blast(&self.registry, damage, entity)
+                }
                 BlastSource::Fireball { shot, .. } => {
                     if mob.kind == Kind::Wither
                         && (shot.spawn || shot.wither.is_some() && shot.owner > 0)
                     {
                         return;
                     }
-                    mob.hurt_crystal(damage, shot.id, shot.owner);
-                    if shot.player()
-                        && (mob.damage_sequence != source.damage_sequence
-                            || mob.health < source.health)
-                    {
-                        mob.kill_credit = Some((shot.shooter, 100));
+                    if mob.hurt_crystal(&self.registry, damage, shot.id, shot.owner) {
+                        mob.record_direct(
+                            shot.id,
+                            if shot.wither.is_some() {
+                                "minecraft:wither_skull"
+                            } else {
+                                "minecraft:fireball"
+                            },
+                            shot.pose.pos,
+                        );
+                        if shot.player() {
+                            mob.credit_player_hit(shot.shooter);
+                        }
                     }
                 }
-                BlastSource::Tnt { source, .. } => {
-                    mob.hurt_crystal(damage, source.id, source.player)
+                BlastSource::Tnt { source, owner, .. } => {
+                    if mob.hurt_crystal(&self.registry, damage, source.id, source.player) {
+                        mob.record_direct(source.id, "minecraft:tnt", source.pose.pos);
+                        if let Some(uuid) = owner {
+                            mob.credit_player_hit(uuid);
+                        }
+                    }
                 }
                 BlastSource::Crystal {
                     entity, attacker, ..
-                } => mob.hurt_crystal(damage, entity, attacker),
+                } => {
+                    if mob.hurt_crystal(&self.registry, damage, entity, attacker) {
+                        mob.record_direct(entity, "minecraft:end_crystal", gust.center);
+                        if let Some(uuid) = self.players.plugin_player_uuid(attacker) {
+                            mob.credit_player_hit(uuid);
+                        }
+                    }
+                }
             }
             // Immunity to a weaker, repeated hit is not a damage-event veto.
             if mob.kind != Kind::Shulker {
@@ -384,22 +407,14 @@ impl Simulation {
         decorations.publish(self, chunks, ground);
         let mut roses = Vec::new();
         let mut skull = None;
-        self.publish_area_deaths(
-            chunks,
-            ground,
-            impacts,
-            matches!(blast, BlastSource::Crystal { attacker, .. } if attacker > 0)
-                || matches!(blast, BlastSource::Fireball { shot, .. } if shot.player())
-                || matches!(blast, BlastSource::Tnt { source, .. } if source.player > 0),
-            |victim| {
-                if let Some(item) = skulls.take(victim.kind) {
-                    skull = Some((victim.pose.pos, item));
-                }
-                if blast.wither() {
-                    roses.push(victim.clone());
-                }
-            },
-        )?;
+        self.publish_area_deaths(chunks, ground, impacts, |victim| {
+            if let Some(item) = skulls.take(victim.kind) {
+                skull = Some((victim.pose.pos, item));
+            }
+            if blast.wither() {
+                roses.push(victim.clone());
+            }
+        })?;
         if let Some((pos, item)) = skull {
             let drops = ground.prepare(
                 chunks,

@@ -165,13 +165,21 @@ impl Simulation {
             && (spit || mob.kind == Kind::Blaze)
         {
             let accepted = if spit {
-                mob.projectile_contact(1., shot.id, attacker, impulse, "minecraft:spit")
+                mob.projectile_contact(
+                    &self.registry,
+                    1.,
+                    shot.id,
+                    attacker,
+                    impulse,
+                    "minecraft:spit",
+                )
             } else {
-                mob.thrown_damage(3., shot.id, attacker, impulse)
+                mob.thrown_damage(&self.registry, 3., shot.id, attacker, impulse)
             };
             if !accepted {
                 return Ok(());
             }
+            mob.record_direct(shot.id, shot.kind.id(), shot.pose.pos);
             if let Some(uuid) = shooter {
                 mob.kill_credit = Some((uuid, 100));
             }
@@ -186,15 +194,14 @@ impl Simulation {
                     mob,
                     sequence,
                 }],
-                shooter.is_some(),
             )?;
             if killed
                 && let Some(uuid) = shooter
-                && let Some((name, _)) = self.players.kill_gear(shot.owner, uuid)
+                && let Some(name) = self.players.shooter_name(shot.owner, uuid)
             {
                 self.clock.score_mob_kill(&name);
             }
-        } else if mob.hurt_thrown(shot.id, attacker, impulse) {
+        } else if mob.hurt_thrown(&self.registry, shot.id, attacker, impulse) {
             // A zero hit cannot produce a death or require a ground store.
             self.commit_impacts(
                 chunks,
@@ -297,13 +304,13 @@ fn thrown_hits_react_across_a_chunk_edge_without_losing_health() -> io::Result<(
         );
         // A stronger hit can follow immediately, preserving the paired
         // damage event, until the next full hit replaces the source.
-        assert!(cow.hurt(1., [0.; 2], Some(owner)));
+        assert!(cow.hurt(&sim.registry, 1., [0.; 2], Some(owner)));
         assert_eq!(cow.health, health - 1.);
         assert_eq!(cow.damage_projectile, Some(77));
         for _ in 0..10 {
             cow.advance_damage();
         }
-        assert!(cow.hurt(1., [0.; 2], Some(owner)));
+        assert!(cow.hurt(&sim.registry, 1., [0.; 2], Some(owner)));
         assert_eq!(cow.damage_projectile, None);
         Ok(())
     })??;

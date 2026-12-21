@@ -8,7 +8,7 @@ impl Mob {
             .max_health(self.base_health(), &self.effects)
     }
 
-    pub fn tick_effects(&mut self) {
+    pub fn tick_effects(&mut self, registry: &crate::registry::RegistrySnapshot) {
         if self.effects.is_empty() {
             return;
         }
@@ -30,13 +30,13 @@ impl Mob {
                     self.health = (self.health + amount as f32).min(max);
                 }
                 Event::MagicDamage(amount) => {
-                    self.hazard(amount as f32, "minecraft:magic");
+                    self.hazard(registry, amount as f32, "minecraft:magic");
                 }
                 Event::Poison if self.health > 1. => {
-                    self.hazard(1., "minecraft:magic");
+                    self.hazard(registry, 1., "minecraft:magic");
                 }
                 Event::Wither => {
-                    self.hazard(1., "minecraft:wither");
+                    self.hazard(registry, 1., "minecraft:wither");
                 }
                 _ => {}
             }
@@ -68,7 +68,7 @@ mod tests {
         for _ in 0..ticks {
             mob.ticks += 1;
             mob.advance_damage();
-            mob.tick_effects();
+            mob.tick_effects(&crate::registry::terrain_registry(&[]));
         }
     }
 
@@ -97,13 +97,21 @@ mod tests {
         apply(&mut mob, "fire_resistance", 40, 0);
         apply(&mut mob, "resistance", 40, 1);
         apply(&mut mob, "absorption", 40, 0);
-        assert!(!mob.hazard(4., "minecraft:lava"));
-        assert!(mob.hurt(5., [0.; 2], None));
+        assert!(!mob.hazard(
+            &crate::registry::terrain_registry(&[]),
+            4.,
+            "minecraft:lava"
+        ));
+        assert!(mob.hurt(&crate::registry::terrain_registry(&[]), 5., [0.; 2], None));
         assert_eq!(mob.effects.absorption(), 1.);
         assert_eq!(mob.health, mob.kind.max_health());
         tick(&mut mob, 40);
         assert!(mob.effects.is_empty());
-        assert!(mob.hazard(4., "minecraft:lava"));
+        assert!(mob.hazard(
+            &crate::registry::terrain_registry(&[]),
+            4.,
+            "minecraft:lava"
+        ));
         assert_eq!(mob.health, mob.kind.max_health() - 4.);
     }
 

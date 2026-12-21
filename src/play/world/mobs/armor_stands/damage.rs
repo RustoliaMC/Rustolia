@@ -417,7 +417,6 @@ impl Simulation {
         target: crate::commands::data::Candidate,
         hit: &crate::play::game::command::mailbox::harm::Hit,
     ) -> io::Result<Option<bool>> {
-        use crate::armor::tags;
         let Some(ground) = ground else {
             return Ok(None);
         };
@@ -440,8 +439,16 @@ impl Simulation {
         let mut drops = Vec::new();
         let pos = stand.pose.pos.map(|x| x.floor() as i32);
         let cause = match hit.kind {
-            _ if tags::bypasses_invulnerability(hit.kind) => Some(StandCause::Void),
-            _ if tags::is_explosion(hit.kind) => Some(StandCause::Explosion),
+            _ if crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                .has("minecraft:bypasses_invulnerability") =>
+            {
+                Some(StandCause::Void)
+            }
+            _ if crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                .has("minecraft:is_explosion") =>
+            {
+                Some(StandCause::Explosion)
+            }
             "minecraft:in_fire" => Some(StandCause::Fire(pos)),
             "minecraft:campfire" => Some(StandCause::Campfire(pos)),
             "minecraft:on_fire" => Some(StandCause::Burning),
@@ -461,8 +468,12 @@ impl Simulation {
             if !stand.event(chunks, self, &actor, Change::Damage(hit.amount)) {
                 return Ok(Some(false));
             }
-            let always = tags::always_kills_armor_stands(hit.kind);
-            if !always && !tags::is_player_attack(hit.kind) {
+            let always = crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                .has("minecraft:always_kills_armor_stands");
+            if !always
+                && !crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                    .has("minecraft:is_player_attack")
+            {
                 return Ok(Some(false));
             }
             let now = self.clock.game_time();

@@ -1481,17 +1481,40 @@ impl PlayerEntities {
         })
     }
 
-    pub(super) fn kill_gear(&self, id: i32, uuid: [u8; 16]) -> Option<(String, u8)> {
+    /// Read the staged selected hand, including changes not yet flushed to
+    /// tracking peers. Drop the roster lock before taking the staging lock.
+    pub(super) fn loot_player(&self, uuid: [u8; 16]) -> Option<crate::mobs::LootPlayer> {
+        let (id, attributes, staged) = {
+            let players = self.peers.upgrade()?;
+            let peers = players.lock().unwrap();
+            let (&id, peer) = peers.iter().find(|(_, p)| p.profile.id == uuid)?;
+            if peer.quitting || peer.kick.get().is_some() {
+                return None;
+            }
+            (id, peer.attribute_values.clone(), peer.staged.upgrade()?)
+        };
+        let staged = staged.lock().unwrap();
+        let current = staged.as_ref()?.in_view(self)?;
+        let luck = attributes.value(
+            crate::attributes::Key::Luck,
+            &current.metadata.attributes.luck.native(),
+        );
+        Some(crate::mobs::LootPlayer {
+            id,
+            pos: current.pose.pos,
+            equipment: current.equipment.clone(),
+            luck: luck as f32,
+        })
+    }
+
+    pub(super) fn shooter_name(&self, id: i32, uuid: [u8; 16]) -> Option<String> {
         let players = self.peers.upgrade()?;
         let peers = players.lock().unwrap();
         let peer = self.peer(&peers, id)?;
         if peer.profile.id != uuid || peer.quitting {
             return None;
         }
-        let looting = peer.equipment[0]
-            .as_ref()
-            .map_or(0, |item| item.enchantment("looting"));
-        Some((peer.profile.name.clone(), looting))
+        Some(peer.profile.name.clone())
     }
 
     pub(super) fn mob_target_name(&self, id: i32) -> Option<String> {

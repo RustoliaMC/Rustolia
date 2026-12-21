@@ -316,7 +316,7 @@ fn combine(all: bool, mut terms: impl Iterator<Item = bool>) -> bool {
     }
 }
 
-pub(super) fn killer_enchantment(params: &LootParams<'_>, name: &str) -> i32 {
+pub(crate) fn killer_enchantment(params: &LootParams<'_>, name: &str) -> i32 {
     use crate::predicates::entity::EquipmentSlot::*;
     params
         .entity(EntityTarget::Attacker)
@@ -325,6 +325,9 @@ pub(super) fn killer_enchantment(params: &LootParams<'_>, name: &str) -> i32 {
             [Mainhand, Offhand, Head, Chest, Legs, Feet, Body]
                 .into_iter()
                 .filter(|slot| {
+                    if name == "minecraft:looting" {
+                        return matches!(slot, Mainhand);
+                    }
                     params
                         .registry
                         .enchantments

@@ -105,7 +105,7 @@ impl Simulation {
             let push = self.sonic_beam(hit.pose.pos, victim.eyes());
             let [x, _, z] = victim.pose.pos;
             let prior = victim.damage_sequence;
-            if !victim.hurt_sonic_boom(hit.source, |m| {
+            if !victim.hurt_sonic_boom(&self.registry, hit.source, |m| {
                 sweep::push(m, [x - hit.pose.pos[0], z - hit.pose.pos[2]])
             }) {
                 continue;

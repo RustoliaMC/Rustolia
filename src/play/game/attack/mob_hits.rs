@@ -50,7 +50,16 @@ impl World {
             }
             let creative = mob.invulnerable && sim.creative_damage(hit.player);
             let hurt = damage > 0.
-                && mob.hurt_by_weapon(damage, kb, hit.player, cause, breach, fire_aspect, creative);
+                && mob.hurt_by_weapon(
+                    &sim.registry,
+                    damage,
+                    kb,
+                    hit.player,
+                    cause,
+                    breach,
+                    fire_aspect,
+                    creative,
+                );
             let result = HitOutcome {
                 keep_charge: false,
                 hurt,

@@ -158,7 +158,17 @@ fn infested_silverfish_motion_and_storage() -> io::Result<()> {
         (Kind::Silverfish, 8., 0.25)
     );
     let mut rng = crate::random::XoroshiroRandomSource::new(42);
-    assert_eq!(loaded.death_drops(&mut rng, true)?, (vec![], 5));
+    assert_eq!(
+        loaded.death_drops(
+            &mut rng,
+            crate::mobs::LootCredit {
+                player_kill: true,
+                ..Default::default()
+            },
+            None
+        )?,
+        (vec![], 5)
+    );
     Ok(())
 }
 
@@ -180,11 +190,17 @@ fn infest(mob: &mut Mob) -> io::Result<()> {
 fn infested_mob_counts_accepted_hits_only() -> io::Result<()> {
     let mut mob = Mob::new(1, Kind::Cow, EntityPose::default(), false)?;
     infest(&mut mob)?;
-    assert!(mob.hurt_thrown(2, None, [0.; 2]));
-    assert!(!mob.hurt_thrown(3, None, [0.; 2]));
-    assert!(mob.hurt_magic(1., 4, None, |_| unreachable!()));
-    assert!(mob.hurt_void());
-    assert!(!mob.hurt_void());
+    assert!(mob.hurt_thrown(&crate::registry::terrain_registry(&[]), 2, None, [0.; 2]));
+    assert!(!mob.hurt_thrown(&crate::registry::terrain_registry(&[]), 3, None, [0.; 2]));
+    assert!(mob.hurt_magic(
+        &crate::registry::terrain_registry(&[]),
+        1.,
+        4,
+        None,
+        |_| unreachable!()
+    ));
+    assert!(mob.hurt_void(&crate::registry::terrain_registry(&[])));
+    assert!(!mob.hurt_void(&crate::registry::terrain_registry(&[])));
     assert_eq!((mob.damage_sequence, mob.brain.infested_hits), (1, 3));
     Ok(())
 }

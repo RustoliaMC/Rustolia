@@ -1267,13 +1267,31 @@ fn young_farm_animals_change_bounds_eyes_and_death_rewards() {
         assert_eq!(mob.body([0.; 3]).max[1], f64::from(height));
         assert_eq!(mob.eye_height(), f64::from(eyes));
         assert_eq!(mob.fluid_jump_threshold() == 0., kind == Kind::Chicken);
-        let (items, xp) = mob.death_drops(&mut random, true).unwrap();
+        let (items, xp) = mob
+            .death_drops(
+                &mut random,
+                crate::mobs::LootCredit {
+                    player_kill: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
         assert!(items.is_empty());
         assert_eq!(xp, 0);
 
         mob.age = 0;
         assert_eq!(mob.body([0.; 3]), kind.body([0.; 3]));
-        let (items, xp) = mob.death_drops(&mut random, true).unwrap();
+        let (items, xp) = mob
+            .death_drops(
+                &mut random,
+                crate::mobs::LootCredit {
+                    player_kill: true,
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
         assert!(!items.is_empty());
         assert!((1..=3).contains(&xp));
     }

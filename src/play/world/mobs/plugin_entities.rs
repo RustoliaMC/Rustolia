@@ -917,18 +917,22 @@ impl WorldAccess {
         self.with_plugin_mob(id, |sim, chunks, mut impact| {
             let mob = &mut impact.mob;
             if let Some((source, player)) = damage {
-                mob.health = (f64::from(mob.health) - value).max(0.) as f32;
-                mob.damage_sequence = mob.damage_sequence.wrapping_add(1);
-                mob.hurt_ticks = 10;
-                mob.attacker = (source > 0).then_some(source);
-                mob.damage_projectile = None;
-                mob.damage_type = if player.is_some() {
+                let cause = if player.is_some() {
                     "minecraft:player_attack"
                 } else if source > 0 {
                     "minecraft:mob_attack"
                 } else {
                     "minecraft:generic"
                 };
+                if !mob.command_damage(
+                    &sim.registry,
+                    value as f32,
+                    cause,
+                    None,
+                    (source > 0).then_some(source),
+                ) {
+                    return Ok(());
+                }
                 if let Some(player) = player {
                     mob.credit_player_hit(player);
                 }
@@ -938,6 +942,7 @@ impl WorldAccess {
                 }
                 mob.health = value as f32;
                 if mob.health <= 0. {
+                    mob.direct_hit = None;
                     mob.damage_type = "minecraft:generic";
                     mob.attacker = None;
                     mob.damage_projectile = None;
@@ -953,7 +958,7 @@ impl WorldAccess {
                     .as_ref()
                     .and_then(|ground| ground.get())
                     .ok_or(Unavailable)?;
-                sim.loot(chunks, ground, std::iter::once(mob), true)
+                sim.loot(chunks, ground, std::iter::once(mob))
                     .map_err(|_| Unavailable)?;
                 Some(guard)
             } else {

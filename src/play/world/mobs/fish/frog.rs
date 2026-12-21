@@ -288,7 +288,7 @@ impl Schools<'_> {
             }
             let previous = target.damage_sequence;
             let push = sweep::push(target, [-d[0], -d[2]]);
-            if target.hurt_by_mob(10., push, id) {
+            if target.hurt_by_mob(&self.sim.registry, 10., push, id) {
                 self.sim
                     .hurt_effects(chunks, target, previous, silverfish)?;
                 if target.health <= 0. {

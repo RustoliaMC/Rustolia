@@ -39,14 +39,15 @@ fn aim(target: Target) -> Point {
 }
 
 impl Mob {
-    pub(super) fn wither_damage(&mut self, cause: &str) -> bool {
+    pub(super) fn wither_damage(&mut self, registry: &RegistrySnapshot, cause: &str) -> bool {
+        let tags = crate::armor::tags::DamageTags::new(registry, cause);
         let powered = self.health <= self.max_health() * 0.5;
         let Some(state) = self.wither.as_mut() else {
             return true;
         };
-        if cause == "minecraft:drown"
+        if tags.has("minecraft:wither_immune_to")
             || cause == "minecraft:wither_skull"
-            || state.invulnerable > 0 && !crate::armor::tags::bypasses_invulnerability(cause)
+            || state.invulnerable > 0 && !tags.has("minecraft:bypasses_invulnerability")
             || powered
                 && matches!(
                     cause,
@@ -293,7 +294,7 @@ fn wither_shield_flight_and_skull_volley() -> std::io::Result<()> {
         )
     };
     boss.wither.as_mut().unwrap().invulnerable = 10;
-    assert!(!boss.wither_damage("minecraft:mob_attack"));
+    assert!(!boss.wither_damage(&registry, "minecraft:mob_attack"));
     assert!(fire(&mut boss).is_empty());
     assert_eq!(boss.wither.as_ref().unwrap().data(), [0, 0, 0, 10]);
     boss.health = boss.max_health() / 2.;
@@ -301,13 +302,13 @@ fn wither_shield_flight_and_skull_volley() -> std::io::Result<()> {
     state.invulnerable = 0;
     state.heads = [2, 2, 0];
     state.idle[1] = 16;
-    assert!(!boss.wither_damage("minecraft:arrow"));
+    assert!(!boss.wither_damage(&registry, "minecraft:arrow"));
     let shots = fire(&mut boss);
     assert_eq!(
         shots.iter().map(|(_, blue)| *blue).collect::<Vec<_>>(),
         [false, true]
     );
     assert!(boss.pose.motion[0] > 0. && boss.pose.motion[1] > 0.);
-    assert!(boss.wither_damage("minecraft:mob_attack"));
+    assert!(boss.wither_damage(&registry, "minecraft:mob_attack"));
     Ok(())
 }

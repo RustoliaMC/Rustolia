@@ -539,6 +539,7 @@ impl Simulation {
         let [x, _, z] = shot.pose.motion;
         let creative = mob.invulnerable && hit.player && self.creative_damage(hit.owner);
         let accepted = mob.hurt_arrow(
+            &self.registry,
             damage,
             (hit.owner > 0).then_some(hit.owner),
             shot.id,
@@ -547,11 +548,15 @@ impl Simulation {
             |mob| sweep::push(mob, [x, z]),
         );
         if accepted {
+            mob.record_direct(shot.id, shot.kind.id(), shot.pose.pos);
             let strike_at = mob.pose.pos;
             if hit.burning && !trident {
                 mob.ignite(100);
             }
-            if hit.knockback > 0 {
+            if hit.knockback > 0
+                && !crate::armor::tags::DamageTags::new(&self.registry, cause)
+                    .has("minecraft:no_knockback")
+            {
                 let length = x.hypot(z);
                 if length.is_finite() && length >= 1e-5 {
                     let force = f64::from(hit.knockback) * 0.6 * mob.knockback_scale();
@@ -593,7 +598,6 @@ impl Simulation {
                     mob,
                     sequence,
                 }],
-                credited,
                 |pet| {
                     killed = true;
                     if pet.pet_owner().is_some() {
@@ -609,7 +613,7 @@ impl Simulation {
             )?;
             if killed
                 && credited
-                && let Some((name, _)) = self.players.kill_gear(hit.owner, shooter)
+                && let Some(name) = self.players.shooter_name(hit.owner, shooter)
             {
                 self.clock.score_mob_kill(&name);
             }

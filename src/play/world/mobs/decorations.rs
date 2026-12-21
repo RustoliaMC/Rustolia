@@ -307,7 +307,8 @@ impl Simulation {
         let fixed = d.fixed();
         if fixed
             && !hit.kill
-            && !crate::armor::tags::bypasses_invulnerability(hit.kind)
+            && !crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+                .has("minecraft:bypasses_invulnerability")
             && !(player > 0
                 && self
                     .players
@@ -316,7 +317,8 @@ impl Simulation {
         {
             return Ok(Some(false));
         }
-        let blast = crate::armor::tags::is_explosion(hit.kind);
+        let blast = crate::armor::tags::DamageTags::new(&self.registry, hit.kind)
+            .has("minecraft:is_explosion");
         let keep = info.displayed.is_some() && !fixed && !blast && !hit.kill;
         if !keep
             && !self.clock.rules().mob_griefing

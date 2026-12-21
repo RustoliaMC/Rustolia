@@ -325,7 +325,7 @@ impl Pack<'_> {
                     let prior = victim.damage_sequence;
                     let [x, _, z] = victim.pose.pos;
                     let push = sweep::push(victim, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
-                    if victim.hurt_by_mob(hit.damage, push, hit.source) {
+                    if victim.hurt_by_mob(&self.sim.registry, hit.damage, push, hit.source) {
                         self.sim
                             .hurt_effects(self.chunks, victim, prior, silverfish)?;
                         if victim.health <= 0. {

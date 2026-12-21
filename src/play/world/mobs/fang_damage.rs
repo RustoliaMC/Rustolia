@@ -52,14 +52,15 @@ impl Simulation {
                     return;
                 }
                 let [x, _, z] = caster.pose.pos;
-                mob.hurt_magic(6., fang.id, Some(caster.id), |m| {
+                mob.hurt_magic(&self.registry, 6., fang.id, Some(caster.id), |m| {
                     let [mx, _, mz] = m.pose.pos;
                     sweep::push(m, [x - mx, z - mz]).map(|v| -v)
                 })
             } else {
-                mob.hurt_unowned_fangs(fang.id)
+                mob.hurt_unowned_fangs(&self.registry, fang.id)
             };
             if accepted {
+                mob.record_direct(fang.id, "minecraft:evoker_fangs", fang.pose.pos);
                 impacts.push(Impact {
                     pos,
                     index,
@@ -68,7 +69,7 @@ impl Simulation {
                 });
             }
         });
-        self.publish_area_impacts(chunks, ground, impacts, false)?;
+        self.publish_area_impacts(chunks, ground, impacts)?;
         for player in self.players.mob_targets() {
             if !player.vulnerable
                 || !bounds.intersects_entity(&player.body)

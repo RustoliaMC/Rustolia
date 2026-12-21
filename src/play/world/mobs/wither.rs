@@ -216,7 +216,7 @@ impl Simulation {
                 });
             }
         });
-        self.publish_area_impacts(chunks, ground, impacts, false)
+        self.publish_area_impacts(chunks, ground, impacts)
     }
 }
 

@@ -112,8 +112,28 @@ fn pearl_endermite_lifetime_pauses_and_round_trips() -> io::Result<()> {
     let mut mite = Mob::new(1, Kind::Endermite, EntityPose::default(), false)?;
     assert_eq!((mite.health, mite.kind.speed()), (8., 0.25));
     let mut rng = crate::random::XoroshiroRandomSource::new(42);
-    assert_eq!(mite.death_drops(&mut rng, true)?, (vec![], 3));
-    assert_eq!(mite.death_drops(&mut rng, false)?, (vec![], 0));
+    assert_eq!(
+        mite.death_drops(
+            &mut rng,
+            crate::mobs::LootCredit {
+                player_kill: true,
+                ..Default::default()
+            },
+            None
+        )?,
+        (vec![], 3)
+    );
+    assert_eq!(
+        mite.death_drops(
+            &mut rng,
+            crate::mobs::LootCredit {
+                player_kill: false,
+                ..Default::default()
+            },
+            None
+        )?,
+        (vec![], 0)
+    );
     for _ in 0..2399 {
         assert!(!mite.endermite_expired());
     }

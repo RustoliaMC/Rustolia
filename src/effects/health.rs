@@ -90,10 +90,10 @@ mod tests {
         cow.health = cow.max_health();
         let mut cow = Mob::load(2, &cow.save())?;
         assert_eq!(cow.health, 22.);
-        cow.tick_effects();
+        cow.tick_effects(&crate::registry::terrain_registry(&[]));
         assert_eq!(cow.health, 14.);
-        cow.tick_effects();
-        cow.tick_effects();
+        cow.tick_effects(&crate::registry::terrain_registry(&[]));
+        cow.tick_effects(&crate::registry::terrain_registry(&[]));
         assert_eq!(cow.health, 10.);
         Ok(())
     }

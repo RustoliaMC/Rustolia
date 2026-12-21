@@ -55,14 +55,14 @@ impl Bee {
 impl Mob {
     /// Bee.customServerAiStep, including its additional drowning source
     /// and randomized countdown after the single successful sting.
-    pub(crate) fn tick_bee(&mut self, water: bool) {
+    pub(crate) fn tick_bee(&mut self, registry: &crate::registry::RegistrySnapshot, water: bool) {
         self.bee.submerged = if water {
             self.bee.submerged.saturating_add(1)
         } else {
             0
         };
         if self.bee.submerged > 20 {
-            self.hurt_water();
+            self.hurt_water(registry);
         }
         if self.bee.stung {
             self.bee.since_sting = self.bee.since_sting.saturating_add(1);
@@ -71,7 +71,7 @@ impl Mob {
                 let die = rng.next_bounded((1200 - i32::from(self.bee.since_sting)).max(1)) == 0;
                 self.brain.random = rng.state().seed;
                 if die {
-                    self.hazard(self.health, "minecraft:generic");
+                    self.hazard(registry, self.health, "minecraft:generic");
                 }
             }
         }

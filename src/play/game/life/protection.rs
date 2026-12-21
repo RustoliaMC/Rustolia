@@ -10,7 +10,9 @@ impl Player {
         session: &mut Session<'_>,
         cause: &str,
     ) -> io::Result<bool> {
-        if crate::armor::tags::bypasses_invulnerability(cause) {
+        if crate::armor::tags::DamageTags::new(session.registry, cause)
+            .has("minecraft:bypasses_invulnerability")
+        {
             return Ok(false);
         }
         let protection = [self.selected, 40].into_iter().find_map(|slot| {

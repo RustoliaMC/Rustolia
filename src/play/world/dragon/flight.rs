@@ -239,6 +239,7 @@ impl Dragon {
 
     fn contact_mob(
         &self,
+        registry: &crate::registry::RegistrySnapshot,
         bounds: &[Option<CollisionBox>; 4],
         source: &crate::mobs::Mob,
         damage_allowed: bool,
@@ -278,7 +279,7 @@ impl Dragon {
                 } else {
                     [dx, dz].map(|v| v / length * f64::from(0.4f32))
                 };
-                victim.hurt_by_mob(if wing { 5. } else { 10. }, push, self.id);
+                victim.hurt_by_mob(registry, if wing { 5. } else { 10. }, push, self.id);
             }
         }
         changed
@@ -302,7 +303,7 @@ impl mobs::Simulation {
         self.boss_contacts(chunks, live, ground, dragon.pose.chunk(), |source| {
             let allowed =
                 allies.is_none_or(|team| !team.players.contains(&format_uuid(source.uuid)));
-            dragon.contact_mob(&bounds, source, allowed)
+            dragon.contact_mob(&self.registry, &bounds, source, allowed)
         })
     }
 }
@@ -341,20 +342,31 @@ fn dragon_multipart_contact_pushes_and_damages_living_mobs() -> io::Result<()> {
         false,
     )?;
     cow.ticks = 20;
-    let hit = dragon.contact_mob(&bounds, &cow, true).unwrap();
+    let hit = dragon
+        .contact_mob(&crate::registry::terrain_registry(&[]), &bounds, &cow, true)
+        .unwrap();
     assert_eq!(hit.health, cow.health - 5.);
     assert_eq!(hit.attacker, Some(dragon.id));
     assert!(hit.pose.motion[0] > 0. && hit.pose.motion[1] > 0.);
     dragon.phase = 10;
-    let pushed = dragon.contact_mob(&bounds, &cow, true).unwrap();
+    let pushed = dragon
+        .contact_mob(&crate::registry::terrain_registry(&[]), &bounds, &cow, true)
+        .unwrap();
     assert_eq!(pushed.health, cow.health);
     assert_eq!(pushed.pose.motion[0], 4. / 6.);
     cow.pose.pos = [0., 0., -6.5];
-    let bitten = dragon.contact_mob(&bounds, &cow, true).unwrap();
+    let bitten = dragon
+        .contact_mob(&crate::registry::terrain_registry(&[]), &bounds, &cow, true)
+        .unwrap();
     assert_eq!(bitten.health, cow.health - 10.);
     assert!(
         dragon
-            .contact_mob(&dragon.contacts(|_| false), &cow, true)
+            .contact_mob(
+                &crate::registry::terrain_registry(&[]),
+                &dragon.contacts(|_| false),
+                &cow,
+                true
+            )
             .is_none()
     );
     Ok(())

@@ -295,7 +295,10 @@ fn zombie_drowning_countdown_matches_java_water_timer() -> io::Result<()> {
     for _ in 1..=600 {
         husk.conversion_due();
     }
-    assert_eq!((husk.affliction_time, husk.conversion_time), (600, Some(300)));
+    assert_eq!(
+        (husk.affliction_time, husk.conversion_time),
+        (600, Some(300))
+    );
     let tag = husk.save();
     assert_eq!(tag.get("InWaterTime"), Some(&Tag::Int(600)));
     assert_eq!(tag.get("DrownedConversionTime"), Some(&Tag::Int(300)));
@@ -304,7 +307,10 @@ fn zombie_drowning_countdown_matches_java_water_timer() -> io::Result<()> {
     drowned.brain.eyes_in_water = true;
     drowned.health = 0.;
     assert!(!drowned.conversion_due());
-    assert_eq!((drowned.affliction_time, drowned.conversion_time), (0, None));
+    assert_eq!(
+        (drowned.affliction_time, drowned.conversion_time),
+        (0, None)
+    );
     Ok(())
 }
 
@@ -322,7 +328,14 @@ fn converted_stray_uses_player_only_slowness_pool() -> io::Result<()> {
     for player in [false, true] {
         let mut tipped = 0;
         for _ in 0..32 {
-            let (drops, xp) = restored.death_drops(&mut random, player)?;
+            let (drops, xp) = restored.death_drops(
+                &mut random,
+                crate::mobs::LootCredit {
+                    player_kill: player,
+                    ..Default::default()
+                },
+                None,
+            )?;
             assert_eq!(xp, if player { 5 } else { 0 });
             for item in drops {
                 if item.id == "minecraft:tipped_arrow" {

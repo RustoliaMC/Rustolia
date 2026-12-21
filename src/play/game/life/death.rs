@@ -330,7 +330,10 @@ pub(super) fn message(
     player: Option<[u8; 16]>,
     credit: Option<String>,
 ) -> Component {
-    if cause == "fall" {
+    let definition = crate::armor::tags::DamageTags::new(session.registry, cause)
+        .id
+        .and_then(|id| session.registry.damage_definition(id));
+    if definition.map_or(cause == "fall", |ty| ty.fall_message) {
         return combat.fall_message(session);
     }
     let source = combat_tracker::Source::of(strike, player);
@@ -365,12 +368,30 @@ pub(super) fn message(
                 .map(|name| (name, None))
         }),
     };
-    damage_message(
-        cause,
-        Component::literal(&session.slot.name),
-        actor,
-        credit.map(Component::literal),
-    )
+    let victim = Component::literal(&session.slot.name);
+    if cause.contains(':')
+        && let Some(ty) = definition
+    {
+        let key = format!("death.attack.{}", ty.message_id);
+        if let Some(actor) = actor {
+            return attributed(
+                &key,
+                "%s was killed by %s",
+                "%s was killed by %s using %s",
+                victim,
+                actor,
+            );
+        }
+        if let Some(name) = credit {
+            return translated(
+                format!("{key}.player"),
+                "%s died because of %s",
+                [victim, Component::literal(name)],
+            );
+        }
+        return translated(key, "%s died", [victim]);
+    }
+    damage_message(cause, victim, actor, credit.map(Component::literal))
 }
 
 pub(super) fn broadcast(

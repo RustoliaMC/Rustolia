@@ -133,19 +133,10 @@ impl Location {
 
 struct Entry {
     source: Option<Source>,
-    cause: &'static str,
+    fall: bool,
     damage: f32,
     distance: f32,
     location: Option<Location>,
-}
-
-impl Entry {
-    fn fall(&self) -> bool {
-        matches!(
-            self.cause,
-            "fall" | "ender_pearl" | "stalagmite" | "out_of_world"
-        )
-    }
 }
 
 #[derive(Default)]
@@ -207,12 +198,18 @@ impl Tracker {
             self.entries.pop_front();
         }
         let location = Location::at(&session.view, self.climbing, self.water);
+        let tags = crate::armor::tags::DamageTags::new(session.registry, cause);
+        let significant = tags.has("minecraft:always_most_significant_fall");
         self.entries.push_back(Entry {
             source,
-            cause,
+            fall: significant || tags.has("minecraft:is_fall"),
             damage,
             location,
-            distance: self.landing.unwrap_or(distance as f32),
+            distance: if significant {
+                f32::MAX
+            } else {
+                self.landing.unwrap_or(distance as f32)
+            },
         });
         self.last = now;
         if source.is_some() && self.start.is_none() {
@@ -228,13 +225,8 @@ impl Tracker {
         let mut best = 0.;
         let mut alt_damage = 0.;
         for (index, entry) in self.entries.iter().enumerate() {
-            let distance = if entry.cause == "out_of_world" {
-                f32::MAX
-            } else {
-                entry.distance
-            };
-            if entry.fall() && distance > best {
-                best = distance;
+            if entry.fall && entry.distance > best {
+                best = entry.distance;
                 result = self.entries.get(index.saturating_sub(1));
             }
             if entry.location.is_some() && entry.damage > alt_damage {
@@ -257,7 +249,7 @@ impl Tracker {
         let Some(entry) = self.significant_fall() else {
             return Location::accident(last.and_then(|entry| entry.location), victim);
         };
-        if entry.fall() {
+        if entry.fall {
             return Location::accident(entry.location, victim);
         }
         let attacker = entry.source.and_then(|s| s.display(session));

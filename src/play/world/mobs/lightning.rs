@@ -379,7 +379,7 @@ impl Simulation {
                 };
             }
             let sequence = mob.damage_sequence;
-            mob.hurt_lightning();
+            mob.hurt_lightning(&self.registry);
             if mob.kind == Kind::Creeper {
                 self.creeper_power(chunks, &mut mob, bolt)?;
             }
@@ -396,7 +396,7 @@ impl Simulation {
         // The owner retains these cells through both event stages. Publish
         // indexed hits before removals, which could shift a later victim.
         let _guard = self.rewards.read().unwrap();
-        self.publish_area_impacts(chunks, ground, impacts, false)?;
+        self.publish_area_impacts(chunks, ground, impacts)?;
         if !conversions.is_empty() {
             let mut state = self.state.lock().unwrap();
             for (key, id, piglin) in conversions {

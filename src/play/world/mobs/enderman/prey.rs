@@ -176,7 +176,7 @@ impl<'a> Hunt<'a> {
             let [x, _, z] = victim.pose.pos;
             let push = sweep::push(victim, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
             let prior = victim.damage_sequence;
-            if !victim.hurt_by_mob(hit.damage, push, hit.source) {
+            if !victim.hurt_by_mob(&sim.registry, hit.damage, push, hit.source) {
                 continue;
             }
             sim.hurt_effects(chunks, victim, prior, silverfish)?;

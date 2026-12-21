@@ -181,18 +181,35 @@ impl Gear {
 }
 
 impl Mob {
-    pub(in crate::mobs) fn after_armor_protection(&self, cause: &str, damage: f32) -> f32 {
-        use crate::armor::tags;
+    pub(in crate::mobs) fn after_armor_protection(
+        &self,
+        registry: &crate::registry::RegistrySnapshot,
+        cause: &str,
+        damage: f32,
+    ) -> f32 {
+        let tags = crate::armor::tags::DamageTags::new(registry, cause);
 
-        if damage <= 0. || tags::bypasses_protection(cause) {
+        if damage <= 0. || tags.bypasses_protection() {
             return damage;
         }
         let modifiers = [
-            (tags::is_fire(cause), "minecraft:fire_protection", 2),
-            (tags::is_fall(cause), "minecraft:feather_falling", 3),
-            (tags::is_explosion(cause), "minecraft:blast_protection", 2),
             (
-                tags::is_projectile(cause),
+                tags.has("minecraft:is_fire"),
+                "minecraft:fire_protection",
+                2,
+            ),
+            (
+                tags.has("minecraft:is_fall"),
+                "minecraft:feather_falling",
+                3,
+            ),
+            (
+                tags.has("minecraft:is_explosion"),
+                "minecraft:blast_protection",
+                2,
+            ),
+            (
+                tags.has("minecraft:is_projectile"),
                 "minecraft:projectile_protection",
                 2,
             ),

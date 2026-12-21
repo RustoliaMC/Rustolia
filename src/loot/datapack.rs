@@ -1,4 +1,5 @@
 use super::*;
+mod entity;
 use crate::components::{
     ComponentValueCodec, DataComponentMap, SavedComponents,
     predicates::{HolderSet, PredicateContext},
@@ -570,6 +571,9 @@ impl LootWorld for Context<'_> {
 
 impl PredicateContext for Context<'_> {
     fn in_tag(&self, registry: &str, tag: &str, value: &str) -> bool {
+        if registry == "minecraft:damage_type" {
+            return crate::armor::tags::DamageTags::new(self.registry, value).has(tag);
+        }
         self.data.data.tag(registry, tag).map_or_else(
             || {
                 self.registry.id(registry, value).is_some_and(|id| {

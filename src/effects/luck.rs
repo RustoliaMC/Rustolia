@@ -39,6 +39,19 @@ impl ActiveEffects {
 }
 
 impl LuckModifiers {
+    pub(crate) fn native(self) -> crate::attributes::Native {
+        let mut native = crate::attributes::Native::new(0.);
+        for amount in self.0.into_iter().filter(|&n| n != 0) {
+            let id = if amount > 0 {
+                "minecraft:effect.luck"
+            } else {
+                "minecraft:effect.unluck"
+            };
+            native.add(id, f64::from(amount), 0);
+        }
+        native
+    }
+
     pub(crate) fn write(self, bytes: &mut Vec<u8>, registry: &RegistrySnapshot) -> io::Result<()> {
         let id = registry
             .id("minecraft:attribute", "minecraft:luck")

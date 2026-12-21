@@ -3,60 +3,25 @@ use super::{
 };
 
 pub(super) const REGISTRY: &str = "minecraft:damage_type";
-// Builtin keys have stable lifetimes throughout player and mob damage handling.
-pub(super) const TYPES: &[&str] = &[
-    "minecraft:in_fire",
-    "minecraft:campfire",
-    "minecraft:lightning_bolt",
-    "minecraft:on_fire",
-    "minecraft:lava",
-    "minecraft:hot_floor",
-    "minecraft:sulfur_cube_hot",
-    "minecraft:in_wall",
-    "minecraft:cramming",
-    "minecraft:drown",
-    "minecraft:starve",
-    "minecraft:cactus",
-    "minecraft:fall",
-    "minecraft:ender_pearl",
-    "minecraft:fly_into_wall",
-    "minecraft:out_of_world",
-    "minecraft:generic",
-    "minecraft:magic",
-    "minecraft:wither",
-    "minecraft:dragon_breath",
-    "minecraft:dry_out",
-    "minecraft:sweet_berry_bush",
-    "minecraft:freeze",
-    "minecraft:stalagmite",
-    "minecraft:falling_block",
-    "minecraft:falling_anvil",
-    "minecraft:falling_stalactite",
-    "minecraft:sting",
-    "minecraft:mob_attack",
-    "minecraft:mob_attack_no_aggro",
-    "minecraft:player_attack",
-    "minecraft:spear",
-    "minecraft:arrow",
-    "minecraft:trident",
-    "minecraft:mob_projectile",
-    "minecraft:spit",
-    "minecraft:wind_charge",
-    "minecraft:fireworks",
-    "minecraft:fireball",
-    "minecraft:unattributed_fireball",
-    "minecraft:wither_skull",
-    "minecraft:thrown",
-    "minecraft:indirect_magic",
-    "minecraft:thorns",
-    "minecraft:explosion",
-    "minecraft:player_explosion",
-    "minecraft:sonic_boom",
-    "minecraft:bad_respawn_point",
-    "minecraft:outside_border",
-    "minecraft:generic_kill",
-    "minecraft:mace_smash",
-];
+// Damage events and combat history retain static keys after the command
+// and registry snapshot are dropped. Intern only validated registry entries,
+// once per distinct name, never raw command input.
+fn damage_key(registry: &RegistrySnapshot, key: &str) -> Option<&'static str> {
+    use std::{
+        collections::HashSet,
+        sync::{LazyLock, Mutex},
+    };
+    static KEYS: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
+    let key = crate::data_core::Identifier::parse(key).ok()?.to_string();
+    let name = registry.name(REGISTRY, registry.id(REGISTRY, &key)?)?;
+    let mut keys = KEYS.lock().unwrap();
+    if let Some(key) = keys.get(name) {
+        return Some(*key);
+    }
+    let key: &'static str = name.to_owned().leak();
+    keys.insert(key);
+    Some(key)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Harm {
@@ -119,14 +84,7 @@ pub(super) fn parse(
             "minecraft:generic"
         } else {
             let key = word(&mut args);
-            TYPES
-                .iter()
-                .copied()
-                .find(|id| {
-                    (*id == key || id.strip_prefix("minecraft:") == Some(key))
-                        && registry.id(REGISTRY, id).is_some()
-                })
-                .ok_or(CommandError("Unknown damage type"))?
+            damage_key(registry, key).ok_or(CommandError("Unknown damage type"))?
         };
         if !args.is_empty() {
             match word(&mut args) {

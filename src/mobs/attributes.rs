@@ -81,7 +81,7 @@ impl Mob {
                 if defense > 0 && (key != Key::Resistance || resistance != 0.) {
                     n.add("minecraft:armor.body", body, 0)
                 }
-                n.equipment(key, self.gear.stats());
+                n.equipment(key, self.armor_stats());
                 n
             }
             Key::MovementSpeed => {

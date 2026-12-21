@@ -293,7 +293,14 @@ fn oozing_cramming_and_slime_checkpoint() -> io::Result<()> {
             restored.dimensions(),
             [f64::from(0.52f32 * f32::from(size)); 2]
         );
-        let (loot, xp) = restored.death_drops(&mut random, true)?;
+        let (loot, xp) = restored.death_drops(
+            &mut random,
+            crate::mobs::LootCredit {
+                player_kill: true,
+                ..Default::default()
+            },
+            None,
+        )?;
         assert_eq!(xp, i32::from(size));
         if size > 1 {
             assert!(loot.is_empty());
