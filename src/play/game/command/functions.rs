@@ -541,6 +541,77 @@ fn datapack_functions_compile_tags_macros_and_bound_recursion() -> io::Result<()
 }
 
 #[test]
+fn nested_returns_propagate_only_to_the_caller_frame() -> io::Result<()> {
+    let commands = |lines: &[&str]| lines.iter().copied().map(Arc::from).collect::<Vec<_>>();
+    let batch = |lines: &[&[&str]]| Batches {
+        lines: lines.iter().map(|batch| commands(batch)).collect(),
+        ..Batches::default()
+    };
+
+    // `/return <value>` ends only the inner frame: the value reaches the caller
+    // and the outer frame keeps running after the inner call returns.
+    let inner = batch(&[&["return 5", "unreachable"]]);
+    let mut order = Vec::new();
+    let mut observed = None;
+    let mut run = Run::default();
+    run.dispatch(
+        &batch(&[&["function inner", "after_inner"]]),
+        |line, run| {
+            order.push(line.to_owned());
+            if line == "function inner" {
+                run.dispatch(&inner, |_, _| panic!("inner ran after return"))?;
+                observed = run.result;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(order, ["function inner", "after_inner"]);
+    assert_eq!(observed, Some(5));
+
+    // `/return fail` reports success = 0 / value = 0 to the caller.
+    let inner_fail = batch(&[&["return fail", "unreachable"]]);
+    let mut order = Vec::new();
+    let mut observed = None;
+    run.dispatch(
+        &batch(&[&["function inner", "after_inner"]]),
+        |line, run| {
+            order.push(line.to_owned());
+            if line == "function inner" {
+                run.dispatch(&inner_fail, |_, _| panic!("inner ran after fail"))?;
+                observed = run.result;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(order, ["function inner", "after_inner"]);
+    assert_eq!(observed, None);
+
+    // `/return run <cmd>` forwards the command's exact result and success, and
+    // does not abort the outer caller after the inner frame returns.
+    let inner_run = batch(&[&["return run measure", "unreachable"]]);
+    let mut order = Vec::new();
+    let mut observed = None;
+    run.dispatch(
+        &batch(&[&["function inner", "after_inner"]]),
+        |line, run| {
+            order.push(line.to_owned());
+            if line == "function inner" {
+                run.dispatch(&inner_run, |inner_line, run| {
+                    assert_eq!(inner_line, "measure");
+                    run.result = Some(-9);
+                    Ok(())
+                })?;
+                observed = run.result;
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(order, ["function inner", "after_inner"]);
+    assert_eq!(observed, Some(-9));
+    Ok(())
+}
+
+#[test]
 fn returns_unwind_only_the_current_function() -> io::Result<()> {
     let commands = |lines: &[&str]| lines.iter().copied().map(Arc::from).collect::<Vec<_>>();
     let child = Batches {

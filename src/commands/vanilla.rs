@@ -193,6 +193,38 @@ mod tests {
     use crate::commands::CommandSet;
 
     #[test]
+    fn dialog_show_and_clear_parsing() {
+        let registry = crate::registry::terrain_registry(&[]);
+        let parse = |input: &str| CommandSet::all().parse(input, [0.0; 3], &registry);
+        // Reference dialogs become a plain identifier string.
+        assert!(matches!(
+            parse("dialog show @a minecraft:server_links"),
+            Ok(Command::Dialog(Dialog::Show(_, dialog)))
+                if dialog == "minecraft:server_links"
+        ));
+        // Inline SNBT definitions are stored verbatim.
+        assert!(matches!(
+            parse("dialog show @p {type:\"notice\",title:\"Hi\"}"),
+            Ok(Command::Dialog(Dialog::Show(_, dialog)))
+                if dialog == r#"{type:"notice",title:"Hi"}"#
+        ));
+        // Clear takes only a target; show requires a dialog.
+        assert!(matches!(
+            parse("dialog clear @a"),
+            Ok(Command::Dialog(Dialog::Clear(_)))
+        ));
+        for invalid in [
+            "dialog show @s",
+            "dialog clear @a extra",
+            "dialog bogus @a minecraft:server_links",
+            "dialog show",
+            "dialog",
+        ] {
+            assert!(!parse(invalid).is_ok(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn eight_roots_parse_and_reject_incomplete_arguments() {
         let registry = crate::registry::terrain_registry(&[]);
         let parse = |input: &str| CommandSet::all().parse(input, [0.0; 3], &registry);

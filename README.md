@@ -45,6 +45,52 @@ scripts/check-rustolia.sh          # Native formatting, Clippy, inventory, and t
 scripts/check-rustolia.sh --java   # Full parity suite including Canvas/JVM checks
 ```
 
+## Command notes
+
+Some Java-side commands inherited from Paper, Folia, or Canvas are documented
+here so operators know what Rustolia actually runs.
+
+### `/dialog`
+
+`/dialog show <targets> <dialog>` and `/dialog clear <targets>` open and close
+dialogs on the selected players. `<dialog>` is either a namespaced id from the
+`minecraft:dialog` registry (`minecraft:server_links`,
+`minecraft:custom_options`, `minecraft:quick_actions`, or any datapack-defined
+id) or an inline dialog NBT compound written directly after the target
+selector. The command reports the single name or count of players it actually
+reached; a target that is not currently online is silently skipped.
+
+### `/return` inside `.mcfunction`
+
+`/return` ends **only** the function frame that runs it:
+
+- `/return <value>` stores `<value>` as the frame result and unwinds the
+  current function; the caller resumes on the line after its `function ...`
+  call.
+- `/return fail` stores `0` and clears the success flag for the current
+  function; the caller again continues normally.
+- `/return run <command>` runs `<command>` once, adopts its exact result and
+  success as the frame's return value, then unwinds only the current frame.
+
+The value a frame returns becomes that function's result and success flag, so
+an enclosing function keeps running after the inner call and can capture the
+returned value (for example with `/execute store result|success ...
+run function ...` when the command runtime is available).
+
+### `/jfr`
+
+`/jfr` is the Paper and Canvas command that drives the JVM Flight Recorder.
+Rustolia is a native Rust server with no JVM Flight Recorder to attach to, so
+`/jfr` is not registered. Use `/profiler` for sampling profiles and `/tps` for
+tick-rate and MSPT breakdowns instead.
+
+### `/timings`
+
+`/timings` is the deprecated Paper profiler that Paper, Folia, Canvas, and
+Rustolia have all replaced with Spark. Rustolia registers `/profiler` (and its
+`sampler` alias) for Spark-backed profiling and `/tps` for tick-rate
+statistics; `/timings` itself is not registered.
+
 ## Documentation & License
 
 - [PORTING.md](PORTING.md) — Active porting status and workflow
