@@ -17,9 +17,11 @@ use crate::{
 use abi::{
     block::BlockState,
     item::ItemStack,
+    services::BossFlags,
     text::TextComponent,
     types::{BlockPos, PotionEffect},
 };
+use rustolia_plugin_api::services::{PluginError, ServiceResult};
 
 const CUSTOM_DATA: &str = "minecraft:custom_data";
 const MODEL_DATA: &str = "minecraft:custom_model_data";
@@ -586,11 +588,14 @@ impl Backend {
     }
 
     fn player_feedback(&self, id: Uuid, update: ClientFeedback) -> Result<(), Error> {
-        accepted(
-            self.live
-                .players
-                .client_feedback(self.live.player(id)?, update),
-        )
+        let login = self.live.player(id)?;
+        accepted(self.live.players.client_feedback(login, update)).map_err(|error| {
+            if self.live.players.plugin_player_uuid(login).is_none() {
+                Error::Retired
+            } else {
+                error
+            }
+        })
     }
 
     fn mob(
@@ -1556,6 +1561,44 @@ impl ComponentSettings {
     }
 }
 impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
+    fn biome_at(&mut self, id: Uuid, pos: BlockPos) -> ServiceResult<NamespacedKey> {
+        let access = &self.live.world(id)?.access;
+        if !access.dimension().build_range().contains(&pos.y) {
+            return Err(PluginError::OutOfBounds);
+        }
+        let biome = access
+            .plugin_biome([pos.x, pos.y, pos.z], None)
+            .map_err(block_error)?;
+        self.live
+            .registry
+            .name("minecraft:worldgen/biome", biome)
+            .map(namespaced)
+            .ok_or(PluginError::Internal)
+    }
+
+    fn chunk_loaded(&mut self, id: Uuid, pos: abi::types::ChunkPos) -> ServiceResult<bool> {
+        Ok(self.live.world(id)?.access.is_chunk_loaded(pos.x, pos.z))
+    }
+
+    fn update_boss_bar_style(
+        &mut self,
+        id: String,
+        title: TextComponent,
+        progress: f32,
+        color: &str,
+        overlay: &str,
+        effects: BossFlags,
+    ) -> ServiceResult {
+        Ok(self.hud.update(
+            self.live.as_ref(),
+            (self.name.clone(), id),
+            title,
+            progress,
+            (color, overlay),
+            Some(effects),
+        )?)
+    }
+
     fn configure(&mut self, root: &std::path::Path) {
         let settings = &self.hud.component;
         settings.properties.get_or_init(|| {

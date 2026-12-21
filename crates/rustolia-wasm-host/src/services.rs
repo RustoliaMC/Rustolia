@@ -17,6 +17,13 @@ use rustolia_plugin_api::{
 
 type Result<T = ()> = std::result::Result<T, PluginError>;
 
+impl<B: ServerBackend> crate::lifecycle::Instance<B> {
+    /// Access the typed host imports from the server side of this component store.
+    pub fn services_mut(&mut self) -> &mut impl wit::Host {
+        self.store.as_mut().unwrap().data_mut()
+    }
+}
+
 impl From<ApiError> for PluginError {
     fn from(error: ApiError) -> Self {
         match error {
@@ -243,6 +250,8 @@ impl<B: ServerBackend> wit::Host for HostState<B> {
         entry: String,
     ) -> Result<Option<i32>> {
         name(&board)?;
+        name(&objective)?;
+        name(&entry)?;
         let bytes = self
             .backend
             .extension(Request::Board(board))

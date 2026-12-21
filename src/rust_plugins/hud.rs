@@ -11,7 +11,7 @@ use crate::{
         put_string, put_varint,
     },
 };
-use abi::{scoreboard::TeamOptions, text::TextComponent};
+use abi::{scoreboard::TeamOptions, services::BossFlags, text::TextComponent};
 use rustolia_plugin_api::scoreboard::{BoardSnapshot, Objective, Score, Team};
 use rustolia_wasm_host::convert;
 use std::sync::atomic::AtomicU64;
@@ -143,8 +143,8 @@ impl HudState {
         id: HudKey,
         title: TextComponent,
         progress: f32,
-        color: &str,
-        overlay: &str,
+        (color, overlay): (&str, &str),
+        effects: Option<BossFlags>,
     ) -> Result<(), Error> {
         if !(0.0..=1.0).contains(&progress) {
             return Err(invalid("invalid boss progress"));
@@ -163,6 +163,13 @@ impl HudState {
         bar.color = color;
         bar.overlay = overlay;
         bar.progress = progress;
+        if let Some(effects) = effects {
+            bar.darken = effects.contains(BossFlags::DARKEN_SCREEN);
+            bar.music = effects.contains(BossFlags::PLAY_BOSS_MUSIC);
+            bar.fog = effects.contains(BossFlags::CREATE_WORLD_FOG);
+        } else if let Some(old) = bars.get(&id) {
+            (bar.darken, bar.music, bar.fog) = (old.bar.darken, old.bar.music, old.bar.fog);
+        }
         boss_packet(
             &bar.add_packet()
                 .map_err(|_| invalid("invalid boss title"))?,
@@ -187,6 +194,11 @@ impl HudState {
             }
             if previous.color != bar.color || previous.overlay != bar.overlay {
                 sink.send(login, boss_packet(&bar.style_packet())?)?;
+                let previous = Arc::make_mut(previous);
+                (previous.color, previous.overlay) = (bar.color, bar.overlay);
+            }
+            if (previous.darken, previous.music, previous.fog) != (bar.darken, bar.music, bar.fog) {
+                sink.send(login, boss_packet(&bar.properties_packet())?)?;
             }
             *previous = bar.clone();
             Ok(())
@@ -250,8 +262,8 @@ impl abi::boss_bar::Host for Backend {
             (self.name.clone(), id),
             title,
             progress,
-            &color,
-            &overlay,
+            (&color, &overlay),
+            None,
         )
     }
     fn show(&mut self, id: String, player: Uuid) -> Result<(), Error> {

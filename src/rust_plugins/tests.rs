@@ -45,20 +45,17 @@ fn backend_for(live: LiveServer) -> Backend {
     }
 }
 
-#[test]
-fn labels_respect_registered_permission_defaults_without_deadlocking() {
-    use abi::permissions::PermissionDefault;
+fn component_fixture(root: &Path, name: &str) {
     use wit_component::{
         ComponentEncoder, IndexType, StringEncoding, dummy_module, embed_component_metadata,
     };
     use wit_parser::{ManglingAndAbi, Resolve};
 
-    let root = tempfile::tempdir().unwrap();
-    let plugins = root.path().join("plugins");
+    let plugins = root.join("plugins");
     fs::create_dir(&plugins).unwrap();
     fs::write(
         plugins.join("plugin.toml"),
-        "name = 'LabelTest'\nversion = '1'\napi_version = '0.1.0'\nfolia_supported = true\n",
+        format!("name = '{name}'\nversion = '1'\napi_version = '0.1.0'\nfolia_supported = true\n"),
     )
     .unwrap();
     let mut wit = Resolve::default();
@@ -71,8 +68,14 @@ fn labels_respect_registered_permission_defaults_without_deadlocking() {
         .unwrap()
         .encode()
         .unwrap();
-    fs::write(plugins.join("label-test.wasm"), component).unwrap();
+    fs::write(plugins.join("test.wasm"), component).unwrap();
+}
 
+#[test]
+fn labels_respect_registered_permission_defaults_without_deadlocking() {
+    use abi::permissions::PermissionDefault;
+    let root = tempfile::tempdir().unwrap();
+    component_fixture(root.path(), "LabelTest");
     let operator = [1; 16];
     fs::write(
         root.path().join("ops.json"),
@@ -762,8 +765,8 @@ fn boss_bar_lifecycle_and_validation() {
             ("test".into(), "round".into()),
             plain(title.into()),
             progress,
-            color,
-            overlay,
+            (color, overlay),
+            None,
         )
     };
     for progress in [-0.1, 1.1, f32::NAN, f32::INFINITY] {
@@ -1093,8 +1096,8 @@ fn hud_shutdown_only_retires_the_owning_plugins_entries() {
             key(owner, "boss"),
             plain(owner.into()),
             0.5,
-            "blue",
-            "progress",
+            ("blue", "progress"),
+            None,
         )
         .unwrap();
         hud.display(&sink, key(owner, "boss"), login, true).unwrap();
@@ -1615,5 +1618,406 @@ fn component_requests_validate_ownership_and_shared_settings() -> io::Result<()>
             .unwrap()
             .is_empty()
     );
+    server.shutdown()
+}
+
+fn service_instance(root: &Path, backend: Backend) -> Instance<Backend> {
+    component_fixture(root, "ServiceTest");
+    let host = Host::new().unwrap();
+    let candidates = host.discover(root).unwrap();
+    host.instantiate(root, &candidates[0], backend).unwrap()
+}
+
+#[test]
+fn typed_world_services_read_live_biomes_and_chunk_residency() -> io::Result<()> {
+    use abi::{services::Host as _, types::PluginError};
+
+    let root = tempfile::tempdir()?;
+    let server = LocalServer::start(root.path().join("world"), 0, Arc::new(registry()?))?;
+    let mut instance = service_instance(root.path(), backend(&server)?);
+    let access = server.world_access();
+    let world = LiveServer::world_id(&access);
+    let missing = (u64::MAX, u64::MAX);
+    let chunk = ChunkPos::new(-12, 13);
+    let query = move || abi::types::ChunkPos {
+        x: chunk.x,
+        z: chunk.z,
+    };
+    let pos = move || abi::types::BlockPos {
+        x: chunk.x * 16 + 3,
+        y: 70,
+        z: chunk.z * 16 + 8,
+    };
+
+    let services = instance.services_mut();
+    assert!(!services.is_chunk_loaded(world, query()).unwrap());
+    assert!(!access.is_chunk_generated(chunk));
+    assert!(matches!(
+        services.is_chunk_loaded(missing, query()),
+        Err(PluginError::NotFound)
+    ));
+    assert!(matches!(
+        services.is_chunk_loaded(world, abi::types::ChunkPos { x: 1_875_000, z: 0 }),
+        Err(PluginError::OutOfBounds)
+    ));
+    assert!(matches!(
+        services.get_biome(missing, pos()),
+        Err(PluginError::NotFound)
+    ));
+    assert!(matches!(
+        services.get_biome(world, pos()),
+        Err(PluginError::RegionNotOwned)
+    ));
+    assert!(matches!(
+        services.get_biome(
+            world,
+            abi::types::BlockPos {
+                y: i32::MIN,
+                ..pos()
+            }
+        ),
+        Err(PluginError::OutOfBounds)
+    ));
+
+    let loaded_access = access.clone();
+    let (send, recv) = mpsc::channel();
+    access.load_chunk_async(chunk, true, true, move |loaded| {
+        assert!(loaded);
+        let pos = pos();
+        let column = loaded_access.owned_chunk(chunk).unwrap();
+        let expected = column.biome(pos.x, pos.y, pos.z).unwrap().to_string_lossy();
+        let services = instance.services_mut();
+        let biome = services.get_biome(world, pos).unwrap();
+        assert_eq!(format!("{}:{}", biome.namespace, biome.key), expected);
+        assert!(services.is_chunk_loaded(world, query()).unwrap());
+        send.send(instance)
+            .unwrap_or_else(|_| panic!("world service test ended early"));
+    })?;
+    let mut instance = recv
+        .recv_timeout(Duration::from_secs(30))
+        .map_err(io::Error::other)?;
+    let services = instance.services_mut();
+    assert!(matches!(
+        services.get_biome(world, pos()),
+        Err(PluginError::RegionNotOwned)
+    ));
+    drop(instance);
+    server.shutdown()
+}
+
+type ServiceClient = crate::protocol::Connection<std::net::TcpStream>;
+
+fn service_packet(client: &mut ServiceClient, id: u32) -> crate::protocol::Packet {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        assert!(Instant::now() < deadline, "waiting for play packet {id}");
+        let packet = client.receive().unwrap();
+        if packet.id == id {
+            return packet;
+        }
+        match packet.id {
+            11 => client.send(11, &32_f32.to_be_bytes()).unwrap(),
+            45 => client.send(28, &packet.payload).unwrap(),
+            _ => {}
+        }
+    }
+}
+
+fn service_client(server: &LocalServer, name: &str) -> io::Result<ServiceClient> {
+    use crate::protocol::{VERSION, put_string, put_varint};
+
+    let address = server.address();
+    let socket = std::net::TcpStream::connect(address)?;
+    socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let mut client = ServiceClient::new(socket);
+    let mut handshake = Vec::new();
+    put_varint(&mut handshake, VERSION as usize);
+    put_string(&mut handshake, "localhost");
+    handshake.extend(address.port().to_be_bytes());
+    handshake.push(2);
+    client.send(0, &handshake)?;
+
+    let mut hello = Vec::new();
+    put_string(&mut hello, name);
+    hello.extend([0; 16]);
+    client.send(0, &hello)?;
+    assert_eq!(client.receive()?.id, 2);
+    client.send(3, &[])?;
+    for id in [1, 13, 15] {
+        assert_eq!(client.receive()?.id, id);
+    }
+    client.send(7, &[0])?;
+    loop {
+        let packet = client.receive()?;
+        match packet.id {
+            3 => break,
+            4 => client.send(4, &packet.payload)?,
+            7 | 14 => {}
+            id => panic!("unexpected configuration packet {id}"),
+        }
+    }
+    client.send(3, &[])?;
+    let teleport = service_packet(&mut client, 73);
+    let mut body = teleport.payload.as_slice();
+    crate::protocol::varint(&mut body, 5)?;
+    let id_len = teleport.payload.len() - body.len();
+    let mut reply = teleport.payload[..id_len + 24].to_vec();
+    reply.extend_from_slice(&body[48..56]);
+    client.send(0, &reply)?;
+    client.send(44, &[])?;
+    Ok(client)
+}
+
+#[test]
+fn typed_player_services_reach_the_live_client() -> io::Result<()> {
+    use crate::{
+        player_data::Item,
+        protocol::{Profile, boss::BOSS_EVENT},
+    };
+    use abi::{
+        services::{
+            BossColor, BossFlags, BossOverlay, BossStyle, DisplaySlot, Host as _, TitleTimes,
+        },
+        types::PluginError,
+    };
+
+    let root = tempfile::tempdir()?;
+    let server = LocalServer::with_settings(
+        root.path().join("world"),
+        0,
+        Arc::new(registry()?),
+        PlaySettings {
+            threshold: -1,
+            player_details: true,
+            ..PlaySettings::default()
+        },
+    )?;
+    let name = "ServicePlayer";
+    let profile = Profile::offline(name)?;
+    let player = uuid(profile.id);
+    let mut client = service_client(&server, name)?;
+    let mut instance = service_instance(root.path(), backend(&server)?);
+    let missing = (u64::MAX, u64::MAX);
+    let title = || plain("Service title".into());
+    let subtitle = || plain("Service subtitle".into());
+    let action_bar = || plain("Service action bar".into());
+    let board = || "service-board".into();
+    let objective = || "points".into();
+    let entry = || name.to_owned();
+    let boss = || "service-boss".into();
+    let style = |effects| BossStyle {
+        progress: 0.75,
+        color: BossColor::Blue,
+        overlay: BossOverlay::Notched10,
+        effects,
+    };
+
+    let services = instance.services_mut();
+    assert!(matches!(
+        services.show_action_bar(missing, action_bar()),
+        Err(PluginError::NotFound)
+    ));
+    services
+        .show_title(
+            player,
+            title(),
+            subtitle(),
+            Some(TitleTimes {
+                fade_in: 5,
+                stay: 60,
+                fade_out: 10,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        service_packet(&mut client, 117).payload,
+        [0, 0, 0, 5, 0, 0, 0, 60, 0, 0, 0, 10]
+    );
+    services.show_action_bar(player, action_bar()).unwrap();
+    for (id, expected) in [(114, subtitle()), (116, title()), (89, action_bar())] {
+        let packet = service_packet(&mut client, id);
+        let tag = nbt::read_network(&packet.payload, nbt::Limits::default()).unwrap();
+        assert_eq!(
+            text::to_plain(&text::from_nbt(&tag).unwrap()),
+            text::to_plain(&expected)
+        );
+    }
+    services.clear_title(player).unwrap();
+    assert_eq!(service_packet(&mut client, 14).payload, [0]);
+
+    assert!(matches!(
+        services.set_boss_bar_viewer(boss(), player, true),
+        Err(PluginError::NotFound)
+    ));
+    assert!(matches!(
+        services.update_boss_bar(
+            boss(),
+            title(),
+            BossStyle {
+                progress: f32::NAN,
+                ..style(BossFlags::empty())
+            }
+        ),
+        Err(PluginError::InvalidArgument(_))
+    ));
+    services
+        .update_boss_bar(boss(), title(), style(BossFlags::DARKEN_SCREEN))
+        .unwrap();
+    services.set_boss_bar_viewer(boss(), player, true).unwrap();
+    let add = service_packet(&mut client, BOSS_EVENT);
+    assert_eq!(add.payload[16], 0);
+    assert_eq!(add.payload.last(), Some(&1));
+    for (flags, mask) in [
+        (BossFlags::PLAY_BOSS_MUSIC, 2),
+        (BossFlags::CREATE_WORLD_FOG, 4),
+        (BossFlags::empty(), 0),
+    ] {
+        services
+            .update_boss_bar(boss(), title(), style(flags))
+            .unwrap();
+        let update = service_packet(&mut client, BOSS_EVENT);
+        assert_eq!(&update.payload[..16], &add.payload[..16]);
+        assert_eq!(&update.payload[16..], &[5, mask]);
+    }
+    services.remove_boss_bar(boss()).unwrap();
+    assert_eq!(&service_packet(&mut client, BOSS_EVENT).payload[16..], &[1]);
+
+    assert!(matches!(
+        services.get_score(board(), objective(), entry()),
+        Err(PluginError::NotFound)
+    ));
+    assert!(matches!(
+        services.get_score(board(), String::new(), entry()),
+        Err(PluginError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        services.set_objective(board(), String::new(), title()),
+        Err(PluginError::InvalidArgument(_))
+    ));
+    abi::scoreboard::Host::assign(instance.backend_mut(), player, board()).unwrap();
+    let services = instance.services_mut();
+    services
+        .set_objective(board(), objective(), title())
+        .unwrap();
+    service_packet(&mut client, 108);
+    services
+        .set_display_slot(board(), objective(), DisplaySlot::Sidebar)
+        .unwrap();
+    assert_eq!(service_packet(&mut client, 100).payload[0], 1);
+    assert_eq!(
+        services.get_score(board(), objective(), entry()).unwrap(),
+        None
+    );
+    services
+        .set_score(board(), objective(), entry(), 42)
+        .unwrap();
+    let score = service_packet(&mut client, 112);
+    assert!(score.payload.ends_with(&[42, 0, 0]));
+    assert_eq!(
+        services.get_score(board(), objective(), entry()).unwrap(),
+        Some(42)
+    );
+    services.reset_score(board(), objective(), entry()).unwrap();
+    service_packet(&mut client, 80);
+    assert_eq!(
+        services.get_score(board(), objective(), entry()).unwrap(),
+        None
+    );
+
+    assert!(matches!(
+        services.inventory_view(u64::MAX),
+        Err(PluginError::NotFound)
+    ));
+    assert!(matches!(
+        services.open_menu(player, title(), 0, vec![]),
+        Err(PluginError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        services.open_menu(player, title(), 1, vec![]),
+        Err(PluginError::RegionNotOwned)
+    ));
+    let entity = server.player_entities().get(profile.id).unwrap();
+    let deny = AtomicBool::new(true);
+    instance
+        .backend_mut()
+        .menus
+        .set_dispatcher(Arc::new(move |kind, _| {
+            kind == EventKind::InventoryOpen && deny.swap(false, Ordering::Relaxed)
+        }));
+    let (send, recv) = mpsc::channel();
+    let mut pending = Some(instance);
+    assert!(entity.execute(
+        1,
+        move |_| {
+            let mut instance = pending.take().unwrap();
+            let services = instance.services_mut();
+            assert!(matches!(
+                services.open_menu(player, title(), 1, vec![]),
+                Err(PluginError::PermissionDenied)
+            ));
+            let stack = live_imports::item_snapshot(&Item::new("stone", 3).unwrap());
+            assert!(matches!(
+                services.open_menu(player, title(), 1, vec![(9, stack.clone())]),
+                Err(PluginError::OutOfBounds)
+            ));
+            let handle = services
+                .open_menu(player, title(), 1, vec![(0, stack.clone())])
+                .unwrap();
+            let view = services.inventory_view(handle).unwrap();
+            assert_eq!(
+                (view.id, view.size, view.viewers),
+                (handle, 9, vec![player])
+            );
+            let slots = services.inventory_slots(handle, 0, 2).unwrap();
+            assert_eq!(slots[0].as_ref().unwrap().count, 3);
+            assert!(slots[1].is_none());
+            assert!(matches!(
+                services.inventory_slots(handle, 8, 2),
+                Err(PluginError::OutOfBounds)
+            ));
+            assert!(matches!(
+                services.set_inventory_slot(handle, 9, None),
+                Err(PluginError::OutOfBounds)
+            ));
+            services.set_inventory_slot(handle, 1, Some(stack)).unwrap();
+            assert_eq!(
+                services.inventory_slots(handle, 1, 1).unwrap()[0]
+                    .as_ref()
+                    .unwrap()
+                    .material
+                    .key,
+                "stone"
+            );
+            send.send((instance, handle))
+                .unwrap_or_else(|_| panic!("inventory service test ended early"));
+        },
+        None
+    ));
+    let (mut instance, handle) = recv
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(io::Error::other)?;
+    service_packet(&mut client, 60);
+    let (send, recv) = mpsc::channel();
+    let mut pending = Some(instance);
+    assert!(entity.execute(
+        1,
+        move |_| {
+            let mut instance = pending.take().unwrap();
+            instance.services_mut().close_menu(player).unwrap();
+            send.send(instance)
+                .unwrap_or_else(|_| panic!("inventory service test ended early"));
+        },
+        None
+    ));
+    instance = recv
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(io::Error::other)?;
+    service_packet(&mut client, 17);
+    assert!(matches!(
+        instance.services_mut().inventory_view(handle),
+        Err(PluginError::NotFound)
+    ));
+    drop(instance);
+    drop(client);
     server.shutdown()
 }
