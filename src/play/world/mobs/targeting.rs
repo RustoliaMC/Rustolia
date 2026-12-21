@@ -48,7 +48,7 @@ impl<'a> Decisions<'a> {
         }
     }
 
-    fn entity(&self, id: i32) -> Option<&Mob> {
+    pub(super) fn entity(&self, id: i32) -> Option<&Mob> {
         if !(FIRST_ID..END_ID).contains(&id) {
             return None;
         }
@@ -141,6 +141,55 @@ impl<'a> Decisions<'a> {
 
     pub(super) fn resolve(&self, id: i32) -> Option<Target> {
         self.local(id, true)
+    }
+
+    pub(super) fn target_uuid(&self, id: i32) -> Option<[u8; 16]> {
+        self.entity(id)
+            .map(|m| m.uuid)
+            .or_else(|| self.sim.players.shot_player(id, self.live))
+    }
+
+    pub(super) fn allied(&self, mob: &Mob, id: i32) -> bool {
+        let teams = self.sim.clock.teams();
+        let Some(ours) = teams.by_member(&format_uuid(mob.uuid)) else {
+            return false;
+        };
+        let name = self
+            .entity(id)
+            .map(|m| format_uuid(m.uuid))
+            .or_else(|| self.sim.players.mob_target_name(id));
+        name.and_then(|name| teams.by_member(&name))
+            .is_some_and(|theirs| std::ptr::eq(ours, theirs))
+    }
+
+    // Hurt memory and group alerts can refer to a resident or a player.
+    // Never look outside the snapshot that supplied this tick's targets.
+    pub(super) fn combat_target(&self, mob: &Mob, id: i32) -> Option<Target> {
+        let t = self.resolve(id)?;
+        let [x, _, z] = t.pos.map(|v| v.floor() as i32);
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        (mob.id != id
+            && self.terrain.contains_key(&key)
+            && self.live.owns(key)
+            && (0..3)
+                .map(|i| (mob.pose.pos[i] - t.pos[i]).powi(2))
+                .sum::<f64>()
+                <= mob.follow_range().powi(2)
+            && !self.allied(mob, id))
+        .then_some(t)
+    }
+
+    pub(super) fn remembered_mob(&self, mob: &Mob, uuid: [u8; 16]) -> Option<Target> {
+        let range = mob.follow_range();
+        let origin = mob.pose.chunk();
+        let radius = (range / 16.).ceil() as u32;
+        let other = self
+            .groups
+            .iter()
+            .filter(|(p, _)| p.x.abs_diff(origin.x) <= radius && p.z.abs_diff(origin.z) <= radius)
+            .flat_map(|(_, group)| group.iter())
+            .find(|other| other.uuid == uuid)?;
+        self.combat_target(mob, other.id)
     }
 
     fn local(&self, id: i32, combat: bool) -> Option<Target> {
@@ -398,6 +447,41 @@ fn distance(a: &Mob, b: &Mob) -> f64 {
     (0..3)
         .map(|i| (a.pose.pos[i] - b.pose.pos[i]).powi(2))
         .sum()
+}
+
+// The Creaking and Guardian AvoidEntityGoals share the eight-block
+// targeting range and the shorter vertical search margin.
+pub(super) fn avoid_threat<'a>(
+    sim: &Simulation,
+    mob: &Mob,
+    nearby: impl Iterator<Item = &'a Mob>,
+    block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+) -> Option<&'a Mob> {
+    let mut area = mob.body(mob.pose.pos);
+    for (axis, by) in [8., 3., 8.].into_iter().enumerate() {
+        area.min[axis] -= by;
+        area.max[axis] += by;
+    }
+    let teams = sim.clock.teams();
+    let team = teams.by_member(&format_uuid(mob.uuid));
+    nearby
+        .filter(|other| {
+            !other.invulnerable
+                && distance(mob, other) <= 64.
+                && area.intersects_entity(&other.body(other.pose.pos))
+                && !team.is_some_and(|ours| {
+                    teams
+                        .by_member(&format_uuid(other.uuid))
+                        .is_some_and(|theirs| std::ptr::eq(ours, theirs))
+                })
+                && crate::targeting::clear_path(
+                    &sim.registry,
+                    mob.eyes(),
+                    other.eyes(),
+                    |[x, y, z]| block(x, y, z),
+                ) == Some(true)
+        })
+        .min_by(|a, b| distance(mob, a).total_cmp(&distance(mob, b)))
 }
 
 impl Decisions<'_> {

@@ -330,3 +330,133 @@ impl Simulation {
         farming::blast::explode(self, chunks, ground, flow, shot.pose.pos, source)
     }
 }
+
+impl Simulation {
+    pub(super) fn blaze_attack(
+        &self,
+        mob: &mut Mob,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        players: &[crate::mobs::Target],
+        decisions: &targeting::Decisions<'_>,
+    ) -> (
+        ([f32; 2], bool, Option<crate::mobs::Strike>),
+        Option<crate::mobs::Volley>,
+    ) {
+        let filter = |source: &Mob, old, proposed, reason| {
+            let next = decisions.decide(source, old, proposed, reason)?;
+            Some(next.filter(|t| decisions.combat_target(source, t.id).is_some()))
+        };
+        // Only a recent hit or a retained target may introduce a mob to
+        // BlazeAttackGoal. Ordinary acquisition is still player-only.
+        let select = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) & 1 == 0;
+        let hurt = mob
+            .attacker
+            .filter(|_| select && mob.hurt_ticks >= 8)
+            .and_then(|id| decisions.combat_target(mob, id));
+        let resident = hurt.or_else(|| {
+            mob.brain
+                .prey
+                .filter(|id| (FIRST_ID..END_ID).contains(id))
+                .and_then(|id| decisions.combat_target(mob, id))
+        });
+        if let Some(t) = resident {
+            return mob.blaze_attack(&self.registry, block, &[t], &filter);
+        }
+        let eligible;
+        let players = if !players.is_empty()
+            && self
+                .clock
+                .teams()
+                .by_member(&crate::play::operators::format_uuid(mob.uuid))
+                .is_some()
+        {
+            eligible = players
+                .iter()
+                .copied()
+                .filter(|t| !decisions.allied(mob, t.id))
+                .collect::<Vec<_>>();
+            &eligible[..]
+        } else {
+            players
+        };
+        mob.blaze_attack(&self.registry, block, players, &filter)
+    }
+}
+
+#[test]
+fn blaze_hurt_alert_reaches_visible_idle_blazes_and_keeps_mob_prey() -> io::Result<()> {
+    alerts::with_owner(|sim, live, chunks, key| {
+        let skeleton = sim.spawn(Kind::Skeleton, [42., 64., 40.], false)?;
+        let mut blaze = sim.spawn(Kind::Blaze, [40., 64., 40.], false)?;
+        let prior = blaze.clone();
+        blaze.attacker = Some(skeleton.id);
+        blaze.hurt_ticks = 9;
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let groups = [(key, Arc::new(vec![skeleton.clone()]))];
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
+        let air = sim.registry.default_block_state("minecraft:air");
+        let stone = sim.registry.default_block_state("minecraft:stone");
+        let block = |x, _, _| if x == 38 { stone } else { air };
+        sim.blaze_attack(&mut blaze, &block, &[], &decisions);
+        assert!(blaze.brain.retaliating);
+        let mut batch = alerts::Batch::default();
+        batch.observe(&prior, &blaze);
+        let mut next = HashMap::<_, Vec<Mob>>::new();
+        for x in [44., 36., 45., 72., 94.] {
+            let mut ally = sim.spawn(Kind::Blaze, [x, 64., 40.], false)?;
+            if x == 45. {
+                ally.brain.prey = Some(7);
+            }
+            next.entry(ally.pose.chunk()).or_default().push(ally);
+        }
+        batch.publish(sim, &mut next, &decisions, &block);
+        assert_eq!(next[&key][1].brain.prey, None);
+        assert_eq!(next[&key][2].brain.prey, Some(7));
+        assert_eq!(next[&ChunkPos::new(4, 2)][0].brain.prey, Some(skeleton.id));
+        assert_eq!(next[&ChunkPos::new(5, 2)][0].brain.prey, None);
+        let ally = &mut next.get_mut(&key).unwrap()[0];
+        sim.blaze_attack(ally, &block, &[], &decisions);
+        assert_eq!(ally.brain.prey, Some(skeleton.id));
+        assert!(ally.brain.blaze_charged);
+        Ok(())
+    })
+}
+
+#[test]
+fn blaze_player_alert_rejects_creative_spectator_and_scoreboard_teammates() -> io::Result<()> {
+    use crate::play::time::teams::TeamAction;
+    alerts::owner_test(true, |sim, live, chunks, key| {
+        let players = sim.players.mob_targets();
+        assert_eq!(players.len(), 2);
+        let survival = players.iter().find(|p| p.vulnerable).unwrap();
+        let creative = players.iter().find(|p| !p.vulnerable).unwrap();
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &players, &[]);
+        assert!(decisions.resolve(creative.id).is_none());
+        let mut source = sim.spawn(Kind::Blaze, [40., 64., 40.], false)?;
+        let prior = source.clone();
+        let friend = sim.spawn(Kind::Blaze, [39., 64., 40.], false)?;
+        let other = sim.spawn(Kind::Blaze, [41., 64., 40.], false)?;
+        for action in [
+            TeamAction::Add("red".into(), None),
+            TeamAction::Join("red".into(), "Viewer0".into()),
+            TeamAction::Join(
+                "red".into(),
+                crate::play::operators::format_uuid(friend.uuid),
+            ),
+        ] {
+            sim.clock.change_team(&sim.clock.teams(), action)?.unwrap();
+        }
+        source.attacker = Some(survival.id);
+        source.hurt_ticks = 9;
+        let block = |_, _, _| sim.registry.default_block_state("minecraft:air");
+        sim.blaze_attack(&mut source, &block, &players, &decisions);
+        let mut batch = alerts::Batch::default();
+        batch.observe(&prior, &source);
+        let mut next = HashMap::from([(key, vec![friend, other])]);
+        batch.publish(sim, &mut next, &decisions, &block);
+        assert_eq!(next[&key][0].brain.prey, None);
+        assert_eq!(next[&key][1].brain.prey, Some(survival.id));
+        Ok(())
+    })
+}

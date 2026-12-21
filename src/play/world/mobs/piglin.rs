@@ -92,7 +92,7 @@ impl Simulation {
         block: &dyn Fn(i32, i32, i32) -> Option<u32>,
         players: &[Target],
         decisions: &super::targeting::Decisions<'_>,
-    ) {
+    ) -> Option<Target> {
         let previous = mob.brain.prey;
         let now = self.clock.game_time();
         let origin = mob.pose.pos;
@@ -104,14 +104,6 @@ impl Simulation {
                 .map(|(a, b)| (a - b).powi(2))
                 .sum::<f64>()
         };
-        let valid = |p: &Target| {
-            p.vulnerable
-                && distance(p) <= 35. * 35.
-                && chunks.contains_key(&ChunkPos::new(
-                    (p.pos[0].floor() as i32) >> 4,
-                    (p.pos[2].floor() as i32) >> 4,
-                ))
-        };
         let visible = |p: &Target| {
             crate::targeting::clear_path(
                 &self.registry,
@@ -120,7 +112,7 @@ impl Simulation {
                 |[x, y, z]| block(x, y, z),
             ) == Some(true)
         };
-        let find = |id: i32| players.iter().find(|p| p.id == id && valid(p));
+        let find = |mob: &Mob, id| decisions.combat_target(mob, id);
         let select = mob.ticks <= 1 || mob.ticks.wrapping_add(mob.id) & 1 == 0;
         mob.brain.piglin.alert = false;
         if mob.brain.piglin.anger_end <= now && mob.brain.prey.is_none() {
@@ -130,7 +122,7 @@ impl Simulation {
         if select
             && mob.hurt_ticks > 0
             && mob.brain.piglin.hurt_sequence != Some(mob.damage_sequence)
-            && let Some(p) = mob.attacker.and_then(find)
+            && let Some(p) = mob.attacker.and_then(|id| find(mob, id))
         {
             mob.brain.piglin.hurt_sequence = Some(mob.damage_sequence);
             target(mob, p.id);
@@ -138,9 +130,9 @@ impl Simulation {
             mob.brain.piglin.alert = true;
         }
         if let Some(id) = mob.brain.prey {
-            if let Some(player) = find(id) {
+            if let Some(foe) = find(mob, id) {
                 if select {
-                    mob.brain.unseen_ticks = if visible(player) {
+                    mob.brain.unseen_ticks = if visible(&foe) {
                         0
                     } else {
                         mob.brain.unseen_ticks.saturating_add(1)
@@ -150,6 +142,8 @@ impl Simulation {
                         clear(mob);
                     }
                 }
+            } else if decisions.entity(id).is_some_and(|m| m.health <= 0.) {
+                forget(mob);
             } else {
                 clear(mob);
             }
@@ -161,27 +155,26 @@ impl Simulation {
             if acquire {
                 let remembered = mob.brain.piglin.angry_at;
                 let universal = remembered.is_none() && self.clock.rules().universal_anger;
-                if let Some(p) = players
+                let player = players
                     .iter()
-                    .filter(|p| {
-                        valid(p)
-                            && (universal
-                                || self
-                                    .players
-                                    .enderman_view(p.id)
-                                    .is_some_and(|(uuid, _, _)| Some(uuid) == remembered))
-                            && visible(p)
-                    })
-                    .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-                {
+                    .filter(|p| universal || decisions.target_uuid(p.id) == remembered)
+                    .filter_map(|p| find(mob, p.id))
+                    .filter(visible)
+                    .min_by(|a, b| distance(a).total_cmp(&distance(b)));
+                let remembered_mob = || decisions.remembered_mob(mob, remembered?).filter(visible);
+                if let Some(p) = player.or_else(remembered_mob) {
                     target(mob, p.id);
                 }
             }
         }
         if previous != mob.brain.prey {
-            let proposed = mob.brain.prey.and_then(find).copied();
-            if decisions.opponent(mob, previous, proposed).is_none() {
+            let proposed = mob.brain.prey.and_then(|id| find(mob, id));
+            let chosen = decisions.opponent(mob, previous, proposed);
+            if chosen.is_none() || chosen.map(|t| t.id) != proposed.map(|t| t.id) {
                 clear(mob);
+                if let Some(foe) = chosen.and_then(|t| find(mob, t.id)) {
+                    target(mob, foe.id);
+                }
             }
         }
         if mob.brain.piglin.anger_end > now && mob.brain.piglin.sound_delay > 0 {
@@ -190,28 +183,97 @@ impl Simulation {
                 self.voice(mob, "angry");
             }
         }
-        let Some(p) = mob.brain.prey.and_then(find) else {
-            return;
-        };
-        let Some((uuid, _, _)) = self.players.enderman_view(p.id) else {
+        let p = find(mob, mob.brain.prey?)?;
+        let Some(uuid) = decisions.target_uuid(p.id) else {
             clear(mob);
-            return;
+            return None;
         };
         // NeutralMob.updatePersistentAnger(level, true) restarts the timer
-        // even for the same player. A plugin can veto each refresh.
+        // even for the same target. A plugin can veto each refresh.
         let Some(duration) = self.anger_duration(mob, chunks, p.id) else {
             forget(mob);
-            return;
+            return None;
         };
         mob.brain.piglin.angry_at = Some(uuid);
         mob.brain.piglin.anger_end = now.saturating_add(i64::from(duration));
         if mob.brain.piglin.alert_delay == 0 {
-            mob.brain.piglin.alert |= visible(p);
+            mob.brain.piglin.alert |= visible(&p);
             let mut rng = mob.brain.rng();
             mob.brain.piglin.alert_delay = rng.next_int_inclusive(80, 120) as u8;
             mob.brain.random = rng.state().seed;
         } else {
             mob.brain.piglin.alert_delay -= 1;
         }
+        Some(p)
     }
+}
+
+#[test]
+fn mob_damage_shares_anger_and_preserves_the_attackers_uuid() -> io::Result<()> {
+    alerts::with_owner(|sim, live, chunks, key| {
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let air = sim.registry.default_block_state("minecraft:air");
+        let block = |_, _, _| air;
+        for kind in [Kind::Skeleton, Kind::IronGolem] {
+            let attacker = sim.spawn(kind, [41., 64., 40.], false)?;
+            let groups = [(key, Arc::new(vec![attacker.clone()]))];
+            let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
+            let mut pig = sim.spawn(Kind::ZombifiedPiglin, [40., 64., 40.], false)?;
+            let prior = pig.clone();
+            pig.hurt_ticks = 9;
+            pig.attacker = Some(attacker.id);
+            let selected = sim.piglin_ai(&mut pig, chunks, &block, &[], &decisions);
+            assert_eq!(selected.map(|t| t.id), Some(attacker.id));
+            assert!(pig.brain.piglin.alert);
+            pig.pose.grounded = true;
+            let stone = sim.registry.default_block_state("minecraft:stone");
+            let flat = |_, y, _| if y < 64 { stone } else { air };
+            let mut strikes = Vec::new();
+            for tick in 0..25 {
+                pig.ticks = tick;
+                if let Some(hit) = pig.steer(&sim.registry, &flat, selected.as_slice(), None).2 {
+                    strikes.push(hit);
+                    break;
+                }
+            }
+            assert_eq!(strikes.len(), 1);
+            let mut combat = HashMap::from([(key, vec![pig.clone(), attacker.clone()])]);
+            alerts::resolve_melee(
+                sim,
+                chunks,
+                &mut combat,
+                &mut strikes,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )?;
+            assert!(strikes.is_empty());
+            assert!(combat[&key][1].health < attacker.health);
+            assert_eq!(combat[&key][1].attacker, Some(pig.id));
+            assert!((400..=780).contains(&(pig.brain.piglin.anger_end - sim.clock.game_time())));
+            assert!((79..=119).contains(&pig.brain.piglin.alert_delay));
+            let mut batch = alerts::Batch::default();
+            batch.observe(&prior, &pig);
+            let mut next = HashMap::from([(
+                key,
+                vec![sim.spawn(Kind::ZombifiedPiglin, [39., 64., 40.], false)?],
+            )]);
+            batch.publish(sim, &mut next, &decisions, &block);
+            let ally = &mut next.get_mut(&key).unwrap()[0];
+            assert_eq!(ally.brain.prey, Some(attacker.id));
+            sim.piglin_ai(ally, chunks, &block, &[], &decisions);
+            assert!(!ally.brain.piglin.alert);
+            assert_eq!(ally.brain.piglin.angry_at, Some(attacker.uuid));
+            let mut restored = Mob::load(ally.id, &ally.save())?;
+            for _ in 0..100 {
+                if sim
+                    .piglin_ai(&mut restored, chunks, &block, &[], &decisions)
+                    .is_some()
+                {
+                    break;
+                }
+            }
+            assert_eq!(restored.brain.prey, Some(attacker.id));
+        }
+        Ok(())
+    })
 }

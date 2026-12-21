@@ -271,6 +271,11 @@ pub(super) fn prepare_saved_mob(
             }
         }
     }
+    if let Some(stacks) = &mob.pillager_inventory {
+        for stack in stacks.iter() {
+            crate::menu::metadata(registry, stack)?;
+        }
+    }
     if matches!(mob.kind, Kind::Witch | Kind::CopperGolem)
         && let Some(stack) = mob.carried_item()
     {
@@ -2140,7 +2145,7 @@ impl Simulation {
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::Blaze {
                             let (steering, shot) =
-                                mob.blaze_attack(&self.registry, &block, &players, &filter);
+                                self.blaze_attack(&mut mob, &block, &players, &decisions);
                             if let Some(volley) = shot {
                                 self.launch_fireball(chunks, live, &mob, volley)?;
                             }
@@ -2166,8 +2171,9 @@ impl Simulation {
                             // pushes and hazards, but skip Mob.serverAiStep.
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::ZombifiedPiglin {
-                            self.piglin_ai(&mut mob, chunks, &block, &players, &decisions);
-                            mob.steer(&self.registry, &block, &players, goal)
+                            let target =
+                                self.piglin_ai(&mut mob, chunks, &block, &players, &decisions);
+                            mob.steer(&self.registry, &block, target.as_slice(), goal)
                         } else if mob.kind == Kind::Silverfish {
                             infestation.steer(self, &mut mob, &block, &players, &filter)
                         } else if (mob.kind.undead_horse() || mob.kind == Kind::CamelHusk)
@@ -2629,6 +2635,14 @@ impl Simulation {
         crate::scheduler::trace::mark("mob_loop");
         sentries.push_mobs(&mut next, &self.registry, &block, &lid_boxes, live)?;
         let released = wolves.resolve(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        alerts::resolve_melee(
+            self,
+            chunks,
+            &mut next,
+            &mut strikes,
+            &mut deaths,
+            &mut silverfish,
+        )?;
         hunt.resolve(
             chunks,
             self,
@@ -2667,7 +2681,7 @@ impl Simulation {
         if residents {
             self.village_gossip(&mut next, live, &block);
         }
-        alerts.publish(self, &mut next, &decisions);
+        alerts.publish(self, &mut next, &decisions, &block);
         for mob in horsemen {
             riding = true;
             next.entry(mob.pose.chunk()).or_default().push(mob);

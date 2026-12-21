@@ -76,6 +76,13 @@ impl Goals<'_> {
             .copied()
             .filter(|p| p.vulnerable && distance(pos, p.pos) < 64. && self.visible(mob, eye(*p)))
             .min_by(|a, b| distance(pos, a.pos).total_cmp(&distance(pos, b.pos)));
+        if danger.is_none()
+            && let Some(step) = self.avoid_creaking(mob)
+        {
+            return Ok(step);
+        }
+        mob.brain.avoid_target = None;
+        mob.brain.avoiding = false;
         mob.brain.pursuing = danger.is_some();
         let goal = danger.map(|p| {
             let dx = pos[0] - p.pos[0];

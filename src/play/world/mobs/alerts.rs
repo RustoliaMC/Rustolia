@@ -5,33 +5,62 @@ use crate::registry::CollisionBox;
 #[derive(Default)]
 pub(super) struct Batch(Vec<Alert>);
 
-type Alert = (Kind, i32, EntityPose, i32, Option<[u8; 16]>);
+struct Alert {
+    kind: Kind,
+    id: i32,
+    pose: EntityPose,
+    attacker: i32,
+    owner: Option<[u8; 16]>,
+    range: f64,
+}
+
+fn raider(kind: Kind) -> bool {
+    kind.raider() || kind == Kind::Vex
+}
+
+fn responds(source: Kind, other: Kind) -> bool {
+    source == other
+        || raider(source) && raider(other)
+        || matches!(source, Kind::Piglin | Kind::PiglinBrute)
+            && matches!(other, Kind::Piglin | Kind::PiglinBrute)
+}
 
 impl Batch {
     pub(super) fn observe(&mut self, prior: &Mob, mob: &Mob) {
-        if matches!(mob.kind, Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin)
-            && mob.hurt_ticks == 9
-            && let Some(attacker) = mob.attacker
-        {
-            self.0.push((mob.kind, mob.id, mob.pose, attacker, None));
-        }
-        if mob.kind == Kind::ZombifiedPiglin {
-            if mob.brain.piglin.alert
-                && let Some(target) = mob.brain.prey
+        let attacker = match mob.kind {
+            Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin if mob.hurt_ticks == 9 => mob.attacker,
+            Kind::ZombifiedPiglin if mob.brain.piglin.alert => mob.brain.prey,
+            kind if (raider(kind)
+                || matches!(
+                    kind,
+                    Kind::Blaze | Kind::Silverfish | Kind::Endermite | Kind::Bee | Kind::Wolf
+                ))
+                && mob.brain.retaliating
+                && (!prior.brain.retaliating
+                    || prior.brain.prey != mob.brain.prey
+                    || (kind == Kind::Blaze || raider(kind))
+                        && mob.hurt_ticks == 9
+                        && mob.attacker == mob.brain.prey) =>
             {
-                self.0.push((mob.kind, mob.id, mob.pose, target, None));
+                mob.brain.prey
             }
-            return;
-        }
-        if matches!(
-            mob.kind,
-            Kind::Silverfish | Kind::Endermite | Kind::Bee | Kind::Wolf
-        ) && mob.brain.retaliating
-            && (!prior.brain.retaliating || prior.brain.prey != mob.brain.prey)
-            && let Some(attacker) = mob.brain.prey
-        {
-            self.0
-                .push((mob.kind, mob.id, mob.pose, attacker, mob.wolf.owner));
+            _ => None,
+        };
+        if let Some(attacker) = attacker {
+            self.0.push(Alert {
+                kind: mob.kind,
+                id: mob.id,
+                pose: mob.pose,
+                attacker,
+                owner: mob.wolf.owner,
+                range: if raider(mob.kind)
+                    || matches!(mob.kind, Kind::Blaze | Kind::ZombifiedPiglin)
+                {
+                    mob.follow_range()
+                } else {
+                    16.
+                },
+            });
         }
     }
 
@@ -40,12 +69,18 @@ impl Batch {
         sim: &Simulation,
         next: &mut HashMap<ChunkPos, Vec<Mob>>,
         decisions: &super::targeting::Decisions<'_>,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
     ) {
-        for (kind, id, pose, attacker, owner) in self.0 {
+        for Alert {
+            kind,
+            id,
+            pose,
+            attacker,
+            owner,
+            range: r,
+        } in self.0
+        {
             let Some(candidate) = decisions.resolve(attacker) else {
-                continue;
-            };
-            let Some(name) = sim.players.mob_target_name(attacker) else {
                 continue;
             };
             let bee_target = if kind == Kind::Bee {
@@ -61,21 +96,15 @@ impl Batch {
             } else {
                 None
             };
-            let teams = sim.clock.teams();
-            let allied = teams.by_member(&name);
             // AABB.unitCubeFromLowerCorner(position).inflate(followRange,10,followRange)
             let [x, y, z] = pose.pos;
-            let r = if kind == Kind::ZombifiedPiglin {
-                35.
-            } else {
-                16.
-            };
             let area = CollisionBox {
                 min: [x - r, y - 10., z - r],
                 max: [x + 1. + r, y + 11., z + 1. + r],
             };
             let center = pose.chunk();
-            let distance = (r / 16.0).ceil() as i32;
+            // Include bodies straddling a column edge at the positive end of the box.
+            let distance = ((r + 2.) / 16.0).ceil() as i32;
             for key in (-distance..=distance).flat_map(|z| {
                 (-distance..=distance).map(move |x| ChunkPos::new(center.x + x, center.z + z))
             }) {
@@ -83,10 +112,11 @@ impl Batch {
                     continue;
                 };
                 for ally in group {
-                    let piglin_pair = matches!(kind, Kind::Piglin | Kind::PiglinBrute)
-                        && matches!(ally.kind, Kind::Piglin | Kind::PiglinBrute);
                     if ally.id == id
-                        || (ally.kind != kind && !piglin_pair)
+                        || ally.id == attacker
+                        || !responds(kind, ally.kind)
+                        || ally.no_ai
+                        || ally.brain.piglin.unaware
                         || (ally.kind.nether() && ally.baby())
                         || ally.health <= 0.
                         || ally.brain.prey.is_some()
@@ -95,11 +125,23 @@ impl Batch {
                     {
                         continue;
                     }
-                    if let Some(team) = allied
-                        && teams
-                            .by_member(&crate::play::operators::format_uuid(ally.uuid))
-                            .is_some_and(|other| std::ptr::eq(team, other))
-                    {
+                    let eligible = |target: crate::mobs::Target| {
+                        if kind != Kind::Blaze {
+                            return !decisions.allied(ally, target.id)
+                                && !(raider(kind)
+                                    && decisions
+                                        .entity(target.id)
+                                        .is_some_and(|m| raider(m.kind)));
+                        }
+                        decisions.combat_target(ally, target.id).is_some()
+                            && crate::targeting::clear_path(
+                                &sim.registry,
+                                ally.eyes(),
+                                [target.pos[0], target.eye, target.pos[2]],
+                                |[x, y, z]| block(x, y, z),
+                            ) == Some(true)
+                    };
+                    if !eligible(candidate) {
                         continue;
                     }
                     let Some(Some(selected)) = decisions.decide(
@@ -112,6 +154,9 @@ impl Batch {
                     };
                     let redirected = selected.id != attacker;
                     let attacker = selected.id;
+                    if redirected && !eligible(selected) {
+                        continue;
+                    }
                     // Alerting sets a target, not hurt memory. The recipient
                     // must not alert another group or restart its wake timer.
                     if kind == Kind::ZombifiedPiglin {
@@ -147,4 +192,196 @@ impl Batch {
             }
         }
     }
+}
+
+// These two selectors can now deliver melee contacts to a resident.
+// Resolve after movement and before the remaining hits go to players.
+pub(super) fn resolve_melee(
+    sim: &Simulation,
+    chunks: &Chunks,
+    next: &mut HashMap<ChunkPos, Vec<Mob>>,
+    strikes: &mut Vec<crate::mobs::Strike>,
+    deaths: &mut Vec<Mob>,
+    silverfish: &mut Vec<Mob>,
+) -> io::Result<()> {
+    for hit in strikes.extract_if(.., |hit| {
+        matches!(hit.kind, Kind::Blaze | Kind::ZombifiedPiglin)
+            && (FIRST_ID..END_ID).contains(&hit.target)
+    }) {
+        let nearby = || grid(hit.pose.chunk());
+        if !nearby()
+            .filter_map(|key| next.get(&key))
+            .flatten()
+            .any(|m| m.id == hit.source && m.uuid == hit.uuid && m.health > 0.)
+        {
+            continue;
+        }
+        for key in nearby() {
+            let Some(victim) = next.get_mut(&key).and_then(|group| {
+                group
+                    .iter_mut()
+                    .find(|m| m.id == hit.target && m.health > 0. && !m.invulnerable)
+            }) else {
+                continue;
+            };
+            if !hit.in_reach(&victim.body(victim.pose.pos)) {
+                break;
+            }
+            let [x, _, z] = victim.pose.pos;
+            let push = sweep::push(victim, [x - hit.pose.pos[0], z - hit.pose.pos[2]]);
+            let prior = victim.damage_sequence;
+            if victim.hurt_by_mob(hit.damage, push, hit.source) {
+                sim.hurt_effects(chunks, victim, prior, silverfish)?;
+                if victim.health <= 0. {
+                    deaths.push(victim.clone());
+                }
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn with_owner(
+    test: impl FnOnce(&Simulation, &TickWorld, &Chunks, ChunkPos) -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    owner_test(false, test)
+}
+
+#[cfg(test)]
+pub(super) fn owner_test(
+    players: bool,
+    test: impl FnOnce(&Simulation, &TickWorld, &Chunks, ChunkPos) -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        root.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let key = ChunkPos::new(2, 2);
+    let (_watch, _) = world.watch(key)?;
+    let mut slots = Vec::new();
+    if players {
+        use crate::properties::GameMode;
+        for (index, mode) in [GameMode::Survival, GameMode::Creative, GameMode::Spectator]
+            .into_iter()
+            .enumerate()
+        {
+            let slot = roster
+                .reserve(
+                    &world,
+                    &crate::play::Profile {
+                        name: format!("Viewer{index}"),
+                        id: [index as u8 + 1; 16],
+                        properties: Vec::new(),
+                    },
+                )?
+                .unwrap();
+            slot.move_to(key)?;
+            slot.stage(
+                crate::play::roster::Pose {
+                    pos: [42., 64., 40.],
+                    ..Default::default()
+                },
+                Default::default(),
+                mode,
+                Default::default(),
+            );
+            slot.set_mob_active(true);
+            slots.push(slot);
+        }
+        for _ in 0..60 {
+            if roster.entities().mob_targets().len() == 2 {
+                break;
+            }
+            world.call(key, |_| ())?;
+        }
+    }
+    let live = world.live.clone();
+    let mobs = world.mobs.clone();
+    let result = world.call(key, move |chunks| {
+        let _scope = live
+            .tick_columns(
+                live.owner(key).unwrap(),
+                chunks.visible.iter().map(|(&key, _)| (key, ())),
+                |_, (), _, _| {},
+            )
+            .unwrap();
+        test(mobs.get().unwrap(), &live, chunks, key)
+    })?;
+    drop(slots);
+    executor.shutdown().unwrap();
+    result
+}
+
+#[test]
+fn raiders_alert_other_classes_without_chaining_or_targeting_allies() -> io::Result<()> {
+    with_owner(|sim, live, chunks, key| {
+        let kinds = [
+            Kind::Evoker,
+            Kind::Vindicator,
+            Kind::Pillager,
+            Kind::Ravager,
+            Kind::Illusioner,
+            Kind::Vex,
+        ];
+        let attacker = sim.spawn(Kind::Skeleton, [40., 64., 40.], false)?;
+        let groups = [(key, Arc::new(vec![attacker.clone()]))];
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
+        let air = sim.registry.default_block_state("minecraft:air");
+        let block = |_, _, _| air;
+        let goals = illagers::Goals::new(sim, live, &groups, &[], &block);
+        for kind in kinds {
+            let mut victim = sim.spawn(kind, [39., 64., 40.], false)?;
+            let prior = victim.clone();
+            victim.attacker = Some(attacker.id);
+            victim.hurt_ticks = 9;
+            assert_eq!(
+                goals.enemy(&mut victim, &decisions).map(|t| t.id),
+                Some(attacker.id)
+            );
+            let mut alerts = Batch::default();
+            alerts.observe(&prior, &victim);
+            let allies = kinds
+                .into_iter()
+                .map(|k| sim.spawn(k, [41., 64., 40.], false))
+                .collect::<io::Result<Vec<_>>>()?;
+            let mut next = HashMap::from([(key, allies)]);
+            alerts.publish(sim, &mut next, &decisions, &block);
+            for other in &next[&key] {
+                assert_eq!(
+                    other.brain.prey,
+                    Some(attacker.id),
+                    "{kind:?} -> {:?}",
+                    other.kind
+                );
+                assert!(!other.brain.retaliating);
+                assert_eq!(other.attacker, None);
+            }
+            let friends = [(key, Arc::new(next.remove(&key).unwrap()))];
+            let local = targeting::Decisions::new(sim, live, &terrain, &[], &friends);
+            let mut victim = prior;
+            victim.hurt_ticks = 9;
+            victim.attacker = Some(friends[0].1[0].id);
+            let goals = illagers::Goals::new(sim, live, &friends, &[], &block);
+            assert!(goals.enemy(&mut victim, &local).is_none());
+        }
+        Ok(())
+    })
 }

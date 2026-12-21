@@ -108,6 +108,7 @@ pub(super) struct Habitat {
     moon: f32,
     spawn: Option<[f64; 3]>,
     tables: HashMap<(NbtString, Category), tables::Table>,
+    strider_riders: Vec<Mob>,
 }
 
 impl Habitat {
@@ -121,6 +122,7 @@ impl Habitat {
             moon: sim.clock.moon().1,
             spawn,
             tables: HashMap::new(),
+            strider_riders: Vec::new(),
         }
     }
 
@@ -128,6 +130,76 @@ impl Habitat {
         self.spawn.is_some_and(|[a, b, c]| {
             (a - x) * (a - x) + (b - y) * (b - y) + (c - z) * (c - z) < 576.
         })
+    }
+}
+
+// Pass::try_spawn can veto the primary after finalizeSpawn. Publish
+// passengers only for accepted, still linked mounts on this owner.
+impl Drop for Pass<'_> {
+    fn drop(&mut self) {
+        if self.habitat.strider_riders.is_empty() {
+            return;
+        }
+        let _save = self.sim.rewards.read().unwrap();
+        let mut state = self.sim.state.lock().unwrap();
+        for rider in self.habitat.strider_riders.drain(..) {
+            if state
+                .by_chunk
+                .get(&rider.pose.chunk())
+                .is_some_and(|group| {
+                    group.iter().any(|mount| {
+                        Some(mount.id) == rider.brain.mob_mount
+                            && mount.mob_passenger() == Some(rider.id)
+                    })
+                })
+            {
+                state.insert(rider);
+            }
+        }
+    }
+}
+
+fn strider_passenger(monsters: bool, random: &mut impl RandomSource) -> Option<Kind> {
+    if random.next_bounded(30) == 0 && monsters {
+        Some(Kind::ZombifiedPiglin)
+    } else if random.next_bounded(10) == 0 {
+        Some(Kind::Strider)
+    } else {
+        None
+    }
+}
+
+impl Simulation {
+    fn strider_jockey(
+        &self,
+        mount: &mut Mob,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Option<Mob>> {
+        if mount.baby() {
+            return Ok(None);
+        }
+        let monsters =
+            self.clock.rules().spawn_monsters && self.difficulty() != Difficulty::Peaceful;
+        let Some(kind) = strider_passenger(monsters, random) else {
+            return Ok(None);
+        };
+        let mut rider = self.spawn_at(kind, mount.pose, false)?;
+        rider.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+        if kind == Kind::ZombifiedPiglin {
+            let baby = random.next_float() < 0.05;
+            self.equip(&mut rider, random, Some(baby));
+            rider.brain.jockey = None;
+            rider.brain.piglin.spear = false;
+            rider.nether.get_or_insert_default().weapon = Some(crate::player_data::Item::new(
+                "minecraft:warped_fungus_on_a_stick",
+                1,
+            )?);
+            mount.saddle = Some(crate::player_data::Item::new("minecraft:saddle", 1)?);
+            mount.saddle_drop = true;
+        } else {
+            rider.age = -24_000;
+        }
+        Ok(mount.mount_command(&mut rider).then_some(rider))
     }
 }
 
@@ -255,14 +327,29 @@ impl Pass<'_> {
     }
 
     pub(super) fn finalize_animal(
-        &self,
+        &mut self,
         mob: &mut Mob,
         point: [i32; 3],
         first: bool,
     ) -> io::Result<()> {
         // Strider.finalizeSpawn creates a fresh group for each adult.
-        // Jockey passengers are outside this native set.
         if mob.kind == Kind::Strider {
+            let rider = farming::precipitation::with_level_random(|level| {
+                self.sim.strider_jockey(mob, level)
+            })?;
+            if let Some(rider) = rider {
+                if self
+                    .sim
+                    .approve_creature(&rider, events::CreatureSpawnReason::Jockey, || {
+                        self.terrain[&mob.pose.chunk()].clone()
+                    })
+                {
+                    self.bodies.push(rider.body(rider.pose.pos));
+                    self.habitat.strider_riders.push(rider);
+                } else {
+                    mob.set_mob_passenger(None);
+                }
+            }
             return Ok(());
         }
         farming::precipitation::with_level_random(|level| {
@@ -574,7 +661,7 @@ fn natural_farm_animals_pick_the_variant_at_their_feet() -> io::Result<()> {
             ("minecraft:plains", ChickenVariant::Temperate),
         ] {
             let chunk = ChunkData::new_flat(key, 0, 8, &[], name).map_err(io::Error::other)?;
-            let pass = Pass {
+            let mut pass = Pass {
                 sim,
                 players: vec![],
                 terrain: HashMap::from([(key, Arc::new(chunk))]),
@@ -595,6 +682,97 @@ fn natural_farm_animals_pick_the_variant_at_their_feet() -> io::Result<()> {
                 assert!(kind.farm_sounds().contains(&mob.sound_variant));
             }
         }
+        Ok(())
+    })
+}
+
+#[test]
+fn natural_strider_passengers_are_mutually_exclusive_and_babies_do_not_roll() -> io::Result<()> {
+    use crate::random::LegacyRandomSource;
+    super::super::wool::with_farm_simulation(|sim| {
+        for kind in [Kind::ZombifiedPiglin, Kind::Strider] {
+            let seed = (0..10000)
+                .find(|&s| strider_passenger(true, &mut LegacyRandomSource::new(s)) == Some(kind))
+                .unwrap();
+            let mut random = LegacyRandomSource::new(seed);
+            let mut mount = sim.spawn(Kind::Strider, [8., 64., 8.], false)?;
+            let rider = sim.strider_jockey(&mut mount, &mut random)?.unwrap();
+            assert_eq!(rider.kind, kind);
+            assert_eq!(mount.mob_passenger(), Some(rider.id));
+            assert_eq!(rider.brain.mob_mount, Some(mount.id));
+            assert!(rider.pose.pos[1] > mount.pose.pos[1]);
+            assert!(!mount.baby());
+            if kind == Kind::ZombifiedPiglin {
+                assert_eq!(
+                    rider.equipped_item(0).unwrap().id,
+                    "minecraft:warped_fungus_on_a_stick"
+                );
+                assert_eq!(mount.saddle.as_ref().unwrap().id, "minecraft:saddle");
+                assert!(mount.saddle_drop);
+                assert_ne!(
+                    strider_passenger(false, &mut LegacyRandomSource::new(seed)),
+                    Some(kind)
+                );
+            } else {
+                assert_eq!(rider.age, -24_000);
+                assert!(mount.saddle.is_none());
+            }
+            let root = tempfile::tempdir()?;
+            std::fs::write(
+                root.path().join("rustolia.flat"),
+                b"Rustolia disposable flat world v1\n",
+            )?;
+            let store = store::Store::open(root.path())?;
+            store.load(|| unreachable!())?;
+            let equipment = rider.equipped_item(0);
+            store.save(&[mount, rider], &HashSet::new(), &HashSet::new(), &[], &[])?;
+            let (loaded, ..) = store.load(|| sim.allocate())?;
+            assert_eq!(loaded.len(), 2);
+            assert_eq!(loaded[0].mob_passenger(), Some(loaded[1].id));
+            assert_eq!(loaded[1].equipped_item(0), equipment);
+            let mut baby = sim.spawn(Kind::Strider, [8., 64., 8.], false)?;
+            baby.age = -24_000;
+            assert!(
+                sim.strider_jockey(&mut baby, &mut LegacyRandomSource::new(seed))?
+                    .is_none()
+            );
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn strider_pass_only_publishes_riders_of_accepted_mounts() -> io::Result<()> {
+    use crate::random::LegacyRandomSource;
+    super::super::wool::with_farm_simulation(|sim| {
+        let key = ChunkPos::new(0, 0);
+        let mut pass = Pass {
+            sim,
+            players: vec![],
+            terrain: HashMap::new(),
+            light: sim.owner_light(),
+            habitat: Habitat::new(sim),
+            bodies: vec![],
+            charges: vec![],
+        };
+        let mut accepted = None;
+        for approved in [false, true] {
+            let mut mount = sim.spawn(Kind::Strider, [8., 64., 8.], false)?;
+            let mut rng = LegacyRandomSource::new(0);
+            let rider = sim.strider_jockey(&mut mount, &mut rng)?.unwrap();
+            if approved {
+                accepted = Some(rider.id);
+                sim.insert_spawn(mount, || unreachable!(), &mut rng)?;
+            }
+            pass.habitat.strider_riders.push(rider);
+        }
+        drop(pass);
+        let state = sim.state.lock().unwrap();
+        let group = &state.by_chunk[&key];
+        assert_eq!(group.len(), 2);
+        assert_eq!(group[0].mob_passenger(), accepted);
+        assert_eq!(Some(group[1].id), accepted);
+        assert_eq!(group[1].brain.mob_mount, Some(group[0].id));
         Ok(())
     })
 }

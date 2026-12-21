@@ -105,29 +105,8 @@ impl Goals<'_> {
             }
             return Ok(IDLE);
         }
-        let creaking = self
-            .nearby(mob.pose.chunk())
-            .filter(|other| {
-                other.kind == Kind::Creaking
-                    && distance(mob.pose.pos, other.pose.pos) < 64.
-                    && self.visible(mob, other.eyes())
-            })
-            .min_by(|a, b| {
-                distance(mob.pose.pos, a.pose.pos).total_cmp(&distance(mob.pose.pos, b.pose.pos))
-            });
-        if let Some(creaking) = creaking {
-            if !mob.brain.avoiding {
-                mob.brain.path.clear();
-                mob.brain.target = None;
-            }
-            mob.brain.avoid_target = Some(creaking.pose.pos);
-            mob.reset_bow();
-            return Ok(mob.steer(&self.sim.registry, self.block, self.players, None));
-        }
-        if mob.brain.avoid_target.take().is_some() {
-            mob.brain.avoiding = false;
-            mob.brain.path.clear();
-            mob.brain.target = None;
+        if let Some(step) = self.avoid_creaking(mob) {
+            return Ok(step);
         }
         let target = enemy
             .filter(|_| mob.armed_archer())

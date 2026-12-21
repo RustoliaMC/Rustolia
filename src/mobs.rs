@@ -1342,6 +1342,8 @@ pub(crate) struct Mob {
     pub from_spawner: bool,
     pub trial_spawned: bool,
     pub pillager: Option<Box<Pillager>>,
+    // InventoryCarrier serializes only occupied slots in container order.
+    pub pillager_inventory: Option<Arc<[crate::player_data::Item]>>,
     pub baby_zombie: bool,
     // Transient Paper world setting. Zombie.setBaby installs an ADD_MULTIPLIED_BASE modifier.
     pub baby_speed: f64,
@@ -1615,6 +1617,7 @@ impl Mob {
             from_spawner: false,
             trial_spawned: false,
             pillager: (kind == Kind::Pillager).then(Box::default),
+            pillager_inventory: None,
             baby_zombie: false,
             baby_speed: 0.5,
             gear: Gear::default(),

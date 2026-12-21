@@ -304,7 +304,7 @@ pub(super) fn read(
             let [Tag::Compound(rider)] = passengers.as_slice() else {
                 return Err(invalid("invalid vehicle passenger list"));
             };
-            let mut mob = Mob::load(allocate()?, rider)?;
+            let mut mob = Mob::load_resident(allocate()?, rider)?;
             if (boat.is_cart() && kind != Boat::CART)
                 || mob.kind == crate::mobs::Kind::Shulker
                 || !passenger_nearby(&boat, &mob)

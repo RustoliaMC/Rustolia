@@ -1,6 +1,39 @@
 //! RangedCrossbowAttackGoal and PatrollingMonster.LongDistancePatrolGoal.
 //! All projectile and path decisions observe the owner's active terrain.
 use super::*;
+use crate::nbt::{Compound, Tag};
+use crate::player_data::Item;
+
+impl Mob {
+    pub(in crate::play::world::mobs) fn save_inventory(&self, tag: &mut Compound) {
+        if let Some(stacks) = &self.pillager_inventory {
+            tag.insert(
+                "Inventory",
+                Tag::List(stacks.iter().map(|s| s.compound(None)).collect()),
+            );
+        }
+    }
+
+    pub(in crate::play::world::mobs) fn restore_inventory(
+        &mut self,
+        entries: &[Tag],
+    ) -> io::Result<()> {
+        if self.kind != Kind::Pillager || entries.len() > 5 {
+            return Err(invalid("invalid pillager inventory size"));
+        }
+        let stacks = entries
+            .iter()
+            .map(|entry| {
+                let Tag::Compound(stack) = entry else {
+                    return Err(invalid("invalid pillager inventory stack"));
+                };
+                Item::parse(stack)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        self.pillager_inventory = (!stacks.is_empty()).then(|| stacks.into());
+        Ok(())
+    }
+}
 
 impl Goals<'_> {
     pub(super) fn pillager(
@@ -9,7 +42,7 @@ impl Goals<'_> {
         chunks: &Chunks,
         prey: Option<Target>,
     ) -> io::Result<Steering> {
-        if let Some(steering) = self.avoid_creaking(mob, chunks)? {
+        if let Some(steering) = self.avoid_creaking(mob) {
             return Ok(steering);
         }
         let equipped = mob
@@ -135,45 +168,6 @@ impl Goals<'_> {
         Ok(steering)
     }
 
-    // AvoidEntityGoal(Creaking, 8.0, 1.0, 1.2): flee from the nearest creaking
-    // within eight blocks, sprinting once it closes inside seven.
-    fn avoid_creaking(&mut self, mob: &mut Mob, chunks: &Chunks) -> io::Result<Option<Steering>> {
-        if mob.pillager.is_none() {
-            return Ok(None);
-        }
-        let pos = mob.pose.pos;
-        let Some((near, threat)) = self
-            .nearby(mob.pose.chunk())
-            .filter(|m| m.kind == Kind::Creaking)
-            .map(|m| (distance(pos, m.pose.pos), m.pose.pos))
-            .filter(|(d, _)| *d < 64.)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-        else {
-            return Ok(None);
-        };
-        let pace = if near < 49. { 1.2 } else { 1. };
-        if let Some(p) = mob.pillager.as_deref_mut() {
-            p.pace = pace;
-            p.charging = 0;
-        }
-        let goal = if mob.brain.path.is_empty() {
-            let away = [pos[0] - threat[0], pos[2] - threat[2]];
-            let length = (away[0] * away[0] + away[1] * away[1]).sqrt().max(1e-5);
-            let x = (pos[0] + away[0] / length * 8.).floor() as i32;
-            let z = (pos[2] + away[1] / length * 8.).floor() as i32;
-            self.height(chunks, x, z)?.map(|cell| {
-                let to = cell.map(f64::from);
-                (to, to)
-            })
-        } else {
-            None
-        };
-        mob.brain.pursuing = true;
-        let steering = mob.steer(&self.sim.registry, self.block, &[], goal);
-        mob.brain.pursuing = false;
-        Ok(Some(steering))
-    }
-
     fn height(&self, chunks: &Chunks, x: i32, z: i32) -> io::Result<Option<[i32; 3]>> {
         let key = ChunkPos::new(x >> 4, z >> 4);
         let Some(cell) = chunks.get(&key).filter(|_| self.live.owns(key)) else {
@@ -267,4 +261,46 @@ fn random_target([x, y, z]: [i32; 3], random: &mut impl RandomSource) -> [i32; 3
         y,
         z + random.next_bounded(1000) - 500,
     ]
+}
+
+#[test]
+fn five_slot_inventory_round_trips_components_and_rejects_overflow() -> io::Result<()> {
+    let mut fields = Mob::new(1, Kind::Pillager, Default::default(), false)?.save();
+    let mut tool = Item::new("minecraft:diamond_pickaxe", 1)?;
+    tool.set_damage(17)?;
+    let mut entries = [
+        Item::new("minecraft:stone", 47)?,
+        Item::new("minecraft:emerald", 2)?,
+        tool,
+        Item::new("minecraft:apple", 11)?,
+        Item::new("minecraft:arrow", 64)?,
+    ]
+    .map(|s| s.compound(None))
+    .to_vec();
+    fields.insert("Inventory", Tag::List(entries.clone()));
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let tree = store::JavaTree::load(
+        &fields,
+        &registry,
+        &[],
+        crate::level::BuiltinDimension::Overworld,
+    )?;
+    assert_eq!(tree.canonical()?, fields);
+    let mob = Mob::load_resident(2, &fields)?;
+    assert_eq!(mob.save_resident(), fields);
+    assert_eq!(mob.pillager_inventory.as_ref().unwrap()[2].damage(), 17);
+    let root = tempfile::tempdir()?;
+    std::fs::write(
+        root.path().join("rustolia.flat"),
+        b"Rustolia disposable flat world v1\n",
+    )?;
+    let store = store::Store::open(root.path())?;
+    store.load(|| unreachable!())?;
+    store.save(&[mob], &HashSet::new(), &HashSet::new(), &[], &[])?;
+    let (loaded, ..) = store.load(|| Ok(3))?;
+    assert_eq!(loaded[0].save_resident(), fields);
+    entries.push(entries[0].clone());
+    fields.insert("Inventory", Tag::List(entries));
+    assert!(Mob::load_resident(4, &fields).is_err());
+    Ok(())
 }

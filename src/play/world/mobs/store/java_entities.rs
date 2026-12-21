@@ -74,7 +74,7 @@ fn save_mob(mob: &Mob) -> io::Result<Compound> {
     if !(0..=i32::from(i16::MAX)).contains(&mob.hurt_ticks) {
         return Err(invalid("mob hurt time cannot be stored as an NBT short"));
     }
-    Ok(mob.save())
+    Ok(mob.save_resident())
 }
 
 fn preserves(original: &Compound, saved: &Compound) -> bool {
@@ -172,7 +172,7 @@ impl JavaTree {
                 Entity::Boat(boat)
             }
             _ => {
-                let mut mob = Mob::load(id, &base)?;
+                let mut mob = Mob::load_resident(id, &base)?;
                 prepare_saved_mob(&mut mob, registry, dimension)?;
                 Entity::Mob(Box::new(mob))
             }

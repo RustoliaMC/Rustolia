@@ -94,20 +94,66 @@ impl<'a> Goals<'a> {
         }) == Some(true)
     }
 
-    fn enemy(&self, mob: &mut Mob, decisions: &targeting::Decisions<'_>) -> Option<Target> {
+    // AvoidEntityGoal uses a three-block vertical search margin and
+    // continues along its chosen escape path after losing sight.
+    fn avoid_creaking(&self, mob: &mut Mob) -> Option<Steering> {
+        if !mob.brain.avoiding || mob.brain.path.is_empty() {
+            mob.brain.avoid_target = None;
+            mob.brain.avoiding = false;
+            if !select(mob) {
+                return None;
+            }
+            let creakings = self
+                .nearby(mob.pose.chunk())
+                .filter(|m| m.kind == Kind::Creaking);
+            let threat = targeting::avoid_threat(self.sim, mob, creakings, self.block)?;
+            if !mob.start_avoidance(&self.sim.registry, self.block, threat.pose.pos) {
+                return None;
+            }
+        }
+        let sprint = distance(mob.pose.pos, mob.brain.avoid_target?) < 49.;
+        if let Some(p) = mob.pillager.as_deref_mut() {
+            p.pace = if sprint { 1.2 } else { 1. };
+            p.charging = 0;
+            p.redirect = 0;
+        }
+        // Vindicator's ground steering also runs melee selection. Suppress
+        // attacks while fleeing without discarding the target selector's memory.
+        let memory = (
+            mob.brain.prey,
+            mob.brain.retaliating,
+            mob.brain.unseen_ticks,
+        );
+        mob.brain.pursuing = false;
+        let (mut input, jump, _) = mob.steer(&self.sim.registry, self.block, &[], None);
+        (
+            mob.brain.prey,
+            mob.brain.retaliating,
+            mob.brain.unseen_ticks,
+        ) = memory;
+        match mob.kind {
+            Kind::Evoker => mob.brain.pursuing = sprint,
+            Kind::Vindicator => {
+                mob.brain.pursuing = true;
+                if sprint {
+                    input[1] *= 1.2;
+                }
+            }
+            Kind::Illusioner if !sprint => input[1] /= 1.2,
+            _ => {}
+        }
+        Some((input, jump, None))
+    }
+
+    pub(super) fn enemy(
+        &self,
+        mob: &mut Mob,
+        decisions: &targeting::Decisions<'_>,
+    ) -> Option<Target> {
         let vex = mob.kind == Kind::Vex;
         let spellcaster = matches!(mob.kind, Kind::Evoker | Kind::Illusioner);
         let witch = mob.kind == Kind::Witch;
-        let wide = matches!(mob.kind, Kind::Pillager | Kind::Ravager);
-        let range = if mob.kind == Kind::Illusioner {
-            mob.follow_range()
-        } else if wide {
-            32.
-        } else if vex || witch {
-            16.
-        } else {
-            12.
-        };
+        let range = mob.follow_range();
         let current = mob.brain.prey;
         // VindicatorJohnnyAttackGoal is below player, villager and golem
         // selection. It has a zero random interval and must see its prey.
@@ -115,7 +161,7 @@ impl<'a> Goals<'a> {
         let find_any = johnny && select(mob);
         let hurt = (mob.hurt_ticks >= 8).then_some(mob.attacker).flatten();
         let copied = mob.brain.vex.owner.and_then(|owner| {
-            self.nearby(mob.pose.chunk())
+            self.nearby_within(mob.pose.chunk(), 2)
                 .find(|m| m.uuid == owner && m.kind == Kind::Evoker)
                 .and_then(|m| m.brain.prey)
         });
@@ -149,25 +195,27 @@ impl<'a> Goals<'a> {
             }
             let rank = if hurt == Some(t.id) {
                 0
-            } else if copied == Some(t.id) {
+            } else if current == Some(t.id) && mob.brain.retaliating {
                 1
-            } else if current == Some(t.id) && mob.brain.johnny_prey != current {
+            } else if copied == Some(t.id) {
                 2
-            } else if kind.is_none() && find_player {
+            } else if current == Some(t.id) && mob.brain.johnny_prey != current {
                 3
+            } else if kind.is_none() && find_player {
+                4
             } else if matches!(kind, Some(Kind::Villager | Kind::WanderingTrader)) && find_villager
             {
-                4
-            } else if kind == Some(Kind::IronGolem) && find_golem {
                 5
-            } else if johnny && current == Some(t.id) {
+            } else if kind == Some(Kind::IronGolem) && find_golem {
                 6
-            } else if find_any {
+            } else if johnny && current == Some(t.id) {
                 7
+            } else if find_any {
+                8
             } else {
                 return;
             };
-            let d = if rank == 7 {
+            let d = if rank == 8 {
                 distance(mob.eyes(), t.pos)
             } else {
                 d
@@ -180,9 +228,10 @@ impl<'a> Goals<'a> {
                 && !(mob.kind == Kind::Pillager
                     && matches!(kind, Some(Kind::Villager | Kind::WanderingTrader)))
                 && (!spellcaster || kind.is_none())
-                && (matches!(rank, 3..=5 | 7)
-                    || (matches!(rank, 2 | 6)
-                        && mob.brain.unseen_ticks >= if spellcaster { 300 } else { 60 }))
+                && (matches!(rank, 4..=6 | 8)
+                    || (matches!(rank, 1 | 3 | 7)
+                        && mob.brain.unseen_ticks
+                            >= if spellcaster || rank == 1 { 300 } else { 60 }))
             {
                 return;
             }
@@ -206,7 +255,7 @@ impl<'a> Goals<'a> {
             }
             consider(p, None);
         }
-        let radius = if wide { 2 } else { 1 };
+        let radius = (range / 16.).ceil() as i32;
         let origin = mob.pose.chunk();
         // Johnny can attack arbitrary kinds. Other goals need only their
         // previous IDs, villagers, traders and golems.
@@ -228,19 +277,24 @@ impl<'a> Goals<'a> {
             if mob.kind == Kind::Ravager && m.kind == Kind::Villager && m.baby() {
                 continue;
             }
-            if m.id == mob.id || (team.is_some() && allied(&format_uuid(m.uuid))) {
+            if m.id == mob.id || m.invulnerable || (team.is_some() && allied(&format_uuid(m.uuid)))
+            {
+                continue;
+            }
+            if (m.kind.raider() || m.kind == Kind::Vex)
+                && (!johnny || hurt == Some(m.id) || copied == Some(m.id))
+            {
                 continue;
             }
             if johnny {
                 // AbstractIllager.considersEntityAsAlly checks the
                 // ILLAGER_FRIENDS tag only when neither is on a team.
-                if m.invulnerable
-                    || (team.is_none()
-                        && matches!(
-                            m.kind,
-                            Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Pillager
-                        )
-                        && teams.by_member(&format_uuid(m.uuid)).is_none())
+                if team.is_none()
+                    && matches!(
+                        m.kind,
+                        Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Pillager
+                    )
+                    && teams.by_member(&format_uuid(m.uuid)).is_none()
                 {
                     continue;
                 }
@@ -254,23 +308,13 @@ impl<'a> Goals<'a> {
                         continue;
                     }
                 }
-            } else if matches!(
-                m.kind,
-                Kind::Vindicator
-                    | Kind::Evoker
-                    | Kind::Illusioner
-                    | Kind::Vex
-                    | Kind::Witch
-                    | Kind::Ravager
-                    | Kind::Pillager
-            ) {
-                continue;
             }
             consider(target(m), Some(m.kind));
         }
+        mob.brain.retaliating = matches!(best, Some((0 | 1, ..)));
         let chosen = best.map(|(_, _, t, _)| t);
         if johnny {
-            mob.brain.johnny_prey = best.filter(|b| b.0 >= 6).map(|b| b.2.id);
+            mob.brain.johnny_prey = best.filter(|b| b.0 >= 7).map(|b| b.2.id);
             if mob.brain.johnny_prey.is_some() && mob.brain.johnny_prey != current {
                 mob.brain.no_action_time = 0;
             }
@@ -280,10 +324,13 @@ impl<'a> Goals<'a> {
             mob.brain.prey = chosen.map(|t| t.id);
             mob.brain.acquisition_reason = match best.map(|b| b.0) {
                 Some(0) => Some(crate::mobs::TargetReason::TargetAttackedEntity),
-                Some(1) => Some(crate::mobs::TargetReason::OwnerAttackedTarget),
+                Some(2) => Some(crate::mobs::TargetReason::OwnerAttackedTarget),
                 _ => None,
             };
-            if !vex {
+            if vex {
+                mob.brain.vex.charging = false;
+            }
+            if !mob.brain.avoiding {
                 mob.brain.target = None;
                 mob.brain.pursuing = false;
                 mob.brain.path.clear();
@@ -323,7 +370,11 @@ impl<'a> Goals<'a> {
         } else {
             self.enemy(mob, decisions)
         };
+        let proposed = mob.brain.prey;
         let prey = decisions.opponent(mob, previous, prey);
+        if proposed != mob.brain.prey {
+            mob.brain.retaliating = false;
+        }
         if let Some(witch) = mob.brain.witch.as_deref_mut()
             && witch.friendly != mob.brain.prey
         {
@@ -348,9 +399,9 @@ impl<'a> Goals<'a> {
                 }
                 Ok(steer)
             }
-            Kind::Vindicator => {
-                Ok(mob.steer(&self.sim.registry, self.block, prey.as_slice(), None))
-            }
+            Kind::Vindicator => Ok(self.avoid_creaking(mob).unwrap_or_else(|| {
+                mob.steer(&self.sim.registry, self.block, prey.as_slice(), None)
+            })),
             Kind::Vex => Ok(self.vex(mob, prey)),
             Kind::Evoker => self.evoker(mob, chunks, prey),
             Kind::Illusioner => self.illusioner(mob, chunks, prey),
@@ -399,3 +450,72 @@ mod pillager;
 mod spells;
 mod vex;
 mod witch;
+
+#[test]
+fn evoker_and_vindicator_flee_visible_creakings_on_a_walkable_path() -> io::Result<()> {
+    alerts::with_owner(|sim, live, _, key| {
+        let air = sim.registry.default_block_state("minecraft:air");
+        let stone = sim.registry.default_block_state("minecraft:stone");
+        let groups = [(
+            key,
+            Arc::new(vec![sim.spawn(Kind::Creaking, [42., 64., 40.], false)?]),
+        )];
+        for kind in [Kind::Evoker, Kind::Vindicator] {
+            for wall in [false, true] {
+                let block = |x, y, _| {
+                    if y < 64 || wall && x == 41 {
+                        stone
+                    } else {
+                        air
+                    }
+                };
+                let goals = Goals::new(sim, live, &groups, &[], &block);
+                let mut mob = sim.spawn(kind, [40., 64., 40.], false)?;
+                mob.brain.random = 12345;
+                mob.brain.prey = Some(7);
+                let step = (0..20).find_map(|_| goals.avoid_creaking(&mut mob));
+                assert_eq!(step.is_some(), !wall);
+                if !wall {
+                    assert_eq!(mob.brain.prey, Some(7));
+                    assert!(step.unwrap().2.is_none());
+                    let threat = mob.brain.avoid_target.unwrap();
+                    assert!(
+                        distance(mob.brain.target.unwrap(), threat)
+                            > distance(mob.pose.pos, threat)
+                    );
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn vex_copies_evoker_but_keeps_its_own_attacker() -> io::Result<()> {
+    alerts::with_owner(|sim, live, chunks, key| {
+        let mut evoker = sim.spawn(Kind::Evoker, [40., 64., 40.], false)?;
+        let target = sim.spawn(Kind::Villager, [41., 64., 40.], false)?;
+        let attacker = sim.spawn(Kind::Skeleton, [42., 64., 40.], false)?;
+        let mut vex = sim.spawn(Kind::Vex, [39., 64., 40.], false)?;
+        vex.brain.vex.owner = Some(evoker.uuid);
+        evoker.brain.prey = Some(target.id);
+        let groups = [(
+            key,
+            Arc::new(vec![evoker, target.clone(), attacker.clone()]),
+        )];
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
+        let air = sim.registry.default_block_state("minecraft:air");
+        let block = |_, _, _| air;
+        let goals = Goals::new(sim, live, &groups, &[], &block);
+        assert_eq!(goals.enemy(&mut vex, &decisions).unwrap().id, target.id);
+        assert!(!vex.brain.retaliating);
+        vex.attacker = Some(attacker.id);
+        for ticks in [9, 0] {
+            vex.hurt_ticks = ticks;
+            assert_eq!(goals.enemy(&mut vex, &decisions).unwrap().id, attacker.id);
+            assert!(vex.brain.retaliating);
+        }
+        Ok(())
+    })
+}

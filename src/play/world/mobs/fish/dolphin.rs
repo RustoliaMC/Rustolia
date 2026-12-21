@@ -89,7 +89,124 @@ fn recovered_target(chunks: &Chunks, pos: Point) -> Option<Cell> {
     best
 }
 
+// FollowPlayerRiddenEntityGoal seeks the block below and behind the
+// driver, then swims ten blocks ahead until it falls twelve blocks back.
+fn boat_destination(mob: &mut Mob, driver: Point, yaw: f32) -> Point {
+    let [dx, dz] =
+        [[0, 1], [-1, 0], [0, -1], [1, 0]][((yaw / 90. + 0.5).floor() as i32 & 3) as usize];
+    let [x, y, z] = cell(driver);
+    let ahead = mob.brain.pursuing;
+    let offset = if ahead { 10 } else { -1 };
+    let d = distance(mob.pose.pos, driver);
+    if (!ahead && d < 16.) || (ahead && d > 144.) {
+        mob.brain.pursuing = !ahead;
+    }
+    center([x + dx * offset, y - 1, z + dz * offset])
+}
+
+fn rowing(boat: &Boat) -> Option<i32> {
+    if boat.is_cart() {
+        return None;
+    }
+    let seat = boat.driver_seats().next()?;
+    let [x, _, z] = boat.pose.motion;
+    let input = seat.input.load(std::sync::atomic::Ordering::Relaxed);
+    (boat.paddles != [false; 2] || input & 15 != 0 || x.hypot(z) > 1e-5).then_some(seat.player)
+}
+
 impl Schools<'_> {
+    fn boat_driver(&self, mob: &Mob) -> Option<(Target, f32)> {
+        let following = mob.fish.leader;
+        let origin = if let Some(id) = following {
+            let [x, _, z] = cell(self.players.iter().find(|p| p.id == id)?.pos);
+            ChunkPos::new(x >> 4, z >> 4)
+        } else {
+            mob.pose.chunk()
+        };
+        let search = inflate(mob.body(mob.pose.pos), 5.);
+        let (player, yaw) = {
+            let keys = grid(origin)
+                .filter(|&key| self.active(key))
+                .collect::<Vec<_>>();
+            let boats = self.sim.boats.lock().unwrap();
+            keys.into_iter()
+                .filter_map(|key| boats.get(&key))
+                .flatten()
+                .find_map(|boat| {
+                    if following.is_none() && !search.intersects_entity(&boat.body()) {
+                        return None;
+                    }
+                    let id = rowing(boat)?;
+                    if following.is_some_and(|old| old != id) {
+                        return None;
+                    }
+                    let player = self.players.iter().find(|p| p.id == id)?;
+                    Some((*player, boat.pose.rotation[0]))
+                })?
+        };
+        let yaw = self
+            .sim
+            .players
+            .enderman_view(player.id)
+            .map_or(yaw, |(_, rot, _)| rot[0]);
+        Some((player, yaw))
+    }
+
+    fn guardian_escape(&self, mob: &mut Mob) -> Option<Point> {
+        let pos = mob.pose.pos;
+        let guardians = self.nearby(mob.pose.chunk()).filter(|m| m.kind.guardian());
+        let threat = targeting::avoid_threat(self.sim, mob, guardians, self.block)?;
+        let mut random = mob.brain.rng();
+        let destination =
+            self.destination(pos, Some(threat.pose.pos), Activity::Avoid, &mut random);
+        mob.brain.random = random.state().seed;
+        let path = self.route(cell(pos), destination?);
+        let end = center(*path.first()?);
+        if distance(threat.pose.pos, end) <= distance(threat.pose.pos, pos) {
+            return None;
+        }
+        mob.brain.path = path;
+        mob.brain.target = Some(end);
+        Some(end)
+    }
+
+    fn dolphin_navigation(&self, mob: &mut Mob, select: bool) -> Option<Point> {
+        if !self.players.is_empty()
+            && (select || mob.fish.leader.is_some())
+            && let Some((player, yaw)) = self.boat_driver(mob)
+        {
+            if mob.fish.leader.replace(player.id).is_none() {
+                mob.fish.activity = Activity::Follow;
+                mob.brain.repath_delay = 0;
+                mob.brain.pursuing = false;
+            }
+            if select && mob.brain.repath_delay <= 1 {
+                let ahead = mob.brain.pursuing;
+                let to = boat_destination(mob, player.pos, yaw);
+                mob.brain.path = self.route(cell(mob.pose.pos), cell(to));
+                mob.brain.target = Some(to);
+                mob.brain.repath_delay = if ahead != mob.brain.pursuing { 0 } else { 10 };
+            }
+            return mob.brain.target;
+        }
+        if mob.fish.leader.take().is_some() {
+            mob.brain.pursuing = false;
+            mob.brain.path.clear();
+            mob.brain.target = None;
+            mob.brain.repath_delay = 0;
+            mob.fish.activity = Activity::Idle;
+        }
+        if mob.fish.activity == Activity::Avoid && !mob.brain.path.is_empty() {
+            return mob.brain.target;
+        }
+        mob.fish.activity = Activity::Idle;
+        if select && let Some(goal) = self.guardian_escape(mob) {
+            mob.fish.activity = Activity::Avoid;
+            return Some(goal);
+        }
+        None
+    }
+
     fn air_goal(&self, [x, y, z]: Cell) -> Point {
         for dy in 0..=8 {
             for dz in -1..=1 {
@@ -368,7 +485,17 @@ impl Schools<'_> {
             goal = Some(item.pos());
             pace = 1.2;
         }
-        let waypoint = self.waypoint(mob, goal, select);
+        if water && goal.is_none() {
+            goal = self.dolphin_navigation(mob, select);
+        } else if matches!(mob.fish.activity, Activity::Avoid | Activity::Follow) {
+            mob.fish.leader = None;
+            mob.fish.activity = Activity::Idle;
+            mob.brain.pursuing = false;
+            mob.brain.path.clear();
+            mob.brain.target = None;
+            mob.brain.repath_delay = 0;
+        }
+        let waypoint = self.waypoint(mob, goal, select && mob.fish.activity != Activity::Follow);
         (mob.swim_axolotl(waypoint, pace), false, strike)
     }
 }
@@ -481,4 +608,67 @@ impl Simulation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn dolphin_avoids_both_guardians_and_follows_only_a_rowed_boat() -> io::Result<()> {
+    alerts::with_owner(|sim, live, _, key| {
+        let water = sim.registry.default_block_state("minecraft:water");
+        let block = |_, _, _| water;
+        let items = Items::new();
+        for kind in [Kind::Guardian, Kind::ElderGuardian] {
+            let guardian = sim.spawn(kind, [42., 64., 40.], false)?;
+            let groups = [(key, Arc::new(vec![guardian.clone()]))];
+            let schools = Schools::new(sim, live, &groups, &[], &block, &items);
+            let mut dolphin = sim.spawn(Kind::Dolphin, [40., 64., 40.], false)?;
+            dolphin.brain.random = 12345;
+            let end = schools.dolphin_navigation(&mut dolphin, true).unwrap();
+            assert_eq!(dolphin.fish.activity, Activity::Avoid);
+            assert!(distance(end, guardian.pose.pos) > 4.);
+            assert!(!dolphin.brain.path.is_empty());
+        }
+        let mut dolphin = sim.spawn(Kind::Dolphin, [40., 64., 40.], false)?;
+        let mut boat = Boat::new(
+            123,
+            [2; 16],
+            "minecraft:oak_boat",
+            EntityPose {
+                pos: [42., 65., 40.],
+                ..Default::default()
+            },
+        );
+        let seat = Arc::new(crate::mobs::Seat::new(boat.id, 7, [3; 16]));
+        boat.attach_saved(&seat);
+        let players = [Target {
+            id: 7,
+            pos: boat.pose.pos,
+            eye: 66.,
+            body: boat.body(),
+            vulnerable: true,
+            lures: 0,
+            tempt_range: 0.,
+        }];
+        let schools = Schools::new(sim, live, &[], &players, &block, &items);
+        sim.boats.lock().unwrap().insert(key, vec![boat]);
+        assert!(schools.dolphin_navigation(&mut dolphin, true).is_none());
+        seat.input.store(1, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            schools.dolphin_navigation(&mut dolphin, true),
+            Some([42.5, 64.5, 39.5])
+        );
+        assert_eq!(
+            schools.dolphin_navigation(&mut dolphin, true),
+            Some([42.5, 64.5, 50.5])
+        );
+        assert_eq!(dolphin.fish.leader, Some(7));
+        dolphin.pose.pos[2] = 26.;
+        dolphin.brain.repath_delay = 0;
+        schools.dolphin_navigation(&mut dolphin, true);
+        assert!(!dolphin.brain.pursuing);
+        seat.input.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(schools.dolphin_navigation(&mut dolphin, true).is_none());
+        assert!(dolphin.brain.path.is_empty());
+        assert_eq!(dolphin.fish.leader, None);
+        Ok(())
+    })
 }
