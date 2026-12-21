@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-only
+/// Typed service operations. Inventory and HUD handles are scoped to the plugin.
+interface services {
+    use types.{uuid, block-pos, chunk-pos, namespaced-key, plugin-error};
+    use block.{block-state};
+    use inventory.{view};
+    use item.{item-stack};
+    use text.{text-component};
+    use %world.{weather};
+
+    inventory-view: func(handle: u64) -> result<view, plugin-error>;
+    inventory-slots: func(handle: u64, start: u32, count: u32) -> result<list<option<item-stack>>, plugin-error>;
+    set-inventory-slot: func(handle: u64, slot: u32, stack: option<item-stack>) -> result<_, plugin-error>;
+    open-menu: func(player: uuid, title: text-component, rows: u8, items: list<tuple<u32, item-stack>>) -> result<u64, plugin-error>;
+    close-menu: func(player: uuid) -> result<_, plugin-error>;
+
+    record title-times { fade-in: u32, stay: u32, fade-out: u32 }
+    show-title: func(player: uuid, title: text-component, subtitle: text-component, times: option<title-times>) -> result<_, plugin-error>;
+    clear-title: func(player: uuid) -> result<_, plugin-error>;
+    show-action-bar: func(player: uuid, message: text-component) -> result<_, plugin-error>;
+
+    enum boss-color { pink, blue, red, green, yellow, purple, white }
+    enum boss-overlay { progress, notched-6, notched-10, notched-12, notched-20 }
+    flags boss-flags { darken-screen, play-boss-music, create-world-fog }
+    record boss-style {
+        progress: f32, color: boss-color, overlay: boss-overlay, effects: boss-flags,
+    }
+    update-boss-bar: func(id: string, title: text-component, style: boss-style) -> result<_, plugin-error>;
+    set-boss-bar-viewer: func(id: string, player: uuid, visible: bool) -> result<_, plugin-error>;
+    remove-boss-bar: func(id: string) -> result<_, plugin-error>;
+
+    enum display-slot { %list, sidebar, below-name }
+    set-objective: func(board: string, name: string, title: text-component) -> result<_, plugin-error>;
+    set-display-slot: func(board: string, objective: string, slot: display-slot) -> result<_, plugin-error>;
+    set-score: func(board: string, objective: string, entry: string, value: s32) -> result<_, plugin-error>;
+    get-score: func(board: string, objective: string, entry: string) -> result<option<s32>, plugin-error>;
+    reset-score: func(board: string, objective: string, entry: string) -> result<_, plugin-error>;
+
+    get-block: func(id: uuid, pos: block-pos) -> result<block-state, plugin-error>;
+    set-block: func(id: uuid, state: block-state, physics: bool) -> result<_, plugin-error>;
+    get-time: func(id: uuid) -> result<u64, plugin-error>;
+    get-weather: func(id: uuid) -> result<weather, plugin-error>;
+    get-biome: func(id: uuid, pos: block-pos) -> result<namespaced-key, plugin-error>;
+    locate-biome: func(id: uuid, pos: block-pos, biome: namespaced-key, radius: u32) -> result<option<block-pos>, plugin-error>;
+    is-chunk-loaded: func(id: uuid, pos: chunk-pos) -> result<bool, plugin-error>;
+}

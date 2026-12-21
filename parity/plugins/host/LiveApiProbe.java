@@ -3805,27 +3805,14 @@ final class LiveApiProbe {
         }
     }
 
-    static void verifyAdvancementsAndAsyncChunks(LiveHost host, int port, boolean reopen) throws Exception {
+    private static final int ASYNC_CHUNK_X = -48;
+    private static final int ASYNC_CHUNK_Z = 65;
+
+    static org.bukkit.Chunk verifyAsyncChunkLoads(LiveHost host, boolean reopen) throws Exception {
         var server = Bukkit.getServer();
         var world = host.worlds.world(0);
         var plugin = host.manager.getPlugin("BridgePaper");
-        var root = server.getAdvancement(ADVANCEMENT_ROOT);
-        var child = server.getAdvancement(ADVANCEMENT_CHILD);
-        expectFailure(IllegalArgumentException.class, () -> server.getAdvancement(null));
-        if (root == null || child == null || server.getAdvancement(NamespacedKey.minecraft("missing/probe")) != null
-            || !child.getKey().equals(ADVANCEMENT_CHILD) || !child.getCriteria().equals(List.of("get_stone"))
-            || !child.getParent().getKey().equals(ADVANCEMENT_ROOT) || !child.getRoot().getKey().equals(ADVANCEMENT_ROOT)
-            || root.getParent() != null || child.getDisplay() == null || !child.getDisplay().doesAnnounceToChat()
-            || child.getDisplay().icon().getType() != Material.WOODEN_PICKAXE) {
-            throw new AssertionError("Live advancement tree and display mismatch");
-        }
-        var iterator = server.advancementIterator();
-        boolean found = false;
-        while (iterator.hasNext()) found |= iterator.next().getKey().equals(ADVANCEMENT_CHILD);
-        if (!found) throw new AssertionError("Live advancement missing from iterator");
-        expectFailure(UnsupportedOperationException.class, iterator::remove);
-
-        int x = -48, z = 65, missing = 78;
+        int x = ASYNC_CHUNK_X, z = ASYNC_CHUNK_Z, missing = 78;
         if (world.isChunkGenerated(x, z) != reopen || world.isChunkLoaded(x, z)
             || world.isChunkGenerated(missing, z)) throw new AssertionError("Incorrect initial chunk state");
         var absent = new CompletableFuture<org.bukkit.Chunk>();
@@ -3862,17 +3849,61 @@ final class LiveApiProbe {
         var location = new Location(world, (x << 4) + 0.5, 64, (z << 4) + 0.5);
         var block = location.getBlock();
         for (var future : List.of(world.getChunkAtAsync(x, z), world.getChunkAtAsync(x, z, false),
-            world.getChunkAtAsync(location), world.getChunkAtAsync(location, false), world.getChunkAtAsync(block),
-            world.getChunkAtAsync(block, false), world.getChunkAtAsyncUrgently(location, false))) {
+            world.getChunkAtAsync(x, z, false, true), world.getChunkAtAsyncUrgently(x, z),
+            world.getChunkAtAsync(location), world.getChunkAtAsync(location, false),
+            world.getChunkAtAsyncUrgently(location), world.getChunkAtAsyncUrgently(location, false),
+            world.getChunkAtAsync(block), world.getChunkAtAsync(block, false),
+            world.getChunkAtAsyncUrgently(block), world.getChunkAtAsyncUrgently(block, false))) {
             if (!chunk.equals(future.get(15, java.util.concurrent.TimeUnit.SECONDS))) {
                 throw new AssertionError("Chunk overload targeted a different column");
             }
         }
-        var callback = new CompletableFuture<org.bukkit.Chunk>();
-        world.getChunkAtAsync(block, (World.ChunkLoadCallback) callback::complete);
-        if (!chunk.equals(callback.get(15, java.util.concurrent.TimeUnit.SECONDS))) {
-            throw new AssertionError("Legacy chunk callback targeted a different column");
+        List<java.util.function.Consumer<java.util.function.Consumer<org.bukkit.Chunk>>> requests = List.of(
+            done -> world.getChunkAtAsync(x, z, done),
+            done -> world.getChunkAtAsync(x, z, false, done),
+            done -> world.getChunkAtAsync(location, done),
+            done -> world.getChunkAtAsync(location, false, done),
+            done -> world.getChunkAtAsync(block, done),
+            done -> world.getChunkAtAsync(block, false, done),
+            done -> world.getChunkAtAsync(x, z, (World.ChunkLoadCallback) done::accept),
+            done -> world.getChunkAtAsync(location, (World.ChunkLoadCallback) done::accept),
+            done -> world.getChunkAtAsync(block, (World.ChunkLoadCallback) done::accept)
+        );
+        for (var request : requests) {
+            var callback = new CompletableFuture<org.bukkit.Chunk>();
+            request.accept(loaded -> {
+                if (Bukkit.isOwnedByCurrentRegion(world, x, z)) callback.complete(loaded);
+                else callback.completeExceptionally(new AssertionError("Chunk callback ran off owner"));
+            });
+            if (!chunk.equals(callback.get(15, java.util.concurrent.TimeUnit.SECONDS))) {
+                throw new AssertionError("Chunk callback targeted a different column");
+            }
         }
+        return chunk;
+    }
+
+    static void verifyAdvancementsAndAsyncChunks(LiveHost host, int port, boolean reopen) throws Exception {
+        var server = Bukkit.getServer();
+        var world = host.worlds.world(0);
+        var plugin = host.manager.getPlugin("BridgePaper");
+        var root = server.getAdvancement(ADVANCEMENT_ROOT);
+        var child = server.getAdvancement(ADVANCEMENT_CHILD);
+        expectFailure(IllegalArgumentException.class, () -> server.getAdvancement(null));
+        if (root == null || child == null || server.getAdvancement(NamespacedKey.minecraft("missing/probe")) != null
+            || !child.getKey().equals(ADVANCEMENT_CHILD) || !child.getCriteria().equals(List.of("get_stone"))
+            || !child.getParent().getKey().equals(ADVANCEMENT_ROOT) || !child.getRoot().getKey().equals(ADVANCEMENT_ROOT)
+            || root.getParent() != null || child.getDisplay() == null || !child.getDisplay().doesAnnounceToChat()
+            || child.getDisplay().icon().getType() != Material.WOODEN_PICKAXE) {
+            throw new AssertionError("Live advancement tree and display mismatch");
+        }
+        var iterator = server.advancementIterator();
+        boolean found = false;
+        while (iterator.hasNext()) found |= iterator.next().getKey().equals(ADVANCEMENT_CHILD);
+        if (!found) throw new AssertionError("Live advancement missing from iterator");
+        expectFailure(UnsupportedOperationException.class, iterator::remove);
+
+        var chunk = verifyAsyncChunkLoads(host, reopen);
+        int x = ASYNC_CHUNK_X, z = ASYNC_CHUNK_Z;
 
         // The client has its own JVM because Paper's delayed registries
         // can only be published once in each process.

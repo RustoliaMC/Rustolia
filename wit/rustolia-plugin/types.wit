@@ -16,6 +16,10 @@ interface types {
         ambient: bool, particles: bool, icon: bool,
     }
     variant error { wrong-region, retired, denied, invalid(string), unavailable(string) }
+    variant plugin-error {
+        not-found, out-of-bounds, region-not-owned, invalid-argument(string),
+        permission-denied, unavailable, internal,
+    }
     record plugin-meta {
         name: string, version: string, api-version: string, authors: list<string>,
         description: string, depend: list<string>, soft-depend: list<string>,

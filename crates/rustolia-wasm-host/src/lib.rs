@@ -13,6 +13,7 @@ pub mod extension;
 pub mod host_state;
 pub mod lifecycle;
 pub mod scheduler_bridge;
+mod services;
 pub use scheduler_bridge::ServerBackend;
 pub mod bindings {
     wasmtime::component::bindgen!({
@@ -93,7 +94,8 @@ impl Host {
             global_region_scheduler,
             region_scheduler,
             entity_scheduler,
-            async_scheduler
+            async_scheduler,
+            services
         );
         let pre = linker
             .instantiate_pre(&component)

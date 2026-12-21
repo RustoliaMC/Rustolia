@@ -120,7 +120,10 @@ final class PlayerEntityExtraEvents {
             case 263 -> switch (sub) {
                 case 0 -> EntityPoseChangeEvent.getHandlerList();
                 case 1 -> EntityAirChangeEvent.getHandlerList();
-                case 2 -> EntityRemoveEvent.getHandlerList();
+                case 2 -> {
+                    if (PaperExtraEvents.listening(EntityRemoveEvent.getHandlerList())) yield EntityRemoveEvent.getHandlerList();
+                    yield EntityRemoveFromWorldEvent.getHandlerList();
+                }
                 case 3 -> EntityToggleSwimEvent.getHandlerList();
                 case 4 -> EntityJumpEvent.getHandlerList();
                 case 5 -> EntityMoveEvent.getHandlerList();
@@ -166,6 +169,18 @@ final class PlayerEntityExtraEvents {
             case 262 -> playerChange(host, level, player, sub, data);
             default -> null;
         };
+    }
+
+    static void addedToWorld(PluginManager manager, Entity entity, World world) {
+        if (PaperExtraEvents.listening(EntityAddToWorldEvent.getHandlerList())) {
+            manager.callEvent(new EntityAddToWorldEvent(entity, world));
+        }
+    }
+
+    static void removedFromWorld(PluginManager manager, Entity entity, World world) {
+        if (PaperExtraEvents.listening(EntityRemoveFromWorldEvent.getHandlerList())) {
+            manager.callEvent(new EntityRemoveFromWorldEvent(entity, world));
+        }
     }
 
     static void bindSignOpen(PluginManager manager, Player player) {
@@ -358,6 +373,7 @@ final class PlayerEntityExtraEvents {
         };
         if (event == null) return null;
         fire(host.manager, event);
+        if (sub == 2) removedFromWorld(host.manager, actor, level.world);
         if ("cancel".equals(PaperExtraEvents.decision(event))) return "cancel";
         return switch (event) {
             case EntityAirChangeEvent air -> "amount " + air.getAmount();

@@ -13,6 +13,7 @@ pub mod region;
 pub mod scheduler;
 pub mod scoreboard;
 pub mod server;
+pub mod services;
 pub mod text;
 #[doc(hidden)]
 pub mod wire;

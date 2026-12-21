@@ -449,6 +449,7 @@ public final class PluginLauncher extends LiveHost {
                 if (probeApi && name.equals("BridgeProbe")) LiveApiProbe.verify(this, actor.player);
                 commands.channels.advertise(id);
                 PaperExtraEvents.beforeJoin(manager, actor.player);
+                PlayerEntityExtraEvents.addedToWorld(manager, actor.player, actor.player.getWorld());
             }
             var personal = event == Lifecycle.QUIT ? commands.menus.disconnect(actor.player) : null;
             notifyPlayer(actor.player, event);
@@ -459,7 +460,10 @@ public final class PluginLauncher extends LiveHost {
             if (event == Lifecycle.JOIN && PaperExtraEvents.listeningForCommands()) {
                 actor.joinCommands.set(PaperExtraEvents.commandLabels(manager, actor.player));
             }
-            if (event == Lifecycle.QUIT) PaperExtraEvents.connectionClosed(manager, actor.player);
+            if (event == Lifecycle.QUIT) {
+                PlayerEntityExtraEvents.removedFromWorld(manager, actor.player, actor.player.getWorld());
+                PaperExtraEvents.connectionClosed(manager, actor.player);
+            }
         } finally {
             if (event == Lifecycle.QUIT) {
                 commands.menus.detach(actor.player);
@@ -746,6 +750,11 @@ public final class PluginLauncher extends LiveHost {
         if ("worlds".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {
             LiveApiProbe.verifyMountedWorlds(this, port);
             Bootstrap.realStdoutPrintln("RUSTOLIA LIVE WORLD LIFECYCLE VERIFIED");
+            return;
+        }
+        if ("async-chunks".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {
+            LiveApiProbe.verifyAsyncChunkLoads(this, false);
+            Bootstrap.realStdoutPrintln("RUSTOLIA LIVE ASYNC CHUNKS VERIFIED");
             return;
         }
         if ("advancements".equals(System.getenv("RUSTOLIA_PLUGIN_API_PROBE"))) {

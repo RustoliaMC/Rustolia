@@ -798,14 +798,21 @@ final class RustWorld {
             }
             case "getChunkAtAsync", "getChunkAtAsyncUrgently" -> {
                 requireLive();
+                // All Paper overloads delegate to either the future or consumer entry point.
+                if (method.getReturnType() == CompletableFuture.class && args.length == 4
+                        && method.getParameterTypes()[0] == int.class) {
+                    var future = new CompletableFuture<Chunk>();
+                    requestChunk((int) args[0], (int) args[1], (boolean) args[2], (boolean) args[3],
+                        future::complete);
+                    yield future;
+                }
                 if (method.isDefault()) yield CraftHandles.WORLD_DEFAULT;
-                int x = (int) args[0];
-                int z = (int) args[1];
+                int x = (int) args[0], z = (int) args[1];
+                boolean generate = (boolean) args[2], urgent = (boolean) args[3];
                 @SuppressWarnings("unchecked")
                 var callback = (java.util.function.Consumer<? super Chunk>) args[4];
                 Preconditions.checkArgument(callback != null, "callback cannot be null");
-                mounted.chunkAsync(dimension, x, z, (boolean) args[2], (boolean) args[3],
-                    loaded -> callback.accept(loaded ? chunkView(x, z) : null));
+                requestChunk(x, z, generate, urgent, callback);
                 yield null;
             }
             case "isChunkGenerated" -> {
@@ -1236,7 +1243,9 @@ final class RustWorld {
     private Entity spawnedEntity(int id) {
         var views = api.entityViews(dimension, id);
         if (views.isEmpty()) throw new IllegalStateException("Spawned entity is unavailable");
-        return entityHandle(views.getFirst());
+        var entity = entityHandle(views.getFirst());
+        PlayerEntityExtraEvents.addedToWorld(Bukkit.getPluginManager(), entity, world);
+        return entity;
     }
 
     private static RustApiBridge.EntityView detachedLightning(int id, PluginLightning pending) {
@@ -1607,6 +1616,15 @@ final class RustWorld {
         if (world.isChunkLoaded(x, z)) return true;
         if (mounted != null) mounted.chunkAsync(dimension, x, z, generate, false, ignored -> {});
         return world.isChunkLoaded(x, z);
+    }
+
+    private void requestChunk(int x, int z, boolean generate, boolean urgent,
+                              java.util.function.Consumer<? super Chunk> complete) {
+        mounted.chunkAsync(dimension, x, z, generate, urgent, loaded -> {
+            // Failed or rejected requests can complete on the submitting or
+            // terrain thread. Only the destination region may expose a live chunk.
+            complete.accept(loaded && mounted.owns(world, x, z) ? chunkView(x, z) : null);
+        });
     }
 
     private void loadChunksAsync(int x1, int z1, int x2, int z2, boolean urgent, Runnable callback) {

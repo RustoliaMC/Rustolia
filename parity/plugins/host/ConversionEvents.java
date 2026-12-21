@@ -1,3 +1,4 @@
+import com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent;
 import io.netty.buffer.Unpooled;
 import java.util.List;
 import java.util.logging.Level;
@@ -47,12 +48,19 @@ final class ConversionEvents {
         int warden = input.hasRemaining() ? input.get() : 0;
         if (warden < 0 || warden > 2 || !host.owns(world, x >> 4, z >> 4)) return "abort";
         // SpawnUtil passes the original search center, before mob creation.
-        var event = new com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent(
+        var event = new PreCreatureSpawnEvent(
             new org.bukkit.Location(world, x, y, z),
             warden == 2 ? EntityType.CREAKING : warden == 1 ? EntityType.WARDEN : EntityType.IRON_GOLEM,
             warden == 2 ? SpawnReason.DEFAULT : warden == 1 ? SpawnReason.NATURAL : SpawnReason.VILLAGE_DEFENSE);
         host.manager.callEvent(event);
         return !event.isCancelled() ? "allow" : event.shouldAbortSpawn() ? "abort" : "cancel";
+    }
+
+    private static boolean naturalPopulation(EntityType type) {
+        return switch (type) {
+            case PHANTOM, WARDEN, WANDERING_TRADER, TRADER_LLAMA -> false;
+            default -> true;
+        };
     }
 
     static String spawn(LiveHost host, byte[] data, int length) {
@@ -109,6 +117,13 @@ final class ConversionEvents {
                 || reason == SpawnReason.SILVERFISH_BLOCK && mob.getType() != EntityType.SILVERFISH
                 || reason == SpawnReason.ENDER_PEARL && mob.getType() != EntityType.ENDERMITE) return "cancel";
             MobSnapshot.current.set(mob);
+            // The native natural-spawn callback runs before publication. Dedicated
+            // phantom, shrieker and wandering trader paths share the NATURAL reason.
+            if (reason == SpawnReason.NATURAL && naturalPopulation(mob.getType())
+                    && PaperExtraEvents.listening(PreCreatureSpawnEvent.getHandlerList())
+                    && !new PreCreatureSpawnEvent(mob.getLocation(), mob.getType(), reason).callEvent()) {
+                return "cancel";
+            }
             var event = new CreatureSpawnEvent(mob, reason);
             host.manager.callEvent(event);
             return event.isCancelled() ? "cancel" : "allow";

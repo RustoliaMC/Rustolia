@@ -75,7 +75,8 @@ abstract class LiveHost {
         {PlayerStatisticIncrementEvent.getHandlerList()},  // 4
         {EntityPoseChangeEvent.getHandlerList()},          // 5
         {EntityAirChangeEvent.getHandlerList()},           // 6
-        {EntityRemoveEvent.getHandlerList()},              // 7
+        {EntityRemoveEvent.getHandlerList(),
+            com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.getHandlerList()}, // 7
         {EntityToggleSwimEvent.getHandlerList()},          // 8
         {EntityKnockbackEvent.getHandlerList()},            // 9, shared with EntityKnockbackByEntityEvent
         {BlockFromToEvent.getHandlerList()},               // 10

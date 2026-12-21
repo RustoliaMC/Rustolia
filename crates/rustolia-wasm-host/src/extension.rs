@@ -16,6 +16,41 @@ use wasmtime::{
 pub trait ExtendedBackend {
     fn configure(&mut self, _root: &std::path::Path) {}
     fn subscribed(&mut self, _kind: EventKind) {}
+    fn biome_at(
+        &mut self,
+        _world: rustolia_plugin_api::Uuid,
+        _pos: crate::abi::types::BlockPos,
+    ) -> rustolia_plugin_api::services::ServiceResult<crate::abi::types::NamespacedKey> {
+        Err(rustolia_plugin_api::services::PluginError::Unavailable)
+    }
+
+    fn chunk_loaded(
+        &mut self,
+        _world: rustolia_plugin_api::Uuid,
+        _pos: crate::abi::types::ChunkPos,
+    ) -> rustolia_plugin_api::services::ServiceResult<bool> {
+        Err(rustolia_plugin_api::services::PluginError::Unavailable)
+    }
+
+    fn update_boss_bar_style(
+        &mut self,
+        id: String,
+        title: crate::abi::text::TextComponent,
+        progress: f32,
+        color: &str,
+        overlay: &str,
+        effects: crate::abi::services::BossFlags,
+    ) -> rustolia_plugin_api::services::ServiceResult
+    where
+        Self: crate::abi::boss_bar::Host,
+    {
+        if effects != crate::abi::services::BossFlags::empty() {
+            return Err(rustolia_plugin_api::services::PluginError::Unavailable);
+        }
+        self.update_styled(id, title, progress, color.into(), overlay.into())
+            .map_err(Into::into)
+    }
+
     fn extension(&mut self, request: Request) -> Result<Vec<u8>, String>;
 }
 pub(crate) type Callback = TypedFunc<(u64, Vec<u8>), (Result<Vec<u8>, String>,)>;

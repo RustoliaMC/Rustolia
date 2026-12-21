@@ -50,6 +50,21 @@ thread_local! {
 fn error(err: abi::types::Error) -> String {
     format!("{err:?}")
 }
+impl From<abi::types::PluginError> for services::PluginError {
+    fn from(error: abi::types::PluginError) -> Self {
+        use abi::types::PluginError as WitError;
+        match error {
+            WitError::NotFound => Self::NotFound,
+            WitError::OutOfBounds => Self::OutOfBounds,
+            WitError::RegionNotOwned => Self::RegionNotOwned,
+            WitError::InvalidArgument(message) => Self::InvalidArgument(message),
+            WitError::PermissionDenied => Self::PermissionDenied,
+            WitError::Unavailable => Self::Unavailable,
+            WitError::Internal => Self::Internal,
+        }
+    }
+}
+
 fn wit_key(key: &pdc::NamespacedKey) -> abi::types::NamespacedKey {
     key.clone().into()
 }
