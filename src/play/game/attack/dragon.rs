@@ -13,10 +13,10 @@ pub(super) struct Target {
 
 impl Target {
     pub(super) fn select(world: &World, id: i32) -> Option<Self> {
-        if world.dimension() != BuiltinDimension::End {
-            return None;
-        }
-        let dragon = world.dragon()?;
+        let dragon = world
+            .dragons()
+            .into_iter()
+            .find(|d| (d.id..=d.id + 8).contains(&id))?;
         let offset = usize::try_from(id.checked_sub(dragon.id)?).ok()?;
         (offset <= dragon.parts.len()).then_some(Self {
             uuid: dragon.uuid,
@@ -60,7 +60,7 @@ impl Target {
         session: &Session<'_>,
         hit: &world::Hit,
     ) -> io::Result<Option<world::HitOutcome>> {
-        if session.slot.dimension() != BuiltinDimension::End {
+        if session.slot.dimension() != session.world.dimension() {
             return Ok(None);
         }
         let entity = session.slot.entity_handle();

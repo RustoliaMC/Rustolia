@@ -2,9 +2,12 @@ use super::*;
 use crate::experience::OrbOrigin;
 use std::sync::atomic::AtomicUsize;
 
+type Handle = Arc<Mutex<Option<Actor>>>;
+
 #[derive(Default)]
 pub(in crate::play::world) struct Runtime {
-    pub(super) actor: Mutex<Option<Actor>>,
+    pub(super) actor: Handle,
+    independent: Mutex<std::collections::BTreeMap<i32, Handle>>,
     pub(super) ritual: ritual::Ritual,
     viewers: AtomicUsize,
 }
@@ -36,9 +39,11 @@ impl World {
         target: crate::commands::data::Candidate,
         edit: crate::commands::view::IconEdit,
     ) -> io::Result<bool> {
-        let runtime = self.dragon.clone();
-        self.call(CENTER, move |_| {
-            let mut guard = runtime.actor.lock().unwrap();
+        let Some((key, handle)) = self.dragon.locate(target.id) else {
+            return Ok(false);
+        };
+        self.call(key, move |_| {
+            let mut guard = handle.lock().unwrap();
             let Some(actor) = guard.as_mut().filter(|a| {
                 a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.
             }) else {
@@ -50,6 +55,14 @@ impl World {
     }
 
     pub(in crate::play) fn dragon(&self) -> Option<Dragon> {
+        self.dragon.active_dragon()
+    }
+
+    pub(in crate::play) fn dragons(&self) -> Vec<Dragon> {
+        self.dragon.bodies()
+    }
+
+    pub(in crate::play) fn fight_dragon(&self) -> Option<Dragon> {
         self.dragon.actor.lock().unwrap().as_ref().map(|a| a.body)
     }
 
@@ -73,7 +86,7 @@ impl World {
             .as_ref()
             .is_some_and(|t| Arc::ptr_eq(&t.runtime, &self.dragon))
         {
-            if self.dragon().is_none() && !self.dragon.ritual.active() {
+            if self.fight_dragon().is_none() && !self.dragon.ritual.active() {
                 *ticket = None;
             }
             return Ok(());
@@ -86,10 +99,22 @@ impl World {
             return Ok(());
         };
         let window = self.window(CENTER, None)?;
-        if !fight.killed && self.dragon().is_none() {
-            let actor = Actor::load(self, fight)?;
-            fight.write(self, Some(actor.record()?))?;
-            *self.dragon.actor.lock().unwrap() = Some(actor);
+        if !fight.killed && self.fight_dragon().is_none() {
+            if let Some(uuid) = fight.external_uuid() {
+                // A Java fight references the entity region, never spawn a
+                // second boss while that region is still being activated.
+                if !self.dragon.bodies().iter().any(|d| d.uuid == uuid) {
+                    return Ok(());
+                }
+                let route = Route::load(self)?;
+                if !self.dragon.adopt(uuid, route, fight.previously_killed) {
+                    return Ok(());
+                }
+            } else {
+                let actor = Actor::load(self, fight)?;
+                fight.write(self, Some(actor.record()?))?;
+                *self.dragon.actor.lock().unwrap() = Some(actor);
+            }
         }
         self.dragon.viewers.fetch_add(1, Ordering::Release);
         *ticket = Some(DragonTicket {
@@ -129,9 +154,11 @@ impl World {
         action: crate::commands::view::Animation,
     ) -> io::Result<bool> {
         use crate::commands::view::Animation;
-        let runtime = self.dragon.clone();
-        self.call(CENTER, move |_| {
-            let mut guard = runtime.actor.lock().unwrap();
+        let Some((key, handle)) = self.dragon.locate(target.id) else {
+            return Ok(false);
+        };
+        self.call(key, move |_| {
+            let mut guard = handle.lock().unwrap();
             let Some(actor) = guard.as_mut().filter(|a| {
                 a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.
             }) else {
@@ -157,9 +184,12 @@ impl World {
         target: crate::commands::data::Candidate,
         source: Arc<crate::play::game::command::mailbox::harm::Hit>,
     ) -> io::Result<Option<bool>> {
-        let runtime = self.dragon.clone();
-        let result = self.call(CENTER, move |_| {
-            let mut guard = runtime.actor.lock().unwrap();
+        let Some((key, handle)) = self.dragon.locate(target.id) else {
+            return Ok(None);
+        };
+        let fight = Arc::ptr_eq(&handle, &self.dragon.actor);
+        let result = self.call(key, move |_| {
+            let mut guard = handle.lock().unwrap();
             let dragon = guard.as_mut().filter(|a| {
                 a.body.id == target.id && a.body.uuid == target.uuid && a.body.health > 0.
             })?;
@@ -184,7 +214,11 @@ impl World {
             Some((true, false))
         })?;
         if matches!(result, Some((_, true))) {
-            self.finish_end_fight()?;
+            if fight {
+                self.finish_end_fight()?;
+            } else {
+                self.dragon.independent.lock().unwrap().remove(&target.id);
+            }
         }
         Ok(result.map(|(accepted, _)| accepted))
     }
@@ -196,23 +230,25 @@ impl World {
         attacker: i32,
         validate: impl FnOnce(&Dragon) -> bool + Send + 'static,
     ) -> io::Result<Option<(Dragon, Option<f32>)>> {
-        if !damage.is_finite() || damage < 0. || self.dragon().is_none() {
+        if !damage.is_finite() || damage < 0. {
             return Ok(None);
         }
-        let runtime = self.dragon.clone();
+        let Some((key, handle)) = self.dragon.locate(id) else {
+            return Ok(None);
+        };
         let residents = self.mobs.clone();
         let owner = self.live.clone();
-        self.call(CENTER, move |_| {
+        self.call(key, move |_| {
             let sim = residents.get()?;
             let credit = sim.players.shot_player(attacker, &owner)?;
-            let before = runtime.actor.lock().unwrap().as_ref()?.body;
+            let before = handle.lock().unwrap().as_ref()?.body;
             if !(before.id..=before.id + 8).contains(&id)
                 || before.health <= 0.
                 || !validate(&before)
             {
                 return None;
             }
-            let mut guard = runtime.actor.lock().unwrap();
+            let mut guard = handle.lock().unwrap();
             let actor = guard.as_mut().filter(|a| a.body.uuid == before.uuid)?;
             let applied = actor.hurt(id, damage, attacker, Some(credit));
             Some((actor.body, applied))
@@ -228,7 +264,7 @@ impl World {
         };
         let (Some(pos), Some(body)) = (
             fight.location,
-            self.dragon()
+            self.fight_dragon()
                 .filter(|d| d.health == 0. && d.death_ticks == 200),
         ) else {
             return Ok(());
@@ -236,10 +272,11 @@ impl World {
         let Some(doc) = fight.document.as_ref() else {
             return Ok(());
         };
-        let Some(Tag::Compound(record)) = doc.get(ENTITY) else {
-            return Ok(());
+        let uuid = match doc.get(ENTITY) {
+            Some(Tag::Compound(record)) => Some(EntityRecord::read(record)?.uuid),
+            _ => fight.external_uuid(),
         };
-        if EntityRecord::read(record)?.uuid != body.uuid {
+        if uuid != Some(body.uuid) {
             return Ok(());
         }
         self.save_final_pose(fight)?;
@@ -275,8 +312,87 @@ impl World {
 }
 
 impl Runtime {
+    pub(in crate::play::world) fn insert(&self, actor: Actor) {
+        self.independent
+            .lock()
+            .unwrap()
+            .insert(actor.body.id, Arc::new(Mutex::new(Some(actor))));
+    }
+
+    fn adopt(&self, uuid: [u8; 16], route: Route, previously_killed: bool) -> bool {
+        let mut actors = self.independent.lock().unwrap();
+        let Some((&id, handle)) = actors.iter().find(|(_, a)| {
+            a.lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|a| a.java && a.body.uuid == uuid)
+        }) else {
+            return false;
+        };
+        let mut actor = handle.lock().unwrap().take().unwrap();
+        actor.route = route;
+        if !previously_killed
+            && actor.original.get("exp_to_drop").is_none()
+            && actor.original.get("Bukkit.expToDrop").is_none()
+        {
+            actor.xp = 12000;
+        }
+        actors.remove(&id);
+        *self.actor.lock().unwrap() = Some(actor);
+        true
+    }
+
+    pub(in crate::play::world) fn java_actors(&self) -> Vec<Actor> {
+        let actors = self.independent.lock().unwrap();
+        actors
+            .values()
+            .chain([&self.actor])
+            .filter_map(|a| a.lock().unwrap().as_ref().filter(|a| a.java).cloned())
+            .collect()
+    }
+
+    pub(in crate::play::world) fn bodies(&self) -> Vec<Dragon> {
+        let actors = self.independent.lock().unwrap();
+        std::iter::once(&self.actor)
+            .chain(actors.values())
+            .filter_map(|handle| handle.lock().unwrap().as_ref().map(|a| a.body))
+            .collect()
+    }
+
+    fn locate(&self, id: i32) -> Option<(ChunkPos, Handle)> {
+        let actors = self.independent.lock().unwrap();
+        let handle = actors
+            .range(..=id)
+            .next_back()
+            .filter(|(parent, _)| id - **parent <= 8)
+            .map_or(&self.actor, |(_, h)| h);
+        let guard = handle.lock().unwrap();
+        let body = &guard.as_ref()?.body;
+        (body.id..=body.id + 8).contains(&id).then(|| {
+            (
+                if Arc::ptr_eq(handle, &self.actor) {
+                    CENTER
+                } else {
+                    body.pose.chunk()
+                },
+                handle.clone(),
+            )
+        })
+    }
+
     pub(in crate::play::world) fn active_dragon(&self) -> Option<Dragon> {
-        self.actor.lock().unwrap().as_ref().map(|a| a.body)
+        if let Some(actor) = self.actor.lock().unwrap().as_ref() {
+            return Some(actor.body);
+        }
+        self.independent
+            .lock()
+            .unwrap()
+            .values()
+            .next()?
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|a| a.body)
     }
 
     pub(in crate::play::world) fn tick(
@@ -287,17 +403,54 @@ impl Runtime {
         ground: &ground::Ground,
         flow: Option<&liquid::Simulation>,
     ) -> io::Result<()> {
-        if self.viewers.load(Ordering::Acquire) == 0
-            || !live.owns(CENTER)
-            || !chunks.contains_key(&CENTER)
-        {
-            return Ok(());
+        let local: Vec<_> = self
+            .independent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(&id, handle)| {
+                let key = handle.lock().unwrap().as_ref()?.body.pose.chunk();
+                chunks
+                    .ticks_entities(live, key)
+                    .then(|| (id, handle.clone()))
+            })
+            .collect();
+        for (id, handle) in local {
+            Self::tick_actor(&handle, chunks, live, sim, ground, flow, false)?;
+            let done = handle
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|a| a.body.death_ticks >= 200);
+            if done {
+                self.independent.lock().unwrap().remove(&id);
+            }
         }
-        let sample = {
-            let mut guard = self.actor.lock().unwrap();
-            let Some(actor) = guard.as_mut() else {
-                drop(guard);
+        if self.viewers.load(Ordering::Acquire) != 0
+            && live.owns(CENTER)
+            && chunks.contains_key(&CENTER)
+        {
+            if self.actor.lock().unwrap().is_none() {
                 self.ritual.tick(chunks, sim);
+            } else {
+                Self::tick_actor(&self.actor, chunks, live, sim, ground, flow, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn tick_actor(
+        handle: &Handle,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        sim: &mobs::Simulation,
+        ground: &ground::Ground,
+        flow: Option<&liquid::Simulation>,
+        fight: bool,
+    ) -> io::Result<()> {
+        let sample = {
+            let mut guard = handle.lock().unwrap();
+            let Some(actor) = guard.as_mut() else {
                 return Ok(());
             };
             (actor.body.health > 0. && actor.random.next_bounded(10) == 0)
@@ -305,9 +458,9 @@ impl Runtime {
         };
         let update = sample.map(|p| sim.nearest_crystal(p, 32.));
         let targets = sim.players.mob_targets();
-        let crystals = sim.alive_crystals();
+        let crystals = if fight { sim.alive_crystals() } else { 0 };
         let rules = sim.clock.rules();
-        let mut guard = self.actor.lock().unwrap();
+        let mut guard = handle.lock().unwrap();
         let Some(actor) = guard.as_mut() else {
             return Ok(());
         };
@@ -317,6 +470,9 @@ impl Runtime {
         actor.body.ticks = actor.body.ticks.wrapping_add(1);
         actor.invulnerable = (actor.invulnerable - 1).max(0);
         if actor.body.health > 0. {
+            if actor.body.phase != 10 {
+                actor.route.sample_local(chunks, live, sim.dimension);
+            }
             let before = actor.body;
             let shot = actor.fly(&targets, crystals, update, |p| {
                 sim.dragon_sight(chunks, before.pose.pos, p)
@@ -334,17 +490,17 @@ impl Runtime {
             }
             if contacts {
                 sim.dragon_contacts(&snapshot, live);
+                sim.dragon_mob_contacts(chunks, live, ground, &snapshot)?;
             }
             // No actor lock across the event bridge, loot, or block callbacks.
             let in_wall = walls.check(chunks, sim, ground, flow, &snapshot, |lo, hi| {
-                let mut guard = self.actor.lock().unwrap();
+                let mut guard = handle.lock().unwrap();
                 let actor = guard.as_mut().filter(|a| a.body.id == snapshot.id)?;
                 Some(std::array::from_fn(|i| {
                     lo[i] + actor.random.next_bounded(hi[i] - lo[i] + 1)
                 }))
             })?;
-            if let Some(actor) = self
-                .actor
+            if let Some(actor) = handle
                 .lock()
                 .unwrap()
                 .as_mut()
@@ -417,7 +573,7 @@ impl Actor {
         self.last_hurt = damage;
         let previous = self.body.health;
         self.body.health = (previous - applied).max(0.);
-        if matches!(self.body.phase, 5..=7) {
+        if self.body.sitting() {
             self.sitting_damage += previous - self.body.health;
             if self.sitting_damage > 50. {
                 self.sitting_damage = 0.;
@@ -477,5 +633,143 @@ impl mobs::Simulation {
         {
             actor.strafe(target, crystals);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::{Command, CommandSet};
+    use crate::level::MountedJava;
+    use crate::play::{PlaySettings, Roster};
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn independent_summon_ender_dragon_hover_and_explicit_phase() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::rename(
+            crate::play::world::tests::java_world(root),
+            root.join("region"),
+        )?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let settings = PlaySettings::default();
+        let roster = Roster::default();
+        let key = ChunkPos::new(-1, 0);
+        let origin = [-6.5, 94., 8.5];
+        for round in 0..2 {
+            let (mut world, executor) = World::open_java(MountedJava::primary(root)?, &settings)?;
+            world.registry = Some(registry.clone());
+            world.time = Some(crate::play::time::Time::start(
+                root, &registry, &world, None,
+            )?);
+            world.install_ground(
+                root,
+                registry.clone(),
+                settings.drop_settings,
+                settings.orb_settings,
+            )?;
+            let (view, _) = world.watch(key)?;
+            let control = world.live.control(key).unwrap();
+            control.post(crate::tick::Action::Pause).unwrap();
+            world.call(key, |_| ())?;
+            world.call(key, |_| ())?;
+            assert!(control.is_frozen());
+            world.install_mobs(root, registry.clone(), roster.entities(), &settings, false)?;
+            let world = Arc::new(world);
+            world.bind_projectile_gateways();
+            if round == 0 {
+                for line in [
+                    "/summon minecraft:ender_dragon",
+                    "/summon minecraft:ender_dragon ~ ~ ~ {DragonPhase:6,Health:137f}",
+                ] {
+                    let Command::Summon { entity, pos } =
+                        CommandSet::all().parse(line, origin, &registry).unwrap()
+                    else {
+                        panic!()
+                    };
+                    let id = world.summon_command(&view, &entity, pos)?;
+                    assert!(world.dragon.locate(id + 8).is_some());
+                }
+            } else {
+                world
+                    .ground
+                    .get()
+                    .unwrap()
+                    .activate_java_entities(world.mobs.get().unwrap())?;
+            }
+            assert!(world.fight_dragon().is_none());
+            let mut dragons = world.dragons();
+            dragons.sort_by_key(|d| d.phase);
+            assert_eq!(dragons.len(), 2);
+            assert_eq!((dragons[0].phase, dragons[0].health), (6, 137.));
+            assert_eq!((dragons[1].phase, dragons[1].pose.pos), (10, origin));
+            assert!(dragons[0].id.abs_diff(dragons[1].id) >= 9);
+            let w = world.clone();
+            world.call(key, move |chunks| {
+                w.dragon.tick(
+                    chunks,
+                    &w.live,
+                    w.mobs.get().unwrap(),
+                    w.ground.get().unwrap(),
+                    None,
+                )
+            })??;
+            let hover = world.dragons().into_iter().find(|d| d.phase == 10).unwrap();
+            assert_eq!(hover.ticks, dragons[1].ticks + 1);
+            assert_eq!(hover.pose.pos, origin);
+            assert_ne!(hover.parts[6], hover.pose.pos);
+            world.save_ground()?;
+            executor.shutdown().unwrap();
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn foreign_java_dragon_fight_adopts_matching_region_record() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let pose = EntityPose {
+            pos: [1500., 86., -40.],
+            ..Default::default()
+        };
+        let mut record = EntityRecord::create("minecraft:ender_dragon", [7; 16], pose)?;
+        record.insert("DragonPhase", Tag::Int(10));
+        record.insert("CustomName", Tag::String("Visitor".into()));
+        record.insert("Bukkit.expToDrop", Tag::Int(731));
+        let fields = [
+            ("dragon_uuid", record.get("UUID").unwrap().clone()),
+            ("exit_portal_location", Tag::IntArray(vec![0, 64, 0])),
+            ("gateways", Tag::IntArray(vec![3, 4, 5])),
+            ("needs_state_scanning", Tag::Byte(0)),
+            ("respawn_crystals", Tag::List(vec![])),
+            ("other_field", Tag::Long(44)),
+        ]
+        .into_iter()
+        .collect();
+        let root = [
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("data", Tag::Compound(fields)),
+        ]
+        .into_iter()
+        .collect();
+        let fight = Fight::open(Some(&root), 9).unwrap();
+        let runtime = Runtime::default();
+        runtime.insert(Actor::independent(20, &record, &registry, true)?);
+        assert!(!runtime.adopt([6; 16], Route::independent(), false));
+        assert!(runtime.adopt(fight.external_uuid().unwrap(), Route::independent(), false));
+        assert_eq!(runtime.bodies().len(), 1);
+        let actor = runtime.java_actors().pop().unwrap();
+        assert_eq!(
+            (actor.body.phase, actor.body.pose.pos, actor.body.uuid),
+            (10, pose.pos, [7; 16])
+        );
+        assert_eq!(actor.record()?.get("CustomName"), record.get("CustomName"));
+        assert_eq!(actor.xp, 731);
+        assert_eq!(
+            saved::data(&fight.store(Some(&root)))?.get("other_field"),
+            Some(&Tag::Long(44))
+        );
+        Ok(())
     }
 }

@@ -131,8 +131,7 @@ impl Simulation {
         if self
             .dragon
             .upgrade()
-            .and_then(|d| d.active_dragon())
-            .is_some_and(|d| d.uuid == uuid)
+            .is_some_and(|runtime| runtime.bodies().iter().any(|d| d.uuid == uuid))
         {
             return true;
         }

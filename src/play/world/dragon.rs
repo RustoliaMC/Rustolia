@@ -40,8 +40,8 @@ pub(super) struct Fight {
 }
 
 impl Fight {
-    // Leave foreign crystal sequences, custom origins, externally managed
-    // dragons and unsupported saved data untouched.
+    // Java stores the referenced dragon in the entity region. A native
+    // checkpoint can instead carry an inline copy with the same identity.
     fn open(previous: Option<&Compound>, seed: i64) -> Option<Self> {
         let empty = Compound::new();
         let data = match previous {
@@ -53,6 +53,7 @@ impl Fight {
             previous.and_then(|p| p.get(ENTITY)),
         ) {
             (None, None) => {}
+            (Some(Tag::IntArray(id)), None) if id.len() == 4 => {}
             (Some(id @ Tag::IntArray(_)), Some(Tag::Compound(entity)))
                 if entity.get("UUID") == Some(id) => {}
             _ => return None,
@@ -68,7 +69,9 @@ impl Fight {
         let location = match data.get("exit_portal_location") {
             None => None,
             Some(Tag::IntArray(pos)) => match pos.as_slice() {
-                [0, y @ 1..=252, 0] => Some([0, *y, 0]),
+                [x, y @ 0..=255, z] if x.abs_diff(0) < 30_000_000 && z.abs_diff(0) < 30_000_000 => {
+                    Some([*x, *y, *z])
+                }
                 _ => return None,
             },
             _ => return None,
@@ -76,6 +79,11 @@ impl Fight {
         let mut gateways = Vec::new();
         match data.get("gateways") {
             None => {}
+            Some(Tag::IntArray(ids))
+                if ids.len() <= 20 && ids.iter().all(|v| (0..20).contains(v)) =>
+            {
+                gateways.clone_from(ids)
+            }
             Some(Tag::List(ids)) if ids.len() <= 20 => {
                 for v in ids {
                     let Tag::Int(i @ 0..=19) = v else { return None };
@@ -105,6 +113,17 @@ impl Fight {
         })
     }
 
+    fn external_uuid(&self) -> Option<[u8; 16]> {
+        let root = self.document.as_ref()?;
+        if root.get(ENTITY).is_some() {
+            return None;
+        }
+        let Tag::IntArray(parts) = saved::data(root).ok()?.get("dragon_uuid")? else {
+            return None;
+        };
+        (parts.len() == 4).then(|| std::array::from_fn(|i| parts[i / 4].to_be_bytes()[i % 4]))
+    }
+
     fn store(&self, previous: Option<&Compound>) -> Compound {
         let mut root = previous.cloned().unwrap_or_default();
         let mut data = previous
@@ -117,13 +136,19 @@ impl Fight {
             "previously_killed",
             Tag::Byte(self.previously_killed.into()),
         );
-        data.insert("respawn_time", Tag::Int(0));
+        if data.get("respawn_stage").is_none() {
+            data.insert("respawn_time", Tag::Int(0));
+        }
         if let Some(pos) = self.location {
             data.insert("exit_portal_location", Tag::IntArray(pos.to_vec()));
         }
         data.insert(
             "gateways",
-            Tag::List(self.gateways.iter().copied().map(Tag::Int).collect()),
+            if matches!(data.get("gateways"), Some(Tag::IntArray(_))) {
+                Tag::IntArray(self.gateways.clone())
+            } else {
+                Tag::List(self.gateways.iter().copied().map(Tag::Int).collect())
+            },
         );
         root.insert("DataVersion", Tag::Int(DATA_VERSION));
         root.insert("data", Tag::Compound(data));
@@ -154,11 +179,17 @@ impl World {
         let Some(mut fight) = Fight::open(previous.as_ref(), seed) else {
             return Ok(());
         };
-        if fight.needs_scan {
+        if fight.external_uuid().is_some()
+            && self.in_place_java()
+            && let (Some(ground), Some(sim)) = (self.ground.get(), self.mobs.get())
+        {
+            ground.activate_java_entities(sim)?;
+        }
+        if fight.needs_scan || (fight.location.is_none() && !fight.killed) {
             match self.scan_end_arena(fight.location)? {
                 None => return Ok(()),
                 Some(Scan::Active) => {
-                    fight.killed = true;
+                    fight.killed = fight.external_uuid().is_none();
                     fight.previously_killed = true;
                 }
                 Some(Scan::Podium(pos)) => {
@@ -219,8 +250,11 @@ fn uuid() -> io::Result<[u8; 16]> {
     Ok(uuid)
 }
 
-struct Actor {
-    body: Dragon,
+#[derive(Clone)]
+pub(super) struct Actor {
+    pub(super) body: Dragon,
+    java: bool,
+    original: Arc<Compound>,
     waypoint: crate::protocol::waypoint::Icon,
     walls: Arc<farming::DragonWalls>,
     in_wall: bool,
@@ -249,81 +283,103 @@ impl Actor {
             .mobs
             .get()
             .ok_or_else(|| invalid("missing dragon simulation"))?;
-        let mut random = reward_random()?;
+        let id = sim.dragon_id()?;
+        let xp = if fight.previously_killed { 500 } else { 12000 };
+        let route = Route::load(world)?;
+        if let Some(Tag::Compound(s)) = fight.document.as_ref().and_then(|doc| doc.get(ENTITY)) {
+            return Self::decode(id, s, &sim.registry, route, xp, false);
+        }
+        let pose = EntityPose {
+            pos: [0., 128., 0.],
+            rotation: [reward_random()?.next_float() * 360., 0.],
+            ..Default::default()
+        };
+        let mut fields = EntityRecord::create("minecraft:ender_dragon", uuid()?, pose)?;
+        fields.insert("DragonPhase", Tag::Int(0));
+        Self::decode(id, &fields, &sim.registry, route, xp, false)
+    }
+
+    pub(super) fn independent(
+        id: i32,
+        fields: &Compound,
+        registry: &RegistrySnapshot,
+        java: bool,
+    ) -> io::Result<Self> {
+        Self::decode(id, fields, registry, Route::independent(), 500, java)
+    }
+
+    fn decode(
+        id: i32,
+        fields: &Compound,
+        registry: &RegistrySnapshot,
+        route: Route,
+        default_xp: i32,
+        java: bool,
+    ) -> io::Result<Self> {
+        let mut original = fields.clone();
+        let phase = match fields.get("DragonPhase") {
+            None => 10,
+            Some(&Tag::Int(n @ 0..=10)) => n,
+            Some(Tag::Int(_)) => 0, // EnderDragonPhase.getById
+            _ => return Err(invalid("invalid dragon phase")),
+        };
+        original.insert("DragonPhase", Tag::Int(phase));
+        let (record, phase) = EntityRecord::read_dragon(&original)?;
+        let mut pose = record.pose;
+        pose.motion = pose.loaded_motion();
+        let waypoint = crate::protocol::waypoint::Icon::load(fields)?;
+        let number = |key, default| match fields.get(key) {
+            None => Ok(default),
+            Some(&Tag::Float(n)) if f32::from_bits(n).is_finite() => Ok(f32::from_bits(n)),
+            Some(&Tag::Int(n)) => Ok(n as f32),
+            _ => Err(invalid("invalid dragon health or damage")),
+        };
+        let death_ticks = match fields.get("DragonDeathTime") {
+            None => 0,
+            Some(&Tag::Int(n @ 0..=200)) => n,
+            _ => return Err(invalid("invalid dragon death time")),
+        };
+        let xp = match fields
+            .get("Bukkit.expToDrop")
+            .or_else(|| fields.get("exp_to_drop"))
+        {
+            None => default_xp,
+            Some(&Tag::Int(n @ 0..)) => n,
+            _ => return Err(invalid("invalid dragon reward")),
+        };
+        let sitting_damage = number("sitting_damage_received", 0.)?.max(0.);
         let mut body = Dragon {
-            id: sim.dragon_id()?,
-            uuid: uuid()?,
+            id,
+            uuid: record.uuid,
             boss: uuid()?,
-            pose: EntityPose {
-                pos: [0., 128., 0.],
-                rotation: [random.next_float() * 360., 0.],
-                ..Default::default()
-            },
+            pose,
             parts: [[0.; 3]; 8],
             previous_parts: [[0.; 3]; 8],
-            health: 200.,
-            phase: 0,
-            death_ticks: 0,
+            health: if death_ticks > 0 {
+                0.
+            } else {
+                number("Health", 200.)?.clamp(0., 200.)
+            },
+            phase,
+            death_ticks,
             command_swing: Default::default(),
-            ticks: 0,
+            ticks: record.ticks_lived,
             hurts: 0,
             attacker: None,
             crystal: None,
         };
-        let mut sitting_damage = 0.;
-        let mut waypoint = crate::protocol::waypoint::Icon::default();
-        let mut xp = if fight.previously_killed { 500 } else { 12000 };
-        if let Some(Tag::Compound(s)) = fight.document.as_ref().and_then(|doc| doc.get(ENTITY)) {
-            waypoint = crate::protocol::waypoint::Icon::load(s)?;
-            let record = EntityRecord::read(s)?;
-            let (
-                Some(&Tag::Float(health)),
-                Some(&Tag::Int(phase)),
-                Some(&Tag::Int(death_ticks)),
-                Some(&Tag::Float(damage)),
-                Some(&Tag::Int(points)),
-            ) = (
-                s.get("Health"),
-                s.get("DragonPhase"),
-                s.get("DragonDeathTime"),
-                s.get("sitting_damage_received"),
-                s.get("exp_to_drop"),
-            )
-            else {
-                return Err(invalid("incomplete dragon record"));
-            };
-            body.pose = record.pose;
-            body.pose.motion = body.pose.loaded_motion();
-            body.uuid = record.uuid;
-            body.ticks = record.ticks_lived;
-            body.health = f32::from_bits(health);
-            body.phase = phase;
-            body.death_ticks = death_ticks;
-            sitting_damage = f32::from_bits(damage);
-            xp = points;
-            if record.id != "minecraft:ender_dragon"
-                || record.uuid == [0; 16]
-                || !(0..=9).contains(&phase)
-                || !(0..=200).contains(&death_ticks)
-                || !(0.0..=200.0).contains(&body.health)
-                || !(0.0..=50.0).contains(&sitting_damage)
-                || !matches!(points, 0 | 500 | 12000)
-                || body.health > 0. && death_ticks != 0
-                || body.pose.pos.iter().any(|v| v.abs() > 1024.)
-            {
-                return Err(invalid("invalid dragon record"));
-            }
-        }
         body.parts.fill(body.pose.pos);
         body.previous_parts = body.parts;
         Ok(Self {
             history: [(body.pose.pos[1], body.pose.rotation[0]); 17],
             waypoint,
             body,
-            route: Route::load(world)?,
-            walls: Arc::new(farming::DragonWalls::load(&sim.registry)?),
+            java,
+            original: Arc::new(original),
+            route,
+            walls: Arc::new(farming::DragonWalls::load(registry)?),
             in_wall: false,
-            random,
+            random: reward_random()?,
             path: Vec::new(),
             target: None,
             turn: 0.,
@@ -341,9 +397,14 @@ impl Actor {
         })
     }
 
-    fn record(&self) -> io::Result<Compound> {
+    pub(super) fn record(&self) -> io::Result<Compound> {
         let body = &self.body;
-        let mut record = EntityRecord::create("minecraft:ender_dragon", body.uuid, body.pose)?;
+        let mut record = (*self.original).clone();
+        for (key, value) in
+            EntityRecord::create("minecraft:ender_dragon", body.uuid, body.pose)?.iter()
+        {
+            record.insert(key.clone(), value.clone());
+        }
         self.waypoint.save(&mut record);
         record.insert("Health", Tag::Float(body.health.to_bits()));
         record.insert("DragonPhase", Tag::Int(body.phase));
@@ -353,7 +414,11 @@ impl Actor {
             "sitting_damage_received",
             Tag::Float(self.sitting_damage.to_bits()),
         );
-        record.insert("exp_to_drop", Tag::Int(self.xp));
+        if self.java || self.original.get("Bukkit.expToDrop").is_some() {
+            record.insert("Bukkit.expToDrop", Tag::Int(self.xp));
+        } else {
+            record.insert("exp_to_drop", Tag::Int(self.xp));
+        }
         Ok(record)
     }
 }
@@ -369,8 +434,13 @@ impl Fight {
             unreachable!()
         };
         if let Some(entity) = record {
-            fields.insert("dragon_uuid", entity.get("UUID").unwrap().clone());
-            next.insert(ENTITY, Tag::Compound(entity));
+            let uuid = entity.get("UUID").unwrap();
+            let external =
+                self.external_uuid().is_some() && fields.get("dragon_uuid") == Some(uuid);
+            fields.insert("dragon_uuid", uuid.clone());
+            if !external {
+                next.insert(ENTITY, Tag::Compound(entity));
+            }
         } else {
             fields.remove("dragon_uuid");
             next.remove(ENTITY);

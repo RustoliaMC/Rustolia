@@ -39,8 +39,6 @@ impl PlayerEntities {
         else {
             return;
         };
-        let body = dragon.part_box(2);
-        let center = |axis: usize| (body.min[axis] + body.max[axis]) / 2.;
         for (_, peer) in self.iter(&peers.lock().unwrap()) {
             let Some((pose, at)) = peer.pose else {
                 continue;
@@ -66,16 +64,13 @@ impl PlayerEntities {
             if wings + bites == 0 {
                 continue;
             }
-            let dx = pose.pos[0] - center(0);
-            let dz = pose.pos[2] - center(2);
-            let d = (dx * dx + dz * dz).max(0.1);
             let mut queue = peer.effects.1.dragon.lock().unwrap();
             if impact_room(&queue, "dragon contacts") {
                 queue.push(Contact {
                     source: dragon.id,
                     uuid: dragon.uuid,
                     origin: dragon.pose.pos,
-                    push: [dx / d * 4., f64::from(0.2f32), dz / d * 4.],
+                    push: dragon.wing_push(pose.pos),
                     wings,
                     bites,
                     sitting: dragon.sitting(),

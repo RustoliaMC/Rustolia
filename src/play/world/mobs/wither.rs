@@ -8,6 +8,15 @@ pub(super) enum Action {
     Break(Box<Mob>),
 }
 
+// WitherBoss.LIVING_ENTITY_SELECTOR excludes #wither_friends (#undead).
+fn wither_target(boss: &Mob, candidate: &Mob, range: f64) -> bool {
+    candidate.id != boss.id
+        && !candidate.invulnerable
+        && !candidate.kind.undead()
+        && candidate.health > 0.
+        && (0..3).all(|i| (candidate.pose.pos[i] - boss.pose.pos[i]).abs() <= range)
+}
+
 impl Simulation {
     #[expect(
         clippy::too_many_arguments,
@@ -41,13 +50,7 @@ impl Simulation {
                 targets.extend(
                     residents
                         .iter()
-                        .filter(|m| {
-                            m.id != mob.id
-                                && !m.invulnerable
-                                && !m.kind.undead()
-                                && m.health > 0.
-                                && (0..3).all(|i| (m.pose.pos[i] - mob.pose.pos[i]).abs() <= range)
-                        })
+                        .filter(|m| wither_target(mob, m, range))
                         .map(illagers::target),
                 );
             }
@@ -188,4 +191,56 @@ impl World {
             }
         })
     }
+}
+
+// Boss attacks from outside the ordinary mob tick need the same owner,
+// checkpoint and death publication rules as resident area attacks.
+impl Simulation {
+    pub(in crate::play::world) fn boss_contacts(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        center: ChunkPos,
+        mut apply: impl FnMut(&Mob) -> Option<Mob>,
+    ) -> io::Result<()> {
+        let _checkpoint = self.rewards.read().unwrap();
+        let mut impacts = Vec::new();
+        self.area_targets(chunks, live, center, |pos, index, source| {
+            if let Some(mob) = apply(source) {
+                impacts.push(Impact {
+                    pos,
+                    index,
+                    mob,
+                    sequence: source.damage_sequence,
+                });
+            }
+        });
+        self.publish_area_impacts(chunks, ground, impacts, false)
+    }
+}
+
+#[test]
+fn wither_targets_live_non_undead_residents() -> io::Result<()> {
+    let boss = Mob::new(1, Kind::Wither, EntityPose::default(), false)?;
+    for kind in [
+        Kind::Zombie,
+        Kind::Skeleton,
+        Kind::WitherSkeleton,
+        Kind::Wither,
+        Kind::Cow,
+        Kind::Villager,
+    ] {
+        let mut mob = Mob::new(2, kind, EntityPose::default(), false)?;
+        assert_eq!(
+            wither_target(&boss, &mob, 30.),
+            matches!(kind, Kind::Cow | Kind::Villager)
+        );
+        mob.invulnerable = true;
+        assert!(!wither_target(&boss, &mob, 30.));
+        mob.invulnerable = false;
+        mob.health = 0.;
+        assert!(!wither_target(&boss, &mob, 30.));
+    }
+    Ok(())
 }

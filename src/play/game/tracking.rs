@@ -306,8 +306,77 @@ struct TrackedTab {
     mode: GameMode,
 }
 
+// Player.DATA_SCORE_ID is the cumulative player score. Display-slot
+// objectives (including below_name) have their own scoreboard packets.
+// Login visibility is shared by the slot and all its peer snapshots. Keep
+// the score available even when plugin inventory snapshots are disabled.
+use crate::play::roster::visibility::Visibility;
+use std::sync::{
+    RwLock, Weak,
+    atomic::{AtomicI32, Ordering},
+};
+
+static SCORES: RwLock<BTreeMap<usize, Weak<AtomicI32>>> = RwLock::new(BTreeMap::new());
+
+#[derive(Default)]
+pub(super) struct ScorePublisher(Option<(usize, Arc<AtomicI32>)>);
+
+impl ScorePublisher {
+    pub(super) fn publish(&mut self, login: &Visibility, score: i32) {
+        let (_, value) = self.0.get_or_insert_with(|| {
+            let key = std::ptr::from_ref(login).addr();
+            let value = Arc::new(AtomicI32::new(score));
+            SCORES.write().unwrap().insert(key, Arc::downgrade(&value));
+            (key, value)
+        });
+        value.store(score, Ordering::Relaxed);
+    }
+}
+
+impl Drop for ScorePublisher {
+    fn drop(&mut self) {
+        if let Some((key, value)) = &self.0 {
+            let mut scores = SCORES.write().unwrap();
+            if scores
+                .get(key)
+                .is_some_and(|v| std::ptr::eq(v.as_ptr(), Arc::as_ptr(value)))
+            {
+                scores.remove(key);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct ObserverScore {
+    source: Weak<AtomicI32>,
+    sent: i32,
+}
+
+impl ObserverScore {
+    fn sync(&mut self, conn: &mut Socket, id: i32, login: &Visibility) -> io::Result<()> {
+        let source = self.source.upgrade().or_else(|| {
+            let key = std::ptr::from_ref(login).addr();
+            self.source = SCORES.read().unwrap().get(&key)?.clone();
+            self.source.upgrade()
+        });
+        let Some(source) = source else { return Ok(()) };
+        let score = source.load(Ordering::Relaxed);
+        if self.sent != score {
+            let mut data = crate::drops::wire::header(id);
+            data.extend([18, 1]); // INT (VarInt)
+            put_varint(&mut data, score as u32 as usize);
+            data.push(0xff);
+            conn.send(crate::drops::wire::SET_ENTITY_DATA, &data)?;
+            self.sent = score;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Tracked {
+    score: ObserverScore,
     waypoint: Option<locator::Waypoint>,
     passives: crate::enchantments::Passives,
     armor: crate::armor::ArmorStats,
@@ -564,6 +633,7 @@ impl Tracker {
                     tracked.equipment = Default::default();
                     tracked.command_attributes = None;
                     tracked.metadata = Metadata::default();
+                    tracked.score = ObserverScore::default();
                     tracked.armor = Default::default();
                     tracked.passives = Default::default();
                     remove(conn, id)?;
@@ -649,6 +719,7 @@ impl Tracker {
                 tracked
                     .metadata
                     .sync_fields(conn, id, next, Some(registry))?;
+                tracked.score.sync(conn, id, &peer.visibility)?;
                 if let Some(packet) = peer.command_attributes
                     && !tracked
                         .command_attributes
@@ -886,5 +957,123 @@ fn player_glowing_tag_survives_clearing_active_effects() -> io::Result<()> {
             .glowing_tag()
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn player_observer_score_pairs_changes_resets_and_re_pairs() -> io::Result<()> {
+    let login = Visibility::default();
+    let mut publisher = ScorePublisher::default();
+    let mut observer = ObserverScore::default();
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut player = Player::default();
+    player.experience.give(155);
+    for score in [player.experience.score, 155, -1, 0, 42] {
+        publisher.publish(&login, score);
+        observer.sync(&mut conn, 5, &login)?;
+    }
+    ObserverScore::default().sync(&mut conn, 5, &login)?;
+    let transport::Transport::Memory(bytes) = conn.stream() else {
+        unreachable!()
+    };
+    let mut input = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+    for value in [
+        &[0x9b, 1][..],
+        &[255, 255, 255, 255, 15],
+        &[0],
+        &[42],
+        &[42],
+    ] {
+        let packet = input.receive()?;
+        assert_eq!(packet.id, crate::drops::wire::SET_ENTITY_DATA);
+        assert_eq!(packet.payload, [&[5, 18, 1][..], value, &[255]].concat());
+    }
+    assert!(input.receive().is_err());
+    drop(publisher);
+    assert!(observer.source.upgrade().is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn player_score_reaches_paired_observers_without_plugin_details() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+    let roster = Roster::default();
+    let login = |name: &str, n| {
+        roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: name.into(),
+                    id: [n; 16],
+                    properties: vec![],
+                },
+            )
+            .map(Option::unwrap)
+    };
+    let actor = login("Actor", 1)?;
+    let observer = login("Observer", 2)?;
+    let settings = PlaySettings::default();
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    let (view, _) = world.watch(CENTER)?;
+    let mut source = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut session = Session::new(
+        &mut source,
+        &registry,
+        &world,
+        &actor,
+        &time,
+        &settings,
+        view,
+    );
+    let mut player = Player::default();
+    let mut mobs = super::mobs::Tracker::default();
+    player.experience.score = 32;
+    session.publish(&player);
+    mobs.sync(&mut session, &player)?;
+    let start = std::time::Instant::now();
+    while observer.tracked_pose(actor.id).is_none() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(roster.entities().details(actor.id).is_none());
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut tracker = Tracker::default();
+    let mut chat = chat::Chat::new(&settings);
+    for (visible, score) in [
+        (true, 32),
+        (true, 32),
+        (true, 49),
+        (false, 55),
+        (true, 55),
+        (true, 0),
+    ] {
+        player.experience.score = score;
+        mobs.sync(&mut session, &player)?;
+        tracker.sync(
+            &mut conn,
+            &registry,
+            &observer,
+            &mut chat,
+            |_| visible,
+            None,
+        )?;
+    }
+    let transport::Transport::Memory(bytes) = conn.stream() else {
+        unreachable!()
+    };
+    let mut input = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+    let mut header = crate::drops::wire::header(actor.id);
+    header.extend([18, 1]);
+    let mut seen = Vec::new();
+    while let Ok(packet) = input.receive() {
+        if packet.id == crate::drops::wire::SET_ENTITY_DATA && packet.payload.starts_with(&header) {
+            seen.push(packet.payload[header.len()]);
+        }
+    }
+    assert_eq!(seen, [32, 49, 55, 0]);
+    executor.shutdown().unwrap();
     Ok(())
 }

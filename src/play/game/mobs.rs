@@ -46,6 +46,7 @@ pub(super) fn send_link(conn: &mut Socket, id: i32, holder: Option<i32>) -> io::
 
 #[derive(Default)]
 pub(super) struct Tracker {
+    score: tracking::ScorePublisher,
     withers: crate::protocol::boss::Tracker,
     knots: BTreeMap<i32, [u8; 16]>,
     known: HashMap<i32, Observed>,
@@ -61,6 +62,7 @@ struct Observed {
     in_cart: bool,
     head_yaw: u8,
     metadata: Metadata,
+    mannequin: Option<Arc<crate::mobs::Mannequin>>,
     modifiers: Modifiers,
     command_attributes: Option<Vec<u8>>,
     worn: [Option<Box<crate::player_data::Item>>; 2],
@@ -197,6 +199,8 @@ impl Tracker {
     }
 
     pub(super) fn sync(&mut self, session: &mut Session<'_>, player: &Player) -> io::Result<()> {
+        self.score
+            .publish(&session.slot.visibility, player.experience.score);
         let center = session.view.center;
         let ranges = session.world.tracking;
         let distance = session.send_distance();
@@ -1628,6 +1632,7 @@ impl Observed {
             in_cart: mob.brain.cart.is_some() || mob.brain.mob_mount.is_some(),
             head_yaw,
             metadata,
+            mannequin: mob.mannequin.clone(),
             modifiers,
             command_attributes,
             worn,
@@ -1841,7 +1846,10 @@ impl Observed {
             event(session.conn, mob.id, 46)?; // EntityEvent.TELEPORT
             self.teleports = mob.brain.enderman.teleports;
         }
-        let interval = if mob.kind == Kind::Allay { 2 } else { 3 };
+        let interval = match mob.kind {
+            Kind::Allay | Kind::Mannequin => 2,
+            _ => 3,
+        };
         if let Some(w) = mob.brain.witch.as_deref()
             && self.witch_particles != w.particles
         {
@@ -1887,8 +1895,8 @@ impl Observed {
         // Shift the existing interval, rather than adding a second gate.
         // Crossing a boundary also catches up after skipped observer polls.
         let periods = if dense {
-            let phase = (mob.id as u64).wrapping_add(mob.ticks as u64) % 3;
-            (self.clock - previous + 2 - phase) / 3
+            let phase = (mob.id as u64).wrapping_add(mob.ticks as u64) % interval;
+            (self.clock - previous + interval - 1 - phase) / interval
         } else {
             self.clock / interval - previous / interval
         };
@@ -1902,6 +1910,7 @@ impl Observed {
         let command_attributes = mob.attribute_packet(session.registry)?;
         if !exited
             && metadata == self.metadata
+            && self.mannequin == mob.mannequin
             && modifiers == self.modifiers
             && command_attributes == self.command_attributes
             && self.worn.each_ref().map(|item| item.as_deref()) == equipment_slots(mob)
@@ -1952,9 +1961,11 @@ impl Observed {
         let axes = moved.then(|| delta(self.base.pos, pose.pos)).flatten();
         let absolute = exited || (movement && !in_cart && (force || (moved && axes.is_none())));
 
-        // None of these kinds is an exception to Canvas's velocity filter.
+        // EntityTypes.WITHER and BAT opt out of routine movement deltas.
+        // ServerEntity handles explicit markHurt velocity separately below.
         let conn = &mut *session.conn;
-        if movement && !in_cart && !filter_velocity && mob.kind != Kind::Bat {
+        if movement && !in_cart && !filter_velocity && !matches!(mob.kind, Kind::Bat | Kind::Wither)
+        {
             let diff = self
                 .base
                 .motion
@@ -1976,7 +1987,12 @@ impl Observed {
             let (kind, body) = relative(mob.id, pose.grounded, axes, rotated.then_some(after));
             conn.send(kind, &body)?;
         }
-        metadata.send(conn, mob, self.metadata, session.registry)?;
+        let mut previous_metadata = self.metadata;
+        if self.mannequin != mob.mannequin {
+            previous_metadata.mannequin = false;
+            self.mannequin.clone_from(&mob.mannequin);
+        }
+        metadata.send(conn, mob, previous_metadata, session.registry)?;
         self.metadata = metadata;
         mount_gear(conn, session.registry, mob, &mut self.worn)?;
         if self.crossbow != mob.crossbow_state() {
@@ -2071,6 +2087,63 @@ mod tests {
         mob.health = 0.;
         seen.update(&mut session, &mob, false, true)?;
         assert_eq!(seen.metadata.health, 0.);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn wither_velocity_deltas_and_mannequin_update_interval() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let roster = Roster::default();
+        let profile = Profile {
+            name: "Observer".into(),
+            id: [3; 16],
+            properties: Vec::new(),
+        };
+        let slot = roster.reserve(&world, &profile)?.unwrap();
+        let time = time::Time::start(dir.path(), &registry, &world, None)?;
+        let settings = PlaySettings::default();
+        for (kind, dense) in [
+            (Kind::Wither, false),
+            (Kind::Mannequin, false),
+            (Kind::Cow, false),
+            (Kind::Mannequin, true),
+            (Kind::Cow, true),
+        ] {
+            let (view, _) = world.watch(CENTER)?;
+            let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+            let mut session =
+                Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+            let mut mob = Mob::new(6, kind, EntityPose::default(), false)?;
+            let mut seen = Observed::pair(&mut session, &mob)?;
+            let transport::Transport::Memory(bytes) = session.conn.stream() else {
+                unreachable!()
+            };
+            let start = bytes.get_ref().len();
+            mob.pose.motion = [0.5, 0., 0.];
+            mob.pose.pos[0] = 1.;
+            for tick in 1..=3 {
+                mob.ticks = tick;
+                seen.update(&mut session, &mob, false, dense)?;
+                assert_eq!(
+                    seen.base.pos[0] == 1.,
+                    tick >= if kind == Kind::Mannequin { 2 } else { 3 }
+                );
+            }
+            let transport::Transport::Memory(bytes) = session.conn.stream() else {
+                unreachable!()
+            };
+            let mut packets = Connection::new(io::Cursor::new(bytes.get_ref()[start..].to_vec()));
+            let mut ids = Vec::new();
+            while let Ok(packet) = packets.receive() {
+                ids.push(packet.id);
+            }
+            assert_eq!(ids.contains(&wire::SET_ENTITY_MOTION), kind != Kind::Wither);
+            assert!(ids.iter().any(|id| *id != wire::SET_ENTITY_MOTION));
+        }
         executor.shutdown().unwrap();
         Ok(())
     }
@@ -2172,9 +2245,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the Canvas registry snapshot"]
     fn mannequin_protocol_777_metadata_encodes_avatar_and_description() -> io::Result<()> {
-        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let registry = crate::registry::terrain_registry(&[]);
         let base = Mob::new(5, Kind::Mannequin, EntityPose::default(), false)?;
         let mut previous = Metadata::of(
             &base,

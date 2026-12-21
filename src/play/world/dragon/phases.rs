@@ -47,7 +47,7 @@ impl Actor {
             }
             next += if self.clockwise[i] { 1 } else { 23 };
             // HoldingPattern tests >= 0, StrafePlayer tests > 0.
-            let to = if i == 0 || crystals > 0 {
+            let to = if self.route.arena && (i == 0 || crystals > 0) {
                 next % 12
             } else {
                 12 + ((next + 4) & 7)

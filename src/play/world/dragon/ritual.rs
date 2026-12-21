@@ -58,9 +58,9 @@ struct State {
 #[derive(Default)]
 pub(super) struct Ritual(Mutex<State>);
 
-/// External entity stores and partially migrated fights remain untouched.
+/// Java saves active respawn stages without the native recovery marker.
 pub(super) fn recognized(root: Option<&Compound>, data: &Compound) -> bool {
-    if root.is_some_and(|doc| doc.get(MARKER).is_some()) {
+    if data.get("respawn_stage").is_some() || root.is_some_and(|doc| doc.get(MARKER).is_some()) {
         return matches!(data.get("dragon_killed"), Some(Tag::Byte(1)))
             && matches!(data.get("needs_state_scanning"), Some(Tag::Byte(0)))
             && data.get("dragon_uuid").is_none()
@@ -68,7 +68,9 @@ pub(super) fn recognized(root: Option<&Compound>, data: &Compound) -> bool {
             && matches!(restore(root), Ok(Some(_)));
     }
     data.get("respawn_stage").is_none()
-        && data.get("respawn_crystals").is_none()
+        && data
+            .get("respawn_crystals")
+            .is_none_or(|v| matches!(v, Tag::List(ids) if ids.is_empty()))
         && matches!(data.get("respawn_time"), None | Some(Tag::Int(0)))
 }
 
@@ -76,8 +78,11 @@ pub(super) fn restore(root: Option<&Compound>) -> io::Result<Option<Sequence>> {
     let Some(root) = root else {
         return Ok(None);
     };
-    let Some(mark) = root.get(MARKER) else {
-        return Ok(None);
+    let data = saved::data(root)?;
+    let mark = match root.get(MARKER) {
+        None if data.get("respawn_stage").is_some() => &Tag::Byte(1),
+        None => return Ok(None),
+        Some(mark) => mark,
     };
     let bad = || invalid("invalid dragon respawn data");
     let work = match mark {
@@ -85,7 +90,6 @@ pub(super) fn restore(root: Option<&Compound>) -> io::Result<Option<Sequence>> {
         Tag::Byte(2) => Work::Abort,
         _ => return Err(bad()),
     };
-    let data = saved::data(root)?;
     let (Some(Tag::String(name)), Some(&Tag::Int(time)), Some(Tag::List(refs))) = (
         data.get("respawn_stage"),
         data.get("respawn_time"),
@@ -193,6 +197,7 @@ impl Ritual {
         } else {
             data.remove("respawn_crystals");
             data.remove("respawn_stage");
+            data.insert("respawn_time", Tag::Int(0));
             root.remove(MARKER);
         }
     }

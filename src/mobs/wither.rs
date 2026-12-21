@@ -257,3 +257,57 @@ impl Mob {
         shots
     }
 }
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn wither_shield_flight_and_skull_volley() -> std::io::Result<()> {
+    use super::Kind;
+    use crate::auxiliary::EntityPose;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut boss = Mob::new(1, Kind::Wither, EntityPose::default(), false)?;
+    let cow = Mob::new(
+        2,
+        Kind::Cow,
+        EntityPose {
+            pos: [10., 1., 0.],
+            ..Default::default()
+        },
+        false,
+    )?;
+    let target = Target {
+        id: cow.id,
+        pos: cow.pose.pos,
+        eye: cow.eyes()[1],
+        body: cow.body(cow.pose.pos),
+        vulnerable: true,
+        lures: 0,
+        tempt_range: 0.,
+    };
+    let fire = |boss: &mut Mob| {
+        boss.wither_goals(
+            &registry,
+            &|_, _, _| Some(0),
+            &[target],
+            &|_, _, target, _| Some(target),
+            true,
+        )
+    };
+    boss.wither.as_mut().unwrap().invulnerable = 10;
+    assert!(!boss.wither_damage("minecraft:mob_attack"));
+    assert!(fire(&mut boss).is_empty());
+    assert_eq!(boss.wither.as_ref().unwrap().data(), [0, 0, 0, 10]);
+    boss.health = boss.max_health() / 2.;
+    let state = boss.wither.as_mut().unwrap();
+    state.invulnerable = 0;
+    state.heads = [2, 2, 0];
+    state.idle[1] = 16;
+    assert!(!boss.wither_damage("minecraft:arrow"));
+    let shots = fire(&mut boss);
+    assert_eq!(
+        shots.iter().map(|(_, blue)| *blue).collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert!(boss.pose.motion[0] > 0. && boss.pose.motion[1] > 0.);
+    assert!(boss.wither_damage("minecraft:mob_attack"));
+    Ok(())
+}

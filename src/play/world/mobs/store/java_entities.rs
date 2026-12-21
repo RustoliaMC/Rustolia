@@ -277,7 +277,7 @@ impl JavaTree {
                 return Err(invalid("already published Java resident"));
             };
             match resident {
-                Resident::Tnt(_) | Resident::Fall(_) => {}
+                Resident::Tnt(_) | Resident::Fall(_) | Resident::Dragon(_) => {}
                 Resident::Flight(shot, owner)
                     if *owner == [0; 16]
                         && crate::thrown::Kind::command(shot.kind.id()).is_some() => {}
@@ -308,7 +308,12 @@ impl JavaTree {
     }
 
     fn assign_ids(&mut self, sim: &Simulation) -> io::Result<()> {
-        let id = sim.allocate()?;
+        let id = if matches!(&self.entity, Entity::Resident(a) if matches!(a.pending.as_deref(), Some(Resident::Dragon(_))))
+        {
+            sim.dragon_id()?
+        } else {
+            sim.allocate()?
+        };
         match &mut self.entity {
             Entity::Mob(mob) => {
                 mob.id = id;

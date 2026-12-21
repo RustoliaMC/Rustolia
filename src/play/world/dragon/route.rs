@@ -13,9 +13,12 @@ const LINKS: [u32; 24] = [
     8257536,
 ];
 
+#[derive(Clone)]
 pub(super) struct Route {
     nodes: [Point; 24],
     pub podium: Point,
+    pub arena: bool,
+    sampled: bool,
 }
 
 fn node(i: usize) -> (i32, i32, i32) {
@@ -33,6 +36,55 @@ fn node(i: usize) -> (i32, i32, i32) {
 }
 
 impl Route {
+    // Independent dragons have no arena ticket. Use the vanilla origin and
+    // minimum flight altitude without acquiring distant chunks on a worker.
+    pub fn independent() -> Self {
+        Self {
+            nodes: std::array::from_fn(|i| {
+                let (x, z, _) = node(i);
+                [x, 73, z].map(f64::from)
+            }),
+            podium: [0.5, 64., 0.5],
+            arena: false,
+            sampled: false,
+        }
+    }
+
+    pub fn sample_local(&mut self, chunks: &Chunks, live: &TickWorld, dimension: BuiltinDimension) {
+        if self.sampled {
+            return;
+        }
+        self.sampled = true;
+        let height = |x, z| {
+            let key = ChunkPos::new(x >> 4, z >> 4);
+            if !live.owns(key) {
+                return None;
+            }
+            chunks
+                .get(&key)?
+                .chunk
+                .read()
+                .unwrap()
+                .heightmap(
+                    "MOTION_BLOCKING_NO_LEAVES",
+                    x,
+                    z,
+                    dimension.build_range().len() as u32,
+                )
+                .ok()
+                .flatten()
+        };
+        for (i, point) in self.nodes.iter_mut().enumerate() {
+            let (x, z, offset) = node(i);
+            if let Some(top) = height(x, z) {
+                point[1] = f64::from(73.max(top + offset));
+            }
+        }
+        if let Some(top) = height(0, 0) {
+            self.podium[1] = f64::from(top);
+        }
+    }
+
     pub fn load(world: &World) -> io::Result<Self> {
         let mut columns = Vec::new();
         let mut include = |x: i32, z: i32| {
@@ -76,7 +128,12 @@ impl Route {
         }
         let podium = [0.5, f64::from(height(0, 0)?), 0.5];
         world.activate_crystals(&arena)?;
-        Ok(Self { nodes, podium })
+        Ok(Self {
+            nodes,
+            podium,
+            arena: true,
+            sampled: true,
+        })
     }
 
     pub fn closest(&self, pos: Point, crystals: usize) -> usize {

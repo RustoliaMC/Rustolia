@@ -29,7 +29,7 @@ fn bounds([x, y, z]: Point, (width, height): (f64, f64)) -> CollisionBox {
 
 impl Dragon {
     pub(in crate::play) fn sitting(&self) -> bool {
-        matches!(self.phase, 5..=7)
+        matches!(self.phase, 5..=7 | 10)
     }
 
     pub(in crate::play) fn part_box(&self, index: usize) -> CollisionBox {
@@ -106,7 +106,9 @@ impl Actor {
         if phase != self.body.phase {
             self.think(players, crystals, &sight, &mut shot);
         }
-        if let Some(goal) = self.target {
+        if !self.body.pose.hold_dragon_hover(self.body.phase)
+            && let Some(goal) = self.target
+        {
             self.steer(goal);
         }
         self.position_parts();
@@ -202,4 +204,158 @@ impl Actor {
             );
         }
     }
+}
+
+impl Dragon {
+    // Wings have already moved this tick. The head and neck still use the
+    // previous tick's boxes. The body is the origin of the radial push.
+    fn contacts(&self, owns: impl Fn(ChunkPos) -> bool) -> [Option<CollisionBox>; 4] {
+        [6, 7, 0, 1].map(|part| {
+            let mut b = if part >= 6 {
+                self.part_box(part)
+            } else {
+                self.previous_part_box(part)
+            };
+            let pad = if part >= 6 { 4. } else { 1. };
+            b.min = b.min.map(|v| v - pad);
+            b.max = [
+                b.max[0] + pad,
+                b.max[1] + if part >= 6 { 0. } else { 1. },
+                b.max[2] + pad,
+            ];
+            let chunk = |v: f64| v.floor() as i32 >> 4;
+            (chunk(b.min[0])..=chunk(b.max[0]))
+                .all(|x| (chunk(b.min[2])..=chunk(b.max[2])).all(|z| owns(ChunkPos::new(x, z))))
+                .then_some(b)
+        })
+    }
+
+    pub(in crate::play) fn wing_push(&self, pos: Point) -> Point {
+        let dx = pos[0] - self.parts[2][0];
+        let dz = pos[2] - self.parts[2][2];
+        let d = (dx * dx + dz * dz).max(0.1);
+        [dx / d * 4., f64::from(0.2f32), dz / d * 4.]
+    }
+
+    fn contact_mob(
+        &self,
+        bounds: &[Option<CollisionBox>; 4],
+        source: &crate::mobs::Mob,
+        damage_allowed: bool,
+    ) -> Option<crate::mobs::Mob> {
+        let pos = source.pose.pos;
+        let body = source.body(pos);
+        let mut changed = None;
+        let immovable = source.mannequin.as_ref().is_some_and(|m| m.immovable());
+        for (i, area) in bounds.iter().enumerate() {
+            if !area.is_some_and(|b| b.intersects_entity(&body)) {
+                continue;
+            }
+            let victim = changed.get_or_insert_with(|| source.clone());
+            if victim.health <= 0. {
+                break;
+            }
+            let wing = i < 2;
+            if wing {
+                if !immovable {
+                    for (v, push) in victim.pose.motion.iter_mut().zip(self.wing_push(pos)) {
+                        *v += push;
+                    }
+                    victim.brain.impulse_revision = victim.brain.impulse_revision.wrapping_add(1);
+                }
+                if self.sitting() || victim.ticks <= 2 || victim.hurt_ticks >= 8 {
+                    continue;
+                }
+            }
+            if damage_allowed {
+                let dx = pos[0] - self.pose.pos[0];
+                let dz = pos[2] - self.pose.pos[2];
+                let length = dx.hypot(dz);
+                let push = if immovable {
+                    [0.; 2]
+                } else if length < 1e-5 {
+                    [0.4, 0.]
+                } else {
+                    [dx, dz].map(|v| v / length * f64::from(0.4f32))
+                };
+                victim.hurt_by_mob(if wing { 5. } else { 10. }, push, self.id);
+            }
+        }
+        changed
+    }
+}
+
+impl mobs::Simulation {
+    pub(super) fn dragon_mob_contacts(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        dragon: &Dragon,
+    ) -> io::Result<()> {
+        use crate::play::operators::format_uuid;
+        let bounds = dragon.contacts(|key| live.owns(key));
+        let teams = self.clock.teams();
+        let allies = teams
+            .by_member(&format_uuid(dragon.uuid))
+            .filter(|team| !team.friendly_fire);
+        self.boss_contacts(chunks, live, ground, dragon.pose.chunk(), |source| {
+            let allowed =
+                allies.is_none_or(|team| !team.players.contains(&format_uuid(source.uuid)));
+            dragon.contact_mob(&bounds, source, allowed)
+        })
+    }
+}
+
+#[test]
+fn dragon_multipart_contact_pushes_and_damages_living_mobs() -> io::Result<()> {
+    use crate::mobs::{Kind, Mob};
+    let mut dragon = Dragon {
+        id: 10,
+        uuid: [1; 16],
+        boss: [2; 16],
+        pose: EntityPose::default(),
+        parts: [[0.; 3]; 8],
+        previous_parts: [[0.; 3]; 8],
+        health: 200.,
+        phase: 0,
+        death_ticks: 0,
+        command_swing: Default::default(),
+        ticks: 30,
+        hurts: 0,
+        attacker: None,
+        crystal: None,
+    };
+    dragon.parts[6] = [4.5, 2., 0.];
+    dragon.parts[7] = [-4.5, 2., 0.];
+    dragon.previous_parts[0] = [0., 0., -6.5];
+    dragon.previous_parts[1] = [0., 0., -5.5];
+    let bounds = dragon.contacts(|_| true);
+    let mut cow = Mob::new(
+        44,
+        Kind::Cow,
+        EntityPose {
+            pos: [6., 0., 0.],
+            ..Default::default()
+        },
+        false,
+    )?;
+    cow.ticks = 20;
+    let hit = dragon.contact_mob(&bounds, &cow, true).unwrap();
+    assert_eq!(hit.health, cow.health - 5.);
+    assert_eq!(hit.attacker, Some(dragon.id));
+    assert!(hit.pose.motion[0] > 0. && hit.pose.motion[1] > 0.);
+    dragon.phase = 10;
+    let pushed = dragon.contact_mob(&bounds, &cow, true).unwrap();
+    assert_eq!(pushed.health, cow.health);
+    assert_eq!(pushed.pose.motion[0], 4. / 6.);
+    cow.pose.pos = [0., 0., -6.5];
+    let bitten = dragon.contact_mob(&bounds, &cow, true).unwrap();
+    assert_eq!(bitten.health, cow.health - 10.);
+    assert!(
+        dragon
+            .contact_mob(&dragon.contacts(|_| false), &cow, true)
+            .is_none()
+    );
+    Ok(())
 }

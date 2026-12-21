@@ -14,7 +14,7 @@ const HOVERING: i32 = 10;
 #[derive(Default)]
 pub(in crate::play::game) struct Tracker {
     ticket: Option<DragonTicket>,
-    seen: Option<Seen>,
+    seen: BTreeMap<i32, Seen>,
     bar: Option<Bar>,
     scanned: Option<i64>,
 }
@@ -27,12 +27,12 @@ struct Seen {
 
 impl Tracker {
     pub(in crate::play::game) fn shown(&self, id: i32) -> bool {
-        self.seen.as_ref().is_some_and(|s| s.last.id == id)
+        self.seen.contains_key(&id)
     }
 
     pub(in crate::play::game) fn reset(&mut self, conn: &mut Socket) -> io::Result<()> {
         self.ticket = None;
-        self.seen = None; // A level change discards the old entity IDs.
+        self.seen.clear(); // A level change discards the old entity IDs.
         self.scanned = None;
         self.hide(conn)
     }
@@ -45,7 +45,7 @@ impl Tracker {
     }
 
     fn remove(&mut self, conn: &mut Socket) -> io::Result<()> {
-        if let Some(seen) = self.seen.take() {
+        for seen in std::mem::take(&mut self.seen).into_values() {
             conn.send(wire::REMOVE_ENTITIES, &wire::remove(seen.last.id))?;
         }
         Ok(())
@@ -57,9 +57,6 @@ impl Tracker {
         player: &Player,
         broadcast: i32,
     ) -> io::Result<()> {
-        if session.world.dimension() != BuiltinDimension::End {
-            return Ok(());
-        }
         if player.dead()
             || player.waiting
             || player.confirmed.is_none()
@@ -70,40 +67,49 @@ impl Tracker {
         }
         let pos = player.pose.pos;
         session.world.refresh_dragon_ticket(&mut self.ticket, pos)?;
-        let Some(dragon) = session.world.dragon() else {
-            self.remove(session.conn)?;
+        if let Some(dragon) = session.world.fight_dragon() {
+            if dragon.health <= 0. && dragon.death_ticks >= 200 {
+                session.world.finish_end_fight()?;
+                self.hide(session.conn)?;
+                self.scanned = None;
+            } else {
+                self.boss(session.conn, pos, session.slot.tick(), &dragon)?;
+            }
+        } else {
             self.scanned = None;
-            return self.hide(session.conn);
-        };
-        if dragon.health <= 0. && dragon.death_ticks >= 200 {
-            // Terrain and saved-data work runs off the region worker.
-            session.world.finish_end_fight()?;
-            self.remove(session.conn)?;
-            return self.reset(session.conn);
+            self.hide(session.conn)?;
         }
-        let now = session.slot.tick();
-        self.boss(session.conn, pos, now, &dragon)?;
         // TrackingRange exempts the dragon from the ordinary monster range.
         let range = f64::from(
             (i32::from(session.world.view_distance()) * 16 * broadcast.clamp(10, 1000) / 100)
                 .min(i32::from(session.send_distance()) * 16),
         );
-        let dx = pos[0] - dragon.pose.pos[0];
-        let dz = pos[2] - dragon.pose.pos[2];
-        if !session.sent_chunk(dragon.pose.chunk()) || dx * dx + dz * dz > range * range {
-            return self.remove(session.conn);
+        let visible: BTreeMap<_, _> = session
+            .world
+            .dragons()
+            .into_iter()
+            .filter(|dragon| {
+                let dx = pos[0] - dragon.pose.pos[0];
+                let dz = pos[2] - dragon.pose.pos[2];
+                dragon.death_ticks < 200
+                    && session.sent_chunk(dragon.pose.chunk())
+                    && dx * dx + dz * dz <= range * range
+            })
+            .map(|d| (d.id, d))
+            .collect();
+        for (id, _) in self.seen.extract_if(.., |id, old| {
+            visible.get(id).is_none_or(|d| old.last.uuid != d.uuid)
+        }) {
+            session
+                .conn
+                .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
         }
-        if self
-            .seen
-            .as_ref()
-            .is_some_and(|seen| seen.last.id != dragon.id || seen.last.uuid != dragon.uuid)
-        {
-            self.remove(session.conn)?;
-        }
-        if let Some(seen) = &mut self.seen {
-            seen.update(session, dragon)?;
-        } else {
-            self.seen = Some(Seen::pair(session, dragon)?);
+        for (id, dragon) in visible {
+            if let Some(seen) = self.seen.get_mut(&id) {
+                seen.update(session, dragon)?;
+            } else {
+                self.seen.insert(id, Seen::pair(session, dragon)?);
+            }
         }
         Ok(())
     }

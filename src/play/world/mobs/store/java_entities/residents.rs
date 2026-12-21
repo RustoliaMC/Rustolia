@@ -3,6 +3,7 @@
 //! understood by each codec and retain the original alongside that projection.
 use super::*;
 use crate::level::BuiltinDimension;
+use crate::play::world::dragon::Actor;
 use crate::player_data::Item;
 use crate::thrown::Thrown;
 
@@ -17,6 +18,7 @@ pub(super) enum Resident {
     Fall(Falling),
     Cloud(cloud::Resident),
     Crystal(Crystal),
+    Dragon(Box<Actor>),
     Spawner(ominous::Spawner),
     Cushion(Cushion),
     Fang(fangs::Fang),
@@ -120,6 +122,7 @@ impl Resident {
                 | "minecraft:eye_of_ender"
                 | tnt::ID
                 | "minecraft:end_crystal"
+                | "minecraft:ender_dragon"
                 | "minecraft:falling_block"
                 | "minecraft:area_effect_cloud"
                 | "minecraft:ominous_item_spawner"
@@ -143,6 +146,9 @@ impl Resident {
         let uuid = record.uuid;
         let pose = record.pose;
         Ok(match record.id.as_str() {
+            "minecraft:ender_dragon" => {
+                Self::Dragon(Box::new(Actor::independent(1, fields, registry, true)?))
+            }
             tnt::ID => {
                 let fuse = match fields.get("fuse") {
                     None => 80,
@@ -346,6 +352,7 @@ impl Resident {
                     ..Default::default()
                 },
             ),
+            Self::Dragon(v) => (v.body.id, v.body.uuid, v.body.pose),
             Self::Crystal(v) => (v.id, v.uuid, v.pose),
             Self::Spawner(v) => (v.id, v.uuid, v.pose),
             Self::Cushion(v) => (v.id, v.uuid, v.pose),
@@ -361,6 +368,7 @@ impl Resident {
             Self::Tnt(v) => v.id = id,
             Self::Fall(v) => v.id = id,
             Self::Cloud(v) => v.id = id,
+            Self::Dragon(v) => v.body.id = id,
             Self::Crystal(v) => v.id = id,
             Self::Spawner(v) => v.id = id,
             Self::Cushion(v) => v.id = id,
@@ -413,6 +421,7 @@ impl Resident {
             Self::Cloud(v) => {
                 Arc::make_mut(sim.clouds.lock().unwrap().entry(key).or_default()).push(v)
             }
+            Self::Dragon(actor) => sim.dragon.upgrade().expect("live world").insert(*actor),
             Self::Crystal(_) => {} // Installed as a batch before publication.
             Self::Spawner(v) => sim.ominous.lock().unwrap().insert(id, key, v),
             Self::Cushion(v) => sim.cushions.lock().unwrap().insert(id, key, v),
@@ -445,6 +454,7 @@ impl Resident {
                 cloud.uuid = native;
                 cloud.save()?
             }
+            Self::Dragon(actor) => return actor.record(),
             Self::Crystal(v) => {
                 let mut fields = EntityRecord::create("minecraft:end_crystal", uuid, pose)?;
                 fields.insert("ShowBottom", Tag::Byte(v.showing_base.into()));
@@ -478,6 +488,7 @@ pub(super) struct Snapshot {
     shots: Vec<Arc<Vec<thrown::Flight>>>,
     clouds: Vec<Arc<Vec<cloud::Resident>>>,
     crystals: Vec<Crystal>,
+    dragons: Vec<Actor>,
 }
 
 impl Snapshot {
@@ -504,6 +515,11 @@ impl Snapshot {
         groups.ominous = sim.ominous.lock().unwrap().values().cloned().collect();
         groups.cushions = sim.cushions.lock().unwrap().snapshot();
         Self {
+            dragons: sim
+                .dragon
+                .upgrade()
+                .map(|d| d.java_actors())
+                .unwrap_or_default(),
             shots: sim.checkpoint_flights(),
             clouds: sim.clouds.lock().unwrap().values().cloned().collect(),
             crystals: sim
@@ -534,6 +550,11 @@ impl Snapshot {
                     .map(Resident::Cloud),
             )
             .chain(self.crystals.into_iter().map(Resident::Crystal))
+            .chain(
+                self.dragons
+                    .into_iter()
+                    .map(|a| Resident::Dragon(Box::new(a))),
+            )
             .chain(
                 std::mem::take(&mut groups.tnt)
                     .into_iter()
