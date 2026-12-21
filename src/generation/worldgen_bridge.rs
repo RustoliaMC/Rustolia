@@ -19,7 +19,8 @@ use crate::world_subsystems::{
         SwimNodeEvaluator,
     },
     redstone::{
-        DefaultRedstoneWireEvaluator, Orientation, RedstoneWireEvaluator, SideBias, WireWorld,
+        DefaultRedstoneWireEvaluator, ExperimentalRedstoneWireEvaluator, Orientation,
+        RedstoneWireEvaluator, SideBias, WireWorld,
     },
 };
 use crate::worldgen_core::heightmap::{Heightmap, HeightmapType};
@@ -297,23 +298,46 @@ impl ChunkData {
         direct_signal: u8,
         redstone_change: impl FnMut(u8, u8) -> u8,
     ) -> io::Result<Vec<BlockPos>> {
+        self.update_wire_network(registry, pos, false, |_| direct_signal, redstone_change)
+    }
+
+    /// Experimental updates visit the whole connected network in this chunk.
+    /// Supply non-dust input separately at each position so a remote source
+    /// survives the turn-off pass.
+    pub fn update_wire_network(
+        &mut self,
+        registry: &RegistrySnapshot,
+        pos: BlockPos,
+        redstone_experiments: bool,
+        direct_signal: impl Fn(BlockPos) -> u8,
+        redstone_change: impl FnMut(u8, u8) -> u8,
+    ) -> io::Result<Vec<BlockPos>> {
         let mut world = WireUpdate {
             chunk: self,
             registry,
-            direct_signal: direct_signal.min(15),
+            direct_signal: &direct_signal,
             redstone_change,
-            power: None,
+            updates: Vec::new(),
             notifications: Vec::new(),
         };
         let orientation = Orientation::of(Direction::Up, Direction::North, SideBias::Left)
             .expect("perpendicular directions");
-        DefaultRedstoneWireEvaluator.update_power(&mut world, pos, orientation, false);
+        if redstone_experiments {
+            ExperimentalRedstoneWireEvaluator::default().update_power(
+                &mut world,
+                pos,
+                orientation,
+                false,
+            );
+        } else {
+            DefaultRedstoneWireEvaluator.update_power(&mut world, pos, orientation, false);
+        }
         let WireUpdate {
-            power,
+            updates,
             notifications,
             ..
         } = world;
-        if let Some(power) = power {
+        for (pos, power) in updates {
             let [x, y, z] = pos;
             let state = self
                 .block(x, y, z)
@@ -404,9 +428,9 @@ impl PathfindingWorld for ChunkPathWorld<'_> {
 struct WireUpdate<'a, F> {
     chunk: &'a ChunkData,
     registry: &'a RegistrySnapshot,
-    direct_signal: u8,
+    direct_signal: &'a dyn Fn(BlockPos) -> u8,
     redstone_change: F,
-    power: Option<u8>,
+    updates: Vec<(BlockPos, u8)>,
     notifications: Vec<BlockPos>,
 }
 
@@ -439,8 +463,8 @@ impl<F: FnMut(u8, u8) -> u8> WireWorld for WireUpdate<'_, F> {
             .is_some_and(|state| state.redstone_conductor)
     }
 
-    fn direct_signal(&self, _: BlockPos) -> u8 {
-        self.direct_signal
+    fn direct_signal(&self, pos: BlockPos) -> u8 {
+        (self.direct_signal)(pos).min(15)
     }
 
     fn wire_connected(&self, pos: BlockPos, direction: Direction) -> bool {
@@ -452,8 +476,8 @@ impl<F: FnMut(u8, u8) -> u8> WireWorld for WireUpdate<'_, F> {
         })
     }
 
-    fn set_wire_power(&mut self, _: BlockPos, power: u8, _: bool) {
-        self.power = Some(power);
+    fn set_wire_power(&mut self, pos: BlockPos, power: u8, _: bool) {
+        self.updates.push((pos, power));
     }
 
     fn redstone_change(&mut self, _: BlockPos, old: u8, proposed: u8) -> u8 {

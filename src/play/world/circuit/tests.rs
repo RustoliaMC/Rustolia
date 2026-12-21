@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 mod observer;
 mod order;
+mod parity;
 mod target;
 
 fn start(path: &Path, disabled: bool) -> (World, Executor) {
@@ -500,6 +501,8 @@ fn alternate_current_live_update_order_changes_lamp_event_order() {
     for (order, expected) in [
         (UpdateOrder::HorizontalFirstOutward, [EAST, BELOW]),
         (UpdateOrder::VerticalFirstOutward, [BELOW, EAST]),
+        (UpdateOrder::HorizontalFirstInward, [EAST, BELOW]),
+        (UpdateOrder::VerticalFirstInward, [BELOW, EAST]),
         (UpdateOrder::HorizontalFirstOutward, [EAST, BELOW]),
     ] {
         set_alternate_current(&world, order);

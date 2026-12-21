@@ -239,6 +239,10 @@ pub trait WireLevel {
     fn signals_disabled(&self) -> bool {
         false
     }
+    /// Preserve the last known input at an unavailable owner boundary.
+    fn retained_power(&self, _pos: BlockPos) -> u8 {
+        0
+    }
     fn wire_update_order(&self) -> Option<UpdateOrder> {
         None
     }
@@ -998,7 +1002,7 @@ impl Network {
         if level.signals_disabled() {
             return 0;
         }
-        let mut power = 0;
+        let mut power = level.retained_power(self.nodes[id].state.pos);
         for direction in ALL {
             let other = self.neighbor(level, id, direction);
             let state = self.nodes[other].state;

@@ -1928,6 +1928,7 @@ pub(super) struct World {
     pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
     pub(super) live_anti_xray: Arc<LiveAntiXray>,
     datapacks: Arc<RwLock<DataPacks>>,
+    redstone_experiments: bool,
     primary_datapacks: OnceLock<Arc<RwLock<DataPacks>>>,
     datapack_runtime: OnceLock<PackRuntime>,
     datapack_reload: Mutex<()>,
@@ -2244,6 +2245,8 @@ impl World {
         let summary = crate::level::saved::LevelSummary::read(metadata_root)?;
         let (enabled, disabled) = summary.datapacks();
         let datapacks = DataPackOverlay::discover(pack_root, enabled, disabled)?;
+        let redstone_experiments =
+            circuit::features::redstone_experiments(metadata_root, pack_root, &datapacks.enabled);
         let border = Arc::new(border::Live::open(&save, settings.max_world_size)?);
         let world_spawn = Arc::new(save::WorldSpawn::open(&save)?);
         let persistent_data = save::WorldPersistentData::open(&save)?;
@@ -2706,6 +2709,7 @@ impl World {
                         .collect(),
                     None,
                 ))),
+                redstone_experiments,
                 primary_datapacks: OnceLock::new(),
                 datapack_runtime: OnceLock::new(),
                 datapack_reload: Mutex::new(()),
@@ -3014,6 +3018,11 @@ impl World {
 
     pub(super) fn inherit_datapacks(&self, primary: &World) {
         let _ = self.primary_datapacks.set(primary.datapacks.clone());
+        if primary.redstone_experiments
+            && let Some(sim) = self.circuit.get()
+        {
+            sim.enable_redstone_experiments();
+        }
     }
 
     pub(super) fn configure_datapacks(

@@ -7,10 +7,13 @@ use crate::redstone::{direction, offset};
 pub(super) const TILE: &str = "minecraft:command_block";
 const REPEAT: &str = "minecraft:repeating_command_block";
 const CHAIN: &str = "minecraft:chain_command_block";
-const LIMIT: usize = 65_536;
+
+pub(super) fn scheduled(name: &str) -> bool {
+    matches!(name, TILE | REPEAT)
+}
 
 pub(super) fn named(name: &str) -> bool {
-    matches!(name, TILE | REPEAT | CHAIN)
+    scheduled(name) || name == CHAIN
 }
 
 pub(super) fn signal(fields: &Compound) -> u8 {
@@ -29,7 +32,6 @@ pub(super) struct Devices {
     revision: Option<u64>,
     positions: Vec<Pos>,
     automatic: HashSet<Pos>,
-    pending: HashSet<Pos>,
 }
 
 impl Devices {
@@ -64,11 +66,9 @@ impl Devices {
         self.positions.dedup();
         self.automatic
             .retain(|pos| self.positions.binary_search(pos).is_ok());
-        self.pending
-            .retain(|pos| self.positions.binary_search(pos).is_ok());
     }
 
-    fn sample(&mut self, pos: Pos, mode: &str, fields: &Compound, powered: bool) {
+    fn sample(&mut self, pos: Pos, mode: &str, fields: &Compound, powered: bool) -> bool {
         let auto = flag(fields, "auto");
         let rising_auto = if auto {
             self.automatic.insert(pos)
@@ -78,18 +78,25 @@ impl Devices {
         };
         let rising_power = powered && !flag(fields, "powered");
         match mode {
-            TILE if rising_auto || (!auto && rising_power) => {
-                self.pending.insert(pos);
-            }
-            REPEAT if auto || powered => {
-                self.pending.insert(pos);
-            }
-            TILE => {}
-            _ => {
-                self.pending.remove(&pos);
-            }
+            TILE => (rising_auto && !flag(fields, "powered")) || (!auto && rising_power),
+            REPEAT => auto || powered,
+            _ => false,
         }
     }
+}
+
+// A disabled or failed conditional link still redirects the chain along
+// its own facing. Only the worker follows it, outside the region lock.
+enum Step {
+    Run(Invocation),
+    Skip(Link),
+}
+
+#[derive(Clone, Copy)]
+struct Link {
+    from: Pos,
+    success: u8,
+    next: Pos,
 }
 
 pub(super) struct Invocation {
@@ -99,10 +106,37 @@ pub(super) struct Invocation {
     input: String,
     name: String,
     next: Pos,
+    facing: usize,
     tick: i64,
 }
 
 impl Invocation {
+    // The shared console callback already supplies this world's block
+    // center and level-2 permissions. Its default yaw is south. Preserve
+    // the source yaw for redirects and resolve local position arguments
+    // before dispatch without touching selectors, messages or SNBT.
+    fn oriented_input(&self) -> std::borrow::Cow<'_, str> {
+        let body = self
+            .input
+            .trim_start_matches('/')
+            .trim_start_matches("minecraft:");
+        let yaw = match self.facing {
+            2 => 180.,
+            4 => 90.,
+            5 => -90.,
+            _ => 0.,
+        };
+        if let Some(args) = body.strip_prefix("execute ")
+            && yaw != 0.
+        {
+            return format!("execute rotated {yaw} 0 {args}").into();
+        }
+        if let Some(command) = local_position(body, self.pos, yaw) {
+            return command.into();
+        }
+        body.into()
+    }
+
     // Queue entries can outlive an operator edit or removal. Inspect only
     // the published snapshot here, and revalidate on the owner at commit.
     fn current(&self, sim: &Simulation) -> bool {
@@ -120,8 +154,42 @@ impl Invocation {
     }
 
     fn matches(&self, fields: &Compound) -> bool {
-        matches!(fields.get("Command"), Some(Tag::String(s)) if *s == self.input.as_str())
+        match fields.get("Command") {
+            Some(Tag::String(s)) => *s == self.input.as_str(),
+            _ => self.input.is_empty(),
+        }
     }
+}
+
+fn local_position(input: &str, pos: Pos, yaw: f32) -> Option<String> {
+    let (root, args) = input.split_once(' ')?;
+    let coords = match root {
+        "setblock" => args,
+        "summon" | "particle" => args.split_once(' ')?.1,
+        _ => return None,
+    };
+    let mut parts = coords.splitn(4, ' ');
+    let mut local = [0.; 3];
+    for value in &mut local {
+        let raw = parts.next()?.strip_prefix('^')?;
+        if !raw.is_empty() {
+            *value = raw.parse::<f64>().ok().filter(|v| v.is_finite())?;
+        }
+    }
+    let origin = pos.map(|v| f64::from(v) + 0.5);
+    let point = crate::commands::execute::Position::Local(local).resolve(origin, [yaw, 0.], 0.);
+    let [x, y, z] = if root == "setblock" {
+        point.map(f64::floor)
+    } else {
+        point
+    };
+    let prefix = &input[..input.len() - coords.len()];
+    let mut command = format!("{prefix}{x} {y} {z}");
+    if let Some(tail) = parts.next() {
+        command.push(' ');
+        command.push_str(tail);
+    }
+    Some(command)
 }
 
 fn condition(
@@ -197,76 +265,126 @@ impl Simulation {
         Some(())
     }
 
-    pub(super) fn sample_command(&self, chunks: &mut Chunks, pos: Pos) {
+    fn command_condition(
+        &self,
+        chunks: &Chunks,
+        pos: Pos,
+        state: &crate::registry::BlockState,
+        previous: Option<Link>,
+    ) -> bool {
+        let conditional = state.pairs().any(|pair| pair == ("conditional", "true"));
+        condition(pos, direction(state), conditional, |behind| {
+            // The predecessor may have committed on a different region.
+            // A turn still checks the cell behind this block's own facing.
+            if let Some(link) = previous.filter(|link| link.from == behind)
+                && !chunks.contains_key(&chunk(behind))
+            {
+                return Some(link.success);
+            }
+            let prior = self.registry.block_state(self.read(chunks, behind)?)?;
+            named(&prior.name).then_some(())?;
+            Some(signal(&self.command_fields(chunks, behind)?))
+        })
+    }
+
+    pub(super) fn sample_command(&self, chunks: &mut Chunks, pos: Pos) -> io::Result<()> {
         let Some(state) = self
             .read(chunks, pos)
             .and_then(|id| self.registry.block_state(id))
+            .filter(|s| named(&s.name))
         else {
-            return;
+            return Ok(());
         };
-        if !named(&state.name) {
-            return;
-        }
         let Some(mut fields) = self.command_fields(chunks, pos) else {
-            return;
+            return Ok(());
         };
-        // A missing neighbor is not a falling edge.
-        let powered = self
-            .supply_at(chunks, pos)
-            .unwrap_or_else(|| flag(&fields, "powered"));
+        let old = flag(&fields, "powered");
+        let mut powered = self.supply_at(chunks, pos).unwrap_or(old);
+        if powered != old {
+            let next = if powered { 15 } else { 0 };
+            if self.dispatch(chunks, &Batch::default(), pos, 15 - next, next) != i32::from(next) {
+                powered = old;
+            }
+        }
         let loaded = chunks.get_mut(&chunk(pos)).unwrap();
-        loaded
+        let schedule = loaded
             .circuit
             .commands
-            .sample(pos, &state.name, &fields, powered);
-        if powered != flag(&fields, "powered") {
+            .sample(pos, &state.name, &fields, powered)
+            && !loaded.has_scheduled_tick(pos, &state.name)?;
+        if powered != old {
             fields.insert("powered", Tag::Byte(i8::from(powered)));
+        }
+        if schedule {
+            // Latch the condition at the edge. A short pulse or a change to
+            // the preceding block cannot revoke this saved tick.
+            let met = self.command_condition(chunks, pos, state, None);
+            fields.insert("conditionMet", Tag::Byte(i8::from(met)));
+            chunks
+                .get_mut(&chunk(pos))
+                .unwrap()
+                .schedule(pos, &state.name, 1, 0, self)?;
+        }
+        if schedule || powered != old {
             self.store_command(chunks, pos, fields);
         }
+        Ok(())
     }
 
-    pub(super) fn tick_commands(&self, chunks: &mut Chunks, keys: &[ChunkPos]) {
+    // Operator edits can enable auto without a block-state transition.
+    // Scan changed snapshots even when the last scheduled tick has drained.
+    pub(super) fn scan_commands(&self, chunks: &mut Chunks) -> io::Result<()> {
+        if self.time.is_none() {
+            return Ok(());
+        }
         let mut positions = Vec::new();
-        for key in keys {
-            let Some(loaded) = chunks.get_mut(key) else {
+        for key in chunks.ticking_keys().iter() {
+            let Some(loaded) = chunks.visible.get_mut(key) else {
                 continue;
             };
+            if !loaded.editable || !self.allows_chunk(loaded) || loaded.writing.strong_count() != 0
+            {
+                continue;
+            }
             let devices = &mut loaded.circuit.commands;
+            if devices.revision == Some(loaded.chunk.revision()) {
+                continue;
+            }
             devices.refresh(&loaded.chunk);
             positions.extend_from_slice(&devices.positions);
         }
-        if positions.is_empty() {
-            return;
-        }
-        let Some(time) = &self.time else { return };
-        let tick = time.game_time();
-        let enabled = time.rules().command_blocks_work;
         positions.sort_unstable();
         for pos in positions {
-            let due = chunks
+            self.sample_command(chunks, pos)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn command_tick(&self, chunks: &mut Chunks, pos: Pos, mode: &str) -> io::Result<()> {
+        let Some(time) = &self.time else {
+            return Ok(());
+        };
+        let mut queue = self.commands.lock().unwrap();
+        if queue.len() >= ticks::MAX_TICKS {
+            return chunks
                 .get_mut(&chunk(pos))
                 .unwrap()
-                .circuit
-                .commands
-                .pending
-                .remove(&pos);
-            self.sample_command(chunks, pos);
-            if due && let Some(job) = self.prepare_command(chunks, pos, tick, false, enabled) {
-                let mut queue = self.commands.lock().unwrap();
-                if queue.len() < ticks::MAX_TICKS {
-                    queue.push(job);
-                } else {
-                    // Retry next tick without making the owner wait for worker capacity.
-                    chunks
-                        .get_mut(&chunk(pos))
-                        .unwrap()
-                        .circuit
-                        .commands
-                        .pending
-                        .insert(pos);
-                }
-            }
+                .schedule(pos, mode, 1, 0, self);
         }
+        if let Some(Step::Run(job)) = self.prepare_command(
+            chunks,
+            pos,
+            time.game_time(),
+            None,
+            time.rules().command_blocks_work,
+        ) {
+            queue.push(job);
+        }
+        drop(queue);
+        if mode == REPEAT {
+            self.sample_command(chunks, pos)?;
+        }
+        Ok(())
     }
 
     fn prepare_command(
@@ -274,56 +392,65 @@ impl Simulation {
         chunks: &mut Chunks,
         pos: Pos,
         tick: i64,
-        chain: bool,
+        previous: Option<Link>,
         enabled: bool,
-    ) -> Option<Invocation> {
+    ) -> Option<Step> {
+        let chain = previous.is_some();
         let id = self.read(chunks, pos)?;
         let state = self.registry.block_state(id)?;
-        if !named(&state.name) || chain != (state.name == CHAIN) {
+        if !enabled || !named(&state.name) || chain != (state.name == CHAIN) {
             return None;
         }
         let mut fields = self.command_fields(chunks, pos)?;
-        if !active(&state.name, &fields, enabled) {
-            return None;
-        }
         let facing = direction(state);
-        let conditional = state
-            .pairs()
-            .any(|(k, v)| k == "conditional" && v == "true");
-        let met = condition(pos, facing, conditional, |behind| {
-            let prior = self.registry.block_state(self.read(chunks, behind)?)?;
-            if !named(&prior.name) {
-                return None;
-            }
-            Some(signal(&self.command_fields(chunks, behind)?))
-        });
-        fields.insert("conditionMet", Tag::Byte(i8::from(met)));
+        let next = offset(pos, facing);
+        if !active(&state.name, &fields, enabled) {
+            return chain.then(|| {
+                Step::Skip(Link {
+                    from: pos,
+                    success: signal(&fields),
+                    next,
+                })
+            });
+        }
+        let met = if chain || fields.get("conditionMet").is_none() {
+            let met = self.command_condition(chunks, pos, state, previous);
+            fields.insert("conditionMet", Tag::Byte(i8::from(met)));
+            met
+        } else {
+            flag(&fields, "conditionMet")
+        };
         if !met {
             fields.insert("SuccessCount", Tag::Int(0));
             self.store_command(chunks, pos, fields)?;
-            return None;
-        }
-        if !record_execution(&mut fields, tick) {
-            return None;
+            return chain.then_some(Step::Skip(Link {
+                from: pos,
+                success: 0,
+                next,
+            }));
         }
         let input = match fields.get("Command") {
             Some(Tag::String(s)) => s.to_string_lossy().to_string(),
             _ => String::new(),
         };
+        if (chain || !input.is_empty()) && !record_execution(&mut fields, tick) {
+            return None;
+        }
         let name = fields
             .get("CustomName")
             .and_then(|tag| crate::chat::ComponentSerialization::from_nbt(tag).ok())
             .map_or_else(|| "@".to_owned(), |name| name.get_string());
         self.store_command(chunks, pos, fields)?;
-        Some(Invocation {
+        Some(Step::Run(Invocation {
             pos,
             id,
             input,
             name,
             tick,
+            facing,
+            next,
             snapshot: Arc::downgrade(&chunks[&chunk(pos)].chunk),
-            next: offset(pos, facing),
-        })
+        }))
     }
 
     fn complete_command(
@@ -332,7 +459,7 @@ impl Simulation {
         job: Invocation,
         result: io::Result<String>,
         feedback: bool,
-    ) -> Option<Pos> {
+    ) -> Option<Link> {
         let pos = job.pos;
         if self.read(chunks, pos)? != job.id
             || !Arc::ptr_eq(&job.snapshot.upgrade()?, &chunks[&chunk(pos)].chunk)
@@ -343,24 +470,49 @@ impl Simulation {
         if !job.matches(&fields) {
             return None;
         }
-        record_result(&mut fields, result, feedback);
-        self.store_command(chunks, pos, fields)?;
-        // If the neighbor belongs to another owner, let that owner inspect it.
-        if let Some(id) = self.read(chunks, job.next) {
-            return (self.registry.block_state(id)?.name == CHAIN).then_some(job.next);
+        if job.input.is_empty() {
+            fields.insert("SuccessCount", Tag::Int(0));
+        } else {
+            record_result(&mut fields, result, feedback);
         }
-        let live = self.owner.upgrade()?;
-        let key = chunk(job.next);
-        (!live.owns(key) && live.ticket_level(key) <= crate::ticket::FULL_CHUNK_LEVEL)
-            .then_some(job.next)
+        let success = signal(&fields);
+        self.store_command(chunks, pos, fields)?;
+        Some(Link {
+            from: pos,
+            success,
+            next: job.next,
+        })
     }
 }
 
-fn follow(visited: &mut HashSet<Pos>, pos: Pos, limit: usize) -> bool {
-    visited.len() < limit.min(LIMIT) && visited.insert(pos)
-}
-
 impl World {
+    // A command worker only needs one full column. Publish its comparator
+    // changes on that owner before following the next link or returning.
+    fn command_on_owner<T: Send + 'static>(
+        &self,
+        pos: Pos,
+        action: impl FnOnce(&Simulation, &mut Chunks) -> Option<T> + Send + 'static,
+    ) -> Option<T> {
+        let key = chunk(pos);
+        if self.live.ticket_level(key) > crate::ticket::FULL_CHUNK_LEVEL {
+            return None;
+        }
+        let circuits = self.circuit.clone();
+        let ground = self.ground.clone();
+        let mode = RequestMode::FullColumn(crate::queue::Priority::Normal);
+        self.dispatch(key, mode, move |chunks| {
+            let sim = circuits.get()?;
+            let result = action(sim, chunks);
+            if let Some(ground) = ground.get()
+                && let Err(error) = sim.flush_container_changes(chunks, ground)
+            {
+                eprintln!("Command block comparator update failed at {pos:?}: {error}");
+            }
+            result
+        })
+        .ok()?
+    }
+
     pub(in crate::play) fn run_block_commands(
         &self,
         time: &time::Time,
@@ -370,50 +522,64 @@ impl World {
             return;
         };
         let jobs = std::mem::take(&mut *sim.commands.lock().unwrap());
-        let mode = RequestMode::FullColumn(crate::queue::Priority::Normal);
-        for mut job in jobs {
-            let mut visited = HashSet::new();
+        for job in jobs {
             let tick = job.tick;
-            let limit = time.rules().max_command_sequence_length as usize;
+            let mut step = Step::Run(job);
+            let mut remaining = time.rules().max_command_sequence_length.max(0);
+            let mut skipped = HashSet::new();
             loop {
                 let rules = time.rules();
-                if !rules.command_blocks_work || self.live.is_stopped() || !job.current(sim) {
+                if !rules.command_blocks_work || self.live.is_stopped() {
                     break;
                 }
-                let result = if job.input.is_empty() {
-                    Err(io::Error::other("Empty command"))
-                } else {
-                    execute(job.pos, &job.input, &job.name)
+                let link = match step {
+                    Step::Skip(link) => {
+                        if !skipped.insert(link.next) {
+                            break;
+                        }
+                        link
+                    }
+                    Step::Run(job) => {
+                        skipped.clear();
+                        if !job.current(sim) {
+                            break;
+                        }
+                        let result = if job.input.is_empty() {
+                            Ok(String::new())
+                        } else {
+                            execute(job.pos, &job.oriented_input(), &job.name)
+                        };
+                        let Some(next) = self.command_on_owner(job.pos, move |sim, chunks| {
+                            sim.complete_command(chunks, job, result, rules.send_command_feedback)
+                        }) else {
+                            break;
+                        };
+                        next
+                    }
                 };
-                let circuits = self.circuit.clone();
-                let Ok(Some(next)) = self.dispatch(chunk(job.pos), mode, move |chunks| {
-                    circuits.get()?.complete_command(
-                        chunks,
-                        job,
-                        result,
-                        rules.send_command_feedback,
-                    )
-                }) else {
-                    break;
-                };
-                if !follow(&mut visited, next, limit) {
+                // Count every chain link, including skipped blocks. LastExecution
+                // stops same-tick loops unless explicitly disabled by the map.
+                if remaining == 0 {
                     break;
                 }
-                let circuits = self.circuit.clone();
-                let Ok(Some(follower)) = self.dispatch(chunk(next), mode, move |chunks| {
-                    let sim = circuits.get()?;
-                    sim.sample_command(chunks, next);
+                remaining -= 1;
+                let next = link.next;
+                let Some(follower) = self.command_on_owner(next, move |sim, chunks| {
+                    if sim.registry.block_state(sim.read(chunks, next)?)?.name != CHAIN {
+                        return None;
+                    }
+                    sim.sample_command(chunks, next).ok()?;
                     sim.prepare_command(
                         chunks,
                         next,
                         tick,
-                        true,
+                        Some(link),
                         sim.time.as_ref()?.rules().command_blocks_work,
                     )
                 }) else {
                     break;
                 };
-                job = follower;
+                step = follower;
             }
         }
     }
@@ -431,20 +597,22 @@ mod tests {
         let mut fields = Compound::new();
         let mut sample = |power: bool, auto: bool| {
             fields.insert("auto", Tag::Byte(i8::from(auto)));
-            devices.sample(ORIGIN, TILE, &fields, power);
+            let scheduled = devices.sample(ORIGIN, TILE, &fields, power);
             fields.insert("powered", Tag::Byte(i8::from(power)));
-            devices.pending.remove(&ORIGIN)
+            scheduled
         };
         assert!(!sample(false, false));
         assert!(sample(true, false));
         assert!(!sample(true, false));
         assert!(!sample(false, false));
         assert!(sample(true, false));
-        assert!(sample(true, true));
+        assert!(!sample(true, true));
         assert!(!sample(false, true));
         assert!(!sample(true, true));
         assert!(!sample(true, false));
-        assert!(sample(true, true));
+        assert!(!sample(true, true));
+        assert!(!sample(false, false));
+        assert!(sample(false, true));
     }
 
     #[test]
@@ -462,26 +630,12 @@ mod tests {
     }
 
     #[test]
-    fn chain_turns_in_order_and_stops_at_cycle_or_limit() {
-        let mut seen = HashSet::new();
-        let mut pos = ORIGIN;
-        let mut path = Vec::new();
-        for facing in [5, 3, 4, 2, 5, 3] {
-            pos = offset(pos, facing);
-            if !follow(&mut seen, pos, LIMIT) {
-                break;
-            }
-            path.push(pos);
-        }
-        assert_eq!(path, [[11, 64, 10], [11, 64, 11], [10, 64, 11], ORIGIN]);
-        assert!(!follow(&mut seen, [12, 64, 10], 4));
-        assert!(!follow(&mut HashSet::new(), ORIGIN, 0));
+    fn chain_never_self_schedules() {
         let mut devices = Devices::default();
         let mut fields = Compound::new();
         assert!(!active(CHAIN, &fields, true));
         fields.insert("auto", Tag::Byte(1));
-        devices.sample(ORIGIN, CHAIN, &fields, true);
-        assert!(devices.pending.is_empty());
+        assert!(!devices.sample(ORIGIN, CHAIN, &fields, true));
         assert!(active(CHAIN, &fields, true));
     }
 
@@ -492,8 +646,7 @@ mod tests {
         assert!(!active(REPEAT, &fields, true));
         fields.insert("powered", Tag::Byte(1));
         for tick in 1..=3 {
-            devices.sample(ORIGIN, REPEAT, &fields, true);
-            assert!(devices.pending.remove(&ORIGIN));
+            assert!(devices.sample(ORIGIN, REPEAT, &fields, true));
             assert!(active(REPEAT, &fields, true));
             assert!(record_execution(&mut fields, tick));
             assert!(!record_execution(&mut fields, tick));

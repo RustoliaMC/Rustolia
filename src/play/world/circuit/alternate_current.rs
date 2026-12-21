@@ -1,4 +1,5 @@
-//! Adapt the owner circuit queue to Alternate Current's wire network.
+//! Owner-local adapter for network evaluators. Both share the circuit queue,
+//! guarded writes, shape updates and plugin events.
 use super::*;
 use crate::paper_config_runtime::{
     Node as ConfigNode,
@@ -9,6 +10,9 @@ use crate::phys::Direction;
 use crate::redstone::offset;
 use crate::world_subsystems::alternate_current::{
     LevelHelper, Node, WireChange, WireHandler, WireLevel, WireShapeUpdate,
+};
+use crate::world_subsystems::redstone::{
+    ExperimentalRedstoneWireEvaluator, Orientation, RedstoneWireEvaluator, SideBias, WireWorld,
 };
 
 pub(super) fn startup(directory: &Path) -> RedstoneImplementation {
@@ -28,13 +32,13 @@ pub(super) fn startup(directory: &Path) -> RedstoneImplementation {
         .ancestors()
         .find_map(|root| read(&root.join(CONFIG_DIR).join(WORLD_DEFAULTS_FILE)));
     let world = read(&directory.join(WORLD_CONFIG_FILE));
-    let value = |key| {
+    let setting = |key| {
         [world.as_ref(), defaults.as_ref()]
             .into_iter()
             .flatten()
             .find_map(|node| node.get(&["misc", key]).or_else(|| node.get(&[key])))
-            .and_then(ConfigNode::as_str)
     };
+    let value = |key| setting(key).and_then(ConfigNode::as_str);
     if value("redstone-implementation").is_some_and(|name| {
         name.eq_ignore_ascii_case("alternate_current")
             || name.eq_ignore_ascii_case("alternate-current")
@@ -44,6 +48,22 @@ pub(super) fn startup(directory: &Path) -> RedstoneImplementation {
                 .and_then(UpdateOrder::by_id)
                 .unwrap_or_default(),
         )
+    } else if value("redstone-implementation").is_some_and(|v| v.eq_ignore_ascii_case("eigencraft"))
+    {
+        // Canvas selects Turbo before the feature check. Keep its existing
+        // default-strength path separate from the experimental network.
+        RedstoneImplementation::Eigencraft
+    } else if setting("redstone-experiments").and_then(ConfigNode::as_bool) == Some(true)
+        || setting("enabled_features")
+            .and_then(ConfigNode::as_list)
+            .is_some_and(|flags| {
+                flags
+                    .iter()
+                    .filter_map(ConfigNode::as_str)
+                    .any(features::experimental)
+            })
+    {
+        RedstoneImplementation::Experimental
     } else {
         RedstoneImplementation::Vanilla
     }
@@ -77,7 +97,7 @@ pub(super) fn apply(
     actions: &[Action],
     player: Option<i32>,
     contact: Option<(&mobs::Simulation, &crate::play::PlateEntity)>,
-    order: UpdateOrder,
+    implementation: RedstoneImplementation,
 ) -> io::Result<bool> {
     let Some(owner) = sim.owner.upgrade() else {
         return Ok(false);
@@ -88,7 +108,12 @@ pub(super) fn apply(
         ground,
         owner: &owner,
         ownership: RefCell::default(),
-        order,
+        pinned: RefCell::default(),
+        order: match implementation {
+            RedstoneImplementation::AlternateCurrent(order) => order,
+            _ => UpdateOrder::HorizontalFirstOutward,
+        },
+        experimental: implementation == RedstoneImplementation::Experimental,
         air: sim.registry.default_block_state("minecraft:air").unwrap(),
         conductor: sim.registry.default_block_state("minecraft:stone").unwrap(),
         neighbors: Vec::new(),
@@ -153,7 +178,9 @@ struct LiveLevel<'a> {
     ground: &'a ground::Ground,
     owner: &'a TickWorld,
     ownership: RefCell<HashMap<ChunkPos, bool>>,
+    pinned: RefCell<HashSet<(ChunkPos, Pos)>>,
     order: UpdateOrder,
+    experimental: bool,
     air: u32,
     conductor: u32,
     neighbors: Vec<Action>,
@@ -178,8 +205,15 @@ impl LiveLevel<'_> {
         if !self.sim.dimension.build_range().contains(&pos[1]) {
             return Some(self.air);
         }
-        self.loaded(chunk(pos))?;
-        self.sim.read(self.chunks, pos)
+        let loaded = self.loaded(chunk(pos))?;
+        let id = self.sim.read(self.chunks, pos)?;
+        // A virtual wire must not transmit through a pending publication.
+        // Recheck its actual state when the writer releases the column.
+        if loaded.writing.strong_count() != 0 && self.sim.wire_power(id).is_some() {
+            self.pinned.borrow_mut().insert((chunk(pos), pos));
+            return None;
+        }
+        Some(id)
     }
 
     fn writable(&mut self, pos: Pos) -> bool {
@@ -259,7 +293,7 @@ impl LiveLevel<'_> {
             if self.node(wire).wire_power.is_some() {
                 self.update(WireChange::Updated {
                     pos: wire,
-                    orientation: None,
+                    orientation: self.experimental.then(|| orientation_from(pos, wire)),
                 });
             }
         }
@@ -267,6 +301,10 @@ impl LiveLevel<'_> {
 
     fn update(&mut self, change: WireChange) {
         if self.sim.limit == 0 || self.error.is_some() {
+            return;
+        }
+        if self.experimental {
+            self.experimental_update(change);
             return;
         }
         let mut handler = WireHandler::new(self.order);
@@ -290,6 +328,37 @@ impl LiveLevel<'_> {
         }
     }
 
+    fn experimental_update(&mut self, change: WireChange) {
+        let (pos, orientation, added) = match change {
+            WireChange::Added(pos) => (pos, None, true),
+            WireChange::Removed { pos, .. } => (pos, None, false),
+            WireChange::Updated { pos, orientation } => (pos, orientation, false),
+        };
+        if self.node(pos).wire_power.is_some() {
+            if !self.can_survive(pos) {
+                self.break_wire(pos);
+            } else {
+                self.refresh_shape(pos);
+            }
+        }
+        if self.wire_power(pos).is_none() {
+            // A removed root is absent from the evaluator's changed map.
+            // Its former receivers still need the removal notification.
+            for neighbor in self.order.neighbors(pos, Direction::West) {
+                self.update_neighbor(neighbor, pos);
+            }
+        }
+        if added || matches!(change, WireChange::Removed { .. }) {
+            self.queue_shape(pos);
+        }
+        ExperimentalRedstoneWireEvaluator::default().update_power(
+            self,
+            pos,
+            orientation.unwrap_or_else(|| orientation_from(pos, pos)),
+            added,
+        );
+    }
+
     fn queue_shape(&mut self, source: Pos) {
         if self.shapes.insert(source) {
             self.neighbors.push(Action::Shape(source));
@@ -303,6 +372,13 @@ impl LiveLevel<'_> {
     ) -> io::Result<()> {
         let mut waves = 0;
         loop {
+            for (key, pos) in self.pinned.get_mut().drain() {
+                if let Some(loaded) = self.chunks.get_mut(&key)
+                    && !loaded.circuit.deferred.contains(&pos)
+                {
+                    loaded.circuit.deferred.push(pos);
+                }
+            }
             if let Some(error) = self.error.take() {
                 return Err(error);
             }
@@ -430,6 +506,34 @@ impl WireLevel for LiveLevel<'_> {
         self.sim.signals_disabled()
     }
 
+    fn retained_power(&self, pos: Pos) -> u8 {
+        // The seam scan rechecks these cells when the missing column
+        // arrives. Until then an unknown direct or relayed input is not zero.
+        if self.sim.signals_disabled()
+            || [pos[0], pos[2]].iter().all(|v| (2..14).contains(&(v & 15)))
+        {
+            return 0;
+        }
+        for d in 2..6 {
+            let adjacent = offset(pos, d);
+            if self.read(adjacent).is_none() {
+                // The pinned wire may already have its target power on
+                // release. Retry this side too, even if it sends no update.
+                let key = chunk(adjacent);
+                if self.loaded(key).is_some() {
+                    self.pinned.borrow_mut().insert((key, pos));
+                }
+                return self.wire_power(pos).unwrap_or(0);
+            }
+            if self.conductor(adjacent)
+                && (2..6).any(|side| self.loaded(chunk(offset(adjacent, side))).is_none())
+            {
+                return self.wire_power(pos).unwrap_or(0);
+            }
+        }
+        0
+    }
+
     fn wire_update_order(&self) -> Option<UpdateOrder> {
         Some(self.order)
     }
@@ -538,6 +642,61 @@ impl WireLevel for LiveLevel<'_> {
     fn update_neighbor(&mut self, pos: Pos, _: Pos) {
         let node = self.node(pos);
         if !node.air && node.wire_power.is_none() {
+            self.neighbors.push(Action::Recheck(pos));
+        }
+    }
+}
+
+// The front points away from the source. For placement and vertical inputs
+// there is no horizontal bias, so use a stable north-facing orientation.
+fn orientation_from(source: Pos, wire: Pos) -> Orientation {
+    let front = match (wire[0] - source[0], wire[2] - source[2]) {
+        (1.., _) => Direction::East,
+        (..=-1, _) => Direction::West,
+        (_, 1..) => Direction::South,
+        _ => Direction::North,
+    };
+    Orientation::of(Direction::Up, front, SideBias::Left).unwrap()
+}
+
+impl WireWorld for LiveLevel<'_> {
+    fn wire_power(&self, pos: Pos) -> Option<u8> {
+        self.sim.wire_power(self.read(pos)?)
+    }
+
+    fn conductor(&self, pos: Pos) -> bool {
+        self.node(pos).conductor
+    }
+
+    fn direct_signal(&self, pos: Pos) -> u8 {
+        self.sim
+            .signals(&|p| self.read(p), &self.sim.preview(self.chunks))
+            .best(pos, false)
+            .max(self.retained_power(pos))
+    }
+
+    fn wire_connected(&self, pos: Pos, direction: Direction) -> bool {
+        let key = ["down", "up", "north", "south", "west", "east"][direction as usize];
+        self.read(pos)
+            .and_then(|id| self.sim.registry.block_state(id))
+            .is_some_and(|state| {
+                state
+                    .pairs()
+                    .any(|(name, value)| name == key && value != "none")
+            })
+    }
+
+    fn set_wire_power(&mut self, pos: Pos, power: u8, shapes: bool) {
+        self.set_wire_state(pos, power, shapes);
+    }
+
+    fn redstone_change(&mut self, pos: Pos, old: u8, proposed: u8) -> u8 {
+        self.redstone_event(pos, old, proposed)
+    }
+
+    fn notify_neighbor(&mut self, pos: Pos, _: Option<Orientation>) {
+        // Dust-to-dust propagation already completed in the two power passes.
+        if !self.node(pos).air && self.wire_power(pos).is_none() {
             self.neighbors.push(Action::Recheck(pos));
         }
     }

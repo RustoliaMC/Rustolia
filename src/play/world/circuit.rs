@@ -22,6 +22,7 @@ mod crafter;
 mod daylight;
 pub(super) use crafter::edit_crafter;
 mod doors;
+pub(super) mod features;
 mod music;
 pub(super) use music::Tone;
 mod pistons;
@@ -43,6 +44,8 @@ use crate::world_subsystems::alternate_current::UpdateOrder;
 pub(super) enum RedstoneImplementation {
     #[default]
     Vanilla,
+    Eigencraft,
+    Experimental,
     AlternateCurrent(UpdateOrder),
 }
 
@@ -223,6 +226,9 @@ impl World {
                 owner: Arc::downgrade(&self.live),
             };
             simulation.set_redstone_implementation(alternate_current::startup(self.save.root()));
+            if self.redstone_experiments {
+                simulation.enable_redstone_experiments();
+            }
             let _ = self.circuit.set(simulation);
         }
     }
@@ -415,6 +421,13 @@ impl Simulation {
         loaded
             .effects
             .block_event(&self.registry, pos, music::NOTE, 0, 0);
+    }
+
+    pub(super) fn enable_redstone_experiments(&self) {
+        let mut implementation = self.redstone_implementation.write().unwrap();
+        if *implementation == RedstoneImplementation::Vanilla {
+            *implementation = RedstoneImplementation::Experimental;
+        }
     }
 
     pub(super) fn set_redstone_implementation(&self, implementation: RedstoneImplementation) {
@@ -866,6 +879,7 @@ impl Simulation {
                     && matches!(
                         *self.redstone_implementation.read().unwrap(),
                         RedstoneImplementation::AlternateCurrent(_)
+                            | RedstoneImplementation::Experimental
                     );
                 self.apply(
                     chunks,
@@ -1003,11 +1017,19 @@ impl Simulation {
     ) -> io::Result<bool> {
         let implementation = *self.redstone_implementation.read().unwrap();
         match implementation {
-            RedstoneImplementation::Vanilla => {
+            RedstoneImplementation::Vanilla | RedstoneImplementation::Eigencraft => {
                 self.apply_batch(chunks, ground, actions, player, contact, None)
             }
-            RedstoneImplementation::AlternateCurrent(order) => {
-                alternate_current::apply(self, chunks, ground, actions, player, contact, order)
+            RedstoneImplementation::Experimental | RedstoneImplementation::AlternateCurrent(_) => {
+                alternate_current::apply(
+                    self,
+                    chunks,
+                    ground,
+                    actions,
+                    player,
+                    contact,
+                    implementation,
+                )
             }
         }
     }
@@ -1305,7 +1327,7 @@ impl Simulation {
         }
         // Capture pulses even when the supply drops again before the next tick.
         for pos in command_inputs.into_inner() {
-            self.sample_command(chunks, pos);
+            self.sample_command(chunks, pos)?;
         }
         for (pos, event, manual) in batch.events {
             if event == crate::redstone::music::PLAY {
@@ -1681,8 +1703,6 @@ impl Simulation {
     ) -> io::Result<()> {
         // Collect all due blocks before applying any. A lamp scheduled
         // by a button release must keep its full four ticks of delay.
-        // Command deadlines use the owner clock alongside the saved block ticks.
-        self.tick_commands(chunks, &keys);
         let due = index.collect(chunks, self, keys, ticks::MAX_TICKS)?;
         for tick in &due {
             if let Some(ty) = pending(&tick.name) {
@@ -1726,7 +1746,7 @@ impl Simulation {
                 }
             }
         }
-        Ok(())
+        self.scan_commands(chunks)
     }
 
     fn run_circuits(
@@ -1750,6 +1770,10 @@ impl Simulation {
             };
             let state = self.registry.block_state(id).unwrap();
             if state.name != tick.name {
+                continue;
+            }
+            if command_block::named(&state.name) {
+                self.command_tick(chunks, pos, &state.name)?;
                 continue;
             }
             if state.name == "minecraft:sculk_shrieker" {

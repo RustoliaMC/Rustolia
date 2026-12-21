@@ -38,6 +38,7 @@ impl Tick {
         let name = name.to_string_lossy();
         if !name.starts_with("minecraft:")
             || !(name == "minecraft:fire"
+                || command_block::scheduled(&name)
                 || name == "minecraft:sculk_shrieker"
                 || name == "minecraft:sculk_catalyst"
                 || name == crate::redstone::rail::DETECTOR
