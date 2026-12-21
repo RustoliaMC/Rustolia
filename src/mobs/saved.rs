@@ -196,6 +196,18 @@ impl Mob {
         }
     }
 
+    // Sheep and shulkers share the Color byte. Reserve the zero-initialized
+    // slot for an undyed new shulker, with dyes stored one-based.
+    pub(crate) fn shulker_color(&self) -> u8 {
+        debug_assert_eq!(self.kind, Kind::Shulker);
+        self.wool_color.checked_sub(1).unwrap_or(16)
+    }
+
+    pub(crate) fn set_shulker_color(&mut self, color: u8) {
+        debug_assert_eq!(self.kind, Kind::Shulker);
+        self.wool_color = if color < 16 { color + 1 } else { 0 };
+    }
+
     /// Restore a standalone living mob and retain fields outside its codec.
     pub fn load(id: i32, tag: &Compound) -> io::Result<Self> {
         let original = tag;
@@ -1293,11 +1305,8 @@ impl Mob {
             }
         }
         if kind == Kind::Shulker {
-            let (
-                Some(&Tag::Byte(face @ 0..=5)),
-                Some(&Tag::Byte(peek @ 0..=100)),
-                Some(Tag::Byte(16)),
-            ) = (tag.get("AttachFace"), tag.get("Peek"), tag.get("Color"))
+            let (Some(&Tag::Byte(face @ 0..=5)), Some(&Tag::Byte(peek @ 0..=100))) =
+                (tag.get("AttachFace"), tag.get("Peek"))
             else {
                 return Err(invalid("invalid shulker metadata"));
             };
@@ -1336,9 +1345,9 @@ impl Mob {
         // defaults each field independently to white and unsheared.
         if let Some(color) = tag.get("Color") {
             match (kind, color) {
-                (Kind::Shulker, &Tag::Byte(16)) => (),
+                (Kind::Shulker, &Tag::Byte(value @ 0..=16)) => mob.set_shulker_color(value as u8),
                 (Kind::Sheep, &Tag::Byte(value @ 0..=15)) => mob.wool_color = value as u8,
-                _ => return Err(invalid("invalid sheep wool color")),
+                _ => return Err(invalid("invalid entity dye color")),
             }
         }
         if kind == Kind::SnowGolem {
@@ -1728,7 +1737,7 @@ impl Mob {
         if self.kind == Kind::Shulker {
             tag.insert("AttachFace", Tag::Byte(self.brain.shulker_face as i8));
             tag.insert("Peek", Tag::Byte(self.brain.peek as i8));
-            tag.insert("Color", Tag::Byte(16));
+            tag.insert("Color", Tag::Byte(self.shulker_color() as i8));
             if self.brain.covered {
                 self.attributes.save_covered(&mut tag);
             }

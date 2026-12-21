@@ -35,6 +35,23 @@ fn canvas_0108_bullet_bubbles_use_the_moved_position_and_velocity() {
     }
 }
 
+impl BulletHit {
+    fn damage_mob(self, mob: &mut Mob, protect: impl FnOnce(&mut Mob)) -> io::Result<bool> {
+        let [x, _, z] = self.pose.motion;
+        if !mob.hurt_shulker_bullet(self.owner.map(|owner| owner.0), self.id, |mob| {
+            sweep::push(mob, [x, z])
+        }) {
+            return Ok(false);
+        }
+        protect(mob);
+        if mob.health > 0. {
+            mob.effects
+                .give(crate::effects::Kind::Levitation, Self::levitation())?;
+        }
+        Ok(true)
+    }
+}
+
 impl Simulation {
     pub(super) fn hit_bullet_mob(
         &self,
@@ -63,20 +80,9 @@ impl Simulation {
             self.publish_impacts(vec![impact], Vec::new());
             return Ok(());
         }
-        let [x, _, z] = hit.pose.motion;
-        if impact
-            .mob
-            .hurt_shulker_bullet(hit.owner.map(|owner| owner.0), hit.id, |mob| {
-                sweep::push(mob, [x, z])
-            })
-        {
-            self.check_mob_protection(chunks, &mut impact.mob);
-            if impact.mob.health > 0. {
-                impact
-                    .mob
-                    .effects
-                    .give(crate::effects::Kind::Levitation, BulletHit::levitation())?;
-            }
+        if hit.damage_mob(&mut impact.mob, |mob| {
+            self.check_mob_protection(chunks, mob);
+        })? {
             if impact.mob.kind == Kind::Shulker && impact.mob.health > 0. {
                 self.publish_shulker_hit(chunks, live, impact)?;
             } else {
@@ -194,4 +200,60 @@ impl World {
             Some(bounds)
         })
     }
+}
+
+#[test]
+fn shulker_bullet_homes_on_mob_then_damages_and_levitates() -> io::Result<()> {
+    let registry = crate::registry::terrain_registry(&[]);
+    let mut villager = Mob::new(
+        13,
+        Kind::Villager,
+        EntityPose {
+            pos: [1.5, 64., 0.5],
+            ..Default::default()
+        },
+        true,
+    )?;
+    let target = mob_target(villager.uuid, std::iter::once(&villager)).unwrap();
+    let mut bullet = Bullet {
+        id: 14,
+        uuid: [4; 16],
+        owner: 12,
+        pose: EntityPose {
+            pos: [0.5, 64.5, 0.5],
+            ..Default::default()
+        },
+        ticks: 0,
+        portal_cooldown: 0,
+        impulse_revision: 0,
+        last_deflector: None,
+        redirected_contact: None,
+        shooter: [5; 16],
+        target: Some(villager.uuid),
+        left_owner: true,
+        direction: None,
+        steps: 0,
+        delta: [0.; 3],
+        random: LegacyRandomSource::new(7),
+    };
+    bullet.select(None, &target, &registry, &Chunks::default());
+    assert!(bullet.delta[0] > 0.);
+    let health = villager.health;
+    let hit = BulletHit {
+        id: bullet.id,
+        pose: bullet.pose,
+        owner: Some((12, bullet.shooter, EntityPose::default(), 30.)),
+    };
+    assert!(hit.damage_mob(&mut villager, |_| {})?);
+    assert!(villager.health < health);
+    assert_eq!(
+        villager
+            .effects
+            .get(crate::effects::Kind::Levitation)
+            .unwrap()
+            .current()
+            .duration,
+        200
+    );
+    Ok(())
 }

@@ -49,6 +49,10 @@ pub(super) struct Hook {
     nibble: i32,
 }
 
+fn active_cast(owner: Option<Point>, hook: Point, local: bool) -> bool {
+    local && owner.is_some_and(|pos| in_range(pos, hook))
+}
+
 fn in_range(a: Point, b: Point) -> bool {
     a.into_iter()
         .zip(b)
@@ -234,8 +238,12 @@ impl Simulation {
         let mut local = Vec::new();
         {
             let mut hooks = self.hooks.lock().unwrap();
+            hooks.prune(|hook| hook.cell.strong_count() == 0);
             hooks.retain_active(chunks, live, |key, hook| {
-                if !hook.attached(self, &chunks[&key]) {
+                if !chunks
+                    .get(&key)
+                    .is_some_and(|loaded| hook.attached(self, loaded))
+                {
                     return false;
                 }
                 local.push(hook.clone());
@@ -244,11 +252,11 @@ impl Simulation {
         }
         for mut hook in local {
             let id = hook.bobber.owner;
-            let active = self
-                .players
-                .angler(id, hook.player, live)
-                .is_some_and(|pos| in_range(pos, hook.bobber.pose.pos));
-            let keep = active && hook.step(self, chunks, live, ground)?;
+            let owner = self.players.angler(id, hook.player, live);
+            let active = |pose: EntityPose| active_cast(owner, pose.pos, live.owns(pose.chunk()));
+            let keep = active(hook.bobber.pose)
+                && hook.step(self, chunks, live, ground)?
+                && active(hook.bobber.pose);
             let mut hooks = self.hooks.lock().unwrap();
             if hooks
                 .get(&id)

@@ -4,6 +4,62 @@ use super::*;
 use crate::thrown::{Hit as Contact, Thrown};
 
 impl Simulation {
+    // A mob has no player mailbox. Commit the move only while both endpoints
+    // and the same live UUID are still owned by this region.
+    pub(super) fn land_mob_pearl(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        id: i32,
+        uuid: [u8; 16],
+        destination: [f64; 3],
+    ) {
+        let to = EntityPose {
+            pos: destination,
+            ..Default::default()
+        }
+        .chunk();
+        let editable = |pos| {
+            live.owns(pos)
+                && chunks
+                    .get(&pos)
+                    .is_some_and(|c| self.gameplay_editable(c) && c.writing.strong_count() == 0)
+        };
+        if !editable(to) || !crate::play::game::allowed(destination) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        let Some((from, index)) = state.by_chunk.iter().find_map(|(&key, group)| {
+            group
+                .iter()
+                .position(|m| {
+                    m.id == id
+                        && m.uuid == uuid
+                        && m.health > 0.
+                        && m.kind != Kind::Shulker
+                        && m.brain.cart.is_none()
+                        && m.brain.mob_mount.is_none()
+                        && !m.rider_ids().iter().any(Option::is_some)
+                })
+                .map(|i| (key, i))
+        }) else {
+            return;
+        };
+        if !editable(from) {
+            return;
+        }
+        let group = Arc::make_mut(state.by_chunk.get_mut(&from).unwrap());
+        let mut mob = group.remove(index);
+        if group.is_empty() {
+            state.by_chunk.remove(&from);
+        }
+        mob.pose.pos = destination;
+        mob.pose.grounded = false;
+        mob.fall_distance = 0.;
+        mob.pose.motion[1] = 0.;
+        state.insert(mob);
+    }
+
     pub(super) fn spit_hit(
         &self,
         chunks: &Chunks,

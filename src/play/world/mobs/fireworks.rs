@@ -40,6 +40,16 @@ fn exposed_damage(
     Some(base * ((5. - f64::from(distance)) / 5.).max(0.).sqrt() as f32)
 }
 
+fn triggers(shot: &mut Thrown, lifetime: i32, stars: u16) -> impl Iterator<Item = Contact> + use<> {
+    let contact = shot
+        .hit
+        .take()
+        .filter(|hit| matches!(hit, Contact::Entity(_)) || stars != 0);
+    [contact, (shot.ticks > lifetime).then_some(Contact::Fuse)]
+        .into_iter()
+        .flatten()
+}
+
 impl World {
     pub(in crate::play) fn firework_area(
         &self,
@@ -66,7 +76,7 @@ impl World {
                 return Ok(0);
             };
             let _checkpoint = sim.rewards.read().unwrap();
-            sim.explode_rocket(chunks, ground, owner, source, base)
+            sim.explode_rocket(chunks, ground, owner, source, base, None)
         })?
     }
 }
@@ -167,6 +177,7 @@ impl Simulation {
         owner: i32,
         source: FireworkSource,
         base: f32,
+        attached_id: Option<i32>,
     ) -> io::Result<usize> {
         let Some(live) = self.owner.upgrade() else {
             return Ok(0);
@@ -202,7 +213,10 @@ impl Simulation {
         let mut impacts = Vec::new();
         self.area_targets(chunks, &live, key, |pos, index, target| {
             let at = target.pose.pos;
-            let Some(amount) = damage(at, target.body([0.; 3]).max[1]) else {
+            let Some(amount) = (attached_id == Some(target.id))
+                .then_some(base)
+                .or_else(|| damage(at, target.body([0.; 3]).max[1]))
+            else {
                 return;
             };
             let mut mob = target.clone();
@@ -229,7 +243,13 @@ impl Simulation {
         let kills = impacts.iter().filter(|hit| hit.mob.health <= 0.).count();
         self.publish_area_impacts(chunks, ground, impacts, owner != 0)?;
         let attached = source.attached;
-        let attacker = self.players.firework_hits(&live, owner, source, damage);
+        let attacker = self.players.firework_hits(
+            &live,
+            owner,
+            source,
+            attached_id.map(|id| (id, base)),
+            damage,
+        );
         if !attached && let Some(player) = attacker {
             for _ in 0..kills {
                 self.clock.score_mob_kill(&player.name);
@@ -261,16 +281,9 @@ impl Simulation {
             } else {
                 0
             };
-        let contact = shot
-            .hit
-            .take()
-            .filter(|hit| matches!(hit, Contact::Entity(_)) || stars != 0);
         // An impact happens before Life++, so a veto still allows this
         // tick's subsequent fuse check, with the incremented life.
-        for trigger in [contact, (shot.ticks > lifetime).then_some(Contact::Fuse)]
-            .into_iter()
-            .flatten()
-        {
+        for trigger in triggers(shot, lifetime, stars) {
             let age = if trigger == Contact::Fuse {
                 shot.ticks
             } else {
@@ -278,7 +291,7 @@ impl Simulation {
             };
             let source = FireworkSource {
                 villager: self.rocket_villager(shot, shooter_uuid, live),
-                attached: false,
+                attached: shot.attached_id != 0,
                 shooter_uuid,
                 id: shot.id,
                 uuid: shot.uuid,
@@ -303,7 +316,14 @@ impl Simulation {
                 }
             }
             if stars != 0 {
-                self.explode_rocket(chunks, ground, owner, source, 5. + 2. * f32::from(stars))?;
+                self.explode_rocket(
+                    chunks,
+                    ground,
+                    owner,
+                    source,
+                    5. + 2. * f32::from(stars),
+                    (shot.attached_id != 0).then_some(shot.attached_id),
+                )?;
             }
             shot.hit = Some(trigger);
             break;
@@ -320,4 +340,59 @@ impl Simulation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn fireworks_attached_checkpoint_and_summoned_fuse() -> io::Result<()> {
+    use crate::nbt::{Compound, Tag};
+    use crate::player_data::Item;
+    let registry = crate::registry::terrain_registry(&[]);
+    let name = "minecraft:firework_rocket";
+    let item = Item::new(name, 1)?;
+    let (uuid, pose, lifetime) = Thrown::rocket_trajectory([0., 64., 0.], 1)?;
+    assert_eq!(lifetime, Thrown::boost_lifetime(uuid, &item));
+    let mut rocket = Thrown::firework(2, uuid, 1, item.clone(), pose, lifetime)?;
+    rocket.attached_to = Some([3; 16]);
+    rocket.attached_id = 1;
+    rocket.ticks = 4;
+    let data = rocket.save([3; 16])?;
+    let (loaded, shooter) = Thrown::load(4, &data)?;
+    assert_eq!(loaded.attached_to, Some(shooter));
+    assert_eq!(loaded.attached_id, 0);
+    assert_eq!(loaded.save(shooter)?, data);
+    let fields: Compound = [
+        ("Life", Tag::Int(4)),
+        ("LifeTime", Tag::Int(5)),
+        ("ShotAtAngle", Tag::Byte(1)),
+        ("FireworksItem", item.compound(None)),
+    ]
+    .into_iter()
+    .collect();
+    let mut shot = Thrown::summon(
+        5,
+        uuid,
+        ProjectileKind::command(name).unwrap(),
+        pose,
+        fields.clone(),
+        None,
+        &registry,
+    )?;
+    let saved = shot.save([0; 16])?;
+    for (key, value) in fields.iter() {
+        assert_eq!(saved.get_utf16(key.as_utf16()), Some(value));
+    }
+    let ProjectileKind::Firework {
+        lifetime, stars, ..
+    } = shot.kind
+    else {
+        unreachable!()
+    };
+    shot.ticks += 1;
+    assert_eq!(triggers(&mut shot, lifetime, stars).next(), None);
+    shot.ticks += 1;
+    assert_eq!(
+        triggers(&mut shot, lifetime, stars).collect::<Vec<_>>(),
+        [Contact::Fuse]
+    );
+    Ok(())
 }

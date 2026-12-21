@@ -210,7 +210,8 @@ impl Simulation {
         if roll < chance {
             return Ok(None);
         }
-        let child = self.spawn(Kind::Shulker, old.pos, false)?;
+        let mut child = self.spawn(Kind::Shulker, old.pos, false)?;
+        child.set_shulker_color(parent.shulker_color());
         if let Some(listener) = &self.shulker_duplicate_events {
             let Some(owner) = self.owner.upgrade() else {
                 return Ok(None);

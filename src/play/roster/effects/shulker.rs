@@ -6,6 +6,12 @@ use crate::play::world::PistonSweep;
 use crate::registry::CollisionBox;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+impl Slot {
+    pub(in crate::play) fn tracks_shulker(&self, mob: &crate::mobs::Mob) -> bool {
+        self.visibility.tracks(mob.id, mob.uuid)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Queue {
     active: AtomicBool,

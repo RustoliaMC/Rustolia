@@ -325,7 +325,7 @@ impl Resident {
                 Self::Cushion(actor)
             }
             _ => {
-                let (shot, shooter) = projectiles::load(record, fields, registry)?;
+                let (shot, shooter) = projectiles::load(record, fields, registry, dimension)?;
                 Self::Flight(shot, shooter)
             }
         })
@@ -390,6 +390,10 @@ impl Resident {
                         kind == Kind::SnowGolem && v.kind == crate::thrown::Kind::Snowball;
                     v.villager = kind == Kind::Villager
                         && matches!(v.kind, crate::thrown::Kind::Firework { .. });
+                    if v.kind == crate::thrown::Kind::Pearl {
+                        v.explicit_owner = Some(shooter);
+                        v.owner = owner;
+                    }
                     if v.mob_owned() || v.kind.redirectable() {
                         v.owner = owner;
                     }

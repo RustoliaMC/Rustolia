@@ -23,11 +23,41 @@ pub(in crate::play::game) struct Tracker {
     range: crate::config::TrackingRange,
 }
 
+impl crate::play::game::boost::Rocket {
+    // Player boosts already publish a snapshot for viewers. The launch
+    // random stream is seeded by UUID, so the same rolls recover the fuse.
+    pub(in crate::play) fn checkpoint(
+        &self,
+        owner: i32,
+        uuid: [u8; 16],
+        local: impl FnOnce(crate::region::ChunkPos) -> bool,
+    ) -> Option<Thrown> {
+        if self.exploded || !local(self.pose.chunk()) {
+            return None;
+        }
+        let lifetime = Thrown::boost_lifetime(self.uuid, &self.item);
+        let mut shot = Thrown::firework(
+            self.id,
+            self.uuid,
+            owner,
+            (*self.item).clone(),
+            self.pose,
+            lifetime,
+        )
+        .ok()?;
+        shot.ticks = self.age;
+        shot.attached_to = Some(uuid);
+        shot.attached_id = owner;
+        Some(shot)
+    }
+}
+
 struct Seen {
     uuid: [u8; 16],
     // None remembers a retired projectile only while the owner retains its hit.
     flight: Option<Flight<10>>,
     arrow: ArrowData,
+    attached_id: i32,
 }
 
 pub(super) struct Flight<const INTERVAL: u32> {
@@ -35,6 +65,7 @@ pub(super) struct Flight<const INTERVAL: u32> {
     ticks: i32,
     delay: u32,
     impulse_revision: u32,
+    track_deltas: bool,
 }
 
 impl Tracker {
@@ -148,6 +179,7 @@ impl Tracker {
                     let seen = entry.insert(Seen {
                         uuid: shot.uuid,
                         arrow: ArrowData::read(shot, brewing),
+                        attached_id: shot.attached_id,
                         flight,
                     });
                     (seen, !stale)
@@ -219,6 +251,21 @@ impl Tracker {
                     seen.arrow = arrow;
                     continue;
                 }
+                if seen.attached_id != shot.attached_id {
+                    let mut data = wire::header(id);
+                    data.extend([9, 19]);
+                    crate::protocol::put_varint(
+                        &mut data,
+                        if shot.attached_id == 0 {
+                            0
+                        } else {
+                            shot.attached_id as usize + 1
+                        },
+                    );
+                    data.push(0xff);
+                    send(wire::SET_ENTITY_DATA, &data)?;
+                    seen.attached_id = shot.attached_id;
+                }
                 let hurting = shot.kind.hurting();
                 if flight.ticks < 2 && burning(shot) {
                     send(wire::SET_ENTITY_DATA, &flames(shot.id))?;
@@ -272,6 +319,7 @@ struct ArrowData {
     burning: bool,
     embedded: bool,
     flags: u8,
+    pierce: u8,
     loyalty: u8,
     foil: bool,
     color: Option<i32>,
@@ -287,6 +335,7 @@ impl ArrowData {
             burning: arrow.fire > 0,
             embedded: arrow.embedded,
             flags: u8::from(arrow.critical) | (u8::from(arrow.returning) << 1),
+            pierce: arrow.pierce,
             loyalty: shot.loyalty(),
             foil: arrow.trident
                 && matches!(shot.item.components().get(crate::enchantments::ACTIVE), Some(crate::nbt::Tag::Compound(levels)) if !levels.is_empty()),
@@ -315,6 +364,9 @@ impl ArrowData {
         }
         if self.flags != previous.flags {
             data.extend([8, 0, self.flags]);
+        }
+        if self.pierce != previous.pierce {
+            data.extend([9, 0, self.pierce]);
         }
         if self.embedded != previous.embedded {
             data.extend([10, 8, self.embedded.into()]);
@@ -363,6 +415,10 @@ impl Flight<10> {
             data = wire::header(shot.id);
             data.extend([8, 7]); // DATA_ITEM_STACK, ITEM_STACK
             crate::menu::write_stack_filtered(&mut data, registry, Some(&shot.item), strip_lore)?;
+            if shot.attached_id > 0 {
+                data.extend([9, 19]); // DATA_ATTACHED_TO_TARGET, OPTIONAL_UNSIGNED_INT
+                crate::protocol::put_varint(&mut data, shot.attached_id as usize + 1);
+            }
             if shot.shot_at_angle {
                 data.extend([10, 8, 1]); // FireworkRocketEntity.DATA_SHOT_AT_ANGLE
             }
@@ -378,7 +434,20 @@ impl Flight<10> {
             wire::ENTITY_POSITION_SYNC,
             &wire::position(shot.id, shot.pose),
         )?;
-        Ok(Self::new(shot.pose, shot.ticks, shot.impulse_revision))
+        Ok(Self::projectile(
+            shot.kind,
+            shot.pose,
+            shot.ticks,
+            shot.impulse_revision,
+        ))
+    }
+
+    fn projectile(kind: ThrownKind, pose: EntityPose, ticks: i32, revision: u32) -> Self {
+        // EntityTypes.LLAMA_SPIT has updateInterval(10).dontTrackDeltas().
+        Self {
+            track_deltas: kind != ThrownKind::Spit,
+            ..Self::new(pose, ticks, revision)
+        }
     }
 }
 
@@ -391,6 +460,7 @@ impl<const INTERVAL: u32> Flight<INTERVAL> {
             ticks,
             impulse_revision,
             delay: 0,
+            track_deltas: true,
         }
     }
 
@@ -429,6 +499,7 @@ impl<const INTERVAL: u32> Flight<INTERVAL> {
         }
         // A push forces one early tracker pass, even within the same
         // ten-tick interval. The normal movement filter still applies.
+        let sync_motion = self.track_deltas || self.impulse_revision != impulse_revision;
         self.impulse_revision = impulse_revision;
         self.ticks = ticks;
         self.delay += frame.saturating_sub(previous).max(1);
@@ -439,7 +510,7 @@ impl<const INTERVAL: u32> Flight<INTERVAL> {
             .zip(pose.motion)
             .map(|(a, b)| (a - b) * (a - b))
             .sum::<f64>();
-        if diff > 1.0e-7 || (diff > 0. && pose.motion == [0.; 3]) {
+        if sync_motion && (diff > 1.0e-7 || (diff > 0. && pose.motion == [0.; 3])) {
             self.base.motion = pose.motion;
             if !filter {
                 send(wire::SET_ENTITY_MOTION, &wire::motion(id, pose.motion))?;
@@ -482,6 +553,7 @@ fn wind_charge_synchronizes_thrown_motion_once_before_the_next_interval() -> io:
             base: pose,
             ticks: 3,
             delay: 0,
+            track_deltas: true,
             impulse_revision: 0,
         };
         let mut packets = Vec::new();
@@ -514,6 +586,7 @@ fn thrown_velocity_precedes_ten_tick_movement_and_respects_filtering() {
             ticks: 0,
             impulse_revision: 0,
             delay: 0,
+            track_deltas: true,
         };
         let mut packets = Vec::new();
         let mut send = |kind, _: &[u8]| {
@@ -601,5 +674,31 @@ fn short_throws_pair_once_with_owner_and_item_before_impact() -> io::Result<()> 
         assert_eq!(packets[2].1, expected);
         assert_eq!(packets.last().unwrap().1, [1, 42]);
     }
+    Ok(())
+}
+
+#[test]
+fn llama_spit_updates_position_at_ten_ticks_without_velocity_deltas() -> io::Result<()> {
+    let mut tracker = Flight::<10>::projectile(ThrownKind::Spit, EntityPose::default(), 0, 0);
+    let pose = EntityPose {
+        pos: [1., 0., 0.],
+        motion: [0.5, 0., 0.],
+        ..Default::default()
+    };
+    let mut packets = Vec::new();
+    for ticks in [9, 10] {
+        tracker.update(1, pose, ticks, 0, false, &mut |kind, _| {
+            packets.push(kind);
+            Ok(())
+        })?;
+        assert_eq!(packets.len(), usize::from(ticks == 10));
+    }
+    assert_ne!(packets[0], wire::SET_ENTITY_MOTION);
+    // ServerEntity.needsSync still publishes an explicit impulse.
+    tracker.update(1, pose, 11, 1, false, &mut |kind, _| {
+        packets.push(kind);
+        Ok(())
+    })?;
+    assert_eq!(packets[1], wire::SET_ENTITY_MOTION);
     Ok(())
 }

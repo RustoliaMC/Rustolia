@@ -73,6 +73,12 @@ impl BulletHit {
     }
 }
 
+fn mob_target<'a>(uuid: [u8; 16], mut residents: impl Iterator<Item = &'a Mob>) -> Option<Target> {
+    residents
+        .find(|m| m.uuid == uuid && m.health > 0.)
+        .map(illagers::target)
+}
+
 fn block(registry: &RegistrySnapshot, chunks: &Chunks, [x, y, z]: Pos) -> Option<u32> {
     let loaded = chunks.get(&ChunkPos::new(x >> 4, z >> 4))?;
     if !loaded.editable || loaded.copied {
@@ -96,7 +102,15 @@ impl Simulation {
         let Some(live) = self.owner.upgrade() else {
             return Ok(());
         };
-        let Some(player) = self.players.shot_player(target.id, &live) else {
+        let Some(target_uuid) = self.players.shot_player(target.id, &live).or_else(|| {
+            self.mob_snapshot(mob.pose.chunk())
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|other| {
+                    other.id == target.id && other.health > 0. && live.owns(other.pose.chunk())
+                })
+                .map(|other| other.uuid)
+        }) else {
             return Ok(());
         };
         let body = mob.body(mob.pose.pos);
@@ -123,7 +137,7 @@ impl Simulation {
             last_deflector: None,
             redirected_contact: None,
             shooter: mob.uuid,
-            target: Some(player),
+            target: Some(target_uuid),
             left_owner: false,
             direction: None,
             steps: 0,
@@ -188,14 +202,6 @@ impl Simulation {
             }
             for original in group {
                 let mut bullet = original.clone();
-                let target = bullet
-                    .target
-                    .as_ref()
-                    .and_then(|uuid| logins.get(uuid))
-                    .and_then(|id| players.iter().find(|p| p.id == *id));
-                if target.is_none() {
-                    bullet.target = None;
-                }
                 let mobs = self.mob_snapshot(*key);
                 let local = |pos: &Point| {
                     let p = ChunkPos::new(pos[0].floor() as i32 >> 4, pos[2].floor() as i32 >> 4);
@@ -205,6 +211,14 @@ impl Simulation {
                     .iter()
                     .flat_map(|g| g.iter())
                     .filter(|mob| mob.health > 0. && local(&mob.pose.pos));
+                let aim = bullet.target.and_then(|uuid| {
+                    logins
+                        .get(&uuid)
+                        .and_then(|id| players.iter().find(|p| p.id == *id && local(&p.pos)))
+                        .copied()
+                        .or_else(|| mob_target(uuid, residents.clone()))
+                });
+                let target = aim.as_ref();
                 let owner = residents.clone().find(|mob| mob.uuid == bullet.shooter);
                 bullet.owner = owner.map_or(0, |mob| mob.id);
                 let redirected_contact = bullet.redirected_contact;

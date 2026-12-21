@@ -181,3 +181,43 @@ impl Simulation {
         Ok(())
     }
 }
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn shulker_bullet_reacquires_a_villager_from_its_saved_uuid() -> io::Result<()> {
+    thrown::projectile_region(|sim, chunks, live, ground| {
+        let mut shooter = sim.spawn(Kind::Shulker, [36.5, 70., 36.5], false)?;
+        let villager = sim.spawn(Kind::Villager, [39.5, 70., 36.5], false)?;
+        let target = illagers::target(&villager);
+        let health = villager.health;
+        sim.state.lock().unwrap().insert(villager);
+        sim.fire_shulker(&mut shooter, &target, chunks)?;
+        sim.state.lock().unwrap().insert(shooter);
+        {
+            let mut groups = sim.bullets.lock().unwrap();
+            let bullet = &mut groups.get_mut(&CENTER).unwrap()[0];
+            *bullet = Bullet::load(sim.allocate()?, &bullet.save()?)?;
+        }
+        for _ in 0..24 {
+            sim.tick_bullets(chunks, live, ground)?;
+        }
+        let residents = sim.mob_snapshot(CENTER);
+        let victim = residents
+            .iter()
+            .flat_map(|g| g.iter())
+            .find(|m| m.id == target.id)
+            .unwrap();
+        assert!(victim.health < health);
+        assert_eq!(
+            victim
+                .effects
+                .get(crate::effects::Kind::Levitation)
+                .unwrap()
+                .current()
+                .duration,
+            200
+        );
+        assert!(sim.bullets.lock().unwrap().is_empty());
+        Ok(())
+    })
+}

@@ -39,8 +39,7 @@ impl Hook {
             self.life = 0;
         }
         if self.bobber.hooked != 0 {
-            self.follow(sim, chunks, live, ground);
-            return Ok(true);
+            return Ok(self.follow(sim, chunks, live, ground));
         }
         let Some(fluids) = sim.fluids.as_ref() else {
             return Ok(false);
@@ -51,7 +50,7 @@ impl Hook {
             .filter_map(|at| {
                 chunks
                     .get(&at)
-                    .filter(|c| c.editable && !c.copied)
+                    .filter(|c| live.owns(at) && sim.gameplay_editable(c))
                     .map(|loaded| (at, loaded.chunk.read().unwrap().clone()))
             })
             .collect::<HashMap<_, _>>();
@@ -163,7 +162,7 @@ impl Hook {
         };
         let Some(loaded) = chunks
             .get(&pose.chunk())
-            .filter(|c| c.editable && !c.copied)
+            .filter(|c| live.owns(pose.chunk()) && sim.gameplay_editable(c))
         else {
             return Ok(false);
         };

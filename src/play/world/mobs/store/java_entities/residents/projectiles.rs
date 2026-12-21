@@ -5,10 +5,6 @@ use crate::thrown::{Kind as Shot, Thrown};
 
 pub(super) fn supports(name: &str) -> bool {
     Shot::command(name).is_some()
-        || matches!(
-            name,
-            "minecraft:ender_pearl" | "minecraft:llama_spit" | "minecraft:firework_rocket"
-        )
 }
 
 fn arrow(fields: &Compound, data: &mut Compound, name: &str, owner: Uuid) -> io::Result<()> {
@@ -41,7 +37,10 @@ fn arrow(fields: &Compound, data: &mut Compound, name: &str, owner: Uuid) -> io:
     copy(fields, data, &["inBlockState", "Rustolia.EmbeddedTicks"]);
     let mut sound = "minecraft:entity.arrow.hit";
     if spectral {
-        data.insert("Duration", Tag::Int(200));
+        data.insert(
+            "Duration",
+            fields.get("Duration").cloned().unwrap_or(Tag::Int(200)),
+        );
     }
     if trident {
         sound = "minecraft:item.trident.hit_ground";
@@ -71,8 +70,9 @@ pub(super) fn load(
     record: &EntityRecord,
     fields: &Compound,
     registry: &RegistrySnapshot,
+    dimension: BuiltinDimension,
 ) -> io::Result<(Thrown, Uuid)> {
-    let (shot, owner) = decode(record, fields)?;
+    let (shot, owner) = decode(record, fields, dimension)?;
     if !crate::menu::supported_with_registry(&shot.item, registry)
         || shot
             .bow
@@ -88,10 +88,14 @@ pub(super) fn load(
     Ok((shot, owner))
 }
 
-fn decode(record: &EntityRecord, fields: &Compound) -> io::Result<(Thrown, Uuid)> {
+fn decode(
+    record: &EntityRecord,
+    fields: &Compound,
+    dimension: BuiltinDimension,
+) -> io::Result<(Thrown, Uuid)> {
     let name = record.id.as_str();
     let owner = reference(fields, "Owner")?.unwrap_or_default();
-    if owner == record.uuid || (name == "minecraft:ender_pearl" && owner == [0; 16]) {
+    if owner == record.uuid {
         return Err(invalid("invalid Java projectile owner"));
     }
     let mut data = base(record)?;
@@ -124,6 +128,10 @@ fn decode(record: &EntityRecord, fields: &Compound) -> io::Result<(Thrown, Uuid)
                 ticks = *age;
             }
             data.insert("Life", Tag::Int(ticks));
+            data.insert(
+                "LifeTime",
+                fields.get("LifeTime").cloned().unwrap_or(Tag::Int(0)),
+            );
             data.insert("FireworksItem", stack(fields, "FireworksItem", name)?);
             data.insert(
                 "ShotAtAngle",
@@ -132,7 +140,7 @@ fn decode(record: &EntityRecord, fields: &Compound) -> io::Result<(Thrown, Uuid)
             copy(
                 fields,
                 &mut data,
-                &["LifeTime", "Rustolia.HorizontalCollision"],
+                &["AttachedToEntity", "Rustolia.HorizontalCollision"],
             );
             if owner != [0; 16] {
                 data.insert("SpawningEntity", uuid_tag(owner));
@@ -178,8 +186,8 @@ fn decode(record: &EntityRecord, fields: &Compound) -> io::Result<(Thrown, Uuid)
         _ => {
             data.insert("Item", stack(fields, "Item", name)?);
             if name == "minecraft:ender_pearl" {
-                // Only the private suspended-pearl format carries a level.
-                data.insert("level", Tag::String("minecraft:overworld".into()));
+                // Java's containing region supplies the dimension.
+                data.insert("level", Tag::String(dimension.id().into()));
             }
         }
     }
@@ -213,6 +221,7 @@ pub(super) fn save(shot: &Thrown, shooter: Uuid) -> io::Result<Compound> {
     fields.remove("Rustolia.OminousItemSpawner");
     if shot.kind == Shot::Pearl {
         fields.remove("level");
+        fields.remove("rustolia:entity_owner");
     }
     Ok(fields)
 }
@@ -228,7 +237,7 @@ fn java_residents_flights_preserve_extras_across_motion_without_snapshot() -> io
             continue;
         }
         count += 1;
-        let (mut shot, owner) = decode(&record, &fields)?;
+        let (mut shot, owner) = decode(&record, &fields, BuiltinDimension::Overworld)?;
         let overlay = store::JavaNbt::retain(&fields, save(&shot, owner)?, false);
         shot.pose.pos[0] += 32.;
         shot.ticks += 1;
@@ -249,7 +258,11 @@ fn java_residents_flights_preserve_extras_across_motion_without_snapshot() -> io
         ] {
             assert_eq!(reopened.get(key), fields.get(key), "{} {key}", record.id);
         }
-        let (loaded, shooter) = decode(&EntityRecord::read(&reopened)?, &reopened)?;
+        let (loaded, shooter) = decode(
+            &EntityRecord::read(&reopened)?,
+            &reopened,
+            BuiltinDimension::Overworld,
+        )?;
         assert_eq!((loaded.uuid, shooter), (shot.uuid, owner));
         assert_eq!(
             (loaded.pose, loaded.kind, loaded.ticks),

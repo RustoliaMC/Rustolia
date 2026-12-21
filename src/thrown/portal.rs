@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the vanilla registry snapshot"]
-    fn pearls_resume_only_in_the_current_world_and_stop_at_portals() -> io::Result<()> {
+    fn pearls_restore_builtin_dimensions_and_stop_at_portals() -> io::Result<()> {
         let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
         let shooter = EntityPose {
             pos: [0.5, 64., 0.5],
@@ -81,7 +81,10 @@ mod tests {
         assert_eq!((restored.owner, owner), (0, [3; 16]));
         assert_eq!(restored.pose, shot.pose);
         data.insert("level", Tag::String("minecraft:the_end".into()));
-        assert!(Thrown::load(4, &data).is_err());
+        assert_eq!(
+            Thrown::load(4, &data)?.0.dimension,
+            crate::level::BuiltinDimension::End
+        );
         let air = registry.default_block_state("minecraft:air").unwrap();
         restored.pose.motion = [0., 0.03, 3.];
         assert!(!restored.step(&registry, None, |p| (p[2] != 1).then_some(air), []));

@@ -14,6 +14,7 @@ pub(crate) struct Arrow {
     pub bogged: bool,
     pub parched: bool,
     pub pickup: u8,
+    pub(crate) drop_on_rejection: bool,
     pub spectral: bool,
     pub critical: bool,
     pub embedded: bool,
@@ -21,7 +22,8 @@ pub(crate) struct Arrow {
     pub shake: u8,
     pub life: i16,
     embedded_ticks: i16,
-    pierce: u8,
+    pub(crate) pierce: u8,
+    pub(crate) duration: i32,
     damage: u64,
     // Thrown.bow identifies a player shot. Capture a skeleton's actual
     // weapon separately so it cannot turn into a player projectile.
@@ -105,6 +107,9 @@ impl MobBow {
 impl Arrow {
     pub(crate) fn fired_from_mob_bow(&mut self, bow: &Item) {
         self.mob_bow = MobBow::from_item(bow);
+        if self.pillager() {
+            self.pierce = bow.enchantment("piercing").min(127);
+        }
     }
 
     pub(crate) fn pillager(self) -> bool {
@@ -131,6 +136,7 @@ impl Arrow {
 
     pub(super) fn dispensed() -> Self {
         Self {
+            drop_on_rejection: false,
             pickup: 1,
             critical: false,
             spectral: false,
@@ -146,6 +152,7 @@ impl Arrow {
             returning: false,
             embedded_ticks: 0,
             pierce: 0,
+            duration: 200,
             mob_bow: MobBow::Plain,
             damage: 2f64.to_bits(),
         }
@@ -188,7 +195,7 @@ impl Arrow {
         data.insert("inGround", Tag::Byte(self.embedded.into()));
         data.insert("pickup", Tag::Byte(self.pickup as i8));
         if self.spectral {
-            data.insert("Duration", Tag::Int(200));
+            data.insert("Duration", Tag::Int(self.duration));
         }
         data.insert("damage", Tag::Double(self.damage));
         data.insert("crit", Tag::Byte(self.critical.into()));
@@ -259,6 +266,7 @@ impl Arrow {
             trident,
             dealt_damage: data.get("DealtDamage") == Some(&Tag::Byte(1)),
             returning: false,
+            drop_on_rejection: false,
             pickup: *pickup as u8,
             critical: data.get("crit") == Some(&Tag::Byte(1)),
             spectral: data.get("Duration").is_some(),
@@ -270,6 +278,11 @@ impl Arrow {
             shake: shake as u8,
             life,
             embedded_ticks: short("Rustolia.EmbeddedTicks"),
+            duration: match data.get("Duration") {
+                Some(&Tag::Int(n @ -1..)) => n,
+                None => 200,
+                _ => return Err(invalid("invalid spectral arrow duration")),
+            },
             pierce: match data.get("PierceLevel") {
                 Some(&Tag::Byte(level @ 0..=127)) => level as u8,
                 None => 0,
@@ -288,7 +301,7 @@ impl Arrow {
             || !(0..=if trident { 5 } else { life }).contains(&arrow.embedded_ticks)
             || (arrow.stray || arrow.bogged || arrow.parched) && arrow.embedded_ticks >= 600
             || (arrow.pickup == 0
-                && (arrow.critical || arrow.spectral)
+                && (arrow.critical || arrow.spectral && !arrow.pillager())
                 && data.get("Rustolia.Ownerless").is_none())
             || (!trident && arrow.pickup != 0 && arrow.base_damage() != 2.)
             || arrow.pillager() && (custom || arrow.base_damage() != 2.)
@@ -329,6 +342,7 @@ impl Thrown {
             stray: false,
             bogged: false,
             parched: false,
+            drop_on_rejection: false,
             pickup: if creative_only { 2 } else { 1 },
             spectral: ammo.id == "minecraft:spectral_arrow",
             critical,
@@ -344,6 +358,7 @@ impl Thrown {
             dealt_damage: false,
             returning: false,
             embedded_ticks: 0,
+            duration: 200,
             pierce: bow.enchantment("piercing").min(127),
             mob_bow: MobBow::Plain,
             damage: 2f64.to_bits(),
@@ -389,6 +404,7 @@ impl Thrown {
             stray: shooter == crate::mobs::Kind::Stray,
             bogged: shooter == crate::mobs::Kind::Bogged,
             parched: shooter == crate::mobs::Kind::Parched,
+            drop_on_rejection: false,
             pickup: 0,
             critical: false,
             spectral: false,
@@ -401,6 +417,7 @@ impl Thrown {
             returning: false,
             embedded_ticks: 0,
             pierce: 0,
+            duration: 200,
             mob_bow: MobBow::Plain,
             damage: damage.to_bits(),
         };
@@ -570,6 +587,8 @@ impl Thrown {
         let Kind::Arrow(ref mut arrow) = self.kind else {
             return;
         };
+        self.piercing = None;
+        arrow.pierce = 0;
         arrow.embedded = true;
         arrow.critical = false;
         arrow.shake = 7;
@@ -579,7 +598,32 @@ impl Thrown {
         self.hit = None;
     }
 
+    /// Advance only through the unused part of this tick's ray. Runtime
+    /// IDs, like AbstractArrow.piercingIgnoreEntityIds, do not go on disk.
+    pub(crate) fn pierce_victim(&mut self) {
+        let (Kind::Arrow(arrow), Some(Hit::Entity(id)), Some(ray)) =
+            (&mut self.kind, self.hit, self.piercing.as_mut())
+        else {
+            return;
+        };
+        ray.victims.push(id);
+        if ray.victims.len() <= usize::from(arrow.pierce) {
+            self.hit = None;
+        } else {
+            // Terminal impacts are retained briefly for observers only.
+            arrow.pickup = 0;
+            ray.end = None;
+        }
+    }
+
+    pub(crate) fn continuing_arrow(&self) -> bool {
+        self.hit.is_none() && self.piercing.as_ref().is_some_and(|ray| ray.end.is_some())
+    }
+
     pub(crate) fn arrow_drag(&mut self) {
+        if let Some(ray) = &mut self.piercing {
+            ray.end = None;
+        }
         if !self.in_water {
             self.pose.motion = self.pose.motion.map(|d| d * f64::from(0.99f32));
         }
@@ -597,11 +641,25 @@ impl Thrown {
     }
 
     pub(crate) fn reverse_arrow(&mut self, random: &mut impl RandomSource) {
+        // A shield or rejected damage can reverse the arrow through the
+        // same body on the next tick. AbstractArrow already recorded its ID.
+        if let (Some(ray), Some(Hit::Entity(id))) = (&mut self.piercing, self.hit) {
+            ray.victims.push(id);
+            ray.end = None;
+        }
         reverse(&mut self.pose, 0.2, random);
         if self.pose.motion.into_iter().map(|d| d * d).sum::<f64>() >= 1e-7 {
+            if let (Kind::Arrow(arrow), Some(ray)) = (&self.kind, &self.piercing)
+                && ray.victims.len() > usize::from(arrow.pierce)
+            {
+                return;
+            }
             self.hit = None;
             self.impulse_revision = self.impulse_revision.wrapping_add(1);
             self.arrow_drag();
+        } else if let Kind::Arrow(arrow) = &mut self.kind {
+            arrow.drop_on_rejection = arrow.pickup == 1;
+            arrow.pickup = 0;
         }
     }
 }

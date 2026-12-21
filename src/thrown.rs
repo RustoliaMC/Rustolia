@@ -265,6 +265,12 @@ pub(crate) enum Hit {
     Fuse,
 }
 
+#[derive(Clone, Debug, Default)]
+struct Piercing {
+    victims: Vec<i32>,
+    end: Option<Point>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Thrown {
     pub id: i32,
@@ -273,10 +279,16 @@ pub(crate) struct Thrown {
     pub kind: Kind,
     pub item: Item,
     pub(crate) bow: Option<Box<Item>>,
+    piercing: Option<Box<Piercing>>,
     pub(crate) witch: bool,
     pub(crate) snow_golem: bool,
     pub(crate) villager: bool,
     pub(crate) shot_at_angle: bool,
+    pub(crate) attached_to: Option<[u8; 16]>,
+    pub(crate) attached_id: i32,
+    pub(crate) dimension: crate::level::BuiltinDimension,
+    // An explicit command owner is resolved by UUID on publication.
+    pub(crate) explicit_owner: Option<[u8; 16]>,
     pub pose: EntityPose,
     pub ticks: i32,
     pub hit: Option<Hit>,
@@ -570,10 +582,15 @@ impl Thrown {
             last_deflector: None,
             left_owner: owner == 0,
             bow: None,
+            piercing: None,
             witch: false,
             snow_golem: false,
             villager: false,
             shot_at_angle: false,
+            attached_to: None,
+            attached_id: 0,
+            dimension: crate::level::BuiltinDimension::Overworld,
+            explicit_owner: None,
             last_state: None,
             in_water: false,
             scoreboard_tags: Default::default(),
@@ -666,14 +683,16 @@ impl Thrown {
         }
         let arrow = matches!(self.kind, Kind::Arrow(_));
         let spit = self.kind == Kind::Spit;
-        if arrow {
+        let remaining = self.piercing.as_ref().and_then(|ray| ray.end);
+        let piercing = matches!(self.kind, Kind::Arrow(a) if a.pierce > 0 && !a.trident);
+        if arrow && remaining.is_none() {
             match self.tick_embedding(registry, &mut read) {
                 Some(true) => return true,
                 Some(false) => {}
                 None => return false,
             }
         }
-        let ticks = self.ticks.saturating_add(1);
+        let ticks = self.ticks.saturating_add(i32::from(remaining.is_none()));
         let from = self.pose.pos;
         let mut motion = self.pose.motion;
         let hurting = self.kind.hurting();
@@ -709,7 +728,7 @@ impl Thrown {
             let drag = f64::from(if self.in_water { 0.8f32 } else { 0.99f32 });
             motion = motion.map(|v| v * drag);
         }
-        let end = std::array::from_fn(|i| from[i] + motion[i]);
+        let end = remaining.unwrap_or_else(|| std::array::from_fn(|i| from[i] + motion[i]));
         // BlockGetter.clip reports a miss at an unloaded cell. Account
         // for closer entity collisions before testing the actual destination.
         let trace = clip_path(registry, from, end, &mut read);
@@ -720,7 +739,11 @@ impl Thrown {
 
         // AbstractHurtingProjectile clips before super.tick. Ordinary
         // throwables call commonTick before ProjectileUtil chooses its margin.
-        let age = if hurting || arrow { self.ticks } else { ticks };
+        let age = if hurting || arrow {
+            ticks.saturating_sub(1)
+        } else {
+            ticks
+        };
         let margin = f64::from(((age - 2) as f32 / 20.).clamp(0., 0.3));
         let search = inflate(self.body().swept(motion), 1.);
         let mut nearest = f64::INFINITY;
@@ -731,7 +754,15 @@ impl Thrown {
                 owner_bounds = Some(bounds);
                 continue;
             }
-            if spent || id <= 0 || id == self.id || !search.intersects_entity(&bounds) {
+            if spent
+                || id <= 0
+                || id == self.id
+                || !search.intersects_entity(&bounds)
+                || self
+                    .piercing
+                    .as_ref()
+                    .is_some_and(|ray| ray.victims.contains(&id))
+            {
                 continue;
             }
             let contact = if arrow {
@@ -744,8 +775,8 @@ impl Thrown {
             };
             if let Some(p) = contact {
                 // AbstractArrow orders by the victim's position rather than the
-                // clipped point. Piercing is not present on ordinary bows.
-                let at = if arrow {
+                // clipped point. Use ray order for successive piercing contacts.
+                let at = if arrow && !piercing {
                     [
                         (bounds.min[0] + bounds.max[0]) * 0.5,
                         bounds.min[1],
@@ -821,7 +852,7 @@ impl Thrown {
             turn(last_yaw, yaw),
             turn(last_pitch, pitch).clamp(-90., 90.),
         ];
-        if arrow && self.in_water {
+        if arrow && remaining.is_none() && self.in_water {
             let inertia = if matches!(self.kind, Kind::Arrow(a) if a.trident) {
                 0.99f32
             } else {
@@ -889,10 +920,15 @@ impl Thrown {
             // assignDirectionalMovement marks the launch for an early sync.
             self.impulse_revision = self.impulse_revision.wrapping_add(1);
         }
+        if piercing && matches!(hit, Some(Hit::Entity(_))) {
+            self.piercing.get_or_insert_default().end = Some(end);
+        }
         let loyal = self.loyalty() > 0;
         if let Kind::Arrow(arrow) = &mut self.kind {
-            arrow.shake = arrow.shake.saturating_sub(1);
-            if self.ticks > 200 && !(loyal && arrow.pickup == 1) {
+            if remaining.is_none() {
+                arrow.shake = arrow.shake.saturating_sub(1);
+            }
+            if remaining.is_none() && self.ticks > 200 && !(loyal && arrow.pickup == 1) {
                 arrow.life += 1;
             }
             if hit.is_some() || ticks == 1 {

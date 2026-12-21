@@ -348,3 +348,51 @@ fn java_residents_activate_checkpoint_and_reopen() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn shulker_dye_and_ownerless_projectiles_survive_java_adoption() -> io::Result<()> {
+    let registry = registry()?;
+    let load = |data: &Compound| JavaTree::load(data, &registry, &[], BuiltinDimension::Nether);
+    let pose = EntityPose {
+        pos: [1.5, 64., 0.5],
+        ..Default::default()
+    };
+    let mut shulker = Mob::new(1, Kind::Shulker, pose, true)?.save();
+    for dye in 0..=16 {
+        shulker.insert("Color", Tag::Byte(dye));
+        let tree = load(&shulker)?;
+        let Entity::Mob(mob) = &tree.entity else {
+            unreachable!()
+        };
+        assert_eq!(mob.shulker_color(), dye as u8);
+        assert_eq!(tree.canonical()?.get("Color"), Some(&Tag::Byte(dye)));
+    }
+    for id in [
+        "minecraft:llama_spit",
+        "minecraft:ender_pearl",
+        "minecraft:spectral_arrow",
+        "minecraft:firework_rocket",
+    ] {
+        let mut fields = EntityRecord::create(id, [8; 16], pose)?;
+        if id == "minecraft:spectral_arrow" {
+            fields.insert("Duration", Tag::Int(57));
+        }
+        let tree = load(&fields)?;
+        assert_eq!(tree.canonical()?, fields);
+        let Entity::Resident(actor) = tree.entity else {
+            unreachable!()
+        };
+        let Resident::Flight(shot, shooter) = *actor.pending.unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(shooter, [0; 16]);
+        match shot.kind {
+            Shot::Arrow(a) => assert_eq!(a.duration, 57),
+            Shot::Pearl => assert_eq!(shot.dimension, BuiltinDimension::Nether),
+            Shot::Spit | Shot::Firework { lifetime: 0, .. } => (),
+            _ => panic!("unexpected projectile"),
+        }
+    }
+    Ok(())
+}

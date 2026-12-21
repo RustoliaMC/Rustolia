@@ -8,21 +8,19 @@ impl Kind {
         if item.id != ROCKET || !(1..=99).contains(&item.count) {
             return None;
         }
-        let (duration, stars) = match item.components().get(FIREWORKS) {
-            None => (1, 0),
+        let stars = match item.components().get(FIREWORKS) {
+            None => 0,
             Some(tag) => {
                 let data = Fireworks::parse(tag)?;
-                (data.flight_duration, data.explosions.len() as u16)
+                data.explosions.len() as u16
             }
         };
-        let minimum = 10 * (1 + i32::from(duration));
-        (minimum..=minimum + 11)
-            .contains(&lifetime)
-            .then_some(Self::Firework {
-                lifetime,
-                stars,
-                horizontal,
-            })
+        // Commands and Java records can set a fuse independently of the item.
+        (0..i32::MAX).contains(&lifetime).then_some(Self::Firework {
+            lifetime,
+            stars,
+            horizontal,
+        })
     }
 }
 
@@ -31,11 +29,16 @@ impl Thrown {
         pos: [f64; 3],
         duration: u8,
     ) -> io::Result<([u8; 16], EntityPose, i32)> {
-        use crate::random::XoroshiroRandomSource;
         let mut uuid = [0; 16];
         getrandom::fill(&mut uuid).map_err(io::Error::other)?;
         uuid[6] = (uuid[6] & 15) | 64;
         uuid[8] = (uuid[8] & 63) | 128;
+        let (pose, lifetime) = Self::rocket_launch(uuid, pos, duration);
+        Ok((uuid, pose, lifetime))
+    }
+
+    fn rocket_launch(uuid: [u8; 16], pos: Point, duration: u8) -> (EntityPose, i32) {
+        use crate::random::XoroshiroRandomSource;
         // A projectile owns its random stream independently of the player.
         let mut random =
             XoroshiroRandomSource::new(i64::from_be_bytes(uuid[..8].try_into().unwrap()));
@@ -46,8 +49,7 @@ impl Thrown {
         ];
         let lifetime =
             10 * (1 + i32::from(duration)) + random.next_bounded(6) + random.next_bounded(7);
-        Ok((
-            uuid,
+        (
             EntityPose {
                 pos,
                 motion,
@@ -55,7 +57,16 @@ impl Thrown {
                 grounded: false,
             },
             lifetime,
-        ))
+        )
+    }
+
+    pub(crate) fn boost_lifetime(uuid: [u8; 16], item: &Item) -> i32 {
+        let duration = item
+            .components()
+            .get(FIREWORKS)
+            .and_then(Fireworks::parse)
+            .map_or(1, |data| data.flight_duration);
+        Self::rocket_launch(uuid, [0.; 3], duration).1
     }
 
     pub(crate) fn firework(
@@ -69,7 +80,14 @@ impl Thrown {
         pose.validate()?;
         let kind =
             Kind::rocket(&item, lifetime, false).ok_or_else(|| invalid("invalid rocket launch"))?;
-        if id <= 0
+        let duration = item
+            .components()
+            .get(FIREWORKS)
+            .and_then(Fireworks::parse)
+            .map_or(1, |data| data.flight_duration);
+        let minimum = 10 * (1 + i32::from(duration));
+        if !(minimum..=minimum + 11).contains(&lifetime)
+            || id <= 0
             || owner <= 0
             || id == owner
             || pose.motion.iter().any(|v| v.abs() > MAX_COMPONENT)

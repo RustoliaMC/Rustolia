@@ -64,8 +64,28 @@ pub(crate) fn decays(ammo: &Item, custom: bool) -> bool {
     custom || ammo.components().get(CONTENTS).is_some()
 }
 
+// The effect duration belongs to the projectile, not its pickup stack.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ammunition {
+    item: Item,
+    duration: i32,
+}
+
+impl Ammunition {
+    pub(crate) fn new(item: Item, duration: i32) -> Self {
+        Self { item, duration }
+    }
+}
+
+impl std::ops::Deref for Ammunition {
+    type Target = Item;
+    fn deref(&self) -> &Item {
+        &self.item
+    }
+}
+
 pub(crate) fn effects(
-    ammo: &Item,
+    ammo: &Ammunition,
     stray: bool,
     bogged: bool,
     parched: bool,
@@ -82,7 +102,10 @@ pub(crate) fn effects(
         } else if stray {
             (Kind::Slowness, 600)
         } else {
-            (Kind::Glowing, 200)
+            if ammo.duration == 0 {
+                return Some(Vec::new());
+            }
+            (Kind::Glowing, ammo.duration)
         };
         return Some(vec![(
             kind,

@@ -18,8 +18,21 @@ fn valid_power(kind: Kind, power: f64) -> bool {
     expected.to_bits() == power.to_bits()
 }
 
+pub(super) fn uuid(tag: &Tag) -> io::Result<[u8; 16]> {
+    if let Tag::IntArray(parts) = tag
+        && parts.len() == 4
+    {
+        let id = std::array::from_fn(|i| parts[i / 4].to_be_bytes()[i % 4]);
+        if id != [0; 16] {
+            return Ok(id);
+        }
+    }
+    Err(invalid("invalid projectile UUID reference"))
+}
+
 impl Thrown {
     pub(crate) fn save(&self, shooter: [u8; 16]) -> io::Result<Compound> {
+        let shooter = self.explicit_owner.unwrap_or(shooter);
         let rocket = matches!(self.kind, Kind::Firework { .. });
         if self.hit.is_some()
             || self.witch && self.kind != Kind::Splash
@@ -36,9 +49,10 @@ impl Thrown {
                     || self.witch
                     || self.snow_golem
                     || self.villager
-                    || self.kind == Kind::Spit
-                    || self.kind == Kind::Pearl
                     || self.player_arrow())
+            || self
+                .attached_to
+                .is_some_and(|target| !rocket || target == self.uuid || target == [0; 16])
             || shooter == self.uuid
             || (!rocket && self.pose.grounded)
             || self.pose.rotation[1].abs() > 90.
@@ -85,9 +99,10 @@ impl Thrown {
             data.insert("rustolia:witch", Tag::Byte(1));
         }
         if self.kind == Kind::Pearl {
-            // Canvas EnderPearls.Pearl records a dimension. Only the local
-            // overworld is restorable in the private checkpoint.
-            data.insert("level", Tag::String("minecraft:overworld".into()));
+            data.insert("level", Tag::String(self.dimension.id().into()));
+            if self.explicit_owner.is_some() {
+                data.insert("rustolia:entity_owner", Tag::Byte(1));
+            }
         }
         if self.portal_cooldown > 0 {
             data.insert("PortalCooldown", Tag::Int(i32::from(self.portal_cooldown)));
@@ -106,6 +121,19 @@ impl Thrown {
             data.insert("LifeTime", Tag::Int(lifetime));
             data.insert("FireworksItem", self.item.compound(None));
             data.insert("ShotAtAngle", Tag::Byte(self.shot_at_angle.into()));
+            if let Some(uuid) = self.attached_to {
+                data.insert(
+                    "AttachedToEntity",
+                    Tag::IntArray(
+                        uuid.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(i32::from_be_bytes)
+                            .collect(),
+                    ),
+                );
+            }
             if let Some(owner) = data.get("Owner") {
                 data.insert("SpawningEntity", owner.clone());
             }
@@ -224,25 +252,26 @@ impl Thrown {
             || record.id == "minecraft:trident"
         {
             let arrow = Arrow::load(fields, record.id == "minecraft:trident")?;
-            let item = if arrow.trident || shooter == [0; 16] {
-                let Some(Tag::Compound(stack)) = fields.get("item") else {
-                    return Err(invalid("missing arrow or trident stack"));
-                };
-                Item::parse(stack)?
-            } else if arrow.pickup == 0 {
-                Item::new("minecraft:arrow", 1)?
-            } else {
-                let Some(Tag::Compound(ammo)) = fields.get("item") else {
-                    return Err(invalid("missing arrow item"));
-                };
-                if fields.get("Rustolia.OminousItemSpawner") != Some(&Tag::Byte(1)) {
-                    let Some(Tag::Compound(weapon)) = fields.get("weapon") else {
-                        return Err(invalid("missing player arrow weapon"));
+            let item =
+                if arrow.trident || (arrow.spectral && arrow.pickup == 0) || shooter == [0; 16] {
+                    let Some(Tag::Compound(stack)) = fields.get("item") else {
+                        return Err(invalid("missing arrow or trident stack"));
                     };
-                    bow = Some(Box::new(Item::parse(weapon)?));
-                }
-                Item::parse(ammo)?
-            };
+                    Item::parse(stack)?
+                } else if arrow.pickup == 0 {
+                    Item::new("minecraft:arrow", 1)?
+                } else {
+                    let Some(Tag::Compound(ammo)) = fields.get("item") else {
+                        return Err(invalid("missing arrow item"));
+                    };
+                    if fields.get("Rustolia.OminousItemSpawner") != Some(&Tag::Byte(1)) {
+                        let Some(Tag::Compound(weapon)) = fields.get("weapon") else {
+                            return Err(invalid("missing player arrow weapon"));
+                        };
+                        bow = Some(Box::new(Item::parse(weapon)?));
+                    }
+                    Item::parse(ammo)?
+                };
             (Kind::Arrow(arrow), item)
         } else if record.id == "minecraft:wither_skull" {
             let dangerous = match fields.get("dangerous") {
@@ -299,7 +328,23 @@ impl Thrown {
             snow_golem: fields.get("rustolia:snow_golem") == Some(&Tag::Byte(1)),
             villager: fields.get("rustolia:villager") == Some(&Tag::Byte(1)),
             shot_at_angle: fields.get("ShotAtAngle") == Some(&Tag::Byte(1)),
+            attached_to: fields.get("AttachedToEntity").map(uuid).transpose()?,
+            attached_id: 0,
+            dimension: match fields.get("level") {
+                Some(Tag::String(level)) if *level == "minecraft:the_nether" => {
+                    crate::level::BuiltinDimension::Nether
+                }
+                Some(Tag::String(level)) if *level == "minecraft:the_end" => {
+                    crate::level::BuiltinDimension::End
+                }
+                _ => crate::level::BuiltinDimension::Overworld,
+            },
+            explicit_owner: (kind == Kind::Pearl
+                && shooter != [0; 16]
+                && fields.get("rustolia:entity_owner") == Some(&Tag::Byte(1)))
+            .then_some(shooter),
             bow,
+            piercing: None,
             kind,
             item,
             pose: record.pose,
@@ -337,6 +382,13 @@ impl Thrown {
         if &shot.save(shooter)? != fields {
             return Err(invalid("noncanonical projectile checkpoint"));
         }
-        Ok((shot, shooter))
+        // The native store's separate shooter slot validates player UUIDs
+        // against resident identities. Entity references travel on the shot.
+        let player = if shot.explicit_owner.is_some() {
+            [0; 16]
+        } else {
+            shooter
+        };
+        Ok((shot, player))
     }
 }

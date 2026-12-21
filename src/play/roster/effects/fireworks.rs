@@ -25,11 +25,25 @@ impl Receiver {
 }
 
 impl PlayerEntities {
+    pub(in crate::play) fn active_boosts(
+        &self,
+    ) -> Vec<(i32, [u8; 16], Arc<[crate::play::game::boost::Rocket]>)> {
+        let Some(players) = self.peers.upgrade() else {
+            return Vec::new();
+        };
+        let peers = players.lock().unwrap();
+        self.iter(&peers)
+            .filter(|(_, peer)| !peer.quitting)
+            .filter_map(|(&id, peer)| Some((id, peer.profile.id, peer.rockets.clone()?)))
+            .collect()
+    }
+
     pub(in crate::play) fn firework_hits(
         &self,
         live: &TickWorld,
         owner: i32,
         source: FireworkSource,
+        attached: Option<(i32, f32)>,
         mut damage: impl FnMut([f64; 3], f64) -> Option<f32>,
     ) -> Option<Arc<Shooter>> {
         let players = self.peers.upgrade()?;
@@ -48,9 +62,11 @@ impl PlayerEntities {
                 });
             let targets = self
                 .iter(&peers)
-                .filter_map(|(_, peer)| {
+                .filter_map(|(&id, peer)| {
                     let (pose, at) = peer.pose?;
-                    if (source.attached && peer.profile.id == source.shooter_uuid)
+                    if (source.attached
+                        && attached.is_none()
+                        && peer.profile.id == source.shooter_uuid)
                         || at != region
                         || !peer.mob_active
                         || peer.quitting
@@ -61,6 +77,7 @@ impl PlayerEntities {
                     }
                     let height = peer.metadata.geometry().body([0.; 3]).max[1];
                     Some((
+                        id,
                         peer.entity.clone(),
                         peer.effects.clone(),
                         peer.hit_epoch.clone(),
@@ -74,11 +91,15 @@ impl PlayerEntities {
         };
         // No roster lock is held across ownership and collision checks.
         let source = Arc::new(source);
-        for (entity, inbox, life, epoch, pos, height) in targets {
+        for (id, entity, inbox, life, epoch, pos, height) in targets {
             if entity.is_retired() || !entity.attached_chunk().is_some_and(|p| live.owns(p)) {
                 continue;
             }
-            let Some(damage) = damage(pos, height) else {
+            let Some(damage) = attached
+                .filter(|(target, _)| *target == id)
+                .map(|(_, amount)| amount)
+                .or_else(|| damage(pos, height))
+            else {
                 continue;
             };
             let mut pending = inbox.1.fireworks.lock().unwrap();

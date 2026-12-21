@@ -9,9 +9,56 @@ use std::collections::btree_map::Entry;
 pub(in crate::play::game) struct Tracker {
     known: BTreeMap<i32, ([u8; 16], Flight<3>)>,
     ready: bool,
+    colors: BTreeMap<i32, ([u8; 16], u8)>,
+    was_dead: bool,
+}
+
+fn color_packet(id: i32, color: u8) -> Vec<u8> {
+    let mut data = wire::header(id);
+    data.extend([18, 0, color, 0xff]); // Shulker.DATA_COLOR_ID, BYTE
+    data
 }
 
 impl Tracker {
+    // This pass follows mob pairing. Respect the viewer's spawn budget and
+    // visibility, and forget colors immediately when the pair is retired.
+    fn sync_colors(&mut self, session: &mut Session<'_>, player: &Player) -> io::Result<()> {
+        if !self.ready || (self.was_dead && !player.dead()) {
+            self.colors.clear();
+        }
+        self.was_dead = player.dead();
+        let ranges = session.world.tracking;
+        let blocks = ranges
+            .monster
+            .horizontal
+            .max(ranges.animal.horizontal)
+            .min(i32::from(session.send_distance()) * 16);
+        let groups = session
+            .world
+            .tracked_mobs(session.view.center, blocks, |p| session.sent_chunk(p));
+        let mut current = BTreeMap::new();
+        for mob in groups.iter().flat_map(|g| g.iter()) {
+            if mob.kind != crate::mobs::Kind::Shulker || !session.slot.tracks_shulker(mob) {
+                continue;
+            }
+            let color = mob.shulker_color();
+            let previous = self
+                .colors
+                .get(&mob.id)
+                .filter(|(uuid, _)| *uuid == mob.uuid);
+            if color != previous.map_or(16, |&(_, color)| color) {
+                session
+                    .conn
+                    .send(wire::SET_ENTITY_DATA, &color_packet(mob.id, color))?;
+            }
+            if color != 16 {
+                current.insert(mob.id, (mob.uuid, color));
+            }
+        }
+        self.colors = current;
+        Ok(())
+    }
+
     pub(in crate::play::game) fn sync(
         &mut self,
         session: &mut Session<'_>,
@@ -21,6 +68,7 @@ impl Tracker {
             self.ready = false;
             return Ok(());
         }
+        self.sync_colors(session, player)?;
         let view = session.tracking_view();
         let range = session.world.tracking.other;
         let distance = session.send_distance();
@@ -76,4 +124,34 @@ impl Tracker {
         }
         Ok(())
     }
+}
+
+#[test]
+fn shulker_color_protocol_777_round_trip() -> io::Result<()> {
+    use crate::auxiliary::EntityPose;
+    use crate::mobs::{Kind, Mob};
+    use crate::nbt::Tag;
+    let mob = Mob::new(
+        1,
+        Kind::Shulker,
+        EntityPose {
+            pos: [0.5, 64., 0.5],
+            ..Default::default()
+        },
+        true,
+    )?;
+    assert_eq!(mob.shulker_color(), 16);
+    let mut data = mob.save();
+    for color in 0..=16 {
+        data.insert("Color", Tag::Byte(color));
+        let restored = Mob::load(2, &data)?.clone();
+        assert_eq!(restored.save().get("Color"), data.get("Color"));
+        assert_eq!(
+            color_packet(2, restored.shulker_color()),
+            [2, 18, 0, color as u8, 0xff]
+        );
+    }
+    data.insert("Color", Tag::Byte(17));
+    assert!(Mob::load(3, &data).is_err());
+    Ok(())
 }

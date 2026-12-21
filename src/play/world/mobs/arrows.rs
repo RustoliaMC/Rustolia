@@ -22,7 +22,7 @@ pub struct ArrowSource {
     pub pickup: u8,
     pub embedded: bool,
     pub shake: u8,
-    pub ammo: crate::player_data::Item,
+    pub ammo: crate::thrown::coating::Ammunition,
     pub stray: bool,
     pub bogged: bool,
     pub parched: bool,
@@ -73,7 +73,7 @@ impl ArrowSource {
             pickup: arrow.pickup,
             embedded: arrow.embedded,
             shake: arrow.shake,
-            ammo: shot.item.clone(),
+            ammo: crate::thrown::coating::Ammunition::new(shot.item.clone(), arrow.duration),
             stray: arrow.stray,
             bogged: arrow.bogged,
             parched: arrow.parched,
@@ -188,6 +188,10 @@ fn crossbow_projectile(
     }
     if let Projectile::Arrow(arrow) = &mut shot.kind {
         arrow.fired_from_mob_bow(weapon);
+        if ammo.id == "minecraft:spectral_arrow" {
+            arrow.spectral = true;
+            shot.item = ammo;
+        }
         // Mob-fired arrows are never collectible, including the side bolts.
         arrow.pickup = 0;
     }
@@ -405,6 +409,7 @@ impl Simulation {
         }
         let mut random = self.sound_seed.lock().unwrap();
         if accepted {
+            shot.pierce_victim();
             let pitch = 1.2 / (random.next_float() * 0.2 + 0.9);
             drop(random);
             if let Projectile::Arrow(arrow) = shot.kind {
@@ -561,7 +566,7 @@ impl Simulation {
             self.check_mob_protection(chunks, &mut mob);
             if mob.health > 0.
                 && let Some(effects) = crate::thrown::coating::effects(
-                    &shot.item,
+                    &hit.ammo,
                     hit.stray,
                     hit.bogged,
                     hit.parched,
@@ -697,6 +702,29 @@ mod tests {
             (0, 0),
             &mut LegacyRandomSource::new(1),
         )
+    }
+
+    #[test]
+    fn piercing_crossbows_keep_level_and_spectral_ammo() -> io::Result<()> {
+        for n in 1..=4 {
+            let mut weapon = Item::new("minecraft:crossbow", 1)?;
+            weapon.set_levels(
+                "minecraft:enchantments",
+                [("minecraft:piercing", crate::nbt::Tag::Int(n))]
+                    .into_iter()
+                    .collect(),
+            );
+            let ammo = Item::new("minecraft:spectral_arrow", 1)?;
+            let bolt = crossbow_projectile(test_shot(Kind::Pillager)?, &weapon, ammo.clone(), 0.)?;
+            let player = Thrown::bow(2, 1, bolt.pose, weapon, false, true, ammo)?;
+            for shot in [bolt, player] {
+                let (loaded, _) = Thrown::load(4, &shot.save([5; 16])?)?;
+                assert!(
+                    matches!(loaded.kind, Projectile::Arrow(a) if a.pierce == n as u8 && a.spectral)
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

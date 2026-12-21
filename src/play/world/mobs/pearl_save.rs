@@ -34,7 +34,8 @@ impl World {
         if sim.reserved(uuid) || self.ground.get().is_some_and(|g| g.has_identity(uuid)) {
             return Err(invalid("Canvas pearl UUID belongs to another entity"));
         }
-        let shot = Thrown::canvas_pearl(sim.allocate()?, shooter, uuid, fields)?;
+        let mut shot = Thrown::canvas_pearl(sim.allocate()?, shooter, uuid, fields)?;
+        shot.dimension = self.dimension();
         if !crate::menu::supported_with_registry(&shot.item, &sim.registry) {
             return Err(invalid("unsupported Canvas pearl stack"));
         }
@@ -55,5 +56,11 @@ impl World {
             .unwrap()
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), store::Store::saved_pearls)
+            .map(|mut shots| {
+                // Canvas SavedData is keyed by player. Other pearls live
+                // exclusively in the dimension's projectile checkpoint.
+                shots.retain(|(_, shooter)| *shooter != [0; 16]);
+                shots
+            })
     }
 }
