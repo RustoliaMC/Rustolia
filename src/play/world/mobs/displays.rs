@@ -54,6 +54,8 @@ pub(in crate::play) struct Display {
     pub metadata: Arc<[u8]>,
     pub item: Option<Arc<crate::player_data::Item>>,
     pub item_transform: u8,
+    pub passengers: Vec<i32>,
+    pub vehicle: Option<i32>,
     fields: Arc<Compound>,
 }
 
@@ -123,9 +125,28 @@ pub(super) fn block_state(
             state = state.with_property(key.clone(), value.clone());
         }
     }
-    let id = registry
-        .block_id(&state)
-        .ok_or_else(|| invalid("unknown display block state"))?;
+    // Chunk reads may recover a malformed property by substituting the
+    // default state. Entity commands must validate the complete palette.
+    let id = if let Some(properties) = state.properties() {
+        let pairs = properties
+            .iter()
+            .map(|(key, value)| {
+                let Tag::String(value) = value else {
+                    return Err(invalid("invalid block property"));
+                };
+                Ok((key.to_string_lossy(), value.to_string_lossy()))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let pairs = pairs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect::<Vec<_>>();
+        registry
+            .block_state_id(&state.name().to_string_lossy(), &pairs)
+            .ok_or_else(|| invalid("unknown block state"))?
+    } else {
+        default
+    };
     if id == default {
         state = crate::chunk::BlockState::new(state.name().clone());
     }
@@ -217,8 +238,6 @@ impl Display {
         let record = EntityRecord::read(&fields)?;
         let kind =
             DisplayKind::from_id(&record.id).ok_or_else(|| invalid("unknown display type"))?;
-        // Passengers stay inside the retained record, so a display's stack
-        // is written back verbatim at the next checkpoint.
         let num = |key, default| integer(&fields, key, default);
         let flag = |key| num(key, 0).map(|n| n != 0);
         let mut metadata = Vec::new();
@@ -246,7 +265,25 @@ impl Display {
             // Interaction.DATA_WIDTH_ID, DATA_HEIGHT_ID and DATA_RESPONSE_ID.
             for (id, key) in [(8, "width"), (9, "height")] {
                 let value = fields.get(key).map(float).transpose()?.unwrap_or(1.);
+                if value < 0. {
+                    return Err(invalid("negative interaction bounds"));
+                }
                 float_data(&mut metadata, id, 3, [value], [1.]);
+            }
+            for key in ["attack", "interaction"] {
+                if let Some(tag) = fields.get(key) {
+                    let Tag::Compound(click) = tag else {
+                        return Err(invalid("invalid interaction record"));
+                    };
+                    if !matches!(click.get("player"), Some(Tag::IntArray(id)) if id.len()==4)
+                        || !matches!(click.get("timestamp"), Some(Tag::Long(_)))
+                    {
+                        return Err(invalid("invalid interaction event"));
+                    }
+                }
+            }
+            if !matches!(num("response", 0)?, 0 | 1) {
+                return Err(invalid("invalid interaction response"));
             }
             if flag("response")? {
                 metadata.extend([10, 8, 1]);
@@ -320,6 +357,8 @@ impl Display {
             metadata: metadata.into(),
             item,
             item_transform,
+            passengers: Vec::new(),
+            vehicle: None,
             fields: Arc::new(fields),
         })
     }
@@ -440,34 +479,173 @@ impl World {
         attack: bool,
         time: i64,
     ) -> Option<bool> {
-        let sim = self.mobs.get()?;
-        let mut displays = sim.displays.lock().unwrap();
-        displays
-            .values_mut()
-            .flatten()
-            .find(|display| display.id == entity)?
-            .record_click(attack, player, time)
+        if self.staged_copy() {
+            return None;
+        }
+        let mobs = self.mobs.clone();
+        let live = self.live.clone();
+        let sim = mobs.get()?;
+        if sim.displays.lock().unwrap().is_empty() {
+            return None;
+        }
+        let actor = sim
+            .players
+            .trial_all_players()
+            .into_iter()
+            .find(|p| p.uuid == player)?;
+        let center = ChunkPos::new(
+            actor.pos[0].floor() as i32 >> 4,
+            actor.pos[2].floor() as i32 >> 4,
+        );
+        self.call(center, move |chunks| {
+            let sim = mobs.get()?;
+            let actor = sim
+                .players
+                .trial_all_players()
+                .into_iter()
+                .find(|p| p.uuid == player && p.id == actor.id)?;
+            if !live.owns(center)
+                || ChunkPos::new(
+                    actor.pos[0].floor() as i32 >> 4,
+                    actor.pos[2].floor() as i32 >> 4,
+                ) != center
+            {
+                return None;
+            }
+            let _publication = sim.rewards.read().unwrap();
+            let mut displays = sim.displays.lock().unwrap();
+            for key in grid(center) {
+                if let Some(display) = displays
+                    .get_mut(&key)
+                    .and_then(|group| group.iter_mut().find(|d| d.id == entity))
+                {
+                    if !live.owns(key)
+                        || chunks.get(&key).is_none_or(|c| {
+                            !sim.gameplay_editable(c) || c.writing.strong_count() != 0
+                        })
+                    {
+                        return None;
+                    }
+                    if !display.reachable(actor.eyes, if actor.creative { 8. } else { 6. }) {
+                        return None;
+                    }
+                    return display.record_click(attack, player, time);
+                }
+            }
+            None
+        })
+        .ok()
+        .flatten()
+    }
+}
+
+impl Display {
+    fn reachable(&self, eye: [f64; 3], reach: f64) -> bool {
+        if self.kind != DisplayKind::Interaction {
+            return false;
+        }
+        let size = |key| {
+            self.fields
+                .get(key)
+                .and_then(|v| float(v).ok())
+                .map_or(1., f64::from)
+        };
+        let r = size("width") / 2.;
+        let [x, y, z] = self.pose.pos;
+        roster::combat::reachable(
+            eye,
+            &crate::registry::CollisionBox {
+                min: [x - r, y, z - r],
+                max: [x + r, y + size("height"), z + r],
+            },
+            reach,
+        )
+    }
+
+    fn packed(&self, all: &HashMap<i32, &Display>) -> Compound {
+        let mut fields = self.save();
+        let seats: Vec<_> = self
+            .passengers
+            .iter()
+            .filter_map(|id| all.get(id))
+            .map(|child| Tag::Compound(child.packed(all)))
+            .collect();
+        if !seats.is_empty() {
+            fields.insert("Passengers", Tag::List(seats));
+        }
+        fields
     }
 }
 
 impl Simulation {
-    pub(super) fn insert_display(&self, display: Display) {
-        self.displays
-            .lock()
-            .unwrap()
-            .entry(display.pose.chunk())
-            .or_default()
-            .push(display);
+    pub(super) fn insert_display(&self, mut display: Display) {
+        // Native checkpoints contain the complete tree under the root.
+        // JavaTree has already allocated and linked its individual nodes.
+        let mut pending = Vec::new();
+        if display.fields.get("Passengers").is_some() {
+            let mut root = display.clone();
+            // Preserve the checkpoint verbatim if a legacy tree cannot
+            // activate, including exhaustion of the runtime ID space.
+            if root.unpack(self, &mut pending).is_ok() {
+                display = root;
+            } else {
+                pending.clear();
+            }
+        }
+        let mut groups = self.displays.lock().unwrap();
+        let group = groups.entry(display.pose.chunk()).or_default();
+        if let Some(vehicle) = display.vehicle
+            && let Some(parent) = group.iter().find(|d| d.id == vehicle)
+        {
+            display.attach(parent.pose.pos);
+        }
+        group.push(display);
+        group.extend(pending);
     }
 
     pub(super) fn display_records(&self) -> Vec<(i32, Compound)> {
         let displays = self.displays.lock().unwrap();
-        let mut displays: Vec<_> = displays.values().flatten().collect();
-        displays.sort_unstable_by_key(|display| display.uuid);
-        displays
+        let all: HashMap<_, _> = displays.values().flatten().map(|d| (d.id, d)).collect();
+        let mut roots: Vec<_> = all.values().filter(|d| d.vehicle.is_none()).collect();
+        roots.sort_unstable_by_key(|display| display.uuid);
+        roots
             .into_iter()
-            .map(|display| (display.id, display.save()))
+            .map(|display| (display.id, display.packed(&all)))
             .collect()
+    }
+}
+
+impl Display {
+    fn attach(&mut self, pos: [f64; 3]) {
+        self.pose.pos = pos;
+        self.pose.motion = [0.; 3];
+        let fields = Arc::make_mut(&mut self.fields);
+        fields.insert(
+            "Pos",
+            Tag::List(pos.map(|v| Tag::Double(v.to_bits())).into()),
+        );
+        fields.insert("Motion", Tag::List(vec![Tag::Double(0); 3]));
+    }
+
+    fn unpack(&mut self, sim: &Simulation, out: &mut Vec<Display>) -> io::Result<()> {
+        let Some(tag) = Arc::make_mut(&mut self.fields).remove("Passengers") else {
+            return Ok(());
+        };
+        let Tag::List(seats) = tag else {
+            return Err(invalid("invalid display riders"));
+        };
+        for tag in seats {
+            let Tag::Compound(fields) = tag else {
+                return Err(invalid("invalid display passenger"));
+            };
+            let mut child = Self::load(sim.allocate()?, fields, &sim.registry)?;
+            child.vehicle = Some(self.id);
+            child.attach(self.pose.pos);
+            self.passengers.push(child.id);
+            child.unpack(sim, out)?;
+            out.push(child);
+        }
+        Ok(())
     }
 }
 

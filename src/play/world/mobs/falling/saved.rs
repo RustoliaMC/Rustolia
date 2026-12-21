@@ -5,22 +5,15 @@ use crate::nbt::{Compound, Tag};
 
 impl Falling {
     pub(in crate::play::world::mobs) fn save(&self) -> io::Result<Compound> {
-        let [dx, dy, dz] = self.pose.motion;
         if self.id <= 0
             || self.uuid[6] >> 4 != 4
             || self.uuid[8] >> 6 != 2
-            || self.pose.rotation[1] != 0.
-            || self.pose.rotation[0] % 90. != 0.
-            // Slime piston impulses set one axis to exactly +/-1. A
-            // downwards push may ground the entity before its next tick.
-            || dx.abs() > 1.
-            || dz.abs() > 1.
-            // Surface bubbles cap the upward impulse at 1.8. A submerged
-            // column or a potent sulfur plume has a lower vertical limit.
-            || !(-2.0..=1.8).contains(&dy)
             || !(0..=600).contains(&self.ticks)
-            || !(0.0..=1220.).contains(&self.distance)
-            || !self.supported_state()
+            || !self.distance.is_finite()
+            || self.distance < 0.
+            || !self.hurt.is_finite()
+            || self.hurt < 0.
+            || self.hurt_max < 0
         {
             return Err(invalid("unsupported falling block"));
         }
@@ -37,70 +30,79 @@ impl Falling {
         }
         fields.insert("BlockState", self.state.clone().into_tag());
         fields.insert("Time", Tag::Int(self.ticks));
-        fields.insert("DropItem", Tag::Byte(1));
-        fields.insert("HurtEntities", Tag::Byte((self.hurt > 0.).into()));
+        fields.insert("DropItem", Tag::Byte(self.drop_item.into()));
+        fields.insert("HurtEntities", Tag::Byte(self.hurt_entities.into()));
         fields.insert("FallHurtAmount", Tag::Float(self.hurt.to_bits()));
-        fields.insert("FallHurtMax", Tag::Int(40));
-        fields.insert(
-            "CancelDrop",
-            Tag::Byte(i8::from(crate::chunk::brush::is_brushable(&self.state))),
-        );
+        fields.insert("FallHurtMax", Tag::Int(self.hurt_max));
+        if let Some(data) = &self.tile {
+            fields.insert("TileEntityData", Tag::Compound((**data).clone()));
+        }
+        fields.insert("CancelDrop", Tag::Byte(self.cancel_drop.into()));
         Ok(fields)
     }
 
-    fn supported_state(&self) -> bool {
-        if crate::chunk::brush::is_brushable(&self.state) {
-            let block = BlockState::new(self.state.name().clone());
-            return self.hurt.to_bits() == 0
-                && (self.state == block
-                    || ["0", "1", "2", "3"]
-                        .iter()
-                        .any(|v| self.state == block.clone().with_property("dusted", *v)));
-        }
-        if crate::anvil::is_anvil(&self.state.name().to_string_lossy()) {
-            let Some(facing) = self.state.property("facing") else {
-                return false;
-            };
-            let facing_str = facing.to_string_lossy();
-            let valid_facing = matches!(facing_str.as_ref(), "north" | "south" | "east" | "west");
-            let expected =
-                BlockState::new(self.state.name().clone()).with_property("facing", facing.clone());
-            return valid_facing
-                && self.state == expected
-                && (self.hurt == 2.0 || self.hurt.to_bits() == 0);
-        }
-        if farming::gravity::grain(&self.state) {
-            return self.hurt.to_bits() == 0
-                && matches!(self.state.clone().into_tag(), Tag::String(_));
-        }
-        let Some(thickness) = self.state.property("thickness") else {
-            return false;
-        };
-        let tip = match thickness.to_string_lossy().as_str() {
-            "tip" | "tip_merge" => true,
-            "frustum" | "middle" | "base" => false,
-            _ => return false,
-        };
-        let expected = BlockState::new(farming::pointed::ID)
-            .with_property("vertical_direction", "down")
-            .with_property("thickness", thickness.clone())
-            .with_property("waterlogged", "false");
-        self.state == expected
-            && if tip {
-                (6.0..=384.0).contains(&self.hurt) && self.hurt.fract() == 0.
-            } else {
-                self.hurt.to_bits() == 0
+    pub(super) fn tile_record(&self, registry: &RegistrySnapshot) -> Option<Compound> {
+        let name = self.state.name().to_string_lossy();
+        let kind = match name.as_str() {
+            "minecraft:chain_command_block" | "minecraft:repeating_command_block" => {
+                "minecraft:command_block"
             }
+            "minecraft:bee_nest" => "minecraft:beehive",
+            "minecraft:soul_campfire" => "minecraft:campfire",
+            "minecraft:suspicious_sand" | "minecraft:suspicious_gravel" => {
+                "minecraft:brushable_block"
+            }
+            name if name.ends_with("_hanging_sign") => "minecraft:hanging_sign",
+            name if name.ends_with("_sign") => "minecraft:sign",
+            name if name.ends_with("_shulker_box") => "minecraft:shulker_box",
+            name if name.ends_with("_banner") => "minecraft:banner",
+            name if name.ends_with("_bed") => "minecraft:bed",
+            name if name.ends_with("_head") || name.ends_with("_skull") => "minecraft:skull",
+            name => name,
+        };
+        registry.id("minecraft:block_entity_type", kind)?;
+        // Never trust a tile to pick its type or coordinates. The chunk
+        // installs x/y/z from the actual landing cell.
+        let mut tile = self.tile.as_deref().cloned().unwrap_or_default();
+        tile.insert("id", Tag::String(kind.into()));
+        Some(tile)
+    }
+
+    pub(in crate::play::world::mobs) fn configure(&mut self, fields: &Compound) -> io::Result<()> {
+        let flag = |key, default| match fields.get(key) {
+            None => Ok(default),
+            Some(&Tag::Byte(n @ 0..=1)) => Ok(n != 0),
+            _ => Err(invalid("invalid falling block flag")),
+        };
+        self.hurt_entities = flag(
+            "HurtEntities",
+            crate::anvil::is_anvil(&self.state.name().to_string_lossy()),
+        )?;
+        self.hurt = fields
+            .get("FallHurtAmount")
+            .map(summon::number)
+            .transpose()?
+            .unwrap_or(0.) as f32;
+        self.hurt_max = displays::integer(fields, "FallHurtMax", 40)?;
+        self.cancel_drop = flag("CancelDrop", false)?;
+        self.drop_item = flag("DropItem", true)?;
+        self.tile = match fields.get("TileEntityData") {
+            None => None,
+            Some(Tag::Compound(data)) => Some(Arc::new(data.clone())),
+            _ => return Err(invalid("invalid falling block entity data")),
+        };
+        if !self.hurt.is_finite() || self.hurt < 0. || self.hurt_max < 0 {
+            return Err(invalid("invalid falling block damage"));
+        }
+        Ok(())
     }
 
     pub(in crate::play::world::mobs) fn load(id: i32, fields: &Compound) -> io::Result<Self> {
         let record = EntityRecord::read(fields)?;
-        let (Some(block), Some(&Tag::Float(amount))) =
-            (fields.get("BlockState"), fields.get("FallHurtAmount"))
-        else {
+        let Some(block) = fields.get("BlockState") else {
             return Err(invalid("invalid falling block fields"));
         };
-        let falling = Self {
+        let mut falling = Self {
             id,
             precise: false,
             landing: Default::default(),
@@ -118,8 +120,14 @@ impl Falling {
             ticks: record.ticks_lived,
             portal_cooldown: record.state.portal_cooldown,
             distance: record.state.fall_distance,
-            hurt: f32::from_bits(amount),
+            hurt: 0.,
+            hurt_entities: false,
+            hurt_max: 40,
+            drop_item: true,
+            cancel_drop: false,
+            tile: None,
         };
+        falling.configure(fields)?;
         if &falling.save()? != fields {
             return Err(invalid("noncanonical falling block record"));
         }

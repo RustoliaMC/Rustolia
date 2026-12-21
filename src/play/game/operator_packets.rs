@@ -13,13 +13,12 @@ use std::io;
 
 enum Feedback {
     Translated(&'static str, Option<String>),
-    Literal(&'static str),
 }
 
 enum Action {
     Debug(ServerboundDebugSubscriptionRequestPacket),
     Edit(Edit),
-    Disabled(&'static str),
+    Minecart(ServerboundSetCommandMinecartPacket),
     Generate(ServerboundJigsawGeneratePacket),
     Pong,
 }
@@ -43,10 +42,7 @@ impl Action {
             55 => Self::Edit(Edit::CommandBlock(
                 ServerboundSetCommandBlockPacket::decode(body)?,
             )),
-            56 => {
-                ServerboundSetCommandMinecartPacket::decode(body)?;
-                Self::Disabled("Command block minecarts are not enabled with region threading")
-            }
+            56 => Self::Minecart(ServerboundSetCommandMinecartPacket::decode(body)?),
             59 => Self::Edit(Edit::Jigsaw(ServerboundSetJigsawBlockPacket::decode(body)?)),
             60 => Self::Edit(Edit::Structure(ServerboundSetStructureBlockPacket::decode(
                 body,
@@ -77,7 +73,6 @@ impl Player {
         };
         let feedback = match action {
             Action::Pong => None,
-            Action::Disabled(message) => Some(Feedback::Literal(message)),
             Action::Debug(packet) => {
                 self.debug_subscriptions.clear();
                 if session.slot.is_operator() {
@@ -93,7 +88,7 @@ impl Player {
                 }
                 None
             }
-            Action::Edit(_) | Action::Generate(_) => {
+            Action::Edit(_) | Action::Minecart(_) | Action::Generate(_) => {
                 if self.waiting
                     || !self.client_load.ready()
                     || self.watching_credits()
@@ -104,6 +99,13 @@ impl Player {
                     return Ok(());
                 }
                 let update = match action {
+                    Action::Minecart(packet) => {
+                        let mut eye = self.pose.pos;
+                        eye[1] += self.geometry().eye();
+                        session
+                            .world
+                            .edit_command_cart(&session.view, eye, packet)?
+                    }
                     Action::Edit(edit) => session.world.edit_operator_block(&session.view, edit)?,
                     Action::Generate(packet) => {
                         session.world.generate_jigsaw(&session.view, packet)?;
@@ -142,7 +144,6 @@ fn send_feedback(session: &mut Session<'_>, feedback: Feedback) -> io::Result<()
             }
             session.system_message(Tag::Compound(tag))
         }
-        Feedback::Literal(text) => session.message(text),
     }
 }
 

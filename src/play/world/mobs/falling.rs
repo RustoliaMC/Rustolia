@@ -24,8 +24,14 @@ pub(in crate::play) struct Falling {
     pub(super) portal_cooldown: i32,
     pub distance: f64,
     pub hurt: f32,
+    pub(super) hurt_entities: bool,
+    pub(super) hurt_max: i32,
+    pub(super) drop_item: bool,
+    pub(super) cancel_drop: bool,
+    pub(super) tile: Option<Arc<crate::nbt::Compound>>,
 }
 
+#[cfg(test)]
 fn anvil_damage(distance: f64) -> Option<f32> {
     (distance > 1.).then(|| (2. * (distance - 1.)).min(40.) as f32)
 }
@@ -140,10 +146,24 @@ impl Falling {
             if loaded.writing.strong_count() != 0 || !Arc::ptr_eq(&current, &snapshot) {
                 return Ok(false);
             }
-            drop(snapshot);
-            Arc::make_mut(&mut current)
+            let mut staged = (*snapshot).clone();
+            let old = staged
                 .set_block(x, y, z, self.state.clone())
-                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+            if sim
+                .registry
+                .chunk_metadata(&self.state)
+                .is_some_and(|m| m.has_block_entity)
+            {
+                let Some(data) = self.tile_record(&sim.registry) else {
+                    return Ok(false);
+                };
+                if staged.install_template_record(pos, data).is_err() {
+                    return Ok(false);
+                }
+            }
+            *current = Arc::new(staged);
+            old
         };
         sim.dirty.mark(key, loaded);
         loaded.publish(pos, &old, &self.state);
@@ -203,6 +223,11 @@ impl Simulation {
                 pos: [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
                 ..Default::default()
             },
+            cancel_drop: crate::chunk::brush::is_brushable(&state),
+            drop_item: true,
+            tile: None,
+            hurt_entities: hurt > 0.,
+            hurt_max: 40,
             state,
             start: pos,
             ticks: 0,
@@ -292,7 +317,13 @@ impl Simulation {
                             next.push(fall);
                             continue;
                         }
-                    } else if crate::chunk::brush::is_brushable(&fall.state) {
+                    } else if fall.cancel_drop {
+                        if let Some(damage) = fall.damage(&chunk) {
+                            self.falling_hit(chunks, ground, &fall, damage)?;
+                        }
+                        if !crate::chunk::brush::is_brushable(&fall.state) {
+                            continue;
+                        }
                         // BrushableBlock disables placement on landing. Its
                         // break effect uses the center of the falling body.
                         let mut center = fall.pose.pos;
@@ -318,7 +349,7 @@ impl Simulation {
                         continue;
                     } else {
                         if crate::anvil::is_anvil(&fall.state.name().to_string_lossy()) {
-                            if let Some(damage) = anvil_damage(fall.distance) {
+                            if let Some(damage) = fall.damage(&chunk) {
                                 use crate::random::RandomSource;
                                 self.falling_hit(chunks, ground, &fall, damage)?;
                                 let roll = farming::precipitation::with_level_random(|rng| {
@@ -352,7 +383,13 @@ impl Simulation {
                     next.push(fall);
                     continue;
                 }
-                if self.clock.rules().entity_drops {
+                if fall.drop_item
+                    && self.clock.rules().entity_drops
+                    && self
+                        .registry
+                        .id("minecraft:item", &fall.state.name().to_string_lossy())
+                        .is_some()
+                {
                     let item = Item::new(&fall.state.name().to_string_lossy(), 1)?;
                     drops.extend(ground.prepare(
                         chunks,

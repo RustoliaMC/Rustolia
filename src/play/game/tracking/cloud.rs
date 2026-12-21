@@ -33,6 +33,7 @@ impl Data {
         registry: &RegistrySnapshot,
         id: i32,
         previous: Option<Self>,
+        custom: Option<Vec<u8>>,
     ) -> io::Result<Vec<u8>> {
         let mut packet = wire::header(id);
         if self.radius != previous.map_or(3., |old| old.radius) {
@@ -44,7 +45,10 @@ impl Data {
         }
         // Even a white potion creates a new ColorParticleOption, distinct
         // from the default particle in SynchedEntityData.
-        if previous.is_none_or(|old| self.color != old.color) {
+        if let Some(particle) = custom {
+            packet.extend([10, 16]);
+            packet.extend(particle);
+        } else if previous.is_none_or(|old| self.color != old.color) {
             let (kind, payload) = if self.color == CloudSnapshot::DRAGON_BREATH {
                 ("minecraft:dragon_breath", 1f32.to_bits())
             } else {
@@ -96,7 +100,7 @@ impl Seen {
         if self.data != data {
             send(
                 wire::SET_ENTITY_DATA,
-                &data.encode(registry, id, Some(self.data))?,
+                &data.encode(registry, id, Some(self.data), None)?,
             )?;
             self.data = data;
         }
@@ -132,6 +136,7 @@ impl Tracker {
             ),
             player.pose.pos,
             clouds,
+            |cloud| session.world.cloud_particle(cloud),
             |kind, body| session.conn.send(kind, body),
         )
     }
@@ -142,6 +147,7 @@ impl Tracker {
         area: impl Into<world::TrackingView<'a>>,
         position: [f64; 3],
         clouds: &[CloudSnapshot],
+        particle: impl Fn(&CloudSnapshot) -> Option<Vec<u8>>,
         mut send: impl FnMut(u32, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         let view = area.into();
@@ -178,7 +184,7 @@ impl Tracker {
             let kind = registry
                 .id("minecraft:entity_type", "minecraft:area_effect_cloud")
                 .ok_or_else(|| invalid("missing area effect cloud type"))?;
-            let metadata = data.encode(registry, id, None)?;
+            let metadata = data.encode(registry, id, None, particle(cloud))?;
             send(0, &[])?;
             send(wire::ADD_ENTITY, &wire::spawn(id, cloud.uuid, pose, kind))?;
             send(wire::SET_ENTITY_DATA, &metadata)?;
@@ -226,10 +232,17 @@ fn cloud_pairs_once_updates_wait_radius_and_particle_then_leaves_range() -> io::
     let mut poll = |x: f64, clouds: &[CloudSnapshot]| -> io::Result<Vec<(u32, Vec<u8>)>> {
         let mut packets = Vec::new();
         let center = ChunkPos::new((x.floor() as i32) >> 4, 0);
-        tracker.sample(&registry, center, [x, 64., 0.], clouds, |kind, body| {
-            packets.push((kind, body.to_vec()));
-            Ok(())
-        })?;
+        tracker.sample(
+            &registry,
+            center,
+            [x, 64., 0.],
+            clouds,
+            |_| None,
+            |kind, body| {
+                packets.push((kind, body.to_vec()));
+                Ok(())
+            },
+        )?;
         Ok(packets)
     };
     let pair = poll(0., std::slice::from_ref(&cloud))?;

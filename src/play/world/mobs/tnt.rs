@@ -7,7 +7,7 @@ use crate::registry::CollisionBox;
 use farming::blast::{self, BlastSource};
 
 mod ignite;
-mod saved;
+pub(super) mod saved;
 
 pub(in crate::play::world) const ID: &str = "minecraft:tnt";
 const HEIGHT: f64 = 0.98f32 as f64;
@@ -25,6 +25,7 @@ pub(in crate::play::world) struct Primed {
     pub(super) uuid: [u8; 16],
     pub(super) pose: EntityPose,
     pub(super) fuse: i32,
+    pub(super) block: Option<saved::Block>,
     pub(super) radius: f32,
     pub(super) owner: Option<[u8; 16]>,
     pub(super) portal_cooldown: i32,
@@ -171,6 +172,7 @@ impl Simulation {
             },
             ticks: 0,
             fuse,
+            block: None,
             radius: POWER,
             precise: false,
             portal_cooldown: 0,
@@ -181,6 +183,12 @@ impl Simulation {
     pub(in crate::play::world) fn publish_tnt(&self, entities: Vec<Primed>) {
         if entities.is_empty() {
             return;
+        }
+        let mut entities = entities;
+        for t in &mut entities {
+            if let Some(block) = &mut t.block {
+                block.wire_id = block.resolve(&self.registry);
+            }
         }
         let mut all = self.tnt.lock().unwrap();
         for t in entities {
@@ -410,7 +418,7 @@ impl World {
     pub(in crate::play) fn tnt_snapshot(
         &self,
         view: TrackingView<'_>,
-    ) -> Vec<(TntSource, i32, bool)> {
+    ) -> Vec<(TntSource, i32, bool, Option<u32>)> {
         let Some(sim) = self.mobs.get() else {
             return Vec::new();
         };
@@ -421,7 +429,14 @@ impl World {
         view.grid()
             .filter_map(|key| all.get(&key))
             .flatten()
-            .map(|t| (t.source(-1), t.ticks, t.precise))
+            .map(|t| {
+                (
+                    t.source(-1),
+                    t.ticks,
+                    t.precise,
+                    t.block.as_ref().and_then(|b| b.wire_id),
+                )
+            })
             .collect()
     }
 }

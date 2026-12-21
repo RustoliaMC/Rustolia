@@ -9,6 +9,7 @@ use crate::effects::{
     potion_color,
 };
 use crate::thrown::Thrown;
+mod configured;
 mod dragon;
 mod saved;
 
@@ -58,6 +59,7 @@ pub(super) struct Resident {
     pub(super) shooter: Option<[u8; 16]>,
     potion: Option<String>,
     state: Cloud,
+    settings: Option<configured::Settings>,
 }
 pub(super) type Groups = HashMap<ChunkPos, Arc<Vec<Resident>>>;
 
@@ -153,6 +155,9 @@ impl Resident {
         // by the independent region snapshots. Use stable local order.
         let mut targets = players;
         targets.extend(residents);
+        if let Some(settings) = &self.settings {
+            targets.retain(|id| settings.eligible(*id));
+        }
         if sim.cloud_apply_events.is_some()
             && (!targets.is_empty() || sim.cloud_overlap(chunks, live, &source))
         {
@@ -176,8 +181,14 @@ impl Resident {
                 sim.players
                     .dose_cloud(live, id, pulse, shooter, &effects, potion)
             };
-            if applied && self.state.applied(id) == Step::Discard {
-                return Ok(false);
+            if applied {
+                let step = match &mut self.settings {
+                    Some(s) => s.applied(&mut self.state, id),
+                    None => self.state.applied(id),
+                };
+                if step == Step::Discard {
+                    return Ok(false);
+                }
             }
         }
         Ok(true)
@@ -211,6 +222,7 @@ impl Simulation {
             pos: proposal.pos,
             shooter: self.players.shot_player(shot.owner, live),
             potion: bottle.base.clone(),
+            settings: None,
             state: Cloud::lingering(bottle, Bottle::duration_scale(&shot.item)),
         };
         if !live.owns(cloud.chunk()) {
@@ -231,12 +243,13 @@ impl Simulation {
             pos: proposal.pos,
             shooter: Some(mob.uuid),
             potion: None,
+            settings: None,
             state,
         })
     }
 
     pub(super) fn add_cloud(&self, cloud: Resident) -> io::Result<()> {
-        cloud.effects(self)?;
+        cloud.validate_java(self)?;
         if self
             .registry
             .id("minecraft:entity_type", "minecraft:area_effect_cloud")
@@ -275,7 +288,11 @@ impl Simulation {
                 {
                     continue;
                 }
-                let keep = match entity.state.tick() {
+                let step = match &mut entity.settings {
+                    Some(s) => s.tick(&mut entity.state),
+                    None => entity.state.tick(),
+                };
+                let keep = match step {
                     Step::Discard => false,
                     Step::Idle => true,
                     Step::Apply => entity.pulse(self, chunks, live, ground)?,

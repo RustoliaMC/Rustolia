@@ -396,3 +396,20 @@ fn shulker_dye_and_ownerless_projectiles_survive_java_adoption() -> io::Result<(
     }
     Ok(())
 }
+
+#[test]
+fn spawner_minecart_preserves_nested_passengers() -> io::Result<()> {
+    let registry = registry()?;
+    let mut fields = EntityRecord::create(Boat::SPAWNER_CART, [4; 16], EntityPose::default())?;
+    let mut rider = EntityRecord::create("minecraft:armor_stand", [5; 16], EntityPose::default())?;
+    let mut label = EntityRecord::create("minecraft:text_display", [6; 16], EntityPose::default())?;
+    label.insert("text", Tag::String("label".into()));
+    rider.insert("Passengers", Tag::List(vec![Tag::Compound(label)]));
+    fields.insert("Passengers", Tag::List(vec![Tag::Compound(rider)]));
+    let tree = JavaTree::load(&fields, &registry, &[], BuiltinDimension::Overworld)?;
+    assert_eq!(
+        tree.canonical()?.get("Passengers"),
+        fields.get("Passengers")
+    );
+    Ok(())
+}

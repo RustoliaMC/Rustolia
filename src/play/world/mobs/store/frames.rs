@@ -14,9 +14,9 @@ fn record(frame: &Frame, legacy: bool) -> io::Result<Compound> {
     let mut tag = EntityRecord::create(frame.kind(), frame.uuid, frame.pose())?;
     if !legacy {
         tag.insert("block_pos", Tag::IntArray(frame.pos.to_vec()));
-        tag.insert("ItemDropChance", Tag::Float(1_f32.to_bits()));
-        tag.insert("Invisible", Tag::Byte(0));
-        tag.insert("Fixed", Tag::Byte(0));
+        tag.insert("ItemDropChance", Tag::Float(frame.drop_chance().to_bits()));
+        tag.insert("Invisible", Tag::Byte(frame.invisible().into()));
+        tag.insert("Fixed", Tag::Byte(frame.fixed().into()));
     }
     tag.insert("Facing", Tag::Byte(frame.face as i8));
     tag.insert("ItemRotation", Tag::Byte(frame.rotation as i8));
@@ -26,7 +26,6 @@ fn record(frame: &Frame, legacy: bool) -> io::Result<Compound> {
     if let Some(item) = &frame.item {
         tag.insert("Item", item.compound(None));
     }
-    frame.java_nbt.apply(&mut tag);
     Ok(tag)
 }
 
@@ -100,7 +99,7 @@ pub(super) fn read(
             return Err(malformed());
         }
         // Pre-attachment checkpoints store the anchor only on the wrapper.
-        // Require all new fields together and reject unsupported frame flags.
+        // Require all new fields together.
         let legacy = entity.get("block_pos").is_none();
         if frame.stack().is_err() || &record(&frame, legacy)? != entity {
             return Err(malformed());
@@ -111,6 +110,24 @@ pub(super) fn read(
 }
 
 impl Frame {
+    fn setting(&self, key: &str) -> Option<&Tag> {
+        self.java_nbt.original()?.get(key)
+    }
+
+    pub(in crate::play) fn invisible(&self) -> bool {
+        self.setting("Invisible") == Some(&Tag::Byte(1))
+    }
+
+    pub(in crate::play::world::mobs) fn fixed(&self) -> bool {
+        self.setting("Fixed") == Some(&Tag::Byte(1))
+    }
+
+    pub(in crate::play::world::mobs) fn drop_chance(&self) -> f32 {
+        self.setting("ItemDropChance")
+            .and_then(|tag| super::super::summon::number(tag).ok())
+            .unwrap_or(1.) as f32
+    }
+
     fn from_record(
         id: i32,
         entity: &Compound,
@@ -131,6 +148,22 @@ impl Frame {
         if (info.id != KIND && info.id != GLOW) || item.as_ref().is_some_and(|i| i.count != 1) {
             return Err(malformed());
         }
+        let mut flags = Compound::new();
+        for key in ["Invisible", "Fixed"] {
+            if let Some(value) = entity.get(key) {
+                if !matches!(value, Tag::Byte(0 | 1)) {
+                    return Err(malformed());
+                }
+                flags.insert(key, value.clone());
+            }
+        }
+        if let Some(value) = entity.get("ItemDropChance") {
+            let chance = super::super::summon::number(value)?;
+            if !(0.0..=1.0).contains(&chance) {
+                return Err(malformed());
+            }
+            flags.insert("ItemDropChance", Tag::Float((chance as f32).to_bits()));
+        }
         let frame = Frame {
             id,
             uuid: info.uuid,
@@ -145,7 +178,7 @@ impl Frame {
             },
             rotation: rotation as u8,
             checks: None,
-            java_nbt: Default::default(),
+            java_nbt: JavaNbt::retain(&flags, flags.clone(), false),
             item,
         };
         Ok(frame)
@@ -184,6 +217,8 @@ impl Frame {
     }
 
     pub(in crate::play::world::mobs) fn saved_frame(&self) -> io::Result<Compound> {
-        record(self, false)
+        let mut fields = record(self, false)?;
+        self.java_nbt.apply(&mut fields);
+        Ok(fields)
     }
 }

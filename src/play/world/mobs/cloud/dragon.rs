@@ -237,6 +237,7 @@ impl Simulation {
             // The registry potion is only a key for the existing dose and
             // plugin pathways. NBT uses the dragon's actual custom effect.
             potion: Some(kind.potion().to_owned()),
+            settings: None,
             state: Cloud::dragon(kind),
         })
     }

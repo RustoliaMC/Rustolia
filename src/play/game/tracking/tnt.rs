@@ -31,18 +31,18 @@ impl Tracker {
             .world
             .tnt_snapshot(view)
             .into_iter()
-            .filter(|(t, _, _)| range.contains(player.pose.pos, t.pose.pos, view.radius as u8))
-            .map(|(t, age, precise)| (t.id, (t, age, precise)))
+            .filter(|(t, ..)| range.contains(player.pose.pos, t.pose.pos, view.radius as u8))
+            .map(|row| (row.0.id, row))
             .collect();
         for (id, _) in self.known.extract_if(.., |id, (uuid, _, _)| {
-            !self.ready || snapshot.get(id).is_none_or(|(t, _, _)| t.uuid != *uuid)
+            !self.ready || snapshot.get(id).is_none_or(|(t, ..)| t.uuid != *uuid)
         }) {
             session
                 .conn
                 .send(wire::REMOVE_ENTITIES, &wire::remove(id))?;
         }
         self.ready = true;
-        for (id, (t, age, precise)) in snapshot {
+        for (id, (t, age, precise, block)) in snapshot {
             let mut send = |kind, bytes: &[u8]| session.conn.send(kind, bytes);
             let initial = match self.known.entry(id) {
                 Entry::Vacant(slot) => {
@@ -82,10 +82,14 @@ impl Tracker {
                     false
                 }
             };
-            if !initial || t.fuse != 80 {
+            if !initial || t.fuse != 80 || block.is_some() {
                 let mut data = wire::header(id);
                 data.extend([8, 1]); // DATA_FUSE_ID, INT
                 put_varint(&mut data, t.fuse as usize);
+                if initial && let Some(state) = block {
+                    data.extend([9, 14]);
+                    put_varint(&mut data, state as usize);
+                }
                 data.push(0xff);
                 send(wire::SET_ENTITY_DATA, &data)?;
             }

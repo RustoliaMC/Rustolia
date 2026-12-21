@@ -48,6 +48,13 @@ impl Tracker {
                 .get(&id)
                 .is_some_and(|old| old.uuid == display.uuid)
             {
+                let old = &self.seen[&id];
+                if old.pose != display.pose {
+                    session.conn.send(
+                        wire::ENTITY_POSITION_SYNC,
+                        &wire::position(id, display.pose),
+                    )?;
+                }
                 // Live edits to a tracked display update its watchers in place.
                 if self.sent.get(&id) != Some(&data) {
                     if let Some(data) = &data {
@@ -71,6 +78,27 @@ impl Tracker {
             }
             session.conn.send(0, &[])?;
             self.sent.insert(id, data);
+        }
+        // Send links only after both endpoints have spawned for this viewer.
+        for (&id, display) in &current {
+            let riders: Vec<_> = display
+                .passengers
+                .iter()
+                .copied()
+                .filter(|id| current.contains_key(id))
+                .collect();
+            let old: Vec<_> = self
+                .seen
+                .get(&id)
+                .into_iter()
+                .flat_map(|d| d.passengers.iter().copied())
+                .filter(|id| self.seen.contains_key(id))
+                .collect();
+            if riders != old
+                || !riders.is_empty() && self.seen.get(&id).is_none_or(|d| d.uuid != display.uuid)
+            {
+                boats::passengers(session.conn, id, &riders)?;
+            }
         }
         self.seen = current;
         Ok(())

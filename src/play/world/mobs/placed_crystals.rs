@@ -27,6 +27,11 @@ impl Placed {
         self.by_id.values_mut()
     }
 
+    pub(super) fn publish(&mut self, crystal: Crystal) {
+        self.insert(crystal);
+        self.changed = true;
+    }
+
     fn insert(&mut self, crystal: Crystal) {
         self.by_chunk
             .entry(crystal.pose.chunk())
@@ -51,9 +56,37 @@ impl Placed {
     }
 }
 
+pub(super) fn beam(fields: &Compound) -> io::Result<Option<[i32; 3]>> {
+    let coords = match fields
+        .get("beam_target")
+        .or_else(|| fields.get("BeamTarget"))
+    {
+        None => return Ok(None),
+        Some(Tag::IntArray(v)) => v
+            .as_slice()
+            .try_into()
+            .map_err(|_| invalid("invalid crystal beam"))?,
+        Some(Tag::Compound(tag)) => {
+            let axis = |key| match tag.get(key) {
+                Some(&Tag::Int(n)) => Ok(n),
+                _ => Err(invalid("invalid crystal beam axis")),
+            };
+            [axis("X")?, axis("Y")?, axis("Z")?]
+        }
+        _ => return Err(invalid("invalid crystal beam")),
+    };
+    Ok(Some(coords))
+}
+
 fn record(crystal: &Crystal) -> io::Result<Compound> {
     let mut data = EntityRecord::create(ID, crystal.uuid, crystal.pose)?;
-    data.insert("ShowBottom", Tag::Byte(0));
+    data.insert("ShowBottom", Tag::Byte(crystal.showing_base.into()));
+    if crystal.invulnerable {
+        data.insert("Invulnerable", Tag::Byte(1));
+    }
+    if let Some(target) = crystal.beam {
+        data.insert("beam_target", Tag::IntArray(target.to_vec()));
+    }
     data.insert("Paper.GeneratedByDragonFight", Tag::Byte(0));
     Ok(data)
 }
@@ -108,20 +141,16 @@ impl Simulation {
         }
         let mut placed = Placed::default();
         let mut uuids = HashSet::new();
-        let mut cells = HashSet::new();
         for tag in entries {
             let Tag::Compound(fields) = tag else {
                 return Err(invalid("invalid placed crystal"));
             };
             let entity = EntityRecord::read(fields)?;
-            let [x, y, z] = entity.pose.pos;
-            let cell = [x.floor() as i32, y as i32, z.floor() as i32];
-            if x - x.floor() != 0.5
-                || z - z.floor() != 0.5
-                || y.fract() != 0.
-                || !self.dimension.build_range().contains(&cell[1])
+            if !self
+                .dimension
+                .build_range()
+                .contains(&(entity.pose.pos[1].floor() as i32))
                 || !uuids.insert(entity.uuid)
-                || !cells.insert(cell)
                 || entity.uuid[6] >> 4 != 4
                 || entity.uuid[8] >> 6 != 2
             {
@@ -130,13 +159,10 @@ impl Simulation {
             let crystal = Crystal {
                 id: self.allocate()?,
                 uuid: entity.uuid,
-                pose: EntityPose {
-                    pos: entity.pose.pos,
-                    ..Default::default()
-                },
-                showing_base: false,
-                beam: None,
-                invulnerable: false,
+                pose: entity.pose,
+                showing_base: fields.get("ShowBottom") == Some(&Tag::Byte(1)),
+                beam: beam(fields)?,
+                invulnerable: entity.state.invulnerable,
             };
             if record(&crystal)? != *fields {
                 return Err(invalid("noncanonical placed crystal"));

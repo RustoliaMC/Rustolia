@@ -42,7 +42,9 @@ impl Tracker {
         }
         for (&id, frame) in &current {
             let previous = self.seen.get(&id).filter(|old| old.uuid == frame.uuid);
-            if previous.is_some_and(|old| frame.matches(old)) {
+            if previous
+                .is_some_and(|old| frame.matches(old) && frame.invisible() == old.invisible())
+            {
                 continue;
             }
             if previous.is_none() {
@@ -67,6 +69,9 @@ impl Tracker {
             }
             let mut data = wire::header(id);
             let prefix = data.len();
+            if previous.is_some_and(Frame::invisible) != frame.invisible() {
+                data.extend([0, 0, u8::from(frame.invisible()) << 5]);
+            }
             if previous.is_none() {
                 if let Some(name) = &frame.name {
                     data.extend([2, 6, 1]);

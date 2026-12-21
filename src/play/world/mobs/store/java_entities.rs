@@ -96,6 +96,28 @@ fn preserves(original: &Compound, saved: &Compound) -> bool {
     })
 }
 
+fn validate_cart_tree(tag: &Tag, seen: &mut HashSet<Uuid>, depth: usize) -> io::Result<()> {
+    let Tag::List(seats) = tag else {
+        return Err(invalid("invalid spawner cart riders"));
+    };
+    if depth >= 30 {
+        return Err(invalid("spawner cart passenger depth exceeded"));
+    }
+    for seat in seats {
+        let Tag::Compound(fields) = seat else {
+            return Err(invalid("invalid cart passenger"));
+        };
+        let rider = EntityRecord::read(fields)?;
+        if !seen.insert(rider.uuid) || seen.len() > 16_384 {
+            return Err(invalid("invalid cart passenger identities"));
+        }
+        if let Some(children) = fields.get("Passengers") {
+            validate_cart_tree(children, seen, depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
 impl JavaTree {
     pub(in crate::play::world) fn supports(name: &str) -> bool {
         Resident::supports(name)
@@ -123,13 +145,12 @@ impl JavaTree {
             return Err(invalid("unsupported Java entity"));
         }
         let mut base = fields.clone();
-        // A display keeps its Passengers inside the retained record, so
-        // its stack is written back verbatim at the next checkpoint.
-        let display = displays::DisplayKind::from_id(&record.id).is_some();
-        if display {
-            Self::check_display_riders(fields, &record, registry, painting_dimensions, dimension)?;
-        }
-        let seats = if display {
+        // Forced spawner-cart passenger trees may include entity types
+        // without a seat model. Preserve those records as one unit.
+        let seats = if record.id == Boat::SPAWNER_CART {
+            if let Some(seats) = base.get("Passengers") {
+                validate_cart_tree(seats, &mut HashSet::from([record.uuid]), 0)?;
+            }
             None
         } else {
             base.remove("Passengers")
@@ -184,7 +205,8 @@ impl JavaTree {
             Entity::Mob(mob) if mob.kind.camel() => 2,
             Entity::Mob(_) => 1,
             Entity::Boat(boat) => boat.mob_capacity(),
-            Entity::Display(_) | Entity::Resident(_) => 0,
+            Entity::Display(_) => 16_384,
+            Entity::Resident(_) => 0,
             // Java can restore forced riders on an equipment stand or
             // hanging decoration even though there is no boarding action.
             _ => 1,
@@ -202,44 +224,19 @@ impl JavaTree {
                     return Err(invalid("invalid Java passenger"));
                 };
                 let tree = Self::load(&rider, registry, painting_dimensions, dimension)?;
-                if !matches!(&tree.entity, Entity::Mob(mob) if mob.kind != Kind::Shulker && mob.kind != Kind::Wither)
-                    || tree.entity.pose().chunk() != record.pose.chunk()
-                {
+                let supported = match (&entity, &tree.entity) {
+                    (Entity::Display(_), Entity::Display(_)) => true,
+                    (Entity::Display(_), _) => false,
+                    (_, Entity::Mob(mob)) => !matches!(mob.kind, Kind::Shulker | Kind::Wither),
+                    _ => false,
+                };
+                if !supported || tree.entity.pose().chunk() != record.pose.chunk() {
                     return Err(invalid("unsupported Java passenger"));
                 }
                 passengers.push(tree);
             }
         }
         Ok(Self { entity, passengers })
-    }
-
-    /// Display riders must themselves be displays in the same chunk; they
-    /// stay inert inside the mount's retained record.
-    fn check_display_riders(
-        fields: &Compound,
-        record: &EntityRecord,
-        registry: &RegistrySnapshot,
-        painting_dimensions: &[[u8; 2]],
-        dimension: crate::level::BuiltinDimension,
-    ) -> io::Result<()> {
-        let Some(seats) = fields.get("Passengers") else {
-            return Ok(());
-        };
-        let Tag::List(seats) = seats else {
-            return Err(invalid("invalid Java passengers"));
-        };
-        for tag in seats {
-            let Tag::Compound(rider) = tag else {
-                return Err(invalid("invalid Java passenger"));
-            };
-            let tree = Self::load(rider, registry, painting_dimensions, dimension)?;
-            if !matches!(tree.entity, Entity::Display(_))
-                || tree.entity.pose().chunk() != record.pose.chunk()
-            {
-                return Err(invalid("unsupported Java passenger"));
-            }
-        }
-        Ok(())
     }
 
     pub(in crate::play::world) fn canonical(&self) -> io::Result<Compound> {
@@ -277,7 +274,13 @@ impl JavaTree {
                 return Err(invalid("already published Java resident"));
             };
             match resident {
-                Resident::Tnt(_) | Resident::Fall(_) | Resident::Dragon(_) => {}
+                Resident::Tnt(_)
+                | Resident::Fall(_)
+                | Resident::Dragon(_)
+                | Resident::Crystal(_)
+                | Resident::Cloud(_)
+                | Resident::Cushion(_)
+                | Resident::Spawner(_) => {}
                 Resident::Flight(shot, owner)
                     if *owner == [0; 16]
                         && crate::thrown::Kind::command(shot.kind.id()).is_some() => {}
@@ -337,6 +340,13 @@ impl JavaTree {
             passenger.assign_ids(sim)?;
         }
         for (seat, passenger) in self.passengers.iter_mut().enumerate() {
+            if let (Entity::Display(parent), Entity::Display(rider)) =
+                (&mut self.entity, &mut passenger.entity)
+            {
+                parent.passengers.push(rider.id);
+                rider.vehicle = Some(parent.id);
+                continue;
+            }
             let Entity::Mob(rider) = &mut passenger.entity else {
                 unreachable!("validated passenger type")
             };
@@ -417,7 +427,6 @@ impl Simulation {
         for tree in trees.iter_mut() {
             tree.assign_ids(self)?;
         }
-        residents::crystals::install(self, &mut trees)?;
         // Publish mob trees first, including riders, before resolving any
         // projectile's stable shooter UUID to a session-local ID.
         for tree in std::mem::take(&mut *trees) {
@@ -869,7 +878,7 @@ mod tests {
                  Pos:[0.5d,64.0d,0.5d],Motion:[0.0d,0.0d,0.0d],Rotation:[0.0f,0.0f],text:\"rider\"}}]}}"
             );
             let loaded = tree(&snbt, &registry)?;
-            assert!(loaded.passengers.is_empty());
+            assert_eq!(loaded.passengers.len(), 1);
             let saved = loaded.canonical()?;
             let Some(Tag::List(riders)) = saved.get("Passengers") else {
                 panic!("passengers were dropped");

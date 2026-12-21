@@ -182,7 +182,7 @@ impl Falling {
     }
 
     pub(super) fn damage(&self, chunk: &ChunkData) -> Option<f32> {
-        if self.hurt <= 0. || self.distance <= 0. {
+        if !self.hurt_entities || self.hurt <= 0. || self.hurt_max <= 0 || self.distance <= 0. {
             return None;
         }
         let [x, _, z] = self.block_pos();
@@ -202,6 +202,7 @@ impl Falling {
             }
         }
         let blocks = (distance - 1.).ceil() as f32;
-        (blocks >= 0.).then(|| (blocks * self.hurt).floor().min(40.))
+        let damage = (blocks * self.hurt).floor().min(self.hurt_max as f32);
+        (damage > 0.).then_some(damage)
     }
 }

@@ -4,6 +4,55 @@ use super::*;
 use crate::auxiliary::EntityRecord;
 use crate::nbt::{Compound, Tag};
 
+// Portal and tick snapshots copy Primed by value. Keep the uncommon
+// override inline and store the portable palette tag, never a wire ID.
+#[derive(Clone, Copy)]
+pub(in crate::play::world::mobs) struct Block {
+    bytes: [u8; 256],
+    len: u16,
+    pub(super) wire_id: Option<u32>,
+}
+
+impl Block {
+    pub(in crate::play::world::mobs) fn encode(tag: Tag) -> io::Result<Option<Self>> {
+        if tag == Tag::String(ID.into()) {
+            return Ok(None);
+        }
+        match &tag {
+            Tag::Compound(fields) => {
+                BlockState::from_nbt(fields.clone()).map_err(io::Error::other)?;
+            }
+            Tag::String(_) => {}
+            _ => return Err(invalid("invalid TNT block state")),
+        }
+        let data = crate::nbt::write_network(&tag).map_err(io::Error::other)?;
+        let mut bytes = [0; 256];
+        bytes
+            .get_mut(..data.len())
+            .ok_or_else(|| invalid("oversized TNT block state"))?
+            .copy_from_slice(&data);
+        Ok(Some(Self {
+            bytes,
+            len: data.len() as u16,
+            wire_id: None,
+        }))
+    }
+
+    fn tag(&self) -> io::Result<Tag> {
+        crate::nbt::read_network(
+            &self.bytes[..usize::from(self.len)],
+            crate::nbt::Limits::default(),
+        )
+        .map_err(io::Error::other)
+    }
+
+    pub(super) fn resolve(&self, registry: &RegistrySnapshot) -> Option<u32> {
+        displays::block_state(&self.tag().ok()?, registry)
+            .ok()
+            .map(|(_, id)| id)
+    }
+}
+
 impl Primed {
     pub(in crate::play::world::mobs) fn save(&self) -> io::Result<Compound> {
         if self.id <= 0
@@ -22,7 +71,14 @@ impl Primed {
             data.insert("PortalCooldown", Tag::Int(self.portal_cooldown));
         }
         data.insert("fuse", Tag::Short(self.fuse as i16));
-        data.insert("block_state", Tag::String(ID.into()));
+        data.insert(
+            "block_state",
+            self.block
+                .as_ref()
+                .map(Block::tag)
+                .transpose()?
+                .unwrap_or_else(|| Tag::String(ID.into())),
+        );
         if self.radius != POWER {
             data.insert("explosion_power", Tag::Float(self.radius.to_bits()));
         }
@@ -80,6 +136,11 @@ impl Primed {
                 id: allocate()?,
                 uuid: common.uuid,
                 pose: common.pose,
+                block: Block::encode(
+                    data.get("block_state")
+                        .cloned()
+                        .ok_or_else(|| invalid("missing TNT block state"))?,
+                )?,
                 owner,
                 fuse: i32::from(fuse),
                 radius,

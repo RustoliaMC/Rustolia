@@ -15,11 +15,7 @@ impl Cushion {
         if !dimension.build_range().contains(&y)
             || x.unsigned_abs() > 30_000_000
             || z.unsigned_abs() > 30_000_000
-            || self.pose.pos[0] != f64::from(x) + 0.5
-            || self.pose.pos[2] != f64::from(z) + 0.5
             || self.pose.motion != [0.; 3]
-            || self.pose.rotation[1] != 0.
-            || ![0., 90., 180., 270.].contains(&self.pose.rotation[0])
             || self.stack.count != 1
             || Self::color(&self.stack.id).is_none()
         {

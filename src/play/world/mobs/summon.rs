@@ -469,6 +469,17 @@ impl Simulation {
             self.summon_mob(kind, at, &data, Some(uuid))?.save()
         } else {
             match name {
+                "minecraft:falling_block" if data.get("BlockState").is_none() => {
+                    data.insert("BlockState", Tag::String("minecraft:sand".into()));
+                }
+                "minecraft:ominous_item_spawner" => {
+                    if let Some(Tag::Compound(item)) = data.get_mut("item") {
+                        *item = match objects::item(item.clone(), &self.registry)?.compound(None) {
+                            Tag::Compound(fields) => fields,
+                            _ => unreachable!(),
+                        };
+                    }
+                }
                 "minecraft:item_frame" | "minecraft:glow_item_frame" => {
                     hanging_defaults(&mut data, at, "Facing", 3);
                 }
@@ -501,13 +512,9 @@ impl Simulation {
                     return Err(invalid("missing passenger type"));
                 };
                 let rider_pose = pose(at.pos, &mut rider)?;
-                let fields = self.java_summon_record(
-                    &name.to_string_lossy(),
-                    rider_pose,
-                    rider,
-                    depth + 1,
-                    seen,
-                )?;
+                let name = crate::commands::stopwatch_id(&name.to_string_lossy())
+                    .ok_or_else(|| invalid("invalid passenger type"))?;
+                let fields = self.java_summon_record(&name, rider_pose, rider, depth + 1, seen)?;
                 riders.push(Tag::Compound(fields));
             }
             record.insert("Passengers", Tag::List(riders));
@@ -517,15 +524,19 @@ impl Simulation {
         Ok(record)
     }
 
-    fn summon_java_tree(
+    fn summon_tree(
         &self,
         chunks: &Chunks,
-        ground: &ground::Ground,
+        ground: Option<&ground::Ground>,
         name: &str,
         pose: EntityPose,
         fields: Compound,
     ) -> io::Result<i32> {
-        ground.activate_java_entities(self)?;
+        if self.in_place_java {
+            ground
+                .ok_or_else(|| invalid("missing Java entity store"))?
+                .activate_java_entities(self)?;
+        }
         let mut uuids = HashSet::new();
         let fields = self.java_summon_record(name, pose, fields, 0, &mut uuids)?;
         let mut tree = JavaTree::load(
@@ -540,9 +551,19 @@ impl Simulation {
             return Ok(id);
         }
         let _publication = self.rewards.write().unwrap();
+        if name == Cushion::KIND
+            && self.cushions.lock().unwrap().values().any(|c| {
+                let [x, y, z] = c.pose.pos;
+                x.floor() == pose.pos[0].floor()
+                    && z.floor() == pose.pos[2].floor()
+                    && (y - pose.pos[1]).abs() < 0.25
+            })
+        {
+            return Err(invalid("overlapping cushions"));
+        }
         if uuids
             .into_iter()
-            .any(|id| self.reserved(id) || ground.has_identity(id))
+            .any(|id| self.reserved(id) || ground.is_some_and(|g| g.has_identity(id)))
             || tree.frame_slot().is_some_and(|slot| {
                 self.frames
                     .lock()
@@ -565,8 +586,42 @@ impl Simulation {
         pose: EntityPose,
         mut fields: Compound,
     ) -> io::Result<SummonOutcome> {
+        if matches!(
+            name,
+            "minecraft:end_crystal"
+                | "minecraft:area_effect_cloud"
+                | "minecraft:ominous_item_spawner"
+                | Cushion::KIND
+                | "minecraft:item_frame"
+                | "minecraft:glow_item_frame"
+                | "minecraft:falling_block"
+                | tnt::ID
+        ) || displays::DisplayKind::from_id(name).is_some() && fields.get("Passengers").is_some()
+        {
+            return self
+                .summon_tree(chunks, ground, name, pose, fields)
+                .map(SummonOutcome::Spawned);
+        }
         let uuid = identity::take(&mut fields)?;
         let key = pose.chunk();
+        if name == "minecraft:ender_dragon" {
+            let runtime = self
+                .dragon
+                .upgrade()
+                .ok_or_else(|| invalid("missing dragon runtime"))?;
+            let id = self.dragon_id()?;
+            let mut record =
+                EntityRecord::create(name, uuid.map_or_else(identity::fresh, Ok)?, pose)?;
+            for (key, value) in fields.iter() {
+                record.insert(key.clone(), value.clone());
+            }
+            let actor =
+                crate::play::world::dragon::Actor::independent(id, &record, &self.registry, false)?;
+            return self.publish_summon(ground, uuid, None, || {
+                runtime.insert(actor);
+                Ok(SummonOutcome::Spawned(id))
+            });
+        }
         if displays::DisplayKind::from_id(name).is_some() {
             let actor = objects::display(
                 self,
@@ -609,81 +664,6 @@ impl Simulation {
                     .entry(key)
                     .or_default()
                     .push(actor);
-                Ok(SummonOutcome::Spawned(id))
-            });
-        }
-        if name == tnt::ID {
-            let fuse = objects::int(&mut fields, "fuse", 80)?;
-            let radius = fields
-                .remove("explosion_power")
-                .as_ref()
-                .map_or(Ok(f64::from(tnt::POWER)), number)?;
-            if !(1..=i32::from(i16::MAX)).contains(&fuse) || !(0.0..=16.0).contains(&radius) {
-                return Err(invalid("invalid summoned TNT fuse or power"));
-            }
-            let actor = tnt::Primed {
-                id: self.allocate()?,
-                uuid: uuid.map_or_else(identity::fresh, Ok)?,
-                pose,
-                fuse,
-                radius: radius as f32,
-                owner: None,
-                ticks: 0,
-                portal_cooldown: 0,
-                used_portal: false,
-                precise: false,
-            };
-            return self.publish_summon(ground, uuid, None, || {
-                self.publish_tnt(vec![actor]);
-                Ok(SummonOutcome::Spawned(actor.id))
-            });
-        }
-        if name == "minecraft:falling_block" {
-            let state = match fields.remove("BlockState") {
-                None => BlockState::new("minecraft:sand"),
-                Some(Tag::Compound(block)) => {
-                    BlockState::from_nbt(block).map_err(io::Error::other)?
-                }
-                _ => return Err(invalid("invalid summoned falling block state")),
-            };
-            if self
-                .registry
-                .chunk_metadata(&state)
-                .is_none_or(|meta| meta.is_air || meta.has_block_entity)
-            {
-                return Err(invalid("unsupported summoned falling block state"));
-            }
-            let ticks = objects::int(&mut fields, "Time", 0)?;
-            let hurt = fields
-                .remove("FallHurtAmount")
-                .as_ref()
-                .map_or(Ok(2.), number)?;
-            if !(0..=600).contains(&ticks) || !(0.0..=384.0).contains(&hurt) {
-                return Err(invalid("invalid summoned falling block time or damage"));
-            }
-            let actor = Falling {
-                id: self.allocate()?,
-                uuid: uuid.map_or_else(identity::fresh, Ok)?,
-                pose,
-                state,
-                start: pose.pos.map(|n| n.floor() as i32),
-                ticks,
-                precise: false,
-                landing: Default::default(),
-                portal_cooldown: 0,
-                distance: 0.,
-                hurt: if flag(&mut fields, "HurtEntities")? {
-                    hurt as f32
-                } else {
-                    0.
-                },
-            };
-            if !self.in_place_java {
-                actor.save()?;
-            }
-            let id = actor.id;
-            return self.publish_summon(ground, uuid, None, || {
-                self.publish_falls(vec![actor]);
                 Ok(SummonOutcome::Spawned(id))
             });
         }
@@ -842,7 +822,7 @@ impl World {
                 let ground = ground
                     .get()
                     .ok_or_else(|| invalid("missing Java entity store"))?;
-                return sim.summon_java_tree(chunks, ground, &name, pose, data);
+                return sim.summon_tree(chunks, Some(ground), &name, pose, data);
             }
             sim.summon_record(chunks, ground.get(), &name, pose, data)
                 .map(SummonOutcome::command_id)
@@ -876,3 +856,6 @@ impl Simulation {
         self.summon_mob(kind, pose, &fields, uuid)
     }
 }
+
+#[cfg(test)]
+mod tests;

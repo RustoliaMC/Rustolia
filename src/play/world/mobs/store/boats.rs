@@ -140,8 +140,7 @@ impl Boat {
 
 fn save(boat: &Boat) -> io::Result<Compound> {
     if boat.id <= 0
-        || boat.uuid[6] >> 4 != 4
-        || boat.uuid[8] >> 6 != 2
+        || (boat.java_has_ticked.is_none() && (boat.uuid[6] >> 4 != 4 || boat.uuid[8] >> 6 != 2))
         || boat.ticks < 0
         || Boat::saved_kind(boat.kind) != Some(boat.kind)
         || Boat::container_size(boat.kind) != boat.chest.as_ref().map(|s| s.len())
@@ -324,4 +323,68 @@ pub(super) fn read(
         restored.push(boat);
     }
     Ok(restored)
+}
+
+impl super::super::World {
+    pub(in crate::play) fn edit_command_cart(
+        &self,
+        view: &super::super::View,
+        eye: [f64; 3],
+        packet: crate::protocol_game::ServerboundSetCommandMinecartPacket,
+    ) -> io::Result<crate::play::world::OperatorUpdate> {
+        use crate::play::world::OperatorUpdate;
+        if self.staged_copy() || packet.command.encode_utf16().count() > 32767 {
+            return Ok(OperatorUpdate::None);
+        }
+        let Some(target) = self
+            .boat_snapshot(view.center)
+            .into_iter()
+            .find(|b| b.id == packet.entity_id && b.kind == Boat::COMMAND_CART)
+        else {
+            return Ok(OperatorUpdate::None);
+        };
+        let key = target.pose.chunk();
+        if view.chunk(key).is_none() {
+            return Ok(OperatorUpdate::None);
+        }
+        let mobs = self.mobs.clone();
+        let live = self.live.clone();
+        self.call(view.center, move |chunks| {
+            let Some(sim) = mobs.get() else {
+                return Ok(OperatorUpdate::None);
+            };
+            if !live.owns(key)
+                || chunks
+                    .get(&key)
+                    .is_none_or(|c| !sim.gameplay_editable(c) || c.writing.strong_count() != 0)
+            {
+                return Ok(OperatorUpdate::None);
+            }
+            let _publication = sim.rewards.read().unwrap();
+            let mut boats = sim.boats.lock().unwrap();
+            let Some(cart) = boats.get_mut(&key).into_iter().flatten().find(|b| {
+                b.id == target.id
+                    && b.uuid == target.uuid
+                    && b.kind == Boat::COMMAND_CART
+                    && b.pose.chunk() == key
+                    && crate::play::roster::combat::reachable(eye, &b.body(), 8.)
+            }) else {
+                return Ok(OperatorUpdate::None);
+            };
+            // Replacing the command state detaches queued worker completions
+            // from the newly edited command without waiting on the worker.
+            let mut fields = Compound::new();
+            cart.save_command_cart(&mut fields);
+            fields.insert("Command", Tag::String(packet.command.as_str().into()));
+            fields.insert("TrackOutput", Tag::Byte(packet.track_output.into()));
+            if !packet.track_output {
+                fields.remove("LastOutput");
+            }
+            cart.load_command_cart(&mut fields)?;
+            Ok(OperatorUpdate::Message(
+                "advMode.setCommand.success",
+                Some(packet.command),
+            ))
+        })?
+    }
 }

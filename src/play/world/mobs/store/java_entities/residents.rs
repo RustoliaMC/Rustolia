@@ -7,7 +7,6 @@ use crate::play::world::dragon::Actor;
 use crate::player_data::Item;
 use crate::thrown::Thrown;
 
-pub(super) mod crystals;
 mod projectiles;
 
 pub(super) enum Resident {
@@ -150,18 +149,22 @@ impl Resident {
                 Self::Dragon(Box::new(Actor::independent(1, fields, registry, true)?))
             }
             tnt::ID => {
-                let fuse = match fields.get("fuse") {
-                    None => 80,
-                    Some(&Tag::Short(n)) => i32::from(n),
-                    Some(&Tag::Int(n)) => n,
-                    _ => return Err(invalid("invalid Java TNT fuse")),
-                };
-                let radius = match fields.get("explosion_power") {
-                    None => tnt::POWER,
-                    Some(&Tag::Float(bits)) => f32::from_bits(bits),
-                    _ => return Err(invalid("invalid Java TNT power")),
-                };
+                let fuse = displays::integer(fields, "fuse", 80)?;
+                let radius = fields
+                    .get("explosion_power")
+                    .map(summon::number)
+                    .transpose()?
+                    .unwrap_or(f64::from(tnt::POWER)) as f32;
+                let block = fields
+                    .get("block_state")
+                    .map(|tag| {
+                        let (state, _) = displays::block_state(tag, registry)?;
+                        tnt::saved::Block::encode(state.into_tag())
+                    })
+                    .transpose()?
+                    .flatten();
                 Self::Tnt(tnt::Primed {
+                    block,
                     id: 1,
                     uuid,
                     pose: EntityPose {
@@ -178,36 +181,21 @@ impl Resident {
                 })
             }
             "minecraft:falling_block" => {
-                let state = match fields.get("BlockState") {
-                    Some(Tag::String(name)) => BlockState::new(name.clone()),
-                    Some(Tag::Compound(state)) => {
-                        BlockState::from_nbt(state.clone()).map_err(io::Error::other)?
-                    }
-                    _ => return Err(invalid("missing Java falling block state")),
-                };
-                let ticks = match fields.get("Time") {
-                    Some(&Tag::Int(n)) => n,
-                    None => record.ticks_lived,
-                    _ => return Err(invalid("invalid Java falling block time")),
-                };
-                let hurt = if flag(fields, "HurtEntities", false)? {
-                    match fields.get("FallHurtAmount") {
-                        Some(&Tag::Float(n)) => f32::from_bits(n),
-                        None => 2.,
-                        _ => return Err(invalid("invalid Java falling block damage")),
-                    }
-                } else {
-                    0.
-                };
+                let (state, _) = displays::block_state(
+                    fields
+                        .get("BlockState")
+                        .ok_or_else(|| invalid("missing falling state"))?,
+                    registry,
+                )?;
+                let ticks = displays::integer(fields, "Time", record.ticks_lived)?;
                 if !(0..=600).contains(&ticks)
-                    || !(0.0..=384.).contains(&hurt)
                     || registry
                         .chunk_metadata(&state)
-                        .is_none_or(|meta| meta.is_air || meta.has_block_entity)
+                        .is_none_or(|meta| meta.is_air)
                 {
                     return Err(invalid("unsupported Java falling block"));
                 }
-                Self::Fall(Falling {
+                let mut fall = Falling {
                     id: 1,
                     uuid,
                     pose: EntityPose {
@@ -221,17 +209,18 @@ impl Resident {
                     landing: Default::default(),
                     portal_cooldown: record.state.portal_cooldown,
                     distance: record.state.fall_distance,
-                    hurt,
-                })
+                    hurt: 0.,
+                    hurt_entities: false,
+                    hurt_max: 40,
+                    drop_item: true,
+                    cancel_drop: false,
+                    tile: None,
+                };
+                fall.configure(fields)?;
+                Self::Fall(fall)
             }
             "minecraft:area_effect_cloud" => {
-                let mut cloud = Compound::new();
-                crate::effects::cloud::Cloud::default().save(&mut cloud)?;
-                for (key, value) in fields.iter() {
-                    if cloud.get_utf16(key.as_utf16()).is_some() || *key == "custom_particle" {
-                        cloud.insert(key.clone(), value.clone());
-                    }
-                }
+                let mut cloud = fields.clone();
                 if let Some(Tag::Compound(contents)) = fields.get("potion_contents") {
                     let mut potion = Compound::new();
                     copy(
@@ -241,24 +230,13 @@ impl Resident {
                     );
                     cloud.insert("potion_contents", Tag::Compound(potion));
                 }
-                Self::Cloud(cloud::Resident::from_java(
-                    1,
-                    &cloud,
-                    record,
-                    reference(fields, "Owner")?,
-                )?)
+                let actor =
+                    cloud::Resident::from_java(1, &cloud, record, reference(fields, "Owner")?)?;
+                actor.validate_particle(registry)?;
+                Self::Cloud(actor)
             }
             "minecraft:end_crystal" => {
-                let beam = match fields.get("beam_target") {
-                    Some(Tag::IntArray(coords)) => Some(
-                        coords
-                            .as_slice()
-                            .try_into()
-                            .map_err(|_| invalid("invalid Java crystal beam"))?,
-                    ),
-                    None => None,
-                    _ => return Err(invalid("invalid Java crystal beam")),
-                };
+                let beam = placed_crystals::beam(fields)?;
                 Self::Crystal(Crystal {
                     id: 1,
                     uuid,
@@ -309,7 +287,8 @@ impl Resident {
             }
             "minecraft:ominous_item_spawner" => {
                 data.remove("PortalCooldown");
-                copy(fields, &mut data, &["spawn_item_after_ticks"]);
+                let delay = displays::integer(fields, "spawn_item_after_ticks", 60)?;
+                data.insert("spawn_item_after_ticks", Tag::Long(i64::from(delay)));
                 data.insert("item", stack(fields, "item", "minecraft:air")?);
                 let mut actor =
                     ominous::Spawner::read_all(Some(&one(data)), &mut seen, &mut allocate)?
@@ -320,6 +299,11 @@ impl Resident {
             }
             Cushion::KIND => {
                 let mut data = EntityRecord::create(Cushion::KIND, uuid, pose)?;
+                data.insert(
+                    "block_pos",
+                    Tag::IntArray(pose.pos.map(|v| v.floor() as i32).to_vec()),
+                );
+                data.insert("color", Tag::String("white".into()));
                 copy(fields, &mut data, &["block_pos", "color"]);
                 if matches!(fields.get("CustomName"), Some(Tag::String(_))) {
                     copy(fields, &mut data, &["CustomName"]);
@@ -422,7 +406,7 @@ impl Resident {
                 Arc::make_mut(sim.clouds.lock().unwrap().entry(key).or_default()).push(v)
             }
             Self::Dragon(actor) => sim.dragon.upgrade().expect("live world").insert(*actor),
-            Self::Crystal(_) => {} // Installed as a batch before publication.
+            Self::Crystal(v) => sim.placed_crystals.lock().unwrap().publish(v),
             Self::Spawner(v) => sim.ominous.lock().unwrap().insert(id, key, v),
             Self::Cushion(v) => sim.cushions.lock().unwrap().insert(id, key, v),
             Self::Fang(v) => sim.fangs.lock().unwrap().insert(id, key, v),

@@ -33,6 +33,10 @@ impl Resident {
                 ),
             );
         }
+        if let Some(settings) = &self.settings {
+            settings.save(self, &mut fields);
+            return Ok(fields);
+        }
         if self.state.custom.is_some() {
             if self.shooter.is_none() || self.potion.is_some() || self.state.breath.is_some() {
                 return Err(invalid("invalid creeper cloud source"));
@@ -83,7 +87,12 @@ impl Resident {
         entity: &EntityRecord,
         shooter: Option<[u8; 16]>,
     ) -> io::Result<Self> {
-        let state = Cloud::load(fields)?;
+        let Ok(state) = Cloud::load(fields) else {
+            return Self::configured(id, fields, entity, shooter);
+        };
+        if shooter.is_none() && (state.breath.is_some() || state.custom.is_some()) {
+            return Self::configured(id, fields, entity, shooter);
+        }
         let potion = match (state.breath, fields.get("potion_contents")) {
             (Some(breath), _) => Some(breath.potion().to_owned()),
             (None, Some(_)) if state.custom.is_some() => None,
@@ -104,11 +113,23 @@ impl Resident {
             pos: entity.pose.pos,
             shooter,
             potion,
+            settings: None,
             state,
         })
     }
 
+    pub(in crate::play::world::mobs) fn validate_particle(
+        &self,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if let Some(settings) = &self.settings {
+            settings.particle(registry)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::play::world::mobs) fn validate_java(&self, sim: &Simulation) -> io::Result<()> {
+        self.validate_particle(&sim.registry)?;
         self.effects(sim).map(|_| ())
     }
 }
@@ -125,6 +146,7 @@ fn cloud_checkpoint_restores_owner_contents_and_shape_without_runtime_targets() 
         pos: [-0.125, 64., 12.125],
         shooter: Some([7; 16]),
         potion: Some("minecraft:swiftness".into()),
+        settings: None,
         state: Cloud::default(),
     };
     for _ in 0..10 {

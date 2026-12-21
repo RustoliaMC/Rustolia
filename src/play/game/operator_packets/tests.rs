@@ -423,8 +423,6 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
     let len = data.get_ref().len() as u64;
     let mut receiver = Connection::new(std::io::Cursor::new(data.into_inner()));
     let expected_messages = [
-        "Command block minecarts are not enabled with region threading",
-        "Command block minecarts are not enabled with region threading",
         "structure_block.size_success",
         "structure_block.save_success",
         "structure_block.load_prepare",
@@ -642,7 +640,11 @@ fn jigsaw_templates(root: &std::path::Path) -> io::Result<()> {
 fn operator_jigsaw_owner_generates_rotated_pieces_and_reopens_anvil() -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let settings = PlaySettings::default();
-    let (world, executor) = World::configured(dir.path(), &settings)?;
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    // Jigsaw staging resolves rotated block states against the chunk registry.
+    world.registry = Some(Arc::new(RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?));
     let center = world.spawn().chunk();
     let (mut view, _) = world.watch(center)?;
     let (observer, _) = world.watch(center)?;
@@ -882,5 +884,25 @@ fn operator_protocol_generation_and_structure_entity_round_trip() -> io::Result<
     assert_eq!(copy.pose.rotation, [60., 0.]);
     assert!(copy.no_ai && copy.no_gravity);
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn command_minecart_packet_requires_a_creative_operator() -> io::Result<()> {
+    let mut packet = vec![42];
+    put_string(&mut packet, "say hello");
+    packet.push(0);
+    let Some(super::Action::Minecart(request)) = super::Action::decode(56, &packet)? else {
+        panic!("missing editor packet")
+    };
+    assert_eq!(request.entity_id, 42);
+    assert_eq!(request.command, "say hello");
+    assert!(!request.track_output);
+    for mode in [GameMode::Survival, GameMode::Adventure, GameMode::Spectator] {
+        assert!(!super::can_edit(mode, Some(4)));
+    }
+    assert!(!super::can_edit(GameMode::Creative, None));
+    assert!(!super::can_edit(GameMode::Creative, Some(1)));
+    assert!(super::can_edit(GameMode::Creative, Some(2)));
     Ok(())
 }
