@@ -590,106 +590,101 @@ fn every_component_codec_dispatches() {
     assert!(Keys::from_json(&invalid, &NbtValues).is_err());
 }
 
+use crate::{
+    environment_attributes::{AttributeValue, EnvironmentAttribute},
+    predicates::{
+        damage::DamageSourceView,
+        entity::{EntityContext, EntityView},
+        world::{BlockEntityView, PropertyDomain, StateKind, WorldView},
+    },
+    registry::BlockState,
+    triggers::loot::{LootCondition, LootContext, LootRuntime},
+};
+
+struct PredicateLevel {
+    air: BlockState,
+    predicate: EffectRequirements,
+}
+
+impl WorldView for PredicateLevel {
+    fn advancement_dimension(&self) -> &str {
+        "minecraft:overworld"
+    }
+    fn is_loaded(&self, _: BlockPos) -> bool {
+        true
+    }
+    fn block_state(&self, _: BlockPos) -> &BlockState {
+        &self.air
+    }
+    fn fluid_state(&self, _: BlockPos) -> &BlockState {
+        &self.air
+    }
+    fn block_entity(&self, _: BlockPos) -> Option<&dyn BlockEntityView> {
+        None
+    }
+    fn biome(&self, _: BlockPos) -> &str {
+        "minecraft:plains"
+    }
+    fn has_structure_piece(
+        &self,
+        _: BlockPos,
+        _: &crate::components::predicates::HolderSet,
+    ) -> bool {
+        false
+    }
+    fn is_smokey(&self, _: BlockPos) -> bool {
+        false
+    }
+    fn raw_brightness(&self, _: BlockPos) -> i32 {
+        15
+    }
+    fn can_see_sky(&self, _: BlockPos) -> bool {
+        true
+    }
+    fn property_domain(&self, _: StateKind, _: &BlockState, _: &str) -> Option<PropertyDomain<'_>> {
+        None
+    }
+}
+
+impl LootRuntime for PredicateLevel {
+    fn condition(&self, _: &str) -> Option<&LootCondition> {
+        None
+    }
+    fn condition_tag(&self, _: &str) -> Option<&[String]> {
+        None
+    }
+    fn next_float(&self) -> f32 {
+        0.25
+    }
+    fn weather(&self) -> (bool, bool) {
+        (true, true)
+    }
+    fn clock_ticks(&self, _: &str) -> Option<i64> {
+        None
+    }
+    fn score(&self, _: &dyn EntityView, _: &str) -> Option<i32> {
+        None
+    }
+    fn attribute(&self, _: &EnvironmentAttribute, _: &LootContext<'_>) -> AttributeValue {
+        unreachable!()
+    }
+    fn int_provider(&self, _: &Value, _: &LootContext<'_>) -> Option<i32> {
+        None
+    }
+    fn float_provider(&self, _: &Value, _: &LootContext<'_>) -> Option<f32> {
+        None
+    }
+}
+
+impl EnchantmentLootRuntime for PredicateLevel {
+    fn enchantment_requirement(&self, id: &str) -> Option<&EffectRequirements> {
+        (id == "minecraft:check").then_some(&self.predicate)
+    }
+}
+
 #[test]
 fn conditional_effects_use_enchantment_context() {
-    use crate::{
-        environment_attributes::{AttributeValue, EnvironmentAttribute},
-        predicates::{
-            damage::DamageSourceView,
-            entity::{EntityContext, EntityView},
-            world::{BlockEntityView, PropertyDomain, StateKind, WorldView},
-        },
-        registry::BlockState,
-        triggers::loot::{LootCondition, LootContext, LootRuntime},
-    };
-
-    struct Level {
-        air: BlockState,
-        predicate: EffectRequirements,
-    }
-
-    impl WorldView for Level {
-        fn advancement_dimension(&self) -> &str {
-            "minecraft:overworld"
-        }
-        fn is_loaded(&self, _: BlockPos) -> bool {
-            true
-        }
-        fn block_state(&self, _: BlockPos) -> &BlockState {
-            &self.air
-        }
-        fn fluid_state(&self, _: BlockPos) -> &BlockState {
-            &self.air
-        }
-        fn block_entity(&self, _: BlockPos) -> Option<&dyn BlockEntityView> {
-            None
-        }
-        fn biome(&self, _: BlockPos) -> &str {
-            "minecraft:plains"
-        }
-        fn has_structure_piece(
-            &self,
-            _: BlockPos,
-            _: &crate::components::predicates::HolderSet,
-        ) -> bool {
-            false
-        }
-        fn is_smokey(&self, _: BlockPos) -> bool {
-            false
-        }
-        fn raw_brightness(&self, _: BlockPos) -> i32 {
-            15
-        }
-        fn can_see_sky(&self, _: BlockPos) -> bool {
-            true
-        }
-        fn property_domain(
-            &self,
-            _: StateKind,
-            _: &BlockState,
-            _: &str,
-        ) -> Option<PropertyDomain<'_>> {
-            None
-        }
-    }
-
-    impl LootRuntime for Level {
-        fn condition(&self, _: &str) -> Option<&LootCondition> {
-            None
-        }
-        fn condition_tag(&self, _: &str) -> Option<&[String]> {
-            None
-        }
-        fn next_float(&self) -> f32 {
-            0.25
-        }
-        fn weather(&self) -> (bool, bool) {
-            (true, true)
-        }
-        fn clock_ticks(&self, _: &str) -> Option<i64> {
-            None
-        }
-        fn score(&self, _: &dyn EntityView, _: &str) -> Option<i32> {
-            None
-        }
-        fn attribute(&self, _: &EnvironmentAttribute, _: &LootContext<'_>) -> AttributeValue {
-            unreachable!()
-        }
-        fn int_provider(&self, _: &Value, _: &LootContext<'_>) -> Option<i32> {
-            None
-        }
-        fn float_provider(&self, _: &Value, _: &LootContext<'_>) -> Option<f32> {
-            None
-        }
-    }
-
-    impl EnchantmentLootRuntime for Level {
-        fn enchantment_requirement(&self, id: &str) -> Option<&EffectRequirements> {
-            (id == "minecraft:check").then_some(&self.predicate)
-        }
-    }
-
-    let level = Level {
+    let level = PredicateLevel {
         air: BlockState {
             name: "minecraft:air".into(),
             properties: vec![],
@@ -740,4 +735,167 @@ fn conditional_effects_use_enchantment_context() {
     context.active = Some(false);
     context.damage.as_mut().unwrap().is_direct = false;
     assert!(!requirements.matches(&context));
+}
+
+#[test]
+fn datapack_enchantment_effect_components_evaluate_from_active_snapshot() -> std::io::Result<()> {
+    use crate::{
+        datapack::{DataPackOverlay, tests::write_pack},
+        registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
+    };
+    use EnchantmentEffectComponents as Components;
+
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+    let world = tempfile::tempdir()?;
+    let add = |value| json!([{"effect":{"type":"minecraft:add","value":value}}]);
+    let definition = json!({
+        "description":{"text":"Pack effects"},
+        "supported_items":"minecraft:diamond_sword",
+        "weight":7,"max_level":2,"anvil_cost":4,
+        "min_cost":{"base":1,"per_level_above_first":2},
+        "max_cost":{"base":30,"per_level_above_first":2},
+        "slots":["mainhand"],
+        "effects":{
+            "minecraft:damage":add(json!({"type":"linear","base":1.5,"per_level_above_first":2.5})),
+            "minecraft:damage_protection":add(json!(2)),
+            "minecraft:armor_effectiveness":add(json!(-0.5)),
+            "minecraft:knockback":add(json!(1)),
+            "minecraft:item_damage":add(json!(-1)),
+            "minecraft:block_experience":add(json!(3)),
+            "minecraft:mob_experience":add(json!(4)),
+            "minecraft:tick":[{"effect":{"type":"apply_exhaustion","amount":2}}],
+            "minecraft:post_attack":[{"enchanted":"attacker","affected":"victim","effect":{"type":"apply_exhaustion","amount":2}}],
+            "minecraft:attributes":[{"id":"example:boost","attribute":"minecraft:attack_damage","amount":1.5,"operation":"add_value"}],
+            "minecraft:prevent_equipment_drop":{},
+            "minecraft:prevent_armor_change":{},
+        }
+    });
+    write_pack(
+        world.path(),
+        "effects",
+        None,
+        &[("example/enchantment/effects.json", &definition.to_string())],
+    )?;
+    let pack = DataPackOverlay::discover(world.path(), &[], &[])?;
+    pack.ensure_atomic()?;
+    let registry = registry.with_datapacks(&pack.overlay)?;
+    let definitions = registry.enchantment_definitions()?;
+    assert!(definitions.get(Enchantments::SHARPNESS).is_some());
+    let custom = definitions.get("example:effects").unwrap();
+    assert_eq!(custom.definition.anvil_cost, 4);
+    assert_eq!(custom.max_cost(2), 32);
+    assert_eq!(custom.description.get_string(), "Pack effects");
+    for key in [
+        Components::PREVENT_EQUIPMENT_DROP,
+        Components::PREVENT_ARMOR_CHANGE,
+    ] {
+        assert!(matches!(
+            custom.effects.get(key),
+            Some(EffectComponent::Unit)
+        ));
+    }
+
+    let level = PredicateLevel {
+        air: BlockState {
+            name: "minecraft:air".into(),
+            properties: vec![],
+        },
+        predicate: EffectRequirements::from_json(
+            &json!({"type":"random_chance","chance":1}),
+            &NbtValues,
+        )?,
+    };
+    let context = || EnchantmentLootContext {
+        loot: LootContext {
+            context: EntityContext {
+                world: &level,
+                components: &EmptyContext,
+                origin: Some([0.; 3]),
+            },
+            entity: None,
+            block: None,
+            block_entity: None,
+            tool: None,
+        },
+        runtime: &level,
+        level: 2,
+        damage: None,
+        active: None,
+    };
+    let mut item = Item::new("minecraft:diamond_sword", 1)?;
+    item.set_enchantment("example:effects", 2, &registry)?;
+    let levels = ItemEnchantments::for_crafting(&item, item.components())?;
+    let mut random = LegacyRandomSource::new(9);
+    for (component, expected) in [
+        (Components::DAMAGE, 14.),
+        (Components::DAMAGE_PROTECTION, 12.),
+        (Components::ARMOR_EFFECTIVENESS, 9.5),
+        (Components::KNOCKBACK, 11.),
+        (Components::ITEM_DAMAGE, 9.),
+        (Components::BLOCK_EXPERIENCE, 13.),
+        (Components::MOB_EXPERIENCE, 14.),
+    ] {
+        assert_eq!(
+            EnchantmentHelper::modify_value(
+                &levels,
+                Some(EquipmentSlot::Mainhand),
+                &definitions,
+                component,
+                context(),
+                &mut random,
+                10.,
+            ),
+            expected
+        );
+    }
+    assert_eq!(
+        EnchantmentHelper::modify_value(
+            &levels,
+            Some(EquipmentSlot::Offhand),
+            &definitions,
+            Components::DAMAGE,
+            context(),
+            &mut random,
+            10.,
+        ),
+        10.
+    );
+    let mut amounts = Vec::new();
+    EnchantmentHelper::for_each_modifier(
+        &levels,
+        &definitions,
+        Ok(EquipmentSlot::Mainhand),
+        |modifier| amounts.push(modifier.amount),
+    );
+    assert_eq!(amounts, [1.5]);
+    let mut active = EnchantedItemInUse {
+        item: &mut item,
+        slot: Some(EquipmentSlot::Mainhand),
+        owner: Some(1),
+        on_break: &mut |_| {},
+    };
+    let mut effects = TestWorld {
+        random: LegacyRandomSource::new(1),
+        world_random: LegacyRandomSource::new(2),
+        actions: Vec::new(),
+        blocks: Vec::new(),
+        attributes: Vec::new(),
+    };
+    custom.apply_entity_effects(
+        Components::TICK,
+        &context(),
+        &mut active,
+        1,
+        Vec3::ZERO,
+        &mut effects,
+    );
+    custom.post_attack(
+        EnchantmentTarget::Attacker,
+        &context(),
+        &mut active,
+        |_| Some(2),
+        &mut effects,
+    );
+    assert_eq!(effects.actions, ["exhaustion", "exhaustion"]);
+    Ok(())
 }

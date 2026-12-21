@@ -84,11 +84,44 @@ pub trait ConditionUserBuilder: Sized {
 impl Condition {
     pub fn from_json(value: &Value, codecs: &impl ComponentValueCodec) -> io::Result<Self> {
         let registry = "minecraft:predicate";
-        let kind = if value.is_string() {
+        let kind = if let Some(terms) = value.as_array() {
+            Kind::Composite(CompositeLootItemCondition {
+                all: true,
+                terms: RegistrySet::Direct(
+                    terms
+                        .iter()
+                        .map(|term| Self::from_json(term, codecs))
+                        .collect::<io::Result<_>>()?,
+                ),
+            })
+        } else if value.is_string() {
             Kind::Reference(holder(value, registry, codecs)?)
         } else {
+            let legacy;
+            let value = if value.get("type").is_none()
+                && value.get("condition").is_some_and(Value::is_string)
+            {
+                let mut fields = value
+                    .as_object()
+                    .expect("condition field requires an object")
+                    .clone();
+                let kind = fields.remove("condition").expect("condition field exists");
+                fields.insert("type".into(), kind);
+                legacy = Value::Object(fields);
+                &legacy
+            } else {
+                value
+            };
             let fields = Fields::new(value)?;
             match fields.kind()?.as_str() {
+                "minecraft:reference" => {
+                    Kind::Reference(holder(fields.required("name")?, registry, codecs)?)
+                }
+                "minecraft:value_check" => {
+                    let mut normalized = value.clone();
+                    normalized["type"] = json!("minecraft:int_value_check");
+                    Kind::Shared(LootItemCondition::from_json(&normalized, codecs)?)
+                }
                 "minecraft:inverted" => {
                     Kind::Inverted(Box::new(Self::from_json(fields.required("term")?, codecs)?))
                 }
@@ -249,7 +282,7 @@ impl Condition {
         }
     }
 
-    fn reference<R: RandomSource>(
+    pub(crate) fn reference<R: RandomSource>(
         id: &str,
         evaluation: &mut Evaluation<'_, R, LootParams<'_>>,
     ) -> bool {
@@ -257,8 +290,12 @@ impl Condition {
         let Some(condition) = params.registry.predicates.get(id) else {
             return false;
         };
-        if !params.active_predicates.borrow_mut().insert(id.to_owned()) {
-            return false;
+        {
+            let mut active = params.active_predicates.borrow_mut();
+            // Bound long chains as well as repeated references.
+            if active.len() >= 128 || !active.insert(id.to_owned()) {
+                return false;
+            }
         }
         struct Guard<'a, 'p>(&'a LootParams<'p>, &'a str);
         impl Drop for Guard<'_, '_> {
@@ -435,6 +472,32 @@ impl Validatable for Condition {
             }
         }
     }
+}
+
+#[test]
+fn predicate_codec_loads_arrays_and_legacy_condition_names() -> io::Result<()> {
+    let condition = Condition::from_json(
+        &json!([
+            {"condition":"minecraft:reference","name":"example:condition"},
+            {"type":"minecraft:value_check","value":4,"test":{"min":3}},
+            {"type":"minecraft:inverted","term":{"type":"minecraft:random_chance","chance":0}},
+        ]),
+        &NbtValues,
+    )?;
+    let Kind::Composite(composite) = condition.kind else {
+        panic!("expected all_of");
+    };
+    let RegistrySet::Direct(terms) = composite.terms else {
+        panic!("expected inline terms");
+    };
+    assert!(composite.all);
+    assert!(matches!(&terms[0].kind, Kind::Reference(id) if id == "example:condition"));
+    assert!(matches!(
+        terms[1].kind,
+        Kind::Shared(LootItemCondition::IntValue(_, _))
+    ));
+    assert!(matches!(terms[2].kind, Kind::Inverted(_)));
+    Ok(())
 }
 
 fn validate_numbers(condition: &LootItemCondition, ctx: &mut ValidationContext<'_>) {

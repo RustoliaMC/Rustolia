@@ -498,6 +498,106 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn directory_and_archive_predicates_follow_pack_order_and_reload() -> io::Result<()> {
+        let world = tempfile::tempdir()?;
+        let single = r#"{"type":"minecraft:random_chance","chance":1}"#;
+        let array = r#"[{"condition":"minecraft:random_chance","chance":0}]"#;
+        write_pack(
+            world.path(),
+            "directory",
+            None,
+            &[("example/predicate/nested/check.json", single)],
+        )?;
+        let archive = world.path().join("datapacks/predicates.zip");
+        write_predicate_zip(&archive, [
+            ("pack.mcmeta", br#"{"pack":{"description":"Predicates","min_format":[121,0],"max_format":[121,1]}}"#.as_slice()),
+            ("data/example/predicate/nested/check.json", array.as_bytes()),
+        ]);
+        let order = [
+            "vanilla".into(),
+            "file/directory".into(),
+            "file/predicates.zip".into(),
+        ];
+        let first = DataPackOverlay::discover(world.path(), &order, &[])?;
+        first.ensure_atomic()?;
+        assert_eq!(
+            first.overlay.predicate_json("example:nested/check"),
+            Some(&serde_json::from_str(array)?)
+        );
+        let second = DataPackOverlay::discover(world.path(), &order[..2], &order[2..])?;
+        second.ensure_atomic()?;
+        assert_eq!(
+            second.overlay.predicate_json("example:nested/check"),
+            Some(&serde_json::from_str(single)?)
+        );
+        assert!(
+            first
+                .overlay
+                .predicate_json("example:nested/check")
+                .unwrap()
+                .is_array()
+        );
+
+        let reversed = [order[0].clone(), order[2].clone(), order[1].clone()];
+        let reversed = DataPackOverlay::discover(world.path(), &reversed, &[])?;
+        reversed.ensure_atomic()?;
+        assert_eq!(
+            reversed
+                .overlay
+                .predicate_json("example:nested/check")
+                .unwrap()["chance"],
+            1
+        );
+        Ok(())
+    }
+
+    fn write_predicate_zip<'a>(
+        path: &Path,
+        entries: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) {
+        fn words(buffer: &mut Vec<u8>, words: &[u16]) {
+            for word in words {
+                buffer.extend(word.to_le_bytes());
+            }
+        }
+        fn dwords(buffer: &mut Vec<u8>, words: &[u32]) {
+            for word in words {
+                buffer.extend(word.to_le_bytes());
+            }
+        }
+        let mut file = Vec::new();
+        let mut central = Vec::new();
+        let mut count = 0;
+        for (name, bytes) in entries {
+            count += 1;
+            let offset = file.len() as u32;
+            let mut crc = flate2::Crc::new();
+            crc.update(bytes);
+            let sizes = [crc.sum(), bytes.len() as u32, bytes.len() as u32];
+            let name_length = name.len() as u16;
+            dwords(&mut file, &[0x0403_4b50]);
+            words(&mut file, &[20, 0, 0, 0, 0]);
+            dwords(&mut file, &sizes);
+            words(&mut file, &[name_length, 0]);
+            file.extend(name.as_bytes());
+            file.extend(bytes);
+            dwords(&mut central, &[0x0201_4b50]);
+            words(&mut central, &[20, 20, 0, 0, 0, 0]);
+            dwords(&mut central, &sizes);
+            words(&mut central, &[name_length, 0, 0, 0, 0]);
+            dwords(&mut central, &[0, offset]);
+            central.extend(name.as_bytes());
+        }
+        let directory = [central.len() as u32, file.len() as u32];
+        file.extend(central);
+        dwords(&mut file, &[0x0605_4b50]);
+        words(&mut file, &[0, 0, count, count]);
+        dwords(&mut file, &directory);
+        words(&mut file, &[0]);
+        fs::write(path, file).unwrap();
+    }
+
+    #[test]
     fn bounded_reads_probe_one_byte_beyond_the_limit() {
         assert_eq!(read_bounded(&b"abc"[..], 3).unwrap(), b"abc");
         assert!(read_bounded(&b"abcd"[..], 3).is_err());

@@ -154,6 +154,7 @@ impl Enchanting {
             inputs,
             rules,
             shelves,
+            loaded_enchantments: registry.enchantment_packet().map(<[u8]>::to_vec),
         })
     }
 }

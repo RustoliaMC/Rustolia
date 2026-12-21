@@ -50,6 +50,31 @@ fn full_name(id: &str, level: i32, vanilla_max: i32) -> Arg {
     Arg(Tag::Compound(description), text)
 }
 
+fn registered_name(
+    enchantment: &crate::enchantment_system::Enchantment,
+    id: &str,
+    level: i32,
+    curse: bool,
+) -> Result<Arg, Error> {
+    let name = enchantment.full_name(level, curse);
+    let text = match (
+        &enchantment.description.contents,
+        id.strip_prefix("minecraft:"),
+    ) {
+        (crate::chat::ComponentContents::Translatable(description), Some(path))
+            if description.key.strip_prefix("enchantment.minecraft.") == Some(path)
+                && description.args.is_empty()
+                && description.fallback.is_none()
+                && enchantment.description.siblings.is_empty() =>
+        {
+            full_name(id, level, enchantment.max_level()).1
+        }
+        _ => name.get_string(),
+    };
+    let nbt = crate::chat::ComponentSerialization::to_nbt(&name).map_err(|_| Error::Invalid)?;
+    Ok(Arg(nbt, text))
+}
+
 impl Player {
     pub(super) fn apply_enchant(
         &mut self,
@@ -77,9 +102,32 @@ impl Player {
             entity.while_attached(at, || {
                 let tables = tables.as_deref().ok_or(Error::Invalid)?;
                 let registry = registry.as_deref().ok_or(Error::Invalid)?;
-                command::apply(tables, registry, &settings, next.as_mut(), &id, level)?;
-                let max = command::vanilla_max_level(tables, &id).ok_or(Error::Invalid)?;
-                Ok((next.ok_or(Error::Itemless)?, full_name(&id, level, max)))
+                let definitions = registry
+                    .enchantment_definitions()
+                    .map_err(|_| Error::Invalid)?;
+                command::apply_with_definitions(
+                    tables,
+                    registry,
+                    &definitions,
+                    &settings,
+                    next.as_mut(),
+                    &id,
+                    level,
+                )?;
+                let name = if let Some(definition) = definitions.get(&id) {
+                    let curse = registry
+                        .id(crate::enchantments::REGISTRY, &id)
+                        .is_some_and(|id| {
+                            registry
+                                .tag_ids(crate::enchantments::REGISTRY, "minecraft:curse")
+                                .is_ok_and(|tag| tag.is_some_and(|members| members.contains(&id)))
+                        });
+                    registered_name(definition, &id, level, curse)?
+                } else {
+                    let max = command::vanilla_max_level(tables, &id).ok_or(Error::Invalid)?;
+                    full_name(&id, level, max)
+                };
+                Ok((next.ok_or(Error::Itemless)?, name))
             })
         })?;
         let mut old = None;
@@ -139,4 +187,18 @@ impl Player {
         }
         Ok(())
     }
+}
+
+#[test]
+fn enchant_feedback_uses_the_registered_description() -> io::Result<()> {
+    use crate::{components::NbtValues, enchantment_system::Enchantments};
+    let registry = Enchantments::bootstrap(&NbtValues)?;
+    let mut definition = registry.get(Enchantments::SHARPNESS).unwrap().clone();
+    let stock = registered_name(&definition, Enchantments::SHARPNESS, 2, false).unwrap();
+    assert_eq!(stock.1, "Sharpness II");
+    definition.description = crate::chat::Component::literal("Honed");
+    definition.definition.max_level = 1;
+    let custom = registered_name(&definition, "example:honed", 1, false).unwrap();
+    assert_eq!(custom.1, "Honed");
+    Ok(())
 }

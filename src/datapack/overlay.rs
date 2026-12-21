@@ -270,10 +270,14 @@ impl DataPackOverlay {
             .collect()
     }
 
-    pub(crate) fn custom_predicates(&self) -> BTreeMap<&Identifier, &Value> {
+    pub(crate) fn custom_predicates(
+        &self,
+        vanilla_has: impl Fn(&Identifier) -> bool,
+    ) -> BTreeMap<&Identifier, &Value> {
         self.below_vanilla
             .predicates
             .iter()
+            .filter(|(id, _)| self.filters_vanilla("predicate", id) || !vanilla_has(id))
             .chain(&self.custom.predicates)
             .collect()
     }

@@ -7,8 +7,10 @@ use crate::data_core::Identifier;
 use crate::datapack::DataPackOverlay;
 use crate::loot_tables::{
     LootContextParamSets as Sets, LootRegistry, LootStack, LootTable, LootWorld,
-    enchanting::LootEnchantment, functions::LootItemFunction, params::LootParam,
-    predicates::Condition,
+    enchanting::LootEnchantment,
+    functions::LootItemFunction,
+    params::LootParam,
+    predicates::{Condition, LootPredicates},
 };
 use crate::predicates::{
     entity::EntityContext,
@@ -41,6 +43,19 @@ struct Codecs<'a> {
 
 impl ComponentValueCodec for Codecs<'_> {
     fn validate_holder(&self, registry: &str, id: &str, tag: bool) -> io::Result<()> {
+        if !tag && registry == "minecraft:predicate" && self.overlay.predicate_json(id).is_none() {
+            let key = Identifier::parse(id)?;
+            if [
+                LootPredicates::TOOL_CAN_SILK_TOUCH,
+                LootPredicates::TOOL_CAN_SHEAR,
+                LootPredicates::FAST_FURNACE,
+            ]
+            .contains(&id)
+                && !self.overlay.filters_vanilla("predicate", &key)
+            {
+                return Ok(());
+            }
+        }
         let exists = if tag {
             self.overlay.resolve_tag(registry, id)?.is_some()
         } else {
@@ -65,6 +80,13 @@ fn normalize(mut value: Value) -> Value {
         }
         Value::Object(fields) => {
             if let Some(kind) = fields.remove("function") {
+                if matches!(
+                    fields.get("type").unwrap_or(&kind).as_str(),
+                    Some("minecraft:reference" | "reference")
+                ) && let Some(name) = fields.remove("name")
+                {
+                    return name;
+                }
                 fields.entry("type").or_insert(kind);
             }
             if fields.get("condition").is_some_and(Value::is_string)
@@ -94,11 +116,6 @@ fn normalize(mut value: Value) -> Value {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             match kind.strip_prefix("minecraft:").unwrap_or(kind) {
-                "reference" => {
-                    if let Some(name) = fields.remove("name") {
-                        return name;
-                    }
-                }
                 "block_state_property" => {
                     fields.insert("type".into(), Value::String("minecraft:match_block".into()));
                     if let Some(block) = fields.remove("block") {
@@ -156,19 +173,37 @@ impl LootTables {
         let codecs = Codecs { overlay, registry };
         let mut data = LootRegistry::vanilla().expect("valid bundled loot predicates");
         let tables = overlay.custom_loot_tables();
-        let predicates = overlay.custom_predicates();
+        let enchantments = registry.enchantment_json().unwrap_or_default();
+        let predicates =
+            overlay.custom_predicates(|id| data.predicates.contains_key(&id.to_string()));
+        data.predicates.retain(|id, _| {
+            !Identifier::parse(id).is_ok_and(|id| overlay.filters_vanilla("predicate", &id))
+        });
         let modifiers = overlay.registry_entries("minecraft:item_modifier", |_| false);
         let mut tags = BTreeSet::new();
         for value in tables
             .values()
             .chain(predicates.values())
             .chain(modifiers.values())
+            .copied()
+            .chain(enchantments.iter().map(|(_, value)| value))
         {
             collect_tags(value, &mut tags);
         }
         for key in overlay.tag_keys() {
             if let Some((_, name)) = key.path().split_once('/') {
                 tags.insert(format!("{}:{name}", key.namespace()));
+            }
+        }
+        if let Ok(synced) = registry.selected_tag_ids(|_, tag| tags.contains(tag)) {
+            for ((kind, tag), members) in synced {
+                data.tags.entry(kind.to_owned()).or_default().insert(
+                    tag.to_owned(),
+                    members
+                        .into_iter()
+                        .filter_map(|id| registry.name(kind, id).map(str::to_owned))
+                        .collect(),
+                );
             }
         }
         for table in [
@@ -181,24 +216,19 @@ impl LootTables {
             "item_modifier",
         ] {
             for tag in &tags {
-                if let Ok(Some(elements)) = overlay.resolve_tag(table, tag) {
-                    data.tags
-                        .entry(format!("minecraft:{table}"))
-                        .or_default()
-                        .insert(
-                            tag.clone(),
-                            elements.iter().map(ToString::to_string).collect(),
-                        );
+                let entries = data.tags.entry(format!("minecraft:{table}")).or_default();
+                if !entries.contains_key(tag)
+                    && let Ok(Some(elements)) = overlay.resolve_tag(table, tag)
+                {
+                    entries.insert(
+                        tag.clone(),
+                        elements.iter().map(ToString::to_string).collect(),
+                    );
                 }
             }
         }
         for (id, raw) in predicates {
-            let value = if raw.is_array() {
-                json!({"type":"minecraft:all_of","terms":raw})
-            } else {
-                raw.clone()
-            };
-            match Condition::from_json(&normalize(value), &codecs) {
+            match Condition::from_json(&normalize(raw.clone()), &codecs) {
                 Ok(value) => {
                     data.predicates.insert(id.to_string(), value);
                 }
@@ -267,13 +297,10 @@ impl LootTables {
             }
         }
 
-        let enchantment = "minecraft:enchantment";
-        for packet in registry.configuration_packets() {
-            for (id, value) in read_enchantments(packet, enchantment).unwrap_or_default() {
-                if let Ok(decoded) = LootEnchantment::from_json(&value, &codecs) {
-                    data.enchantment_order.push(id.clone());
-                    data.enchantments.insert(id, decoded);
-                }
+        for (id, value) in enchantments {
+            if let Ok(decoded) = LootEnchantment::from_json(&value, &codecs) {
+                data.enchantment_order.push(id.to_owned());
+                data.enchantments.insert(id.to_owned(), decoded);
             }
         }
         next.datapacks = Some(Arc::new(Tables {
@@ -295,6 +322,40 @@ impl LootTables {
         self.datapacks
             .as_ref()
             .is_some_and(|tables| tables.has_table(name))
+    }
+
+    pub(crate) fn test_predicate(
+        &self,
+        id: &str,
+        world: &dyn LootWorld,
+        origin: Position,
+        actor: Option<&dyn crate::predicates::entity::EntityView>,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Option<bool>> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active.test_predicate(id, world, origin, actor, random);
+        }
+        static VANILLA: std::sync::LazyLock<LootRegistry> = std::sync::LazyLock::new(|| {
+            LootRegistry::vanilla().expect("valid bundled loot predicates")
+        });
+        let data = self
+            .datapacks
+            .as_ref()
+            .map_or(&*VANILLA, |tables| &tables.data);
+        if !data.predicates.contains_key(id) {
+            return Ok(None);
+        }
+        let mut params = LootParams::builder(world, data).with(LootParam::Origin(origin));
+        if let Some(actor) = actor {
+            params = params.with(LootParam::Entity(
+                crate::triggers::loot::EntityTarget::This,
+                actor,
+            ));
+        }
+        let params = params.build(Sets::COMMAND)?;
+        let mut evaluation =
+            crate::loot_providers::Evaluation::new(random, &params, &data.providers);
+        Ok(Some(Condition::reference(id, &mut evaluation)))
     }
 
     pub fn roll_datapack(
@@ -373,46 +434,6 @@ fn collect_table_references(value: &Value, targets: &mut BTreeSet<String>) {
                 .for_each(|v| collect_table_references(v, targets));
         }
         _ => {}
-    }
-}
-
-fn read_enchantments(
-    packet: &crate::registry::ConfigPacket,
-    registry: &str,
-) -> io::Result<Vec<(String, Value)>> {
-    let mut payload = packet.payload.as_slice();
-    if packet.id != 7 || crate::protocol::read_string(&mut payload, 32767)? != registry {
-        return Ok(Vec::new());
-    }
-    let count = crate::protocol::varint(&mut payload, 5)?;
-    let mut entries = Vec::new();
-    for _ in 0..count {
-        let id = crate::protocol::read_string(&mut payload, 32767)?.to_owned();
-        let Some((&1, tail)) = payload.split_first() else {
-            return Err(crate::protocol::invalid("missing enchantment definition"));
-        };
-        let (tag, read) = crate::nbt::read_network_prefix(tail, crate::nbt::Limits::default())
-            .map_err(io::Error::other)?;
-        payload = &tail[read..];
-        entries.push((id, enchantment_json(&tag)));
-    }
-    Ok(entries)
-}
-
-fn enchantment_json(tag: &Tag) -> Value {
-    match tag {
-        Tag::Compound(fields) => Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| (key.to_string_lossy(), enchantment_json(value)))
-                .collect(),
-        ),
-        Tag::String(value) => Value::String(value.to_string_lossy()),
-        Tag::List(values) => Value::Array(values.iter().map(enchantment_json).collect()),
-        Tag::Int(value) => (*value).into(),
-        Tag::Byte(value) => (*value).into(),
-        Tag::Short(value) => (*value).into(),
-        _ => Value::Null,
     }
 }
 

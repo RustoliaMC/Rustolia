@@ -1,5 +1,7 @@
 //! Execute redirects change the source used to resolve coordinates. They
 //! never transfer the source player's permissions to a named player.
+mod predicate;
+
 use super::{Player, PlayerLocation, Roster, Session, World, allowed, mailbox, targets, team};
 use crate::commands::execute::{
     Anchor, Condition, Facing, ItemsTarget, ItemsTest, Relation, Score, ScoreCheck, Teleport,
@@ -132,6 +134,21 @@ fn resolve_source(
             Context::Facing(Facing::Position(pos)) => {
                 rotation = look_at(origin, pos.resolve(origin, rotation, 0.));
             }
+            Context::Check {
+                unless,
+                condition: Condition::Predicate(id),
+            } => {
+                if level != world.dimension() {
+                    return Err(invalid_dimension(level.id()));
+                }
+                if predicate::legacy(world, roster, actor.as_ref(), &id, origin)? == unless {
+                    return Err(argument_error(
+                        "commands.execute.conditional.fail",
+                        vec![],
+                        "Test failed".into(),
+                    ));
+                }
+            }
             _ => {
                 return Err(team::failure(
                     "Execute modifier is unavailable for this source",
@@ -198,7 +215,14 @@ fn resolve_source(
                 super::spawnpoint::Change::Personal(Some(target), pos, angles.resolve(rotation)),
             ));
         }
-        Run::Command { .. } | Run::Test => {
+        Run::Test => {
+            return Err(team::translated(
+                "commands.execute.conditional.pass",
+                "Test passed",
+                [],
+            ));
+        }
+        Run::Command { .. } => {
             return Err(team::failure(
                 "Execute command is unavailable for this source",
             ));
@@ -461,11 +485,7 @@ impl Source {
                     |expected| expected == &name,
                 )
             }
-            Condition::Predicate(id) => {
-                return Err(team::failure(format!(
-                    "Predicate {id} cannot be evaluated for this source"
-                )));
-            }
+            Condition::Predicate(id) => self.predicate(session, id)?,
             Condition::Items(test) => self.items(session, test)?,
             Condition::Block(position, test) => {
                 let world = self

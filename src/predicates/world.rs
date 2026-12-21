@@ -18,6 +18,11 @@ pub type Position = [f64; 3];
 /// Read-only queries supplied by the owning level. Loaded-state queries
 /// use its current chunk availability and must not acquire or load chunks.
 pub trait WorldView {
+    /// Acquire a read-only snapshot of a loaded position for a location check.
+    fn snapshot_at(&self, _pos: BlockPos) -> Option<Box<dyn WorldView + '_>> {
+        None
+    }
+
     /// Apply the configured strict advancement dimension check.
     fn advancement_dimension(&self) -> &str;
     fn is_loaded(&self, pos: BlockPos) -> bool;
@@ -363,6 +368,8 @@ impl LocationPredicate {
                 truncated
             }
         });
+        let snapshot = world.snapshot_at(pos);
+        let world = snapshot.as_deref().unwrap_or(world);
         let loaded = world.is_loaded(pos);
         self.biomes.as_ref().is_none_or(|ids| {
             loaded && ids.contains(context, "minecraft:worldgen/biome", world.biome(pos))

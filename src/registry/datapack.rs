@@ -1,7 +1,10 @@
 use super::{RegistrySnapshot, Table, invalid, packet, read::Reader};
 use crate::{
+    components::{ComponentValueCodec, NbtValues},
     data_core::{Identifier, tags::TagAppender},
     datapack::DataPackOverlay,
+    enchantment_system::{Enchantment, EnchantmentRegistry},
+    enchantments::REGISTRY as ENCHANTMENTS,
     nbt::{self, Compound, Tag},
     protocol::{put_string, put_varint},
 };
@@ -48,7 +51,93 @@ impl RegistrySnapshot {
         }
         next.songs.clear();
         packet::validate_configuration(&next.packets, &next.tables, &mut next.songs)?;
+        let codecs = PackCodecs {
+            registry: &next,
+            overlay,
+        };
+        for (id, value) in overlay.registry_entries(ENCHANTMENTS, |id| {
+            self.id(ENCHANTMENTS, &id.to_string()).is_some()
+        }) {
+            Enchantment::from_json(value, &codecs).map_err(|error| {
+                io::Error::new(error.kind(), format!("enchantment {id}: {error}"))
+            })?;
+        }
         Ok(next)
+    }
+
+    pub(crate) fn enchantment_packet(&self) -> Option<&[u8]> {
+        self.configuration_packets()
+            .iter()
+            .filter(|packet| packet.id == 7)
+            .find_map(|packet| {
+                let mut reader = Reader(&packet.payload);
+                (reader.identifier().ok()? == ENCHANTMENTS).then_some(reader.0)
+            })
+    }
+
+    pub(crate) fn enchantment_json(&self) -> io::Result<Vec<(&str, Value)>> {
+        let Some(payload) = self.enchantment_packet() else {
+            return Ok(Vec::new());
+        };
+        let mut reader = Reader(payload);
+        (0..reader.varint()?)
+            .map(|_| {
+                let id = reader.identifier()?;
+                let (tag, _) = reader.registry_entry()?;
+                Ok((id, enchantment_json(&tag)))
+            })
+            .collect()
+    }
+
+    pub fn enchantment_definitions(&self) -> io::Result<EnchantmentRegistry> {
+        let mut registry = EnchantmentRegistry::default();
+        for (id, value) in self.enchantment_json()? {
+            let enchantment = Enchantment::from_json(&value, &NbtValues).map_err(|error| {
+                io::Error::new(error.kind(), format!("enchantment {id}: {error}"))
+            })?;
+            registry.register(id, enchantment)?;
+        }
+        Ok(registry)
+    }
+}
+
+struct PackCodecs<'a> {
+    registry: &'a RegistrySnapshot,
+    overlay: &'a DataPackOverlay,
+}
+
+impl ComponentValueCodec for PackCodecs<'_> {
+    fn validate_holder(&self, registry: &str, id: &str, tag: bool) -> io::Result<()> {
+        if !tag && self.overlay.resource_json(registry, id).is_some()
+            || tag && self.overlay.resolve_tag(registry, id)?.is_some()
+        {
+            return Ok(());
+        }
+        self.registry.validate_holder(registry, id, tag)
+    }
+}
+
+fn enchantment_json(tag: &Tag) -> Value {
+    match tag {
+        Tag::Compound(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.to_string_lossy(), enchantment_json(value)))
+                .collect(),
+        ),
+        Tag::String(value) => Value::String(value.to_string_lossy()),
+        Tag::List(values) => Value::Array(values.iter().map(enchantment_json).collect()),
+        Tag::ByteArray(values) => Value::Array(values.iter().copied().map(Value::from).collect()),
+        Tag::IntArray(values) => Value::Array(values.iter().copied().map(Value::from).collect()),
+        Tag::LongArray(values) => Value::Array(values.iter().copied().map(Value::from).collect()),
+        Tag::Byte(value @ (0 | 1)) => Value::Bool(*value == 1),
+        Tag::Byte(value) => (*value).into(),
+        Tag::Short(value) => (*value).into(),
+        Tag::Int(value) => (*value).into(),
+        Tag::Long(value) => (*value).into(),
+        Tag::Float(value) => f32::from_bits(*value).into(),
+        Tag::Double(value) => f64::from_bits(*value).into(),
+        Tag::End => Value::Null,
     }
 }
 

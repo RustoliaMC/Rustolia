@@ -81,3 +81,111 @@ fn enchant_command_results_and_saved_stacks_match_canvas() -> io::Result<()> {
     assert_eq!(combinations, u8::MAX);
     Ok(())
 }
+
+#[test]
+fn datapack_enchant_command_checks_custom_levels_items_and_exclusive_sets() -> io::Result<()> {
+    use crate::{
+        anvil::VANILLA_ANVIL,
+        commands::{Command, CommandSet},
+        datapack::{DataPackOverlay, tests::write_pack},
+        enchanting::{Enchanting, VANILLA_ENCHANTING},
+        enchantments::REGISTRY,
+    };
+    use serde_json::json;
+
+    let base = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+    let tables = Anvils::load(VANILLA_ANVIL, &base)?;
+    let root = tempfile::tempdir()?;
+    let enchantment = json!({
+        "description": {"text":"Honed"},
+        "supported_items": ["minecraft:diamond_sword", "minecraft:enchanted_book"],
+        "primary_items": "minecraft:diamond_sword",
+        "weight": 3,
+        "max_level": 3,
+        "min_cost": {"base":1,"per_level_above_first":2},
+        "max_cost": {"base":30,"per_level_above_first":2},
+        "anvil_cost": 2,
+        "slots": ["mainhand"],
+        "exclusive_set": ["minecraft:sharpness"],
+        "effects": {"minecraft:damage":[{"effect":{"type":"minecraft:add","value":2.5}}]},
+    });
+    write_pack(
+        root.path(),
+        "honed",
+        None,
+        &[
+            ("example/enchantment/honed.json", &enchantment.to_string()),
+            (
+                "minecraft/tags/enchantment/in_enchanting_table.json",
+                r#"{"replace":true,"values":["example:honed"]}"#,
+            ),
+        ],
+    )?;
+    let load = DataPackOverlay::discover(root.path(), &[], &[])?;
+    load.ensure_atomic()?;
+    let registry = base.with_datapacks(&load.overlay)?;
+    assert_eq!(
+        registry.id(REGISTRY, "minecraft:sharpness"),
+        base.id(REGISTRY, "minecraft:sharpness")
+    );
+    let Command::Enchant {
+        enchantment: id,
+        level,
+        ..
+    } = CommandSet::all()
+        .parse("enchant @s example:honed 3", [0.; 3], &registry)
+        .unwrap()
+    else {
+        panic!("Expected an enchant command");
+    };
+    let mut sword = Item::new("minecraft:diamond_sword", 1)?;
+    let mut book = Item::new("minecraft:enchanted_book", 1)?;
+    let mut axe = Item::new("minecraft:diamond_axe", 1)?;
+    let enchanting = Enchanting::load(VANILLA_ENCHANTING, &base)?;
+    let offers = enchanting.offers(&sword, 17, 0, &registry)?;
+    let custom = registry.id(REGISTRY, &id).unwrap();
+    assert!(
+        offers
+            .iter()
+            .flat_map(|offer| &offer.enchantments)
+            .any(|offer| offer.id == custom)
+    );
+    assert!(
+        enchanting
+            .offers(&axe, 17, 0, &registry)?
+            .iter()
+            .all(|offer| offer.enchantments.is_empty())
+    );
+    let settings = EnchantCommand::default();
+    assert_eq!(
+        apply(&tables, &registry, &settings, None, &id, 4),
+        Err(Error::Level(3))
+    );
+    assert!(matches!(
+        apply(&tables, &registry, &settings, Some(&mut axe), &id, level),
+        Err(Error::Incompatible(_))
+    ));
+    apply(&tables, &registry, &settings, Some(&mut sword), &id, level).unwrap();
+    assert_eq!(sword.enchantment(&id), 3);
+    assert!(matches!(
+        apply(
+            &tables,
+            &registry,
+            &settings,
+            Some(&mut sword),
+            "sharpness",
+            1
+        ),
+        Err(Error::Incompatible(_))
+    ));
+    let mut sword = Item::new("minecraft:diamond_sword", 1)?;
+    sword.set_enchantment("sharpness", 1, &registry)?;
+    assert!(matches!(
+        apply(&tables, &registry, &settings, Some(&mut sword), &id, level),
+        Err(Error::Incompatible(_))
+    ));
+    apply(&tables, &registry, &settings, Some(&mut book), &id, 2).unwrap();
+    assert_eq!(book.stored_enchantment(&id), 2);
+    assert_eq!(book.enchantment(&id), 0);
+    Ok(())
+}

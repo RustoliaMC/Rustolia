@@ -33,9 +33,8 @@ pub(crate) fn valid_levels(levels: &Compound, registry: Option<&RegistrySnapshot
         matches!(level, Tag::Int(1..=255))
             && match registry {
                 Some(registry) => registry.id(REGISTRY, &name).is_some(),
-                None => name.strip_prefix("minecraft:").is_some_and(|key| {
-                    !key.is_empty() && key.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
-                }),
+                None => crate::data_core::Identifier::parse(&name)
+                    .is_ok_and(|id| id.to_string() == name),
             }
     })
 }

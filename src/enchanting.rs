@@ -3,6 +3,8 @@
 //! the weighted list, independently of enchantment registry ID order.
 mod loot;
 mod read;
+use crate::components::predicates::RegistryContext;
+use crate::enchantment_system::{Enchantable, EnchantmentHelper};
 use crate::enchantments::{ACTIVE, REGISTRY};
 use crate::menu;
 use crate::nbt::Tag;
@@ -50,6 +52,7 @@ pub struct Enchanting {
     inputs: Vec<Input>,
     rules: Vec<Rule>,
     shelves: Vec<u8>,
+    loaded_enchantments: Option<Vec<u8>>,
 }
 
 impl Enchanting {
@@ -128,6 +131,31 @@ impl Enchanting {
         {
             return Ok(offers);
         }
+        let table_tag = registry.tag_ids(REGISTRY, "minecraft:in_enchanting_table")?;
+        let changed = registry.enchantment_packet() != self.loaded_enchantments.as_deref()
+            || table_tag.as_ref().is_some_and(|tag| {
+                tag.iter()
+                    .copied()
+                    .ne(self.rules.iter().map(|rule| rule.id))
+            });
+        let definitions = changed
+            .then(|| registry.enchantment_definitions())
+            .transpose()?;
+        let tags = RegistryContext {
+            registry,
+            brewing: None,
+            prototypes: &|_| None,
+        };
+        let source = definitions.as_ref().map(|definitions| {
+            table_tag
+                .iter()
+                .flatten()
+                .filter_map(|id| {
+                    let name = registry.name(REGISTRY, *id)?;
+                    Some((name, definitions.get(name)?))
+                })
+                .collect::<Vec<_>>()
+        });
         let shelves = i32::from(bookshelves.min(15));
         let mut random = LegacyRandomSource::new(i64::from(seed));
         for (slot, offer) in offers.iter_mut().enumerate() {
@@ -148,7 +176,26 @@ impl Enchanting {
             }
             // Java adds in i32 before sign extension to long.
             random.set_seed(i64::from(seed.wrapping_add(slot as i32)));
-            let mut choices = Self::select(&self.rules, &mut random, input, offer.cost);
+            let mut choices = if let Some(source) = &source {
+                EnchantmentHelper::select_enchantment(
+                    &mut random,
+                    item,
+                    Some(Enchantable::new(input.value)?),
+                    offer.cost,
+                    source.iter().copied(),
+                    &tags,
+                )
+                .into_iter()
+                .filter_map(|choice| {
+                    Some(Enchantment {
+                        id: registry.id(REGISTRY, &choice.enchantment)?,
+                        level: choice.level as u8,
+                    })
+                })
+                .collect()
+            } else {
+                Self::select(&self.rules, &mut random, input, offer.cost)
+            };
             if item.id == "minecraft:book" && choices.len() > 1 {
                 choices.remove(random.next_bounded(choices.len() as i32) as usize);
             }

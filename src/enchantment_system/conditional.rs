@@ -117,6 +117,15 @@ impl Condition {
         codecs: &impl ComponentValueCodec,
         params: Option<ParameterSet>,
     ) -> io::Result<Self> {
+        if let Some(terms) = value.as_array() {
+            return Ok(Self::Group {
+                all: true,
+                terms: terms
+                    .iter()
+                    .map(|term| Self::decode(term, codecs, params))
+                    .collect::<io::Result<_>>()?,
+            });
+        }
         if value.is_string() {
             let id = codec::id(value)?;
             codecs.validate_holder("minecraft:predicate", &id, false)?;
@@ -133,6 +142,11 @@ impl Condition {
         };
         let nested = |name| codec::required(value, name);
         Ok(match id.as_str() {
+            "minecraft:reference" => {
+                let id = codec::id(nested("name")?)?;
+                codecs.validate_holder("minecraft:predicate", &id, false)?;
+                Self::Reference(id)
+            }
             "minecraft:inverted" => {
                 Self::Inverted(Box::new(Self::decode(nested("term")?, codecs, params)?))
             }
@@ -298,7 +312,7 @@ fn matches_reference<'a>(
     context: &'a EnchantmentLootContext<'_>,
     active: &mut Vec<&'a str>,
 ) -> bool {
-    if active.contains(&id) {
+    if active.len() >= 128 || active.contains(&id) {
         return false;
     }
     active.push(id);
