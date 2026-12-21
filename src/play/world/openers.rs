@@ -395,8 +395,7 @@ pub(super) struct Counter {
     circuit_events: bool,
     animation: Option<shulker::Animation>,
     handles: Weak<AtomicBool>,
-    // ShulkerBoxBlockEntity.stopOpen is attributed to the last viewer.
-    // The delayed ContainerOpenersCounter recheck for other lids is not.
+    // Shulker and Ender Chest close events retain the last viewer.
     closer: Option<Arc<AtomicI32>>,
     // Paper defers decrements. A player can reopen before the next tick,
     // so this is not bounded by the instantaneous player count.
@@ -725,7 +724,25 @@ impl World {
         source_view: impl Into<Opening<'a>>,
         source: OpenLid,
     ) -> io::Result<Option<LidViewer>> {
-        let Opening { view, player } = source_view.into();
+        self.open_lid_with_reaction(source_view.into(), source, true)
+    }
+
+    pub(in crate::play) fn open_ender_lid(
+        &self,
+        view: &View,
+        pos: Pos,
+        player: i32,
+        anger_piglins: bool,
+    ) -> io::Result<Option<LidViewer>> {
+        self.open_lid_with_reaction((view, player).into(), OpenLid::Ender(pos), anger_piglins)
+    }
+
+    fn open_lid_with_reaction(
+        &self,
+        Opening { view, player }: Opening<'_>,
+        source: OpenLid,
+        anger_piglins: bool,
+    ) -> io::Result<Option<LidViewer>> {
         let (first, second) = match source {
             OpenLid::Single(pos)
             | OpenLid::Variant(pos, _)
@@ -815,6 +832,8 @@ impl World {
                         let state = data.block(x, y, z).expect("validated lid");
                         counter.animation =
                             Some(shulker::Animation::new(target.pos, state, &loaded.effects));
+                    }
+                    if matches!(source, OpenLid::Shulker(_) | OpenLid::Ender(_)) {
                         counter.closer = Some(Arc::new(AtomicI32::new(-1)));
                     }
                     counter
@@ -853,7 +872,7 @@ impl World {
             }
             // ChestBlock, ShulkerBoxBlock and EnderChestBlock notify
             // piglins for each successful open, even with the lid already up.
-            if let (Some(sim), Some(actor)) = (mobs.get(), player) {
+            if anger_piglins && let (Some(sim), Some(actor)) = (mobs.get(), player) {
                 sim.anger_piglins(chunks, actor, true);
             }
             Ok(Some(viewer))
@@ -863,3 +882,277 @@ impl World {
 
 #[cfg(test)]
 mod tests;
+
+impl World {
+    /// Read a published block even outside the player's view, without taking a ticket.
+    pub(in crate::play) fn loaded_block(&self, [x, y, z]: Pos) -> Option<BlockState> {
+        let key = ChunkPos::new(x >> 4, z >> 4);
+        let column = self.index.lock().unwrap().get(&key)?.upgrade()?;
+        if self
+            .live
+            .chunk_state(key)
+            .is_none_or(|state| state.unloading || state.status == FullChunkStatus::Inaccessible)
+        {
+            return None;
+        }
+        column.read().unwrap().block(x, y, z).cloned()
+    }
+
+    /// Stage both sides before saving or publishing either block change.
+    pub(in crate::play) fn move_dragon_egg(
+        &self,
+        view: &View,
+        from: Pos,
+        to: Pos,
+        egg: &BlockState,
+    ) -> io::Result<bool> {
+        use crate::chunk_wire::ChunkIds;
+
+        let key = |[x, _, z]: Pos| ChunkPos::new(x >> 4, z >> 4);
+        let cells = [key(from), key(to)];
+        let range = self.dimension().build_range();
+        let Some(registry) = self.registry.clone() else {
+            return Ok(false);
+        };
+        let border = self.border_at(self.time.as_ref().map_or(0, |time| time.game_time()));
+        let half = border.size * 0.5;
+        let owner = self.live.owner(view.center);
+        if from == to
+            || *egg.name() != "minecraft:dragon_egg"
+            || !range.contains(&from[1])
+            || !range.contains(&to[1])
+            || !(border.center_x - half..border.center_x + half).contains(&f64::from(to[0]))
+            || !(border.center_z - half..border.center_z + half).contains(&f64::from(to[2]))
+            || owner.is_none()
+            || cells
+                .iter()
+                .any(|&cell| self.live.owner(cell) != owner || view.chunk(cell).is_none())
+        {
+            return Ok(false);
+        }
+        let mut stripes = cells.map(stripe);
+        stripes.sort_unstable();
+        let _first = self.files[stripes[0]].lock().unwrap();
+        let _second = (stripes[0] != stripes[1]).then(|| self.files[stripes[1]].lock().unwrap());
+        let (owner, egg) = (self.live.clone(), egg.clone());
+        let changes = self.call(view.center, move |chunks| -> io::Result<_> {
+            if !owner.owns_full_columns(cells.into_iter()) {
+                return Ok(None);
+            }
+            let mut columns = Vec::with_capacity(2);
+            let mut changes = Vec::with_capacity(2);
+            let air = BlockState::new("minecraft:air");
+            for (cell, pos @ [x, y, z], replacement) in
+                [(cells[0], from, air), (cells[1], to, egg.clone())]
+            {
+                if columns.last().is_none_or(|(key, _)| *key != cell) {
+                    let Some(loaded) = chunks.get(&cell) else {
+                        return Ok(None);
+                    };
+                    if !loaded.editable || loaded.writing.strong_count() != 0 {
+                        return Ok(None);
+                    }
+                    columns.push((cell, loaded.chunk.read().unwrap().as_ref().clone()));
+                }
+                let data = &mut columns.last_mut().unwrap().1;
+                let Some(old) = data.block(x, y, z) else {
+                    return Ok(None);
+                };
+                if (pos == from && old != &egg)
+                    || (pos == to
+                        && (!registry.is_air(old)
+                            || data
+                                .block(x, y - 1, z)
+                                .is_none_or(|below| registry.is_air(below))))
+                {
+                    return Ok(None);
+                }
+                if data
+                    .block_entities()
+                    .map_err(io::Error::other)?
+                    .iter()
+                    .any(|entry| {
+                        let crate::nbt::Tag::Compound(fields) = entry else {
+                            return true;
+                        };
+                        [("x", x), ("y", y), ("z", z)]
+                            .into_iter()
+                            .all(|(axis, coord)| {
+                                fields.get(axis) == Some(&crate::nbt::Tag::Int(coord))
+                            })
+                    })
+                {
+                    return Ok(None);
+                }
+                let old = data
+                    .set_block(x, y, z, replacement.clone())
+                    .map_err(io::Error::other)?;
+                changes.push((cell, pos, old, replacement, data.block_revision()));
+            }
+            let tokens = columns
+                .iter()
+                .map(|(cell, _)| chunks.get_mut(cell).unwrap().begin_write())
+                .collect::<Vec<_>>();
+            Ok(Some((columns, changes, tokens)))
+        })??;
+        let Some((columns, changes, _tokens)) = changes else {
+            return Ok(false);
+        };
+        let records = columns.iter().map(|(_, data)| data).collect::<Vec<_>>();
+        let receipt = self.save.stage_edit(&records)?;
+        let (circuit, ground, liquid) = (
+            self.circuit.clone(),
+            self.ground.clone(),
+            self.liquid.clone(),
+        );
+        receipt.commit(
+            self,
+            view.center,
+            move |chunks, installed| -> io::Result<()> {
+                for (cell, data) in columns {
+                    chunks.get_mut(&cell).unwrap().replace(Arc::new(data));
+                }
+                let mut publication = watchers::Publication::bulk(changes.len(), false);
+                for (cell, pos, old, state, revision) in &changes {
+                    publication.push(
+                        chunks.get_mut(cell).unwrap(),
+                        *pos,
+                        old,
+                        state,
+                        false,
+                        *revision,
+                    );
+                }
+                publication.finish();
+                installed.done();
+                if let Some(ground) = ground.get() {
+                    for (_, pos, old, _, _) in changes {
+                        if let Some(flow) = liquid.get() {
+                            flow.notify(chunks, ground, pos)?;
+                        }
+                        if let Some(power) = circuit.get() {
+                            power.notify(chunks, ground, pos, ground.registry.block_id(&old))?;
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )??;
+        Ok(true)
+    }
+}
+
+#[test]
+fn ender_chest_open_and_close_emit_vibrations_and_open_angers_piglins() -> io::Result<()> {
+    use crate::mobs::Kind;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::open(root.path(), TickRate::new(80.).unwrap())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_circuit(false, 1_000_000, None);
+    let roster = Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let center = ChunkPos::new(2, 2);
+    let (view, _) = world.watch(center)?;
+    let chest = [40, 64, 40];
+    let sensor = [43, 64, 40];
+    assert!(
+        world.set_block(
+            &view,
+            chest,
+            BlockState::new("minecraft:ender_chest")
+                .with_property("facing", "north")
+                .with_property("waterlogged", "false")
+        )?
+    );
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                id: [9; 16],
+                name: "Viewer".into(),
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    slot.move_to(center)?;
+    let pose = roster::Pose {
+        pos: [39.5, 64., 40.5],
+        ..Default::default()
+    };
+    let mut equipment = roster::Equipment::default();
+    equipment[5] = Some(crate::player_data::Item::new("golden_helmet", 1)?);
+    slot.stage(pose, equipment, GameMode::Survival, Default::default());
+    slot.set_mob_active(true);
+    let piglin = world.summon(&view, Kind::Piglin.id(), [38.5, 64., 40.5])?;
+    let angry_at = || {
+        world
+            .mob_snapshot(center)
+            .iter()
+            .flat_map(|mobs| mobs.iter())
+            .find(|mob| mob.id == piglin)
+            .unwrap()
+            .nether
+            .as_ref()
+            .unwrap()
+            .angry_at
+    };
+    let quiet = world.open_ender_lid(&view, chest, slot.id, false)?.unwrap();
+    assert_eq!(angry_at(), None);
+    drop(quiet);
+    world.call(center, |_| ())?;
+    assert!(
+        world.set_block(
+            &view,
+            sensor,
+            BlockState::new("minecraft:sculk_sensor")
+                .with_property("sculk_sensor_phase", "inactive")
+                .with_property("power", "0")
+                .with_property("waterlogged", "false")
+        )?
+    );
+    let viewer = world.open_ender_lid(&view, chest, slot.id, true)?.unwrap();
+    assert_eq!(angry_at(), Some(slot.profile_id));
+    let wait = |phase: &str| -> io::Result<()> {
+        for _ in 0..80 {
+            world.call(center, |_| ())?;
+            if view
+                .block(sensor)
+                .and_then(|state| {
+                    state
+                        .property("sculk_sensor_phase")
+                        .map(|value| value.to_string_lossy())
+                })
+                .as_deref()
+                == Some(phase)
+            {
+                return Ok(());
+            }
+        }
+        Err(io::Error::other(format!(
+            "sensor did not enter phase {phase}"
+        )))
+    };
+    let frequency = || {
+        view.chunk(center)
+            .unwrap()
+            .sensor_frequency(sensor, "minecraft:sculk_sensor")
+    };
+    wait("active")?;
+    assert_eq!(frequency()?, 10);
+    wait("inactive")?;
+    drop(viewer);
+    wait("active")?;
+    assert_eq!(frequency()?, 9);
+    executor.shutdown().unwrap();
+    Ok(())
+}

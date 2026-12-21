@@ -1918,6 +1918,7 @@ fn run_session(
                 player.tick_mining(&mut session)?;
                 player.poll_sign_editor();
                 player.poll_menu(&mut session)?;
+                player.tick_lodestone_compasses(&mut session)?;
                 player.publish_attributes(&mut session)?;
                 // The first packet for a newly held map must use the same
                 // player tick as its initial surface sample.

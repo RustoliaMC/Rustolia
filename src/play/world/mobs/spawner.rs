@@ -4,6 +4,7 @@
 use super::*;
 use crate::chunk::Spawner;
 use crate::mobs::Target;
+use crate::nbt::Tag;
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::CollisionBox;
 
@@ -48,22 +49,24 @@ fn active(spawner: &Spawner, players: &[Target]) -> bool {
     })
 }
 
-fn delay(spawner: &Spawner, random: &mut impl RandomSource) -> i32 {
+fn reset(spawner: &mut Spawner, random: &mut impl RandomSource) {
     let min = spawner.min_spawn_delay;
     let max = spawner.max_spawn_delay;
-    let delay = if min >= max {
+    spawner.delay = if min >= max {
         min
     } else {
         min + random.next_bounded(max - min)
     };
-    if spawner.single_potential {
-        // BaseSpawner.delay also draws from the weight-one list.
-        let _ = random.next_bounded(1);
-    }
-    delay
+    spawner.choose_next(random);
 }
 
 fn candidate(spawner: &Spawner, random: &mut impl RandomSource) -> [f64; 3] {
+    if let Some(Tag::List(pos)) = spawner.custom_entity().and_then(|entity| entity.get("Pos"))
+        && let [x, y, z] = pos.as_slice()
+        && let (Ok(x), Ok(y), Ok(z)) = (summon::number(x), summon::number(y), summon::number(z))
+    {
+        return [x, y, z];
+    }
     let [x, y, z] = spawner.pos.map(f64::from);
     let range = f64::from(spawner.spawn_range);
     [
@@ -179,8 +182,29 @@ impl<'a> Area<'a> {
             if !game::allowed(pos) {
                 continue;
             }
-            let Some(dry) = checks::check(sim, &self.terrain, kind, pos, random, light)? else {
-                continue;
+            let dry = if let Some(rules) = spawner.light_rules() {
+                let Some(dry) = checks::shape(sim, &self.terrain, kind, pos)? else {
+                    continue;
+                };
+                let point = pos.map(|n| n.floor() as i32);
+                let (sky, block) = light.sample(&self.terrain, &sim.registry, point)?;
+                let (day, weather) = sim.clock.climate();
+                let sky = sky.saturating_sub(crate::mobs::sky_darkening(
+                    day,
+                    weather.rain,
+                    weather.thunder,
+                ));
+                if !(rules.block[0]..=rules.block[1]).contains(&block)
+                    || !(rules.sky[0]..=rules.sky[1]).contains(&sky)
+                {
+                    continue;
+                }
+                dry || kind.aquatic() || kind == Kind::Drowned
+            } else {
+                let Some(dry) = checks::check(sim, &self.terrain, kind, pos, random, light)? else {
+                    continue;
+                };
+                dry
             };
             if !sim
                 .reload
@@ -192,8 +216,8 @@ impl<'a> Area<'a> {
                 return Ok(true);
             }
             let yaw = random.next_float() * 360.;
-            let body = kind.body(pos);
-            if !dry || self.obstructed(&body) {
+            let custom = spawner.custom_entity();
+            if !dry || custom.is_none() && self.obstructed(&kind.body(pos)) {
                 continue;
             }
             let pose = EntityPose {
@@ -201,54 +225,33 @@ impl<'a> Area<'a> {
                 rotation: [yaw, 0.],
                 ..Default::default()
             };
-            if !self.terrain.contains_key(&pose.chunk()) {
+            if !self.terrain.contains_key(&pose.chunk())
+                || custom.is_some()
+                    && !sim
+                        .owner
+                        .upgrade()
+                        .is_some_and(|owner| owner.owns(pose.chunk()))
+            {
                 continue;
             }
-            let kind = match kind {
-                Kind::Slime(_) => sim.finalize_slime(random),
-                Kind::MagmaCube(_) => sim.finalize_magma_cube(random),
-                _ => kind,
+            let mut mob = if let Some(entity) = custom {
+                let mut entity = entity.clone();
+                // Each attempt owns a fresh identity even when the template
+                // came from the saved NBT of an existing entity.
+                entity.remove("UUID");
+                match sim.import_spawner_cart_mob(kind, pose, entity) {
+                    Ok(mob) => mob,
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(true),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                self.finalize_mob(sim, kind, pose, random)?
             };
-            let mut mob = sim.spawn_at(kind, pose, false)?;
-            if kind.nether() {
-                mob.finalize_nether(false, random)?;
-            }
-            if kind == Kind::Parrot {
-                mob.finalize_parrot(random);
-            }
-            if kind.finalize_equipment() {
-                sim.equip(&mut mob, random, None);
-            }
-            if kind.horse_family() {
-                mob.roll_horse(random, None);
+            if custom.is_some() && self.obstructed(&mob.body(mob.pose.pos)) {
+                continue;
             }
             mob.from_spawner = true;
             mob.brain.spawn_animation = true;
-            if matches!(kind, Kind::Wolf | Kind::Frog) || kind.wild_group() {
-                let [x, y, z] = sim.biomes.zoomed_cell(pos.map(|n| n.floor() as i32));
-                let name = self
-                    .terrain
-                    .get(&ChunkPos::new(x >> 4, z >> 4))
-                    .and_then(|c| c.biome(x, y, z))
-                    .or_else(|| {
-                        let [x, y, z] = pos.map(|n| n.floor() as i32);
-                        self.terrain[&pose.chunk()].biome(x, y, z)
-                    });
-                if let Some(name) = name {
-                    if let Some(frog) = &mut mob.frog {
-                        frog.initialize(&name.to_string_lossy(), random);
-                    } else if kind.wild_group() {
-                        mob.finalize_wild(&name.to_string_lossy(), None, random);
-                    } else {
-                        mob.wolf.finalize(random, &name.to_string_lossy(), None);
-                    }
-                }
-            }
-            if kind == Kind::Sheep {
-                let cell = sim.biomes.zoomed_cell(pos.map(|n| n.floor() as i32));
-                let chunk = self.terrain.get(&ChunkPos::new(cell[0] >> 4, cell[2] >> 4));
-                mob.wool_color = sim.sheep_color(cell, chunk.map(AsRef::as_ref), None, random)?;
-            }
             let snapshot = || self.terrain[&pose.chunk()].clone();
             if sim.approve_slime(&mob, SlimeSpawnReason::Spawner, snapshot)
                 && sim.approve_silverfish(&mob, events::CreatureSpawnReason::Spawner, snapshot)
@@ -260,8 +263,11 @@ impl<'a> Area<'a> {
                     ))
                     || sim.approve_creature(&mob, events::CreatureSpawnReason::Spawner, snapshot))
             {
-                self.mobs.push((kind, mob.body(pos)));
-                if let Some(body) = sim.insert_spawn(mob, snapshot, random)? {
+                let kind = mob.kind;
+                self.mobs.push((kind, mob.body(mob.pose.pos)));
+                if custom.is_some() {
+                    sim.state.lock().unwrap().insert(mob);
+                } else if let Some(body) = sim.insert_spawn(mob, snapshot, random)? {
                     let companion = if kind == Kind::Spider {
                         Kind::Skeleton
                     } else {
@@ -276,6 +282,60 @@ impl<'a> Area<'a> {
             spawned = true;
         }
         Ok(spawned)
+    }
+
+    fn finalize_mob(
+        &self,
+        sim: &Simulation,
+        kind: Kind,
+        pose: EntityPose,
+        random: &mut impl RandomSource,
+    ) -> io::Result<Mob> {
+        let pos = pose.pos;
+        let kind = match kind {
+            Kind::Slime(_) => sim.finalize_slime(random),
+            Kind::MagmaCube(_) => sim.finalize_magma_cube(random),
+            _ => kind,
+        };
+        let mut mob = sim.spawn_at(kind, pose, false)?;
+        if kind.nether() {
+            mob.finalize_nether(false, random)?;
+        }
+        if kind == Kind::Parrot {
+            mob.finalize_parrot(random);
+        }
+        if kind.finalize_equipment() {
+            sim.equip(&mut mob, random, None);
+        }
+        if kind.horse_family() {
+            mob.roll_horse(random, None);
+        }
+        if matches!(kind, Kind::Wolf | Kind::Frog) || kind.wild_group() {
+            let [x, y, z] = sim.biomes.zoomed_cell(pos.map(|n| n.floor() as i32));
+            let name = self
+                .terrain
+                .get(&ChunkPos::new(x >> 4, z >> 4))
+                .and_then(|c| c.biome(x, y, z))
+                .or_else(|| {
+                    let [x, y, z] = pos.map(|n| n.floor() as i32);
+                    self.terrain[&pose.chunk()].biome(x, y, z)
+                });
+            if let Some(name) = name {
+                if let Some(frog) = &mut mob.frog {
+                    frog.initialize(&name.to_string_lossy(), random);
+                } else if kind.wild_group() {
+                    mob.finalize_wild(&name.to_string_lossy(), None, random);
+                } else {
+                    mob.wolf.finalize(random, &name.to_string_lossy(), None);
+                }
+            }
+        }
+        if kind == Kind::Sheep {
+            let cell = sim.biomes.zoomed_cell(pos.map(|n| n.floor() as i32));
+            let chunk = self.terrain.get(&ChunkPos::new(cell[0] >> 4, cell[2] >> 4));
+            mob.wool_color = sim.sheep_color(cell, chunk.map(AsRef::as_ref), None, random)?;
+        }
+        Ok(mob)
     }
 }
 
@@ -340,7 +400,8 @@ impl Simulation {
                     continue;
                 }
                 let before = spawner.delay;
-                let mut initialized = false;
+                let mut update_data = false;
+                let previous_entity = (before <= 0).then(|| spawner.entity.clone());
                 if spawner.delay <= 0 {
                     if cache.random.is_none() {
                         cache.random = Some(LegacyRandomSource::new(
@@ -351,20 +412,27 @@ impl Simulation {
                     // Paper's default mobSpawner tick rate is one. -1 attempts
                     // immediately. More negative delays initialize first.
                     if spawner.delay < -1 {
-                        spawner.delay = delay(spawner, random);
+                        reset(spawner, random);
+                        update_data = true;
                         self.spawner_reset(spawner.pos);
                     }
                     if spawner.delay <= 0 {
-                        initialized = !spawner.has_spawn_data;
-                        spawner.has_spawn_data = true;
+                        if !spawner.has_spawn_data {
+                            spawner.choose_next(random);
+                            spawner.has_spawn_data = true;
+                            update_data = true;
+                        }
                         let area = area.get_or_insert_with(|| Area::new(self, chunks, &players));
                         if area.attempt(
                             self,
                             spawner,
                             random,
-                            cache.light.get_or_insert_with(Default::default),
+                            cache.light.get_or_insert_with(|| {
+                                Box::new(checks::Light::for_level(None, self.dimension.skylight()))
+                            }),
                         )? {
-                            spawner.delay = delay(spawner, random);
+                            reset(spawner, random);
+                            update_data = true;
                             self.spawner_reset(spawner.pos);
                         }
                     } else {
@@ -373,10 +441,15 @@ impl Simulation {
                 } else {
                     spawner.delay -= 1;
                 }
-                if initialized || before != spawner.delay {
+                if update_data || before != spawner.delay {
                     let mut published = chunks[&key].chunk.write().unwrap();
-                    Arc::make_mut(&mut published).set_spawner_delay(spawner.pos, spawner.delay)?;
+                    Arc::make_mut(&mut published).save_spawner_tick(spawner, update_data)?;
                     changed = true;
+                }
+                if previous_entity.is_some_and(|id| id != spawner.entity)
+                    && Kind::from_id(&spawner.entity).is_some()
+                {
+                    self.spawner_changed(spawner)?();
                 }
             }
             let loaded = chunks.get_mut(&key).unwrap();
@@ -390,4 +463,109 @@ impl Simulation {
         }
         Ok(())
     }
+}
+
+#[test]
+fn ordinary_spawner_selects_and_spawns_custom_entity_from_pool() -> io::Result<()> {
+    use crate::nbt::Compound;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let center = ChunkPos::new(2, 2);
+    let pos = [40, 68, 40];
+    let spawn = [41.5f64, 70., 40.5];
+    let mut chunk = crate::storage::flat_chunk(center);
+    chunk
+        .set_block(pos[0], pos[1], pos[2], BlockState::new("minecraft:spawner"))
+        .map_err(io::Error::other)?;
+    let mut record = crate::terrain::structure::spawner_nbt(pos, "minecraft:spider");
+    record.remove("SpawnData");
+    for (key, value) in [("Delay", 0), ("SpawnCount", 1), ("MinSpawnDelay", 200)] {
+        record.insert(key, Tag::Short(value));
+    }
+    let mut entity = Compound::new();
+    entity.insert("id", Tag::String("minecraft:pig".into()));
+    entity.insert(
+        "Pos",
+        Tag::List(spawn.map(|n| Tag::Double(n.to_bits())).into()),
+    );
+    entity.insert("CustomName", Tag::String("Spawner pig".into()));
+    entity.insert("Health", Tag::Float(6f32.to_bits()));
+    entity.insert("NoAI", Tag::Byte(1));
+    entity.insert("NoGravity", Tag::Byte(1));
+    let mut rules = Compound::new();
+    rules.insert("sky_light_limit", Tag::IntArray(vec![10, 15]));
+    rules.insert("block_light_limit", Tag::Int(0));
+    let mut data = Compound::new();
+    data.insert("entity", Tag::Compound(entity));
+    data.insert("custom_spawn_rules", Tag::Compound(rules));
+    let mut weighted = Compound::new();
+    weighted.insert("data", Tag::Compound(data));
+    weighted.insert("weight", Tag::Int(3));
+    record.insert("SpawnPotentials", Tag::List(vec![Tag::Compound(weighted)]));
+    let mut nbt = chunk.into_nbt();
+    nbt.insert("block_entities", Tag::List(vec![Tag::Compound(record)]));
+    world::Save::open(root.path())?.write(&ChunkData::from_nbt(nbt).map_err(io::Error::other)?)?;
+
+    let (mut world, executor) = World::open(root.path(), crate::tick::TickRate::new(80.).unwrap())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(crate::play::time::Time::start(
+        root.path(),
+        &registry,
+        &world,
+        None,
+    )?);
+    let roster = crate::play::Roster::default();
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let (view, _) = world.watch(center)?;
+    let slot = roster
+        .reserve(
+            &world,
+            &crate::play::Profile {
+                id: [5; 16],
+                name: "SpawnerViewer".into(),
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    slot.move_to(center)?;
+    slot.stage(
+        crate::play::roster::Pose {
+            pos: [36.5, 64., 40.5],
+            ..Default::default()
+        },
+        Default::default(),
+        crate::properties::GameMode::Survival,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    for _ in 0..40 {
+        world.call(center, |_| ())?;
+        let groups = world.mob_snapshot(center);
+        if let Some(mob) = groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|m| m.from_spawner)
+        {
+            assert_eq!(mob.kind, Kind::Pig);
+            assert_eq!(mob.pose.pos, spawn);
+            assert!(mob.no_ai && mob.no_gravity);
+            assert_eq!(mob.health, 6.);
+            assert_eq!(mob.custom_name.as_deref(), Some("Spawner pig"));
+            assert_eq!(
+                view.chunk(center).unwrap().spawner(pos)?.entity,
+                "minecraft:pig"
+            );
+            executor.shutdown().unwrap();
+            return Ok(());
+        }
+    }
+    Err(invalid("weighted spawner did not spawn its custom pig"))
 }

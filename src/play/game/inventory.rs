@@ -1,7 +1,13 @@
 use super::*;
+use crate::item_components_crafting::{
+    Identifier,
+    component::{GlobalPos, LodestoneTracker},
+    wire::StreamCodec,
+};
 use crate::menu::Menu;
 use crate::menu::inventory_index as menu_index;
 use crate::menu::write_hand_stack;
+use crate::nbt::Tag;
 use crate::play::roster::Equipment;
 
 mod equip;
@@ -63,12 +69,20 @@ impl Player {
         value: Option<&Item>,
     ) -> io::Result<()> {
         let mut payload = vec![slot as u8];
-        write_hand_stack(
-            &mut payload,
-            registry,
-            value,
-            self.blocking_sword() == Some(slot),
-        )?;
+        if let Some(item) = value
+            && item.id == "minecraft:compass"
+            && let Some(Tag::Compound(tracker)) =
+                item.components().get("minecraft:lodestone_tracker")
+        {
+            write_lodestone_slot(&mut payload, registry, item, tracker)?;
+        } else {
+            write_hand_stack(
+                &mut payload,
+                registry,
+                value,
+                self.blocking_sword() == Some(slot),
+            )?;
+        }
         conn.send(110, &payload)
     }
 
@@ -84,6 +98,87 @@ impl Player {
         }
         Ok(())
     }
+}
+
+/// Append the tracker to a personal inventory slot's component patch.
+fn write_lodestone_slot(
+    payload: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    item: &Item,
+    tracker: &crate::nbt::Compound,
+) -> io::Result<()> {
+    const TRACKER: &str = "minecraft:lodestone_tracker";
+    let target = match tracker.get("target") {
+        None => None,
+        Some(Tag::Compound(target)) => {
+            let (Some(Tag::String(dimension)), Some(Tag::IntArray(pos))) =
+                (target.get("dimension"), target.get("pos"))
+            else {
+                return Err(invalid("invalid lodestone target"));
+            };
+            Some(GlobalPos {
+                dimension: Identifier::parse(&dimension.to_string_lossy())
+                    .map_err(io::Error::other)?,
+                pos: pos
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| invalid("invalid lodestone position"))?,
+            })
+        }
+        _ => return Err(invalid("invalid lodestone target")),
+    };
+    let tracked = match tracker.get("tracked") {
+        None | Some(Tag::Byte(1)) => true,
+        Some(Tag::Byte(0)) => false,
+        _ => return Err(invalid("invalid lodestone tracking flag")),
+    };
+    let encoded = LodestoneTracker { target, tracked }
+        .encode(&())
+        .map_err(io::Error::other)?;
+    let component = |name: &str| {
+        registry
+            .id("minecraft:data_component_type", name)
+            .ok_or_else(|| invalid("missing item component"))
+    };
+    let Tag::Compound(mut fields) = item.compound(None) else {
+        return Err(invalid("invalid compass stack"));
+    };
+    let mut components = item.components().clone();
+    components.remove(TRACKER);
+    fields.insert("components", Tag::Compound(components));
+    let base = Item::parse(&fields)?;
+    crate::menu::metadata(registry, &base)?;
+    let mut wire = Vec::new();
+    crate::menu::write_patch(&mut wire, registry, &base)?;
+    let mut patch = wire.as_slice();
+    let added = varint(&mut patch, 5)?;
+    let removed = varint(&mut patch, 5)?;
+    let mut removals = Vec::new();
+    for (key, _) in base.components().iter() {
+        let key = key.to_string_lossy();
+        if let Some(name) = key.strip_prefix('!') {
+            put_varint(&mut removals, component(name)? as usize);
+        }
+    }
+    // The shared codec may group removals by component family. Their
+    // encoded length is the same regardless of the order.
+    let split = patch
+        .len()
+        .checked_sub(removals.len())
+        .ok_or_else(|| invalid("invalid compass component patch"))?;
+    let (positive, removed_ids) = patch.split_at(split);
+    put_varint(payload, usize::from(base.count));
+    put_varint(
+        payload,
+        registry.id("minecraft:item", &base.id).unwrap() as usize,
+    );
+    put_varint(payload, added as usize + 1);
+    put_varint(payload, removed as usize);
+    payload.extend(positive);
+    put_varint(payload, component(TRACKER)? as usize);
+    payload.extend(encoded);
+    payload.extend_from_slice(removed_ids);
+    Ok(())
 }
 
 #[cfg(test)]

@@ -91,9 +91,12 @@ impl Player {
         }
         let opened = (|| {
             if self.abilities.mode != GameMode::Spectator {
-                let Some(viewer) = session
-                    .world
-                    .open_lid((&session.view, session.slot.id), world::OpenLid::Ender(pos))?
+                let Some(viewer) = session.world.open_ender_lid(
+                    &session.view,
+                    pos,
+                    session.slot.id,
+                    self.abilities.mode != GameMode::Creative,
+                )?
                 else {
                     return Ok(false);
                 };
