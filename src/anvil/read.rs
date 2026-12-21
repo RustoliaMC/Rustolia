@@ -58,9 +58,11 @@ impl Anvils {
             || raw.data_version != registry.data_version()
             || Some(raw.menu_id) != registry.id("minecraft:menu", "minecraft:anvil")
             || !(1..=64).contains(&raw.rules.len())
+            // The export covers the base rules. The active registry can
+            // contain additional rules supplied by world datapacks.
             || registry
                 .entries(ENCHANTMENTS)
-                .is_none_or(|v| v.len() != raw.rules.len())
+                .is_none_or(|v| v.len() < raw.rules.len())
             || registry
                 .entries(ITEMS)
                 .is_none_or(|v| v.len() != raw.items.len() + 1)

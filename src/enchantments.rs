@@ -5,7 +5,9 @@ mod mending;
 pub(crate) use mending::mend_with;
 pub use mending::{Mending, mend};
 mod passives;
-use crate::enchantment_system::ItemEnchantments;
+use crate::enchantment_system::{
+    EnchantmentEffectComponents as Effects, ItemEnchantments, item_context,
+};
 use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
@@ -114,6 +116,42 @@ impl Item {
 /// outside the armor_enchantable tag. Call only for positive damage.
 pub fn tool_wear(item: &Item, amount: u32, random: &mut impl RandomSource) -> u32 {
     wear(item, amount, false, random)
+}
+
+/// Process durability against the active enchantment definitions and item
+/// tags, including requirements such as matching an armor item.
+pub fn tool_wear_with_registry(
+    item: &Item,
+    amount: u32,
+    registry: &RegistrySnapshot,
+    random: &mut impl RandomSource,
+) -> io::Result<u32> {
+    if item.unbreakable() || amount == 0 {
+        return Ok(0);
+    }
+    let levels = ItemEnchantments::active(item.components())?;
+    if levels.is_empty() {
+        return Ok(amount);
+    }
+    let definitions = registry.enchantment_definitions()?;
+    if !crate::enchantment_system::EnchantmentHelper::has_effect(
+        &levels,
+        None,
+        &definitions,
+        Effects::ITEM_DAMAGE,
+    ) {
+        return Ok(amount);
+    }
+    Ok(item_context::modify(
+        item,
+        &levels,
+        registry,
+        &definitions,
+        Effects::ITEM_DAMAGE,
+        random,
+        amount.min(i32::MAX as u32) as f32,
+    )
+    .max(0.) as u32)
 }
 
 pub(crate) fn wear(item: &Item, amount: u32, armor: bool, random: &mut impl RandomSource) -> u32 {

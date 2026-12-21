@@ -183,3 +183,119 @@ impl Menu {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        anvil::VANILLA_ANVIL,
+        datapack::{DataPackOverlay, tests::write_pack},
+        registry::VANILLA_SNAPSHOT,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn datapack_enchantments_merge_and_charge_at_the_anvil() -> io::Result<()> {
+        let base = RegistrySnapshot::load(VANILLA_SNAPSHOT)?;
+        let tables = Arc::new(Anvils::load(VANILLA_ANVIL, &base)?);
+        let world = tempfile::tempdir()?;
+        let edge = json!({
+            "description": {"text": "Edge"},
+            "supported_items": "#example:blades",
+            "exclusive_set": "#example:edge_conflicts",
+            "weight": 1,
+            "max_level": 3,
+            "min_cost": {"base": 1, "per_level_above_first": 0},
+            "max_cost": {"base": 20, "per_level_above_first": 0},
+            "anvil_cost": 7,
+            "slots": ["mainhand"]
+        });
+        write_pack(
+            world.path(),
+            "edge",
+            None,
+            &[
+                ("example/enchantment/edge.json", &edge.to_string()),
+                (
+                    "example/tags/item/blades.json",
+                    r#"{"values":["minecraft:diamond_sword"]}"#,
+                ),
+                (
+                    "example/tags/enchantment/edge_conflicts.json",
+                    r#"{"values":["minecraft:sharpness"]}"#,
+                ),
+            ],
+        )?;
+        let pack = DataPackOverlay::discover(world.path(), &[], &[])?;
+        pack.ensure_atomic()?;
+        let registry = base.with_datapacks(&pack.overlay)?;
+        Anvils::load(VANILLA_ANVIL, &registry)?;
+
+        let mut book = Item::new("enchanted_book", 1)?;
+        book.set_stored_enchantment("example:edge", 2, &registry)?;
+        let sword = Item::new("diamond_sword", 1)?;
+        let merge =
+            |left: &Item, right: &Item| tables.resolve(left, Some(right), None, false, &registry);
+        let book_upgrade = merge(&book, &book)?;
+        assert_eq!((book_upgrade.cost, book_upgrade.consumed), (9, 1));
+        let mut max_book = book_upgrade.result.unwrap();
+        assert_eq!(max_book.stored_enchantment("example:edge"), 3);
+        assert_eq!(
+            merge(&max_book, &max_book)?
+                .result
+                .unwrap()
+                .stored_enchantment("example:edge"),
+            3,
+        );
+        assert_eq!(merge(&Item::new("iron_sword", 1)?, &book)?.cost, DENIED);
+
+        let mut menu = Menu::anvil(23, tables.clone())?;
+        let mut inventory = std::array::from_fn(|_| None);
+        inventory[0] = Some(sword.clone());
+        inventory[1] = Some(book.clone());
+        for slot in [30, 31] {
+            let click = Click::new(23, 0, slot, 0, ContainerInput::QuickMove);
+            menu.click(&mut inventory, &click, false, &registry)?;
+        }
+        assert_eq!(menu.anvil_cost(), Some(6));
+        let take = Click::new(23, -1, 2, 0, ContainerInput::QuickMove);
+        let mut xp = Experience {
+            level: 5,
+            ..Experience::default()
+        };
+        assert!(
+            !menu
+                .click_anvil(&mut inventory, &take, false, &registry, &mut xp)?
+                .anvil_taken
+        );
+        xp.level = 10;
+        assert!(
+            menu.click_anvil(&mut inventory, &take, false, &registry, &mut xp)?
+                .anvil_taken
+        );
+        assert_eq!(xp.level, 4);
+        assert!(menu.container().iter().all(Option::is_none));
+        let mut enchanted = inventory.iter().flatten().next().unwrap().clone();
+        assert_eq!(enchanted.enchantment("example:edge"), 2);
+
+        let item_upgrade = merge(&enchanted, &enchanted)?;
+        assert_eq!(item_upgrade.cost, 23);
+        assert_eq!(item_upgrade.result.unwrap().enchantment("example:edge"), 3);
+        max_book.set_stored_enchantment("example:edge", 20, &registry)?;
+        assert_eq!(
+            merge(&sword, &max_book)?
+                .result
+                .unwrap()
+                .enchantment("example:edge"),
+            3
+        );
+
+        let mut sharpness = Item::new("enchanted_book", 1)?;
+        sharpness.set_stored_enchantment("sharpness", 1, &registry)?;
+        assert_eq!(merge(&enchanted, &sharpness)?.cost, DENIED);
+        enchanted.set_enchantment("example:edge", 0, &registry)?;
+        enchanted.set_enchantment("sharpness", 1, &registry)?;
+        assert_eq!(merge(&enchanted, &book)?.cost, DENIED);
+        Ok(())
+    }
+}

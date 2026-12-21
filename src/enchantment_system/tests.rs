@@ -741,6 +741,7 @@ fn conditional_effects_use_enchantment_context() {
 fn datapack_enchantment_effect_components_evaluate_from_active_snapshot() -> std::io::Result<()> {
     use crate::{
         datapack::{DataPackOverlay, tests::write_pack},
+        enchantments::{Passives, mend, tool_wear_with_registry},
         registry::{RegistrySnapshot, VANILLA_SNAPSHOT},
     };
     use EnchantmentEffectComponents as Components;
@@ -763,6 +764,10 @@ fn datapack_enchantment_effect_components_evaluate_from_active_snapshot() -> std
             "minecraft:item_damage":add(json!(-1)),
             "minecraft:block_experience":add(json!(3)),
             "minecraft:mob_experience":add(json!(4)),
+            "minecraft:repair_with_xp":[{
+                "effect":{"type":"multiply","factor":4},
+                "requirements":{"type":"match_tool","predicate":{"items":"minecraft:diamond_sword"}}
+            }],
             "minecraft:tick":[{"effect":{"type":"apply_exhaustion","amount":2}}],
             "minecraft:post_attack":[{"enchanted":"attacker","affected":"victim","effect":{"type":"apply_exhaustion","amount":2}}],
             "minecraft:attributes":[{"id":"example:boost","attribute":"minecraft:attack_damage","amount":1.5,"operation":"add_value"}],
@@ -824,7 +829,31 @@ fn datapack_enchantment_effect_components_evaluate_from_active_snapshot() -> std
     };
     let mut item = Item::new("minecraft:diamond_sword", 1)?;
     item.set_enchantment("example:effects", 2, &registry)?;
-    let levels = ItemEnchantments::for_crafting(&item, item.components())?;
+    let mut book = Item::new("enchanted_book", 1)?;
+    book.set_stored_enchantment("example:effects", 2, &registry)?;
+    for key in [
+        Components::PREVENT_EQUIPMENT_DROP,
+        Components::PREVENT_ARMOR_CHANGE,
+    ] {
+        assert!(EnchantmentHelper::has_item_effect(
+            &item,
+            None,
+            &definitions,
+            key
+        )?);
+        assert!(!EnchantmentHelper::has_item_effect(
+            &item,
+            Some(EquipmentSlot::Offhand),
+            &definitions,
+            key
+        )?);
+        assert!(!EnchantmentHelper::has_item_effect(
+            &book,
+            None,
+            &definitions,
+            key
+        )?);
+    }
     let mut random = LegacyRandomSource::new(9);
     for (component, expected) in [
         (Components::DAMAGE, 14.),
@@ -836,38 +865,61 @@ fn datapack_enchantment_effect_components_evaluate_from_active_snapshot() -> std
         (Components::MOB_EXPERIENCE, 14.),
     ] {
         assert_eq!(
-            EnchantmentHelper::modify_value(
-                &levels,
+            EnchantmentHelper::modify_item_value(
+                &item,
                 Some(EquipmentSlot::Mainhand),
                 &definitions,
                 component,
                 context(),
                 &mut random,
                 10.,
-            ),
+            )?,
             expected
         );
     }
     assert_eq!(
-        EnchantmentHelper::modify_value(
-            &levels,
+        EnchantmentHelper::modify_item_value(
+            &item,
             Some(EquipmentSlot::Offhand),
             &definitions,
             Components::DAMAGE,
             context(),
             &mut random,
             10.,
-        ),
+        )?,
         10.
     );
-    let mut amounts = Vec::new();
-    EnchantmentHelper::for_each_modifier(
-        &levels,
-        &definitions,
-        Ok(EquipmentSlot::Mainhand),
-        |modifier| amounts.push(modifier.amount),
+    assert_eq!(
+        tool_wear_with_registry(&item, 2, &registry, &mut random)?,
+        1
     );
-    assert_eq!(amounts, [1.5]);
+    item.set_damage(5)?;
+    let mut inventory = std::array::from_fn(|_| None);
+    inventory[40] = Some(item.clone());
+    inventory[1] = Some(book);
+    let mut modifiers = Vec::new();
+    assert!(
+        mend(&mut inventory, 0, 3, &registry, &mut random)?
+            .changed
+            .is_empty()
+    );
+    inventory[0] = Some(item.clone());
+    Passives::for_each_modifier(&inventory, 0, &definitions, |modifier| {
+        modifiers.push((modifier.id, modifier.attribute.to_owned(), modifier.amount));
+    })?;
+    assert_eq!(
+        modifiers,
+        [(
+            "example:boost/mainhand".to_owned(),
+            "minecraft:attack_damage".to_owned(),
+            1.5
+        )]
+    );
+    let repaired = mend(&mut inventory, 0, 3, &registry, &mut random)?;
+    assert_eq!(repaired.changed, [0]);
+    assert_eq!(repaired.remaining, 2);
+    assert_eq!(inventory[0].as_ref().unwrap().damage(), 0);
+    assert_eq!(inventory[40].as_ref().unwrap().damage(), 5);
     let mut active = EnchantedItemInUse {
         item: &mut item,
         slot: Some(EquipmentSlot::Mainhand),

@@ -2,6 +2,8 @@
 //! until the menu commits the inputs and the player can pay the full cost.
 mod read;
 use crate::chunk::BlockState;
+use crate::components::predicates::RegistryContext;
+use crate::enchantment_system::{Enchantment, ItemEnchantments};
 use crate::menu;
 use crate::nbt::NbtString;
 use crate::player_data::Item;
@@ -191,9 +193,9 @@ impl Anvils {
             return Err(invalid("invalid anvil name"));
         }
         let mut result = input.clone();
-        let mut levels = Vec::new();
+        let mut merged = None;
         let other_cost = addition.map_or(0, Item::repair_cost);
-        let mut price = 0;
+        let mut price = 0i32;
         let mut consumed = 0;
         let durability = if input.unbreakable() {
             0
@@ -226,45 +228,72 @@ impl Anvils {
                 }
                 let mut accepted = false;
                 let mut rejected = false;
-                let mut present = 0u64;
-                for (i, rule) in self.rules.iter().enumerate() {
-                    if level(input, &rule.name) > 0 {
-                        present |= 1 << i;
-                    }
-                }
+                let incoming = ItemEnchantments::for_crafting(other, other.components())?;
+                let mut present = ItemEnchantments::for_crafting(input, input.components())?;
+                let enchantments = (!incoming.is_empty())
+                    .then(|| registry.enchantment_definitions())
+                    .transpose()?
+                    .unwrap_or_default();
+                let tags = RegistryContext {
+                    registry,
+                    brewing: None,
+                    prototypes: &|_| None,
+                };
                 // Canvas iterates a sorted ItemEnchantments map. Earlier
                 // compatible additions can exclude a later enchantment.
-                for (i, rule) in self.rules.iter().enumerate() {
-                    let incoming = level(other, &rule.name);
-                    if incoming == 0 {
+                for (id, incoming) in incoming.iter() {
+                    let active = enchantments.get(id);
+                    let index = self.enchantment_index(id);
+                    let (max, fee, accepts) = if let Some(active) = active {
+                        (
+                            active.max_level() as u8,
+                            active.anvil_cost(),
+                            active.is_supported_item(&input.id, &tags),
+                        )
+                    } else if let Some(i) = index {
+                        let rule = &self.rules[i];
+                        (rule.max, rule.fee, definition.accepts & (1 << i) != 0)
+                    } else {
                         continue;
-                    }
-                    let conflicts = (rule.conflicts & present).count_ones() as i32;
-                    price += conflicts;
+                    };
+                    let conflicts = present
+                        .iter()
+                        .filter(|&(existing, _)| {
+                            if existing == id {
+                                return false;
+                            }
+                            if let (Some(active), Some(other)) =
+                                (active, enchantments.get(existing))
+                            {
+                                return !Enchantment::are_compatible(
+                                    (id, active),
+                                    (existing, other),
+                                    &tags,
+                                );
+                            }
+                            index
+                                .zip(self.enchantment_index(existing))
+                                .is_some_and(|(i, j)| self.rules[i].conflicts & (1 << j) != 0)
+                        })
+                        .count() as i32;
+                    price = price.saturating_add(conflicts);
                     if conflicts != 0
-                        || (!creative
-                            && input.id != "minecraft:enchanted_book"
-                            && definition.accepts & (1 << i) == 0)
+                        || (!creative && input.id != "minecraft:enchanted_book" && !accepts)
                     {
                         rejected = true;
                         continue;
                     }
                     accepted = true;
-                    present |= 1 << i;
-                    let current = level(&result, &rule.name);
+                    let current = present.level(id);
                     let new = if current == incoming {
                         current.saturating_add(1)
                     } else {
                         current.max(incoming)
                     }
-                    .min(rule.max);
-                    levels.push((&rule.name, new));
-                    let fee = if book {
-                        (rule.fee / 2).max(1)
-                    } else {
-                        rule.fee
-                    };
-                    price += fee * i32::from(new);
+                    .min(max);
+                    present.set(id, i32::from(new))?;
+                    let fee = if book { (fee / 2).max(1) } else { fee };
+                    price = price.saturating_add(fee.saturating_mul(i32::from(new)));
                     if input.count > 1 {
                         price = 40;
                     }
@@ -272,7 +301,10 @@ impl Anvils {
                 if rejected && !accepted {
                     return Ok(Repair::empty(DENIED));
                 }
-                if price > 0 {
+                if accepted {
+                    merged = Some(present);
+                }
+                if accepted || price > 0 {
                     consumed = other.count;
                 }
             }
@@ -290,8 +322,8 @@ impl Anvils {
             }
             _ => false,
         };
-        let only_rename = rename && price == 0;
-        price += i32::from(rename);
+        let only_rename = rename && price == 0 && consumed == 0;
+        price = price.saturating_add(i32::from(rename));
         if price == 0 {
             return Ok(Repair::empty(0));
         }
@@ -312,12 +344,8 @@ impl Anvils {
         })?;
         // AnvilMenu writes the enchantment component last. Keep the same
         // patch order for newly-added name, repair cost and enchantments.
-        for (key, new) in levels {
-            if input.id == "minecraft:enchanted_book" {
-                result.set_stored_enchantment(key, new, registry)?;
-            } else {
-                result.set_enchantment(key, new, registry)?;
-            }
+        if let Some(merged) = merged {
+            merged.set_on(&mut result);
         }
         Ok(Repair {
             result: Some(result),

@@ -1,4 +1,8 @@
 //! ExperienceOrb.repairPlayerItems, run separately for each touching orb.
+use super::passives::equipment;
+use crate::enchantment_system::{
+    EnchantmentEffectComponents as Effects, EnchantmentHelper, ItemEnchantments, item_context,
+};
 use crate::menu::{self, Inventory};
 use crate::protocol::invalid;
 use crate::random::RandomSource;
@@ -53,12 +57,28 @@ pub(crate) fn mend_with(
         return Ok(result);
     }
     let mut candidates = Vec::new();
+    let mut definitions = None;
     // EnchantmentHelper.getRandomItemWith uses EquipmentSlot.VALUES order.
-    for slot in [selected, 40, 36, 37, 38, 39] {
+    for (equipment_slot, slot) in equipment(selected) {
         let Some(item) = &inventory[slot] else {
             continue;
         };
-        if item.unbreakable() || item.damage() == 0 || item.enchantment("minecraft:mending") == 0 {
+        if item.unbreakable() || item.damage() == 0 {
+            continue;
+        }
+        let levels = ItemEnchantments::active(item.components())?;
+        if levels.is_empty() {
+            continue;
+        }
+        if definitions.is_none() {
+            definitions = Some(registry.enchantment_definitions()?);
+        }
+        if !EnchantmentHelper::has_effect(
+            &levels,
+            Some(equipment_slot),
+            definitions.as_ref().unwrap(),
+            Effects::REPAIR_WITH_XP,
+        ) {
             continue;
         }
         let meta = item
@@ -71,15 +91,31 @@ pub(crate) fn mend_with(
         {
             return Err(invalid("invalid Mending candidate"));
         }
-        candidates.push((slot, meta.max_damage));
+        candidates.push((slot, meta.max_damage, levels));
     }
+    let Some(definitions) = definitions else {
+        return Ok(result);
+    };
     while result.remaining > 0 && !candidates.is_empty() {
         let index = random.next_bounded(candidates.len() as i32) as usize;
-        let (slot, max_damage) = candidates[index];
-        let damage = inventory[slot].as_ref().unwrap().damage() as i32;
-        // Two durability per XP. A final odd point costs no XP and can
-        // leave the full orb available for another equipped item.
-        let possible = (result.remaining as f32 * 2.) as i32;
+        let (slot, max_damage, ref levels) = candidates[index];
+        let item = inventory[slot].as_ref().unwrap();
+        let damage = item.damage() as i32;
+        let possible = item_context::modify(
+            item,
+            levels,
+            registry,
+            &definitions,
+            Effects::REPAIR_WITH_XP,
+            random,
+            result.remaining as f32,
+        ) as i32;
+        if possible <= 0 {
+            candidates.remove(index);
+            continue;
+        }
+        // A fractional XP cost is truncated and can leave points for
+        // another equipped item.
         let proposed = possible.min(damage);
         // Widen before multiplication to avoid awarding extra XP for a
         // plugin-sized orb whose amount would overflow Java's int product.

@@ -198,13 +198,56 @@ impl EnchantmentHelper {
         mut visitor: impl FnMut(&str, &Enchantment, i32),
     ) {
         for (id, level) in levels.iter() {
-            if let Some(enchantment) = registry
-                .get(id)
-                .filter(|enchantment| slot.is_none_or(|slot| enchantment.matching_slot(slot)))
+            if level > 0
+                && let Some(enchantment) = registry
+                    .get(id)
+                    .filter(|enchantment| slot.is_none_or(|slot| enchantment.matching_slot(slot)))
             {
                 visitor(id, enchantment, i32::from(level));
             }
         }
+    }
+
+    /// Unit effects query the active component on the stack. Pass an
+    /// equipment slot for slot-filtered queries, or None for a stack check.
+    pub fn has_item_effect(
+        item: &Item,
+        slot: Option<EquipmentSlot>,
+        registry: &EnchantmentRegistry,
+        component: &str,
+    ) -> io::Result<bool> {
+        let levels = ItemEnchantments::active(item.components())?;
+        Ok(Self::has_effect(&levels, slot, registry, component))
+    }
+
+    pub(crate) fn has_effect(
+        levels: &ItemEnchantments,
+        slot: Option<EquipmentSlot>,
+        registry: &EnchantmentRegistry,
+        component: &str,
+    ) -> bool {
+        let mut found = false;
+        Self::for_each(levels, slot, registry, |_, enchantment, _| {
+            found |= enchantment.effects.get(component).is_some();
+        });
+        found
+    }
+
+    /// Resolve a value effect against the active enchantments on a stack.
+    /// The caller supplies the context for the event and its randomness.
+    pub fn modify_item_value(
+        item: &Item,
+        slot: Option<EquipmentSlot>,
+        registry: &EnchantmentRegistry,
+        component: &str,
+        context: EnchantmentLootContext<'_>,
+        random: &mut impl RandomSource,
+        value: f32,
+    ) -> io::Result<f32> {
+        let levels = ItemEnchantments::active(item.components())?;
+        Ok(Self::modify_value(
+            &levels, slot, registry, component, context, random, value,
+        ))
     }
 
     pub fn modify_value(

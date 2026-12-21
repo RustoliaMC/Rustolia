@@ -7,6 +7,7 @@ mod definition;
 pub mod effects;
 mod helper;
 mod item;
+pub(crate) mod item_context;
 mod level_value;
 pub mod providers;
 mod registry;

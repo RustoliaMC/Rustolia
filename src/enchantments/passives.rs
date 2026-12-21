@@ -1,11 +1,28 @@
 //! Attribute modifiers with no activation conditions. Retain individual
 //! levels for the client packet and compute server values using the same
 //! float-to-double conversion as EnchantmentAttributeEffect.getModifier.
+use crate::enchantment_system::{
+    EnchantmentHelper, EnchantmentRegistry, EquipmentSlot, ItemEnchantments,
+    effects::AttributeModifier,
+};
 use crate::menu::Inventory;
 use crate::protocol::{invalid, put_string, put_varint};
 use crate::random::RandomSource;
 use crate::registry::RegistrySnapshot;
 use std::io;
+
+pub(super) fn equipment(selected: usize) -> impl Iterator<Item = (EquipmentSlot, usize)> {
+    [
+        (EquipmentSlot::Mainhand, selected),
+        (EquipmentSlot::Offhand, 40),
+        (EquipmentSlot::Feet, 36),
+        (EquipmentSlot::Legs, 37),
+        (EquipmentSlot::Chest, 38),
+        (EquipmentSlot::Head, 39),
+    ]
+    .into_iter()
+    .filter(move |&(slot, _)| slot != EquipmentSlot::Mainhand || selected < 9)
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Passives {
@@ -31,6 +48,23 @@ fn squared(level: u8) -> f64 {
 }
 
 impl Passives {
+    /// Visit the attribute modifiers for equipped stacks, including
+    /// datapack attributes and modifiers on the offhand.
+    pub fn for_each_modifier(
+        inventory: &Inventory,
+        selected: usize,
+        registry: &EnchantmentRegistry,
+        mut visitor: impl FnMut(AttributeModifier<'_>),
+    ) -> io::Result<()> {
+        for (slot, index) in equipment(selected) {
+            if let Some(item) = &inventory[index] {
+                let levels = ItemEnchantments::active(item.components())?;
+                EnchantmentHelper::for_each_modifier(&levels, registry, Ok(slot), &mut visitor);
+            }
+        }
+        Ok(())
+    }
+
     /// PlayerData order. An invalid selected slot contributes no mainhand
     /// modifier. Stored enchantments and items in ordinary storage are inert.
     pub fn from_inventory(inventory: &Inventory, selected: usize) -> Self {
