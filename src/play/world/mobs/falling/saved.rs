@@ -24,6 +24,11 @@ impl Falling {
         {
             return Err(invalid("unsupported falling block"));
         }
+        self.java_record()
+    }
+
+    // Java also saves command-spawned block states and arbitrary rotations.
+    pub(in crate::play::world::mobs) fn java_record(&self) -> io::Result<Compound> {
         let mut fields = EntityRecord::create("minecraft:falling_block", self.uuid, self.pose)?;
         fields.insert("fall_distance", Tag::Double(self.distance.to_bits()));
         fields.insert("Spigot.ticksLived", Tag::Int(self.ticks));

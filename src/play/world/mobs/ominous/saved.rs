@@ -5,7 +5,7 @@ use crate::auxiliary::EntityRecord;
 use crate::nbt::{Compound, Tag};
 
 impl Spawner {
-    fn record(&self) -> io::Result<Compound> {
+    pub(in crate::play::world::mobs) fn record(&self) -> io::Result<Compound> {
         if self.uuid[6] >> 4 != 4
             || self.uuid[8] >> 6 != 2
             || self.pose.grounded
@@ -106,6 +106,15 @@ impl Simulation {
         let index = self.ominous.get_mut().unwrap();
         for entity in spawners {
             index.insert(entity.id, entity.pose.chunk(), entity);
+        }
+        Ok(())
+    }
+}
+
+impl Spawner {
+    pub(in crate::play::world::mobs) fn validate_java(&self, sim: &Simulation) -> io::Result<()> {
+        if !sim.supports_ominous(&self.item) {
+            return Err(invalid("unsupported Java ominous item"));
         }
         Ok(())
     }

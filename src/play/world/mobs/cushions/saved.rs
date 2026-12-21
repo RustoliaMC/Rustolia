@@ -29,7 +29,7 @@ impl Cushion {
         Ok(())
     }
 
-    fn record(&self) -> io::Result<Compound> {
+    pub(in crate::play::world::mobs) fn record(&self) -> io::Result<Compound> {
         let mut data = EntityRecord::create(Self::KIND, self.uuid, self.pose)?;
         data.insert("block_pos", Tag::IntArray(self.at().to_vec()));
         let dye = Self::color(&self.stack.id).ok_or_else(|| invalid("invalid cushion stack"))?;

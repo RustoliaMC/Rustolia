@@ -64,7 +64,7 @@ impl Copied {
             captured.encode(Some(MAX_ACTIVE), |pos, id, fields| {
                 emit(pos, id, fields, false)
             })?;
-            objects.encode(&groups, MAX_ACTIVE, |pos, id, fields| {
+            objects.encode(&groups, &self.java_trees, MAX_ACTIVE, |pos, id, fields| {
                 emit(pos, id, fields, true)
             })?;
         } else {

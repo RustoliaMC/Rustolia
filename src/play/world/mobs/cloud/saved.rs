@@ -70,6 +70,19 @@ impl Resident {
             None => None,
             _ => return Err(invalid("invalid cloud owner")),
         };
+        let cloud = Self::from_java(id, fields, &entity, shooter)?;
+        if &cloud.save()? != fields {
+            return Err(invalid("noncanonical area effect cloud"));
+        }
+        Ok(cloud)
+    }
+
+    pub(in crate::play::world::mobs) fn from_java(
+        id: i32,
+        fields: &Compound,
+        entity: &EntityRecord,
+        shooter: Option<[u8; 16]>,
+    ) -> io::Result<Self> {
         let state = Cloud::load(fields)?;
         let potion = match (state.breath, fields.get("potion_contents")) {
             (Some(breath), _) => Some(breath.potion().to_owned()),
@@ -85,18 +98,18 @@ impl Resident {
             (None, None) => None,
             _ => return Err(invalid("invalid cloud contents")),
         };
-        let cloud = Self {
+        Ok(Self {
             id,
             uuid: entity.uuid,
             pos: entity.pose.pos,
             shooter,
             potion,
             state,
-        };
-        if &cloud.save()? != fields {
-            return Err(invalid("noncanonical area effect cloud"));
-        }
-        Ok(cloud)
+        })
+    }
+
+    pub(in crate::play::world::mobs) fn validate_java(&self, sim: &Simulation) -> io::Result<()> {
+        self.effects(sim).map(|_| ())
     }
 }
 

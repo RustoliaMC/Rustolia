@@ -44,4 +44,32 @@ impl JavaNbt {
         }
         Mob::apply_saved_extras(&source.original, &source.projection, fields);
     }
+
+    pub(in crate::play::world::mobs) fn original(&self) -> Option<&Compound> {
+        self.source.as_ref().map(|s| &s.original)
+    }
+
+    /// Java and the private checkpoint sometimes encode the same value
+    /// differently (e.g. a block-state compound and its shorthand string).
+    /// Keep the source encoding until that part of the live record changes.
+    pub(in crate::play::world::mobs) fn apply_resident(&self, fields: &mut Compound) {
+        let Some(source) = &self.source else { return };
+        if *fields == source.projection {
+            *fields = source.original.clone();
+            return;
+        }
+        for (key, projected) in source.projection.iter() {
+            if fields.get_utf16(key.as_utf16()) == Some(projected) {
+                match source.original.get_utf16(key.as_utf16()) {
+                    Some(original) => {
+                        fields.insert(key.clone(), original.clone());
+                    }
+                    None => {
+                        fields.remove_utf16(key.as_utf16());
+                    }
+                }
+            }
+        }
+        self.apply(fields);
+    }
 }

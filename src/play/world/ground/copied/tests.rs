@@ -677,3 +677,50 @@ fn copied_orb_pickup_swaps_last_item_on_disk_and_retains_opaque_roots() {
         original
     );
 }
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn java_residents_remain_protected_in_donor_copies() -> io::Result<()> {
+    let pose = crate::auxiliary::EntityPose {
+        pos: POS,
+        ..Default::default()
+    };
+    let mut tnt = EntityRecord::create("minecraft:tnt", [31; 16], pose)?;
+    tnt.insert("fuse", Tag::Short(42));
+    tnt.insert("block_state", Tag::String("minecraft:tnt".into()));
+    let mut egg = EntityRecord::create("minecraft:egg", [32; 16], pose)?;
+    egg.insert("Item", Item::new("egg", 1)?.compound(None));
+    let fixture = Fixture::new(|dir| write(dir, WEST, &chunk(WEST, [tnt, egg])));
+    let donor = fixture.original.join("r.-1.0.mca");
+    let source = fs::read(&donor)?;
+    let copy = fs::read(fixture.path(WEST))?;
+    let (world, executor) = fixture.try_open()?;
+    assert!(world.copied() && !world.in_place_java());
+    let settings = crate::play::PlaySettings::default();
+    let roster = Roster::default();
+    world.install_mobs(
+        &fixture.root,
+        registry(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    assert!(world.mobs.get().is_none());
+    let ground = world.ground.get().unwrap();
+    assert!(ground.has_identity([31; 16]) && ground.has_identity([32; 16]));
+    assert!(
+        ground
+            .copied
+            .as_ref()
+            .unwrap()
+            .java_trees
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    world.save_ground()?;
+    executor.shutdown().unwrap();
+    assert_eq!(fs::read(donor)?, source);
+    assert_eq!(fs::read(fixture.path(WEST))?, copy);
+    Ok(())
+}

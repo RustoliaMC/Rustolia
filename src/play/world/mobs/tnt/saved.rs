@@ -5,7 +5,7 @@ use crate::auxiliary::EntityRecord;
 use crate::nbt::{Compound, Tag};
 
 impl Primed {
-    fn save(&self) -> io::Result<Compound> {
+    pub(in crate::play::world::mobs) fn save(&self) -> io::Result<Compound> {
         if self.id <= 0
             || self.uuid[6] >> 4 != 4
             || self.uuid[8] >> 6 != 2

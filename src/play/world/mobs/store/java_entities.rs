@@ -3,6 +3,9 @@ use crate::auxiliary::{EntityPose, EntityRecord};
 use crate::nbt::{Compound, Tag};
 use std::collections::{BTreeMap, HashSet};
 
+mod residents;
+use residents::Resident;
+
 type Uuid = [u8; 16];
 
 enum Entity {
@@ -12,6 +15,19 @@ enum Entity {
     Display(Display),
     Frame(Frame),
     Painting(Painting),
+    Resident(Box<Adoption>),
+}
+
+// Short-lived residents do not carry an NBT field in the runtime indexes.
+// After publication retain just the UUID, assigned ID and NBT overlay on
+// the owning dimension. An absent live ID means the entity has retired.
+struct Adoption {
+    pending: Option<Box<Resident>>,
+    inactive: bool,
+    id: i32,
+    uuid: Uuid,
+    pose: EntityPose,
+    nbt: store::JavaNbt,
 }
 
 pub(in crate::play::world) struct JavaTree {
@@ -28,6 +44,7 @@ impl Entity {
             Self::Display(display) => display.pose,
             Self::Frame(frame) => frame.pose(),
             Self::Painting(painting) => painting.pose,
+            Self::Resident(actor) => actor.pose,
         }
     }
 
@@ -39,6 +56,15 @@ impl Entity {
             Self::Display(display) => Ok(display.save()),
             Self::Frame(frame) => frame.saved_frame(),
             Self::Painting(painting) => painting.record(),
+            Self::Resident(actor) => {
+                let mut fields = actor
+                    .pending
+                    .as_ref()
+                    .ok_or_else(|| invalid("already published Java resident"))?
+                    .save()?;
+                actor.nbt.apply_resident(&mut fields);
+                Ok(fields)
+            }
         }
     }
 }
@@ -72,7 +98,8 @@ fn preserves(original: &Compound, saved: &Compound) -> bool {
 
 impl JavaTree {
     pub(in crate::play::world) fn supports(name: &str) -> bool {
-        Kind::from_id(name).is_some()
+        Resident::supports(name)
+            || Kind::from_id(name).is_some()
             || Boat::saved_kind(name).is_some()
             || displays::DisplayKind::from_id(name).is_some()
             || matches!(
@@ -109,6 +136,18 @@ impl JavaTree {
         };
         let id = 1; // Startup assigns runtime IDs before linking the seats.
         let entity = match record.id.as_str() {
+            name if Resident::supports(name) => {
+                let resident = Resident::load(&record, &base, registry, dimension)?;
+                let projection = resident.save()?;
+                Entity::Resident(Box::new(Adoption {
+                    id,
+                    uuid: record.uuid,
+                    pose: record.pose,
+                    nbt: store::JavaNbt::retain(&base, projection, false),
+                    pending: Some(Box::new(resident)),
+                    inactive: false,
+                }))
+            }
             armor_stands::ID => Entity::Stand(ArmorStand::load_java(id, &base, registry)?),
             name if displays::DisplayKind::from_id(name).is_some() => {
                 Entity::Display(Display::load(id, base.clone(), registry)?)
@@ -145,7 +184,7 @@ impl JavaTree {
             Entity::Mob(mob) if mob.kind.camel() => 2,
             Entity::Mob(_) => 1,
             Entity::Boat(boat) => boat.mob_capacity(),
-            Entity::Display(_) => 0,
+            Entity::Display(_) | Entity::Resident(_) => 0,
             // Java can restore forced riders on an equipment stand or
             // hanging decoration even though there is no boarding action.
             _ => 1,
@@ -233,6 +272,19 @@ impl JavaTree {
         sim: &Simulation,
         chunk: impl Fn() -> Arc<ChunkData>,
     ) -> io::Result<(i32, bool)> {
+        if let Entity::Resident(actor) = &self.entity {
+            let Some(resident) = actor.pending.as_deref() else {
+                return Err(invalid("already published Java resident"));
+            };
+            match resident {
+                Resident::Tnt(_) | Resident::Fall(_) => {}
+                Resident::Flight(shot, owner)
+                    if *owner == [0; 16]
+                        && crate::thrown::Kind::command(shot.kind.id()).is_some() => {}
+                _ => return Err(invalid("unsupported summoned resident")),
+            }
+            resident.validate(sim)?;
+        }
         self.assign_ids(sim)?;
         let id = match &self.entity {
             Entity::Mob(mob) => mob.id,
@@ -241,6 +293,7 @@ impl JavaTree {
             Entity::Display(display) => display.id,
             Entity::Frame(frame) => frame.id,
             Entity::Painting(painting) => painting.id,
+            Entity::Resident(actor) => actor.id,
         };
         Ok((id, self.approve(sim, &chunk)))
     }
@@ -266,6 +319,14 @@ impl JavaTree {
             Entity::Display(display) => display.id = id,
             Entity::Frame(frame) => frame.id = id,
             Entity::Painting(painting) => painting.id = id,
+            Entity::Resident(actor) => {
+                let resident = actor
+                    .pending
+                    .as_mut()
+                    .ok_or_else(|| invalid("already published Java resident"))?;
+                resident.assign(id);
+                actor.id = id;
+            }
         }
         for passenger in &mut self.passengers {
             passenger.assign_ids(sim)?;
@@ -277,7 +338,9 @@ impl JavaTree {
             match &mut self.entity {
                 Entity::Mob(mount) => mount.link_java_rider(rider, seat),
                 Entity::Boat(boat) => boat.link_java_rider(rider, seat),
-                Entity::Display(_) => unreachable!("validated display passenger count"),
+                Entity::Display(_) | Entity::Resident(_) => {
+                    unreachable!("validated passenger count")
+                }
                 Entity::Stand(stand) => link_decoration(stand.id, &mut stand.java_nbt, rider),
                 Entity::Frame(frame) => link_decoration(frame.id, &mut frame.java_nbt, rider),
                 Entity::Painting(art) => link_decoration(art.id, &mut art.java_nbt, rider),
@@ -289,6 +352,9 @@ impl JavaTree {
     pub(in crate::play::world::mobs) fn publish_assigned(self, sim: &Simulation) {
         let key = self.entity.pose().chunk();
         match self.entity {
+            Entity::Resident(mut actor) => {
+                actor.pending.take().unwrap().publish(sim, &HashMap::new());
+            }
             Entity::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
             Entity::Boat(boat) => sim.boats.lock().unwrap().entry(key).or_default().push(boat),
             Entity::Display(display) => sim.insert_display(display),
@@ -330,16 +396,55 @@ impl Simulation {
         &self,
         pending: &Mutex<Vec<JavaTree>>,
     ) -> io::Result<()> {
-        if pending.lock().unwrap().is_empty() {
+        let published = |trees: &[JavaTree]| {
+            trees.first().is_none_or(
+                |tree| matches!(&tree.entity, Entity::Resident(actor) if actor.pending.is_none()),
+            )
+        };
+        if published(&pending.lock().unwrap()) {
             return Ok(());
         }
         let _publication = self.rewards.write().unwrap();
         let mut trees = pending.lock().unwrap();
+        if published(&trees) {
+            return Ok(());
+        }
         for tree in trees.iter_mut() {
             tree.assign_ids(self)?;
         }
-        for tree in trees.drain(..) {
-            tree.publish_assigned(self);
+        residents::crystals::install(self, &mut trees)?;
+        // Publish mob trees first, including riders, before resolving any
+        // projectile's stable shooter UUID to a session-local ID.
+        for tree in std::mem::take(&mut *trees) {
+            if matches!(tree.entity, Entity::Resident(_)) {
+                trees.push(tree);
+            } else {
+                tree.publish_assigned(self);
+            }
+        }
+        if !trees.is_empty() {
+            let owners = self
+                .state
+                .lock()
+                .unwrap()
+                .by_chunk
+                .values()
+                .flat_map(|g| g.iter())
+                .map(|m| (m.uuid, (m.id, m.kind)))
+                .collect();
+            for tree in trees.iter_mut() {
+                if let Entity::Resident(actor) = &mut tree.entity {
+                    // Potion tables are supplied by the running world. An
+                    // unsupported dose must not prevent unrelated residents
+                    // from starting, or disappear from the next checkpoint.
+                    let resident = actor.pending.take().unwrap();
+                    if resident.validate(self).is_ok() {
+                        resident.publish(self, &owners);
+                    } else {
+                        actor.inactive = true;
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -376,24 +481,26 @@ impl Simulation {
                 displays: self.display_records(),
                 ..Default::default()
             };
+            let residents = residents::Snapshot::capture(self, &mut objects);
             objects = self.portals.checkpoint_objects(objects);
             for mount in self.state.lock().unwrap().parked.values() {
                 if let Parked::Boat(boat, _) = mount {
                     objects.boats.push((**boat).clone());
                 }
             }
-            (ground, JavaObjects(objects))
+            (ground, JavaObjects(objects, residents))
         });
         (ground, mobs, objects)
     }
 }
 
-pub(in crate::play::world) struct JavaObjects(store::ResidentGroups);
+pub(in crate::play::world) struct JavaObjects(store::ResidentGroups, residents::Snapshot);
 
 impl JavaObjects {
     pub(in crate::play::world) fn encode(
         self,
         groups: &[Arc<Vec<Mob>>],
+        trees: &Mutex<Vec<JavaTree>>,
         limit: usize,
         mut emit: impl FnMut(ChunkPos, Uuid, Compound) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -407,7 +514,7 @@ impl JavaObjects {
                 return Err(invalid("duplicate Java mob runtime ID"));
             }
         }
-        let objects = self.0;
+        let mut objects = self.0;
         if mobs.len()
             + objects.boats.len()
             + objects.stands.len()
@@ -426,6 +533,9 @@ impl JavaObjects {
                     return Err(invalid("Java passenger has multiple vehicles"));
                 }
             }
+            if saved.len() >= limit {
+                return Err(invalid("active Java entity limit exceeded"));
+            }
             if saved
                 .insert(
                     id,
@@ -442,6 +552,28 @@ impl JavaObjects {
             }
             Ok(())
         };
+        let mut overlays = HashMap::new();
+        for tree in trees.lock().unwrap().iter() {
+            if let Entity::Resident(actor) = &tree.entity {
+                if actor.inactive {
+                    let fields = actor
+                        .nbt
+                        .original()
+                        .ok_or_else(|| invalid("missing Java resident source"))?;
+                    add(actor.id, actor.pose, actor.uuid, fields.clone(), Vec::new())?;
+                } else {
+                    overlays.insert((actor.id, actor.uuid), actor.nbt.clone());
+                }
+            }
+        }
+        for resident in self.1.residents(&mut objects) {
+            let (id, uuid, pose) = resident.identity();
+            let mut fields = resident.save()?;
+            if let Some(nbt) = overlays.get(&(id, uuid)) {
+                nbt.apply_resident(&mut fields);
+            }
+            add(id, pose, uuid, fields, Vec::new())?;
+        }
         for mob in mobs.values() {
             let seats = [mob.mob_passenger(), mob.camel.rear_mob]
                 .into_iter()
@@ -748,3 +880,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod adoption_tests;
