@@ -1,10 +1,17 @@
 mod components;
 use super::{Changes, ContainerInput, Inventory, Menu, metadata};
+use crate::books::{
+    MAX_GENERATION, PageBudget, PageComponent, RichWritten, TITLE_MAX_LENGTH, Text, WRITTEN_CONTENT,
+};
+use crate::item_components_crafting::{
+    Identifier,
+    component::{GlobalPos, LodestoneTracker},
+    wire::{Reader as ComponentReader, StreamCodec},
+};
 use crate::nbt::{self, Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::{invalid, put_varint, varint};
 use crate::registry::RegistrySnapshot;
-pub use components::read_patch;
 pub(super) use components::write_predicate;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
@@ -19,6 +26,205 @@ pub const SET_SLOT: u32 = 20;
 pub const OPEN_SCREEN: u32 = 60;
 pub const SET_CURSOR_ITEM: u32 = 98;
 const COMPONENTS: &str = "minecraft:data_component_type";
+const LODESTONE_TRACKER: &str = Item::LODESTONE_TRACKER;
+
+fn lodestone_tracker(tag: &Tag) -> Option<LodestoneTracker> {
+    let Tag::Compound(fields) = tag else {
+        return None;
+    };
+    if fields
+        .iter()
+        .any(|(key, _)| *key != "target" && *key != "tracked")
+    {
+        return None;
+    }
+    let target = match fields.get("target") {
+        None => None,
+        Some(Tag::Compound(target)) if target.len() == 2 => {
+            let (Some(Tag::String(dimension)), Some(Tag::IntArray(pos))) =
+                (target.get("dimension"), target.get("pos"))
+            else {
+                return None;
+            };
+            let pos = pos.as_slice().try_into().ok()?;
+            if crate::protocol::unpack_position(crate::protocol::pack_position(pos)) != pos {
+                return None;
+            }
+            Some(GlobalPos {
+                dimension: Identifier::parse(&String::from_utf16(dimension.as_utf16()).ok()?)
+                    .ok()?,
+                pos,
+            })
+        }
+        _ => return None,
+    };
+    let tracked = match fields.get("tracked") {
+        None | Some(Tag::Byte(1)) => true,
+        Some(Tag::Byte(0)) => false,
+        _ => return None,
+    };
+    Some(LodestoneTracker { target, tracked })
+}
+
+fn read_lodestone_tracker(data: &mut &[u8]) -> io::Result<Compound> {
+    let mut input = ComponentReader::new(data);
+    let tracker = LodestoneTracker::read(&mut input, &()).map_err(io::Error::other)?;
+    *data = input.remaining();
+    let mut fields = Compound::new();
+    if let Some(target) = tracker.target {
+        fields.insert(
+            "target",
+            Tag::Compound(
+                [
+                    ("dimension", Tag::String(target.dimension.as_str().into())),
+                    ("pos", Tag::IntArray(target.pos.to_vec())),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        );
+    }
+    fields.insert("tracked", Tag::Byte(tracker.tracked.into()));
+    Ok(fields)
+}
+
+fn write_lodestone_tracker(bytes: &mut Vec<u8>, tag: &Tag) -> io::Result<()> {
+    let tracker = lodestone_tracker(tag).ok_or_else(|| invalid("invalid lodestone tracker"))?;
+    bytes.extend(tracker.encode(&()).map_err(io::Error::other)?);
+    Ok(())
+}
+
+fn read_book(data: &mut &[u8]) -> io::Result<Tag> {
+    fn filtered<T>(
+        data: &mut &[u8],
+        read: impl Fn(&mut &[u8]) -> io::Result<T>,
+    ) -> io::Result<Text<T>> {
+        Ok(Text {
+            raw: read(data)?,
+            filtered: (read_flag(data)? == 1).then(|| read(data)).transpose()?,
+        })
+    }
+
+    let title = filtered(data, |data| {
+        Ok(crate::protocol::read_string(data, TITLE_MAX_LENGTH)?.to_owned())
+    })?;
+    let author = crate::protocol::read_string(data, crate::books::PAGE_LENGTH)?.to_owned();
+    let generation = bounded(data, u32::from(MAX_GENERATION))? as u8;
+    let count = bounded(data, crate::books::signed_page_budget() as u32)? as usize;
+    if count > data.len() / 4 {
+        return Err(invalid("truncated written book pages"));
+    }
+    let mut budget =
+        PageBudget::new(count, true).ok_or_else(|| invalid("too many signed pages"))?;
+    let mut pages = Vec::with_capacity(count);
+    for _ in 0..count {
+        let page = filtered(data, |data| {
+            let (tag, length) = nbt::read_network_prefix(data, nbt::Limits::default())
+                .map_err(|_| invalid("invalid written book component"))?;
+            *data = &data[length..];
+            PageComponent::from_wire(tag).ok_or_else(|| invalid("invalid written book text"))
+        })?;
+        budget
+            .take_book(&page)
+            .ok_or_else(|| invalid("invalid written book page"))?;
+        pages.push(page);
+    }
+    RichWritten {
+        title,
+        author,
+        generation,
+        pages,
+        resolved: read_flag(data)? == 1,
+    }
+    .to_nbt()
+    .ok_or_else(|| invalid("invalid written book"))
+}
+
+fn write_book(bytes: &mut Vec<u8>, tag: &Tag) -> io::Result<()> {
+    use crate::protocol::put_string;
+    let book = RichWritten::parse(tag).ok_or_else(|| invalid("invalid written book"))?;
+    put_string(bytes, &book.title.raw);
+    bytes.push(u8::from(book.title.filtered.is_some()));
+    if let Some(title) = &book.title.filtered {
+        put_string(bytes, title);
+    }
+    put_string(bytes, &book.author);
+    put_varint(bytes, book.generation.into());
+    put_varint(bytes, book.pages.len());
+    for page in &book.pages {
+        let write_page = |bytes: &mut Vec<u8>, text: &PageComponent| -> io::Result<()> {
+            bytes.extend(nbt::write_network(&text.wire_tag()).map_err(io::Error::other)?);
+            Ok(())
+        };
+        write_page(bytes, &page.raw)?;
+        bytes.push(u8::from(page.filtered.is_some()));
+        if let Some(text) = &page.filtered {
+            write_page(bytes, text)?;
+        }
+    }
+    bytes.push(u8::from(book.resolved));
+    Ok(())
+}
+
+#[test]
+fn lodestone_tracker_wire_round_trip() -> io::Result<()> {
+    let bound = Tag::Compound(
+        [
+            (
+                "target",
+                Tag::Compound(
+                    [
+                        ("dimension", Tag::String("example:mine".into())),
+                        ("pos", Tag::IntArray(vec![-30_000_000, -63, 29_999_999])),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+            ),
+            ("tracked", Tag::Byte(1)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let invalidated = Tag::Compound([("tracked", Tag::Byte(1))].into_iter().collect());
+    let mut bytes = Vec::new();
+    write_lodestone_tracker(&mut bytes, &bound)?;
+    write_lodestone_tracker(&mut bytes, &invalidated)?;
+    assert_eq!(&bytes[bytes.len() - 2..], &[0, 1]);
+    let mut data = bytes.as_slice();
+    assert_eq!(Tag::Compound(read_lodestone_tracker(&mut data)?), bound);
+    assert_eq!(
+        Tag::Compound(read_lodestone_tracker(&mut data)?),
+        invalidated
+    );
+    finish(data)?;
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let id = entry_id(&registry, LODESTONE_TRACKER)?;
+    for tag in [bound, invalidated] {
+        let compass = Item::new("minecraft:compass", 1)?;
+        let item = with_components(&compass, [(LODESTONE_TRACKER, tag)].into_iter().collect())?;
+        let mut slot = Vec::new();
+        write_stack(&mut slot, &registry, Some(&item))?;
+        let mut data = slot.as_slice();
+        assert_eq!(varint(&mut data, 5)?, 1);
+        assert_eq!(
+            registry.name("minecraft:item", varint(&mut data, 5)?),
+            Some("minecraft:compass")
+        );
+        assert_eq!(varint(&mut data, 5)?, 1);
+        assert_eq!(varint(&mut data, 5)?, 0);
+        assert_eq!(varint(&mut data, 5)?, id);
+        let mut patch = vec![1, 0];
+        put_varint(&mut patch, id as usize);
+        put_varint(&mut patch, data.len());
+        patch.extend(data);
+        let mut read = compass;
+        assert!(read_patch(&patch, &registry, &mut read)?);
+        assert_eq!(read, item);
+    }
+    Ok(())
+}
 
 fn take<const N: usize>(data: &mut &[u8]) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
@@ -319,9 +525,19 @@ const PLUGIN_STACK_LIMIT: usize = 256 * 1024;
 
 fn plugin_field(key: &str) -> bool {
     matches!(key, CUSTOM_DATA | MODEL_DATA | GLINT | Item::PATROL_NAME)
+        || extended_field(key)
         || key
             .strip_prefix('!')
             .is_some_and(|name| crate::consumption::custom::removal::key(name).is_none())
+}
+
+fn extended_field(key: &str) -> bool {
+    matches!(key, LODESTONE_TRACKER | WRITTEN_CONTENT)
+}
+
+/// Decode the shared, delimited patch used by imported item stacks.
+pub fn read_patch(data: &[u8], registry: &RegistrySnapshot, item: &mut Item) -> io::Result<bool> {
+    read_delimited_patch(data, registry, item, extended_field)
 }
 
 fn with_components(item: &Item, components: Compound) -> io::Result<Item> {
@@ -340,9 +556,18 @@ fn with_components(item: &Item, components: Compound) -> io::Result<Item> {
 }
 
 fn read_plugin_patch(
+    data: &[u8],
+    registry: &RegistrySnapshot,
+    item: &mut Item,
+) -> io::Result<bool> {
+    read_delimited_patch(data, registry, item, plugin_field)
+}
+
+fn read_delimited_patch(
     mut data: &[u8],
     registry: &RegistrySnapshot,
     item: &mut Item,
+    extra: fn(&str) -> bool,
 ) -> io::Result<bool> {
     let added = bounded(&mut data, 256)?;
     let removed = bounded(&mut data, 256)?;
@@ -365,7 +590,7 @@ fn read_plugin_patch(
                 .split_at_checked(size)
                 .ok_or_else(|| invalid("truncated plugin stack component"))?;
             data = rest;
-            if plugin_field(name) {
+            if extra(name) {
                 fields.insert(name, read_plugin_field(name, body)?);
             } else {
                 base_count += 1;
@@ -373,7 +598,7 @@ fn read_plugin_patch(
             }
         } else {
             let key = format!("!{name}");
-            if plugin_field(&key) {
+            if extra(&key) {
                 fields.insert(key.as_str(), Tag::Compound(Compound::new()));
             } else {
                 base_removals += 1;
@@ -387,15 +612,20 @@ fn read_plugin_patch(
     put_varint(&mut base, base_removals);
     base.extend(base_added);
     base.extend(base_removed);
-    if !read_patch(&base, registry, item)? {
+    let mut proposal = item.clone();
+    if !components::read_patch(&base, registry, &mut proposal)? {
         return Ok(false);
     }
     if !fields.is_empty() {
-        for (key, value) in item.components().iter() {
+        for (key, value) in proposal.components().iter() {
             fields.insert(key.clone(), value.clone());
         }
-        *item = with_components(item, fields)?;
+        proposal = with_components(&proposal, fields)?;
+        if !valid_plugin_fields(&proposal, Some(registry)) {
+            return Ok(false);
+        }
     }
+    *item = proposal;
     Ok(true)
 }
 
@@ -411,6 +641,8 @@ fn read_plugin_field(key: &str, mut data: &[u8]) -> io::Result<Tag> {
                 .map_err(|_| invalid("invalid plugin component NBT"));
         }
         GLINT => Tag::Byte(read_flag(&mut data)?),
+        LODESTONE_TRACKER => Tag::Compound(read_lodestone_tracker(&mut data)?),
+        WRITTEN_CONTENT => read_book(&mut data)?,
         MODEL_DATA => {
             let mut fields = Compound::new();
             for key in ["floats", "flags", "strings", "colors"] {
@@ -455,6 +687,8 @@ fn write_plugin_field(bytes: &mut Vec<u8>, key: &str, tag: &Tag) -> io::Result<(
             );
         }
         (GLINT, Tag::Byte(value @ (0 | 1))) => bytes.push(*value as u8),
+        (LODESTONE_TRACKER, _) => write_lodestone_tracker(bytes, tag)?,
+        (WRITTEN_CONTENT, _) => write_book(bytes, tag)?,
         (MODEL_DATA, Tag::Compound(fields)) => {
             let keys = ["floats", "flags", "strings", "colors"];
             if fields
@@ -544,6 +778,9 @@ fn valid_plugin_fields(item: &Item, registry: Option<&RegistrySnapshot>) -> bool
                 return crate::components::builtin_type(name).is_some_and(|kind| kind.persistent)
                     && matches!(tag, Tag::Compound(fields) if fields.is_empty())
                     && item.components().get(name).is_none();
+            }
+            if name == WRITTEN_CONTENT && item.id != crate::books::WRITTEN {
+                return false;
             }
             if name == Item::PATROL_NAME
                 && !matches!(tag, Tag::String(_))
@@ -1119,5 +1356,49 @@ fn container_predictions_recover_from_unknown_ids_and_large_change_lists() -> io
     );
     assert!(inventory.iter().all(Option::is_none));
     assert!(menu.cursor().is_none());
+    Ok(())
+}
+
+#[test]
+fn rich_written_book_wire_patch_round_trips_components() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let content = Tag::Compound(
+        nbt::snbt::compound(
+            r#"{title:{raw:"Guide",filtered:"Book"},author:"Ada",resolved:1b,pages:[
+            {raw:{text:"First",color:"dark_red"},filtered:[{text:"Filtered",italic:1b},"."]},
+            {raw:{translate:"chat.type.text",with:["Ada",{text:"Next",bold:1b}]}}
+        ]}"#,
+        )
+        .unwrap(),
+    );
+    let book = Item::new(crate::books::WRITTEN, 1)?;
+    let stack = with_components(
+        &book,
+        [(WRITTEN_CONTENT, content.clone())].into_iter().collect(),
+    )?;
+    let mut encoded = Vec::new();
+    write_patch(&mut encoded, &registry, &stack)?;
+    let mut data = encoded.as_slice();
+    assert_eq!(varint(&mut data, 5)?, 1);
+    assert_eq!(varint(&mut data, 5)?, 0);
+    let id = entry_id(&registry, WRITTEN_CONTENT)?;
+    assert_eq!(varint(&mut data, 5)?, id);
+    assert_eq!(read_book(&mut data)?, content);
+    finish(data)?;
+
+    let mut data = encoded.as_slice();
+    for _ in 0..3 {
+        varint(&mut data, 5)?;
+    }
+    let mut delimited = vec![1, 0];
+    put_varint(&mut delimited, id as usize);
+    put_varint(&mut delimited, data.len());
+    delimited.extend(data);
+    let mut decoded = book;
+    assert!(read_patch(&delimited, &registry, &mut decoded)?);
+    assert_eq!(decoded, stack);
+    let mut draft = Item::new(crate::books::WRITABLE, 1)?;
+    assert!(!read_patch(&delimited, &registry, &mut draft)?);
+    assert!(!draft.has_components());
     Ok(())
 }

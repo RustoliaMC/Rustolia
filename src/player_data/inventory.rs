@@ -1,5 +1,5 @@
 use super::{PlayerData, child, child_mut, integer, invalid, string};
-use crate::books::{self, Writable, Written};
+use crate::books::{self, RichWritten, Writable};
 use crate::crafting::fireworks::{self, Explosion, Fireworks};
 use crate::crafting::pot;
 use crate::crafting::stew::{self, StewEffect};
@@ -259,6 +259,23 @@ impl Item {
     pub(crate) const MAX_STACK_SIZE: &str = "minecraft:max_stack_size";
     pub(crate) const MAX_DAMAGE: &str = "minecraft:max_damage";
     pub(crate) const UNBREAKABLE: &str = "minecraft:unbreakable";
+    pub(crate) const LODESTONE_TRACKER: &str = "minecraft:lodestone_tracker";
+
+    fn normalize_lodestone_tracker(&mut self) {
+        let Some(Tag::Compound(tracker)) = self.components.get_mut(Self::LODESTONE_TRACKER) else {
+            return;
+        };
+        if tracker.get("tracked").is_none() {
+            tracker.insert("tracked", Tag::Byte(1));
+        }
+        // BlockPos accepts either NBT representation of its integer list.
+        if let Some(Tag::Compound(target)) = tracker.get_mut("target")
+            && let Some(Tag::List(pos)) = target.get("pos")
+            && let [Tag::Int(x), Tag::Int(y), Tag::Int(z)] = pos.as_slice()
+        {
+            target.insert("pos", Tag::IntArray(vec![*x, *y, *z]));
+        }
+    }
 
     pub(crate) fn unbreakable(&self) -> bool {
         matches!(self.components.get(Self::UNBREAKABLE), Some(Tag::Compound(tag)) if tag.is_empty())
@@ -585,11 +602,11 @@ impl Item {
         }
     }
 
-    pub fn written_book(&self) -> Option<Written> {
+    pub fn written_book(&self) -> Option<RichWritten> {
         if self.id != books::WRITTEN || self.components.get(books::WRITABLE_CONTENT).is_some() {
             return None;
         }
-        Written::parse(self.components.get(books::WRITTEN_CONTENT)?)
+        RichWritten::parse(self.components.get(books::WRITTEN_CONTENT)?)
     }
 
     pub fn set_writable_book(&mut self, value: &Writable) -> io::Result<()> {
@@ -609,7 +626,7 @@ impl Item {
 
     /// Signing transmutes the draft and removes its old pages. Cloning
     /// updates only written content, preserving the rest of the stack patch.
-    pub fn set_written_book(&mut self, value: &Written) -> io::Result<()> {
+    pub fn set_written_book(&mut self, value: impl Into<RichWritten>) -> io::Result<()> {
         let signing = self.id == books::WRITABLE;
         if (signing && self.writable_book().is_none())
             || (!signing
@@ -618,11 +635,12 @@ impl Item {
                     || self
                         .components
                         .get(books::WRITTEN_CONTENT)
-                        .is_some_and(|tag| Written::parse(tag).is_none())))
+                        .is_some_and(|tag| RichWritten::parse(tag).is_none())))
         {
             return Err(invalid("unsupported book contents"));
         }
         let tag = value
+            .into()
             .to_nbt()
             .ok_or_else(|| invalid("invalid written book"))?;
         if signing {
@@ -836,6 +854,7 @@ impl Item {
             .map_err(|_| invalid("invalid item count"))?;
         let mut item = Self::new(&id, count)?;
         item.components = child(fields, "components")?.cloned().unwrap_or_default();
+        item.normalize_lodestone_tracker();
         if matches!(
             item.components.get(Self::DEBUG_STICK_STATE),
             Some(Tag::Compound(_))

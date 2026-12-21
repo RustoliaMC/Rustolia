@@ -24,53 +24,19 @@ fn select(slots: &[Option<Item>]) -> io::Result<Option<usize>> {
     })
 }
 
-// Only run DefaultDispenseItemBehavior for items without a specialized
-// action. SulfurCubeBlockDispenseItemBehavior falls back to this path in
-// worlds without sulfur cubes. Droppers always use the default behavior.
-fn ordinary(registry: &RegistrySnapshot, item: &Item) -> bool {
-    let Some(name) = item.id.strip_prefix("minecraft:") else {
-        return false;
-    };
-    !matches!(
-        name,
-        "arrow"
-            | "tipped_arrow"
-            | "spectral_arrow"
-            | "egg"
-            | "blue_egg"
-            | "brown_egg"
-            | "snowball"
-            | "experience_bottle"
-            | "splash_potion"
-            | "lingering_potion"
-            | "firework_rocket"
-            | "fire_charge"
-            | "wind_charge"
-            | "armor_stand"
-            | "chest"
-            | "bucket"
-            | "flint_and_steel"
-            | "bone_meal"
-            | "tnt"
-            | "wither_skeleton_skull"
-            | "carved_pumpkin"
-            | "glass_bottle"
-            | "glowstone"
-            | "shears"
-            | "brush"
-            | "honeycomb"
-            | "potion"
-            | "minecart"
-    ) && !name.ends_with("_boat")
-        && !name.ends_with("_raft")
-        && !name.ends_with("_minecart")
-        && !name.ends_with("_spawn_egg")
-        && (!name.ends_with("_bucket") || name == "milk_bucket")
-        && !item.is_shulker_box()
-        && registry
-            .id("minecraft:item", &item.id)
-            .and_then(|id| registry.item_metadata(id))
-            .is_some_and(|meta| meta.equipment_slot.is_none())
+fn specialized(
+    dropper: bool,
+    farm_available: bool,
+    item: &Item,
+    registry: &RegistrySnapshot,
+) -> bool {
+    !dropper && farm_available && farming::dispense::supported(item, registry)
+}
+
+fn ejected_item(stack: &Item) -> Item {
+    let mut item = stack.clone();
+    item.count = 1;
+    item
 }
 
 fn shrink(slot: &mut Option<Item>) {
@@ -118,6 +84,7 @@ impl Context<'_> {
         state: &crate::registry::BlockState,
     ) -> io::Result<bool> {
         let sim = farm.as_ref().map(|f| f.sim);
+        let farm_available = farm.is_some();
         let key = chunk(pos);
         let in_place_java = ground.in_place_java;
         let Some(loaded) = chunks
@@ -157,58 +124,47 @@ impl Context<'_> {
             return Ok(true);
         };
         let face = direction(state);
-        let at @ [x, y, z] = offset(pos, face);
-        let Some(target) = chunks
-            .get_mut(&chunk(at))
-            .filter(|l| live.owns(chunk(at)) && l.editable && (!l.copied || in_place_java))
-        else {
-            return Ok(true);
-        };
-        if !available_in_world(target, in_place_java) {
+        let at = offset(pos, face);
+        let target_key = chunk(at);
+        let target = chunks.get(&target_key).filter(|loaded| {
+            live.owns(target_key) && loaded.editable && (!loaded.copied || in_place_java)
+        });
+        let available = target.is_some_and(|loaded| available_in_world(loaded, in_place_java));
+        let original = slots[slot].as_ref().unwrap();
+        let use_specialized = specialized(dropper, farm_available, original, self.registry);
+        if use_specialized && target.is_some() && !available {
             return Ok(false);
         }
         let mut dest = None;
         let mut boats = vehicles::Search::default();
-        if dropper {
-            let block = target.chunk.read().unwrap().block(x, y, z).cloned();
-            if let Some(pair) = block.as_ref().and_then(|s| ChestPair::from_half(at, s)) {
-                let other = chunk(pair.partner(at).unwrap());
-                let Some(partner) = chunks
-                    .get(&other)
-                    .filter(|l| live.owns(other) && l.editable && (!l.copied || in_place_java))
-                else {
-                    return Ok(true);
-                };
-                if !available_in_world(partner, in_place_java) {
-                    return Ok(false);
-                }
-            }
+        let partner_available = target
+            .and_then(|loaded| {
+                let data = loaded.chunk.read().unwrap();
+                let [x, y, z] = at;
+                ChestPair::from_half(at, data.block(x, y, z)?)?.partner(at)
+            })
+            .is_none_or(|partner| {
+                let key = chunk(partner);
+                live.owns(key)
+                    && chunks
+                        .get(&key)
+                        .is_some_and(|loaded| available_in_world(loaded, in_place_java))
+            });
+        if dropper && available && partner_available {
             dest = match endpoint::load_in_world(chunks, at, self, in_place_java) {
                 Ok(value) => value,
                 Err(waiting) => {
-                    let Some(state) = waiting.open(chunks, at, self, ground, dirty)? else {
-                        return Ok(true);
-                    };
-                    // Either half can be in the dropper's chunk.
+                    let state = waiting.open(chunks, at, self, ground, dirty)?;
+                    // Loot generation can change the dropper's chunk even when
+                    // the destination inventory ultimately remains unavailable.
                     source = chunks[&key].chunk.read().unwrap().clone();
-                    Some(state)
+                    state
                 }
             };
-            if dest.is_none() {
-                // Never eject through a locked, malformed, or unsupported
-                // inventory as if the block had been empty air.
-                if block.as_ref().is_some_and(|b| {
-                    *b.name() == "minecraft:composter"
-                        || self
-                            .registry
-                            .chunk_metadata(b)
-                            .is_none_or(|m| m.has_block_entity)
-                }) {
-                    return Ok(true);
-                }
-                if let Some(sim) = sim {
-                    boats.output = vehicles::find(sim, live, chunks, self.registry, at)?;
-                }
+            if dest.is_none()
+                && let Some(sim) = sim
+            {
+                boats.output = vehicles::find(sim, live, chunks, self.registry, at)?;
             }
         }
         if (boats.present() || dest.is_none()) && ground.hoppers_paused() {
@@ -256,11 +212,6 @@ impl Context<'_> {
             }
             debit
         } else {
-            let original = slots[slot].as_ref().unwrap();
-            let specialized = !dropper && farming::dispense::supported(original, self.registry);
-            if !dropper && !specialized && !ordinary(self.registry, original) {
-                return Ok(true);
-            }
             if !matches!(
                 fire(
                     DispenseAction::Pre {
@@ -273,11 +224,9 @@ impl Context<'_> {
             ) {
                 return Ok(true);
             }
-            let mut one = original.clone();
-            one.count = 1;
-            if specialized {
+            let one = ejected_item(original);
+            if let Some(farm) = farm.filter(|_| use_specialized && available) {
                 use farming::dispense::{Device, Outcome};
-                let Some(farm) = farm else { return Ok(true) };
                 match (Device {
                     pos,
                     face,
@@ -299,7 +248,16 @@ impl Context<'_> {
                     }
                 }
             }
-            let (start, velocity) = farming::dispense::motion(pos, face)?;
+            let start = farming::dispense::ejection_position(pos, face);
+            let spawn_key = chunk(start.map(|coord| coord.floor() as i32));
+            if !live.owns(spawn_key)
+                || chunks
+                    .get(&spawn_key)
+                    .is_none_or(|loaded| !loaded.editable || !ground.writable_entities(spawn_key))
+            {
+                return Ok(false);
+            }
+            let (_, velocity) = farming::dispense::motion(pos, face)?;
             // The BlockDispenseEvent observes the split source stack,
             // while the published inventory remains unchanged on veto.
             let mut preview = source.clone();
@@ -327,7 +285,8 @@ impl Context<'_> {
                     && item.map_post_processing().is_none()
                     && crate::drops::stack_limit(item, self.registry).is_ok()
                     && velocity.iter().all(|v| v.is_finite() && v.abs() <= 16.)
-                    && (dropper || original.id == item.id || ordinary(self.registry, item))
+                    && (original.id == item.id
+                        || !specialized(dropper, farm_available, item, self.registry))
             }) {
                 let consume = dropper || original.id == item.id;
                 drops = ground.prepare(chunks, ground::Source::Mob(start), vec![item])?;
@@ -339,12 +298,14 @@ impl Context<'_> {
         };
         if debit {
             shrink(&mut slots[slot]);
-            grid.write(
+            if !grid.write(
                 staged_chunk(chunks, &mut staged, pos),
                 pos,
                 &slots,
                 self.registry,
-            )?;
+            )? {
+                return Err(crate::protocol::invalid("dispense did not debit source"));
+            }
             signals.push(pos);
         }
         if !Arc::ptr_eq(&chunks[&key].chunk.read().unwrap(), &source)
@@ -371,4 +332,147 @@ impl Context<'_> {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn dispenser_and_dropper_eject_unsupported_items_and_bypass_locked_storage() -> io::Result<()> {
+    use crate::chunk_wire::ChunkIds;
+    let directory = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = crate::play::PlaySettings::default();
+    let (mut world, executor) = World::open(directory.path(), settings.rate)?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        directory.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(
+        directory.path(),
+        &registry,
+        &world,
+        None,
+    )?);
+    world.install_mobs(
+        directory.path(),
+        registry.clone(),
+        crate::play::Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    world.install_circuit(false, 1_000_000, None);
+    let (_view, _) = world.watch(CENTER)?;
+    let live = world.live.clone();
+    let ground = world.ground.clone();
+    let dirty = world.dirty.clone();
+    let power = world.circuit.clone();
+    let sim = world.mobs.clone();
+    let treasure = world.treasure.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let context = Context {
+            registry: &registry,
+            barrel_rows: 3,
+            furnaces: None,
+            brewing: None,
+            events: None,
+            pickup_events: None,
+        };
+        let ground = ground.get().unwrap();
+        let power = power.get().unwrap();
+        let mut expected = Vec::new();
+        for (i, name, grid, item, locked) in [
+            (
+                0,
+                "minecraft:dispenser",
+                StorageGrid::DISPENSER,
+                "minecraft:axolotl_bucket",
+                false,
+            ),
+            (
+                1,
+                "minecraft:dropper",
+                StorageGrid::DROPPER,
+                "minecraft:stone",
+                false,
+            ),
+            (
+                2,
+                "minecraft:dropper",
+                StorageGrid::DROPPER,
+                "minecraft:stone",
+                true,
+            ),
+        ] {
+            let pos @ [x, y, z] = [40, 65, 37 + i * 2];
+            let at = [x + 1, y, z];
+            let state = BlockState::new(name)
+                .with_property("facing", "east")
+                .with_property("triggered", "true");
+            let state_id = registry.block_id(&state).unwrap();
+            let mut stack = Item::new(item, if i == 0 { 1 } else { 5 })?;
+            let mut slots = vec![None; grid.capacity()];
+            slots[0] = Some(stack.clone());
+            {
+                let mut chunk = chunks[&chunk(pos)].chunk.write().unwrap();
+                let data = Arc::make_mut(&mut chunk);
+                data.set_block(x, y, z, state).map_err(io::Error::other)?;
+                assert!(grid.write(data, pos, &slots, &registry)?);
+                data.set_block(
+                    at[0],
+                    at[1],
+                    at[2],
+                    BlockState::new(if locked {
+                        "minecraft:chest"
+                    } else {
+                        "minecraft:stone"
+                    }),
+                )
+                .map_err(io::Error::other)?;
+                if locked {
+                    let chest = StorageGrid::SINGLE_CHEST;
+                    assert!(chest.write(data, at, &vec![None; chest.capacity()], &registry)?);
+                    let mut record = data.tile_record(at, "minecraft:chest")?.clone();
+                    record.insert("Lock", Tag::String("fixture".into()));
+                    data.replace_tile_record(at, "minecraft:chest", record)?;
+                }
+            }
+            assert!(context.dispense(
+                chunks,
+                &live,
+                ground,
+                &dirty,
+                &treasure,
+                Some(farming::Scheduled {
+                    sim: sim.get().unwrap(),
+                    flow: None
+                }),
+                power,
+                pos,
+                registry.block_state(state_id).unwrap(),
+            )?);
+            stack.count -= 1;
+            assert_eq!(
+                grid.read(&chunks[&chunk(pos)].chunk.read().unwrap(), pos, &registry)?[0],
+                (stack.count != 0).then(|| stack.clone()),
+            );
+            stack.count = 1;
+            expected.push(stack);
+        }
+        let found: Vec<_> = ground
+            .hook_items(CENTER)
+            .iter()
+            .flat_map(|group| group.iter().filter_map(|drop| drop.item().cloned()))
+            .collect();
+        assert_eq!(found.len(), expected.len());
+        for stack in &expected {
+            assert_eq!(
+                found.iter().filter(|item| *item == stack).count(),
+                expected.iter().filter(|item| *item == stack).count()
+            );
+        }
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
 }

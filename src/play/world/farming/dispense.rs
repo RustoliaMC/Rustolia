@@ -11,16 +11,21 @@ mod brush;
 mod equipment;
 pub(in crate::play) use equipment::Wear;
 
-pub(in crate::play::world) fn motion(pos: Pos, face: usize) -> io::Result<([f64; 3], [f64; 3])> {
+pub(in crate::play::world) fn ejection_position(pos: Pos, face: usize) -> [f64; 3] {
     let steps = DIRECTIONS[face].map(f64::from);
     let mut start = std::array::from_fn(|i| f64::from(pos[i]) + 0.5 + 0.7 * steps[i]);
     start[1] -= if face < 2 { 0.125 } else { 0.15625 };
+    start
+}
+
+pub(in crate::play::world) fn motion(pos: Pos, face: usize) -> io::Result<([f64; 3], [f64; 3])> {
+    let steps = DIRECTIONS[face].map(f64::from);
     let velocity = precipitation::with_level_random(|random| {
         let power = 0.2 + random.next_double() * 0.1;
         Ok([steps[0] * power, 0.2, steps[2] * power]
             .map(|mean| random.triangle(mean, 0.0172275 * 6.)))
     })?;
-    Ok((start, velocity))
+    Ok((ejection_position(pos, face), velocity))
 }
 
 const WATER: &str = "minecraft:water_bucket";
@@ -435,7 +440,7 @@ impl Device<'_> {
             .block(x, y, z)
             .cloned()
         else {
-            return Ok(Outcome::Handled);
+            return Ok(Outcome::Fallback(1));
         };
         let stack = self.slots[self.slot].as_ref().unwrap();
         if stack.id == BRUSH {
@@ -480,7 +485,7 @@ impl Device<'_> {
             Use::Vehicle(kind, pose, name)
         } else {
             let Some(action) = action(sim, &old, stack) else {
-                return Ok(Outcome::Handled);
+                return Ok(Outcome::Fallback(1));
             };
             action
         };

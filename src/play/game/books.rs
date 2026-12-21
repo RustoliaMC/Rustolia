@@ -1,7 +1,7 @@
 //! ServerboundEditBookPacket is validated before it can replace a stack.
 //! The default text filter passes through each string as literal text.
 use super::*;
-use crate::books::{Text, Writable, Written};
+use crate::books::{RichWritten, Text, Writable};
 use crate::consumption::Hand;
 use crate::protocol::read_string;
 
@@ -95,17 +95,18 @@ impl Player {
             return Ok(());
         }
         let mut proposal = item.clone();
-        let pages = edit.pages.into_iter().map(Text::plain).collect();
         if let Some(title) = edit.title {
-            proposal.set_written_book(&Written {
+            proposal.set_written_book(&RichWritten {
                 title: Text::plain(title),
                 author: session.slot.name.clone(),
                 generation: 0,
-                pages,
+                pages: edit.pages.into_iter().map(Text::plain).collect(),
                 resolved: true,
             })?;
         } else {
-            proposal.set_writable_book(&Writable { pages })?;
+            proposal.set_writable_book(&Writable {
+                pages: edit.pages.into_iter().map(Text::plain).collect(),
+            })?;
         }
         // The listener sees the untouched inventory and may switch the
         // signing flag. Commit one complete stack only after its decision.

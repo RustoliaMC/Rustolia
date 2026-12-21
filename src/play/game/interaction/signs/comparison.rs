@@ -21,12 +21,12 @@ struct Side {
 
 impl From<Side> for SignText {
     fn from(side: Side) -> Self {
-        Self {
-            lines: side.lines,
-            filtered: side.filtered,
-            color: side.color,
-            glowing: side.glowing,
-        }
+        let mut text = Self::default();
+        text.lines = side.lines;
+        text.filtered = side.filtered;
+        text.color = side.color;
+        text.glowing = side.glowing;
+        text
     }
 }
 

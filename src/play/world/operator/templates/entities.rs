@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct TemplateEntity {
     pos: [f64; 3],
+    block_pos: Pos,
     nbt: Compound,
 }
 
@@ -29,12 +30,17 @@ impl TemplateEntity {
             return None;
         };
         let pos = [x, y, z].map(f64::from_bits);
-        read_vector(fields.get("blockPos")).ok()?;
+        let block_pos = read_vector(fields.get("blockPos")).ok()?;
         let Tag::Compound(nbt) = fields.get("nbt")? else {
             return None;
         };
+        let Tag::String(id) = nbt.get("id")? else {
+            return None;
+        };
+        id.to_string_lossy().parse::<ResourceId>().ok()?;
         pos.into_iter().all(f64::is_finite).then(|| Self {
             pos,
+            block_pos,
             nbt: nbt.clone(),
         })
     }
@@ -42,11 +48,20 @@ impl TemplateEntity {
     pub(super) fn capture(pos: [f64; 3], origin: Pos, mut nbt: Compound) -> Tag {
         let pos = std::array::from_fn(|axis| pos[axis] - f64::from(origin[axis]));
         nbt.remove("UUID");
+        Self {
+            pos,
+            block_pos: pos.map(|value| value.floor() as i32),
+            nbt,
+        }
+        .to_tag()
+    }
+
+    pub(super) fn to_tag(&self) -> Tag {
         Tag::Compound(
             [
-                ("pos", doubles(pos)),
-                ("blockPos", vector(pos.map(|value| value.floor() as i32))),
-                ("nbt", Tag::Compound(nbt)),
+                ("pos", doubles(self.pos)),
+                ("blockPos", vector(self.block_pos)),
+                ("nbt", Tag::Compound(self.nbt.clone())),
             ]
             .into_iter()
             .collect(),
@@ -63,7 +78,13 @@ impl TemplateEntity {
     ) {
         let local = transform(self.pos, mirror, rotation);
         let pos = std::array::from_fn(|axis| f64::from(origin[axis]) + local[axis]);
-        if area.key(pos.map(|value| value.floor() as i32)).is_err() {
+        let anchor = rotation.rotation().compose(mirror.rotation());
+        let Some(anchor) =
+            crate::blocks_extra::offset(origin, anchor.rotate_vector(self.block_pos))
+        else {
+            return;
+        };
+        if area.key(anchor).is_err() || area.key(pos.map(|value| value.floor() as i32)).is_err() {
             return;
         }
         let (yaw, pitch) = match self.nbt.get("Rotation") {
@@ -76,6 +97,9 @@ impl TemplateEntity {
             None => (0., 0.),
             _ => return,
         };
+        if !yaw.is_finite() || !pitch.is_finite() {
+            return;
+        }
         let yaw = transform_yaw(yaw, mirror, rotation);
         self.nbt.insert(
             "Rotation",
@@ -137,6 +161,7 @@ mod tests {
         assert_eq!(entity.pos, [1.25, 0.5, 0.25]);
         assert_eq!(entity.nbt.get("UUID"), None);
         assert_eq!(entity.nbt.get("Pos"), Some(&doubles(original)));
+        assert_eq!(entity.to_tag(), saved);
         assert_eq!(
             transform(entity.pos, Mirror::FrontBack, Rotation::Clockwise90),
             [0.75, 0.5, -0.25]
@@ -149,5 +174,27 @@ mod tests {
             transform_yaw(30., Mirror::LeftRight, Rotation::Counterclockwise90),
             420.
         );
+    }
+
+    #[test]
+    fn template_entity_preserves_distinct_anchor_and_nested_payload() {
+        let nbt = crate::nbt::snbt::compound(
+            r#"{id:"minecraft:pig",Tags:["marker"],Passengers:[{id:"minecraft:chicken",Health:2.0f}]}"#,
+        )
+        .unwrap();
+        let entry = Tag::Compound(
+            [
+                ("pos", doubles([0.25, 1., 0.75])),
+                ("blockPos", vector([0, 1, 1])),
+                ("nbt", Tag::Compound(nbt)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let encoded = crate::nbt::write_network(&entry).unwrap();
+        let (decoded, length) =
+            crate::nbt::read_network_prefix(&encoded, Default::default()).unwrap();
+        assert_eq!(length, encoded.len());
+        assert_eq!(TemplateEntity::read(&decoded).unwrap().to_tag(), entry);
     }
 }

@@ -1,6 +1,7 @@
 //! Ordinary and hanging signs with literal player editing and NBT-backed
 //! plugin text. Never resolve a command or event in Rust.
 use super::{ChunkData, Compound, PUBLIC_BUKKIT_VALUES, Tag, tile_data};
+use crate::chat::ComponentSerialization;
 use crate::player_data::DYE_COLORS;
 use crate::protocol::invalid;
 use std::io;
@@ -22,6 +23,13 @@ pub struct SignText {
     pub filtered: Option<[String; 4]>,
     pub color: String,
     pub glowing: bool,
+    rich: Option<Box<RichLines>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RichLines {
+    raw: [Option<Tag>; 4],
+    filtered: [Option<Tag>; 4],
 }
 
 impl Default for SignText {
@@ -31,6 +39,7 @@ impl Default for SignText {
             filtered: None,
             color: "black".into(),
             glowing: false,
+            rich: None,
         }
     }
 }
@@ -43,26 +52,38 @@ fn flag(value: Option<&Tag>) -> io::Result<bool> {
     }
 }
 
-fn read_lines(tag: &Tag) -> io::Result<[String; 4]> {
+fn read_lines(tag: &Tag) -> io::Result<([String; 4], [Option<Tag>; 4])> {
     let Tag::List(entries) = tag else {
         return Err(invalid("expected sign messages"));
     };
     let mut lines: [String; 4] = Default::default();
+    let mut rich: [Option<Tag>; 4] = Default::default();
     if entries.len() != lines.len() {
         return Err(invalid("expected four sign messages"));
     }
-    for (line, entry) in lines.iter_mut().zip(entries) {
-        let Tag::String(text) = entry else {
-            return Err(invalid("unsupported rich sign component"));
-        };
-        *line = String::from_utf16(text.as_utf16()).map_err(|_| invalid("invalid sign text"))?;
+    for (index, entry) in entries.iter().enumerate() {
+        if let Tag::String(text) = entry {
+            lines[index] =
+                String::from_utf16(text.as_utf16()).map_err(|_| invalid("invalid sign text"))?;
+            if !lines[index].trim_start().starts_with(['{', '[']) {
+                continue;
+            }
+        } else {
+            ComponentSerialization::from_nbt(entry)
+                .map_err(|_| invalid("invalid rich sign component"))?;
+        }
+        rich[index] = Some(entry.clone());
     }
-    Ok(lines)
+    Ok((lines, rich))
 }
 
-fn messages(lines: &[String; 4]) -> io::Result<Tag> {
+fn messages(lines: &[String; 4], rich: Option<&[Option<Tag>; 4]>) -> io::Result<Tag> {
     let mut messages = Vec::with_capacity(4);
-    for text in lines {
+    for (index, text) in lines.iter().enumerate() {
+        if let Some(tag) = rich.and_then(|lines| lines[index].as_ref()) {
+            messages.push(tag.clone());
+            continue;
+        }
         // A failed modified UTF-8 write must never silently erase a line.
         let limit = u16::MAX as usize;
         if text.len() > limit
@@ -78,7 +99,15 @@ fn messages(lines: &[String; 4]) -> io::Result<Tag> {
         {
             return Err(invalid("sign message exceeds NBT string limit"));
         }
-        messages.push(Tag::String(text.as_str().into()));
+        let literal = Tag::String(text.as_str().into());
+        // Preserve the literal meaning of a player edit that resembles
+        // legacy JSON, including JSON carrying a click event.
+        let entry = if text.trim_start().starts_with(['{', '[']) {
+            Tag::Compound([("text", literal)].into_iter().collect())
+        } else {
+            literal
+        };
+        messages.push(entry);
     }
     Ok(Tag::List(messages))
 }
@@ -86,6 +115,10 @@ fn messages(lines: &[String; 4]) -> io::Result<Tag> {
 impl SignText {
     pub fn has_message(&self) -> bool {
         self.lines.iter().any(|line| !line.is_empty())
+            || self
+                .rich
+                .as_ref()
+                .is_some_and(|rich| rich.raw.iter().any(Option::is_some))
     }
 
     fn allowed(ch: char) -> bool {
@@ -108,6 +141,7 @@ impl SignText {
         }
         self.filtered = (raw != edited).then_some(raw);
         self.lines = edited;
+        self.rich = None;
     }
 
     fn read(tag: Option<&Tag>) -> io::Result<Self> {
@@ -125,15 +159,27 @@ impl SignText {
         }) {
             return Err(invalid("unsupported sign side data"));
         }
-        let lines = read_lines(
+        let (lines, raw) = read_lines(
             data.get("messages")
                 .ok_or_else(|| invalid("missing sign messages"))?,
         )?;
-        let filtered = data
-            .get("filtered_messages")
-            .map(read_lines)
-            .transpose()?
-            .filter(|other| *other != lines);
+        let (filtered, filtered_rich) =
+            match data.get("filtered_messages").map(read_lines).transpose()? {
+                Some((other, preserved)) if other != lines || preserved != raw => {
+                    (Some(other), preserved)
+                }
+                _ => (None, Default::default()),
+            };
+        let rich = raw
+            .iter()
+            .chain(&filtered_rich)
+            .any(Option::is_some)
+            .then(|| {
+                Box::new(RichLines {
+                    raw,
+                    filtered: filtered_rich,
+                })
+            });
         let color = match data.get("color") {
             None => "black",
             Some(Tag::String(name)) => DYE_COLORS
@@ -147,6 +193,7 @@ impl SignText {
             filtered,
             color: color.into(),
             glowing: flag(data.get("has_glowing_text"))?,
+            rich,
         })
     }
 
@@ -157,31 +204,18 @@ impl SignText {
         let mut fields = Compound::new();
         fields.insert("has_glowing_text", Tag::Byte(self.glowing.into()));
         fields.insert("color", Tag::String(self.color.as_str().into()));
-        fields.insert("messages", messages(&self.lines)?);
-        if let Some(filtered) = &self.filtered
-            && *filtered != self.lines
-        {
-            fields.insert("filtered_messages", messages(filtered)?);
+        let raw = messages(&self.lines, self.rich.as_ref().map(|rich| &rich.raw))?;
+        let filtered = self
+            .filtered
+            .as_ref()
+            .map(|lines| messages(lines, self.rich.as_ref().map(|rich| &rich.filtered)))
+            .transpose()?
+            .filter(|filtered| *filtered != raw);
+        fields.insert("messages", raw);
+        if let Some(filtered) = filtered {
+            fields.insert("filtered_messages", filtered);
         }
         Ok(Tag::Compound(fields))
-    }
-}
-
-fn component(tag: &Tag) -> bool {
-    match tag {
-        Tag::String(text) => String::from_utf16(text.as_utf16()).is_ok(),
-        Tag::Compound(data) => {
-            let content = ["text", "translate", "selector", "keybind", "nbt", "sprite"]
-                .iter()
-                .any(|key| matches!(data.get(key), Some(Tag::String(_))))
-                || matches!(data.get("score"), Some(Tag::Compound(_)))
-                || matches!(data.get("player"), Some(Tag::String(_) | Tag::Compound(_)));
-            content && data.get("extra").is_none_or(|tag| {
-                matches!(tag, Tag::List(parts) if !parts.is_empty() && parts.iter().all(component))
-            })
-        }
-        Tag::List(parts) => !parts.is_empty() && parts.iter().all(component),
-        _ => false,
     }
 }
 
@@ -221,7 +255,7 @@ impl Sign {
         }
     }
 
-    /// Only normal, unpacked signs are safe to expose as editable literals.
+    /// Read an unpacked standing or wall sign.
     pub fn from_nbt(fields: &Compound) -> io::Result<Self> {
         Self::from_nbt_for(fields, SIGN)
     }
@@ -266,52 +300,19 @@ impl Sign {
     }
 
     pub(crate) fn client_tag(fields: &Compound, kind: &str) -> io::Result<Compound> {
-        if let Ok(sign) = Self::from_nbt_for(fields, kind) {
-            return sign.update_tag();
-        }
-        Self::validate_record(fields, kind)?;
-        Self::plugin_tag(fields)
+        Self::from_nbt_for(fields, kind)?.update_tag()
     }
 
-    /// Validate the sign envelope while keeping Adventure components in their
-    /// vanilla NBT representation. Player edits still require literal text.
     pub(crate) fn plugin_tag(fields: &Compound) -> io::Result<Compound> {
-        let mut tag = Compound::new();
-        for key in ["front_text", "is_waxed", "back_text"] {
-            if key == "is_waxed" {
-                tag.insert(key, Tag::Byte(flag(fields.get(key))?.into()));
-                continue;
-            }
-            let default;
-            let value = if let Some(value) = fields.get(key) {
-                value
-            } else {
-                default = SignText::default().encode()?;
-                &default
-            };
-            let Tag::Compound(side) = value else {
-                return Err(invalid("invalid sign side"));
-            };
-            let mut literal = side.clone();
-            for messages in ["messages", "filtered_messages"] {
-                if let Some(lines) = side.get(messages) {
-                    let Tag::List(lines) = lines else {
-                        return Err(invalid("invalid sign messages"));
-                    };
-                    if lines.len() != 4 || !lines.iter().all(component) {
-                        return Err(invalid("invalid sign component list"));
-                    }
-                    literal.insert(messages, Tag::List(vec![Tag::String("".into()); 4]));
-                }
-            }
-            SignText::read(Some(&Tag::Compound(literal)))?;
-            tag.insert(key, value.clone());
+        Self {
+            front: SignText::read(fields.get("front_text"))?,
+            back: SignText::read(fields.get("back_text"))?,
+            waxed: flag(fields.get("is_waxed"))?,
         }
-        Ok(tag)
+        .update_tag()
     }
 
-    /// SignBlockEntity.getUpdateTag uses saveCustomOnly. Preserve the
-    /// pinned CompoundTag iteration order for the packet and chunk codecs.
+    /// The sign fields shared by persistence and block-entity updates.
     pub fn update_tag(&self) -> io::Result<Compound> {
         Ok([
             ("front_text", self.front.encode()?),
@@ -356,7 +357,7 @@ struct SignSlot {
 }
 
 impl ChunkData {
-    /// A copied editor requires both complete literal sides and an exact
+    /// A copied editor requires both complete sides and an exact
     /// entity family. Missing fields must never turn into writable defaults.
     pub(crate) fn copied_sign(
         &self,
@@ -388,8 +389,12 @@ impl ChunkData {
         if old.waxed {
             return Err(invalid("waxed copied sign"));
         }
-        let text = messages(&side.lines)?;
-        let filtered = side.filtered.as_ref().map(messages).transpose()?;
+        let text = messages(&side.lines, None)?;
+        let filtered = side
+            .filtered
+            .as_ref()
+            .map(|lines| messages(lines, None))
+            .transpose()?;
         let Some(Tag::List(entries)) = Arc::make_mut(&mut self.fields).get_mut("block_entities")
         else {
             return Err(missing());
@@ -623,4 +628,50 @@ mod tests {
             assert_eq!(chunk.fields, before);
         }
     }
+}
+
+#[test]
+fn rich_sign_faces_round_trip_and_plain_edit_only_replaces_its_side() -> io::Result<()> {
+    let pos = [2, 64, 7];
+    for kind in [SIGN, HANGING_SIGN] {
+        let mut record = Sign::default().to_nbt_for(pos, kind)?;
+        let Tag::Compound(back) = record.get_mut("back_text").unwrap() else {
+            unreachable!()
+        };
+        let component = Tag::Compound(crate::nbt::snbt::compound(
+            r##"{translate:"chat.type.text",with:["Ada",{text:"hello",color:"#45a9a4"}],bold:1b}"##,
+        ).unwrap());
+        let legacy = Tag::String(r#"{"text":"imported","italic":true}"#.into());
+        back.insert(
+            "messages",
+            Tag::List(vec![
+                component.clone(),
+                legacy,
+                Tag::String("".into()),
+                Tag::String("".into()),
+            ]),
+        );
+        back.insert(
+            "filtered_messages",
+            Tag::List(vec![
+                component,
+                Tag::String("filtered".into()),
+                Tag::String("".into()),
+                Tag::String("".into()),
+            ]),
+        );
+        let back = Tag::Compound(back.clone());
+        let encoded = crate::nbt::write_file(&record).map_err(io::Error::other)?;
+        let loaded =
+            crate::nbt::read_file(&encoded, Default::default()).map_err(io::Error::other)?;
+        let mut sign = Sign::from_nbt_for(&loaded, kind)?;
+        assert_eq!(sign.to_nbt_for(pos, kind)?, record);
+        let changed = ["Player edit", "", "", ""].map(str::to_owned);
+        sign.front.set_lines(changed.clone(), changed.clone());
+        assert_eq!(sign.front.lines, changed);
+        assert_eq!(sign.to_nbt_for(pos, kind)?.get("back_text"), Some(&back));
+        let client = Sign::client_tag(&sign.to_nbt_for(pos, kind)?, kind)?;
+        assert_eq!(client.get("back_text"), Some(&back));
+    }
+    Ok(())
 }

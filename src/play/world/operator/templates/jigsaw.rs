@@ -1,5 +1,16 @@
 use super::*;
 use crate::blocks_extra::{Axis, Direction};
+use crate::datapack::DataPackOverlay;
+use crate::worldgen_templates::{
+    TemplateCodec,
+    pools::{StructurePoolElement, StructureTemplatePool, TemplatePoolHolder},
+    processors::{
+        ProcessorListHolder, ProcessorPlacement, StructureBlockInfo, StructureProcessor,
+        StructureProcessorList,
+    },
+};
+#[path = "processors.rs"]
+mod processors;
 use crate::protocol_game::ServerboundJigsawGeneratePacket;
 use std::collections::{HashMap, VecDeque};
 
@@ -165,71 +176,128 @@ struct Piece {
     origin: Pos,
     rotation: Rotation,
     bounds: Bounds,
+    processors: StructureProcessorList,
 }
 
 impl Piece {
-    fn stage(&self, area: &EditableArea<'_>, batch: &mut BlockBatch, keep: bool) -> io::Result<()> {
+    fn stage(
+        &self,
+        area: &EditableArea<'_>,
+        batch: &mut BlockBatch,
+        keep: bool,
+        seed: i64,
+    ) -> io::Result<()> {
         self.bounds.require_editable(area)?;
         let template = &self.resource.template;
         let transform = self.rotation.rotation();
+        let key = area.key(self.origin)?;
+        let registry = area.chunks[&key]
+            .registry
+            .as_deref()
+            .ok_or_else(|| invalid("missing structure registry"))?;
+        let placement = ProcessorPlacement {
+            target_pos: self.origin,
+            reference_pos: self.origin,
+            debug_keep_jigsaws: keep,
+        };
+        let mut terrain = processors::Terrain {
+            area,
+            registry,
+            staged: batch,
+            seed,
+        };
+        let mut blocks = Vec::new();
         for block in &template.blocks {
-            let mut state = transform_state(
+            let state = transform_state(
                 &template.palettes[0][block.state],
                 Mirror::None,
                 self.rotation,
             );
-            let mut entity = block.entity.clone();
             let pos = add(self.origin, transform.rotate_vector(block.pos));
-            if !keep && *state.name() == JIGSAW {
-                let final_state = entity.as_ref().and_then(|nbt| string(nbt, "final_state"));
-                let registry = area.chunks[&chunk_at(pos, area.range)?].registry.as_deref();
-                let Some(replacement) =
-                    replacement(final_state.as_deref().unwrap_or("minecraft:air"), registry)
-                else {
-                    continue;
-                };
-                state = replacement;
-                entity = None;
-            }
-            if *state.name() != VOID {
-                batch.stage(area, pos, &state, entity)?;
-            }
+            let id = registry
+                .block_id(&state)
+                .ok_or_else(|| invalid("unknown structure palette state"))?;
+            blocks.push((
+                block.pos,
+                StructureBlockInfo {
+                    pos,
+                    state: id,
+                    nbt: block.entity.clone(),
+                },
+            ));
+        }
+        for block in processors::process(&mut terrain, &self.processors, placement, blocks)? {
+            let state = registry
+                .block_state(block.state)
+                .ok_or_else(|| invalid("unknown processed state"))?;
+            let state = state.pairs().fold(
+                BlockState::new(state.name.as_str()),
+                |state, (key, value)| state.with_property(key, value),
+            );
+            let nbt = block.nbt.filter(|_| {
+                registry
+                    .block_metadata(block.state)
+                    .is_some_and(|meta| meta.has_block_entity)
+            });
+            batch.stage(area, block.pos, &state, nbt)?;
         }
         Ok(())
     }
 }
 
-fn replacement(raw: &str, registry: Option<&RegistrySnapshot>) -> Option<BlockState> {
-    let (name, props) = match raw.split_once('[') {
-        None => (raw, ""),
-        Some((name, rest)) => (name, rest.strip_suffix(']')?),
-    };
-    let id: ResourceId = name.parse().ok()?;
-    let name = id.to_string();
-    let mut state = BlockState::new(name.as_str());
-    if let Some(registry) = registry {
-        let default = registry.block_state(registry.default_block_state(&name)?)?;
-        for (key, value) in default.pairs() {
-            state = state.with_property(key, value);
+fn placement_processors(
+    legacy: bool,
+    extra: Option<StructureProcessorList>,
+) -> StructureProcessorList {
+    let mut blocks = vec![
+        VOID.parse().unwrap(),
+        "minecraft:structure_block".parse().unwrap(),
+    ];
+    if legacy {
+        blocks.push("minecraft:air".parse().unwrap());
+    }
+    let mut pipeline = vec![
+        StructureProcessor::BlockIgnore { blocks },
+        StructureProcessor::JigsawReplacement,
+    ];
+    if let Some(extra) = extra {
+        pipeline.extend(extra.0);
+    }
+    StructureProcessorList(pipeline)
+}
+
+fn resolve_processors(
+    packs: &DataPackOverlay,
+    holder: &ProcessorListHolder,
+) -> io::Result<StructureProcessorList> {
+    match holder {
+        ProcessorListHolder::Direct(processors) => Ok(processors.clone()),
+        ProcessorListHolder::Reference(id) => {
+            let key = id.to_string();
+            if let Some(json) = packs.resource_json("minecraft:worldgen/processor_list", &key) {
+                return StructureProcessorList::from_json(json);
+            }
+            use crate::data_worldgen_loot::{Pack, Registry, definitions};
+            for definition in definitions(Pack::Vanilla, Registry::ProcessorList) {
+                let definition = definition.map_err(io::Error::other)?;
+                if definition.key.id.to_string() == key {
+                    return StructureProcessorList::from_json(&definition.value);
+                }
+            }
+            Err(invalid("unknown structure processor list"))
         }
     }
-    let mut seen = HashSet::new();
-    for property in props.split_terminator(',') {
-        let (key, value) = property.split_once('=')?;
-        let (key, value) = (key.trim(), value.trim());
-        if key.is_empty() || value.is_empty() || !seen.insert(key) {
-            return None;
-        }
-        state = state.with_property(key, value);
-    }
-    if registry.is_some_and(|registry| registry.block_id(&state).is_none()) {
-        return None;
-    }
-    Some(state)
+}
+
+enum PoolResult {
+    Attached((usize, usize)),
+    Empty,
+    NoMatch,
 }
 
 struct Layout<'a> {
     root: &'a Path,
+    packs: &'a DataPackOverlay,
     files: HashMap<Identifier, Option<Arc<PoolTemplate>>>,
     pieces: Vec<Piece>,
     start: Pos,
@@ -242,12 +310,87 @@ impl Layout<'_> {
         if source.pool.as_str() == EMPTY {
             return Ok(None);
         }
-        // A saved template with the pool's resource ID acts as a single rigid
-        // pool element. It has no configured fallback pool.
-        let resource = match self.files.entry(source.pool.clone()) {
+        let Some(pool) = self.pool(source.pool.as_str())? else {
+            return self.attach_template(
+                source,
+                source.pool.clone(),
+                placement_processors(false, None),
+            );
+        };
+        match self.attach_pool(source, &pool)? {
+            PoolResult::Attached(piece) => Ok(Some(piece)),
+            PoolResult::Empty => Ok(None),
+            PoolResult::NoMatch => {
+                let fallback = match pool.fallback {
+                    TemplatePoolHolder::Reference(id) => self.pool(&id.to_string())?,
+                    TemplatePoolHolder::Direct(pool) => Some(*pool),
+                };
+                if let Some(pool) = fallback
+                    && let PoolResult::Attached(piece) = self.attach_pool(source, &pool)?
+                {
+                    return Ok(Some(piece));
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    fn pool(&self, id: &str) -> io::Result<Option<StructureTemplatePool>> {
+        self.packs
+            .resource_json("minecraft:worldgen/template_pool", id)
+            .map(StructureTemplatePool::from_json)
+            .transpose()
+    }
+
+    fn attach_pool(
+        &mut self,
+        source: &Socket,
+        pool: &StructureTemplatePool,
+    ) -> io::Result<PoolResult> {
+        let mut candidates: Vec<_> = pool.elements.iter().collect();
+        while !candidates.is_empty() {
+            let total = candidates
+                .iter()
+                .try_fold(0i32, |total, entry| total.checked_add(entry.weight()))
+                .ok_or_else(|| invalid("oversized structure pool"))?;
+            let mut draw = self.random.next_bounded(total);
+            let index = candidates
+                .iter()
+                .position(|entry| {
+                    draw -= entry.weight();
+                    draw < 0
+                })
+                .unwrap();
+            let (element, legacy) = match &candidates.swap_remove(index).element {
+                StructurePoolElement::Empty(_) => return Ok(PoolResult::Empty),
+                StructurePoolElement::Single(element) => (element, false),
+                StructurePoolElement::LegacySingle(element) => (element, true),
+                _ => continue,
+            };
+            let mut processors = placement_processors(
+                legacy,
+                Some(resolve_processors(self.packs, &element.processors)?),
+            );
+            processors.0.extend(element.projection.processors().0);
+            if let Some(piece) =
+                self.attach_template(source, element.location.to_string().parse()?, processors)?
+            {
+                return Ok(PoolResult::Attached(piece));
+            }
+        }
+        Ok(PoolResult::NoMatch)
+    }
+
+    fn attach_template(
+        &mut self,
+        source: &Socket,
+        location: Identifier,
+        processors: StructureProcessorList,
+    ) -> io::Result<Option<(usize, usize)>> {
+        let resource = match self.files.entry(location.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                let file = TemplateFile::new(self.root, source.pool.clone())?;
+                let file = TemplateFile::new(self.root, location)?;
                 entry.insert(match PoolTemplate::read(&file) {
                     Ok(template) => Some(Arc::new(template)),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -292,6 +435,7 @@ impl Layout<'_> {
                     origin,
                     rotation,
                     bounds,
+                    processors,
                 };
                 let id = self.pieces.len();
                 self.pieces.push(piece);
@@ -366,7 +510,9 @@ impl World {
         let dirty = self.dirty.clone();
         let mobs = self.mobs.clone();
         let root = self.save.root().to_owned();
-        let seed = self.seed().unwrap_or_default() ^ crate::protocol::pack_position(packet.pos);
+        let world_seed = self.seed().unwrap_or_default();
+        let seed = world_seed ^ crate::protocol::pack_position(packet.pos);
+        let packs = self.current_datapacks().read().unwrap().overlay.clone();
         self.dispatch(view.center, RequestMode::Resident, move |chunks| {
             let area = EditableArea {
                 chunks,
@@ -390,6 +536,7 @@ impl World {
             let Some(source) = source else { return };
             let mut layout = Layout {
                 root: &root,
+                packs: &packs,
                 files: HashMap::new(),
                 pieces: Vec::new(),
                 start: packet.pos,
@@ -404,7 +551,10 @@ impl World {
             }
             let mut batch = BlockBatch::default();
             for piece in &layout.pieces {
-                if piece.stage(&area, &mut batch, packet.keep_jigsaws).is_err() {
+                if piece
+                    .stage(&area, &mut batch, packet.keep_jigsaws, world_seed)
+                    .is_err()
+                {
                     return;
                 }
             }
@@ -459,5 +609,78 @@ mod tests {
         source.rollable = true;
         assert!(source.accepts(&child, Rotation::None));
         assert!(!source.accepts(&source, Rotation::Clockwise90));
+    }
+
+    #[test]
+    fn operator_jigsaw_resolves_pool_processor_and_template_resources() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        crate::datapack::tests::write_pack(
+            root.path(),
+            "fixture",
+            None,
+            &[
+                (
+                    "fixture/worldgen/template_pool/entrance.json",
+                    r#"{"fallback":"minecraft:empty","elements":[{"weight":1,"element":{
+                        "element_type":"minecraft:single_pool_element","location":"fixture:piece",
+                        "processors":"fixture:decay","projection":"terrain_matching"
+                    }}]}"#,
+                ),
+                (
+                    "fixture/worldgen/processor_list/decay.json",
+                    r#"{"processors":[{"processor_type":"minecraft:block_rot","integrity":0.25}]}"#,
+                ),
+            ],
+        )?;
+        let packs = DataPackOverlay::discover(root.path(), &[], &[])?;
+        assert!(packs.diagnostics.is_empty(), "{:?}", packs.diagnostics);
+        let template = crate::nbt::snbt::compound(
+            r#"{size:[1,1,1],palette:[{Name:"minecraft:jigsaw",Properties:{orientation:"north_up"}}],
+                blocks:[{pos:[0,0,0],state:0,nbt:{id:"minecraft:jigsaw",name:"fixture:socket",
+                    final_state:"minecraft:structure_void",pool:"minecraft:empty"}}],
+                entities:[{pos:[0.5d,0.5d,0.5d],blockPos:[0,0,0],nbt:{id:"minecraft:pig",Tags:["fixture"]}}]}"#,
+        ).unwrap();
+        TemplateFile::new(root.path(), "fixture:piece".parse()?)?.write(&template)?;
+        let start = [20, 65, 20];
+        let mut layout = Layout {
+            root: root.path(),
+            packs: &packs.overlay,
+            files: HashMap::new(),
+            pieces: Vec::new(),
+            start,
+            limits: Bounds::new(add(start, [-8; 3]), add(start, [8; 3])),
+            random: LegacyRandomSource::new(7),
+        };
+        let source = Socket {
+            pos: start,
+            front: Direction::South,
+            top: Direction::Up,
+            rollable: false,
+            name: "fixture:start".parse()?,
+            target: "fixture:socket".parse()?,
+            pool: "fixture:entrance".parse()?,
+            selection: 0,
+            placement: 0,
+        };
+        let (index, _) = layout
+            .attach(&source)?
+            .expect("configured pool placed its piece");
+        let piece = &layout.pieces[index];
+        assert_eq!(piece.origin, [20, 65, 21]);
+        assert!(matches!(
+            &piece.processors.0[2..],
+            [
+                StructureProcessor::BlockRot {
+                    integrity: 0.25,
+                    ..
+                },
+                StructureProcessor::Gravity { offset: -1, .. },
+            ]
+        ));
+        let Some(Tag::List(entries)) = template.get("entities") else {
+            unreachable!()
+        };
+        assert_eq!(piece.resource.template.entities[0].to_tag(), entries[0]);
+        Ok(())
     }
 }
