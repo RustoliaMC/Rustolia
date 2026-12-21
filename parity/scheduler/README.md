@@ -1,5 +1,21 @@
 # Comparing location deadlines
 
+The native dispatcher checks run with
+
+```sh
+cargo test --lib canvas_runtime::threadedregions::scheduler -- --nocapture
+```
+
+The EDF trace checks the order of split children that inherit the same
+deadline. The stress test uses the live worker pool and 128 simulated players
+across 16 regions, then introduces and removes a bridge. It samples eight
+ticks per region before the merge, while merged, and after the split. It
+reports sampled throughput, starts within one 20 ms period of their deadline,
+light-region p95/p99 start lateness, and heavy-region worker switches.
+Affinity runs with both the configured defaults and a 1 ms steal threshold
+and 250 μs intermediate-task buffer. The workload and sample counts are fixed.
+Reported timings and worker placement depend on the host.
+
 The Rust tests run with `cargo test --locked --test scheduler --test scheduler_parity`.
 With the Canvas patches applied and JDK 25 on `PATH`, run the comparison with
 

@@ -398,3 +398,88 @@ fn ready_survivor_inherits_a_transients_pending_merge_before_inactivation() {
     );
     assert_eq!(map.chunks(east).count(), 4);
 }
+
+#[test]
+fn lineage_observes_section_transfer_before_split_for_both_release_orders() {
+    let [west, bridge, east] = [0, 48, 96].map(|x| Chunk::new(x, -1));
+    for order in [[west, east], [east, west]] {
+        let mut map = Regionizer::default();
+        for chunk in order {
+            map.add_chunk(chunk).unwrap();
+        }
+        let first = map.owner(order[0]).unwrap();
+        let last = map.owner(order[1]).unwrap();
+        // Keep both ticking while the bridge comes and goes.
+        assert!(!map.try_begin_tick(first, || true).unwrap());
+        assert_eq!(map.release_tick(first), Err(RegionError::NotTicking(first)));
+        assert!(map.begin_tick(first).unwrap());
+        assert!(map.begin_tick(last).unwrap());
+        let north_buffer = Chunk::new(48, -16);
+        map.add_chunk(bridge).unwrap();
+        let bridge_owner = map.owner(bridge).unwrap();
+        assert_eq!(map.state(bridge_owner), RegionState::Transient);
+        map.remove_chunk(bridge).unwrap();
+        assert_eq!(
+            map.release_tick(first).unwrap(),
+            [
+                Merged {
+                    from: bridge_owner,
+                    into: first
+                },
+                Inactive(first)
+            ]
+        );
+        assert_eq!(map.owner(north_buffer), Some(first));
+
+        let mut phases = Vec::new();
+        let changes = map
+            .release_tick_with_lineage(last, |map, phase| match phase {
+                RegionLineage::BeforeMerge { from, into } => {
+                    assert_eq!((from, into), (first, last));
+                    assert_eq!(map.owner(north_buffer), Some(first));
+                    phases.push("before merge");
+                }
+                RegionLineage::Merged { from, into } => {
+                    assert_eq!((from, into), (first, last));
+                    assert_eq!(map.owner(north_buffer), Some(last));
+                    assert_eq!(map.state(first), Dead);
+                    phases.push("after merge");
+                }
+                RegionLineage::BeforeSplit { from, into } => {
+                    assert_eq!(from, last);
+                    assert_eq!(into.len(), 2);
+                    assert_eq!(map.owner(north_buffer), None);
+                    assert_eq!(map.owner(west), Some(last));
+                    assert_eq!(map.owner(east), Some(last));
+                    phases.push("before split");
+                }
+                RegionLineage::Split { from, into } => {
+                    assert_eq!(from, last);
+                    for (chunk, &child) in [west, east].into_iter().zip(into) {
+                        let region = map.region(child).unwrap();
+                        assert_eq!(region.id(), child);
+                        assert_eq!(region.state(), Ready);
+                        assert_eq!(region.center_chunk(), Some(chunk));
+                        assert_eq!(region.center_section(), Some(map.section_key(chunk)));
+                        assert!(region.owns(Chunk::new(chunk.x, 0)));
+                        assert_eq!(
+                            region.chunk_bounds(),
+                            Some(ChunkBounds {
+                                min: chunk,
+                                max: chunk
+                            })
+                        );
+                        assert_eq!(region.section_keys().count(), 9);
+                    }
+                    assert!(map.region(from).is_none());
+                    phases.push("after split");
+                }
+            })
+            .unwrap();
+        assert_eq!(
+            phases,
+            ["before merge", "after merge", "before split", "after split"]
+        );
+        assert!(matches!(changes.as_slice(), [Merged { .. }, Split { .. }]));
+    }
+}

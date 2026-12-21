@@ -6,12 +6,55 @@
 //! so the same state machine works with a real clock or a recorded trace.
 
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SendError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub const DEFAULT_OVERLOADED_LOG_MILLIS: i64 = 5_000;
 const UNSET: i64 = i64::MIN;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TickWindow {
+    FiveSeconds,
+    FifteenSeconds,
+    OneMinute,
+    FiveMinutes,
+    FifteenMinutes,
+}
+
+impl TickWindow {
+    pub const ALL: [Self; 5] = [
+        Self::FiveSeconds,
+        Self::FifteenSeconds,
+        Self::OneMinute,
+        Self::FiveMinutes,
+        Self::FifteenMinutes,
+    ];
+
+    pub const fn seconds(self) -> i32 {
+        match self {
+            Self::FiveSeconds => 5,
+            Self::FifteenSeconds => 15,
+            Self::OneMinute => 60,
+            Self::FiveMinutes => 300,
+            Self::FifteenMinutes => 900,
+        }
+    }
+}
+
+/// Monotonic timestamps in the scheduler's epoch. A running tick has no end yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickTime {
+    pub number: i64,
+    pub start_ns: i64,
+    pub end_ns: Option<i64>,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickTimeSnapshot {
+    pub running: Option<TickTime>,
+    pub completed: Option<TickTime>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickRate {
@@ -87,6 +130,7 @@ struct Control {
     sender: Sender<(Action, Origin)>,
     frozen: AtomicBool,
     sprinting: AtomicBool,
+    times: OnceLock<Mutex<TickTimeSnapshot>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,6 +140,10 @@ enum Origin {
 }
 
 impl TickSender {
+    pub fn same_handle(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// A failed send means the target handle has been retired.
     pub fn post(&self, action: Action) -> Result<(), SendError<Action>> {
         self.0
@@ -121,6 +169,12 @@ impl TickSender {
 
     pub fn is_sprinting(&self) -> bool {
         self.0.sprinting.load(Ordering::Relaxed)
+    }
+
+    /// Enable tick timestamp publication for this handle and read its latest
+    /// sample. Publication starts at the next tick boundary after subscription.
+    pub fn tick_times(&self) -> TickTimeSnapshot {
+        *self.0.times.get_or_init(Mutex::default).lock().unwrap()
     }
 }
 
@@ -151,6 +205,7 @@ impl Default for TickState {
                 sender,
                 frozen: AtomicBool::new(false),
                 sprinting: AtomicBool::new(false),
+                times: OnceLock::new(),
             })),
             actions,
             sprint_target: UNSET,
@@ -236,6 +291,13 @@ impl TickState {
                 .sprinting
                 .store(self.is_sprinting(), Ordering::Relaxed);
         }
+        if let Some(times) = self.sender.0.times.get() {
+            times.lock().unwrap().running = Some(TickTime {
+                number: current_tick.wrapping_add(1),
+                start_ns: now_ns,
+                end_ns: None,
+            });
+        }
         TickStart {
             interval_ns,
             broadcast,
@@ -245,12 +307,54 @@ impl TickState {
 
     pub fn tick_end(&mut self, now_ns: i64) {
         self.last_end_ns = now_ns;
+        if let Some(times) = self.sender.0.times.get() {
+            let mut times = times.lock().unwrap();
+            if let Some(mut sample) = times.running.take() {
+                sample.end_ns = Some(now_ns);
+                times.completed = Some(sample);
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timestamp_subscription_distinguishes_running_and_completed_ticks() {
+        let mut state = TickState::default();
+        let sender = state.sender();
+        let rate = TickRate::default();
+        state.tick_start(0, 100, rate, 5000);
+        assert_eq!(sender.tick_times(), TickTimeSnapshot::default());
+        state.tick_end(200);
+        state.tick_start(1, 300, rate, 5000);
+        assert_eq!(
+            sender.tick_times().running,
+            Some(TickTime {
+                number: 2,
+                start_ns: 300,
+                end_ns: None
+            })
+        );
+        state.tick_end(400);
+        state.tick_start(2, 500, rate, 5000);
+        let times = sender.tick_times();
+        assert_eq!(times.running.unwrap().number, 3);
+        assert_eq!(
+            times.completed,
+            Some(TickTime {
+                number: 2,
+                start_ns: 300,
+                end_ns: Some(400)
+            })
+        );
+        assert_eq!(
+            TickWindow::ALL.map(TickWindow::seconds),
+            [5, 15, 60, 300, 900]
+        );
+    }
 
     fn start(state: &mut TickState, tick: i64) -> TickStart {
         state.tick_start(tick, 0, TickRate::default(), DEFAULT_OVERLOADED_LOG_MILLIS)

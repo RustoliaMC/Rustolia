@@ -23,6 +23,74 @@ pub enum RegionState {
     Dead,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkBounds {
+    pub min: ChunkPos,
+    pub max: ChunkPos,
+}
+
+impl ChunkBounds {
+    /// Inclusive bounds of loaded chunks. Empty buffer sections are excluded.
+    pub fn enclosing(mut chunks: impl Iterator<Item = ChunkPos>) -> Option<Self> {
+        let first = chunks.next()?;
+        Some(chunks.fold(
+            Self {
+                min: first,
+                max: first,
+            },
+            |bounds, chunk| Self {
+                min: ChunkPos::new(bounds.min.x.min(chunk.x), bounds.min.z.min(chunk.z)),
+                max: ChunkPos::new(bounds.max.x.max(chunk.x), bounds.max.z.max(chunk.z)),
+            },
+        ))
+    }
+}
+
+/// Read-only view of one live region under the caller's topology borrow.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadedRegion<'a> {
+    map: &'a Regionizer,
+    id: RegionId,
+}
+
+impl ThreadedRegion<'_> {
+    pub fn id(&self) -> RegionId {
+        self.id
+    }
+
+    pub fn state(&self) -> RegionState {
+        self.map.state(self.id)
+    }
+
+    pub fn section_keys(&self) -> impl Iterator<Item = i64> + '_ {
+        self.map.section_keys(self.id)
+    }
+
+    pub fn chunks(&self) -> impl Iterator<Item = ChunkPos> + '_ {
+        self.map.chunks(self.id)
+    }
+
+    pub fn owns(&self, chunk: ChunkPos) -> bool {
+        self.map.owner(chunk) == Some(self.id)
+    }
+
+    pub fn center_section(&self) -> Option<i64> {
+        upper_median(self.section_keys().map(ChunkPos::from_packed)).map(ChunkPos::packed)
+    }
+
+    pub fn center_chunk(&self) -> Option<ChunkPos> {
+        self.map.center_chunk(self.id)
+    }
+
+    pub fn chunk_bounds(&self) -> Option<ChunkBounds> {
+        ChunkBounds::enclosing(self.chunks())
+    }
+
+    pub fn dead_section_fraction(&self) -> f64 {
+        self.map.dead_section_fraction(self.id).unwrap()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChunkPos {
     pub x: i32,
@@ -64,6 +132,31 @@ pub enum RegionChange {
     Destroyed(RegionId),
 }
 
+/// Synchronous hooks around topology changes, with the same section ownership
+/// boundaries as Canvas's preMerge/preSplit and region-data migration callbacks.
+/// Hooks run inside the topology edit and must return promptly without panicking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionLineage<'a> {
+    BeforeMerge {
+        from: RegionId,
+        into: RegionId,
+    },
+    Merged {
+        from: RegionId,
+        into: RegionId,
+    },
+    BeforeSplit {
+        from: RegionId,
+        into: &'a [RegionId],
+    },
+    Split {
+        from: RegionId,
+        into: &'a [RegionId],
+    },
+}
+
+type LineageCallback<'a> = dyn FnMut(&Regionizer, RegionLineage<'_>) + 'a;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RegionError {
     Stopped,
@@ -71,6 +164,7 @@ pub enum RegionError {
     MissingChunk(ChunkPos),
     UnknownRegion(RegionId),
     TransientRegion(RegionId),
+    NotTicking(RegionId),
 }
 
 impl fmt::Display for RegionError {
@@ -81,6 +175,7 @@ impl fmt::Display for RegionError {
             Self::MissingChunk(p) => write!(f, "chunk ({}, {}) not loaded", p.x, p.z),
             Self::UnknownRegion(id) => write!(f, "unknown region {id}"),
             Self::TransientRegion(id) => write!(f, "region {id} is waiting for a merge"),
+            Self::NotTicking(id) => write!(f, "region {id} has no tick to release"),
         }
     }
 }
@@ -190,6 +285,12 @@ impl Regionizer {
         self.regions.keys().copied()
     }
 
+    pub fn region(&self, id: RegionId) -> Option<ThreadedRegion<'_>> {
+        self.regions
+            .contains_key(&id)
+            .then_some(ThreadedRegion { map: self, id })
+    }
+
     /// IDs are never reused. Unknown or retired IDs report Dead.
     pub fn state(&self, id: RegionId) -> RegionState {
         self.regions
@@ -199,11 +300,20 @@ impl Regionizer {
 
     /// Claim a ready region. Only the successful caller should release it.
     pub fn begin_tick(&mut self, id: RegionId) -> Result<bool, RegionError> {
+        self.try_begin_tick(id, || false)
+    }
+
+    /// Check the abort predicate only when the region could be claimed.
+    pub fn try_begin_tick(
+        &mut self,
+        id: RegionId,
+        abort: impl FnOnce() -> bool,
+    ) -> Result<bool, RegionError> {
         let region = self
             .regions
             .get_mut(&id)
             .ok_or(RegionError::UnknownRegion(id))?;
-        if region.state() != RegionState::Ready {
+        if region.state() != RegionState::Ready || abort() {
             return Ok(false);
         }
         region.ticking = true;
@@ -237,13 +347,7 @@ impl Regionizer {
 
     /// Canvas picks the upper median in Z, then X order.
     pub fn center_chunk(&self, id: RegionId) -> Option<ChunkPos> {
-        let mut chunks: Vec<_> = self.chunks(id).collect();
-        if chunks.is_empty() {
-            return None;
-        }
-        let middle = chunks.len() / 2;
-        let (_, center, _) = chunks.select_nth_unstable_by_key(middle, |c| (c.z, c.x));
-        Some(*center)
+        upper_median(self.chunks(id))
     }
 
     pub fn dead_section_fraction(&self, id: RegionId) -> Option<f64> {
@@ -253,6 +357,22 @@ impl Regionizer {
     }
 
     pub fn add_chunk(&mut self, chunk: ChunkPos) -> Result<Vec<RegionChange>, RegionError> {
+        self.add_chunk_inner(chunk, None)
+    }
+
+    pub fn add_chunk_with_lineage(
+        &mut self,
+        chunk: ChunkPos,
+        mut lineage: impl FnMut(&Regionizer, RegionLineage<'_>),
+    ) -> Result<Vec<RegionChange>, RegionError> {
+        self.add_chunk_inner(chunk, Some(&mut lineage))
+    }
+
+    fn add_chunk_inner(
+        &mut self,
+        chunk: ChunkPos,
+        lineage: Option<&mut LineageCallback<'_>>,
+    ) -> Result<Vec<RegionChange>, RegionError> {
         let center = self.section(chunk);
         if let Some(section) = self
             .sections
@@ -280,18 +400,20 @@ impl Regionizer {
             }
         }
         let changes = if missing.is_empty() {
+            self.sections.get_mut(&center).unwrap().chunks.insert(chunk);
             Vec::new()
         } else {
-            self.assign_sections(center, missing)
+            self.assign_sections(chunk, center, missing, lineage)
         };
-        self.sections.get_mut(&center).unwrap().chunks.insert(chunk);
         Ok(changes)
     }
 
     fn assign_sections(
         &mut self,
+        chunk: ChunkPos,
         center: SectionPos,
         missing: Vec<SectionPos>,
+        mut lineage: Option<&mut LineageCallback<'_>>,
     ) -> Vec<RegionChange> {
         // ServerLevel sets merge radius to one. Include existing buffers
         // in the search, even if they have only dead sections remaining.
@@ -322,11 +444,12 @@ impl Regionizer {
                 },
             );
         }
+        self.sections.get_mut(&center).unwrap().chunks.insert(chunk);
         for other in nearby {
             if self.regions[&other].ticking {
                 self.defer_merge(into, other);
             } else if other != into {
-                changes.push(self.merge(other, into));
+                changes.push(self.merge(other, into, &mut lineage));
             }
         }
         if was_ready && self.state(into) == RegionState::Transient {
@@ -341,7 +464,15 @@ impl Regionizer {
         self.regions.get_mut(&into).unwrap().pending.insert(from);
     }
 
-    fn merge(&mut self, from: RegionId, into: RegionId) -> RegionChange {
+    fn merge(
+        &mut self,
+        from: RegionId,
+        into: RegionId,
+        lineage: &mut Option<&mut LineageCallback<'_>>,
+    ) -> RegionChange {
+        if let Some(notify) = lineage {
+            notify(self, RegionLineage::BeforeMerge { from, into });
+        }
         let source = self.regions.remove(&from).unwrap();
         debug_assert!(!source.ticking);
         let target = self.regions.get_mut(&into).unwrap();
@@ -357,6 +488,9 @@ impl Regionizer {
                 self.regions.get_mut(&peer).unwrap().pending.remove(&from);
                 self.defer_merge(into, peer);
             }
+        }
+        if let Some(notify) = lineage {
+            notify(self, RegionLineage::Merged { from, into });
         }
         RegionChange::Merged { from, into }
     }
@@ -388,6 +522,14 @@ impl Regionizer {
     /// region. Apply changes in order: a release can merge several regions
     /// before becoming transient, splitting, or retiring.
     pub fn end_tick(&mut self, id: RegionId) -> Result<Vec<RegionChange>, RegionError> {
+        self.end_tick_inner(id, None)
+    }
+
+    fn end_tick_inner(
+        &mut self,
+        id: RegionId,
+        mut lineage: Option<&mut LineageCallback<'_>>,
+    ) -> Result<Vec<RegionChange>, RegionError> {
         let region = self
             .regions
             .get_mut(&id)
@@ -400,7 +542,7 @@ impl Regionizer {
         let force_recalc = !incoming.is_empty();
         let mut changes = Vec::new();
         for from in incoming {
-            changes.push(self.merge(from, id));
+            changes.push(self.merge(from, id, &mut lineage));
         }
 
         let region = self.regions.get_mut(&id).unwrap();
@@ -434,15 +576,30 @@ impl Regionizer {
         }
 
         // For splits, Canvas searches at max(merge radius, creation radius).
-        let mut parts = components(std::mem::take(&mut region.sections), self.create_radius);
+        let sections = if lineage.is_some() {
+            region.sections.clone()
+        } else {
+            std::mem::take(&mut region.sections)
+        };
+        let mut parts = components(sections, self.create_radius);
         if parts.len() == 1 {
             region.sections = parts.pop().unwrap();
             return Ok(changes);
         }
+        let into: Vec<_> = (0..parts.len())
+            .map(|_| NEXT_REGION_ID.fetch_add(1, Ordering::Relaxed))
+            .collect();
+        if let Some(notify) = &mut lineage {
+            notify(
+                self,
+                RegionLineage::BeforeSplit {
+                    from: id,
+                    into: &into,
+                },
+            );
+        }
         self.regions.remove(&id);
-        let mut into = Vec::with_capacity(parts.len());
-        for sections in parts {
-            let child = NEXT_REGION_ID.fetch_add(1, Ordering::Relaxed);
+        for (sections, &child) in parts.into_iter().zip(&into) {
             for p in &sections {
                 self.sections.get_mut(p).unwrap().owner = child;
             }
@@ -453,11 +610,54 @@ impl Regionizer {
                     ..Region::default()
                 },
             );
-            into.push(child);
+        }
+        if let Some(notify) = &mut lineage {
+            notify(
+                self,
+                RegionLineage::Split {
+                    from: id,
+                    into: &into,
+                },
+            );
         }
         changes.push(RegionChange::Split { from: id, into });
         Ok(changes)
     }
+
+    /// Canvas's strict release operation. A release can retire the original ID.
+    pub fn release_tick(&mut self, id: RegionId) -> Result<Vec<RegionChange>, RegionError> {
+        self.release_tick_inner(id, None)
+    }
+
+    pub fn release_tick_with_lineage(
+        &mut self,
+        id: RegionId,
+        mut lineage: impl FnMut(&Regionizer, RegionLineage<'_>),
+    ) -> Result<Vec<RegionChange>, RegionError> {
+        self.release_tick_inner(id, Some(&mut lineage))
+    }
+
+    fn release_tick_inner(
+        &mut self,
+        id: RegionId,
+        lineage: Option<&mut LineageCallback<'_>>,
+    ) -> Result<Vec<RegionChange>, RegionError> {
+        match self.state(id) {
+            RegionState::Ticking => self.end_tick_inner(id, lineage),
+            RegionState::Dead => Err(RegionError::UnknownRegion(id)),
+            _ => Err(RegionError::NotTicking(id)),
+        }
+    }
+}
+
+fn upper_median(chunks: impl Iterator<Item = ChunkPos>) -> Option<ChunkPos> {
+    let mut chunks: Vec<_> = chunks.collect();
+    if chunks.is_empty() {
+        return None;
+    }
+    let middle = chunks.len() / 2;
+    let (_, center, _) = chunks.select_nth_unstable_by_key(middle, |c| (c.z, c.x));
+    Some(*center)
 }
 
 fn components(mut remaining: BTreeSet<SectionPos>, radius: i32) -> Vec<BTreeSet<SectionPos>> {

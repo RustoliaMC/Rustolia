@@ -3,8 +3,7 @@
 pub mod command;
 pub mod profiler;
 pub mod scheduler;
-/// Package boundary for region lifecycle tickets.
-pub mod ticket {}
+pub mod ticket;
 pub mod world;
 
 use scheduler::{AffinitySchedulerCallbacks, NoOpCallbacks, SchedulerCallbacks};

@@ -82,6 +82,11 @@ delay is the full deadline miss, rounded to two decimals after unit selection.
 
 ## Checks
 
+`cargo test --lib canvas_runtime::threadedregions::world` runs native checks
+for representative Canvas TPS text and exact progress bits, including
+half-even rounding, grouping, overload progress, and a non-default tick rate.
+It also checks RAM text and progress with fixed memory inputs.
+
 With JDK 25 and the patched Canvas sources assembled, run from the repository root.
 
 ```sh

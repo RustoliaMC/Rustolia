@@ -114,7 +114,14 @@ impl<K: Packed> KeyOrder<K> {
     // Fastutil removes a wrapped iterator entry by key, the same path as
     // unloading a chunk. Only this path can shrink the scheduling table.
     pub fn remove_key(&mut self, key: K) {
-        self.remove(self.slot(key), &mut Vec::new());
+        if self.slots.is_empty() {
+            return;
+        }
+        let slot = self.slot(key);
+        if self.slots[slot].is_none() {
+            return;
+        }
+        self.remove(slot, &mut Vec::new());
         let capacity = self.slots.len() - 1;
         if capacity > 32 && self.size < capacity * 3 / 16 {
             self.resize(capacity / 2);
@@ -139,5 +146,33 @@ impl<K: Packed> KeyOrder<K> {
                 self.remove_key(key);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DeadlineOrder;
+
+    #[test]
+    fn missing_deadlines_leave_fastutil_iteration_and_size_intact() {
+        let mut deadlines = DeadlineOrder::default();
+        deadlines.remove_key(0);
+        for key in [0, -1, 32, 5] {
+            deadlines.add(key);
+        }
+        let order = deadlines.keys().collect::<Vec<_>>();
+        deadlines.remove_key(70);
+        assert_eq!(deadlines.len(), 4);
+        assert_eq!(deadlines.keys().collect::<Vec<_>>(), order);
+        deadlines.remove_key(-1);
+        deadlines.remove_key(-1);
+        assert_eq!(deadlines.len(), 3);
+        assert_eq!(
+            deadlines.keys().collect::<Vec<_>>(),
+            order
+                .into_iter()
+                .filter(|&key| key != -1)
+                .collect::<Vec<_>>()
+        );
     }
 }

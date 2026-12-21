@@ -19,6 +19,13 @@ chunk keys, owned section keys, center chunk and exact floating-point dead secti
 fraction. It also checks Rust's reverse ownership lookup for every section. The
 comparison ignores opaque region IDs, merge survivor choice and iteration order.
 
+`cargo test -p rustolia-core region::` runs the native topology checks.
+The lineage test removes a bridge while both owners are ticking and checks
+both release orders. It observes ownership before and after each merge,
+then checks reclamation before the split and the new section owners after it.
+The resulting region views include loaded chunk bounds and the center of
+the owned sections.
+
 The driver can hold individual regions in the ticking state across load and unload
 operations. It compares whether each start succeeds and whether the original handle
 is ready, transient or dead after release. The traces bridge two ticking owners in
