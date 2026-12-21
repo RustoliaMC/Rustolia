@@ -8,6 +8,7 @@ mod container;
 mod fireworks;
 mod fish;
 mod hive;
+mod instrument;
 mod lore;
 mod patrol;
 mod profile;
@@ -207,9 +208,10 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::OMINOUS_AMPLIFIER, _) => item.ominous_amplifier().is_some(),
             (Item::RECIPES, Tag::List(_)) => item.recipe_keys().is_some(),
             (Item::MAP_ID, Tag::Int(_)) => item.map_id().is_some(),
-            (Item::INSTRUMENT, Tag::String(_)) => item.horn_variant().is_some_and(|index| {
-                registry.is_none_or(|r| r.id(Item::INSTRUMENT, Item::HORNS[index]).is_some())
-            }),
+            (Item::INSTRUMENT, tag) => instrument::valid(tag, registry),
+            (Item::NO_INSTRUMENT, Tag::Compound(fields)) => {
+                fields.is_empty() && item.components().get(Item::INSTRUMENT).is_none()
+            }
             (Item::PAINTING_VARIANT, Tag::String(_)) => {
                 item.painting_variant().is_some_and(|key| {
                     registry.is_none_or(|r| r.id(Item::PAINTING_TABLE, &key).is_some())
@@ -506,15 +508,7 @@ fn read_values(
                 }
             }
             Item::INSTRUMENT => {
-                let Some(key) = varint(&mut body, 5)?
-                    .checked_sub(1)
-                    .and_then(|id| registry.name(Item::INSTRUMENT, id))
-                else {
-                    return Ok(false);
-                };
-                if proposal.set_instrument(key).is_err() {
-                    return Ok(false);
-                }
+                proposal.set_instrument_component(instrument::read(&mut body, registry)?)?;
             }
             Item::PAINTING_VARIANT => {
                 // PaintingVariant.STREAM_CODEC uses ByteBufCodecs.holder.
@@ -818,8 +812,13 @@ fn read_values(
         let Some(name) = registry.name(COMPONENTS, id) else {
             return Ok(false);
         };
-        let Some(key) = custom::removal::key(name) else {
-            return Ok(false);
+        let key = if name == Item::INSTRUMENT {
+            Item::NO_INSTRUMENT
+        } else {
+            let Some(key) = custom::removal::key(name) else {
+                return Ok(false);
+            };
+            key
         };
         if seen[..index].contains(&Some(id))
             || proposal.components().get(name).is_some()
@@ -828,7 +827,11 @@ fn read_values(
             return Err(invalid("duplicate item component removal"));
         }
         seen[index] = Some(id);
-        proposal.remove_use_component(key, kind != PatchKind::Delimited);
+        if name == Item::INSTRUMENT {
+            proposal.remove_instrument(kind != PatchKind::Delimited);
+        } else {
+            proposal.remove_use_component(key, kind != PatchKind::Delimited);
+        }
     }
     Ok(true)
 }
@@ -975,12 +978,7 @@ fn write_value(
         Tag::String(name) if component == Item::NOTE_SOUND => {
             crate::protocol::put_string(bytes, &name.to_string_lossy());
         }
-        Tag::String(name) if component == Item::INSTRUMENT => {
-            let id = registry
-                .id(Item::INSTRUMENT, &name.to_string_lossy())
-                .ok_or_else(|| invalid("unknown instrument"))?;
-            put_varint(bytes, id as usize + 1);
-        }
+        _ if component == Item::INSTRUMENT => instrument::write(bytes, registry, value)?,
         Tag::String(name) if component == Item::PAINTING_VARIANT => {
             let id = registry
                 .id(Item::PAINTING_TABLE, &name.to_string_lossy())
@@ -1134,7 +1132,10 @@ fn int_hash(n: i32) -> u32 {
 
 /// HashOps sorts map entries by the unsigned CRC32C of each key and
 /// value, then hashes their little-endian bytes with the map delimiters.
-pub(super) fn component_hash(value: &Tag) -> Option<u32> {
+pub(super) fn component_hash(key: &str, value: &Tag) -> Option<u32> {
+    if key == Item::INSTRUMENT {
+        return instrument::hash(value);
+    }
     let typed = matches!(value, Tag::Compound(data)
         if matches!(data.get("id"), Some(Tag::String(id)) if *id == StandAppearance::ENTITY));
     hash(value, typed)
@@ -1187,6 +1188,9 @@ fn hash(value: &Tag, raw: bool) -> Option<u32> {
                     _ if raw || *name == "entity_data" || *name == "+" => hash(value, true)?,
                     // ResolvableProfile stores UUIDUtil.CODEC as an int stream.
                     Tag::IntArray(words) if *name == "id" && words.len() == 4 => hash(value, true)?,
+                    Tag::Float(_) if *name == "use_duration" || *name == "range" => {
+                        hash(value, true)?
+                    }
                     Tag::Byte(n) if *name == "flight_duration" || *name == "amplifier" => {
                         crc32c([6, *n as u8])
                     }

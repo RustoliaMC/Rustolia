@@ -16,7 +16,7 @@ const LIMITS: nbt::Limits = nbt::Limits {
 
 // Check saved and plugin-supplied trees before the recursive chat decoder.
 // Charge at least one unit per tag and UTF-16 unit before encoding exact bytes.
-fn bounded(tag: &Tag, depth: usize, remaining: &mut usize) -> Option<()> {
+pub(super) fn bounded(tag: &Tag, depth: usize, remaining: &mut usize) -> Option<()> {
     fn string(text: &nbt::NbtString, remaining: &mut usize) -> Option<()> {
         *remaining = remaining.checked_sub(text.as_utf16().len())?;
         char::decode_utf16(text.as_utf16().iter().copied())
@@ -209,7 +209,7 @@ fn styled_names_and_mixed_lore_survive_save_and_wire_boundaries() {
     }
     item.add_lore(lines.clone(), false).unwrap();
     assert!(supported(&item));
-    assert!(component_hash(&name).is_some());
+    assert!(component_hash(CUSTOM_NAME, &name).is_some());
     let Tag::Compound(saved) = item.compound(None) else {
         unreachable!()
     };

@@ -3,6 +3,7 @@ use crate::books::{self, RichWritten, Writable};
 use crate::crafting::fireworks::{self, Explosion, Fireworks};
 use crate::crafting::pot;
 use crate::crafting::stew::{self, StewEffect};
+use crate::item_components_crafting::{Identifier, equipment::Sound};
 use crate::nbt::{Compound, Tag};
 use crate::registry::{ItemMetadata, RegistrySnapshot};
 use std::io;
@@ -58,6 +59,14 @@ pub struct Item {
     bundle_selection: Option<u8>,
 }
 
+pub(crate) struct InstrumentDefinition<'a> {
+    pub sound: Sound,
+    pub use_duration: f32,
+    pub range: f32,
+    pub durability_damage: i32,
+    pub description: Option<&'a Tag>,
+}
+
 impl PartialEq for Item {
     fn eq(&self, other: &Self) -> bool {
         self.count == other.count
@@ -111,6 +120,7 @@ impl Item {
     }
 
     pub(crate) const INSTRUMENT: &str = "minecraft:instrument";
+    pub(crate) const NO_INSTRUMENT: &str = "!minecraft:instrument";
     pub(crate) const HORN: &str = "minecraft:goat_horn";
     // Instruments.bootstrap maps holders to item.goat_horn.sound.0..7.
     // Registry ids may be in a different order.
@@ -125,28 +135,92 @@ impl Item {
         "minecraft:dream_goat_horn",
     ];
 
-    pub(crate) fn horn_variant(&self) -> Option<usize> {
-        if self.id != Self::HORN {
-            return None;
+    pub(crate) fn instrument_id(tag: &Tag) -> Option<Identifier> {
+        let Tag::String(name) = tag else { return None };
+        let name = String::from_utf16(name.as_utf16()).ok()?;
+        Identifier::parse(&name)
+            .ok()
+            .filter(|id| !id.as_str().ends_with(':'))
+    }
+
+    pub(crate) fn instrument_definition(fields: &Compound) -> Option<InstrumentDefinition<'_>> {
+        fn number(tag: &Tag) -> Option<f32> {
+            let value = match *tag {
+                Tag::Float(bits) => f32::from_bits(bits),
+                Tag::Double(bits) => f64::from_bits(bits) as f32,
+                Tag::Long(value) => value as f32,
+                Tag::Int(value) => value as f32,
+                Tag::Short(value) => f32::from(value),
+                Tag::Byte(value) => f32::from(value),
+                _ => return None,
+            };
+            value.is_finite().then_some(value)
         }
-        match self.components.get(Self::INSTRUMENT) {
-            None => Some(0),
-            Some(Tag::String(name)) => Self::HORNS.iter().position(|&key| *name == key),
-            _ => None,
-        }
+
+        let sound = match fields.get("sound_event")? {
+            Tag::Compound(sound) => Sound::Direct {
+                sound_id: Self::instrument_id(sound.get("sound_id")?)?,
+                range: match sound.get("range") {
+                    Some(value) => Some(number(value)?),
+                    None => None,
+                },
+            },
+            key => Sound::Reference(Self::instrument_id(key)?),
+        };
+        let use_duration = match fields.get("use_duration") {
+            Some(value) => number(value)?,
+            None => 7.0,
+        };
+        let range = number(fields.get("range")?)?;
+        let durability_damage = match fields.get("durability_damage") {
+            None => 0,
+            Some(Tag::Byte(n)) => i32::from(*n),
+            Some(Tag::Short(n)) => i32::from(*n),
+            Some(Tag::Int(n)) => *n,
+            Some(Tag::Long(n)) => i32::try_from(*n).ok()?,
+            _ => return None,
+        };
+        (use_duration >= 0. && range > 0. && durability_damage >= 0).then_some(
+            InstrumentDefinition {
+                sound,
+                use_duration,
+                range,
+                durability_damage,
+                description: fields.get("description"),
+            },
+        )
     }
 
     pub(crate) fn set_instrument(&mut self, name: &str) -> io::Result<()> {
-        if self.id != Self::HORN || !Self::HORNS.contains(&name) {
-            return Err(invalid("unsupported instrument"));
-        }
-        if name == Self::HORNS[0] {
-            self.components.remove(Self::INSTRUMENT);
-        } else {
-            self.components
-                .insert(Self::INSTRUMENT, Tag::String(name.into()));
-        }
+        self.set_instrument_component(Tag::String(name.into()))
+    }
+
+    pub(crate) fn set_instrument_component(&mut self, value: Tag) -> io::Result<()> {
+        let value = match value {
+            Tag::Compound(ref fields) if Self::instrument_definition(fields).is_some() => value,
+            Tag::String(_) => {
+                let name = Self::instrument_id(&value)
+                    .ok_or_else(|| invalid("invalid instrument identifier"))?;
+                if self.id == Self::HORN && name.as_str() == Self::HORNS[0] {
+                    self.components.remove(Self::INSTRUMENT);
+                    self.components.remove(Self::NO_INSTRUMENT);
+                    return Ok(());
+                }
+                Tag::String(name.as_str().into())
+            }
+            _ => return Err(invalid("invalid instrument definition")),
+        };
+        self.components.remove(Self::NO_INSTRUMENT);
+        self.components.insert(Self::INSTRUMENT, value);
         Ok(())
+    }
+
+    pub(crate) fn remove_instrument(&mut self, template: bool) {
+        self.components.remove(Self::INSTRUMENT);
+        if template || self.id == Self::HORN {
+            self.components
+                .insert(Self::NO_INSTRUMENT, Tag::Compound(Compound::new()));
+        }
     }
 
     pub(crate) const MAP_ID: &str = "minecraft:map_id";
@@ -900,7 +974,9 @@ impl Item {
         ] {
             item.normalize_use_component(key);
         }
-        if item.horn_variant() == Some(0) {
+        if item.id == Self::HORN
+            && matches!(item.components.get(Self::INSTRUMENT), Some(Tag::String(name)) if *name == Self::HORNS[0])
+        {
             item.components.remove(Self::INSTRUMENT);
         }
         item.normalize_hive();
@@ -967,6 +1043,45 @@ fn slot(fields: &Compound) -> io::Result<usize> {
         Some(&Tag::Byte(n)) => Ok(n as u8 as usize),
         _ => Err(invalid("invalid inventory slot")),
     }
+}
+
+#[test]
+fn custom_instrument_components_survive_saved_inventory() -> io::Result<()> {
+    let mut reference = Item::new(Item::HORN, 1)?;
+    reference.set_instrument("fixture:signal")?;
+    let mut inline = Item::new(Item::HORN, 1)?;
+    inline.set_instrument_component(Tag::Compound(crate::nbt::snbt::compound(
+        r#"{sound_event:{sound_id:"fixture:signal",range:12.0f},use_duration:1.25f,range:33.0f,description:{text:"Signal",bold:1b},durability_damage:2}"#,
+    ).unwrap()))?;
+    let mut bundle = Item::new("minecraft:bundle", 1)?;
+    bundle.set_bundle_contents(std::slice::from_ref(&inline), false)?;
+    let mut chest = Item::new("minecraft:chest", 1)?;
+    chest.set_container_items(&[Some(bundle), Some(reference.clone())])?;
+
+    let uuid = [1; 16];
+    let mut data = PlayerData::new_creative(
+        "HornPlayer",
+        uuid,
+        super::PlayerPose {
+            pos: [0., 64., 0.],
+            ..Default::default()
+        },
+    )?;
+    let items = [&reference, &inline, &chest];
+    for (slot, item) in items.into_iter().enumerate() {
+        data.set_stack(slot, Some(item.clone()))?;
+    }
+    let bytes = crate::nbt::write_file(&data.root).map_err(io::Error::other)?;
+    let root = crate::nbt::read_file(&bytes, Default::default()).map_err(io::Error::other)?;
+    let loaded = PlayerData::from_nbt(root, uuid)?;
+    for (slot, item) in items.into_iter().enumerate() {
+        assert_eq!(loaded.inventory(slot).unwrap().as_ref(), Some(item));
+    }
+    let contents = chest.container_items()?;
+    let nested = contents[0].as_ref().unwrap().bundle_contents().unwrap();
+    assert_eq!(nested, vec![inline]);
+    assert_eq!(contents[1].as_ref(), Some(&reference));
+    Ok(())
 }
 
 #[test]

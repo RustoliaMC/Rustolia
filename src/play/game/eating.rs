@@ -29,7 +29,8 @@ pub(super) enum Active {
     },
     Horn {
         hand: Hand,
-        elapsed: u16,
+        elapsed: i32,
+        duration: i32,
     },
     Spear(Box<spear::Charge>),
     Trident {
@@ -109,7 +110,7 @@ impl Active {
             Self::Spyglass { elapsed, .. } if item.id == instruments::SPYGLASS => {
                 Some(i32::from(*elapsed))
             }
-            Self::Horn { elapsed, .. } if item.id == Item::HORN => Some(i32::from(*elapsed)),
+            Self::Horn { elapsed, .. } if item.id == Item::HORN => Some(*elapsed),
             _ => None,
         }
     }
@@ -217,10 +218,9 @@ impl Player {
                 && !self.has_transient_items()
                 && self.life.active.is_none()
             {
-                let active = if stack.id == instruments::SPYGLASS {
-                    Some(Active::Spyglass { hand, elapsed: 0 })
-                } else if stack.horn_variant().is_some() {
-                    Some(Active::Horn { hand, elapsed: 0 })
+                let active = if matches!(stack.id.as_str(), instruments::SPYGLASS | Item::HORN) {
+                    self.begin_instrument(session, hand, slot)?;
+                    None
                 } else if stack.id.ends_with("_spear") && !self.waiting {
                     spear::Charge::start(hand, stack).map(Active::Spear)
                 } else if stack.id == "minecraft:trident" {
@@ -268,19 +268,16 @@ impl Player {
                         .map(|used| Active::Consume(Box::new(used)))
                 };
                 if let Some(active) = active {
-                    if matches!(active, Active::Spyglass { .. } | Active::Horn { .. }) {
-                        self.begin_instrument(session, active, slot)?;
+                    if active.sword() {
+                        self.sync_inventory_hand(session, slot, true)?;
+                    }
+                    let instant =
+                        matches!(&active, Active::Consume(use_item) if use_item.remaining() == 0);
+                    self.life.active = Some((active, Instant::now()));
+                    if instant {
+                        self.tick_use(session)?;
                     } else {
-                        if active.sword() {
-                            self.sync_inventory_hand(session, slot, true)?;
-                        }
-                        let instant = matches!(&active, Active::Consume(use_item) if use_item.remaining() == 0);
-                        self.life.active = Some((active, Instant::now()));
-                        if instant {
-                            self.tick_use(session)?;
-                        } else {
-                            self.use_flags(session, hand, true)?;
-                        }
+                        self.use_flags(session, hand, true)?;
                     }
                 }
             }
@@ -515,8 +512,10 @@ impl Player {
                 }
             }
             Active::Bundle { id, elapsed, .. } => bundle::tick(id, elapsed, current),
-            Active::Spyglass { elapsed, .. } => instruments::tick(elapsed, current, false),
-            Active::Horn { elapsed, .. } => instruments::tick(elapsed, current, true),
+            Active::Spyglass { elapsed, .. } => instruments::tick_spyglass(elapsed, current),
+            Active::Horn {
+                elapsed, duration, ..
+            } => instruments::tick_horn(elapsed, *duration, current),
             Active::Block { guard, elapsed, .. } => guard.tick(elapsed, current),
         };
         match state {

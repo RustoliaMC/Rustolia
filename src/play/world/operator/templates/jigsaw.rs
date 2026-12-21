@@ -208,14 +208,10 @@ impl Piece {
         };
         let mut blocks = Vec::new();
         for block in &template.blocks {
-            let state = transform_state(
-                &template.palettes[0][block.state],
-                Mirror::None,
-                self.rotation,
-            );
+            let state = &template.palettes[0][block.state];
             let pos = add(self.origin, transform.rotate_vector(block.pos));
             let id = registry
-                .block_id(&state)
+                .block_id(state)
                 .ok_or_else(|| invalid("unknown structure palette state"))?;
             blocks.push((
                 block.pos,
@@ -239,6 +235,7 @@ impl Piece {
                     .block_metadata(block.state)
                     .is_some_and(|meta| meta.has_block_entity)
             });
+            let state = transform_state(&state, Mirror::None, self.rotation);
             batch.stage(area, block.pos, &state, nbt)?;
         }
         Ok(())

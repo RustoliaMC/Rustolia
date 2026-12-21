@@ -1,17 +1,18 @@
 //! SpyglassItem and InstrumentItem both keep the chosen hand busy. A horn
 //! has a separate cooldown which persists after the player releases it.
 use super::*;
+use crate::item_components_crafting::equipment::Sound;
 use crate::nbt::{self, Compound, Tag};
 
 pub(super) const SPYGLASS: &str = "minecraft:spyglass";
 const SPYGLASS_TICKS: u16 = 1200;
-const HORN_TICKS: u16 = 140;
 
 #[derive(Debug, PartialEq)]
 struct Instrument {
     sound: InstrumentSound,
     duration: i32,
     range: f32,
+    durability_damage: u32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -22,12 +23,14 @@ enum InstrumentSound {
 
 impl Instrument {
     fn resolve(item: &Item, registry: &RegistrySnapshot) -> Option<Self> {
-        if item.id != Item::HORN {
+        if item.id != Item::HORN || item.components().get(Item::NO_INSTRUMENT).is_some() {
             return None;
         }
         match item.components().get(Item::INSTRUMENT) {
             Some(Tag::Compound(inline)) => Self::read(inline, registry),
-            Some(Tag::String(key)) => Self::registry_entry(&key.to_string_lossy(), registry),
+            Some(tag @ Tag::String(_)) => {
+                Self::registry_entry(Item::instrument_id(tag)?.as_str(), registry)
+            }
             None => Self::registry_entry(Item::HORNS[0], registry),
             _ => None,
         }
@@ -48,7 +51,10 @@ impl Instrument {
             for index in 0..count {
                 let name = crate::protocol::read_string(&mut data, 32_767).ok()?;
                 if read::<1>(&mut data).ok()? != [1] {
-                    return None;
+                    if index == id {
+                        return None;
+                    }
+                    continue;
                 }
                 let (tag, length) = nbt::read_network_prefix(data, nbt::Limits::default()).ok()?;
                 if index == id {
@@ -67,51 +73,21 @@ impl Instrument {
     }
 
     fn read(fields: &Compound, registry: &RegistrySnapshot) -> Option<Self> {
-        let name = |tag: &Tag| match tag {
-            Tag::String(value) => crate::item_components_crafting::Identifier::parse(
-                &String::from_utf16(value.as_utf16()).ok()?,
-            )
-            .ok(),
-            _ => None,
-        };
-        let sound = match fields.get("sound_event")? {
-            Tag::Compound(sound) => {
-                let range = match sound.get("range") {
-                    None => None,
-                    Some(Tag::Float(bits)) if f32::from_bits(*bits).is_finite() => {
-                        Some(f32::from_bits(*bits))
-                    }
-                    _ => return None,
-                };
-                InstrumentSound::Direct {
-                    name: name(sound.get("sound_id")?)?.to_string(),
-                    range,
-                }
+        let definition = Item::instrument_definition(fields)?;
+        let sound = match definition.sound {
+            Sound::Reference(key) => {
+                InstrumentSound::Registered(registry.id("minecraft:sound_event", key.as_str())?)
             }
-            sound => InstrumentSound::Registered(
-                registry.id("minecraft:sound_event", name(sound)?.as_str())?,
-            ),
+            Sound::Direct { sound_id, range } => InstrumentSound::Direct {
+                name: sound_id.to_string(),
+                range,
+            },
         };
-        let number = |key| {
-            let value = match fields.get(key)? {
-                Tag::Float(bits) => f32::from_bits(*bits),
-                Tag::Double(bits) => f64::from_bits(*bits) as f32,
-                Tag::Int(value) => *value as f32,
-                Tag::Byte(value) => f32::from(*value),
-                Tag::Short(value) => f32::from(*value),
-                _ => return None,
-            };
-            value.is_finite().then_some(value)
-        };
-        let duration = number("use_duration")?;
-        let range = number("range")?;
-        if duration < 0. || range <= 0. {
-            return None;
-        }
         Some(Self {
             sound,
-            duration: (duration * 20.) as i32,
-            range,
+            duration: (definition.use_duration * 20.).floor() as i32,
+            range: definition.range,
+            durability_damage: definition.durability_damage as u32,
         })
     }
 
@@ -154,17 +130,24 @@ impl Instrument {
     }
 }
 
-pub(super) fn tick(elapsed: &mut u16, current: Option<&Item>, horn: bool) -> UseTick {
-    let (id, duration) = if horn {
-        (Item::HORN, HORN_TICKS)
-    } else {
-        (SPYGLASS, SPYGLASS_TICKS)
-    };
-    if current.is_none_or(|stack| stack.id != id) {
+pub(super) fn tick_spyglass(elapsed: &mut u16, current: Option<&Item>) -> UseTick {
+    if current.is_none_or(|stack| stack.id != SPYGLASS) {
         return UseTick::Cancelled;
     }
     *elapsed += 1;
-    if *elapsed == duration {
+    if *elapsed == SPYGLASS_TICKS {
+        UseTick::Complete
+    } else {
+        UseTick::Using { emit: false }
+    }
+}
+
+pub(super) fn tick_horn(elapsed: &mut i32, duration: i32, current: Option<&Item>) -> UseTick {
+    if current.is_none_or(|stack| stack.id != Item::HORN) {
+        return UseTick::Cancelled;
+    }
+    *elapsed += 1;
+    if *elapsed >= duration {
         UseTick::Complete
     } else {
         UseTick::Using { emit: false }
@@ -191,10 +174,9 @@ impl Player {
     pub(super) fn begin_instrument(
         &mut self,
         session: &mut Session<'_>,
-        active: Active,
+        hand: Hand,
         slot: usize,
     ) -> io::Result<()> {
-        let hand = active.hand();
         let item = self.inventory[slot]
             .clone()
             .ok_or_else(|| invalid("missing use item"))?;
@@ -202,7 +184,14 @@ impl Player {
             let Some(instrument) = Instrument::resolve(&item, session.registry) else {
                 return Ok(());
             };
-            self.life.active = Some((active, Instant::now()));
+            self.life.active = Some((
+                Active::Horn {
+                    hand,
+                    elapsed: 0,
+                    duration: instrument.duration,
+                },
+                Instant::now(),
+            ));
             self.use_flags(session, hand, true)?;
             instrument.play(self, session);
             session.world.player_game_event(
@@ -210,6 +199,10 @@ impl Player {
                 self.pose.pos,
                 "minecraft:instrument_play",
             )?;
+            let max_damage = item.metadata(session.registry).map_or(0, |m| m.max_damage);
+            if instrument.durability_damage > 0 && max_damage > 0 {
+                self.wear_equipment(session, slot, instrument.durability_damage, max_damage)?;
+            }
             // Instrument.useDuration sets the start cooldown independently
             // of UseCooldown.seconds. Only the group comes from that patch.
             let group = crate::consumption::custom::cooldown(&item).and_then(|v| v.group);
@@ -220,7 +213,7 @@ impl Player {
         } else {
             self.spyglass_sound(session, "minecraft:item.spyglass.use")?;
             self.stats.increment(session, statistics::USED, &item.id, 1);
-            self.life.active = Some((active, Instant::now()));
+            self.life.active = Some((Active::Spyglass { hand, elapsed: 0 }, Instant::now()));
             self.use_flags(session, hand, true)?;
         }
         session.refresh(self)
@@ -242,7 +235,7 @@ fn goat_horn_uses_datapack_instrument_sound_range_and_cooldown() -> io::Result<(
             ),
             (
                 "fixture/instrument/signal.json",
-                r#"{"sound_event":"minecraft:item.goat_horn.sound.3","range":12.0,"use_duration":0,"description":"Signal"}"#,
+                r#"{"sound_event":"minecraft:item.goat_horn.sound.3","range":12.0,"use_duration":1.25,"description":"Signal"}"#,
             ),
         ],
     )?;
@@ -250,9 +243,10 @@ fn goat_horn_uses_datapack_instrument_sound_range_and_cooldown() -> io::Result<(
     assert!(overlay.diagnostics.is_empty(), "{:?}", overlay.diagnostics);
     let registry = registry.with_datapacks(&overlay.overlay)?;
     let item = Item::new(Item::HORN, 1)?;
+    let instrument = Instrument::resolve(&item, &registry).unwrap();
     assert_eq!(
-        Instrument::resolve(&item, &registry),
-        Some(Instrument {
+        instrument,
+        Instrument {
             sound: InstrumentSound::Registered(
                 registry
                     .id("minecraft:sound_event", "minecraft:item.goat_horn.sound.4")
@@ -260,22 +254,74 @@ fn goat_horn_uses_datapack_instrument_sound_range_and_cooldown() -> io::Result<(
             ),
             duration: 25,
             range: 48.,
-        })
+            durability_damage: 0,
+        }
     );
     let stack = nbt::snbt::compound(
         r#"{id:"minecraft:goat_horn",count:1,components:{"minecraft:instrument":"fixture:signal"}}"#,
     ).unwrap();
+    let custom = Item::parse_template(&stack)?;
     assert_eq!(
-        Instrument::resolve(&Item::parse_template(&stack)?, &registry),
+        Instrument::resolve(&custom, &registry),
         Some(Instrument {
             sound: InstrumentSound::Registered(
                 registry
                     .id("minecraft:sound_event", "minecraft:item.goat_horn.sound.3")
                     .unwrap()
             ),
-            duration: 0,
+            duration: 25,
             range: 12.,
+            durability_damage: 0,
         })
     );
+
+    let root = tempfile::tempdir()?;
+    let settings = PlaySettings::default();
+    let (world, executor) = World::configured(root.path(), &settings)?;
+    let time = time::Time::start(root.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let profile = Profile {
+        name: "HornPlayer".into(),
+        id: [1; 16],
+        properties: Vec::new(),
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let (mut player, _) = Player::load(&world, &profile, &settings, &registry)?;
+    let (view, _) = world.watch(world.spawn().chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    player.confirmed = Some(world.spawn());
+    player.waiting = false;
+    player.client_load.confirm();
+    player.inventory[0] = Some(custom.clone());
+
+    player.use_item(&mut session, &[0; 10])?;
+    assert!(player.on_item_cooldown(&custom));
+    for tick in 0..25 {
+        let (active, _) = player.life.active.as_ref().expect("horn is still in use");
+        assert_eq!(active.elapsed_for(&custom), Some(tick));
+        player.tick_use(&mut session)?;
+    }
+    assert!(player.life.active.is_none());
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn horn_duration_falls_back_only_for_missing_metadata() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut inline = nbt::snbt::compound(
+        r#"{sound_event:{sound_id:"fixture:signal",range:32.0f},range:64.0f,durability_damage:2,description:"Signal"}"#,
+    ).unwrap();
+    assert_eq!(Instrument::read(&inline, &registry).unwrap().duration, 140);
+    inline.insert("use_duration", Tag::Float(0f32.to_bits()));
+    assert_eq!(Instrument::read(&inline, &registry).unwrap().duration, 0);
+    inline.insert("use_duration", Tag::Float(3600f32.to_bits()));
+    assert_eq!(
+        Instrument::read(&inline, &registry).unwrap().duration,
+        72_000
+    );
+    inline.insert("use_duration", Tag::String("invalid".into()));
+    assert!(Instrument::read(&inline, &registry).is_none());
     Ok(())
 }

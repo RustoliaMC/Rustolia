@@ -356,7 +356,7 @@ impl Hashed {
                         .id(COMPONENTS, key)
                         .is_some_and(|id| hash.removed.contains(&id));
                 }
-                let Some(hash_value) = components::component_hash(value) else {
+                let Some(hash_value) = components::component_hash(&name, value) else {
                     return false;
                 };
                 registry
@@ -526,9 +526,9 @@ const PLUGIN_STACK_LIMIT: usize = 256 * 1024;
 fn plugin_field(key: &str) -> bool {
     matches!(key, CUSTOM_DATA | MODEL_DATA | GLINT | Item::PATROL_NAME)
         || extended_field(key)
-        || key
-            .strip_prefix('!')
-            .is_some_and(|name| crate::consumption::custom::removal::key(name).is_none())
+        || key.strip_prefix('!').is_some_and(|name| {
+            name != Item::INSTRUMENT && crate::consumption::custom::removal::key(name).is_none()
+        })
 }
 
 fn extended_field(key: &str) -> bool {
@@ -1400,5 +1400,86 @@ fn rich_written_book_wire_patch_round_trips_components() -> io::Result<()> {
     let mut draft = Item::new(crate::books::WRITABLE, 1)?;
     assert!(!read_patch(&delimited, &registry, &mut draft)?);
     assert!(!draft.has_components());
+    Ok(())
+}
+
+#[test]
+fn creative_instruments_round_trip_in_slot_and_nested_templates() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let packs = tempfile::tempdir()?;
+    crate::datapack::tests::write_pack(
+        packs.path(),
+        "instruments",
+        None,
+        &[(
+            "fixture/instrument/signal.json",
+            r#"{"sound_event":"minecraft:item.goat_horn.sound.3","use_duration":1.25,"range":32.0,"description":"Signal"}"#,
+        )],
+    )?;
+    let packs = crate::datapack::DataPackOverlay::discover(packs.path(), &[], &[])?;
+    assert!(packs.diagnostics.is_empty(), "{:?}", packs.diagnostics);
+    let registry = registry.with_datapacks(&packs.overlay)?;
+    let mut reference = Item::new(Item::HORN, 1)?;
+    reference.set_instrument("fixture:signal")?;
+    let mut inline = Item::new(Item::HORN, 1)?;
+    let fields = nbt::snbt::compound(
+        r#"{sound_event:{sound_id:"fixture:tone",range:12.0f},use_duration:1.25f,range:32.0f,description:{text:"Signal",extra:[{text:"!",bold:1b}]},durability_damage:3}"#,
+    ).unwrap();
+    inline.set_instrument_component(Tag::Compound(fields))?;
+    let mut bundle = Item::new("minecraft:bundle", 1)?;
+    bundle.set_bundle_contents(std::slice::from_ref(&inline), false)?;
+    let mut chest = Item::new("minecraft:chest", 1)?;
+    chest.set_container_items(&[None, Some(bundle.clone()), Some(reference.clone())])?;
+    let mut removed = Item::new(Item::HORN, 1)?;
+    removed.remove_instrument(false);
+
+    for item in [&reference, &inline, &bundle, &chest, &removed] {
+        assert!(supported_with_registry(item, &registry), "{}", item.id);
+        let mut stack = Vec::new();
+        write_stack(&mut stack, &registry, Some(item))?;
+        let mut data = stack.as_slice();
+        let count = varint(&mut data, 5)?;
+        let id = varint(&mut data, 5)?;
+        let added = varint(&mut data, 5)?;
+        let removed = varint(&mut data, 5)?;
+        let component = varint(&mut data, 5)?;
+        assert_eq!(added + removed, 1);
+
+        let mut creative = vec![added as u8, removed as u8];
+        put_varint(&mut creative, component as usize);
+        if added == 1 {
+            put_varint(&mut creative, data.len());
+            creative.extend(data);
+        } else {
+            assert!(data.is_empty());
+        }
+        if added == 1 && item.id == Item::HORN {
+            // The independent protocol codec must agree on the holder and
+            // all five fields of the direct payload.
+            use crate::item_components_crafting::component::{InstrumentComponent, RegistryValue};
+            let decoded = InstrumentComponent::decode(data, &registry).unwrap();
+            match decoded.0 {
+                RegistryValue::Reference(key) => assert_eq!(key.as_str(), "fixture:signal"),
+                RegistryValue::Direct(metadata) => {
+                    assert_eq!(metadata.use_duration, 1.25);
+                    assert_eq!(metadata.range, 32.);
+                    assert_eq!(metadata.durability_damage, 3);
+                }
+            }
+            assert!(
+                components::component_hash(
+                    Item::INSTRUMENT,
+                    item.components().get(Item::INSTRUMENT).unwrap(),
+                )
+                .is_some()
+            );
+        }
+        let decoded = Menu::creative_stack(&registry, id, count, &creative).unwrap();
+        assert_eq!(&decoded, item);
+    }
+    let mut unknown = Item::new(Item::HORN, 1)?;
+    unknown.set_instrument("fixture:unknown")?;
+    assert!(!supported_with_registry(&unknown, &registry));
+    assert!(write_stack(&mut Vec::new(), &registry, Some(&unknown)).is_err());
     Ok(())
 }
