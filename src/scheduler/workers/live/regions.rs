@@ -2,6 +2,8 @@
 //! region retires. A copied snapshot leaves the dispatcher unlocked before
 //! a plugin enumerates regions, calls the scheduler or runs a callback.
 use super::*;
+use crate::canvas_runtime::threadedregions::world::RegionTaskDepths;
+use crate::region::ChunkBounds;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
@@ -151,6 +153,29 @@ impl TickWorld {
         self.lock().world.regions.chunks(id).collect()
     }
 
+    /// Loaded chunks only. Region ownership can extend into empty sections.
+    pub fn region_chunk_bounds(&self, id: RegionId) -> Option<ChunkBounds> {
+        self.lock().world.regions.region(id)?.chunk_bounds()
+    }
+
+    /// Samples the queues of a ready or claimed region without taking queue
+    /// locks under the dispatcher. Counts use Canvas's physical-entry semantics.
+    pub fn region_queue_depths(&self, id: RegionId) -> Option<RegionTaskDepths> {
+        let (queue, control) = {
+            let batch = self.batch.lock().ok()?;
+            if batch.stopped {
+                return None;
+            }
+            let world = &batch.world;
+            let control = world.region_control(id)?;
+            (world.region_queue(id).clone(), control)
+        };
+        let depths = RegionTaskDepths::read(&queue);
+        control
+            .same_handle(&self.region_control(id)?)
+            .then_some(depths)
+    }
+
     pub fn section_dimensions(&self) -> (u32, i32) {
         let batch = self.lock();
         let regions = &batch.world.regions;
@@ -185,11 +210,7 @@ impl TickWorld {
         if batch.stopped {
             return None;
         }
-        let world = &batch.world;
-        if let Some(claim) = world.in_flight.get(&id) {
-            return Some(claim.control.clone());
-        }
-        Some(world.handles.get(&id)?.state.sender())
+        batch.world.region_control(id)
     }
 
     /// Canvas restricts the two handle queries to their own tick thread.
@@ -217,49 +238,70 @@ impl TickWorld {
         };
         Some((!control.is_frozen(), control.is_sprinting()))
     }
+}
 
-    pub fn region_report(&self, id: RegionId, seconds: i32) -> Option<RegionMetrics> {
-        if !matches!(seconds, 5 | 15 | 60 | 300 | 900) {
-            return None;
+impl Scheduler {
+    fn region_control(&self, id: RegionId) -> Option<TickSender> {
+        if let Some(claim) = self.in_flight.get(&id) {
+            return Some(claim.control.clone());
         }
-        self.report_for_owner(|_| Some(id), seconds)
+        Some(self.handles.get(&id)?.state.sender())
     }
+}
 
-    pub(super) fn report_for_owner(
-        &self,
-        owner: impl FnOnce(&Regionizer) -> Option<RegionId>,
-        seconds: i32,
-    ) -> Option<RegionMetrics> {
-        let (timings, players, sprinting, rate) = {
-            let batch = self.batch.lock().ok()?;
-            if batch.stopped {
-                return None;
-            }
-            let world = &batch.world;
-            let id = owner(&world.regions)?;
-            if let Some(active) = world.in_flight.get(&id) {
-                (
-                    active.timings.clone(),
-                    active.players + active.entities.players,
-                    active.control.is_sprinting(),
-                    world.rate,
-                )
-            } else {
-                let handle = world.handles.get(&id)?;
-                (
-                    handle.timings.clone(),
-                    handle.entities.players,
-                    handle.state.is_sprinting(),
-                    world.rate,
-                )
-            }
-        };
-        timings.lock().ok()?.window_report(
-            nanos(self.epoch),
-            rate,
-            players,
-            sprinting,
-            i64::from(seconds) * 1_000_000_000,
-        )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_inspection_reads_the_claimed_queue_and_stops_with_the_executor() {
+        let chunk = ChunkPos::new(0, 0);
+        let mut world = Scheduler::default();
+        let id = world.load(chunk).unwrap();
+        world.handles.get_mut(&id).unwrap().schedule.next = i64::MAX;
+        world.prepare(None);
+        let live = TickWorld::new(world, NonZeroUsize::new(3));
+        live.lock().global.as_mut().unwrap().schedule.next = i64::MAX;
+
+        assert_eq!(
+            live.region_chunk_bounds(id),
+            Some(ChunkBounds {
+                min: chunk,
+                max: chunk
+            })
+        );
+        assert_eq!(live.region_queue_depths(id).unwrap().intermediate(), 0);
+        let handle = live.lock().claim_region(id);
+        live.queue_task(chunk, QueueKind::Chunk, Priority::Normal, || {})
+            .unwrap();
+        live.queue_task(chunk, QueueKind::Tick, Priority::Normal, || {})
+            .unwrap();
+        live.queue_task(chunk, QueueKind::Tick, Priority::Normal, || {})
+            .unwrap();
+        assert_eq!(
+            live.region_queue_depths(id),
+            Some(RegionTaskDepths { chunk: 1, tick: 2 })
+        );
+        assert_eq!(live.region_queue_depths(id).unwrap().intermediate(), 3);
+        assert!(
+            live.region_tick_report(id)
+                .unwrap()
+                .windows
+                .iter()
+                .all(|(_, row)| row.is_none())
+        );
+
+        handle.timings.lock().unwrap().begin(nanos(live.epoch), 1);
+        let report = live.region_tick_report(id).unwrap();
+        assert!(report.windows.iter().all(|(_, row)| row.unwrap().tick == 1));
+        handle.timings.lock().unwrap().finish(nanos(live.epoch));
+        live.intermediate(handle);
+        assert_eq!(
+            live.region_queue_depths(id),
+            Some(RegionTaskDepths { chunk: 0, tick: 1 })
+        );
+        live.request_stop();
+        assert_eq!(live.region_queue_depths(id), None);
+        assert_eq!(live.region_tick_report(id), None);
     }
 }

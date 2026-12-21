@@ -24,10 +24,15 @@ impl RegionTaskDepths {
             chunk: queue.scheduled(QueueKind::Chunk),
         }
     }
+
+    /// Both queues can supply work between full region ticks.
+    pub fn intermediate(self) -> usize {
+        self.tick + self.chunk
+    }
 }
 
-/// A diagnostic read of a handle's reports. Windows are sampled in order and
-/// can span a tick boundary. A missing window has no readable history yet.
+/// A diagnostic read of one handle with all rolling windows sampled together.
+/// Raw timestamps are published separately at tick boundaries.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickReportData {
     pub region: RegionId,
@@ -38,25 +43,14 @@ pub struct TickReportData {
 impl TickReportData {
     /// Long history and raw timestamp publication begin when first requested.
     pub fn read(world: &TickWorld, region: RegionId) -> Option<Self> {
-        let control = world.region_control(region)?;
-        world.enable_region_reports();
-        let times = control.tick_times();
-        let windows =
-            TickWindow::ALL.map(|window| (window, world.region_report(region, window.seconds())));
-        control
-            .same_handle(&world.region_control(region)?)
-            .then_some(Self {
-                region,
-                times,
-                windows,
-            })
+        world.region_tick_report(region)
     }
 }
 
 /// Loaded chunk bounds of a live handle. Section ownership can extend past
 /// these bounds because the regionizer keeps empty buffer sections.
 pub fn live_chunk_bounds(world: &TickWorld, region: RegionId) -> Option<ChunkBounds> {
-    ChunkBounds::enclosing(world.region_chunks(region).into_iter())
+    world.region_chunk_bounds(region)
 }
 
 #[cfg(test)]

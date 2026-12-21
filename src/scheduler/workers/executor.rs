@@ -431,21 +431,38 @@ impl Executor {
 }
 
 impl TickWorld {
-    pub(super) fn can_run_intermediate(&self, deadline: Option<i64>, now: i64) -> bool {
-        self.policy != SchedulerPolicy::Affinity
-            || deadline.is_none_or(|deadline| {
-                deadline > now && deadline.abs_diff(now) > self.run_tasks_buffer_nanos
-            })
+    pub(super) fn can_run_intermediate(
+        &self,
+        deadline: Option<i64>,
+        now: i64,
+        rate: TickRate,
+    ) -> bool {
+        let buffer = match self.policy {
+            SchedulerPolicy::Affinity => self
+                .run_tasks_buffer_nanos
+                .min(policy::affinity_grace(rate.interval_ns())),
+            _ => 0,
+        };
+        deadline.is_none_or(|deadline| deadline > now && deadline.abs_diff(now) > buffer)
     }
 
-    pub(super) fn intermediate(&self, mut handle: Box<Handle>, deadline: Option<i64>) {
-        let start = nanos(self.epoch);
+    pub(super) fn intermediate(&self, mut handle: Box<Handle>) {
+        let deadline = handle.schedule.next;
+        let mut start = None;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            if !self.can_run_intermediate(deadline, start) {
-                return;
-            }
             let id = handle.data.owner();
-            let center = self.lock().world.regions.center_chunk(id);
+            let center = {
+                let batch = self.lock();
+                let now = nanos(self.epoch);
+                let next = batch
+                    .next_tick_deadline()
+                    .map_or(deadline, |other| other.min(deadline));
+                if !self.can_run_intermediate(Some(next), now, batch.world.rate) {
+                    return;
+                }
+                start = Some(now);
+                batch.world.regions.center_chunk(id)
+            };
             let _watchdog = self.track_region_tick(id, center);
             let mut scope = QueueScope {
                 live: self,
@@ -454,24 +471,28 @@ impl TickWorld {
             handle
                 .queue
                 .execute_scoped(QueueKind::Tick, Some(&mut scope));
-            // Recheck after the tick-queue callback, which may also have
-            // brought an earlier deadline into the dispatcher.
-            let next = if self.policy == SchedulerPolicy::Affinity {
-                deadline
-                    .into_iter()
-                    .chain(self.lock().next_tick_deadline())
-                    .min()
-            } else {
-                deadline
+            // A callback may consume the remaining slack or add an earlier tick.
+            let world_task = {
+                let mut batch = self.lock();
+                let next = batch
+                    .next_tick_deadline()
+                    .map_or(deadline, |other| other.min(deadline));
+                if !self.can_run_intermediate(Some(next), nanos(self.epoch), batch.world.rate) {
+                    return;
+                }
+                batch.world.work.world.pop_front()
             };
-            if self.can_run_intermediate(next, nanos(self.epoch)) && !self.run_world_task() {
+            if let Some(task) = world_task {
+                task();
+            } else {
                 handle
                     .queue
                     .execute_scoped(QueueKind::Chunk, Some(&mut scope));
             }
         }));
-        let elapsed = nanos(self.epoch) - start;
-        handle.timings.lock().unwrap().intermediate_ns += elapsed;
+        if let Some(start) = start {
+            handle.timings.lock().unwrap().intermediate_ns += nanos(self.epoch) - start;
+        }
         let mut batch = self.lock();
         batch.world.release(handle, None);
         if result.is_err() {
@@ -591,9 +612,10 @@ mod tests {
             live
         });
         live.lock().global.as_mut().unwrap().schedule.next = i64::MAX;
-        assert!(live.can_run_intermediate(Some(120_001), 40_000));
-        assert!(!live.can_run_intermediate(Some(120_000), 40_000));
-        assert!(!live.can_run_intermediate(Some(119_999), 40_000));
+        let rate = TickRate::default();
+        assert!(live.can_run_intermediate(Some(120_001), 40_000, rate));
+        assert!(!live.can_run_intermediate(Some(120_000), 40_000, rate));
+        assert!(!live.can_run_intermediate(Some(119_999), 40_000, rate));
 
         let (send, receive) = std::sync::mpsc::channel();
         let weak = Arc::downgrade(&live);
@@ -610,7 +632,7 @@ mod tests {
         .unwrap();
 
         let handle = live.lock().claim_region(id);
-        live.intermediate(handle, Some(i64::MAX));
+        live.intermediate(handle);
         assert_eq!(receive.try_recv(), Ok(QueueKind::Tick));
         assert_eq!(
             receive.try_recv(),
@@ -619,7 +641,7 @@ mod tests {
 
         live.lock().global.as_mut().unwrap().schedule.next = i64::MAX;
         let handle = live.lock().claim_region(id);
-        live.intermediate(handle, Some(i64::MAX));
+        live.intermediate(handle);
         assert_eq!(receive.try_recv(), Ok(QueueKind::Chunk));
     }
 

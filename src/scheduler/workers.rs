@@ -39,7 +39,7 @@ struct GlobalClock {
 enum Job {
     Global(GlobalClock),
     Region(Box<Handle>, Option<ChunkPos>),
-    Intermediate(Box<Handle>, Option<i64>),
+    Intermediate(Box<Handle>),
     World(GlobalClock, WorldTask),
 }
 
@@ -74,7 +74,7 @@ impl Batch {
         let region = self
             .world
             .ready
-            .next_deadline(worker)
+            .next_deadline(worker, self.world.rate.interval_ns())
             .map(|(time, id)| (time, Some(id)));
         let global = self
             .global
@@ -123,14 +123,14 @@ impl Batch {
         handle
     }
 
-    fn intermediate(&mut self, next_deadline: Option<i64>) -> Option<Job> {
+    fn intermediate(&mut self) -> Option<Job> {
         if self.global.is_some()
             && let Some(task) = self.world.work.world.pop_front()
         {
             return Some(Job::World(self.global.take().unwrap(), task));
         }
         let id = self.world.work.first()?;
-        Some(Job::Intermediate(self.claim_region(id), next_deadline))
+        Some(Job::Intermediate(self.claim_region(id)))
     }
 }
 
@@ -265,9 +265,13 @@ impl TickWorld {
             }
             // A foreign lane's steal time is a wake-up deadline only. Its
             // owner may still start the tick at the original deadline.
-            let next_deadline = batch.next_tick_deadline();
-            if self.can_run_intermediate(next_deadline, now)
-                && let Some(work) = batch.intermediate(next_deadline)
+            let next_deadline = match self.policy {
+                SchedulerPolicy::Affinity => batch.next_tick_deadline(),
+                _ => next.map(|(deadline, _)| deadline),
+            };
+            let rate = batch.world.rate;
+            if self.can_run_intermediate(next_deadline, now, rate)
+                && let Some(work) = batch.intermediate()
             {
                 return Some((work, batch.world.rate));
             }
@@ -398,7 +402,7 @@ impl TickWorld {
         let result = catch_unwind(AssertUnwindSafe(|| {
             while let Some((job, rate)) = self.take(worker, retiring) {
                 match job {
-                    Job::Intermediate(handle, deadline) => self.intermediate(handle, deadline),
+                    Job::Intermediate(handle) => self.intermediate(handle),
                     Job::World(clock, task) => {
                         let watchdog = self.track_global_tick();
                         task();

@@ -150,6 +150,12 @@ impl SchedulerPolicy {
 
 type Deadline = (i64, RegionId);
 
+// Let an owner keep steady work locally, but give an overloaded lane a
+// chance to drain before it falls a full tick behind.
+pub(super) fn affinity_grace(interval: i64) -> u64 {
+    (interval as u64) / 4
+}
+
 enum Lanes {
     Edf,
     Affinity(Vec<BTreeSet<Deadline>>),
@@ -262,13 +268,17 @@ impl ReadyQueue {
         self.ordered.first()
     }
 
-    pub(super) fn next_deadline(&self, worker: usize) -> Option<Deadline> {
+    fn steal_delay(&self, interval: i64) -> u64 {
+        self.steal_threshold_nanos.min(interval as u64)
+    }
+
+    pub(super) fn next_deadline(&self, worker: usize, interval: i64) -> Option<Deadline> {
         let &(oldest, id) = self.ordered.first()?;
         let Lanes::Affinity(local) = &self.lanes else {
             return Some((oldest, id));
         };
         let steal_at = (
-            oldest.saturating_add_unsigned(self.steal_threshold_nanos),
+            oldest.saturating_add_unsigned(self.steal_delay(interval)),
             id,
         );
         Some(
@@ -282,6 +292,7 @@ impl ReadyQueue {
     pub(super) fn select(&mut self, worker: usize, now: i64, interval: i64) -> Option<Deadline> {
         let oldest = self.first().copied().filter(|entry| entry.0 <= now)?;
         let overdue = now.saturating_sub(oldest.0);
+        let steal_delay = self.steal_delay(interval);
         Some(match &mut self.lanes {
             Lanes::Edf => oldest,
             Lanes::Affinity(local) => {
@@ -290,13 +301,13 @@ impl ReadyQueue {
                     .and_then(|lane| lane.first())
                     .copied()
                     .filter(|entry| entry.0 <= now);
-                let stealable = overdue as u64 >= self.steal_threshold_nanos;
-                // Rescue a stranded lane after a full period, even if this
-                // worker's own lane is continuously replenished.
-                if stealable && overdue >= interval {
+                let overdue = overdue as u64;
+                // Preserve local EDF for nearby deadlines. Rescue older
+                // foreign work even while this worker's lane has ready ticks.
+                if overdue >= steal_delay.max(affinity_grace(interval)) {
                     oldest
                 } else {
-                    return own.or(stealable.then_some(oldest));
+                    return own.or((overdue >= steal_delay).then_some(oldest));
                 }
             }
             Lanes::Stealing {
@@ -359,14 +370,34 @@ mod tests {
         queue.insert((20, remote));
         queue.insert((30, own));
 
-        assert_eq!(queue.next_deadline(0), Some((30, own)));
+        assert_eq!(queue.next_deadline(0, 50), Some((30, own)));
         assert_eq!(queue.select(0, 29, 50), None);
         assert_eq!(queue.select(0, 30, 50), Some((30, own)));
         assert_eq!(queue.select(1, 20, 50), Some((20, remote)));
         queue.remove(&(30, own));
-        assert_eq!(queue.next_deadline(0), Some((35, remote)));
+        assert_eq!(queue.next_deadline(0, 50), Some((35, remote)));
         assert_eq!(queue.select(0, 34, 50), None);
         assert_eq!(queue.select(0, 35, 50), Some((20, remote)));
+    }
+
+    #[test]
+    fn affinity_retains_steady_work_and_drains_a_late_foreign_lane() {
+        let mut queue = ReadyQueue::default();
+        let own = (1..).find(|&id| preferred(id, 2) == 0).unwrap();
+        let remote = (1..).find(|&id| preferred(id, 2) == 1).unwrap();
+        queue.configure(SchedulerPolicy::Affinity, 2, 3);
+        queue.insert((20, remote));
+        queue.insert((22, own));
+
+        assert_eq!(queue.select(0, 23, 20), Some((22, own)));
+        assert_eq!(queue.select(0, 25, 20), Some((20, remote)));
+        assert_eq!(queue.select(1, 22, 20), Some((20, remote)));
+
+        queue.configure(SchedulerPolicy::Affinity, 2, u64::MAX);
+        assert_eq!(queue.select(0, 39, 20), Some((22, own)));
+        assert_eq!(queue.select(0, 40, 20), Some((20, remote)));
+        queue.remove(&(22, own));
+        assert_eq!(queue.next_deadline(0, 20), Some((40, remote)));
     }
 
     #[test]

@@ -106,7 +106,10 @@ impl TickWorld {
     /// Five-second region display data, including a currently running tick.
     /// Resolve the chunk on each refresh so transfers and splits take effect.
     pub fn region_metrics(&self, chunk: ChunkPos) -> Option<RegionMetrics> {
-        self.report_for_owner(|regions| regions.owner(chunk), 5)
+        self.report_for_owner(
+            |regions| regions.owner(chunk),
+            crate::tick::TickWindow::FiveSeconds,
+        )
     }
 
     /// Only persistent executors have a global tick.

@@ -2,20 +2,21 @@ use super::*;
 use crate::canvas_runtime::spark::plugin::{
     AbstractFoliaChunkInfo, ChunkRegionCenter, FoliaTickStatistics, TpsWindow,
 };
+use crate::canvas_runtime::threadedregions::world::TickReportData;
 use crate::canvas_runtime::world::region_bar::RegionBarSample;
 use crate::scheduler::chunks::ENTITY_HOLD;
 use crate::scheduler::metrics::CompletedTicks;
 use crate::scheduler::profiler::{
     RegionProfiler, SparkRegionSnapshot, SparkSnapshot, SparkWorldSnapshot,
 };
+use crate::tick::TickWindow;
 
 struct RegionSource {
     id: RegionId,
     deadline_ns: i64,
     timings: Timings,
     players: usize,
-    sprinting: bool,
-    frozen: bool,
+    control: TickSender,
 }
 
 impl RegionSource {
@@ -42,8 +43,7 @@ impl RegionSource {
             deadline_ns,
             timings,
             players,
-            sprinting: control.is_sprinting(),
-            frozen: control.is_frozen(),
+            control,
         })
     }
 }
@@ -112,6 +112,8 @@ fn world_snapshot(
         sources
             .into_iter()
             .map(|(source, topology)| {
+                let sprinting = source.control.is_sprinting();
+                let frozen = source.control.is_frozen();
                 // Keep percentile sorting and chunk formatting outside both scheduler locks.
                 let (metrics, completed) =
                     source
@@ -130,7 +132,7 @@ fn world_snapshot(
                                     now,
                                     rate,
                                     source.players,
-                                    source.sprinting,
+                                    sprinting,
                                     window.nanos(),
                                 )
                             });
@@ -153,8 +155,8 @@ fn world_snapshot(
                     metrics,
                     metrics_15s,
                     metrics_1m,
-                    sprinting: source.sprinting,
-                    frozen: source.frozen,
+                    sprinting,
+                    frozen,
                     tick_statistics: completed.map_or_else(
                         || FoliaTickStatistics::for_handle(rate.tps(), |_| None),
                         |completed| completed.statistics(rate.tps()),
@@ -166,6 +168,71 @@ fn world_snapshot(
 }
 
 impl TickWorld {
+    fn region_source(
+        &self,
+        owner: impl FnOnce(&Regionizer) -> Option<RegionId>,
+    ) -> Option<(RegionSource, TickRate)> {
+        let batch = self.batch.lock().ok()?;
+        if batch.stopped {
+            return None;
+        }
+        let world = &batch.world;
+        Some((
+            RegionSource::read(world, owner(&world.regions)?)?,
+            world.rate,
+        ))
+    }
+
+    pub fn region_report(&self, id: RegionId, seconds: i32) -> Option<RegionMetrics> {
+        let window = TickWindow::ALL
+            .into_iter()
+            .find(|window| window.seconds() == seconds)?;
+        self.report_for_owner(|_| Some(id), window)
+    }
+
+    pub(super) fn report_for_owner(
+        &self,
+        owner: impl FnOnce(&Regionizer) -> Option<RegionId>,
+        window: TickWindow,
+    ) -> Option<RegionMetrics> {
+        let (source, rate) = self.region_source(owner)?;
+        source.timings.lock().ok()?.window_report(
+            nanos(self.epoch),
+            rate,
+            source.players,
+            source.control.is_sprinting(),
+            i64::from(window.seconds()) * 1_000_000_000,
+        )
+    }
+
+    /// All windows use the same clock reading and timing history. Release the
+    /// history lock before validating that the handle is still live.
+    pub fn region_tick_report(&self, id: RegionId) -> Option<TickReportData> {
+        let (source, rate) = self.region_source(|_| Some(id))?;
+        self.enable_region_reports();
+        let times = source.control.tick_times();
+        let windows = {
+            let timings = source.timings.lock().ok()?;
+            let now = nanos(self.epoch);
+            let sprinting = source.control.is_sprinting();
+            TickWindow::ALL.map(|window| {
+                let ns = i64::from(window.seconds()) * 1_000_000_000;
+                (
+                    window,
+                    timings.window_report(now, rate, source.players, sprinting, ns),
+                )
+            })
+        };
+        source
+            .control
+            .same_handle(&self.region_control(id)?)
+            .then_some(TickReportData {
+                region: id,
+                times,
+                windows,
+            })
+    }
+
     // Sample gameplay stores before taking any scheduler locks. Attribute the
     // resulting sparse counts under the same topology lock as player holds.
     fn simulated_entities(&self) -> HashMap<ChunkPos, usize> {
@@ -196,7 +263,7 @@ impl TickWorld {
             nanos(self.epoch),
             rate,
             source.players,
-            source.sprinting,
+            source.control.is_sprinting(),
         )?;
         Some(RegionBarSample {
             metrics,
