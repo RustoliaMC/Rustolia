@@ -2,6 +2,7 @@
 //! single herd selected from the biome at the northwest corner of the chunk.
 use super::{ChunkData, EntityPose, Kind, Mob, RegistrySnapshot, Simulation, View, reward_random};
 use crate::generation::Generator;
+use crate::mobs::ChickenVariant;
 use crate::protocol::invalid;
 use crate::random::{PositionalRandomFactory, RandomSource, XoroshiroRandomSource};
 use crate::region::ChunkPos;
@@ -53,13 +54,42 @@ impl Wool {
 }
 
 impl Simulation {
+    pub(super) fn finalize_farm_variants(
+        &self,
+        mob: &mut Mob,
+        name: &str,
+        random: &mut impl RandomSource,
+    ) -> io::Result<()> {
+        let biome = self
+            .registry
+            .id(BIOMES, name)
+            .ok_or_else(|| invalid("unknown farm animal spawn biome"))?;
+        let warm = self.wool.warm.contains(&biome);
+        let cold = self.wool.cold.contains(&biome);
+        // VariantUtils draws even when exactly one variant has highest priority.
+        let variants: &[ChickenVariant] = match (warm, cold) {
+            (true, true) => &[ChickenVariant::Cold, ChickenVariant::Warm],
+            (true, false) => &[ChickenVariant::Warm],
+            (false, true) => &[ChickenVariant::Cold],
+            (false, false) => &[ChickenVariant::Temperate],
+        };
+        let variant = variants[random.next_bounded(variants.len() as i32) as usize];
+        if mob.kind == Kind::Chicken {
+            mob.chicken_variant = variant;
+        } else {
+            mob.land_variant = variant;
+        }
+        let sounds = mob.kind.farm_sounds();
+        mob.sound_variant = sounds[random.next_bounded(sounds.len() as i32) as usize];
+        Ok(())
+    }
+
     pub(super) fn wild_variant(
         &self,
         mob: &mut Mob,
         name: &str,
         random: &mut impl RandomSource,
     ) -> io::Result<()> {
-        use crate::mobs::ChickenVariant;
         let biome = self
             .registry
             .id(BIOMES, name)
@@ -173,20 +203,27 @@ impl Simulation {
                             .finalize(random, generator.generated_biome(cell)?, pack)
                     });
                 }
-                if matches!(kind, Kind::Sheep | Kind::Chicken | Kind::Frog) {
+                let farm_animal = !kind.farm_sounds().is_empty();
+                if farm_animal || matches!(kind, Kind::Sheep | Kind::Frog) {
                     let cell @ [x, y, z] = self
                         .biomes
                         .zoomed_cell(mob.pose.pos.map(|v| v.floor() as i32));
-                    if let Some(name) = chunk.biome(x, y, z) {
-                        self.wild_variant(&mut mob, &name.to_string_lossy(), random)?;
+                    let local = chunk.biome(x, y, z).map(|name| name.to_string_lossy());
+                    let name = match local.as_deref() {
+                        Some(name) => name,
+                        None => generator.generated_biome(cell)?,
+                    };
+                    if farm_animal {
+                        self.finalize_farm_variants(&mut mob, name, random)?;
                     } else {
-                        self.wild_variant(&mut mob, generator.generated_biome(cell)?, random)?;
+                        self.wild_variant(&mut mob, name, random)?;
                     }
                 }
-                if !matches!(kind, Kind::Sheep | Kind::Wolf | Kind::Frog | Kind::Turtle) {
-                    // Cows, pigs and chickens pick a biome and sound variant.
+                if !farm_animal
+                    && !matches!(kind, Kind::Sheep | Kind::Wolf | Kind::Frog | Kind::Turtle)
+                {
                     random.next_bounded(1);
-                    random.next_bounded(if kind == Kind::Pig { 3 } else { 2 });
+                    random.next_bounded(2);
                 }
                 // AgeableMob and Mob finalizeSpawn consume age, follow range
                 // and handedness draws before a later sheep picks its color.
@@ -201,4 +238,143 @@ impl Simulation {
         }
         Ok(mobs)
     }
+}
+
+#[cfg(test)]
+pub(super) fn with_farm_simulation(
+    test: impl FnOnce(&Simulation) -> io::Result<()>,
+) -> io::Result<()> {
+    use super::{PlaySettings, Roster, TickRate, World, time};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    world.install_mobs(
+        dir.path(),
+        registry,
+        Roster::default().entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let result = test(world.mobs.get().unwrap());
+    executor.shutdown().unwrap();
+    result
+}
+
+#[test]
+#[ignore = "requires the vanilla registry and terrain snapshots"]
+fn generated_herds_pick_each_farm_animals_local_variant() -> io::Result<()> {
+    use crate::climate::BiomePreset;
+
+    with_farm_simulation(|sim| {
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk =
+            ChunkData::new_flat(pos, 0, 8, &[], "minecraft:plains").map_err(io::Error::other)?;
+        let biomes = [
+            ([3, 64, 8], "minecraft:savanna"),
+            ([8, 64, 8], "minecraft:snowy_plains"),
+            ([13, 64, 8], "minecraft:plains"),
+        ];
+        for (point, biome) in biomes {
+            let [x, y, z] = sim.biomes.zoomed_cell(point);
+            chunk.set_biome(x, y, z, biome).map_err(io::Error::other)?;
+        }
+
+        let generator = Generator::load(sim.registry.clone(), BiomePreset::Overworld, 413)?;
+        for kind in [Kind::Cow, Kind::Pig, Kind::Chicken] {
+            let herd = biomes
+                .iter()
+                .enumerate()
+                .map(|(i, (point, _))| {
+                    let pose = EntityPose {
+                        pos: point.map(f64::from),
+                        ..Default::default()
+                    };
+                    (kind, pose, i == 0)
+                })
+                .collect();
+            let mobs = sim.generated_animals(&chunk, &generator, herd)?;
+            assert_eq!(mobs.len(), 3);
+            for (mob, variant) in mobs.iter().zip([
+                ChickenVariant::Warm,
+                ChickenVariant::Cold,
+                ChickenVariant::Temperate,
+            ]) {
+                let found = if kind == Kind::Chicken {
+                    mob.chicken_variant
+                } else {
+                    mob.land_variant
+                };
+                assert_eq!(found, variant, "{kind:?} at {:?}", mob.pose.pos);
+                assert!(kind.farm_sounds().contains(&mob.sound_variant));
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn farm_spawn_uses_a_variant_draw_then_the_species_sound_draw() -> io::Result<()> {
+    use crate::random::LegacyRandomSource;
+    use std::collections::HashSet;
+
+    with_farm_simulation(|sim| {
+        for kind in [Kind::Cow, Kind::Pig, Kind::Chicken] {
+            let mut heard = HashSet::new();
+            let sounds = kind.farm_sounds();
+            let mut mob = sim.spawn(kind, [8., 64., 8.], false)?;
+            let mut random = LegacyRandomSource::new(42);
+            let mut reference = LegacyRandomSource::new(42);
+            for _ in 0..32 {
+                reference.next_bounded(1);
+                let index = reference.next_bounded(sounds.len() as i32) as usize;
+                sim.finalize_farm_variants(&mut mob, "minecraft:plains", &mut random)?;
+                assert_eq!(mob.sound_variant, sounds[index]);
+                assert_eq!(random.state().seed, reference.state().seed);
+                heard.insert(mob.sound_variant);
+            }
+            assert_eq!(heard.len(), sounds.len());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn java_farm_animal_nbt_round_trips_and_defaults_sound() -> io::Result<()> {
+    use super::store::JavaTree;
+    use crate::level::BuiltinDimension::Overworld;
+    use crate::nbt::{Compound, Tag};
+
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    for (kind, sound) in [
+        (Kind::Cow, "minecraft:moody"),
+        (Kind::Pig, "minecraft:mini"),
+        (Kind::Chicken, "minecraft:picky"),
+    ] {
+        let mob = Mob::new(1, kind, EntityPose::default(), false)?;
+        let mut fields = mob.save();
+        fields.insert("variant", Tag::String("minecraft:warm".into()));
+        fields.insert("sound_variant", Tag::String(sound.into()));
+        let load =
+            |fields: &Compound| JavaTree::load(fields, &registry, &[], Overworld)?.canonical();
+        assert_eq!(load(&fields)?, fields);
+
+        fields.remove("sound_variant");
+        assert_eq!(
+            load(&fields)?.get("sound_variant"),
+            Some(&Tag::String("minecraft:classic".into()))
+        );
+    }
+    Ok(())
 }

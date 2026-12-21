@@ -266,18 +266,23 @@ impl Pass<'_> {
             return Ok(());
         }
         farming::precipitation::with_level_random(|level| {
-            if matches!(mob.kind, Kind::Sheep | Kind::Chicken | Kind::Frog)
-                && let Some(name) = biome(self.sim, &self.terrain, point)
-            {
-                self.sim.wild_variant(mob, &name.to_string_lossy(), level)?;
-            }
-            if mob.kind == Kind::Frog {
-                return Ok(());
-            }
-            if !matches!(mob.kind, Kind::Sheep | Kind::Turtle) && !mob.kind.ageable_water() {
-                // VariantUtils and the sound selector use level.random.
+            if !mob.kind.farm_sounds().is_empty() {
+                let local = biome(self.sim, &self.terrain, point).map(NbtString::to_string_lossy);
+                self.sim.finalize_farm_variants(
+                    mob,
+                    local.as_deref().unwrap_or("minecraft:plains"),
+                    level,
+                )?;
+            } else if matches!(mob.kind, Kind::Sheep | Kind::Frog) {
+                if let Some(name) = biome(self.sim, &self.terrain, point) {
+                    self.sim.wild_variant(mob, &name.to_string_lossy(), level)?;
+                }
+                if mob.kind == Kind::Frog {
+                    return Ok(());
+                }
+            } else if mob.kind != Kind::Turtle && !mob.kind.ageable_water() {
                 level.next_bounded(1);
-                level.next_bounded(if mob.kind == Kind::Pig { 3 } else { 2 });
+                level.next_bounded(2);
             }
             let chance = if mob.kind == Kind::Dolphin { 0.1 } else { 0.05 };
             if !first && level.next_float() <= chance {
@@ -552,4 +557,44 @@ impl Charge {
         }
         false
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn natural_farm_animals_pick_the_variant_at_their_feet() -> io::Result<()> {
+    use super::super::wool::with_farm_simulation;
+    use crate::mobs::ChickenVariant;
+
+    with_farm_simulation(|sim| {
+        let key = ChunkPos::new(0, 0);
+        let point = [8, 64, 8];
+        for (name, variant) in [
+            ("minecraft:jungle", ChickenVariant::Warm),
+            ("minecraft:taiga", ChickenVariant::Cold),
+            ("minecraft:plains", ChickenVariant::Temperate),
+        ] {
+            let chunk = ChunkData::new_flat(key, 0, 8, &[], name).map_err(io::Error::other)?;
+            let pass = Pass {
+                sim,
+                players: vec![],
+                terrain: HashMap::from([(key, Arc::new(chunk))]),
+                light: sim.owner_light(),
+                habitat: Habitat::new(sim),
+                bodies: vec![],
+                charges: vec![],
+            };
+            for kind in [Kind::Cow, Kind::Pig, Kind::Chicken] {
+                let mut mob = sim.spawn(kind, point.map(f64::from), false)?;
+                pass.finalize_animal(&mut mob, point, true)?;
+                let found = if kind == Kind::Chicken {
+                    mob.chicken_variant
+                } else {
+                    mob.land_variant
+                };
+                assert_eq!(found, variant, "{kind:?} in {name}");
+                assert!(kind.farm_sounds().contains(&mob.sound_variant));
+            }
+        }
+        Ok(())
+    })
 }

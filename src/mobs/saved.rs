@@ -220,6 +220,11 @@ impl Mob {
             &["AttackTick", "StunTick", "RoarTick"]
         } else if record.id == "minecraft:wolf" || record.id == "minecraft:cat" {
             wolf::KEYS
+        } else if matches!(
+            record.id.as_str(),
+            "minecraft:cow" | "minecraft:pig" | "minecraft:chicken"
+        ) {
+            &["sound_variant"]
         } else if record.id == "minecraft:pillager" {
             &["Patrolling", "patrol_target", "Inventory"]
         } else if record.id == "minecraft:vex" {
@@ -1219,8 +1224,6 @@ impl Mob {
                 mob.saddle = Some(item);
             }
         }
-        // Older checkpoints contain only the default temperate chicken, cow
-        // and pig.
         if !matches!(
             kind,
             Kind::Wolf | Kind::Cat | Kind::Frog | Kind::ZombieNautilus
@@ -1229,19 +1232,28 @@ impl Mob {
             let (Kind::Chicken | Kind::Cow | Kind::Pig, Tag::String(name)) = (kind, variant) else {
                 return Err(invalid("unexpected mob variant"));
             };
-            let found = [
-                ChickenVariant::Temperate,
-                ChickenVariant::Cold,
-                ChickenVariant::Warm,
-            ]
-            .into_iter()
-            .find(|v| *name == v.id())
-            .ok_or_else(|| invalid("invalid mob variant"))?;
+            let found = ChickenVariant::ALL
+                .into_iter()
+                .find(|v| *name == v.id())
+                .ok_or_else(|| invalid("invalid mob variant"))?;
             if kind == Kind::Chicken {
                 mob.chicken_variant = found;
             } else {
                 mob.land_variant = found;
             }
+        }
+        let sounds = kind.farm_sounds();
+        if !sounds.is_empty()
+            && let Some(value) = tag.get("sound_variant")
+        {
+            let Tag::String(name) = value else {
+                return Err(invalid("invalid farm animal sound variant"));
+            };
+            mob.sound_variant = sounds
+                .iter()
+                .copied()
+                .find(|id| *name == *id)
+                .ok_or_else(|| invalid("invalid farm animal sound variant"))?;
         }
         if kind == Kind::Mooshroom {
             mob.mooshroom_variant = match tag.get("Type") {
@@ -1766,6 +1778,9 @@ impl Mob {
         if matches!(self.kind, Kind::Cow | Kind::Pig) {
             tag.insert("variant", Tag::String(self.land_variant.id().into()));
         }
+        if !self.kind.farm_sounds().is_empty() {
+            tag.insert("sound_variant", Tag::String(self.sound_variant.into()));
+        }
         if self.kind == Kind::Mooshroom {
             tag.insert(
                 "Type",
@@ -2065,6 +2080,49 @@ fn blaze_and_hoglin_restore_home_restrictions() -> io::Result<()> {
         let loaded = Mob::load(1, &saved)?;
         assert_eq!(loaded.home_restriction, mob.home_restriction);
         assert_eq!(loaded.save(), saved);
+    }
+    Ok(())
+}
+
+#[test]
+fn native_farm_animal_checkpoint_round_trips_and_defaults_sound() -> io::Result<()> {
+    use crate::nbt::{Limits, read_file, write_file};
+
+    for (kind, sounds) in [
+        (Kind::Cow, &["minecraft:classic", "minecraft:moody"][..]),
+        (
+            Kind::Pig,
+            &["minecraft:big", "minecraft:classic", "minecraft:mini"][..],
+        ),
+        (Kind::Chicken, &["minecraft:classic", "minecraft:picky"][..]),
+    ] {
+        let mut mob = Mob::new(1, kind, Default::default(), false)?;
+        if kind == Kind::Chicken {
+            mob.chicken_variant = ChickenVariant::Cold;
+        } else {
+            mob.land_variant = ChickenVariant::Cold;
+        }
+        for &sound in sounds {
+            mob.sound_variant = sound;
+            let saved = mob.save();
+            assert_eq!(
+                saved.get("variant"),
+                Some(&Tag::String("minecraft:cold".into()))
+            );
+            assert_eq!(saved.get("sound_variant"), Some(&Tag::String(sound.into())));
+            let bytes = write_file(&saved).map_err(io::Error::other)?;
+            let decoded = read_file(&bytes, Limits::default()).map_err(io::Error::other)?;
+            let restored = Mob::load(2, &decoded)?;
+            assert_eq!(restored.sound_variant, sound);
+            assert_eq!(restored.save(), saved);
+        }
+        let mut legacy = mob.save();
+        legacy.remove("sound_variant");
+        assert_eq!(Mob::load(2, &legacy)?.sound_variant, "minecraft:classic");
+        legacy.remove("variant");
+        let restored = Mob::load(2, &legacy)?;
+        assert_eq!(restored.chicken_variant, ChickenVariant::Temperate);
+        assert_eq!(restored.land_variant, ChickenVariant::Temperate);
     }
     Ok(())
 }

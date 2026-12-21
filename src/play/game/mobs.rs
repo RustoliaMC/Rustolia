@@ -621,9 +621,8 @@ struct Metadata {
     creaking: [bool; 3],
     creaking_home: Option<[i32; 3]>,
     peek: u8,
-    chicken_variant: ChickenVariant,
-    cow_variant: ChickenVariant,
-    pig_variant: ChickenVariant,
+    farm_variant: ChickenVariant,
+    farm_sound: &'static str,
     converting: bool,
     cold: bool,
     boost: u16,
@@ -709,9 +708,8 @@ impl Metadata {
         creaking: [true, false, false],
         creaking_home: None,
         peek: 0,
-        chicken_variant: ChickenVariant::Temperate,
-        cow_variant: ChickenVariant::Temperate,
-        pig_variant: ChickenVariant::Temperate,
+        farm_variant: ChickenVariant::Temperate,
+        farm_sound: Kind::CLASSIC_SOUND,
         converting: false,
         cold: false,
         boost: 0,
@@ -937,17 +935,12 @@ impl Metadata {
                         | Kind::Creaking
                         | Kind::Silverfish
                 ) && mob.brain.pursuing,
-            chicken_variant: mob.chicken_variant,
-            cow_variant: if mob.kind == Kind::Cow {
-                mob.land_variant
-            } else {
-                ChickenVariant::Temperate
+            farm_variant: match mob.kind {
+                Kind::Chicken => mob.chicken_variant,
+                Kind::Cow | Kind::Pig => mob.land_variant,
+                _ => ChickenVariant::Temperate,
             },
-            pig_variant: if mob.kind == Kind::Pig {
-                mob.land_variant
-            } else {
-                ChickenVariant::Temperate
-            },
+            farm_sound: mob.sound_variant,
             shulker_face: mob.brain.shulker_face,
             creepy: mob.kind == Kind::Enderman && mob.brain.prey.is_some(),
             stared: mob.brain.enderman.stared_at,
@@ -1384,30 +1377,47 @@ impl Metadata {
             // AgeableMob uses 16 and 17 for baby and age lock in protocol 777.
             data.extend([18, 0, self.wool]); // Sheep.DATA_WOOL_ID, BYTE
         }
-        if self.chicken_variant != previous.chicken_variant {
-            let variant = registry
-                .id("minecraft:chicken_variant", self.chicken_variant.id())
-                .ok_or_else(|| invalid("missing chicken variant"))?;
-            data.extend([18, 30]); // Chicken.DATA_VARIANT_ID, CHICKEN_VARIANT
-            put_varint(&mut data, variant as usize);
-        }
-        if self.cow_variant != previous.cow_variant {
-            let variant = registry
-                .id("minecraft:cow_variant", self.cow_variant.id())
-                .ok_or_else(|| invalid("missing cow variant"))?;
-            data.extend([18, 23]); // Cow.DATA_VARIANT_ID, COW_VARIANT
-            put_varint(&mut data, variant as usize);
-        }
-        if self.pig_variant != previous.pig_variant {
-            let variant = registry
-                .id("minecraft:pig_variant", self.pig_variant.id())
-                .ok_or_else(|| invalid("missing pig variant"))?;
-            data.extend([19, 28]); // Pig.DATA_VARIANT_ID, PIG_VARIANT
-            put_varint(&mut data, variant as usize);
-        }
         if self.boost != previous.boost {
             data.extend([18, 1]); // Pig and Strider DATA_BOOST_TIME, INT
             put_varint(&mut data, usize::from(self.boost));
+        }
+        // Protocol 777 fields follow AgeableMob; Pig declares boost first.
+        let farm_metadata = match mob.kind {
+            Kind::Cow => Some((
+                18,
+                23,
+                "minecraft:cow_variant",
+                "minecraft:cow_sound_variant",
+            )),
+            Kind::Pig => Some((
+                19,
+                28,
+                "minecraft:pig_variant",
+                "minecraft:pig_sound_variant",
+            )),
+            Kind::Chicken => Some((
+                18,
+                30,
+                "minecraft:chicken_variant",
+                "minecraft:chicken_sound_variant",
+            )),
+            _ => None,
+        };
+        if let Some((slot, serializer, variant_registry, sound_registry)) = farm_metadata {
+            if self.farm_variant != previous.farm_variant {
+                let variant = registry
+                    .id(variant_registry, self.farm_variant.id())
+                    .ok_or_else(|| invalid("missing farm animal variant"))?;
+                data.extend([slot, serializer]);
+                put_varint(&mut data, variant as usize);
+            }
+            if self.farm_sound != previous.farm_sound {
+                let sound = registry
+                    .id(sound_registry, self.farm_sound)
+                    .ok_or_else(|| invalid("missing farm animal sound variant"))?;
+                data.extend([slot + 1, serializer + 1]);
+                put_varint(&mut data, sound as usize);
+            }
         }
         if self.cold != previous.cold {
             data.extend([19, 8, u8::from(self.cold)]); // Strider.DATA_SUFFOCATING
@@ -2077,6 +2087,47 @@ mod tests {
             unreachable!();
         };
         Connection::new(io::Cursor::new(bytes.get_ref().clone())).receive()
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn farm_animal_variants_use_exact_protocol_777_metadata() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let visuals = crate::config::Visuals::default();
+        for (kind, slot, serializer, sound, sound_id, classic_id) in [
+            (Kind::Cow, 18, 23, "minecraft:moody", 1, 0),
+            (Kind::Pig, 19, 28, "minecraft:big", 0, 1),
+            (Kind::Pig, 19, 28, "minecraft:mini", 2, 1),
+            (Kind::Chicken, 18, 30, "minecraft:picky", 1, 0),
+        ] {
+            let mut mob = Mob::new(5, kind, EntityPose::default(), false)?;
+            let previous = Metadata::of(&mob, &visuals, Metadata::INITIAL, &registry);
+            mob.chicken_variant = ChickenVariant::Warm;
+            mob.land_variant = ChickenVariant::Warm;
+            mob.sound_variant = sound;
+            let packet = metadata_packet(&mob, previous, &registry)?;
+            assert_eq!(packet.id, wire::SET_ENTITY_DATA);
+            assert_eq!(
+                packet.payload,
+                [
+                    5,
+                    slot,
+                    serializer,
+                    2,
+                    slot + 1,
+                    serializer + 1,
+                    sound_id,
+                    0xff
+                ]
+            );
+            let previous = Metadata::of(&mob, &visuals, previous, &registry);
+            mob.sound_variant = Kind::CLASSIC_SOUND;
+            assert_eq!(
+                metadata_packet(&mob, previous, &registry)?.payload,
+                [5, slot + 1, serializer + 1, classic_id, 0xff]
+            );
+        }
+        Ok(())
     }
 
     #[test]

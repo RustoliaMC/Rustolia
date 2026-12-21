@@ -128,6 +128,8 @@ pub(crate) enum ChickenVariant {
 }
 
 impl ChickenVariant {
+    pub const ALL: [Self; 3] = [Self::Cold, Self::Temperate, Self::Warm];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Temperate => crate::entity_animals_variants::chicken::DEFAULT,
@@ -243,6 +245,18 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
+    pub const CLASSIC_SOUND: &'static str = "minecraft:classic";
+
+    /// Vanilla sound registry entries in runtime ID order.
+    pub fn farm_sounds(self) -> &'static [&'static str] {
+        match self {
+            Self::Cow => &[Self::CLASSIC_SOUND, "minecraft:moody"],
+            Self::Pig => &["minecraft:big", Self::CLASSIC_SOUND, "minecraft:mini"],
+            Self::Chicken => &[Self::CLASSIC_SOUND, "minecraft:picky"],
+            _ => &[],
+        }
+    }
+
     pub fn from_id(id: &str) -> Option<Self> {
         Self::from_entity_type(EntityTypeIds::from_key(id)?)
     }
@@ -1271,6 +1285,7 @@ pub(crate) struct Mob {
     pub chicken_variant: ChickenVariant,
     /// Cow and pig temperature variant. Chickens use `chicken_variant`.
     pub land_variant: ChickenVariant,
+    pub sound_variant: &'static str,
     pub mooshroom_variant: MushroomVariant,
     pub mooshroom_lightning: Option<i32>,
     pub sniffer: Option<Box<Sniffer>>,
@@ -1536,6 +1551,7 @@ impl Mob {
             portal_cooldown: 0,
             chicken_variant: ChickenVariant::Temperate,
             land_variant: ChickenVariant::Temperate,
+            sound_variant: Kind::CLASSIC_SOUND,
             mooshroom_variant: MushroomVariant::Red,
             mooshroom_lightning: None,
             sniffer: (kind == Kind::Sniffer).then(Box::default),

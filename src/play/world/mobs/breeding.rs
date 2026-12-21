@@ -7,6 +7,25 @@ type Point = [f64; 3];
 type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
 
 impl Simulation {
+    fn breed_child(
+        &self,
+        parent: &Mob,
+        partner: &Mob,
+        chunk: &ChunkData,
+        rng: &mut impl RandomSource,
+    ) -> io::Result<Mob> {
+        if !matches!(parent.kind, Kind::Cow | Kind::Pig) {
+            return self.offspring(parent, partner, chunk, rng);
+        }
+
+        // Like Chicken.getBreedOffspring, cows and pigs use one parent draw
+        // and retain the classic sound from construction.
+        let mut child = self.spawn(parent.kind, parent.pose.pos, false)?;
+        child.age = child.kind.baby_start_age();
+        child.land_variant = if rng.next_boolean() { parent } else { partner }.land_variant;
+        Ok(child)
+    }
+
     fn breeder(
         &self,
         parent: &Mob,
@@ -234,7 +253,7 @@ impl<'a> Mates<'a> {
             let child = if matches!(parent.kind, Kind::Frog | Kind::Turtle) {
                 None
             } else {
-                Some(sim.offspring(parent, partner, chunk, &mut rng)?)
+                Some(sim.breed_child(parent, partner, chunk, &mut rng)?)
             };
             let default_xp = rng.next_bounded(7) + 1;
             let Some(value) =
@@ -311,3 +330,48 @@ fn cooldown(mob: &mut Mob) {
 
 #[cfg(test)]
 mod strider;
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn bred_farm_animals_inherit_temperature_and_start_with_classic_sound() -> io::Result<()> {
+    use super::wool::with_farm_simulation;
+    use crate::mobs::ChickenVariant;
+    use crate::random::LegacyRandomSource;
+
+    with_farm_simulation(|sim| {
+        let chunk = ChunkData::new_flat(ChunkPos::new(0, 0), 0, 8, &[], "minecraft:plains")
+            .map_err(io::Error::other)?;
+        for (kind, sound) in [
+            (Kind::Cow, "minecraft:moody"),
+            (Kind::Pig, "minecraft:mini"),
+            (Kind::Chicken, "minecraft:picky"),
+        ] {
+            let mut warm = sim.spawn(kind, [8., 64., 8.], false)?;
+            let mut cold = sim.spawn(kind, [9., 64., 8.], false)?;
+            warm.land_variant = ChickenVariant::Warm;
+            warm.chicken_variant = ChickenVariant::Warm;
+            cold.land_variant = ChickenVariant::Cold;
+            cold.chicken_variant = ChickenVariant::Cold;
+            warm.sound_variant = sound;
+            cold.sound_variant = sound;
+
+            for (seed, expected) in [(0, ChickenVariant::Warm), (4096, ChickenVariant::Cold)] {
+                let mut random = LegacyRandomSource::new(seed);
+                let mut reference = LegacyRandomSource::new(seed);
+                reference.next_boolean();
+                let child = sim.breed_child(&warm, &cold, &chunk, &mut random)?;
+                assert_eq!(random.state().seed, reference.state().seed);
+                assert_eq!(child.kind, kind);
+                assert!(child.baby());
+                let variant = if kind == Kind::Chicken {
+                    child.chicken_variant
+                } else {
+                    child.land_variant
+                };
+                assert_eq!(variant, expected);
+                assert_eq!(child.sound_variant, "minecraft:classic");
+            }
+        }
+        Ok(())
+    })
+}
