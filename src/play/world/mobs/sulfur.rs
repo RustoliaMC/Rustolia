@@ -599,3 +599,74 @@ fn absorbs_one_swallowable_block_and_emits_hot_damage() -> io::Result<()> {
     assert_eq!(cow.damage_type, "minecraft:sulfur_cube_hot");
     Ok(())
 }
+
+#[test]
+fn fresh_cubes_are_unarmed_and_default_to_one_block() -> io::Result<()> {
+    // A fresh sulfur cube defaults to a single block with no fuse (unarmed)
+    // and must be too small to absorb or split blocks.
+    let mut cube = Mob::new(1, Kind::SulfurCube, Default::default(), false)?;
+    let state = cube.sulfur_cube.unwrap();
+    assert_eq!((state.size, state.fuse, state.from_bucket), (1, -1, false));
+
+    let rules = CubeItems {
+        swallowable: HashSet::from([1]),
+        hot: HashSet::from([1]),
+    };
+    let stack = Item::new("minecraft:sulfur", 1)?;
+    // Too small to absorb while size stays below two.
+    assert!(rules.split(&cube, 1, &stack).is_none());
+    // Growth to two blocks unlocks absorption but leaves the fuse unarmed.
+    cube.sulfur_cube.as_mut().unwrap().size = 2;
+    let (single, _) = rules.split(&cube, 1, &stack).unwrap();
+    assert_eq!(single.count, 1);
+    assert_eq!(cube.sulfur_cube.unwrap().fuse, -1);
+    // Contact damage from a hot cube is fixed at 1.0 via the hot damage type.
+    let hit = rules.contact(1).unwrap();
+    assert_eq!((hit.kind, hit.amount), ("minecraft:sulfur_cube_hot", 1.));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn valid_ground_accepts_only_open_sulfur_cave_columns() -> io::Result<()> {
+    use crate::chunk::{BlockState, ChunkData};
+    use crate::region::ChunkPos;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let species = "sulfur_cube";
+    let pos = ChunkPos::new(0, 0);
+
+    // Stone floor at y=0 with two air cells above: feet and head clear.
+    let open = ChunkData::new_flat(
+        pos,
+        0,
+        16,
+        &[(1, BlockState::new("minecraft:stone"))],
+        "minecraft:sulfur_caves",
+    ).unwrap();
+    assert!(super::population::valid_ground(&open, &registry, species, [8, 1, 8])?);
+
+    // A solid block at the head cell (y=2) obstructs the cube.
+    let blocked = ChunkData::new_flat(
+        pos,
+        0,
+        16,
+        &[
+            (1, BlockState::new("minecraft:stone")),
+            (1, BlockState::new("minecraft:air")),
+            (1, BlockState::new("minecraft:stone")),
+        ],
+        "minecraft:sulfur_caves",
+    ).unwrap();
+    assert!(!super::population::valid_ground(&blocked, &registry, species, [8, 1, 8])?);
+
+    // Lava floor is not a valid standing surface for a sulfur cube.
+    let flooded = ChunkData::new_flat(
+        pos,
+        0,
+        16,
+        &[(1, BlockState::new("minecraft:lava"))],
+        "minecraft:sulfur_caves",
+    ).unwrap();
+    assert!(!super::population::valid_ground(&flooded, &registry, species, [8, 1, 8])?);
+    Ok(())
+}

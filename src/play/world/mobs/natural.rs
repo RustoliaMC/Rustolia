@@ -183,7 +183,7 @@ fn cap_category(kind: Kind) -> Category {
     if kind.hostile()
         || matches!(
             kind,
-            Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus
+            Kind::ZombieHorse | Kind::CamelHusk | Kind::ZombieNautilus | Kind::SulfurCube
         )
     {
         Category::Monster
@@ -222,6 +222,7 @@ fn natural_and_generated_residents_debit_their_own_categories() -> io::Result<()
         (Kind::Axolotl, Category::Axolotls),
         (Kind::Cow, Category::Creature),
         (Kind::Zombie, Category::Monster),
+        (Kind::SulfurCube, Category::Monster),
     ] {
         let mut mob = Mob::new(1, kind, EntityPose::default(), false)?;
         mob.spawn_origin = Some(SpawnerEgg);

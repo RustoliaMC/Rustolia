@@ -250,7 +250,7 @@ pub(super) fn overworld(biome: &str) -> Table {
         Some("dripstone_caves") => Fixed(&COMMON, &[(Some(Kind::Drowned), 95, 4, 4)]),
         Some("sulfur_caves") => Fixed(
             &[
-                (None, 100, 2, 4), // Sulfur cube
+                (Some(Kind::SulfurCube), 100, 2, 4), // Sulfur cube
                 (Some(Kind::Creeper), 50, 2, 2),
                 (Some(Kind::Skeleton), 50, 2, 2),
                 (Some(Kind::Slime(1)), 25, 1, 1),
@@ -263,5 +263,36 @@ pub(super) fn overworld(biome: &str) -> Table {
             &[],
         ),
         Some(_) => Fixed(&COMMON, &[]),
+    }
+}
+
+#[test]
+fn sulfur_caves_table_spawns_sulfur_cubes() {
+    let Table::Fixed(first, last) = overworld("minecraft:sulfur_caves") else {
+        panic!("sulfur_caves must use a fixed monster table");
+    };
+    assert!(last.is_empty());
+    assert!(
+        first
+            .iter()
+            .any(|&(kind, weight, min, max)| kind == Some(Kind::SulfurCube)
+                && weight == 100
+                && min == 2
+                && max == 4),
+        "sulfur_caves must include a sulfur cube group weighted 100 in 2..=4"
+    );
+
+    // Every draw must return SulfurCube in size 2..=4 with the group's weight.
+    let mut rng = crate::random::XoroshiroRandomSource::new(0x5c6_5f3_c0);
+    for _ in 0..64 {
+        let group = Table::Fixed(
+            &[(Some(Kind::SulfurCube), 100, 2, 4)],
+            &[],
+        );
+        let Some((group, size)) = group.choose(&mut rng) else {
+            panic!("expected a sulfur cube draw");
+        };
+        assert_eq!(group.kind, Some(Kind::SulfurCube));
+        assert!((2..=4).contains(&size), "size {size} outside 2..=4");
     }
 }
