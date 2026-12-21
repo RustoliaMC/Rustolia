@@ -1,6 +1,36 @@
 use super::*;
 
 impl Player {
+    // Both Bucketable and MushroomCow pass false for limitCreativeStackSize.
+    // Give a fresh result even when a creative player already has one.
+    pub(super) fn fill_unlimited(
+        &mut self,
+        session: &mut Session<'_>,
+        index: usize,
+        result: Option<Item>,
+    ) -> io::Result<()> {
+        if self.abilities.mode == GameMode::Creative {
+            let before = self.inventory.clone();
+            let mut overflow = None;
+            if let Some(mut filled) = result {
+                let left = crate::drops::give(
+                    &filled,
+                    &mut self.inventory,
+                    self.selected,
+                    session.registry,
+                )?;
+                if left > 0 {
+                    filled.count = left;
+                    overflow = Some(filled);
+                }
+            }
+            self.sync_container(session, &before, overflow)?;
+        } else {
+            self.exchange_container(session, index, result)?;
+        }
+        Ok(())
+    }
+
     /// The owner has accepted the interaction. Only now consume the item
     /// or make an Unbreaking draw for the player's tool.
     pub(super) fn finish_husbandry(
@@ -25,7 +55,8 @@ impl Player {
         if consume
             && matches!(
                 action,
-                Action::Saddle
+                Action::Wax
+                    | Action::Saddle
                     | Action::Ignite(true)
                     | Action::Dye(_)
                     | Action::Feed
@@ -54,11 +85,15 @@ impl Player {
         match action {
             // AbstractCow uses ItemUtils.createFilledResult, including the
             // single creative copy and survival overflow drop.
-            Action::Milk => return self.exchange_container(session, slot, result).map(|_| ()),
+            Action::Bowl => return self.fill_unlimited(session, slot, result),
+            Action::Milk => {
+                return self.exchange_container(session, slot, result).map(|_| ());
+            }
             // Player.interactOn passes a copy to DyeItem in creative mode.
             // ItemStack.hurtAndBreak likewise skips creative tool damage.
             _ if !consume => return Ok(()),
-            Action::Saddle
+            Action::Wax
+            | Action::Saddle
             | Action::Ignite(true)
             | Action::Dye(_)
             | Action::Feed
@@ -68,7 +103,7 @@ impl Player {
             | Action::SpawnEgg(_) => {
                 return self.send_slot(session.conn, session.registry, slot);
             }
-            Action::Shear(_) | Action::Brush => {
+            Action::Scrape | Action::Shear(_) | Action::Brush => {
                 let stack = self.inventory[slot]
                     .as_ref()
                     .ok_or_else(|| invalid("missing animal tool"))?;

@@ -668,3 +668,45 @@ impl Simulation {
         publication
     }
 }
+
+/// CopperGolem uses -2 for paused oxidation and -1 to schedule a fresh interval.
+pub(super) fn treat(mob: &mut Mob, wax: bool) -> Option<i32> {
+    let copper = mob.copper.as_mut()?;
+    if wax {
+        if copper.next_weather_age == -2 {
+            return None;
+        }
+        copper.next_weather_age = -2;
+        return Some(3003);
+    }
+    let event = if copper.next_weather_age == -2 {
+        3004
+    } else {
+        copper.weather = copper.weather.checked_sub(1)?;
+        3005
+    };
+    copper.next_weather_age = -1;
+    Some(event)
+}
+
+#[test]
+fn copper_golem_wax_pauses_weather_and_axe_unwaxes_before_scraping() -> io::Result<()> {
+    let mut mob = Mob::new(1, Kind::CopperGolem, Default::default(), false)?;
+    mob.copper.as_mut().unwrap().weather = 3;
+    assert_eq!(treat(&mut mob, true), Some(3003));
+    assert_eq!(treat(&mut mob, true), None);
+    let mut mob = Mob::load(1, &mob.save())?;
+    let state = mob.copper.as_mut().unwrap();
+    assert!(!state.weather_tick(999999, &mut crate::random::LegacyRandomSource::new(1)));
+    assert_eq!(state.next_weather_age, -2);
+    assert_eq!(treat(&mut mob, false), Some(3004));
+    assert_eq!(mob.copper.as_ref().unwrap().weather, 3);
+    for stage in (0..3).rev() {
+        assert_eq!(treat(&mut mob, false), Some(3005));
+        let state = mob.copper.as_ref().unwrap();
+        assert_eq!(state.weather, stage);
+        assert_eq!(state.next_weather_age, -1);
+    }
+    assert_eq!(treat(&mut mob, false), None);
+    Ok(())
+}

@@ -9,6 +9,7 @@ use crate::random::RandomSource;
 mod horse;
 mod horse_care;
 mod love;
+mod mooshroom;
 mod offspring;
 mod wolf;
 pub(in crate::play) use wolf::PetReply;
@@ -17,6 +18,9 @@ pub(super) mod ride;
 #[derive(Clone, Copy)]
 pub(in crate::play) enum AnimalAction {
     Milk,
+    Bowl,
+    Wax,
+    Scrape,
     Brush,
     Ignite(bool),
     Saddle,
@@ -405,6 +409,28 @@ impl World {
         {
             return Ok(None);
         }
+        if request.stack.count == 0 {
+            return Ok(None);
+        }
+        let flower = matches!(
+            request.action,
+            AnimalAction::Feed | AnimalAction::ToggleAgeLock
+        )
+        .then(|| crate::entity_animals_variants::cow::flower_effect(&request.stack.id))
+        .flatten();
+        let tool = match request.action {
+            AnimalAction::Wax if request.stack.id == "minecraft:honeycomb" => true,
+            AnimalAction::Scrape if request.stack.count == 1 => {
+                simulation.get().is_some_and(|sim| {
+                    sim.registry
+                        .id("minecraft:item", &request.stack.id)
+                        .is_some_and(|id| sim.axes.contains(&id))
+                })
+            }
+            AnimalAction::Bowl if request.stack.id != "minecraft:bowl" => return Ok(None),
+            AnimalAction::Milk if request.stack.id != "minecraft:bucket" => return Ok(None),
+            _ => false,
+        };
         let food = matches!(request.action, AnimalAction::Feed).then(|| request.stack.id.clone());
         // The structure locator may inspect ungenerated terrain. Run the
         // search on the connection and check reach again on the owner.
@@ -440,6 +466,7 @@ impl World {
             let editable = sim.gameplay_editable(&chunks[&pos]);
             let mut guard = None;
             let mut predicted = true;
+            let mut result = BucketReply::Allow;
             let mut child = None;
             if mob.in_shell()
                 && !matches!(
@@ -450,6 +477,40 @@ impl World {
                 return Ok(None);
             }
             match (mob.kind, request.action) {
+                (Kind::CopperGolem, AnimalAction::Wax | AnimalAction::Scrape)
+                    if tool && editable =>
+                {
+                    let Some(event) =
+                        copper::treat(&mut mob, matches!(request.action, AnimalAction::Wax))
+                    else {
+                        return Ok(None);
+                    };
+                    chunks[&pos]
+                        .effects
+                        .level_event(mob.pose.pos.map(|v| v.floor() as i32), event);
+                    if event == 3003 {
+                        sim.play_sound("minecraft:item.honeycomb.wax_on", 4, mob.pose.pos, 1., 1.);
+                    } else {
+                        sim.play_sound("minecraft:item.axe.scrape", 6, mob.pose.pos, 1., 1.);
+                    }
+                    predicted = false;
+                }
+                (Kind::Mooshroom, AnimalAction::Bowl) if !mob.baby() && editable => {
+                    let (item, cue) = mooshroom::milk_bowl(&mut mob)?;
+                    sim.play_sound(cue, 6, mob.pose.pos, 1., 1.);
+                    result = BucketReply::Replace(Some(item));
+                }
+                (Kind::Mooshroom, _)
+                    if !mob.baby()
+                        && editable
+                        && flower.is_some()
+                        && mob.mooshroom_variant
+                            == crate::entity_animals_variants::cow::MushroomVariant::Brown =>
+                {
+                    if !mooshroom::feed(sim, &mut mob, flower.unwrap())? {
+                        return Ok(None);
+                    }
+                }
                 (Kind::Armadillo, AnimalAction::Brush) if !mob.baby() && editable => {
                     let ground = ground
                         .get()
@@ -647,7 +708,7 @@ impl World {
                         pitch,
                     );
                 }
-                (Kind::Cow | Kind::Goat, AnimalAction::Milk) if !mob.baby() => {
+                (Kind::Cow | Kind::Goat | Kind::Mooshroom, AnimalAction::Milk) if !mob.baby() => {
                     let block = mob.pose.pos.map(|n| n.floor() as i32);
                     let initially_cancelled = protection.is_some_and(|p| p.applies(block, uuid));
                     let reply = if let Some((handler, owner, player, item)) = bucket {
@@ -768,7 +829,7 @@ impl World {
                 };
                 power.game_event(chunks, source, event, actor);
             }
-            Ok(Some((BucketReply::Allow, predicted)))
+            Ok(Some((result, predicted)))
         })?
     }
 }

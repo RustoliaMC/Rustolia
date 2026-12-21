@@ -3,13 +3,10 @@
 use super::*;
 use crate::play::operators::format_uuid;
 
-fn scary(mob: &Mob) -> bool {
-    // The native subset of #not_scary_for_pufferfish.
-    !mob.kind.fish()
-        && !mob.kind.ageable_water()
-        && !mob.kind.guardian()
-        && !mob.kind.nautilus()
-        && mob.kind != Kind::Turtle
+fn scary(sim: &Simulation, mob: &Mob) -> bool {
+    !sim.registry
+        .id("minecraft:entity_type", mob.kind.id())
+        .is_some_and(|id| sim.puffer_safe.contains(&id))
 }
 
 impl Schools<'_> {
@@ -48,7 +45,7 @@ impl Schools<'_> {
                 .iter()
                 .any(|p| self.local_player(p) && area.intersects_entity(&p.body))
                 || self.nearby(mob.pose.chunk()).any(|other| {
-                    scary(other) && area.intersects_entity(&other.body(other.pose.pos))
+                    scary(self.sim, other) && area.intersects_entity(&other.body(other.pose.pos))
                 });
             if danger && !inflating {
                 mob.fish.inflate = 1;
@@ -135,7 +132,7 @@ impl Schools<'_> {
                     continue;
                 };
                 for mob in group {
-                    if !scary(mob)
+                    if !scary(self.sim, mob)
                         || mob.health <= 0.
                         || !area.intersects_entity(&mob.body(mob.pose.pos))
                         || (team.is_some() && allied(&format_uuid(mob.uuid)))
@@ -176,4 +173,32 @@ impl Schools<'_> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn pufferfish_uses_all_not_scary_tag_members_and_still_fears_axolotls() -> io::Result<()> {
+    super::super::wool::with_farm_simulation(|sim| {
+        for kind in [
+            Kind::Turtle,
+            Kind::Guardian,
+            Kind::ElderGuardian,
+            Kind::Cod,
+            Kind::Pufferfish,
+            Kind::Salmon,
+            Kind::TropicalFish,
+            Kind::Dolphin,
+            Kind::Squid,
+            Kind::GlowSquid,
+            Kind::Tadpole,
+            Kind::Nautilus,
+            Kind::ZombieNautilus,
+            Kind::SulfurCube,
+        ] {
+            assert!(!scary(sim, &sim.spawn(kind, [0.; 3], false)?), "{kind:?}");
+        }
+        for kind in [Kind::Axolotl, Kind::Frog, Kind::Cow] {
+            assert!(scary(sim, &sim.spawn(kind, [0.; 3], false)?));
+        }
+        Ok(())
+    })
 }

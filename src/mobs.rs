@@ -854,6 +854,7 @@ pub(crate) struct EndermanMind {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PiglinMind {
+    pub ate_recently: u8,
     pub portal: bool,
     pub unaware: bool,
     pub spear: bool,

@@ -776,3 +776,23 @@ fn strider_pass_only_publishes_riders_of_accepted_mounts() -> io::Result<()> {
         Ok(())
     })
 }
+
+#[test]
+fn strider_finalize_rolls_thirty_first_and_ten_only_without_a_piglin() {
+    use crate::random::LegacyRandomSource;
+    for monsters in [false, true] {
+        for seed in 0..1000 {
+            let mut reference = LegacyRandomSource::new(seed);
+            let expected = if reference.next_bounded(30) == 0 && monsters {
+                Some(Kind::ZombifiedPiglin)
+            } else if reference.next_bounded(10) == 0 {
+                Some(Kind::Strider)
+            } else {
+                None
+            };
+            let mut actual = LegacyRandomSource::new(seed);
+            assert_eq!(strider_passenger(monsters, &mut actual), expected);
+            assert_eq!(actual.state().seed, reference.state().seed);
+        }
+    }
+}

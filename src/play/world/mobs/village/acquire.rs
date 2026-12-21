@@ -109,7 +109,7 @@ fn poi_chunks(
         })
 }
 
-fn present(chunks: &Chunks, pos: Pos) -> Option<Site> {
+pub(super) fn present(chunks: &Chunks, pos: Pos) -> Option<Site> {
     let loaded = chunks.get(&key(pos))?;
     loaded
         .village_sites
@@ -249,6 +249,9 @@ impl Village {
             self.release(p);
         }
         let adult = !mob.baby();
+        // Give a fresh unemployed claimant one competition pass before
+        // promotion, even when already standing beside the workstation.
+        let prior_job = mob.villager.potential_job;
         farming::precipitation::with_level_random(|rng| {
             if adult
                 && career != NITWIT
@@ -274,6 +277,7 @@ impl Village {
             Ok(())
         })?;
         if let Some(p) = mob.villager.potential_job
+            && (career != NONE || prior_job == Some(p))
             && distance(mob.pose.pos, p) < 4.
             && let Some(site) = present(chunks, p)
         {
@@ -287,6 +291,7 @@ impl Village {
             }
         }
         if mob.villager.job.is_none()
+            && mob.villager.potential_job.is_none()
             && !matches!(mob.villager.profession, NONE | NITWIT)
             && mob.villager.xp == 0
             && mob.villager.level <= 1

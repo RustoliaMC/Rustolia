@@ -14,6 +14,9 @@ fn action(id: &str, secondary: bool) -> Option<Action> {
         return (kind.farm_animal() && kind != Kind::Frog).then_some(Action::SpawnEgg(kind));
     }
     match id {
+        "minecraft:bowl" => Some(Action::Bowl),
+        "minecraft:honeycomb" => Some(Action::Wax),
+        _ if id.ends_with("_axe") => Some(Action::Scrape),
         "minecraft:bucket" => Some(Action::Milk),
         "minecraft:brush" => Some(Action::Brush),
         "minecraft:iron_ingot" => Some(Action::RepairGolem),
@@ -27,6 +30,7 @@ fn action(id: &str, secondary: bool) -> Option<Action> {
         | "minecraft:tropical_fish_bucket" => Some(Action::Feed),
         "minecraft:shears" => Some(Action::Shear(secondary)),
         "minecraft:golden_dandelion" => Some(Action::ToggleAgeLock),
+        _ if crate::entity_animals_variants::cow::flower_effect(id).is_some() => Some(Action::Feed),
         _ if [
             Kind::HappyGhast,
             Kind::Cow,
@@ -38,6 +42,7 @@ fn action(id: &str, secondary: bool) -> Option<Action> {
             Kind::Panda,
             Kind::Armadillo,
             Kind::Strider,
+            Kind::Sniffer,
             Kind::Hoglin,
             Kind::Horse,
             Kind::ZombieHorse,
@@ -503,27 +508,7 @@ impl Player {
                 return mobs::resend_mob(session, entity);
             };
             let criterion = result.as_ref().map(|bucket| bucket.id.clone());
-            if self.abilities.mode == GameMode::Creative {
-                // Bucketable passes false for limitCreativeStackSize. Give
-                // a new copy even if the same fish is already in inventory.
-                let before = self.inventory.clone();
-                let mut overflow = None;
-                if let Some(mut filled) = result {
-                    let left = crate::drops::give(
-                        &filled,
-                        &mut self.inventory,
-                        self.selected,
-                        session.registry,
-                    )?;
-                    if left > 0 {
-                        filled.count = left;
-                        overflow = Some(filled);
-                    }
-                }
-                self.sync_container(session, &before, overflow)?;
-            } else {
-                self.exchange_container(session, index, result)?;
-            }
+            self.fill_unlimited(session, index, result)?;
             if let Some(key) = criterion {
                 self.advance_event(session, crate::advancements::Event::FilledBucket, &key)?;
             }
@@ -705,4 +690,90 @@ impl Player {
         };
         self.finish_husbandry(session, offhand, action, result, predicted)
     }
+}
+
+#[test]
+fn mooshroom_and_copper_golem_packets_exchange_and_wear_only_on_success() -> io::Result<()> {
+    use std::io::Cursor;
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.effects.attach(roster.entities())?;
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let time = time::Time::start(root.path(), &registry, &world, None)?;
+    world.time = Some(time.clone());
+    world.install_mobs(
+        root.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Alex".into(),
+                id: [3; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let (view, _) = world.watch(CENTER)?;
+    world
+        .live
+        .control(CENTER)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    slot.on_owner(&world.live, || ())?;
+    let cow = world.summon(&view, "minecraft:mooshroom", [40.5, 64., 42.5])?;
+    let golem = world.summon(&view, "minecraft:copper_golem", [42.5, 64., 40.5])?;
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    let mut player = Player {
+        waiting: false,
+        ..Default::default()
+    };
+    player.client_load.confirm();
+    player.abilities.change_mode(GameMode::Survival, true);
+    player.pose.pos = [40.5, 64., 40.5];
+    session.refresh(&player)?;
+    let packet = |id| {
+        let mut payload = Vec::new();
+        put_varint(&mut payload, id as usize);
+        payload.extend([0, 0, 0]);
+        Packet { id: 26, payload }
+    };
+    for (source, filled) in [("bowl", "mushroom_stew"), ("bucket", "milk_bucket")] {
+        player.inventory[0] = Some(Item::new(source, 1)?);
+        player.handle(packet(cow), &mut session)?;
+        assert_eq!(player.inventory[0], Some(Item::new(filled, 1)?));
+    }
+    player.inventory[0] = Some(Item::new("honeycomb", 2)?);
+    for _ in 0..2 {
+        player.handle(packet(golem), &mut session)?;
+    }
+    assert_eq!(player.inventory[0], Some(Item::new("honeycomb", 1)?));
+    player.inventory[0] = Some(Item::new("iron_axe", 1)?);
+    for _ in 0..2 {
+        player.handle(packet(golem), &mut session)?;
+    }
+    assert_eq!(player.inventory[0].as_ref().unwrap().damage(), 1);
+    player.abilities.change_mode(GameMode::Creative, true);
+    for name in ["honeycomb", "iron_axe"] {
+        player.inventory[0] = Some(Item::new(name, 1)?);
+        player.handle(packet(golem), &mut session)?;
+        assert_eq!(player.inventory[0], Some(Item::new(name, 1)?));
+    }
+    executor.shutdown().unwrap();
+    Ok(())
 }

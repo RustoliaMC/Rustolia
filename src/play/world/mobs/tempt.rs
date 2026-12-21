@@ -28,6 +28,7 @@ const NAUTILUS: u32 = 1 << 17;
 const HARNESS: u32 = 1 << 18;
 const SNOWBALL: u32 = 1 << 19;
 const RED_MUSHROOM: u32 = 1 << 20;
+const TORCHFLOWER: u32 = 1 << 22;
 const RABBIT_FOOT: u32 = 1 << 21;
 pub(super) const SPRINTING: u32 = 1 << 31;
 
@@ -37,6 +38,10 @@ impl Target {
     pub(in crate::play) fn temptation(equipment: &Equipment, flags: u8) -> (u32, f64) {
         let mut held = if flags & 8 != 0 { SPRINTING } else { 0 };
         for item in equipment[..2].iter().flatten() {
+            // Torchflower seeds also tempt chickens.
+            if Kind::Sniffer.is_food(&item.id) {
+                held |= TORCHFLOWER;
+            }
             if item.id == "minecraft:red_mushroom" {
                 held |= RED_MUSHROOM;
             }
@@ -172,7 +177,8 @@ impl<'a> Foods<'a> {
 
     pub(super) fn approach(&self, mob: &mut Mob) -> Option<(Point, Point)> {
         let food = match mob.kind {
-            Kind::Cow | Kind::Sheep | Kind::Goat => WHEAT,
+            Kind::Cow | Kind::Mooshroom | Kind::Sheep | Kind::Goat => WHEAT,
+            Kind::Sniffer => TORCHFLOWER,
             Kind::Chicken => SEEDS,
             Kind::Rabbit => RABBIT,
             Kind::Panda => PANDA,
@@ -316,6 +322,28 @@ mod tests {
         let mut sheep = animal(Kind::Sheep);
         both.approach(&mut sheep);
         assert_eq!(sheep.brain.tempted, Some(1));
+    }
+
+    #[test]
+    fn sniffer_follows_only_torchflower_seeds_in_either_hand() {
+        let players = [
+            holder(1, 1., 0, "wheat_seeds"),
+            holder(2, 3., 1, "torchflower_seeds"),
+            holder(3, 6., 0, "torchflower_seeds"),
+        ];
+        let mut mob = animal(Kind::Sniffer);
+        for (i, player) in players.iter().enumerate().skip(1) {
+            let foods = Foods::collect(&players[i..], |_| true);
+            assert_eq!(foods.approach(&mut mob).unwrap().0, player.pos);
+            assert_eq!(mob.brain.tempted, Some(player.id));
+            assert!(foods.approach(&mut animal(Kind::Chicken)).is_some());
+        }
+        assert!(
+            Foods::collect(&players[..1], |_| true)
+                .approach(&mut mob)
+                .is_none()
+        );
+        assert!(mob.brain.tempted.is_none());
     }
 
     #[test]

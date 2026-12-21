@@ -11,6 +11,7 @@ pub(super) use acquire::PoiLoads;
 mod activity;
 mod bell;
 mod birth;
+mod competition;
 mod defense;
 mod doors;
 mod farmer;
@@ -209,6 +210,7 @@ pub(super) struct Village {
     now: i64,
     day: i64,
     tickets: HashMap<Pos, i32>,
+    changes: HashMap<i32, competition::Change>,
     meals: food::Meals,
     players: Vec<crate::play::roster::VillagePlayer>,
     beds: Vec<(ChunkPos, i32)>,
@@ -305,6 +307,7 @@ impl Village {
                 .clock
                 .query_clock(crate::clocks::OVERWORLD, crate::commands::TimeQuery::Time)?,
             tickets: reservations(chunks, groups),
+            changes: HashMap::new(),
             meals: food::Meals::new(sim, chunks, ground),
             players: sim
                 .players

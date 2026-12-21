@@ -277,3 +277,450 @@ fn mob_damage_shares_anger_and_preserves_the_attackers_uuid() -> io::Result<()> 
         Ok(())
     })
 }
+
+use crate::drops::GroundItem;
+use crate::player_data::Item;
+
+const INGOT: &str = "minecraft:gold_ingot";
+const NUGGET: &str = "minecraft:gold_nugget";
+
+#[derive(Clone, Copy)]
+struct Gear {
+    slot: usize,
+    value: [f64; 2],
+}
+
+pub(super) struct Interests {
+    loved: Vec<u32>,
+    preferred: Vec<u32>,
+    food: Vec<u32>,
+    gear: HashMap<u32, Gear>,
+}
+
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+enum Pickup {
+    Admire,
+    Eat,
+    Store,
+    Equip(usize),
+}
+
+impl Interests {
+    pub(super) fn load(registry: &RegistrySnapshot) -> io::Result<Self> {
+        let items = "minecraft:item";
+        let mut tags = registry.selected_tag_ids(|table, tag| {
+            table == items
+                && matches!(
+                    tag,
+                    "minecraft:piglin_loved"
+                        | "minecraft:piglin_preferred_weapons"
+                        | "minecraft:piglin_food"
+                )
+        })?;
+        let mut gear = HashMap::new();
+        // Cache the vanilla attack damage, defense and toughness modifiers.
+        for item in crate::item_behaviors_inventory::Items::all() {
+            let Some(id) = registry.id(items, &item.canonical_name()) else {
+                continue;
+            };
+            let Some(raw) = item.component("attribute_modifiers").filter(|s| *s != "[]") else {
+                continue;
+            };
+            let mods: Vec<serde_json::Value> = serde_json::from_str(raw)?;
+            for modifier in mods {
+                let slot = match modifier["slot"].as_str() {
+                    Some("mainhand") => 0,
+                    Some("feet") => 2,
+                    Some("legs") => 3,
+                    Some("chest") => 4,
+                    Some("head") => 5,
+                    _ => continue,
+                };
+                let index = match modifier["type"].as_str() {
+                    Some("minecraft:attack_damage") if slot == 0 => 0,
+                    Some("minecraft:armor") if slot != 0 => 0,
+                    Some("minecraft:armor_toughness") if slot != 0 => 1,
+                    _ => continue,
+                };
+                gear.entry(id)
+                    .or_insert(Gear {
+                        slot,
+                        value: [0.; 2],
+                    })
+                    .value[index] = modifier["amount"].as_f64().unwrap_or_default();
+            }
+        }
+        if let Some(id) = registry.id(items, "minecraft:crossbow") {
+            gear.insert(
+                id,
+                Gear {
+                    slot: 0,
+                    value: [0.; 2],
+                },
+            );
+        }
+        Ok(Self {
+            loved: tags
+                .remove(&(items, "minecraft:piglin_loved"))
+                .unwrap_or_default(),
+            preferred: tags
+                .remove(&(items, "minecraft:piglin_preferred_weapons"))
+                .unwrap_or_default(),
+            food: tags
+                .remove(&(items, "minecraft:piglin_food"))
+                .unwrap_or_default(),
+            gear,
+        })
+    }
+
+    fn upgrade(
+        &self,
+        registry: &RegistrySnapshot,
+        mob: &Mob,
+        item: &Item,
+        id: u32,
+    ) -> Option<usize> {
+        let gear = self.gear.get(&id)?;
+        let Some(old) = mob.equipped_item(gear.slot) else {
+            return Some(gear.slot);
+        };
+        let other = registry.id("minecraft:item", &old.id)?;
+        let enchantments = |stack: &Item| match stack.components().get("minecraft:enchantments") {
+            Some(crate::nbt::Tag::Compound(levels)) => levels.len(),
+            _ => 0,
+        };
+        if let Some(crate::nbt::Tag::Compound(levels)) =
+            old.components().get("minecraft:enchantments")
+            && levels.get("minecraft:binding_curse").is_some()
+        {
+            return None;
+        }
+        let quality = |stack: &Item, key: u32| {
+            let preferred = !mob.baby() && self.preferred.contains(&key);
+            (
+                preferred || self.loved.contains(&key),
+                preferred,
+                self.gear.get(&key).map_or([0.; 2], |g| g.value),
+                enchantments(stack),
+                std::cmp::Reverse(stack.damage()),
+                stack.components().get("minecraft:custom_name").is_some(),
+            )
+        };
+        (quality(item, id) > quality(&old, other)).then_some(gear.slot)
+    }
+}
+
+fn space(inventory: &[Item], stack: &Item, count: u8, max: u8) -> bool {
+    inventory.len() < 8
+        || inventory.iter().any(|old| {
+            old.id == stack.id
+                && old.components() == stack.components()
+                && max.saturating_sub(old.count) >= count
+        })
+}
+
+fn store(inventory: &mut Vec<Item>, stack: Item, max: u8) {
+    if let Some(old) = inventory.iter_mut().find(|old| {
+        old.id == stack.id
+            && old.components() == stack.components()
+            && max.saturating_sub(old.count) >= stack.count
+    }) {
+        old.count += stack.count;
+    } else {
+        inventory.push(stack);
+    }
+}
+
+impl Simulation {
+    fn piglin_pickup(&self, mob: &Mob, stack: &Item) -> Option<Pickup> {
+        let n = mob.nether.as_ref()?;
+        if mob.kind != Kind::Piglin
+            || mob.health <= 0.
+            || mob.no_ai
+            || n.offhand.is_some()
+            || n.admiring > 0
+            || n.flee.is_some()
+            || n.disabled > 0 && mob.brain.prey.is_some()
+            || mob.equipped_item(1).is_some()
+            || stack.count == 0
+        {
+            return None;
+        }
+        let id = self.registry.id("minecraft:item", &stack.id)?;
+        let interests = &self.piglin_interests;
+        if stack.id == INGOT && !n.baby {
+            return Some(Pickup::Admire);
+        }
+        let count = if stack.id == NUGGET { stack.count } else { 1 };
+        let room = || {
+            crate::drops::stack_limit(stack, &self.registry)
+                .is_ok_and(|max| space(&n.inventory, stack, count, max))
+        };
+        if interests.loved.contains(&id) {
+            return room().then_some(Pickup::Admire);
+        }
+        if stack.id == NUGGET {
+            return room().then_some(Pickup::Store);
+        }
+        if interests.food.contains(&id) {
+            return (mob.brain.piglin.ate_recently == 0 && room()).then_some(Pickup::Eat);
+        }
+        interests
+            .upgrade(&self.registry, mob, stack, id)
+            .map(Pickup::Equip)
+    }
+
+    /// Finish a non-currency admiration before the existing offhand timer
+    /// dispatches a barter. Babies never pay for a barter.
+    pub(super) fn piglin_admiration(&self, mob: &mut Mob) {
+        mob.brain.piglin.ate_recently = mob.brain.piglin.ate_recently.saturating_sub(1);
+        let Some(n) = mob.nether.as_ref() else { return };
+        let Some(stack) = n.offhand.as_ref() else {
+            return;
+        };
+        if n.admiring > 1 || stack.id == INGOT && !n.baby {
+            return;
+        }
+        let slot = self
+            .registry
+            .id("minecraft:item", &stack.id)
+            .and_then(|id| {
+                self.piglin_interests
+                    .upgrade(&self.registry, mob, stack, id)
+            });
+        let n = mob.nether.as_mut().unwrap();
+        let stack = n.offhand.take().unwrap();
+        n.admiring = 0;
+        if let Some(slot) = slot {
+            equip(mob, stack, slot);
+        } else {
+            let max = crate::drops::stack_limit(&stack, &self.registry).unwrap_or(1);
+            store(&mut n.inventory, stack, max);
+        }
+    }
+}
+
+fn equip(mob: &mut Mob, stack: Item, slot: usize) {
+    // Use native slots for the equipment represented by the Nether codec.
+    // Keep exact stacks visible to observers via the equipment override.
+    if slot == 0 {
+        let n = mob.nether.as_mut().unwrap();
+        n.weapon = matches!(
+            stack.id.as_str(),
+            "minecraft:crossbow"
+                | "minecraft:golden_sword"
+                | "minecraft:golden_spear"
+                | "minecraft:golden_axe"
+        )
+        .then(|| stack.clone());
+        n.charging = false;
+        n.charge = 0;
+    } else if stack.id.starts_with("minecraft:golden_") {
+        mob.gear.wear_gold(slot - 2);
+    }
+    mob.plugin_equipment.get_or_insert_with(Default::default)[slot] = Some(Some(stack));
+    mob.persistent = true;
+}
+
+fn accept(mob: &mut Mob, action: Pickup, stack: Item, max: u8) {
+    match action {
+        Pickup::Eat => mob.brain.piglin.ate_recently = 200,
+        Pickup::Store => store(&mut mob.nether.as_mut().unwrap().inventory, stack, max),
+        Pickup::Equip(slot) => equip(mob, stack, slot),
+        Pickup::Admire => {
+            let n = mob.nether.as_mut().unwrap();
+            n.admiring = 119;
+            n.offhand = Some(stack);
+            n.charge = 0;
+            n.charging = false;
+        }
+    }
+    mob.brain.path.clear();
+    mob.brain.target = None;
+    mob.brain.pursuing = false;
+}
+
+fn reach(mob: &Mob, item: &GroundItem) -> bool {
+    let mut bounds = mob.body(mob.pose.pos);
+    for axis in [0, 2] {
+        bounds.min[axis] -= 1.;
+        bounds.max[axis] += 1.;
+    }
+    bounds.intersects_entity(&item.bounds())
+}
+
+#[derive(Default)]
+pub(super) struct Pickups(Vec<(i32, [u8; 16], GroundItem)>);
+
+impl Pickups {
+    pub(super) fn wanted(
+        &mut self,
+        sim: &Simulation,
+        mob: &Mob,
+        items: &HashMap<ChunkPos, Arc<Vec<GroundItem>>>,
+        block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        if items.is_empty() || !sim.clock.rules().mob_griefing || mob.brain.prey.is_some() {
+            return None;
+        }
+        let distance = |item: &GroundItem| {
+            (0..3)
+                .map(|i| (item.pos()[i] - mob.pose.pos[i]).powi(2))
+                .sum::<f64>()
+        };
+        let center = mob.pose.chunk();
+        let item = (-1..=1)
+            .flat_map(|z| (-1..=1).map(move |x| ChunkPos::new(center.x + x, center.z + z)))
+            .filter_map(|key| items.get(&key))
+            .flat_map(|g| g.iter())
+            .filter(|item| {
+                item.pickup_delay() == 0
+                    && distance(item) < 81.
+                    && item
+                        .item()
+                        .is_some_and(|stack| sim.piglin_pickup(mob, stack).is_some())
+                    && crate::targeting::clear_path(
+                        &sim.registry,
+                        mob.eyes(),
+                        item.pos(),
+                        |[x, y, z]| block(x, y, z),
+                    ) == Some(true)
+            })
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+        if reach(mob, item) {
+            self.0.push((mob.id, mob.uuid, item.clone()));
+        }
+        Some((item.pos(), item.pos()))
+    }
+
+    pub(super) fn collect(
+        self,
+        sim: &Simulation,
+        chunks: &Chunks,
+        ground: &ground::Ground,
+    ) -> io::Result<()> {
+        for (id, uuid, item) in self.0 {
+            let Some(stack) = item.item() else { continue };
+            let mob = {
+                let state = sim.state.lock().unwrap();
+                grid(item.chunk())
+                    .filter(|key| chunks.contains_key(key))
+                    .filter_map(|key| state.by_chunk.get(&key))
+                    .flat_map(|g| g.iter())
+                    .find(|m| m.id == id && m.uuid == uuid)
+                    .cloned()
+            };
+            let Some(mob) = mob else { continue };
+            let Some(action) = sim.piglin_pickup(&mob, stack) else {
+                continue;
+            };
+            let count = if stack.id == NUGGET { stack.count } else { 1 };
+            let mut left = stack.clone();
+            left.count -= count;
+            let mut taken = stack.clone();
+            taken.count = count;
+            if !sim.clock.rules().mob_griefing
+                || !reach(&mob, &item)
+                || !ground.still_present(&item)
+                || !crate::menu::supported_with_registry(&taken, &sim.registry)
+                || !sim.carrier_event(chunks, &mob, &item, false, i32::from(left.count))
+            {
+                continue;
+            }
+            let max = crate::drops::stack_limit(&taken, &sim.registry)?;
+            let _save = sim.rewards.read().unwrap();
+            let mut state = sim.state.lock().unwrap();
+            if let Some(group) = state.by_chunk.get_mut(&mob.pose.chunk())
+                && let Some(actual) = Arc::make_mut(group)
+                    .iter_mut()
+                    .find(|m| m.id == id && m.uuid == uuid)
+                && sim.piglin_pickup(actual, &taken) == Some(action)
+                && reach(actual, &item)
+                && ground.villager_take(&item, id, (left.count > 0).then_some(left))?
+            {
+                accept(actual, action, taken, max);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn piglin_ground_loved_items_pay_only_with_ingots_and_upgrade_gear() -> io::Result<()> {
+    super::wool::with_farm_simulation(|sim| {
+        let mut mob = sim.spawn(Kind::Piglin, [8., 64., 8.], false)?;
+        let item = |name| Item::new(name, 1).unwrap();
+        let pickup = |mob: &Mob, name| sim.piglin_pickup(mob, &item(name));
+        let mut delayed = GroundItem::new(
+            1,
+            [1; 16],
+            item("gold_ingot"),
+            mob.pose.pos,
+            [0.; 3],
+            &sim.registry,
+        )?;
+        delayed.set_pickup_delay(10);
+        let bell = GroundItem::new(
+            2,
+            [2; 16],
+            item("bell"),
+            [8.5, 64., 8.],
+            [0.; 3],
+            &sim.registry,
+        )?;
+        let items = HashMap::from([(mob.pose.chunk(), Arc::new(vec![delayed, bell.clone()]))]);
+        let mut pickups = Pickups::default();
+        let air = sim.registry.default_block_state("minecraft:air");
+        assert_eq!(
+            pickups.wanted(sim, &mob, &items, &|_, _, _| air),
+            Some((bell.pos(), bell.pos()))
+        );
+        assert_eq!(pickups.0.len(), 1);
+        assert_eq!(pickups.0[0].2.id(), bell.id());
+        for name in [
+            "raw_gold",
+            "deepslate_gold_ore",
+            "bell",
+            "clock",
+            "golden_dandelion",
+            "golden_nautilus_armor",
+            "glistering_melon_slice",
+        ] {
+            assert_eq!(pickup(&mob, name), Some(Pickup::Admire), "{name}");
+        }
+        assert_eq!(pickup(&mob, "leather"), None);
+        assert_eq!(pickup(&mob, "gold_nugget"), Some(Pickup::Store));
+        assert_eq!(pickup(&mob, "porkchop"), Some(Pickup::Eat));
+        accept(&mut mob, Pickup::Eat, item("porkchop"), 64);
+        assert_eq!(pickup(&mob, "cooked_porkchop"), None);
+        for _ in 0..200 {
+            sim.piglin_admiration(&mut mob);
+        }
+        assert_eq!(pickup(&mob, "cooked_porkchop"), Some(Pickup::Eat));
+        for name in ["clock", "golden_sword", "golden_helmet", INGOT] {
+            let action = pickup(&mob, name).unwrap();
+            assert_eq!(action, Pickup::Admire);
+            accept(&mut mob, action, item(name), 64);
+            assert_eq!(mob.nether.as_ref().unwrap().admiring, 119);
+            assert!(pickup(&mob, "bell").is_none());
+            mob.nether.as_mut().unwrap().admiring = 1;
+            sim.piglin_admiration(&mut mob);
+            assert_eq!(mob.offhand().is_some(), name == INGOT);
+        }
+        assert_eq!(mob.nether.as_ref().unwrap().inventory, [item("clock")]);
+        assert_eq!(mob.equipped_item(0), Some(item("golden_sword")));
+        assert_eq!(mob.equipped_item(5), Some(item("golden_helmet")));
+        mob.nether.as_mut().unwrap().baby = true;
+        sim.piglin_admiration(&mut mob);
+        assert!(mob.offhand().is_none());
+        mob.nether.as_mut().unwrap().baby = false;
+        assert_eq!(pickup(&mob, "crossbow"), Some(Pickup::Equip(0)));
+        assert!(pickup(&mob, "wooden_sword").is_none());
+        let mut other = sim.spawn(Kind::Piglin, [8., 64., 8.], false)?;
+        assert_eq!(pickup(&other, "iron_sword"), Some(Pickup::Equip(0)));
+        accept(&mut other, Pickup::Equip(0), item("iron_sword"), 1);
+        assert_eq!(pickup(&other, "diamond_sword"), Some(Pickup::Equip(0)));
+        assert_eq!(pickup(&other, "diamond_chestplate"), Some(Pickup::Equip(4)));
+        Ok(())
+    })
+}

@@ -389,6 +389,9 @@ pub(super) struct Simulation {
     piglins_guard_chests: bool,
     parrots_are_unaffected_by_player_movement: bool,
     animal_foods: Option<Arc<crate::consumption::Consumables>>,
+    piglin_interests: piglin::Interests,
+    axes: Vec<u32>,
+    puffer_safe: Vec<u32>,
     pub(super) piglin_guarded: Vec<u32>,
     phantoms: crate::config::Phantoms,
     pub(super) seed: i64,
@@ -1439,6 +1442,7 @@ impl Simulation {
         let mut climate = self.climate().with_neighbors(&terrain);
         climate.eye_light = std::mem::take(&mut chunks.eye_light);
         let block = terrain_ids::reader(&terrain, &self.registry);
+        village.arbitrate(self, chunks, &groups, &block);
         crate::scheduler::trace::mark("terrain");
         let sun = sun_flee::Sun::new(self, &terrain);
         let (mut lid_boxes, lid_pushes) = chunks.moving_lids();
@@ -1453,16 +1457,21 @@ impl Simulation {
             decisions.prey(mob, id, rng, &block)
         };
         let hunt = enderman::Hunt::new(&groups, &players);
-        let dolphin_items = if groups
-            .iter()
-            .any(|(_, members)| members.iter().any(|m| m.kind == Kind::Dolphin))
-        {
+        let nearby_items = if groups.iter().any(|(_, members)| {
+            members
+                .iter()
+                .any(|m| matches!(m.kind, Kind::Dolphin | Kind::Piglin))
+        }) {
             ground.village_items(chunks)
         } else {
             HashMap::new()
         };
-        let mut fish = fish::Schools::new(self, live, &groups, &players, &block, &dolphin_items);
+        let mut fish = fish::Schools::new(self, live, &groups, &players, &block, &nearby_items);
         let mut illagers = illagers::Goals::new(self, live, &groups, &players, &block);
+        let mut piglin_pickups = piglin::Pickups::default();
+        // The piglin sensor handles currency alongside other wanted stacks.
+        // Disable the older ingot-only search so it cannot queue a second take.
+        let mut no_ingots = nether::Pickups::new(chunks, ground, false);
         let mut pickups = nether::Pickups::new(
             chunks,
             ground,
@@ -1470,7 +1479,7 @@ impl Simulation {
                 && groups.iter().any(|(_, members)| {
                     members
                         .iter()
-                        .any(|m| matches!(m.kind, Kind::Piglin | Kind::Fox | Kind::Panda))
+                        .any(|m| matches!(m.kind, Kind::Fox | Kind::Panda))
                 }),
         );
         let wolves = wolf::Pack::new(self, chunks, live, &block, &players, &groups);
@@ -1511,6 +1520,7 @@ impl Simulation {
         let peaceful = self.difficulty() == Difficulty::Peaceful;
         let cats = std::cell::OnceCell::new();
         let mut mates = breeding::Mates::collect(&groups, live);
+        let mut eggs = sniffer::Eggs::default();
         let parents = family::Parents::collect(&groups, live);
         let mut food = tempt::Foods::collect(&players, |pos| terrain.contains_key(&pos));
         food.filter = Some(&filter);
@@ -1544,6 +1554,9 @@ impl Simulation {
                 // Keep the published Arc immutable for concurrent observers
                 // and this tick's pre-movement AI and collision queries.
                 let mut mob = source.clone();
+                if mob.kind == Kind::Villager {
+                    village.apply_claims(&mut mob);
+                }
                 // Aerial goals may cross empty sections without a palette.
                 // Missing chunks still stop movement at the loaded boundary.
                 let airborne = matches!(
@@ -1817,12 +1830,18 @@ impl Simulation {
                         } else {
                             None
                         };
+                        if mob.kind == Kind::Cat {
+                            wolves.cat_wake(&mob, ground, &mut staged_drops)?;
+                        }
                         let pet_goal = if matches!(mob.kind, Kind::Wolf | Kind::Cat | Kind::Parrot)
                         {
                             wolves.goal(&mut mob, &mut opponent)
                         } else {
                             None
                         };
+                        if mob.kind == Kind::Cat {
+                            opponent = wolves.cat_target(&mut mob, &decisions);
+                        }
                         opponent = decisions.opponent(&mut mob, previous_prey, opponent);
                         let mate = if mob.wolf.following
                             || caravan.is_some()
@@ -1838,7 +1857,9 @@ impl Simulation {
                             mob.brain.love_ticks = 0;
                             None
                         } else {
-                            mates.approach(&mut mob)
+                            let goal = mates.approach(&mut mob);
+                            eggs.observe(&mob, goal);
+                            goal
                         };
                         let lure = if mob.kind.llama() && (opponent.is_some() || caravan.is_some())
                         {
@@ -1992,6 +2013,10 @@ impl Simulation {
                                 &signals,
                                 &mut sonic_hits,
                             )?
+                        } else if mob.kind == Kind::Cat
+                            && let Some(enemy) = opponent
+                        {
+                            wolves.cat_chase(&mut mob, enemy)
                         } else if let Some(enemy) = opponent {
                             mob.steer(&self.registry, &block, &[enemy], None)
                         } else if matches!(
@@ -2006,12 +2031,20 @@ impl Simulation {
                         ) {
                             illagers.tick(&mut mob, chunks, &village, &decisions)?
                         } else if mob.kind.nether() {
+                            let goal = if mob.kind == Kind::Piglin {
+                                self.piglin_admiration(&mut mob);
+                                goal.or_else(|| {
+                                    piglin_pickups.wanted(self, &mob, &nearby_items, &block)
+                                })
+                            } else {
+                                goal
+                            };
                             illagers.nether_tick(
                                 &mut mob,
                                 chunks,
                                 &decisions,
                                 goal,
-                                &mut pickups,
+                                &mut no_ingots,
                                 ground,
                                 &mut staged_drops,
                             )?
@@ -2634,6 +2667,7 @@ impl Simulation {
         }
         crate::scheduler::trace::mark("mob_loop");
         sentries.push_mobs(&mut next, &self.registry, &block, &lid_boxes, live)?;
+        wolves.cat_contacts(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
         let released = wolves.resolve(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
         alerts::resolve_melee(
             self,
@@ -2737,7 +2771,15 @@ impl Simulation {
         village.births(self, chunks, &mut next, &terrain, &block, live)?;
         chunks.eye_light = climate.eye_light;
         crate::scheduler::trace::mark("mob_collisions");
-        let breeding = mates.finish(self, &mut next, &terrain, live)?;
+        let mut breeding = eggs.finish(self, &mut next, live, chunks, |parent, egg| {
+            let mut batch =
+                ground.prepare(chunks, ground::Source::Mob(parent.pose.pos), vec![egg])?;
+            batch.retain(|drop| self.carrier_event(chunks, parent, drop, true, 0));
+            let dropped = !batch.is_empty();
+            staged_drops.extend(batch);
+            Ok(dropped)
+        })?;
+        breeding.extend(mates.finish(self, &mut next, &terrain, live)?);
         let publication = if deaths.is_empty()
             && staged_drops.is_empty()
             && breeding.is_empty()
@@ -2844,9 +2886,10 @@ impl Simulation {
         }
         village.apply_meals(self, chunks, live, ground, flow)?;
         pickups.collect(self, chunks, ground)?;
+        piglin_pickups.collect(self, chunks, ground)?;
         couriers.deliver(chunks)?;
         for (key, id) in dolphins {
-            self.dolphin_items(chunks, ground, live, &dolphin_items, key, id)?;
+            self.dolphin_items(chunks, ground, live, &nearby_items, key, id)?;
         }
         for (key, id) in copper_golems {
             self.copper_sort(chunks, ground, live, key, id)?;
@@ -3419,6 +3462,16 @@ impl World {
             parrots_are_unaffected_by_player_movement: settings
                 .parrots_are_unaffected_by_player_movement,
             animal_foods: settings.consumables.clone(),
+            piglin_interests: piglin::Interests::load(&registry)?,
+            axes: registry
+                .tag_ids("minecraft:item", "minecraft:axes")?
+                .unwrap_or_default(),
+            puffer_safe: registry
+                .tag_ids(
+                    "minecraft:entity_type",
+                    "minecraft:not_scary_for_pufferfish",
+                )?
+                .unwrap_or_default(),
             piglin_guarded: registry
                 .tag_ids("minecraft:block", "minecraft:guarded_by_piglins")?
                 .unwrap_or_default(),
