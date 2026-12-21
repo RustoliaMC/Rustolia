@@ -513,6 +513,34 @@ public final class GardenGuard extends JavaPlugin implements Listener {
             player.sendMessage("View title verified");
             return true;
         }
+        if (args[0].equals("personalcheck")) {
+            if (!Bukkit.isOwnedByCurrentRegion(player)) throw new AssertionError("Inventory owner");
+            var view = player.getOpenInventory();
+            if (player.getGameMode() != org.bukkit.GameMode.SURVIVAL || view.getType() != InventoryType.CRAFTING
+                    || !player.equals(view.getPlayer())) {
+                player.sendMessage("Personal check requires the player's own Survival crafting view");
+                return true;
+            }
+            String action = args.length == 2 ? args[1] : "";
+            // Compare the exception class seen by existing plugins on Canvas.
+            try {
+                switch (action) {
+                    case "view" -> view.open();
+                    case "player" -> player.openInventory(view);
+                    case "title" -> view.setTitle("New");
+                    default -> {
+                        player.sendMessage("Use /garden personalcheck view|player|title");
+                        return true;
+                    }
+                }
+            } catch (IllegalArgumentException expected) {
+                player.sendMessage("Personal check passed for " + action);
+                return true;
+            } catch (UnsupportedOperationException ex) {
+                throw new AssertionError("Personal check expected IllegalArgumentException for " + action, ex);
+            }
+            throw new AssertionError("Personal check expected IllegalArgumentException for " + action + ", got no exception");
+        }
         if (args[0].equals("path")) {
             var id = player.getUniqueId();
             if (!tracing.add(id)) tracing.remove(id);
