@@ -49,7 +49,7 @@ use crate::scheduler::TickWorld;
 use crate::status::{ListedPlayer, StatusPlayers};
 pub(super) use snow::{BlockLift, snow_top};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Weak, mpsc};
 use std::time::Duration;
 
@@ -1685,6 +1685,34 @@ impl PlayerEntities {
         self.iter(&players.lock().unwrap())
             .filter_map(|(&id, peer)| peer.mob_target(id))
             .collect()
+    }
+
+    pub(super) fn mob_combat_targets(
+        &self,
+    ) -> (
+        Vec<crate::mobs::Target>,
+        HashMap<i32, crate::mobs::PlayerVisibility>,
+    ) {
+        let Some(players) = self.peers.upgrade() else {
+            return Default::default();
+        };
+        let players = players.lock().unwrap();
+        let mut targets = Vec::new();
+        let mut visibility = HashMap::new();
+        for (&id, peer) in self.iter(&players) {
+            if let Some(target) = peer.mob_target(id) {
+                targets.push(target);
+                let profile = crate::mobs::PlayerVisibility::new(
+                    peer.metadata.flags,
+                    peer.equipment[2..].iter().flatten().count(),
+                    peer.equipment[5].as_ref().map(|head| head.id.as_str()),
+                );
+                if profile.affects_range() {
+                    visibility.insert(id, profile);
+                }
+            }
+        }
+        (targets, visibility)
     }
 
     pub(super) fn swimmers(&self, live: &TickWorld) -> std::collections::HashSet<i32> {

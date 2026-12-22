@@ -273,7 +273,7 @@ impl Simulation {
                 } else {
                     Ok(())
                 };
-                self.dragon_crystal_destroyed(c.id, attacker);
+                self.dragon_crystal_destroyed(c.id, c.pose.pos, attacker);
                 result?;
                 return Ok(Some(true));
             }

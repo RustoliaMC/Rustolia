@@ -12,6 +12,7 @@ pub(crate) use drowned::Drowned;
 use super::{Giant, Illusioner, Kind, Mannequin, Mob, Strike, Target, TargetFilter, TargetReason};
 use crate::random::{LegacyRandomSource, RandomSource};
 use crate::registry::{BlockMetadata, CollisionBox, RegistrySnapshot};
+use crate::world_subsystems::pathfinder::{AmphibiousNodeEvaluator, PathType, neighbor_hazards};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -248,13 +249,57 @@ fn constrain(angle: f32, target: f32, limit: f32) -> f32 {
 // selector asks for a new resident, after the player goal has failed.
 type ResidentQuery<'a> = dyn Fn(&Mob, Option<i32>, &mut LegacyRandomSource) -> Option<Target> + 'a;
 
+#[derive(Clone, Debug)]
+pub(super) struct GroundProgress {
+    check_position: Point,
+    check_tick: i32,
+    node: Cell,
+    node_tick: i32,
+    timeout: f64,
+}
+
+impl GroundProgress {
+    fn stuck(
+        &mut self,
+        tick: i32,
+        position: Point,
+        speed: f64,
+        node: Cell,
+        waypoint: Point,
+    ) -> bool {
+        if tick.wrapping_sub(self.check_tick) > 100 {
+            let effective_speed = if speed < 1. { speed * speed } else { speed };
+            let minimum_movement = effective_speed * 25.;
+            let stuck = distance_sq(position, self.check_position) < minimum_movement.powi(2);
+            self.check_tick = tick;
+            self.check_position = position;
+            if stuck {
+                return true;
+            }
+        }
+        if self.node != node || self.timeout == 0. {
+            self.node = node;
+            self.node_tick = tick;
+            self.timeout = if speed > 0. {
+                distance_sq(position, waypoint).sqrt() * 60. / speed
+            } else {
+                0.
+            };
+        }
+        self.timeout > 0. && f64::from(tick.wrapping_sub(self.node_tick)) > self.timeout
+    }
+}
+
 pub(super) struct Terrain<'a> {
     residents: Option<&'a ResidentQuery<'a>>,
+    unseen_resident: Option<i32>,
     target_filter: Option<&'a TargetFilter<'a>>,
     home_limit: Option<([i32; 3], f64)>,
     kind: Kind,
     follow_range: f64,
     open_doors: bool,
+    on_rail: bool,
+    fall_limit: i32,
     dimensions: [f64; 2],
     registry: &'a RegistrySnapshot,
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
@@ -266,9 +311,18 @@ impl<'a> Terrain<'a> {
         registry: &'a RegistrySnapshot,
         block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
     ) -> Self {
+        let [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
+        let rail = |y| {
+            block(x, y, z)
+                .and_then(|id| registry.block_state(id))
+                .is_some_and(|state| crate::redstone::rail::rail(&state.name))
+        };
         Self {
+            on_rail: rail(y) || rail(y - 1),
+            fall_limit: mob.navigation_fall_limit(),
             target_filter: None,
             residents: None,
+            unseen_resident: None,
             home_limit: mob.creaking_home.map(|home| {
                 let start = mob.pose.pos.map(f64::floor);
                 (home, distance_sq(start, home.map(f64::from)))
@@ -362,9 +416,114 @@ impl<'a> Terrain<'a> {
         }
     }
 
-    // Extra path cost of a node, mirroring the walk evaluator's malus table.
+    fn path_door(&self, [x, y, z]: Cell, name: &str) -> PathType {
+        let opened = (self.block)(x, y, z)
+            .and_then(|id| self.registry.block_state(id))
+            .is_some_and(crate::redstone::door::open);
+        if opened {
+            PathType::DoorOpen
+        } else if crate::redstone::door::mob_interactable(name) {
+            if self.open_doors && (!self.kind.zombie() || !name.contains("copper")) {
+                PathType::WalkableDoor
+            } else {
+                PathType::DoorWoodClosed
+            }
+        } else {
+            PathType::DoorIronClosed
+        }
+    }
+
+    fn raw_path_type(&self, pos: Cell) -> PathType {
+        let Some((name, meta)) = self.cell(pos) else {
+            return PathType::Blocked;
+        };
+        match name {
+            "minecraft:cactus" | "minecraft:sweet_berry_bush" => PathType::Damaging,
+            "minecraft:powder_snow" => PathType::PowderSnow,
+            "minecraft:honey_block" => PathType::StickyHoney,
+            "minecraft:cocoa" => PathType::Cocoa,
+            "minecraft:lily_pad" | "minecraft:big_dripleaf" => PathType::Trapdoor,
+            "minecraft:wither_rose" | "minecraft:pointed_dripstone" => PathType::DamageCautious,
+            "minecraft:lava" => PathType::Lava,
+            "minecraft:magma_block" => PathType::Fire,
+            _ if self.hazard(pos, name) => PathType::Fire,
+            _ if name.ends_with("_door") => self.path_door(pos, name),
+            _ if name.ends_with("_trapdoor") => PathType::Trapdoor,
+            _ if self.kind == Kind::Ravager && name.ends_with("_leaves") => PathType::Walkable,
+            _ if crate::redstone::rail::rail(name) => PathType::Rail,
+            _ if meta.has_fluid && self.water(pos) => PathType::Water,
+            _ if meta.collision.is_empty() => PathType::Open,
+            _ => PathType::Blocked,
+        }
+    }
+
+    fn path_type(&self, pos @ [x, y, z]: Cell) -> PathType {
+        let kind = self.raw_path_type(pos);
+        match kind {
+            PathType::Water if self.amphibious_evaluator() => {
+                AmphibiousNodeEvaluator::water_type(pos, |cell| self.raw_path_type(cell))
+            }
+            PathType::Open => match self.raw_path_type([x, y - 1, z]) {
+                below @ (PathType::Fire
+                | PathType::Damaging
+                | PathType::StickyHoney
+                | PathType::DamageCautious) => below,
+                PathType::PowderSnow => PathType::OnTopOfPowderSnow,
+                PathType::Trapdoor => PathType::OnTopOfTrapdoor,
+                _ => neighbor_hazards(pos, PathType::Walkable, |cell| self.raw_path_type(cell)),
+            },
+            _ => kind,
+        }
+    }
+
+    fn amphibious_evaluator(&self) -> bool {
+        matches!(self.kind, Kind::Drowned | Kind::Axolotl)
+    }
+
     fn malus(&self, pos: Cell) -> f32 {
-        if self.wades_lava(pos) { 8. } else { 0. }
+        let kind = self.path_type(pos);
+        match kind {
+            PathType::Lava if self.kind == Kind::Strider => 0.,
+            PathType::Lava if self.wades_lava(pos) => 8.,
+            PathType::Water if self.amphibious() && !self.amphibious_evaluator() => 0.,
+            PathType::Fire | PathType::FireInNeighbor
+                if matches!(
+                    self.kind,
+                    Kind::Blaze | Kind::Strider | Kind::Warden | Kind::Creaking
+                ) =>
+            {
+                0.
+            }
+            PathType::FireInNeighbor
+                if self.kind.farm_animal()
+                    || matches!(
+                        self.kind,
+                        Kind::Villager
+                            | Kind::WanderingTrader
+                            | Kind::CopperGolem
+                            | Kind::Piglin
+                            | Kind::PiglinBrute
+                    ) =>
+            {
+                16.
+            }
+            PathType::Fire
+                if self.kind.farm_animal()
+                    || matches!(
+                        self.kind,
+                        Kind::Villager
+                            | Kind::WanderingTrader
+                            | Kind::CopperGolem
+                            | Kind::Piglin
+                            | Kind::PiglinBrute
+                            | Kind::Breeze
+                    ) =>
+            {
+                -1.
+            }
+            _ if self.amphibious_evaluator() => AmphibiousNodeEvaluator::terrain_malus(kind),
+            _ => kind.malus(),
+        }
     }
 
     // Spiders climb any wall; ladders, vines and scaffolding also count.
@@ -378,10 +537,6 @@ impl<'a> Terrain<'a> {
         })
     }
 
-    fn fall_limit(&self) -> i32 {
-        if self.kind == Kind::Goat { 10 } else { 3 }
-    }
-
     pub(super) fn support(&self, pos @ [x, y, z]: Cell) -> bool {
         self.lava_surface(pos)
             || self.swims(pos)
@@ -393,7 +548,6 @@ impl<'a> Terrain<'a> {
                     || self.kind == Kind::Cat
                         && (name == "minecraft:chest" || name.ends_with("_bed")))
                     && !meta.has_fluid
-                    && !(name == "minecraft:magma_block" && !self.kind.fire_immune())
                     && name != "minecraft:cactus"
             })
     }
@@ -406,14 +560,19 @@ impl<'a> Terrain<'a> {
         [f64::from(x) + offset, height, f64::from(z) + offset]
     }
 
-    pub(super) fn clear(&self, pos @ [x, y, z]: Cell) -> bool {
+    pub(super) fn clear(&self, pos: Cell) -> bool {
         if let Some((home, start)) = self.home_limit {
             let next = distance_sq(pos.map(f64::from), home.map(f64::from));
             if next > 1024. && next >= start {
                 return false;
             }
         }
-        let body = super::motion::body(self.dimensions, self.waypoint(pos));
+        self.clear_body(self.waypoint(pos))
+    }
+
+    fn clear_body(&self, point: Point) -> bool {
+        let body = super::motion::body(self.dimensions, point);
+        let [x, y, z] = body.min.map(|v| v.floor() as i32);
         let [x1, y1, z1] = body.max.map(|v| v.ceil() as i32);
         // Reject unknown columns, fluid paths and common damage hazards.
         let passable = |p: Cell| {
@@ -429,18 +588,17 @@ impl<'a> Terrain<'a> {
                 if self.open_doors && name.ends_with("_door") {
                     // Pathfinding may plan through a closed hand-operated door.
                     // Actual motion still collides until the owner opens it.
-                    return (crate::redstone::door::mob_interactable(name)
-                        && (!self.kind.zombie() || !name.contains("copper")))
-                        || (self.block)(p[0], p[1], p[2])
-                            .and_then(|id| self.registry.block_state(id))
-                            .is_some_and(crate::redstone::door::open);
+                    return matches!(
+                        self.path_door(p, name),
+                        PathType::DoorOpen | PathType::WalkableDoor
+                    );
                 }
-                (!meta.has_fluid
-                    || (p[1] == y && self.lava_surface(p))
-                    || self.swims(p)
-                    || self.wades_lava(p))
+                (self.on_rail || !crate::redstone::rail::rail(name))
+                    && (!meta.has_fluid
+                        || (p[1] == y && self.lava_surface(p))
+                        || self.swims(p)
+                        || self.wades_lava(p))
                     && !matches!(name, "minecraft:sweet_berry_bush" | "minecraft:powder_snow")
-                    && (self.kind.fire_immune() || !self.hazard(p, name))
                     && !meta
                         .collision
                         .iter()
@@ -448,6 +606,34 @@ impl<'a> Terrain<'a> {
             })
         };
         (x..x1).all(|u| (z..z1).all(|v| (y..y1).all(|level| passable([u, level, v]))))
+    }
+
+    fn can_skip_waypoint(&self, position: Point, current: Cell, next: Cell) -> bool {
+        let target = self.waypoint(next);
+        if current[1] != next[1]
+            || position[1].floor() as i32 != current[1]
+            || distance_sq(position, self.waypoint(current)) >= 4.
+            || matches!(
+                self.path_type(current),
+                PathType::FireInNeighbor | PathType::DamagingInNeighbor
+            )
+        {
+            return false;
+        }
+        let steps = (distance_sq(position, target).sqrt() * 8.).ceil() as u32;
+        (1..=steps).all(|i| {
+            let fraction = f64::from(i) / f64::from(steps);
+            let point = std::array::from_fn(|axis| {
+                position[axis] + (target[axis] - position[axis]) * fraction
+            });
+            let cell = point.map(|v| v.floor() as i32);
+            self.support(cell)
+                && self.malus(cell) >= 0.
+                && self.clear_body(point)
+                && self
+                    .cell(cell)
+                    .is_some_and(|(name, _)| !name.ends_with("_door"))
+        })
     }
 
     // WalkNodeEvaluator lets mobs narrower than half a block move
@@ -466,12 +652,15 @@ impl<'a> Terrain<'a> {
     fn landing(&self, mut next: Cell) -> Option<Cell> {
         let height = next[1];
         if !self.clear(next) {
+            if !self.on_rail && self.raw_path_type(next) == PathType::Rail {
+                return None;
+            }
             next[1] += 1;
             return (self.support(next) && self.clear(next)).then_some(next);
         }
         while !self.support(next) {
             next[1] -= 1;
-            if height - next[1] > self.fall_limit() || !self.clear(next) {
+            if height - next[1] > self.fall_limit || !self.clear(next) {
                 return None;
             }
         }
@@ -489,15 +678,17 @@ impl<'a> Terrain<'a> {
         let range = self.follow_range as f32;
         let mut closest = start;
         let mut remaining = distance(start, goal);
-        let mut best = HashMap::from([(start, (0.0f32, start))]);
+        let mut best = HashMap::from([(start, (0.0f32, 0.0f32, start))]);
         let mut queue = BinaryHeap::from([Reverse((0u32, start, 0u32))]);
         let mut landings = HashMap::new();
+        let mut grades = HashMap::new();
         for _ in 0..(range * 16.) as usize {
             let Some(Reverse((_, node, cost))) = queue.pop() else {
                 break;
             };
             let cost = f32::from_bits(cost);
-            if cost > best[&node].0 {
+            let (best_cost, walked, _) = best[&node];
+            if cost > best_cost {
                 continue;
             }
             if node == goal
@@ -508,11 +699,17 @@ impl<'a> Terrain<'a> {
                 break;
             }
             let mut visit = |next: Cell| {
-                let score = cost + distance(node, next) + self.malus(next);
-                if score >= range || best.get(&next).is_some_and(|(old, _)| *old <= score) {
+                let length = distance(node, next);
+                let walked = walked + length;
+                if walked >= range {
                     return;
                 }
-                best.insert(next, (score, node));
+                let malus = *grades.entry(next).or_insert_with(|| self.malus(next));
+                let score = cost + length + malus;
+                if malus < 0. || best.get(&next).is_some_and(|(old, _, _)| *old <= score) {
+                    return;
+                }
+                best.insert(next, (score, walked, node));
                 let left = distance(next, goal);
                 if left < remaining {
                     closest = next;
@@ -580,7 +777,7 @@ impl<'a> Terrain<'a> {
         let mut path = Vec::new();
         while closest != start {
             path.push(closest);
-            closest = best[&closest].1;
+            closest = best[&closest].2;
         }
         path
     }
@@ -1400,7 +1597,8 @@ impl Mob {
                         .march
                         .as_ref()
                         .is_some_and(|m| m.breach.is_some());
-                self.brain.unseen_ticks = if seen || breaking {
+                self.brain.unseen_ticks = if seen || breaking || terrain.unseen_resident == Some(id)
+                {
                     0
                 } else {
                     self.brain.unseen_ticks + 1
@@ -1474,13 +1672,14 @@ impl Mob {
     /// The goal start check, route refresh and swing each have their own timer.
     fn pursue(
         &mut self,
-        terrain: &Terrain<'_>,
+        terrain: &mut Terrain<'_>,
         players: &[Target],
         select: bool,
         can_path: bool,
         random: &mut LegacyRandomSource,
     ) -> Option<Strike> {
         let selected = self.select_prey(terrain, players, select, random);
+        terrain.fall_limit = self.navigation_fall_limit();
         if self.kind == Kind::Creeper && self.creeper_goal(terrain, selected, select, random) {
             return None;
         }
@@ -1762,6 +1961,17 @@ impl Mob {
         (0..3).map(|i| end[i].abs_diff(goal[i])).sum::<u32>() <= tolerance
     }
 
+    fn navigation_fall_limit(&self) -> i32 {
+        match self.kind {
+            Kind::Goat => 10,
+            Kind::Creeper if self.brain.prey.is_some() => {
+                // Creeper.getMaxFallDistance permits one health point to remain.
+                (self.health - 1. + 3.).floor() as i32
+            }
+            _ => 3,
+        }
+    }
+
     pub(crate) fn steer(
         &mut self,
         registry: &RegistrySnapshot,
@@ -1794,16 +2004,18 @@ impl Mob {
         family_goal: Option<(Point, Point)>,
         filter: &TargetFilter<'_>,
         residents: &ResidentQuery<'_>,
+        unseen_resident: Option<i32>,
     ) -> ([f32; 2], bool, Option<Strike>) {
         let mut terrain = Terrain::for_mob(self, registry, block);
         terrain.target_filter = Some(filter);
         terrain.residents = Some(residents);
+        terrain.unseen_resident = unseen_resident;
         self.steer_ground(terrain, players, family_goal, None)
     }
 
     fn steer_ground(
         &mut self,
-        terrain: Terrain<'_>,
+        mut terrain: Terrain<'_>,
         players: &[Target],
         family_goal: Option<(Point, Point)>,
         merge: Option<&mut Option<Cell>>,
@@ -1873,7 +2085,7 @@ impl Mob {
             )
         {
             self.pursue(
-                &terrain,
+                &mut terrain,
                 players,
                 select,
                 self.pose.grounded || water > 0. || lava > 0.,
@@ -1938,22 +2150,21 @@ impl Mob {
         } else if brain.panic > 0 {
             brain.panic -= 1;
         }
-        while let Some(&node) = brain.path.last() {
-            let [x, y, z] = terrain.waypoint(node);
-            if (x - pos[0]).abs() >= reach
-                || (z - pos[2]).abs() >= reach
-                || (y - pos[1]).abs() >= 1.
+        if let Some(&node) = brain.path.last() {
+            let [x, y, z] = center(node);
+            let close =
+                (x - pos[0]).abs() < reach && (z - pos[2]).abs() < reach && (y - pos[1]).abs() < 1.;
+            if close
+                || (brain.path.len() >= 2
+                    && terrain.can_skip_waypoint(pos, node, brain.path[brain.path.len() - 2]))
             {
-                break;
+                brain.path.pop();
             }
-            brain.path.pop();
-            brain.cooldown = 100;
         }
-        if brain.cooldown <= 0
-            || brain
-                .path
-                .last()
-                .is_some_and(|&p| !terrain.support(p) || !terrain.clear(p))
+        if brain
+            .path
+            .last()
+            .is_some_and(|&p| !terrain.support(p) || !terrain.clear(p))
         {
             brain.path.clear();
         }
@@ -2085,6 +2296,24 @@ impl Mob {
                 }
             }
         }
+        let speed = f64::from(self.movement_speed());
+        let brain = &mut self.brain;
+        if let Some(&node) = brain.path.last() {
+            let progress = brain.ground_progress.get_or_insert(GroundProgress {
+                check_position: pos,
+                check_tick: self.ticks,
+                node,
+                node_tick: self.ticks,
+                timeout: 0.,
+            });
+            if progress.stuck(self.ticks, pos, speed, node, terrain.waypoint(node)) {
+                brain.path.clear();
+                brain.target = None;
+                brain.ground_progress = None;
+            }
+        } else {
+            brain.ground_progress = None;
+        }
         let mut input = [0., 0.];
         let next = brain
             .path
@@ -2118,7 +2347,6 @@ impl Mob {
             };
             jump |= self.pose.grounded && y - pos[1] > 0.6 && dx * dx + dz * dz < width.max(1.);
             input[1] = 1.;
-            brain.cooldown = (brain.cooldown - 1).max(0);
         }
         if drowned && self.drive_drowned(&terrain, players, next, &mut random) {
             jump = false;
@@ -2126,5 +2354,176 @@ impl Mob {
         self.look(&terrain, players, select, &mut random);
         self.brain.random = random.state().seed;
         (input, jump, strike)
+    }
+}
+
+#[cfg(test)]
+mod ground_tests {
+    use super::*;
+    use crate::auxiliary::EntityPose;
+
+    fn actor(kind: Kind, pos: Point) -> Mob {
+        Mob::new(
+            1,
+            kind,
+            EntityPose {
+                pos,
+                grounded: true,
+                ..Default::default()
+            },
+            false,
+        )
+        .unwrap()
+    }
+
+    fn vanilla() -> std::io::Result<RegistrySnapshot> {
+        RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)
+    }
+
+    #[test]
+    fn walking_path_rejects_rail_entry_and_allows_existing_rail_users() -> std::io::Result<()> {
+        let registry = vanilla()?;
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let rail = registry.default_block_state("minecraft:rail").unwrap();
+        let block = |x, y, z| {
+            (z == 0).then_some(match (x, y) {
+                (_, 63) => stone,
+                (1..=2, 64) => rail,
+                _ => air,
+            })
+        };
+        let walker = actor(Kind::Zombie, [0.5, 64., 0.5]);
+        let terrain = Terrain::for_mob(&walker, &registry, &block);
+        assert!(terrain.path([0, 64, 0], [3, 64, 0]).is_empty());
+
+        let walker = actor(Kind::Zombie, [1.5, 64., 0.5]);
+        let terrain = Terrain::for_mob(&walker, &registry, &block);
+        assert_eq!(
+            terrain.path([1, 64, 0], [3, 64, 0]),
+            [[3, 64, 0], [2, 64, 0]]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ground_path_grades_hazards_and_keeps_malus_out_of_walked_range() -> std::io::Result<()> {
+        let registry = vanilla()?;
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let fire = registry.default_block_state("minecraft:fire").unwrap();
+        let cactus = registry.default_block_state("minecraft:cactus").unwrap();
+        let water = registry.default_block_state("minecraft:water").unwrap();
+        let lava = registry.default_block_state("minecraft:lava").unwrap();
+        let block = |x, y, z| {
+            Some(match (x, y, z) {
+                (_, 63, _) => stone,
+                (1, 64, 1) => fire,
+                (4, 64, 1) => cactus,
+                (7, 64, 1) => water,
+                (10, 64, 1) => lava,
+                _ => air,
+            })
+        };
+        let mob = actor(Kind::Zombie, [0.5, 64., 0.5]);
+        let mut terrain = Terrain::for_mob(&mob, &registry, &block);
+        for (x, kind) in [
+            (1, PathType::FireInNeighbor),
+            (4, PathType::DamagingInNeighbor),
+            (7, PathType::WaterBorder),
+            (10, PathType::FireInNeighbor),
+        ] {
+            assert_eq!(terrain.path_type([x, 64, 0]), kind);
+            assert_eq!(terrain.malus([x, 64, 0]), 8.);
+        }
+        terrain.follow_range = 3.;
+        assert_eq!(
+            terrain.path([0, 64, 0], [2, 64, 0]).first(),
+            Some(&[2, 64, 0])
+        );
+        terrain.follow_range = 16.;
+        let path = terrain.path([0, 64, 0], [2, 64, 0]);
+        assert!(!path.contains(&[1, 64, 0]));
+        assert!(path.iter().any(|p| p[2] < 0));
+
+        let drowned = actor(Kind::Drowned, [0.5, 64., 0.5]);
+        let amphibious = Terrain::for_mob(&drowned, &registry, &block);
+        assert_eq!(amphibious.malus([7, 64, 1]), 4.);
+        assert_eq!(amphibious.malus([0, 64, -4]), 6.);
+        Ok(())
+    }
+
+    #[test]
+    fn creeper_only_plans_health_scaled_drops_with_a_target() -> std::io::Result<()> {
+        let registry = vanilla()?;
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let block = |x, y, z| {
+            (z == 0).then_some(if y < if x <= 0 { 64 } else { 57 } {
+                stone
+            } else {
+                air
+            })
+        };
+        let mut creeper = actor(Kind::Creeper, [0.5, 64., 0.5]);
+        let start = [0, 64, 0];
+        let goal = [1, 57, 0];
+        assert!(
+            Terrain::for_mob(&creeper, &registry, &block)
+                .path(start, goal)
+                .is_empty()
+        );
+        creeper.brain.prey = Some(2);
+        assert_eq!(
+            Terrain::for_mob(&creeper, &registry, &block).path(start, goal),
+            [goal]
+        );
+        creeper.health = 3.;
+        assert!(
+            Terrain::for_mob(&creeper, &registry, &block)
+                .path(start, goal)
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ground_waypoint_shortcuts_respect_rails_and_speed_controls_stuck_detection()
+    -> std::io::Result<()> {
+        let registry = vanilla()?;
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let rail = registry.default_block_state("minecraft:rail").unwrap();
+        let position = [0.5, 64., 0.5];
+        let current = [0, 64, 1];
+        let next = [1, 64, 1];
+        let mob = actor(Kind::Zombie, position);
+        let flat = |_, y, _| Some(if y == 63 { stone } else { air });
+        assert!(
+            Terrain::for_mob(&mob, &registry, &flat).can_skip_waypoint(position, current, next)
+        );
+        let barrier = |x, y, z| {
+            if z == 1 && y == 64 {
+                Some(rail)
+            } else {
+                flat(x, y, z)
+            }
+        };
+        assert!(
+            !Terrain::for_mob(&mob, &registry, &barrier).can_skip_waypoint(position, current, next)
+        );
+
+        let progress = GroundProgress {
+            check_position: position,
+            check_tick: 0,
+            node: next,
+            node_tick: 0,
+            timeout: 0.,
+        };
+        let moved = [0.9, 64., 0.5];
+        let waypoint = center(next);
+        assert!(progress.clone().stuck(101, moved, 0.3, next, waypoint));
+        assert!(!progress.clone().stuck(101, moved, 0.1, next, waypoint));
+        Ok(())
     }
 }

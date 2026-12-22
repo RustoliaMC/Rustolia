@@ -1003,6 +1003,7 @@ pub(crate) struct Brain {
     pub boost_elapsed: Option<u16>,
     pub target: Option<[f64; 3]>,
     pub path: Vec<[i32; 3]>,
+    ground_progress: Option<behavior::GroundProgress>,
     pub cooldown: i32,
     pub jump_delay: u8,
     pub flight: [f32; 2],
@@ -1065,6 +1066,7 @@ pub(crate) struct Brain {
     pub frost_speed: f32,
     pub powder_drag: bool,
     pub sun_protected: bool,
+    pub sun_shelter: Option<[i32; 3]>,
     pub spider_dark: bool,
     pub blaze_charged: bool,
     pub ghast: ghast::Flight,
@@ -1709,6 +1711,43 @@ pub enum TargetReason {
 /// cancels the change, while a successful inner None clears the target.
 pub(crate) type TargetFilter<'a> =
     dyn Fn(&Mob, Option<i32>, Option<Target>, TargetReason) -> Option<Option<Target>> + 'a;
+
+/// Player posture and equipment used by fresh combat target searches.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PlayerVisibility {
+    scale: f64,
+    disguise: Option<Kind>,
+}
+
+impl PlayerVisibility {
+    pub(crate) fn new(flags: u8, armor_count: usize, head: Option<&str>) -> Self {
+        let mut scale = 1.;
+        if flags & 2 != 0 {
+            scale *= 0.8;
+        }
+        if flags & 32 != 0 {
+            scale *= 0.7 * (armor_count as f64 / 4.).max(f64::from(0.1f32));
+        }
+        let disguise = match head {
+            Some("minecraft:skeleton_skull") => Some(Kind::Skeleton),
+            Some("minecraft:zombie_head") => Some(Kind::Zombie),
+            Some("minecraft:creeper_head") => Some(Kind::Creeper),
+            Some("minecraft:piglin_head") => Some(Kind::Piglin),
+            _ => None,
+        };
+        Self { scale, disguise }
+    }
+
+    pub(crate) fn range(self, targeter: Kind, follow_range: f64) -> f64 {
+        let disguise = self.disguise == Some(targeter)
+            || (self.disguise == Some(Kind::Piglin) && targeter == Kind::PiglinBrute);
+        (follow_range * self.scale * if disguise { 0.5 } else { 1. }).max(2.)
+    }
+
+    pub(crate) fn affects_range(self) -> bool {
+        self.scale != 1. || self.disguise.is_some()
+    }
+}
 
 /// Immutable player information visible to an entity tick.
 #[derive(Clone, Copy, Debug)]

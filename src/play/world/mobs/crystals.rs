@@ -234,7 +234,7 @@ impl Simulation {
                         .or_default()
                         .push((order, c, attacker));
                 } else if self.remove_crystal(c.id) {
-                    self.dragon_crystal_destroyed(c.id, attacker);
+                    self.dragon_crystal_destroyed(c.id, c.pose.pos, attacker);
                 }
             }
         }
@@ -508,7 +508,7 @@ impl World {
                     attacker,
                     prime,
                 );
-                sim.dragon_crystal_destroyed(target.id, attacker);
+                sim.dragon_crystal_destroyed(target.id, target.pose.pos, attacker);
                 if let Err(err) = result {
                     eprintln!("End crystal explosion failed after removal: {err}");
                 }

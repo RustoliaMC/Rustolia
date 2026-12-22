@@ -1426,7 +1426,7 @@ impl Simulation {
             return Ok(());
         }
         groups.sort_unstable_by_key(|(pos, _)| *pos);
-        let players = self.players.mob_targets();
+        let (players, player_visibility) = self.players.mob_combat_targets();
         let leash_holders = self.quad_leashes(&groups, chunks);
         crate::scheduler::trace::mark("mob_groups");
         let mut village = village::Village::begin(self, chunks, &groups, ground)?;
@@ -2070,10 +2070,12 @@ impl Simulation {
                             )?;
                             ([0.; 2], false, attack)
                         } else if mob.armed_archer() {
+                            let combat_players =
+                                targeting::combat_players(&mob, &players, &player_visibility);
                             let (steering, shot) = mob.bow_attack(
                                 &self.registry,
                                 &block,
-                                &players,
+                                &combat_players,
                                 self.difficulty() == Difficulty::Hard,
                                 &filter,
                                 &resident,
@@ -2146,8 +2148,10 @@ impl Simulation {
                             )?;
                             (input, false, None)
                         } else if mob.kind == Kind::Ghast {
+                            let combat_players =
+                                targeting::combat_players(&mob, &players, &player_visibility);
                             let (warn, shot) =
-                                mob.ghast_attack(&self.registry, &block, &players, &filter);
+                                mob.ghast_attack(&self.registry, &block, &combat_players, &filter);
                             if (warn || shot.is_some()) && !mob.silent {
                                 let at = mob.pose.pos.map(|v| v.floor() as i32);
                                 if let Some(cell) = chunks.get(&mob.pose.chunk()) {
@@ -2176,15 +2180,24 @@ impl Simulation {
                             })?;
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::Blaze {
+                            let combat_players =
+                                targeting::combat_players(&mob, &players, &player_visibility);
                             let (steering, shot) =
-                                self.blaze_attack(&mut mob, &block, &players, &decisions);
+                                self.blaze_attack(&mut mob, &block, &combat_players, &decisions);
                             if let Some(volley) = shot {
                                 self.launch_fireball(chunks, live, &mob, volley)?;
                             }
                             steering
                         } else if mob.kind == Kind::Shulker {
+                            let combat_players =
+                                targeting::combat_players(&mob, &players, &player_visibility);
                             self.shulker_ai(
-                                &mut mob, chunks, &block, &players, peaceful, &decisions,
+                                &mut mob,
+                                chunks,
+                                &block,
+                                &combat_players,
+                                peaceful,
+                                &decisions,
                             )?;
                             ([0.; 2], false, None)
                         } else if mob.kind == Kind::Enderman {
@@ -2246,16 +2259,20 @@ impl Simulation {
                         {
                             ([0., 0.], false, None)
                         } else {
+                            let combat_players =
+                                targeting::combat_players(&mob, &players, &player_visibility);
+                            let unseen_resident = decisions.unseen_resident(&mob);
                             mob.steer_residents(
                                 &self.registry,
                                 &block,
-                                &players,
+                                &combat_players,
                                 goal,
                                 &filter,
                                 &resident,
+                                unseen_resident,
                             )
                         };
-                        let (input, jump) = if sun.restrict(&mut mob, &block) {
+                        let (input, jump) = if sun.restrict(&mut mob) {
                             ([0.; 2], false)
                         } else if mob.kind == Kind::Rabbit {
                             let [water, lava] = mob.immersion(&self.registry, &block);

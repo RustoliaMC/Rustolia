@@ -449,25 +449,33 @@ impl<W: PathfindingWorld> PathfindingContext<'_, W> {
         }
     }
 
-    fn neighbor_hazards(&mut self, [x, y, z]: BlockPos, fallback: PathType) -> PathType {
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if dx == 0 && dz == 0 {
-                        continue;
-                    }
-                    match self.path_type_from_state([x + dx, y + dy, z + dz]) {
-                        PathType::Damaging => return PathType::DamagingInNeighbor,
-                        PathType::Fire | PathType::Lava => return PathType::FireInNeighbor,
-                        PathType::Water => return PathType::WaterBorder,
-                        PathType::DamageCautious => return PathType::DamageCautious,
-                        _ => {}
-                    }
+    fn neighbor_hazards(&mut self, pos: BlockPos, fallback: PathType) -> PathType {
+        neighbor_hazards(pos, fallback, |cell| self.path_type_from_state(cell))
+    }
+}
+
+pub(crate) fn neighbor_hazards(
+    [x, y, z]: BlockPos,
+    fallback: PathType,
+    mut path_type: impl FnMut(BlockPos) -> PathType,
+) -> PathType {
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dz in -1..=1 {
+                if dx == 0 && dz == 0 {
+                    continue;
+                }
+                match path_type([x + dx, y + dy, z + dz]) {
+                    PathType::Damaging => return PathType::DamagingInNeighbor,
+                    PathType::Fire | PathType::Lava => return PathType::FireInNeighbor,
+                    PathType::Water => return PathType::WaterBorder,
+                    PathType::DamageCautious => return PathType::DamageCautious,
+                    _ => {}
                 }
             }
         }
-        fallback
     }
+    fallback
 }
 
 #[derive(Clone)]
@@ -897,6 +905,29 @@ pub struct VerticalWalkRequest {
 }
 
 impl AmphibiousNodeEvaluator {
+    pub(crate) fn terrain_malus(kind: PathType) -> f32 {
+        match kind {
+            PathType::Water => 0.,
+            PathType::Walkable => 6.,
+            PathType::WaterBorder => 4.,
+            _ => kind.malus(),
+        }
+    }
+
+    pub(crate) fn water_type(
+        pos: BlockPos,
+        mut path_type: impl FnMut(BlockPos) -> PathType,
+    ) -> PathType {
+        if Direction::ALL
+            .into_iter()
+            .any(|dir| path_type(relative(pos, dir)) == PathType::Blocked)
+        {
+            PathType::WaterBorder
+        } else {
+            PathType::Water
+        }
+    }
+
     pub fn new(prefers_shallow_swimming: bool) -> Self {
         Self {
             prefers_shallow_swimming,
@@ -906,9 +937,9 @@ impl AmphibiousNodeEvaluator {
 
     pub fn prepare(&mut self, mob: &mut MobPathTypes) {
         self.old_costs = Some((mob.get(PathType::Walkable), mob.get(PathType::WaterBorder)));
-        mob.set(PathType::Water, 0.0);
-        mob.set(PathType::Walkable, 6.0);
-        mob.set(PathType::WaterBorder, 4.0);
+        for kind in [PathType::Water, PathType::Walkable, PathType::WaterBorder] {
+            mob.set(kind, Self::terrain_malus(kind));
+        }
     }
 
     pub fn done(&mut self, mob: &mut MobPathTypes) {
@@ -946,14 +977,7 @@ impl AmphibiousNodeEvaluator {
     ) -> PathType {
         let kind = context.path_type_from_state(pos);
         if kind == PathType::Water {
-            return if Direction::ALL
-                .into_iter()
-                .any(|dir| context.path_type_from_state(relative(pos, dir)) == PathType::Blocked)
-            {
-                PathType::WaterBorder
-            } else {
-                PathType::Water
-            };
+            return Self::water_type(pos, |cell| context.path_type_from_state(cell));
         }
         if kind != PathType::Open || pos[1] <= context.world.min_y() {
             return kind;

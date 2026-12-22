@@ -705,12 +705,79 @@ impl Actor {
         }
         Some(previous - self.body.health)
     }
+
+    fn on_crystal_destroyed(
+        &mut self,
+        registry: &RegistrySnapshot,
+        id: i32,
+        holding_player: Option<Target>,
+        attacker: i32,
+        owners: &std::collections::HashMap<[u8; 16], i32>,
+        crystals: usize,
+    ) {
+        if self.nearest.is_some_and(|(crystal, _)| crystal == id) {
+            self.nearest = None;
+            let cause = holding_player.map_or(attacker, |p| p.id);
+            let credit = owners
+                .iter()
+                .find_map(|(uuid, n)| (*n == cause).then_some(*uuid));
+            let prior = self.body.hurts;
+            let damage = if credit.is_some() {
+                "minecraft:player_explosion"
+            } else {
+                "minecraft:explosion"
+            };
+            if credit.is_some()
+                || crate::armor::tags::DamageTags::new(registry, damage)
+                    .has("minecraft:always_hurts_ender_dragons")
+            {
+                self.hurt(self.body.id + 1, 10., cause, credit);
+            }
+            if prior != self.body.hurts {
+                self.body.crystal = Some(id);
+            }
+        }
+        if self.body.phase == 0
+            && let Some(target) = holding_player.filter(|p| p.vulnerable)
+        {
+            self.strafe(target, crystals);
+        }
+    }
+}
+
+fn crystal_destroyer(
+    players: &[Target],
+    position: Point,
+    attacker: i32,
+    peaceful: bool,
+) -> Option<Target> {
+    players
+        .iter()
+        .find(|p| p.id == attacker)
+        .copied()
+        .or_else(|| {
+            if peaceful {
+                return None;
+            }
+            // The Canvas query has no targeting entity, so its range is ignored.
+            nearest(
+                players,
+                position.map(f64::floor),
+                f64::INFINITY,
+                f64::INFINITY,
+            )
+        })
 }
 
 impl mobs::Simulation {
     /// Called after releasing the crystal and explosion guards. Obtain roster
     /// and crystal snapshots before taking the fight actor lock.
-    pub(in crate::play::world) fn dragon_crystal_destroyed(&self, id: i32, attacker: i32) {
+    pub(in crate::play::world) fn dragon_crystal_destroyed(
+        &self,
+        id: i32,
+        position: Point,
+        attacker: i32,
+    ) {
         let Some(runtime) = self.dragon.upgrade() else {
             return;
         };
@@ -727,45 +794,20 @@ impl mobs::Simulation {
         let Some(actor) = guard.as_mut().filter(|a| a.body.health > 0.) else {
             return;
         };
-        let lost = actor.nearest.filter(|(crystal, _)| *crystal == id);
-        let player = players
-            .iter()
-            .find(|p| p.id == attacker)
-            .copied()
-            .or_else(|| {
-                let (_, pos) = lost?;
-                // TargetingConditions skips its range when it has no targeter.
-                (self.difficulty() != crate::properties::Difficulty::Peaceful)
-                    .then(|| nearest(&players, pos.map(f64::floor), f64::INFINITY, f64::INFINITY))
-                    .flatten()
-            });
-        if lost.is_some() {
-            actor.nearest = None;
-            let cause = player.map_or(attacker, |p| p.id);
-            let credit = owners
-                .iter()
-                .find_map(|(uuid, n)| (*n == cause).then_some(*uuid));
-            let prior = actor.body.hurts;
-            let damage = if credit.is_some() {
-                "minecraft:player_explosion"
-            } else {
-                "minecraft:explosion"
-            };
-            if credit.is_some()
-                || crate::armor::tags::DamageTags::new(&self.registry, damage)
-                    .has("minecraft:always_hurts_ender_dragons")
-            {
-                actor.hurt(actor.body.id + 1, 10., cause, credit);
-            }
-            if prior != actor.body.hurts {
-                actor.body.crystal = Some(id);
-            }
-        }
-        if actor.body.phase == 0
-            && let Some(target) = player.filter(|p| p.vulnerable)
-        {
-            actor.strafe(target, crystals);
-        }
+        let holding_player = crystal_destroyer(
+            &players,
+            position,
+            attacker,
+            self.difficulty() == crate::properties::Difficulty::Peaceful,
+        );
+        actor.on_crystal_destroyed(
+            &self.registry,
+            id,
+            holding_player,
+            attacker,
+            &owners,
+            crystals,
+        );
     }
 }
 
@@ -775,6 +817,43 @@ mod tests {
     use crate::commands::{Command, CommandSet};
     use crate::level::MountedJava;
     use crate::play::{PlaySettings, Roster};
+
+    #[test]
+    fn unlinked_crystal_uses_the_destroyed_position_for_strafe() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let fields =
+            EntityRecord::create("minecraft:ender_dragon", [1; 16], EntityPose::default())?;
+        let mut actor = Actor::independent(100, &fields, &registry, false)?;
+        actor.change(0);
+        let linked = (20, [-160., 64., 0.]);
+        actor.nearest = Some(linked);
+        let player = |id, x| Target {
+            id,
+            pos: [x, 64., 0.],
+            vulnerable: true,
+            lures: 0,
+            tempt_range: 0.,
+            eye: 65.62,
+            body: crate::registry::CollisionBox {
+                min: [x - 0.3, 64., -0.3],
+                max: [x + 0.3, 65.8, 0.3],
+            },
+        };
+        let players = [player(1, -160.), player(2, 180.)];
+        let destroyed = [100.8, 64., 0.];
+        let resolved = crystal_destroyer(&players, destroyed, -1, false);
+        actor.on_crystal_destroyed(&registry, 21, resolved, -1, &Default::default(), 1);
+        assert_eq!(actor.body.phase, 1);
+        assert_eq!(actor.prey, Some(2));
+        assert_eq!(actor.nearest, Some(linked));
+        assert_eq!(actor.body.health, 200.);
+        assert_eq!(
+            crystal_destroyer(&players, destroyed, 1, false).unwrap().id,
+            1
+        );
+        assert!(crystal_destroyer(&players, destroyed, -1, true).is_none());
+        Ok(())
+    }
 
     #[test]
     fn dragon_swept_arrows_hit_parts_and_perched_tridents_ignite() -> io::Result<()> {

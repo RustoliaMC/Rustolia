@@ -484,6 +484,30 @@ pub(super) fn avoid_threat<'a>(
         .min_by(|a, b| distance(mob, a).total_cmp(&distance(mob, b)))
 }
 
+/// TargetingConditions applies visibility when starting a player goal.
+pub(super) fn combat_players<'a>(
+    mob: &Mob,
+    players: &'a [Target],
+    visibility: &HashMap<i32, crate::mobs::PlayerVisibility>,
+) -> std::borrow::Cow<'a, [Target]> {
+    let eligible = |target: &Target| {
+        Some(target.id) == mob.brain.prey
+            || (mob.hurt_ticks >= 8 && Some(target.id) == mob.attacker)
+            || visibility.get(&target.id).is_none_or(|profile| {
+                let range = profile.range(mob.kind, mob.follow_range());
+                (0..3)
+                    .map(|i| (mob.pose.pos[i] - target.pos[i]).powi(2))
+                    .sum::<f64>()
+                    <= range * range
+            })
+    };
+    if visibility.is_empty() || players.iter().all(eligible) {
+        std::borrow::Cow::Borrowed(players)
+    } else {
+        std::borrow::Cow::Owned(players.iter().copied().filter(eligible).collect())
+    }
+}
+
 impl Decisions<'_> {
     fn index(&self) -> &Index<'_> {
         self.index.get_or_init(|| {
@@ -525,6 +549,17 @@ impl Decisions<'_> {
                     |[x, y, z]| block(x, y, z),
                 ) == Some(true))
         })
+    }
+
+    pub(super) fn unseen_resident(&self, mob: &Mob) -> Option<i32> {
+        if mob.brain.retaliating
+            || !self.sim.zombie_aggressive_towards_villager
+            || !Goal::targets(mob).contains(&Goal::Villager)
+        {
+            return None;
+        }
+        let target = self.entity(mob.brain.prey?)?;
+        (target.kind == Kind::Villager).then_some(target.id)
     }
 
     pub(super) fn prey(
@@ -697,6 +732,69 @@ mod tests {
     }
 
     #[test]
+    fn sneaking_invisibility_armor_and_heads_scale_new_combat_targets() {
+        use crate::mobs::PlayerVisibility;
+
+        let x = 0.5;
+        let mob = actor(1, Kind::Skeleton, x);
+        let candidate = |distance| illagers::target(&actor(2, Kind::Zombie, x + distance));
+        let range = mob.follow_range();
+        let check = |mob: &Mob, profile, distance: f64| {
+            let players = [candidate(distance)];
+            !combat_players(mob, &players, &HashMap::from([(players[0].id, profile)])).is_empty()
+        };
+        let sneak = PlayerVisibility::new(2, 0, None);
+        assert!(check(&mob, sneak, range * 0.79));
+        assert!(!check(&mob, sneak, range * 0.81));
+        let invisible = PlayerVisibility::new(32, 0, None);
+        assert!(check(&mob, invisible, 2.));
+        assert!(!check(&mob, invisible, range * 0.5));
+        let armored = PlayerVisibility::new(32, 4, None);
+        assert!(check(&mob, armored, range * 0.69));
+        assert!(!check(&mob, armored, range * 0.71));
+        let skull = PlayerVisibility::new(2, 1, Some("minecraft:skeleton_skull"));
+        assert!(check(&mob, skull, range * 0.39));
+        assert!(!check(&mob, skull, range * 0.41));
+        assert!(check(&actor(1, Kind::Stray, x), skull, range * 0.41));
+
+        let mut tracking = mob;
+        tracking.brain.prey = Some(candidate(range * 0.75).id);
+        assert!(check(&tracking, invisible, range * 0.75));
+    }
+
+    #[test]
+    fn zombie_villager_target_survives_unseen_memory_expiry() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let terrain = |x, y, _| Some(if y < 64 || x == 2 { stone } else { air });
+        let villager = actor(2, Kind::Villager, 4.5);
+        let mut zombie = actor(1, Kind::Zombie, 0.5);
+        zombie.brain.prey = Some(villager.id);
+        zombie.brain.unseen_ticks = 30;
+        let seek = |mob: &Mob, id, _: &mut crate::random::LegacyRandomSource| {
+            (id == Some(villager.id))
+                .then(|| target(mob, &villager))
+                .flatten()
+        };
+        for _ in 0..80 {
+            let (_, _, strike) = zombie.steer_residents(
+                &registry,
+                &terrain,
+                &[],
+                None,
+                &|_, _, next, _| Some(next),
+                &seek,
+                Some(villager.id),
+            );
+            assert!(strike.is_none());
+            assert_eq!(zombie.brain.prey, Some(villager.id));
+            assert_eq!(zombie.brain.unseen_ticks, 0);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn skeleton_family_flees_wolves_and_hunts_land_hatchlings_golems_and_piglins() {
         let mut wolf = actor(2, Kind::Wolf, 17.);
         let golem = actor(3, Kind::IronGolem, 17.);
@@ -789,6 +887,7 @@ mod tests {
                 None,
                 &|_, _, next, _| Some(next),
                 &|m, _, _| target(m, &other),
+                None,
             );
             assert_eq!(hit.unwrap().target, other.id);
         }
@@ -840,6 +939,7 @@ mod tests {
                 None,
                 &|_, _, next, _| Some(next),
                 &|m, _, _| target(m, &golem),
+                None,
             );
             assert!(jump);
 
@@ -870,6 +970,7 @@ mod tests {
                     None,
                     &|_, _, next, _| Some(next),
                     &|m, _, _| target(m, &golem),
+                    None,
                 );
                 assert_eq!(mob.brain.prey, dark.then_some(golem.id));
             }
@@ -938,6 +1039,7 @@ mod tests {
             None,
             &|_, _, next, _| Some(next),
             &|m, _, _| target(m, &wolf),
+            None,
         );
         assert_eq!(rabbit.brain.prey, Some(wolf.id));
         let mut sentry = actor(3, Kind::Shulker, 2.);
