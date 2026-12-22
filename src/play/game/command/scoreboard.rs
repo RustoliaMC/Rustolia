@@ -1,7 +1,7 @@
 //! Canvas runs objective edits globally and player-score writes on the
 //! selected entity's owner. Lookups and online-name resolution can use
 //! immutable snapshots. Never retain a board lock while sending feedback.
-use super::{Session, World, team, time};
+use super::{Session, World, mailbox, team, time};
 use crate::commands::{ScoreOperation, ScoreboardCommand as Command, TriggerAction};
 use crate::nbt::{Compound, Tag};
 use crate::play::roster::BoardMember;
@@ -479,51 +479,69 @@ pub(in crate::play) fn console(
 }
 
 impl Session<'_> {
-    pub(super) fn trigger(&mut self, name: String, action: TriggerAction) -> io::Result<()> {
-        let who = self.slot.name.clone();
-        let entity = self.slot.entity_handle();
-        let at = self.view.center;
+    pub(super) fn trigger(
+        &mut self,
+        source: &super::execute::Source,
+        name: String,
+        action: TriggerAction,
+    ) -> io::Result<()> {
+        let Some((actor, who)) = source
+            .actor
+            .as_ref()
+            .and_then(|target| Some((target.actor, target.player.clone()?)))
+        else {
+            return self.command_reply(argument_error(
+                "permissions.requires.player",
+                vec![],
+                "A player is required to run this command here".into(),
+            ));
+        };
         let time = self.time.clone();
-        let result = self.slot.on_owner(&self.world.live, move || {
-            loop {
-                let board = time.objectives();
-                let obj = objective(&board, &name, false)?;
-                if obj.criteria != "trigger" {
-                    return Err(failure(
-                        "You can only trigger objectives that are 'trigger' type",
-                    ));
+        let result = self
+            .slot
+            .roster
+            .on_command_player(actor.id, actor.uuid, move || {
+                loop {
+                    let board = time.objectives();
+                    let obj = objective(&board, &name, false)?;
+                    if obj.criteria != "trigger" {
+                        return Err(failure(
+                            "You can only trigger objectives that are 'trigger' type",
+                        ));
+                    }
+                    if !board.primed(&who, &name) {
+                        return Err(failure("You cannot trigger this objective yet"));
+                    }
+                    let edit = BoardAction::Trigger(who.clone(), name.clone(), action);
+                    let applied = time
+                        .change_scoreboard(&board, edit)
+                        .map_err(|error| failure(error.to_string()))?;
+                    if applied {
+                        return Ok(match action {
+                            TriggerAction::Simple => team::translated(
+                                "commands.trigger.simple.success",
+                                "Triggered %s",
+                                [label(&obj)],
+                            ),
+                            TriggerAction::Add(n) => team::translated(
+                                "commands.trigger.add.success",
+                                "Triggered %s (added %s to value)",
+                                [label(&obj), number(n)],
+                            ),
+                            TriggerAction::Set(n) => team::translated(
+                                "commands.trigger.set.success",
+                                "Triggered %s (set value to %s)",
+                                [label(&obj), number(n)],
+                            ),
+                        });
+                    }
                 }
-                if !board.primed(&who, &name) {
-                    return Err(failure("You cannot trigger this objective yet"));
-                }
-                let edit = BoardAction::Trigger(who.clone(), name.clone(), action);
-                let applied = entity
-                    .while_attached(at, || time.change_scoreboard(&board, edit))
-                    .ok_or_else(|| failure("Player moved or disconnected"))?
-                    .map_err(|error| failure(error.to_string()))?;
-                if applied {
-                    return Ok(match action {
-                        TriggerAction::Simple => team::translated(
-                            "commands.trigger.simple.success",
-                            "Triggered %s",
-                            [label(&obj)],
-                        ),
-                        TriggerAction::Add(n) => team::translated(
-                            "commands.trigger.add.success",
-                            "Triggered %s (added %s to value)",
-                            [label(&obj), number(n)],
-                        ),
-                        TriggerAction::Set(n) => team::translated(
-                            "commands.trigger.set.success",
-                            "Triggered %s (set value to %s)",
-                            [label(&obj), number(n)],
-                        ),
-                    });
-                }
-            }
-        })?;
+            })?;
         self.sync_scoreboard()?;
-        self.command_reply(result.unwrap_or_else(|reply| reply))
+        self.command_reply(match result {
+            Some(Ok(reply) | Err(reply)) => reply,
+            None => mailbox::missing_player(),
+        })
     }
 
     pub(super) fn scoreboard(&mut self, command: Command, function: bool) -> io::Result<()> {

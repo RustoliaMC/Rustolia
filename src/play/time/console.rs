@@ -275,6 +275,11 @@ pub(in crate::play) fn run_cart_commands(
     }
 }
 
+type CommandPosition = Option<(
+    crate::level::BuiltinDimension,
+    crate::command_args::coordinates::CoordinateSource,
+)>;
+
 impl ConsoleSource<'_> {
     fn run_function(
         &self,
@@ -282,22 +287,68 @@ impl ConsoleSource<'_> {
         call: crate::commands::FunctionCall,
         run: &mut functions::Run,
     ) -> io::Result<usize> {
-        let lines = functions::lines(library, call, Some(self.worlds), run)?;
-        run.dispatch(&lines, |line, run| self.command(line, run).map(|_| ()))
+        let (dimension, _) = self.world.spawn_source();
+        let level = self
+            .worlds
+            .get(dimension)
+            .map_or(self.world.as_ref(), |m| &m.world);
+        run.initialize(level.time.as_ref().unwrap_or(self.time).rules());
+        let lines = functions::instantiate(library, call, Some(self.worlds), run)?;
+        let mut queue = functions::Queue::new();
+        run.with_frames(|run| {
+            queue.function(lines, None, run);
+            self.drain(run, &mut queue).map(|(_, count)| count)
+        })
     }
 
     fn command(&self, input: &str, run: &mut functions::Run) -> io::Result<String> {
-        self.command_at(input, run, None)
+        let mut queue = functions::Queue::new();
+        queue.command(input.into(), None);
+        run.with_frames(|run| self.drain(run, &mut queue).map(|(feedback, _)| feedback))
+    }
+
+    fn drain(
+        &self,
+        run: &mut functions::Run,
+        queue: &mut functions::Queue<CommandPosition>,
+    ) -> io::Result<(String, usize)> {
+        let mut feedback = String::new();
+        let mut count = 0;
+        let mut first_error = None;
+        while let Some(work) = queue.next(run)? {
+            match work {
+                functions::Work::Command(input, redirected) => {
+                    match self.command_at(&input, run, redirected, queue) {
+                        Ok(output) if !output.is_empty() && !run.is_nested() => feedback = output,
+                        Ok(_) => {}
+                        Err(error) if run.is_nested() => {
+                            run.result = None;
+                            first_error.get_or_insert(error);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                functions::Work::FunctionDone(executed) => {
+                    count = executed;
+                    feedback = format!("Executed {count} function commands");
+                }
+            }
+        }
+        if queue.did_return() {
+            feedback = match run.result {
+                Some(value) => format!("Returned {value}"),
+                None => "Returned failure".into(),
+            };
+        }
+        first_error.map_or(Ok((feedback, count)), Err)
     }
 
     fn command_at(
         &self,
         input: &str,
         run: &mut functions::Run,
-        redirected: Option<(
-            crate::level::BuiltinDimension,
-            crate::command_args::coordinates::CoordinateSource,
-        )>,
+        redirected: CommandPosition,
+        queue: &mut functions::Queue<CommandPosition>,
     ) -> io::Result<String> {
         let commands = CommandSet::only(&[
             CommandKind::Data,
@@ -445,6 +496,7 @@ impl ConsoleSource<'_> {
             commands.without(CommandKind::Raid)
         };
         let local = world.time.as_ref().unwrap_or(self.time);
+        run.initialize(local.rules());
         let registry = world
             .registry
             .as_deref()
@@ -471,13 +523,22 @@ impl ConsoleSource<'_> {
         };
         let players =
             |raw: &str| targets::console(self.worlds, world, self.roster, origin, raw, true);
+        run.result = Some(1);
+        if !matches!(
+            command,
+            Command::Function(_) | Command::Return(_) | Command::Execute(_)
+        ) {
+            run.cost()?;
+        }
         match command {
             Command::Return(action) => {
-                crate::play::game::command::console_return(action, run, &mut |input, run| {
-                    self.command(input, run).map(|_| ())
-                })
+                queue.returning(action, redirected, run);
+                Ok(String::new())
             }
             Command::Schedule(request) => {
+                if let Some(reply) = run.schedule_worker(request.clone()) {
+                    return reply.console();
+                }
                 let primary = self.worlds.primary();
                 let Some(runtime) = primary.schedule_runtime() else {
                     return Err(io::Error::other("Server command runtime is unavailable"));
@@ -628,9 +689,16 @@ impl ConsoleSource<'_> {
                 Ok(action) => send(&target, action),
                 Err(reply) => reply.console(),
             },
-            Command::Function(call) => self
-                .run_function(&self.world.function_library(), call, run)
-                .map(|count| format!("Executed {count} function commands")),
+            Command::Function(call) => {
+                let lines = functions::instantiate(
+                    &world.function_library(),
+                    call,
+                    Some(self.worlds),
+                    run,
+                )?;
+                queue.function(lines, redirected, run);
+                Ok(String::new())
+            }
             Command::Say(text) => {
                 let name = self.cart.as_ref().map_or("Server", |cart| cart.name);
                 let message = crate::nbt::Tag::String(format!("[{name}] {text}").into());
@@ -671,7 +739,7 @@ impl ConsoleSource<'_> {
                 self.worlds,
                 world,
                 self.roster,
-                origin,
+                source,
                 *request,
             ),
             Command::Item(request) => crate::play::game::command::item::console(
@@ -710,9 +778,28 @@ impl ConsoleSource<'_> {
                 forceload::run(self.worlds, dimension, origin, request).console()
             }
             Command::Execute(command) => {
-                match execute::resolve_rotated(world, self.roster, rotation, command) {
+                use crate::commands::execute::Run;
+                for (index, _) in command.contexts.iter().enumerate() {
+                    run.cost()?;
+                    let terminal =
+                        matches!(command.run, Run::Test) && index + 1 == command.contexts.len();
+                    if !terminal && run.fork_limit() <= 1 {
+                        return Err(io::Error::other("Execute fork limit exceeded"));
+                    }
+                }
+                let test = matches!(command.run, Run::Test);
+                let resolved = execute::resolve_rotated(world, self.roster, rotation, command);
+                if !test
+                    && resolved
+                        .as_ref()
+                        .is_ok_and(|result| !matches!(result, execute::Resolved::Redirect(..)))
+                {
+                    run.cost()?;
+                }
+                match resolved {
                     Ok(execute::Resolved::Redirect(level, source, input)) => {
-                        self.command_at(&input, run, Some((level, source)))
+                        queue.command(input.into(), Some((level, source)));
+                        Ok(String::new())
                     }
                     Ok(execute::Resolved::Teleport(target, action)) => send(&target, action),
                     Ok(execute::Resolved::Clone(level, request)) => {

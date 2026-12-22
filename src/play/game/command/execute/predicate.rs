@@ -44,6 +44,66 @@ impl Source {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Command sources supply independent loot parameters"
+)]
+pub(in crate::play::game::command) fn command_loot(
+    world: &World,
+    roster: &super::Roster,
+    time: &crate::play::time::Time,
+    actor: Option<&targets::Target>,
+    table: &str,
+    origin: Position,
+    fishing: Option<([i32; 3], Option<&crate::player_data::Item>)>,
+) -> Option<std::io::Result<Vec<crate::player_data::Item>>> {
+    let tables = world.loot.as_deref()?;
+    if !tables.contains_datapack_table(table) {
+        return None;
+    }
+    let registry = world.registry.as_deref()?;
+    let mut runtime = CommandWorld::new(world, registry, time);
+    let actor = actor.map(|target| Actor::new(target, roster, &runtime));
+    runtime.actor_name = actor.as_ref().map(Actor::score_name);
+    let actor = actor.as_ref().map(|entity| entity as &dyn EntityView);
+    let mut seed = [0; 8];
+    if let Err(error) = getrandom::fill(&mut seed) {
+        return Some(Err(std::io::Error::other(error.to_string())));
+    }
+    let mut random = XoroshiroRandomSource::new(i64::from_ne_bytes(seed));
+
+    if let Some((pos, tool)) = fishing {
+        if let Err(reply) = loaded_chunk(world, pos) {
+            return Some(reply.console().map(|_| Vec::new()));
+        }
+        let origin = pos.map(|axis| f64::from(axis) + 0.5);
+        let prototype = tool
+            .map(|item| runtime.item_components(&item.id))
+            .unwrap_or_default();
+        let components =
+            tool.map(|item| crate::components::SavedComponents::new(item.components(), &prototype));
+        let tool = match tool.zip(components.as_ref()) {
+            Some((item, components)) => ItemView {
+                id: &item.id,
+                count: i32::from(item.count),
+                components,
+            },
+            None => ItemView::empty(),
+        };
+        tables.roll_command_datapack(
+            table,
+            &runtime,
+            registry,
+            &mut random,
+            origin,
+            actor,
+            Some(tool),
+        )
+    } else {
+        tables.roll_command_datapack(table, &runtime, registry, &mut random, origin, actor, None)
+    }
+}
+
 pub(super) fn legacy(
     world: &World,
     roster: &super::Roster,
@@ -184,6 +244,32 @@ impl LootWorld for CommandWorld<'_> {
             components: &self.tags,
             origin,
         }
+    }
+
+    fn item_enabled(&self, id: &str) -> bool {
+        id != "minecraft:air"
+            && self
+                .registry
+                .id("minecraft:item", id)
+                .and_then(|id| self.registry.item_metadata(id))
+                .is_some_and(|item| item.enabled)
+    }
+
+    fn item_components(&self, id: &str) -> DataComponentMap {
+        LootTables::item_components(self.registry, id)
+    }
+
+    fn smelt(&self, item: &crate::loot_tables::LootStack) -> Option<crate::loot_tables::LootStack> {
+        let base = crate::player_data::Item::new(&item.id, 1).ok()?;
+        let output = self
+            .world
+            .furnaces()?
+            .recipe(crate::furnace::FurnaceKind::Furnace, &base)?
+            .output;
+        Some(crate::loot_tables::LootStack::new(
+            output.id,
+            i32::from(output.count),
+        ))
     }
 
     fn weather(&self) -> (bool, bool) {
@@ -542,7 +628,7 @@ impl LivingEntityView for Actor<'_> {
 
 #[test]
 fn execute_predicates_follow_live_datapack_reload() -> std::io::Result<()> {
-    use super::{MAX_WORK, sources};
+    use super::{super::functions, sources};
     use crate::{
         commands::{Command, CommandSet},
         datapack::tests::write_pack,
@@ -618,8 +704,9 @@ fn execute_predicates_follow_live_datapack_reload() -> std::io::Result<()> {
             else {
                 panic!("expected an execute command");
             };
-            let mut budget = MAX_WORK;
-            !sources(&session, source.clone(), &command.contexts, &mut budget)
+            let mut run = functions::Run::default();
+            run.initialize(session.level_time.rules());
+            !sources(&session, source.clone(), &command.contexts, &mut run, true)
                 .unwrap_or_else(|reply| panic!("{:?}", reply.console()))
                 .is_empty()
         };

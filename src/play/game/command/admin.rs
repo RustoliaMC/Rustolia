@@ -1,7 +1,9 @@
 //! Dedicated moderation commands. Resolve selectors before crossing the
 //! global queue, then use the captured profile rather than reselecting by name.
 use super::{
-    Roster, Session, World, mailbox, message, targets,
+    Roster, Session, World,
+    execute::Source,
+    mailbox, message, targets,
     team::{self, Arg, Reply, argument_error, failure, string, translated},
 };
 use crate::commands::{
@@ -75,29 +77,16 @@ pub(super) fn suggestions(set: CommandSet, roster: &Roster, body: &str) -> Optio
 }
 
 fn selected(
-    worlds: &Worlds,
-    world: &World,
     roster: &Roster,
-    sender: Option<i32>,
-    origin: [f64; 3],
+    resolve: impl FnOnce(&Selector) -> Vec<targets::Target>,
     request: &Request,
-) -> Vec<Profile> {
-    let Some(selector) = &request.targets else {
-        if matches!(&request.action, Action::Transfer { .. }) {
-            return roster
-                .snapshots()
-                .into_iter()
-                .filter(|p| Some(p.id) == sender)
-                .map(|p| Profile {
-                    id: Some(p.id),
-                    uuid: Some(p.uuid),
-                    name: p.name,
-                })
-                .collect();
-        }
-        return vec![];
+) -> io::Result<Vec<Profile>> {
+    let selector = match &request.targets {
+        Some(selector) => &selector.0,
+        None if matches!(&request.action, Action::Transfer { .. }) => &Selector::SelfPlayer,
+        None => return Ok(Vec::new()),
     };
-    let mut players: Vec<_> = targets::select(worlds, world, roster, sender, origin, &selector.0)
+    let mut players: Vec<_> = resolve(selector)
         .into_iter()
         .filter_map(|t| {
             Some(Profile {
@@ -108,12 +97,31 @@ fn selected(
         })
         .collect();
     if players.is_empty() && !matches!(&request.action, Action::Transfer { .. } | Action::Kick(_)) {
-        match &selector.0 {
-            Selector::Player(name) => players.push(Profile {
-                id: None,
-                uuid: None,
-                name: name.clone(),
-            }),
+        match selector {
+            Selector::Player(name) => {
+                let removal = matches!(
+                    request.action,
+                    Action::Operator(false) | Action::Pardon | Action::Whitelist("remove")
+                );
+                let resolved = if removal && !roster.verified {
+                    None
+                } else {
+                    match roster.administrative_profile(name, None) {
+                        Ok(profile) => Some(profile),
+                        Err(_) if removal => None,
+                        Err(error) => return Err(error),
+                    }
+                };
+                let (name, uuid) = resolved.map_or_else(
+                    || (name.clone(), None),
+                    |profile| (profile.name, Some(profile.id)),
+                );
+                players.push(Profile {
+                    id: None,
+                    uuid,
+                    name,
+                });
+            }
             Selector::Uuid(id) if matches!(&request.action, Action::Operator(false)) => {
                 if let Some((_, name)) = roster
                     .operators
@@ -137,7 +145,7 @@ fn selected(
             _ => {}
         }
     }
-    players
+    Ok(players)
 }
 
 fn transfer(roster: &Roster, players: &[Profile], hostname: &str, port: u16) -> Reply {
@@ -436,22 +444,17 @@ fn apply(
 }
 
 fn execute(
-    worlds: &Worlds,
     world: &World,
     roster: &Roster,
     time: &Time,
-    sender: Option<(i32, &str)>,
-    origin: [f64; 3],
+    sender: Option<&str>,
+    resolve: impl FnOnce(&Selector) -> Vec<targets::Target>,
     request: Request,
 ) -> Vec<Reply> {
-    let players = selected(
-        worlds,
-        world,
-        roster,
-        sender.map(|(id, _)| id),
-        origin,
-        &request,
-    );
+    let players = match selected(roster, resolve, &request) {
+        Ok(players) => players,
+        Err(error) => return vec![failure(error.to_string())],
+    };
     if players.is_empty() && request.targets.is_some() {
         return vec![mailbox::missing_player()];
     }
@@ -460,7 +463,7 @@ fn execute(
         return vec![transfer(roster, &players, hostname, *port)];
     }
     let roster = roster.clone();
-    let source = sender.map_or("Server", |(_, name)| name).to_owned();
+    let source = sender.unwrap_or("Server").to_owned();
     let result = if matches!(&action, Action::Kick(_)) {
         apply(&roster, &source, &action, &players)
     } else if world.live.on_tick_owner() {
@@ -475,10 +478,10 @@ fn execute(
 
 pub(super) fn player(
     session: &mut Session<'_>,
-    origin: [f64; 3],
+    source: &Source,
     mut request: Request,
 ) -> io::Result<()> {
-    let Some(worlds) = session.worlds else {
+    let Some(world) = source.world(session) else {
         return session.command_reply(mailbox::missing_player());
     };
     if let Some(reason) = request.reason() {
@@ -488,12 +491,9 @@ pub(super) fn player(
         if reason.contains('@') && message::selectors(session)? {
             let teams = session.time.teams();
             let label = |name: &str| team::member(name, true, teams.by_member(name));
-            let Some(Arg(_, plain)) = message::content(
-                reason,
-                Some(&session.slot.name),
-                &session.slot.roster,
-                &label,
-            ) else {
+            let Some(Arg(_, plain)) =
+                message::content(reason, source.name(), &session.slot.roster, &label)
+            else {
                 return session.command_reply(failure("Too many players in message"));
             };
             match &mut request.action {
@@ -503,12 +503,11 @@ pub(super) fn player(
         }
     }
     let responses = execute(
-        worlds,
-        session.world,
+        world,
         &session.slot.roster,
         session.time,
-        Some((session.slot.id, &session.slot.name)),
-        origin,
+        source.name(),
+        |selector| source.select_arg(session, selector, true),
         request,
     );
     for reply in responses {
@@ -525,11 +524,18 @@ pub(in crate::play) fn console(
     origin: [f64; 3],
     request: Request,
 ) -> io::Result<String> {
-    Ok(execute(worlds, world, roster, time, None, origin, request)
-        .into_iter()
-        .map(Reply::console)
-        .collect::<io::Result<Vec<_>>>()?
-        .join("\n"))
+    Ok(execute(
+        world,
+        roster,
+        time,
+        None,
+        |selector| targets::select_in(Some(worlds), world, roster, None, origin, selector, true),
+        request,
+    )
+    .into_iter()
+    .map(Reply::console)
+    .collect::<io::Result<Vec<_>>>()?
+    .join("\n"))
 }
 
 pub(super) fn list(session: &Session<'_>, uuids: bool) -> Reply {
@@ -571,4 +577,98 @@ pub(super) fn list(session: &Session<'_>, uuids: bool) -> Reply {
             Ok(reply)
         })
         .unwrap_or_else(|e| failure(e.to_string()))
+}
+
+#[test]
+fn administrative_mutations_resolve_verified_cached_profiles() -> io::Result<()> {
+    use crate::play::{Admission, Operators};
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir()?;
+    let cache_file = root.path().join("usercache.json");
+    let cached = [0x44; 16];
+    let offline = crate::protocol::Profile::offline("Offline")?.id;
+    let uuid = crate::play::operators::format_uuid;
+    std::fs::write(
+        &cache_file,
+        serde_json::to_vec(&serde_json::json!([
+            {"name": "Alex", "uuid": uuid(cached)},
+            {"name": "Offline", "uuid": uuid(offline)},
+            {"name": "Expired", "uuid": uuid([0x45; 16]), "expiresOn": "2000-01-01 00:00:00 +0000"}
+        ]))?,
+    )?;
+
+    let mut roster = Roster::default();
+    roster.admission = Some(Arc::new(Admission::load(root.path(), false)?));
+    roster.operators = Some(Arc::new(Operators::load(root.path(), 3)?));
+    roster.verified = true;
+    let cache = Arc::new(super::vanilla::Runtime::default());
+    cache.load_profiles(&cache_file);
+    assert!(roster.command_profiles.set(cache.clone()).is_ok());
+    assert!(roster.snapshots().is_empty());
+
+    let request = |name: &str, action| Request {
+        action,
+        targets: Some(crate::commands::PlayerSelector(Selector::Player(
+            name.into(),
+        ))),
+    };
+    for action in [
+        Action::Operator(true),
+        Action::Whitelist("add"),
+        Action::Ban(None),
+    ] {
+        for unresolved in ["Unknown", "Offline", "Expired"] {
+            let error = selected(
+                &roster,
+                |_| Vec::new(),
+                &request(unresolved, action.clone()),
+            );
+            assert!(
+                matches!(error, Err(e) if e.to_string() == "No verified profile was found for that name")
+            );
+        }
+        let request = request("aLeX", action);
+        let profiles = selected(&roster, |_| Vec::new(), &request)?;
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Alex");
+        assert_eq!(profiles[0].uuid, Some(cached));
+        assert!(
+            !edit(&roster, "Server", &request.action, &profiles[0])?
+                .unwrap()
+                .failed
+        );
+    }
+    assert_eq!(roster.operators.as_ref().unwrap().level(cached), Some(3));
+    for file in ["ops.json", "whitelist.json", "banned-players.json"] {
+        let rows: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.path().join(file))?)?;
+        assert_eq!(rows[0]["uuid"], uuid(cached));
+        assert_eq!(rows[0]["name"], "Alex");
+    }
+
+    cache.remember(&crate::play::Profile {
+        id: cached,
+        name: "Renamed".into(),
+        properties: Vec::new(),
+    });
+    for action in [
+        Action::Operator(false),
+        Action::Whitelist("remove"),
+        Action::Pardon,
+    ] {
+        let request = request("Renamed", action);
+        let profiles = selected(&roster, |_| Vec::new(), &request)?;
+        assert!(
+            !edit(&roster, "Server", &request.action, &profiles[0])?
+                .unwrap()
+                .failed
+        );
+    }
+    assert_eq!(roster.operators.as_ref().unwrap().level(cached), None);
+
+    roster.verified = false;
+    let derived = crate::protocol::Profile::offline("Alex")?;
+    assert_eq!(roster.administrative_profile("Alex", None)?.id, derived.id);
+    Ok(())
 }

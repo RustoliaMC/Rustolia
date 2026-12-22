@@ -287,7 +287,7 @@ impl Roster {
         Ok(())
     }
 
-    fn online_identity(
+    pub(super) fn online_identity(
         &self,
         name: &str,
         explicit: Option<Uuid>,
@@ -311,11 +311,39 @@ impl Roster {
         Ok(online)
     }
 
-    fn offline_identity(&self, name: &str) -> io::Result<Uuid> {
-        if self.verified {
-            return Err(invalid("specify the UUID of a player who is not online"));
+    fn verified_cached_identity(&self, name: &str) -> Option<Profile> {
+        if !self.verified {
+            return None;
         }
-        Ok(Profile::offline(name)?.id)
+        let profile = self.command_profiles.get()?.cached_verified_profile(name)?;
+        Some(Profile {
+            id: profile.id,
+            name: profile.name,
+        })
+    }
+
+    pub(super) fn administrative_profile(
+        &self,
+        name: &str,
+        explicit: Option<Uuid>,
+    ) -> io::Result<Profile> {
+        if let Some(player) = self.online_identity(name, explicit)? {
+            return Ok(Profile {
+                id: player.uuid,
+                name: player.name,
+            });
+        }
+        if let Some(id) = explicit {
+            return Ok(Profile {
+                id,
+                name: name.to_owned(),
+            });
+        }
+        if !self.verified {
+            return Profile::offline(name);
+        }
+        self.verified_cached_identity(name)
+            .ok_or_else(|| invalid("No verified profile was found for that name"))
     }
 }
 

@@ -186,17 +186,8 @@ impl Roster {
                     ),
                     _ => (None, rest),
                 };
-                let online = self.online_identity(player, explicit)?;
-                let (id, name) = match online {
-                    Some(player) => (player.uuid, player.name),
-                    None => (
-                        match explicit {
-                            Some(id) => id,
-                            None => self.offline_identity(player)?,
-                        },
-                        (*player).to_owned(),
-                    ),
-                };
+                let profile = self.administrative_profile(player, explicit)?;
+                let (id, name) = (profile.id, profile.name);
                 let reason = if reason.is_empty() {
                     DEFAULT_REASON.into()
                 } else {
@@ -213,20 +204,28 @@ impl Roster {
                         .map(|s| parse_uuid(s))
                         .transpose()
                         .map_err(|_| invalid("invalid ban UUID"))?;
-                    match (self.online_identity(player, explicit)?, explicit) {
-                        (Some(online), _) => online.uuid,
-                        (None, Some(id)) => {
-                            if current
-                                .members
-                                .get(&id)
-                                .and_then(|b| b.name.as_ref())
-                                .is_some_and(|n| !n.eq_ignore_ascii_case(player))
-                            {
-                                return Err(invalid("UUID and name differ from the ban entry"));
+                    if let Some(online) = self.online_identity(player, explicit)? {
+                        online.uuid
+                    } else if let Some(profile) = self
+                        .verified_cached_identity(player)
+                        .filter(|profile| explicit.is_none_or(|id| id == profile.id))
+                    {
+                        profile.id
+                    } else {
+                        match explicit {
+                            Some(id) => {
+                                if current
+                                    .members
+                                    .get(&id)
+                                    .and_then(|b| b.name.as_ref())
+                                    .is_some_and(|n| !n.eq_ignore_ascii_case(player))
+                                {
+                                    return Err(invalid("UUID and name differ from the ban entry"));
+                                }
+                                id
                             }
-                            id
+                            None => current.named(player)?,
                         }
-                        (None, None) => current.named(player)?,
                     }
                 };
                 let name = current

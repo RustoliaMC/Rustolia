@@ -1,6 +1,9 @@
 //! Entity-specific command execution. Resolve each selector once, preserve
 //! the issuing camera's origin, then queue work against individual logins.
-use super::super::targets::{Target, select};
+use super::super::{
+    execute,
+    targets::{self, Target},
+};
 use super::*;
 use crate::commands::view::{
     Action as Input, Animation, IconEdit, Post, Request as ViewRequest, Turn,
@@ -175,18 +178,14 @@ struct Batch {
 
 fn dispatch(
     worlds: &Worlds,
-    world: &World,
     roster: &Roster,
-    sender: Option<i32>,
-    origin: [f64; 3],
+    local: Option<i32>,
+    resolve: impl Fn(&crate::commands::data::Selector, bool) -> Vec<Target>,
     rotation: [f32; 2],
     request: ViewRequest,
 ) -> Result<Batch, Reply> {
-    let resolve = |selector: &crate::commands::data::Selector| {
-        select(worlds, world, roster, sender, origin, selector)
-    };
     let one = |selector: &crate::commands::data::Selector| {
-        resolve(selector)
+        resolve(selector, false)
             .into_iter()
             .next()
             .ok_or_else(missing_entity)
@@ -197,7 +196,7 @@ fn dispatch(
         Input::Waypoint(edit) => Operation::Waypoint(edit.clone()),
         Input::Spectate(target) => {
             let target = target.as_ref().map(one).transpose()?;
-            if !request.explicit && sender.is_none() {
+            if !request.explicit && local.is_none() {
                 return Err(argument_error(
                     "permissions.requires.player",
                     vec![],
@@ -238,7 +237,7 @@ fn dispatch(
             )))
         }
         Input::Swing(swing) => {
-            if !request.explicit && sender.is_none() {
+            if !request.explicit && local.is_none() {
                 return Err(argument_error(
                     "permissions.requires.entity",
                     vec![],
@@ -251,7 +250,10 @@ fn dispatch(
             request.action.turn(rotation).ok_or_else(missing_entity)?,
         )),
     };
-    let targets = resolve(&request.targets);
+    let targets = resolve(
+        &request.targets,
+        matches!(operation, Operation::Spectate(_) | Operation::Post(_)),
+    );
     if targets.is_empty() {
         return Err(
             if matches!(operation, Operation::Spectate(_) | Operation::Post(_)) {
@@ -273,7 +275,7 @@ fn dispatch(
             return Err(failure("Cannot mount entities cross-region"));
         }
         if let Some(name) = &selected.player {
-            if Some(selected.actor.id) == sender {
+            if Some(selected.actor.id) == local {
                 batch.local = Some(Task {
                     selected,
                     operation: operation.clone(),
@@ -342,7 +344,16 @@ pub(in crate::play) fn console(
             "cannot wait for a player command on a tick owner",
         ));
     }
-    let mut batch = match dispatch(worlds, world, roster, None, origin, [0.; 2], request) {
+    let mut batch = match dispatch(
+        worlds,
+        roster,
+        None,
+        |selector, players| {
+            targets::select_in(Some(worlds), world, roster, None, origin, selector, players)
+        },
+        [0.; 2],
+        request,
+    ) {
         Ok(batch) => batch,
         Err(reply) => return reply.console(),
     };
@@ -352,10 +363,11 @@ pub(in crate::play) fn console(
     batch.results.finish().console()
 }
 
-pub(in crate::play::game) fn player(
+pub(in crate::play::game::command) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
-    request: ViewRequest,
+    source: &execute::Source,
+    mut request: ViewRequest,
 ) -> io::Result<()> {
     let Some(worlds) = session.worlds else {
         return session.command_reply(missing_entity());
@@ -363,13 +375,15 @@ pub(in crate::play::game) fn player(
     if session.command_replies.len() >= CAPACITY {
         return session.command_reply(failure("Too many pending player commands"));
     }
+    if let Input::Location(origin, Some(_)) = &mut request.action {
+        *origin = source.anchored(session);
+    }
     let mut batch = match dispatch(
         worlds,
-        session.world,
         &session.slot.roster,
         Some(session.slot.id),
-        player.pose.pos,
-        player.pose.rotation,
+        |selector, players| source.select_arg(session, selector, players),
+        source.rotation,
         request,
     ) {
         Ok(batch) => batch,

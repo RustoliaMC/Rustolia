@@ -1824,6 +1824,7 @@ impl LocalServer {
         world.time = Some(time.clone());
         let directory = directory.as_ref().canonicalize()?;
         let mut roster = Roster::start(&world, &settings)?;
+        roster.verified |= settings.effective_online_mode;
         roster.admission = admission.clone();
         let caps = settings
             .config_root
@@ -1965,6 +1966,7 @@ impl LocalServer {
                 .unwrap_or(&directory)
                 .join("usercache.json"),
         );
+        let _ = roster.command_profiles.set(commands.clone());
         let command_runtime = commands.clone();
         let game_connections = GameConnections::default();
         let active = game_connections.clone();

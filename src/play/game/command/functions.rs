@@ -1,33 +1,33 @@
 use crate::command_args::{Reader, SyntaxError};
 use crate::command_exec::{
     core::CommandResultCallback,
-    execution::{ExecutionContext, QueueOutcome, TraceCallbacks},
-    functions::FunctionCompiler,
+    execution::{CommandQueueEntry, ExecutionContext, TraceCallbacks},
+    functions::{FunctionCompiler, InstantiatedFunction},
     tasks::{ContextChain, Executable, ExecutionSource},
 };
 use crate::commands::{
     FunctionArguments, FunctionCall,
-    vanilla::{Return, parse_return, parse_schedule},
+    vanilla::{Return, Schedule},
 };
 use crate::nbt::Compound;
 use crate::packs::ResourceId;
-use crate::server_services::functions::{ServerFunctionLibrary, ServerFunctionManager};
+use crate::server_services::functions::ServerFunctionLibrary;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io,
+    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
 
-const MAX_DEPTH: usize = 32;
-const COMMAND_LIMIT: usize = 10_000;
+const MAX_REWARD_REENTRIES: usize = 32;
 
 #[derive(Clone, Default)]
 pub(in crate::play) struct Source {
     callback: CommandResultCallback,
-    lines: Arc<Mutex<Vec<Arc<str>>>>,
+    line: Arc<Mutex<Option<Arc<str>>>>,
 }
 
 impl ExecutionSource for Source {
@@ -66,7 +66,7 @@ impl FunctionCompiler<Source> for Compiler {
         Ok(Some(ContextChain::new(
             Vec::new(),
             Executable::Command(Arc::new(move |source: &Source| {
-                source.lines.lock().unwrap().push(line.clone());
+                *source.line.lock().unwrap() = Some(line.clone());
                 Ok(1)
             })),
         )))
@@ -154,22 +154,21 @@ impl Library {
     }
 }
 
-pub(in crate::play) type Manager = ServerFunctionManager<Source>;
+type Script = Arc<InstantiatedFunction<Source>>;
 
-#[derive(Default)]
 pub(in crate::play) struct Batches {
-    lines: Vec<Vec<Arc<str>>>,
+    scripts: Vec<Script>,
     worker: Option<Library>,
 }
 
-pub(in crate::play) fn lines(
+pub(in crate::play) fn instantiate(
     library: &Library,
     call: FunctionCall,
     worlds: Option<&crate::play::dimensions::Worlds>,
     budget: &Run,
 ) -> io::Result<Batches> {
-    if budget.depth >= MAX_DEPTH || budget.remaining == 0 || budget.cancelled() {
-        return Err(io::Error::other("Function execution limit reached"));
+    if budget.exhausted() || budget.cancelled() {
+        return Err(limit());
     }
     let id = call.id.to_string().parse()?;
     let functions = if call.tag {
@@ -197,33 +196,31 @@ pub(in crate::play) fn lines(
             Some(value)
         }
     };
-    let mut remaining = budget.remaining;
-    let mut batches = Vec::new();
-    for function in functions {
-        let source = Source::default();
-        if remaining == 0 {
-            return Err(io::Error::other("Function execution limit reached"));
-        }
-        let mut context = ExecutionContext::new(remaining as i32 + 2, 1);
-        let outcome = Manager::execute_with_arguments(
-            function,
-            &Compiler,
-            source.clone(),
-            &mut context,
-            args.as_ref(),
-        )
+    let scripts = functions
+        .iter()
+        .map(|function| function.instantiate(args.as_ref(), &Compiler))
+        .collect::<Result<_, _>>()
         .map_err(|error| io::Error::other(error.to_string()))?;
-        if !matches!(outcome, QueueOutcome::Complete) {
-            return Err(io::Error::other("Function execution limit reached"));
-        }
-        let lines = std::mem::take(&mut *source.lines.lock().unwrap());
-        remaining = remaining.saturating_sub(lines.len());
-        batches.push(lines);
-    }
     Ok(Batches {
-        lines: batches,
+        scripts,
         worker: library.worker.as_ref().map(|_| library.clone()),
     })
+}
+
+fn command_line(script: &Script, index: usize) -> io::Result<Arc<str>> {
+    let source = Source::default();
+    let mut context = ExecutionContext::new(2, 1);
+    context.queue_next(CommandQueueEntry {
+        frame: context.top_frame(CommandResultCallback::EMPTY),
+        action: script.entries()[index].bind(source.clone()),
+    });
+    context.run_command_queue();
+    source
+        .line
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or_else(|| io::Error::other("Missing function command"))
 }
 
 fn storage_path(mut value: Compound, path: &str) -> io::Result<Compound> {
@@ -238,37 +235,61 @@ fn storage_path(mut value: Compound, path: &str) -> io::Result<Compound> {
 }
 
 thread_local! {
-    static FUNCTION_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static ACTIVE_BUDGET: RefCell<Option<Rc<Budget>>> = const { RefCell::new(None) };
+    static REWARD_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-// Commands can award advancements synchronously. Those reward functions get
-// their own command quota, but still share the enclosing call's stack limit.
-struct FunctionDepth;
+// Advancement rewards can reenter the player adapter synchronously. Native
+// function calls and execute branches use the queue and never use this guard.
+pub(super) struct RewardDepth;
 
-impl FunctionDepth {
-    fn enter() -> io::Result<Self> {
-        FUNCTION_DEPTH.with(|depth| {
-            if depth.get() < MAX_DEPTH {
-                depth.set(depth.get() + 1);
-                Ok(Self)
-            } else {
-                Err(io::Error::other("Function recursion limit reached"))
+impl RewardDepth {
+    pub(super) fn enter() -> io::Result<Self> {
+        REWARD_DEPTH.with(|depth| {
+            if depth.get() == MAX_REWARD_REENTRIES {
+                return Err(io::Error::other(
+                    "Advancement reward recursion limit reached",
+                ));
             }
+            depth.set(depth.get() + 1);
+            Ok(Self)
         })
     }
 }
 
-impl Drop for FunctionDepth {
+impl Drop for RewardDepth {
     fn drop(&mut self) {
-        FUNCTION_DEPTH.with(|depth| depth.set(depth.get() - 1));
+        REWARD_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+pub(super) struct BudgetScope(Option<Rc<Budget>>);
+
+impl Drop for BudgetScope {
+    fn drop(&mut self) {
+        ACTIVE_BUDGET.with(|active| active.replace(self.0.take()));
+    }
+}
+
+struct Budget {
+    remaining: Cell<usize>,
+    fork_limit: usize,
+}
+
+impl Budget {
+    fn new(rules: crate::gamerules::GameRules) -> Self {
+        Self {
+            remaining: Cell::new(rules.max_command_sequence_length.max(1) as usize),
+            fork_limit: rules.max_command_forks.max(0) as usize,
+        }
     }
 }
 
 pub(in crate::play) struct Run {
     depth: usize,
-    remaining: usize,
+    budget: Option<Rc<Budget>>,
     stop: Option<Arc<AtomicBool>>,
-    pub(super) result: Option<i32>,
+    pub(in crate::play) result: Option<i32>,
     worker: Option<Library>,
 }
 
@@ -276,7 +297,7 @@ impl Default for Run {
     fn default() -> Self {
         Self {
             depth: 0,
-            remaining: COMMAND_LIMIT,
+            budget: None,
             stop: None,
             result: None,
             worker: None,
@@ -292,128 +313,274 @@ impl Run {
         }
     }
 
+    pub(in crate::play) fn initialize(&mut self, rules: crate::gamerules::GameRules) {
+        self.budget
+            .get_or_insert_with(|| Rc::new(Budget::new(rules)));
+    }
+
+    pub(super) fn scope(&mut self, rules: crate::gamerules::GameRules) -> BudgetScope {
+        ACTIVE_BUDGET.with(|active| {
+            if let Some(budget) = active.borrow().as_ref() {
+                self.budget = Some(budget.clone());
+            }
+            self.initialize(rules);
+            BudgetScope(active.replace(self.budget.clone()))
+        })
+    }
+
     fn cancelled(&self) -> bool {
         self.stop
             .as_ref()
             .is_some_and(|stop| stop.load(Ordering::Acquire))
     }
 
+    pub(in crate::play) fn cost(&self) -> io::Result<()> {
+        let budget = self.budget.as_ref().expect("command budget initialized");
+        if self.cancelled() {
+            return Err(limit());
+        }
+        budget
+            .remaining
+            .set(budget.remaining.get().checked_sub(1).ok_or_else(limit)?);
+        Ok(())
+    }
+
+    pub(super) fn exhausted(&self) -> bool {
+        self.budget
+            .as_ref()
+            .is_some_and(|budget| budget.remaining.get() == 0)
+    }
+
+    pub(in crate::play) fn fork_limit(&self) -> usize {
+        self.budget
+            .as_ref()
+            .expect("command budget initialized")
+            .fork_limit
+    }
+
     pub(in crate::play) fn is_nested(&self) -> bool {
         self.depth != 0
     }
 
-    pub(super) fn return_command(
+    pub(in crate::play) fn schedule_worker(&mut self, request: Schedule) -> Option<super::team::Reply> {
+        let library = self.worker.as_ref()?;
+        let reply = library.worker.as_ref()?.schedule(library, request);
+        self.result = (!reply.failed).then_some(reply.value);
+        Some(reply)
+    }
+
+    pub(in crate::play) fn with_frames<T>(
         &mut self,
-        mut action: Return,
-        command: &mut impl FnMut(&str, &mut Self) -> io::Result<()>,
-    ) -> io::Result<()> {
-        loop {
-            self.result = match action {
-                Return::Value(value) => Some(value),
-                Return::Fail => None,
-                Return::Run(input) => {
-                    if let Some(tail) = return_tail(&input) {
-                        action = parse_return(tail).map_err(io::Error::other)?;
+        f: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let depth = self.depth;
+        let worker = self.worker.clone();
+        let result = f(self);
+        self.depth = depth;
+        self.worker = worker;
+        if result.is_err() {
+            self.result = None;
+        }
+        result
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct CommandLimit;
+
+impl std::fmt::Display for CommandLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Command execution limit reached")
+    }
+}
+
+impl std::error::Error for CommandLimit {}
+
+fn limit() -> io::Error {
+    io::Error::other(CommandLimit)
+}
+
+pub(in crate::play) enum Work<S> {
+    Command(Arc<str>, S),
+    FunctionDone(usize),
+}
+
+/// Continuations retain the next line or branch. Each child executes before
+/// its parent's continuation, and a function return unwinds its own batch.
+pub(in crate::play) struct Queue<S> {
+    steps: Vec<Step<S>>,
+    returning: bool,
+}
+
+enum Step<S> {
+    Command(Arc<str>, S),
+    Function(FunctionFrame<S>),
+    Branch(BranchFrame<S>),
+    Return,
+}
+
+struct FunctionFrame<S> {
+    source: S,
+    batches: std::vec::IntoIter<Script>,
+    current: Option<(Script, usize)>,
+    count: usize,
+    returned: Option<i32>,
+    report: bool,
+    worker: Option<Library>,
+    previous_worker: Option<Library>,
+}
+
+struct BranchFrame<S> {
+    input: Arc<str>,
+    sources: std::vec::IntoIter<S>,
+    forked: bool,
+    started: bool,
+    succeeded: i32,
+}
+
+impl<S: Clone> Queue<S> {
+    pub(crate) fn new() -> Self {
+        Self {
+            steps: Vec::new(),
+            returning: false,
+        }
+    }
+
+    pub(crate) fn did_return(&self) -> bool {
+        self.returning
+    }
+
+    pub(crate) fn command(&mut self, input: Arc<str>, source: S) {
+        self.steps.push(Step::Command(input, source));
+    }
+
+    pub(crate) fn returning(&mut self, action: Return, source: S, run: &mut Run) {
+        match action {
+            Return::Value(value) => {
+                run.result = Some(value);
+                self.returning = true;
+            }
+            Return::Fail => {
+                run.result = None;
+                self.returning = true;
+            }
+            Return::Run(input) => {
+                self.steps.push(Step::Return);
+                self.command(
+                    input.strip_prefix("minecraft:").unwrap_or(&input).into(),
+                    source,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn function(&mut self, batches: Batches, source: S, run: &mut Run) {
+        let previous_worker = run.worker.clone();
+        let report = self.steps.is_empty() || !run.is_nested();
+        run.depth += 1;
+        self.steps.push(Step::Function(FunctionFrame {
+            source,
+            batches: batches.scripts.into_iter(),
+            current: None,
+            count: 0,
+            returned: None,
+            report,
+            worker: batches.worker,
+            previous_worker,
+        }));
+    }
+
+    pub(crate) fn branches(&mut self, input: String, sources: Vec<S>, forked: bool) {
+        self.steps.push(Step::Branch(BranchFrame {
+            input: input.into(),
+            sources: sources.into_iter(),
+            forked,
+            started: false,
+            succeeded: 0,
+        }));
+    }
+
+    pub(crate) fn next(&mut self, run: &mut Run) -> io::Result<Option<Work<S>>> {
+        if run.cancelled() {
+            self.steps.clear();
+            return Ok(None);
+        }
+        while let Some(step) = self.steps.pop() {
+            match step {
+                Step::Command(input, source) => {
+                    if run.exhausted() || run.cancelled() {
+                        return Err(limit());
+                    }
+                    return Ok(Some(Work::Command(input, source)));
+                }
+                Step::Return => self.returning = true,
+                Step::Branch(mut frame) => {
+                    if self.returning {
                         continue;
                     }
-                    self.result = Some(1);
-                    self.invoke(&input, command)?;
-                    self.result
+                    if frame.started && run.result.is_some() {
+                        frame.succeeded = frame.succeeded.saturating_add(1);
+                    }
+                    if let Some(source) = frame.sources.next() {
+                        frame.started = true;
+                        let input = frame.input.clone();
+                        self.steps.push(Step::Branch(frame));
+                        self.command(input, source);
+                    } else if frame.forked || !frame.started {
+                        run.result = (frame.succeeded > 0).then_some(frame.succeeded);
+                    }
                 }
-            };
-            return Ok(());
-        }
-    }
-
-    fn invoke(
-        &mut self,
-        input: &str,
-        command: &mut impl FnMut(&str, &mut Self) -> io::Result<()>,
-    ) -> io::Result<()> {
-        let input = input.strip_prefix("minecraft:").unwrap_or(input);
-        if let Some(args) = input.strip_prefix("schedule ")
-            && let Some(library) = &self.worker
-            && let Some(runtime) = &library.worker
-        {
-            let reply = runtime.schedule(library, parse_schedule(args).map_err(io::Error::other)?);
-            self.result = (!reply.failed).then_some(reply.value);
-            reply.console().map(|_| ())
-        } else {
-            command(input, self)
-        }
-    }
-
-    pub(in crate::play) fn dispatch(
-        &mut self,
-        batches: &Batches,
-        mut command: impl FnMut(&str, &mut Self) -> io::Result<()>,
-    ) -> io::Result<usize> {
-        let _depth = FunctionDepth::enter()?;
-        self.depth += 1;
-        let previous_worker = self.worker.clone();
-        if batches.worker.is_some() {
-            self.worker.clone_from(&batches.worker);
-        }
-        let mut first_error = None;
-        let mut executed = 0;
-        let mut returned = None;
-        'functions: for lines in &batches.lines {
-            for line in lines {
-                if self.cancelled() {
-                    break 'functions;
-                }
-                if self.remaining == 0 {
-                    first_error.get_or_insert_with(|| {
-                        io::Error::other("Function execution limit reached")
-                    });
-                    break 'functions;
-                }
-                self.remaining -= 1;
-                self.result = Some(1);
-                if let Some(tail) = return_tail(line) {
-                    match parse_return(tail) {
-                        Ok(action) => {
-                            match self.return_command(action, &mut command) {
-                                Ok(()) => {
-                                    executed += 1;
-                                    returned = self.result;
-                                }
-                                Err(error) => {
-                                    first_error.get_or_insert(error);
-                                    returned = None;
-                                }
-                            }
-                            break;
-                        }
-                        Err(error) => {
-                            first_error.get_or_insert_with(|| io::Error::other(error));
+                Step::Function(mut frame) => {
+                    if self.returning {
+                        frame.returned = run.result;
+                        frame.current = None;
+                        self.returning = false;
+                    }
+                    if frame.current.is_none()
+                        && let Some(script) = frame.batches.next()
+                    {
+                        run.cost()?;
+                        frame.current = Some((script, 0));
+                        frame.returned = None;
+                        if frame.worker.is_some() {
+                            run.worker.clone_from(&frame.worker);
                         }
                     }
-                } else {
-                    match self.invoke(line, &mut command) {
-                        Ok(()) => executed += 1,
-                        Err(error) => {
-                            first_error.get_or_insert(error);
+                    if let Some((script, index)) = &mut frame.current
+                        && *index < script.entries().len()
+                    {
+                        if run.exhausted() {
+                            return Err(limit());
+                        }
+                        let line = command_line(script, *index)?;
+                        *index += 1;
+                        if *index == script.entries().len() {
+                            frame.current = None;
+                        }
+                        let source = frame.source.clone();
+                        frame.count += 1;
+                        self.steps.push(Step::Function(frame));
+                        self.command(line, source);
+                    } else if frame.batches.len() > 0 {
+                        frame.current = None;
+                        self.steps.push(Step::Function(frame));
+                    } else {
+                        run.depth -= 1;
+                        run.worker = frame.previous_worker;
+                        run.result = frame.returned;
+                        if frame.report {
+                            return Ok(Some(Work::FunctionDone(frame.count)));
                         }
                     }
                 }
             }
         }
-        self.depth -= 1;
-        self.worker = previous_worker;
-        self.result = returned;
-        first_error.map_or(Ok(executed), Err)
+        Ok(None)
     }
 }
 
-fn return_tail(input: &str) -> Option<&str> {
-    let input = input.strip_prefix("minecraft:").unwrap_or(input);
-    let (root, tail) = input.split_once(' ').unwrap_or((input, ""));
-    (root == "return").then_some(tail)
-}
-
 #[test]
-fn datapack_functions_compile_tags_macros_and_bound_recursion() -> io::Result<()> {
+fn datapack_functions_compile_tags_macros_and_schedule() -> io::Result<()> {
     use crate::commands::{FunctionArguments, FunctionCall};
     use crate::data_core::Identifier;
     use crate::datapack::{DataPackOverlay, tests::write_pack};
@@ -450,24 +617,16 @@ fn datapack_functions_compile_tags_macros_and_bound_recursion() -> io::Result<()
         tag,
         arguments,
     };
-    let mut run = Run::default();
-    let loading = lines(
+    let run = Run::default();
+    let loading = instantiate(
         &library,
         call("minecraft:load", true, FunctionArguments::None),
         None,
         &run,
     )?;
-    assert_eq!(
-        loading
-            .lines
-            .iter()
-            .flatten()
-            .map(AsRef::as_ref)
-            .collect::<Vec<_>>(),
-        ["say ready"]
-    );
+    assert_eq!(command_line(&loading.scripts[0], 0)?.as_ref(), "say ready");
     assert!(
-        lines(
+        instantiate(
             &library,
             call(
                 "demo:macro",
@@ -482,7 +641,7 @@ fn datapack_functions_compile_tags_macros_and_bound_recursion() -> io::Result<()
         .to_string()
         .contains("Missing argument")
     );
-    let macro_lines = lines(
+    let macro_lines = instantiate(
         &library,
         call(
             "demo:macro",
@@ -494,164 +653,157 @@ fn datapack_functions_compile_tags_macros_and_bound_recursion() -> io::Result<()
         None,
         &run,
     )?;
-    assert_eq!(macro_lines.lines[0][0].as_ref(), "say hello world x3");
+    assert_eq!(
+        command_line(&macro_lines.scripts[0], 0)?.as_ref(),
+        "say hello world x3"
+    );
 
     let runtime = Arc::new(super::vanilla::Runtime::default());
     let worker_library = library.for_worker(&runtime);
     let mut worker_run = Run::default();
     let id = "demo:reschedule";
-    let worker_commands = lines(
+    let worker_commands = instantiate(
         &worker_library.single_as_tag(id.parse()?),
         call(id, true, FunctionArguments::None),
         None,
         &worker_run,
     )?;
-    worker_run.dispatch(&worker_commands, |_, _| {
-        panic!("schedule should use the worker runtime")
-    })?;
+    worker_run.initialize(crate::gamerules::GameRules::default());
+    let mut queue = Queue::new();
+    queue.function(worker_commands, (), &mut worker_run);
+    let Some(Work::Command(input, ())) = queue.next(&mut worker_run)? else {
+        panic!("expected the scheduled function line");
+    };
+    let args = input.strip_prefix("schedule ").unwrap();
+    let request = crate::commands::vanilla::parse_schedule(args).map_err(io::Error::other)?;
+    worker_run.cost()?;
+    worker_run.schedule_worker(request).unwrap().console()?;
+    assert!(matches!(
+        queue.next(&mut worker_run)?,
+        Some(Work::FunctionDone(1))
+    ));
     assert!(runtime.ready(0).is_empty());
     assert_eq!(runtime.ready(1), [call(id, false, FunctionArguments::None)]);
+    Ok(())
+}
 
-    fn recurse(library: &Library, run: &mut Run) -> io::Result<()> {
-        let commands = lines(
-            library,
-            FunctionCall {
-                id: Identifier::parse("demo:recurse")?,
-                tag: false,
-                arguments: FunctionArguments::None,
-            },
-            None,
-            run,
-        )?;
-        run.dispatch(&commands, |line, run| {
-            assert_eq!(line, "function demo:recurse");
-            recurse(library, run)
-        })?;
-        Ok(())
+#[cfg(test)]
+fn test_batches(entries: &[&str]) -> Batches {
+    Batches {
+        scripts: entries
+            .iter()
+            .map(|text| {
+                crate::command_exec::functions::CommandFunction::from_text(
+                    "demo:test",
+                    &Compiler,
+                    &Source::default(),
+                    text,
+                )
+                .unwrap()
+                .instantiate(None, &Compiler)
+                .unwrap()
+            })
+            .collect(),
+        worker: None,
     }
-    assert!(
-        recurse(&library, &mut run)
-            .unwrap_err()
-            .to_string()
-            .contains("limit")
+}
+
+#[test]
+fn queued_returns_unwind_only_the_current_function() -> io::Result<()> {
+    use crate::commands::vanilla::parse_return;
+    let mut queue = Queue::new();
+    let mut run = Run::default();
+    run.initialize(crate::gamerules::GameRules::default());
+    queue.function(
+        test_batches(&[
+            "function demo:inner\nsay after\nreturn run say result\nsay unreachable",
+            "return fail\nsay unreachable",
+        ]),
+        (),
+        &mut run,
     );
-    assert_eq!(run.remaining, COMMAND_LIMIT - MAX_DEPTH);
-    assert_eq!(run.depth, 0);
-    Ok(())
-}
 
-#[test]
-fn nested_returns_propagate_only_to_the_caller_frame() -> io::Result<()> {
-    let commands = |lines: &[&str]| lines.iter().copied().map(Arc::from).collect::<Vec<_>>();
-    let batch = |lines: &[&[&str]]| Batches {
-        lines: lines.iter().map(|batch| commands(batch)).collect(),
-        ..Batches::default()
-    };
-
-    // `/return <value>` ends only the inner frame: the value reaches the caller
-    // and the outer frame keeps running after the inner call returns.
-    let inner = batch(&[&["return 5", "unreachable"]]);
-    let mut order = Vec::new();
-    let mut observed = None;
-    let mut run = Run::default();
-    run.dispatch(
-        &batch(&[&["function inner", "after_inner"]]),
-        |line, run| {
-            order.push(line.to_owned());
-            if line == "function inner" {
-                run.dispatch(&inner, |_, _| panic!("inner ran after return"))?;
-                observed = run.result;
-            }
-            Ok(())
-        },
-    )?;
-    assert_eq!(order, ["function inner", "after_inner"]);
-    assert_eq!(observed, Some(5));
-
-    // `/return fail` reports success = 0 / value = 0 to the caller.
-    let inner_fail = batch(&[&["return fail", "unreachable"]]);
-    let mut order = Vec::new();
-    let mut observed = None;
-    run.dispatch(
-        &batch(&[&["function inner", "after_inner"]]),
-        |line, run| {
-            order.push(line.to_owned());
-            if line == "function inner" {
-                run.dispatch(&inner_fail, |_, _| panic!("inner ran after fail"))?;
-                observed = run.result;
-            }
-            Ok(())
-        },
-    )?;
-    assert_eq!(order, ["function inner", "after_inner"]);
-    assert_eq!(observed, None);
-
-    // `/return run <cmd>` forwards the command's exact result and success, and
-    // does not abort the outer caller after the inner frame returns.
-    let inner_run = batch(&[&["return run measure", "unreachable"]]);
-    let mut order = Vec::new();
-    let mut observed = None;
-    run.dispatch(
-        &batch(&[&["function inner", "after_inner"]]),
-        |line, run| {
-            order.push(line.to_owned());
-            if line == "function inner" {
-                run.dispatch(&inner_run, |inner_line, run| {
-                    assert_eq!(inner_line, "measure");
-                    run.result = Some(-9);
-                    Ok(())
-                })?;
-                observed = run.result;
-            }
-            Ok(())
-        },
-    )?;
-    assert_eq!(order, ["function inner", "after_inner"]);
-    assert_eq!(observed, Some(-9));
-    Ok(())
-}
-
-#[test]
-fn returns_unwind_only_the_current_function() -> io::Result<()> {
-    let commands = |lines: &[&str]| lines.iter().copied().map(Arc::from).collect::<Vec<_>>();
-    let child = Batches {
-        lines: vec![commands(&["return 31", "unreachable"])],
-        ..Batches::default()
-    };
     let mut seen = Vec::new();
-    let mut run = Run::default();
-    let count = run.dispatch(
-        &Batches {
-            lines: vec![
-                commands(&["return run child", "unreachable"]),
-                commands(&["next", "return fail", "unreachable"]),
-            ],
-            ..Batches::default()
-        },
-        |line, run| {
-            seen.push(line.to_owned());
-            if line == "child" {
-                run.dispatch(&child, |_, _| panic!("ran after return"))?;
-                assert_eq!(run.result, Some(31));
+    loop {
+        match queue.next(&mut run)? {
+            Some(Work::Command(input, ())) => {
+                seen.push(input.clone());
+                if input.starts_with("function ") {
+                    queue.function(test_batches(&["return 31\nsay unreachable"]), (), &mut run);
+                } else if let Some(action) = input.strip_prefix("return ") {
+                    queue.returning(
+                        parse_return(action).map_err(io::Error::other)?,
+                        (),
+                        &mut run,
+                    );
+                } else {
+                    if input.as_ref() == "say after" {
+                        assert_eq!(run.result, Some(31));
+                    }
+                    run.cost()?;
+                    run.result = Some(-5);
+                }
             }
-            Ok(())
-        },
-    )?;
-    assert_eq!(seen, ["child", "next"]);
-    assert_eq!(count, 3);
+            Some(Work::FunctionDone(count)) => {
+                assert_eq!(count, 4);
+                break;
+            }
+            None => panic!("missing function completion"),
+        }
+    }
+    assert_eq!(
+        seen.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+        [
+            "function demo:inner",
+            "return 31",
+            "say after",
+            "return run say result",
+            "say result",
+            "return fail",
+        ]
+    );
     assert_eq!(run.result, None);
+    assert!(!run.is_nested());
+    Ok(())
+}
 
-    run.dispatch(
-        &Batches {
-            lines: vec![commands(&["return run get", "unreachable"])],
-            ..Batches::default()
-        },
-        |line, run| {
-            assert_eq!(line, "get");
-            run.result = Some(-5);
-            Ok(())
-        },
-    )?;
-    assert_eq!(run.result, Some(-5));
+#[test]
+fn rule_budget_stops_recursive_queue_without_a_stack_limit() -> io::Result<()> {
+    let mut run = Run::default();
+    run.initialize(crate::gamerules::GameRules {
+        max_command_sequence_length: 11_000,
+        max_command_forks: 0,
+        ..Default::default()
+    });
+    let mut queue = Queue::new();
+    let mut calls = 0;
+    let script = test_batches(&["function demo:recurse"])
+        .scripts
+        .pop()
+        .unwrap();
+    let recursive_call = || Batches {
+        scripts: vec![script.clone()],
+        worker: None,
+    };
+    let result = run.with_frames(|run| {
+        queue.function(recursive_call(), (), run);
+        while let Some(Work::Command(_, ())) = queue.next(run)? {
+            calls += 1;
+            queue.function(recursive_call(), (), run);
+        }
+        Ok(())
+    });
+    assert_eq!(calls, 10_999);
+    assert!(result.unwrap_err().to_string().contains("limit"));
+    assert!(!run.is_nested());
+    assert_eq!(run.fork_limit(), 0);
+
+    let mut run = Run::default();
+    run.initialize(crate::gamerules::GameRules {
+        max_command_sequence_length: 0,
+        ..Default::default()
+    });
+    assert!(run.cost().is_ok());
+    assert!(run.cost().is_err());
     Ok(())
 }

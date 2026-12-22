@@ -1,7 +1,7 @@
 //! LootCommand shares player owner leases, in-flight receipts and menu
 //! settlement with ItemCommands. Its result counts successful stacks, not
 //! holders or individual items.
-use super::super::give::item_description;
+use super::super::{execute, give::item_description};
 use super::*;
 use crate::commands::loot::{Destination, Request as LootRequest, Source as LootSource, Tool};
 use crate::menu::Inventory;
@@ -284,28 +284,73 @@ impl Assignment {
     }
 }
 
-impl Context<'_> {
-    fn roll(
+struct LootContext<'a> {
+    worlds: &'a Worlds,
+    world: &'a World,
+    origin: [f64; 3],
+    spawn: &'a dyn Fn(crate::commands::particle::Point) -> [f64; 3],
+    roster: &'a Roster,
+    time: Option<&'a crate::play::time::Time>,
+    actor: Option<&'a targets::Target>,
+    select: &'a dyn Fn(&crate::commands::data::Selector, bool) -> Vec<targets::Target>,
+    held: &'a dyn Fn(bool) -> io::Result<Stack>,
+}
+
+impl LootContext<'_> {
+    fn holders(&self, target: &Target) -> io::Result<Vec<Holder>> {
+        let holders = match target {
+            Target::Block(pos) => vec![Holder::Block(self.world.dimension(), *pos)],
+            Target::Entity(selector) => (self.select)(selector, false)
+                .into_iter()
+                .map(Holder::Entity)
+                .collect(),
+        };
+        if holders.is_empty() {
+            return Err(invalid("No entity was found"));
+        }
+        Ok(holders)
+    }
+
+    fn datapack(
         &self,
-        source: LootSource,
-        player: Option<&Player>,
-    ) -> io::Result<(Option<String>, Vec<Item>)> {
+        table: &crate::commands::loot::Table,
+        fishing: Option<([i32; 3], Option<&Item>)>,
+    ) -> Option<io::Result<Vec<Item>>> {
+        let crate::commands::loot::Table::Named(id) = table else {
+            return None;
+        };
+        if let Some(time) = self.time {
+            execute::command_loot(
+                self.world,
+                self.roster,
+                time,
+                self.actor,
+                id,
+                self.origin,
+                fishing,
+            )
+        } else if fishing.is_none() {
+            self.world.roll_datapack_loot(id)
+        } else {
+            None
+        }
+    }
+
+    fn player_actor(&self) -> bool {
+        self.actor.is_some_and(|actor| actor.player.is_some())
+    }
+
+    fn roll(&self, source: LootSource) -> io::Result<(Option<String>, Vec<Item>)> {
         let tool = |tool: Tool| -> io::Result<Stack> {
             Ok(match tool {
                 Tool::Empty => None,
                 Tool::Item(stack) => Some(*stack),
-                Tool::Held(offhand) => {
-                    let p = player
-                        .ok_or_else(|| invalid("An entity is required to run this command here"))?;
-                    p.inventory[if offhand { 40 } else { p.selected }].clone()
-                }
+                Tool::Held(offhand) => (self.held)(offhand)?,
             })
         };
         let (key, items) = match source {
             LootSource::Table(key) => {
-                if let crate::commands::loot::Table::Named(id) = &key
-                    && let Some(items) = self.world.roll_datapack_loot(id)
-                {
+                if let Some(items) = self.datapack(&key, None) {
                     return Ok((None, items?));
                 }
                 return Ok((
@@ -318,12 +363,15 @@ impl Context<'_> {
                 ));
             }
             LootSource::Fish(key, pos, hand) => {
-                tool(hand)?;
-                return Ok((None, self.world.roll_named_loot(&key, pos, true)?));
+                let tool = tool(hand)?;
+                let items = self
+                    .datapack(&key, Some((pos, tool.as_ref())))
+                    .unwrap_or_else(|| self.world.roll_named_loot(&key, pos, true));
+                return Ok((None, items?));
             }
             LootSource::Mine(pos, hand) => {
                 self.world
-                    .roll_block_loot(pos, tool(hand)?.as_ref(), player.is_some())?
+                    .roll_block_loot(pos, tool(hand)?.as_ref(), self.player_actor())?
             }
             LootSource::Kill(target) => {
                 let holders = self.holders(&Target::Entity(target))?;
@@ -337,22 +385,22 @@ impl Context<'_> {
                     )));
                 }
                 let level = holder.level(self.worlds)?;
-                let looting = player
-                    .and_then(|p| p.inventory[p.selected].as_ref())
-                    .map_or(0, |s| s.enchantment("minecraft:looting"));
-                level.roll_mob_loot(t.actor, player.is_some(), looting)?
+                let looting = (self.held)(false)
+                    .unwrap_or_default()
+                    .map_or(0, |stack| stack.enchantment("minecraft:looting"));
+                level.roll_mob_loot(t.actor, self.player_actor(), looting)?
             }
         };
         Ok((Some(key), items))
     }
 
-    fn assign(&self, request: LootRequest, player: Option<&Player>) -> io::Result<(Results, Jobs)> {
+    fn assign(&self, request: LootRequest) -> io::Result<(Results, Jobs)> {
         let registry = self
             .world
             .registry
             .as_deref()
             .ok_or_else(|| invalid("Missing item registry"))?;
-        let (table, items) = self.roll(request.source, player)?;
+        let (table, items) = self.roll(request.source)?;
         let mut results = Results {
             table: table.clone(),
             total: 0,
@@ -394,18 +442,10 @@ impl Context<'_> {
         };
         let (holders, action) = match request.destination {
             Destination::Give(selector) => {
-                let players = targets::select(
-                    self.worlds,
-                    self.world,
-                    self.roster,
-                    self.sender,
-                    self.origin,
-                    &selector.0,
-                )
-                .into_iter()
-                .filter(|p| p.player.is_some())
-                .map(Holder::Entity)
-                .collect::<Vec<_>>();
+                let players = (self.select)(&selector.0, true)
+                    .into_iter()
+                    .map(Holder::Entity)
+                    .collect::<Vec<_>>();
                 if players.is_empty() {
                     return Err(invalid("No player was found"));
                 }
@@ -413,10 +453,7 @@ impl Context<'_> {
             }
             Destination::Spawn(point) => {
                 let reply = report(drops.iter().map(Some), table.as_deref(), registry);
-                self.world.spawn_loot(
-                    point.resolve(self.origin, player.map_or([0.; 2], |p| p.pose.rotation)),
-                    drops,
-                )?;
+                self.world.spawn_loot((self.spawn)(point), drops)?;
                 results.track(reply);
                 return Ok((results, jobs));
             }
@@ -468,39 +505,99 @@ impl Context<'_> {
 pub(in crate::play::game::command) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
+    source: &execute::Source,
     request: LootRequest,
 ) -> io::Result<()> {
     let Some(worlds) = session.worlds else {
         return session.command_reply(failure("World unavailable"));
     };
-    let context = Context {
-        worlds,
-        world: session.world,
-        roster: &session.slot.roster,
-        sender: Some(session.slot.id),
-        origin: player.pose.pos,
+    let Some(world) = source.world(session) else {
+        return session.command_reply(failure("World unavailable"));
     };
-    match context.assign(request, Some(player)) {
+    let context = LootContext {
+        worlds,
+        world,
+        origin: source.pos,
+        spawn: &|point| point.resolve(source.anchored(session), source.rotation),
+        roster: &session.slot.roster,
+        time: Some(session.time),
+        actor: source.actor.as_ref(),
+        select: &|selector, players| source.select_arg(session, selector, players),
+        held: &|offhand| held_item(player, session, source, offhand),
+    };
+    match context.assign(request) {
         Ok((results, jobs)) => mailbox::items(player, session, Stage::Loot(results), jobs),
         Err(error) => session.command_reply(failure(error.to_string())),
     }
+}
+
+fn held_item(
+    player: &Player,
+    session: &Session<'_>,
+    source: &execute::Source,
+    offhand: bool,
+) -> io::Result<Stack> {
+    let actor = source.actor.as_ref().ok_or_else(no_actor)?;
+    let hand = usize::from(offhand);
+    if actor.player.is_some() {
+        if actor.actor.id == session.slot.id && actor.actor.uuid == session.slot.profile_id {
+            return Ok(player.inventory[if offhand { 40 } else { player.selected }].clone());
+        }
+        return session
+            .slot
+            .roster
+            .entities_for(actor.dimension)
+            .loot_player(actor.actor.uuid)
+            .filter(|player| player.id == actor.actor.id)
+            .map(|player| player.equipment[hand].clone())
+            .ok_or_else(no_actor);
+    }
+    if actor.actor.kind == "minecraft:armor_stand" {
+        let slots = Arc::new(Slots {
+            name: String::new(),
+            ids: vec![98 + hand as u16],
+        });
+        return Holder::Entity(actor.clone())
+            .read(session.worlds.ok_or_else(no_actor)?, slots)
+            .map(|mut items| items.pop().flatten());
+    }
+    let world = actor
+        .world(session.worlds, session.world)
+        .ok_or_else(no_actor)?;
+    if crate::mobs::Kind::from_id(actor.actor.kind).is_some() {
+        return world.access_living(actor.actor, false, move |mob| Ok(mob.equipped_item(hand)));
+    }
+    Err(no_actor())
+}
+
+fn no_actor() -> io::Error {
+    invalid("An entity is required to run this command here")
 }
 
 pub(in crate::play) fn console(
     worlds: &Worlds,
     world: &World,
     roster: &Roster,
-    origin: [f64; 3],
+    source: crate::command_args::coordinates::CoordinateSource,
     request: LootRequest,
 ) -> io::Result<String> {
-    let context = Context {
+    let origin = source.position;
+    let [pitch, yaw] = source.rotation;
+    let spawn_origin = source.anchor.apply(origin, source.eye_height);
+    let context = LootContext {
         worlds,
         world,
-        roster,
-        sender: None,
         origin,
+        spawn: &|point| point.resolve(spawn_origin, [yaw, pitch]),
+        roster,
+        time: world.time.as_ref(),
+        actor: None,
+        select: &|selector, players| {
+            targets::select_in(Some(worlds), world, roster, None, origin, selector, players)
+        },
+        held: &|_| Err(no_actor()),
     };
-    let (mut results, jobs) = context.assign(request, None)?;
+    let (mut results, jobs) = context.assign(request)?;
     mailbox::console_items(roster, jobs, |r| results.track(r));
     results.finish().console()
 }

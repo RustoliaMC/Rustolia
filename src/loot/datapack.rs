@@ -390,6 +390,80 @@ impl LootTables {
         Ok(Some(Condition::reference(id, &mut evaluation)))
     }
 
+    pub(crate) fn item_components(registry: &RegistrySnapshot, item: &str) -> DataComponentMap {
+        let mut components = DataComponentMap::builder();
+        if let Some(meta) = registry
+            .id("minecraft:item", item)
+            .and_then(|id| registry.item_metadata(id))
+        {
+            components.set(
+                "minecraft:max_stack_size",
+                Some(Tag::Int(i32::from(meta.max_stack_size))),
+            );
+            if meta.max_damage > 0 {
+                components.set(
+                    "minecraft:max_damage",
+                    Some(Tag::Int(meta.max_damage as i32)),
+                );
+                components.set("minecraft:damage", Some(Tag::Int(0)));
+            }
+        }
+        if let Some(value) = crate::item_behaviors_inventory::Items::by_name(item)
+            .and_then(|item| item.component("enchantable"))
+            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|value| value["value"].as_i64())
+            .and_then(|value| i32::try_from(value).ok())
+        {
+            components.set("minecraft:enchantable", Some(Tag::Int(value)));
+        }
+        components.build().unwrap_or_default()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Loot context parameters are independent"
+    )]
+    pub(crate) fn roll_command_datapack(
+        &self,
+        table: &str,
+        world: &dyn LootWorld,
+        registry: &RegistrySnapshot,
+        random: &mut impl RandomSource,
+        origin: Position,
+        actor: Option<&dyn crate::predicates::entity::EntityView>,
+        tool: Option<ItemView<'_>>,
+    ) -> Option<io::Result<Vec<Item>>> {
+        if let Some(active) = self.live.as_ref().and_then(|table| table.get()) {
+            return active
+                .roll_command_datapack(table, world, registry, random, origin, actor, tool);
+        }
+        let tables = self.datapacks.as_ref()?.as_ref();
+        if !tables.has_table(table) {
+            return None;
+        }
+        if !tables.data.tables.contains_key(table) {
+            return Some(Ok(Vec::new()));
+        }
+        let mut params = LootParams::builder(world, &tables.data).with(LootParam::Origin(origin));
+        if let Some(actor) = actor {
+            params = params.with(LootParam::Entity(
+                crate::triggers::loot::EntityTarget::This,
+                actor,
+            ));
+        }
+        let set = if let Some(tool) = tool {
+            params = params.with(LootParam::Tool(tool));
+            Sets::FISHING
+        } else {
+            Sets::CHEST
+        };
+        Some(
+            params
+                .build(set)
+                .and_then(|params| generate_items(table, &params, registry, random)),
+        )
+    }
+
     pub fn roll_datapack(
         &self,
         table: &str,
@@ -574,33 +648,7 @@ impl LootWorld for Context<'_> {
     }
 
     fn item_components(&self, item: &str) -> DataComponentMap {
-        let mut components = DataComponentMap::builder();
-        if let Some(meta) = self
-            .registry
-            .id("minecraft:item", item)
-            .and_then(|id| self.registry.item_metadata(id))
-        {
-            components.set(
-                "minecraft:max_stack_size",
-                Some(Tag::Int(i32::from(meta.max_stack_size))),
-            );
-            if meta.max_damage > 0 {
-                components.set(
-                    "minecraft:max_damage",
-                    Some(Tag::Int(meta.max_damage as i32)),
-                );
-                components.set("minecraft:damage", Some(Tag::Int(0)));
-            }
-        }
-        if let Some(value) = crate::item_behaviors_inventory::Items::by_name(item)
-            .and_then(|item| item.component("enchantable"))
-            .and_then(|json| serde_json::from_str::<Value>(json).ok())
-            .and_then(|value| value["value"].as_i64())
-            .and_then(|value| i32::try_from(value).ok())
-        {
-            components.set("minecraft:enchantable", Some(Tag::Int(value)));
-        }
-        components.build().unwrap_or_default()
+        LootTables::item_components(self.registry, item)
     }
 
     fn smelt(&self, item: &LootStack) -> Option<LootStack> {

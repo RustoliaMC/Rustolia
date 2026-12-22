@@ -134,10 +134,7 @@ enum ResultTarget {
 
 fn select(
     worlds: &Worlds,
-    world: &World,
-    roster: &Roster,
-    sender: Option<i32>,
-    origin: [f64; 3],
+    resolve: impl FnOnce(&crate::commands::data::Selector) -> Vec<targets::Target>,
     request: Request,
 ) -> ResultTarget {
     let Request {
@@ -145,7 +142,7 @@ fn select(
         key,
         action,
     } = request;
-    let mut list = targets::select(worlds, world, roster, sender, origin, &target);
+    let mut list = resolve(&target);
     if list.len() != 1 {
         return ResultTarget::Completed(mailbox::missing_entity());
     }
@@ -202,6 +199,7 @@ fn select(
 pub(super) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
+    source: &super::execute::Source,
     request: Request,
 ) -> io::Result<()> {
     let Some(worlds) = session.worlds else {
@@ -209,10 +207,7 @@ pub(super) fn player(
     };
     match select(
         worlds,
-        session.world,
-        &session.slot.roster,
-        Some(session.slot.id),
-        player.pose.pos,
+        |selector| source.select_arg(session, selector, false),
         request,
     ) {
         ResultTarget::Player(name, action) => player.target_command(session, &name, action),
@@ -227,7 +222,11 @@ pub(in crate::play) fn console(
     origin: [f64; 3],
     request: Request,
 ) -> io::Result<String> {
-    match select(worlds, world, roster, None, origin, request) {
+    match select(
+        worlds,
+        |selector| targets::select(worlds, world, roster, None, origin, selector),
+        request,
+    ) {
         ResultTarget::Player(name, action) => mailbox::console(world, roster, &name, action),
         ResultTarget::Completed(reply) => reply.console(),
     }

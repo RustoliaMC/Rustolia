@@ -2,6 +2,8 @@
 //! never transfer the source player's permissions to a named player.
 mod predicate;
 
+pub(super) use predicate::command_loot;
+
 use super::{Player, PlayerLocation, Roster, Session, World, allowed, mailbox, targets, team};
 use crate::commands::execute::{
     Anchor, Condition, Facing, ItemsTarget, ItemsTest, Relation, Score, ScoreCheck, Teleport,
@@ -63,6 +65,10 @@ pub(in crate::play) fn resolve_rotated(
                 | Command::TeleportTargets(_)
                 | Command::Item(_)
                 | Command::Loot(_)
+                | Command::Function(_)
+                | Command::Return(_)
+                | Command::Execute(_)
+                | Command::Schedule(_)
         )
     {
         let registry = world
@@ -340,9 +346,6 @@ fn resolve_source(
 
 use std::io;
 
-pub(super) const MAX_FORKS: usize = 256;
-pub(super) const MAX_WORK: usize = MAX_FORKS * 64;
-
 #[derive(Clone)]
 pub(super) struct Source {
     pub level: BuiltinDimension,
@@ -411,7 +414,7 @@ impl Source {
             .map_or(0., |actor| eye_height(session, actor))
     }
 
-    fn anchored(&self, session: &Session<'_>) -> [f64; 3] {
+    pub(super) fn anchored(&self, session: &Session<'_>) -> [f64; 3] {
         let mut pos = self.pos;
         pos[1] += self.eye_offset(session);
         pos
@@ -886,14 +889,23 @@ pub(super) fn sources(
     session: &Session<'_>,
     source: Source,
     contexts: &[Context],
-    budget: &mut usize,
+    run: &mut super::functions::Run,
+    terminal_test: bool,
 ) -> Result<Vec<Source>, Reply> {
     let limit = || team::failure("Execute fork limit exceeded");
     let mut current = vec![source];
-    for context in contexts {
+    for (index, context) in contexts.iter().enumerate() {
+        let predicate = terminal_test && index + 1 == contexts.len();
+        if !predicate {
+            run.cost()
+                .map_err(|error| team::failure(error.to_string()))?;
+        }
         let mut next = Vec::new();
         for mut source in current {
-            *budget = budget.checked_sub(1).ok_or_else(limit)?;
+            if predicate {
+                run.cost()
+                    .map_err(|error| team::failure(error.to_string()))?;
+            }
             let forks = match context {
                 Context::As(raw)
                 | Context::At(raw)
@@ -911,7 +923,7 @@ pub(super) fn sources(
                 _ => None,
             };
             if let Some(forks) = forks {
-                if next.len() + forks.len() > MAX_FORKS {
+                if next.len() + forks.len() >= run.fork_limit() {
                     return Err(limit());
                 }
                 for target in forks {
@@ -991,10 +1003,16 @@ pub(super) fn sources(
                 }
                 Context::Check { unless, condition } => {
                     if source.check(session, condition)? == *unless {
+                        if !predicate && next.len() >= run.fork_limit() {
+                            return Err(limit());
+                        }
                         continue;
                     }
                 }
                 _ => unreachable!(),
+            }
+            if !predicate && next.len() + 1 >= run.fork_limit() {
+                return Err(limit());
             }
             next.push(source);
         }
@@ -1245,7 +1263,7 @@ pub(super) fn bind_actor(
     source: &Source,
     session: &Session<'_>,
 ) -> Result<Command, Reply> {
-    use crate::commands::{ScoreboardCommand, TeamCommand, data::Accessor, item, loot, view};
+    use crate::commands::{ScoreboardCommand, TeamCommand, item};
     if source.id() == Some(session.slot.id) {
         return Ok(command);
     }
@@ -1286,36 +1304,11 @@ pub(super) fn bind_actor(
         Ok(())
     };
     match &mut command {
-        Command::Attribute(request) => entity(&mut request.target)?,
         Command::EntityTag(request) => entity(&mut request.targets)?,
-        Command::Data(request) => {
-            if let Accessor::Entity(selector) = &mut request.target {
-                entity(selector)?;
-            }
-        }
-        Command::View(request) => {
-            entity(&mut request.targets)?;
-            match &mut request.action {
-                view::Action::Ride(Some(selector))
-                | view::Action::Facing(selector, _)
-                | view::Action::Spectate(Some(selector)) => entity(selector)?,
-                _ => {}
-            }
-        }
         Command::Item(request) => {
             block_or_entity(&mut request.target)?;
             if let item::Source::From(target, ..) = &mut request.source {
                 block_or_entity(target)?;
-            }
-        }
-        Command::Loot(request) => {
-            if let loot::Source::Kill(selector) = &mut request.source {
-                entity(selector)?;
-            }
-            match &mut request.destination {
-                loot::Destination::Replace(target, ..) => block_or_entity(target)?,
-                loot::Destination::Give(target) => entity(&mut target.0)?,
-                _ => {}
             }
         }
         Command::GameModeTargets(_, target) => entity(&mut target.0)?,

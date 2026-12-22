@@ -213,11 +213,11 @@ impl Operators {
         name: &str,
         grant: bool,
         verified: bool,
-        online: Option<Uuid>,
+        resolved: Option<Uuid>,
     ) -> io::Result<Option<String>> {
         let _writer = self.writer.lock().unwrap();
         let current = self.table.read().unwrap().clone();
-        let id = match online {
+        let id = match resolved {
             Some(id) => id,
             None if !grant => match current.named(name)? {
                 Some(id) => id,
@@ -226,7 +226,7 @@ impl Operators {
             None if verified => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "grant requires a verified player currently online",
+                    "No verified profile was found for that name",
                 ));
             }
             None => crate::protocol::Profile::offline(name)?.id,
@@ -281,8 +281,8 @@ impl LocalServer {
         self.roster.operators.clone()
     }
 
-    /// Host-only operation. Online mode grants only an authenticated login's
-    /// UUID. A stored name may be used to revoke an offline operator.
+    /// Host-only operation. Grants use the resolved administrative profile.
+    /// A stored name may be used to revoke an offline operator.
     /// Returns the profile name on change, None on a duplicate request.
     pub fn set_operator(&self, name: &str, grant: bool) -> io::Result<Option<String>> {
         let ops = self
@@ -290,15 +290,23 @@ impl LocalServer {
             .operators
             .as_ref()
             .ok_or_else(|| invalid("operator management requires a configured server"))?;
-        let online = self
-            .players()
-            .into_iter()
-            .find(|p| p.name.eq_ignore_ascii_case(name));
+        let profile = if grant {
+            Some(self.roster.administrative_profile(name, None)?)
+        } else if self.roster.verified {
+            self.roster.administrative_profile(name, None).ok()
+        } else {
+            self.roster
+                .online_identity(name, None)?
+                .map(|p| crate::protocol::Profile {
+                    id: p.uuid,
+                    name: p.name,
+                })
+        };
         let changed = ops.update(
-            online.as_ref().map_or(name, |p| &p.name),
+            profile.as_ref().map_or(name, |p| &p.name),
             grant,
             self.roster.verified,
-            online.as_ref().map(|p| p.uuid),
+            profile.as_ref().map(|p| p.id),
         )?;
         if !grant && changed.is_some() {
             self.kick_unlisted_players()?;

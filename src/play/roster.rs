@@ -456,6 +456,7 @@ pub(super) struct Roster {
     pub admission: Option<Arc<Admission>>,
     pub(super) extra_events: admission::ExtraEvents,
     pub verified: bool,
+    pub(super) command_profiles: Arc<std::sync::OnceLock<Arc<game::command::vanilla::Runtime>>>,
     controls: Option<PlayerControls>,
     pub(super) player_notice_events: Option<PlayerNoticeEvents>,
     pub(super) entity_notice_events: Option<EntityNoticeEvents>,
@@ -481,6 +482,7 @@ impl Default for Roster {
             admission: None,
             extra_events: Default::default(),
             verified: false,
+            command_profiles: Default::default(),
             controls: None,
             player_notice_events: None,
             entity_notice_events: None,
@@ -2218,6 +2220,28 @@ impl Roster {
             p.pose?.0.rotation,
             p.scoreboard_tags.clone(),
         ))
+    }
+
+    pub(super) fn on_command_player<T: Send + 'static>(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+        op: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<Option<T>> {
+        let (entity, live) = {
+            let peers = self.peers.lock().unwrap();
+            let Some(peer) = peers
+                .get(&id)
+                .filter(|p| p.profile.id == uuid && !p.quitting)
+            else {
+                return Ok(None);
+            };
+            (peer.entity.clone(), peer.live.upgrade())
+        };
+        let (Some(live), Some(chunk)) = (live, entity.attached_chunk()) else {
+            return Ok(None);
+        };
+        Slot::on_region(&live, chunk, move || entity.while_attached(chunk, op))
     }
 
     pub(super) fn command_tags<R: Send + 'static>(

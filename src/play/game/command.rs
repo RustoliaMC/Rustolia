@@ -66,19 +66,6 @@ pub(in crate::play) fn give_limit_error(
     ))
 }
 
-/// Console execution of `/return`, sharing the function runner's result rules.
-pub(in crate::play) fn console_return(
-    action: crate::commands::vanilla::Return,
-    run: &mut functions::Run,
-    command: &mut impl FnMut(&str, &mut functions::Run) -> io::Result<()>,
-) -> io::Result<String> {
-    run.return_command(action, command)?;
-    Ok(match run.result {
-        Some(value) => format!("Returned {value}"),
-        None => "Returned failure".into(),
-    })
-}
-
 /// Server-scoped vanilla commands the console cannot service directly. Each
 /// reports why instead of reaching the player-only command runtime.
 pub(in crate::play) fn console_server_command(command: Command) -> io::Result<String> {
@@ -761,6 +748,12 @@ impl Session<'_> {
     }
 }
 
+fn function_commands(world: &World, session: &Session<'_>) -> CommandSet {
+    for_mounts(available(world, Some(2), false), session.worlds)
+        .without(CommandKind::DataPack)
+        .without(CommandKind::Reload)
+}
+
 impl Player {
     pub(super) fn change_mode(
         &mut self,
@@ -933,13 +926,32 @@ impl Player {
         call: crate::commands::FunctionCall,
         run: &mut functions::Run,
     ) -> io::Result<usize> {
-        let library = session.world.function_library();
-        let lines = functions::lines(&library, call, session.worlds, run)?;
-        let commands = for_mounts(available(session.world, Some(2), false), session.worlds)
-            .without(CommandKind::DataPack)
-            .without(CommandKind::Reload);
-        run.dispatch(&lines, |line, run| {
-            self.execute_native_command(session, line, commands, run)
+        let _depth = functions::RewardDepth::enter()?;
+        let source = execute::Source::player(self, session);
+        self.run_datapack_at(session, call, run, &source)
+    }
+
+    fn run_datapack_at(
+        &mut self,
+        session: &mut Session<'_>,
+        call: crate::commands::FunctionCall,
+        run: &mut functions::Run,
+        source: &execute::Source,
+    ) -> io::Result<usize> {
+        let world = source
+            .world(session)
+            .ok_or_else(|| io::Error::other("Command dimension is not mounted"))?;
+        let _scope = run.scope(world.time.as_ref().unwrap_or(session.level_time).rules());
+        run.with_frames(|run| {
+            let lines =
+                functions::instantiate(&world.function_library(), call, session.worlds, run)?;
+            let mut queue = functions::Queue::new();
+            queue.function(
+                lines,
+                (source.clone(), function_commands(world, session)),
+                run,
+            );
+            self.drain_native(session, run, &mut queue, false)
         })
     }
 
@@ -951,8 +963,45 @@ impl Player {
         run: &mut functions::Run,
     ) -> io::Result<()> {
         let source = execute::Source::player(self, session);
-        let mut budget = execute::MAX_WORK;
-        self.execute_native_at(session, input, commands, run, &source, &mut budget)
+        let _scope = run.scope(session.level_time.rules());
+        let mut queue = functions::Queue::new();
+        queue.command(input.into(), (source, commands));
+        match run.with_frames(|run| self.drain_native(session, run, &mut queue, true)) {
+            Ok(_) => Ok(()),
+            Err(error)
+                if error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<functions::CommandLimit>()) =>
+            {
+                session.command_reply(team::failure(error.to_string()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn drain_native(
+        &mut self,
+        session: &mut Session<'_>,
+        run: &mut functions::Run,
+        queue: &mut functions::Queue<(execute::Source, CommandSet)>,
+        feedback: bool,
+    ) -> io::Result<usize> {
+        let mut count = 0;
+        while let Some(work) = queue.next(run)? {
+            match work {
+                functions::Work::Command(input, (source, commands)) => {
+                    self.execute_native_at(session, &input, commands, run, &source, queue)?;
+                }
+                functions::Work::FunctionDone(executed) => {
+                    count = executed;
+                    if feedback {
+                        session.message(&format!("Executed {count} function commands"))?;
+                    }
+                }
+            }
+        }
+        session.command_result = run.result;
+        Ok(count)
     }
 
     fn execute_native_at(
@@ -962,7 +1011,7 @@ impl Player {
         commands: CommandSet,
         run: &mut functions::Run,
         source: &execute::Source,
-        budget: &mut usize,
+        queue: &mut functions::Queue<(execute::Source, CommandSet)>,
     ) -> io::Result<()> {
         session.command_result = Some(1);
         let coordinates = source.coordinates(session);
@@ -1001,11 +1050,19 @@ impl Player {
                 "Selector not allowed".into(),
             ));
         }
-        let keeps_result = matches!(command, Command::Return(_) | Command::Function(_));
-        let result = self.dispatch_native_command(session, command, commands, run, source, budget);
+        let deferred = matches!(
+            command,
+            Command::Return(_)
+                | Command::Function(_)
+                | Command::Execute(crate::commands::execute::Execute {
+                    run: crate::commands::execute::Run::Command { .. },
+                    ..
+                })
+        );
+        let result = self.dispatch_native_command(session, command, commands, run, source, queue);
         if result.is_err() {
             run.result = None;
-        } else if !keeps_result {
+        } else if !deferred {
             run.result = session.command_result;
         }
         result
@@ -1018,7 +1075,7 @@ impl Player {
         commands: CommandSet,
         run: &mut functions::Run,
         source: &execute::Source,
-        budget: &mut usize,
+        queue: &mut functions::Queue<(execute::Source, CommandSet)>,
     ) -> io::Result<()> {
         let Some(world) = source.world(session) else {
             return session.command_reply(team::failure("Command dimension is not mounted"));
@@ -1027,17 +1084,24 @@ impl Player {
             Ok(command) => command,
             Err(reply) => return session.command_reply(reply),
         };
+        if !matches!(
+            command,
+            Command::Return(_) | Command::Function(_) | Command::Execute(_)
+        ) {
+            run.cost()?;
+        }
         match command {
-            Command::Return(action) => run.return_command(action, &mut |input, run| {
-                self.execute_native_at(session, input, commands, run, source, budget)
-            }),
+            Command::Return(action) => {
+                queue.returning(action, (source.clone(), commands), run);
+                Ok(())
+            }
             command @ (Command::Stop
             | Command::Schedule(_)
             | Command::Dialog(_)
             | Command::FetchProfile(_)
             | Command::Debug(_)
             | Command::Perf(_)
-            | Command::Test(_)) => self.vanilla_command(session, command, commands, run),
+            | Command::Test(_)) => self.vanilla_command(session, command, source, run),
             Command::Version => {
                 for reply in server::version() {
                     session.system_message(reply.component)?;
@@ -1050,7 +1114,7 @@ impl Player {
                 session.command_reply(reply)
             }
             Command::SaveAll { flush } => server::save_all(session, flush),
-            Command::Admin(request) => admin::player(session, source.pos, *request),
+            Command::Admin(request) => admin::player(session, source, *request),
             Command::DataPack(request) => {
                 let world = session
                     .worlds
@@ -1064,51 +1128,23 @@ impl Player {
                 session.command_reply(datapack::reload(world))
             }
             Command::Function(call) => {
-                let library = world.function_library();
-                let outcome =
-                    functions::lines(&library, call, session.worlds, run).and_then(|lines| {
-                        let commands = for_mounts(available(world, Some(2), false), session.worlds)
-                            .without(CommandKind::DataPack)
-                            .without(CommandKind::Reload);
-                        run.dispatch(&lines, |line, run| {
-                            self.execute_native_at(session, line, commands, run, source, budget)
-                        })
-                    });
-                if run.is_nested() {
-                    outcome.map(|_| ())
-                } else {
-                    match outcome {
-                        Ok(count) => {
-                            session.message(&format!("Executed {count} function commands"))
-                        }
-                        Err(error) => {
-                            run.result = None;
-                            session.message(&error.to_string())
-                        }
+                match functions::instantiate(&world.function_library(), call, session.worlds, run) {
+                    Ok(lines) => queue.function(
+                        lines,
+                        (source.clone(), function_commands(world, session)),
+                        run,
+                    ),
+                    Err(error) => {
+                        run.result = None;
+                        return session.command_reply(team::failure(error.to_string()));
                     }
                 }
+                Ok(())
             }
-            Command::Data(request) => {
-                use crate::commands::data::Accessor;
-                if (source.level != session.world.dimension() || source.pos != self.pose.pos)
-                    && !matches!(request.target, Accessor::Entity(_))
-                    && !matches!(request.source_accessor(), Some(Accessor::Entity(_)))
-                    && let Some(worlds) = session.worlds
-                {
-                    let reply =
-                        data::console(worlds, world, &session.slot.roster, source.pos, *request)
-                            .map_or_else(
-                                |error| team::failure(error.to_string()),
-                                team::Reply::plain,
-                            );
-                    session.command_reply(reply)
-                } else {
-                    data::player(self, session, *request)
-                }
-            }
-            Command::Loot(request) => item::loot::player(self, session, *request),
+            Command::Data(request) => data::player(self, session, source, *request),
+            Command::Loot(request) => item::loot::player(self, session, source, *request),
             Command::Item(request) => item::player(self, session, *request),
-            Command::Attribute(request) => attribute::player(self, session, *request),
+            Command::Attribute(request) => attribute::player(self, session, source, *request),
             Command::Clone(request) => fill::clone_player(source.level, *request, session),
             Command::Fill(request) => fill::player(source.level, request, session),
             Command::Place(request) => fill::player_place(source.level, request, session),
@@ -1124,37 +1160,31 @@ impl Player {
                             session,
                             source.clone(),
                             &command.contexts,
-                            budget,
+                            run,
+                            false,
                         ) {
                             Ok(sources) => sources,
-                            Err(reply) => return session.command_reply(reply),
-                        };
-                        let mut succeeded = 0;
-                        let mut last = None;
-                        let forked = command.contexts.iter().any(execute::is_fork);
-                        for branch in sources {
-                            let Some(remaining) = budget.checked_sub(1) else {
-                                return session
-                                    .command_reply(team::failure("Execute fork limit exceeded"));
-                            };
-                            *budget = remaining;
-                            self.execute_native_at(
-                                session, &input, commands, run, &branch, budget,
-                            )?;
-                            last = run.result;
-                            if last.is_some() {
-                                succeeded += 1;
+                            Err(reply) => {
+                                run.result = None;
+                                return session.command_reply(reply);
                             }
-                        }
-                        session.command_result = if forked {
-                            (succeeded != 0).then_some(succeeded)
-                        } else {
-                            last
                         };
+                        let forked = command.contexts.iter().any(execute::is_fork);
+                        let sources = sources
+                            .into_iter()
+                            .map(|source| (source, commands))
+                            .collect();
+                        queue.branches(input, sources, forked);
                         Ok(())
                     }
                     Run::Test => {
-                        match execute::sources(session, source.clone(), &command.contexts, budget) {
+                        match execute::sources(
+                            session,
+                            source.clone(),
+                            &command.contexts,
+                            run,
+                            true,
+                        ) {
                             Ok(sources) if !sources.is_empty() => {
                                 let mut reply = team::translated(
                                     "commands.execute.conditional.pass_count",
@@ -1176,6 +1206,7 @@ impl Player {
                         target,
                         destination,
                     } => {
+                        run.cost()?;
                         use crate::commands::execute::{
                             Destination, Position, Teleport, TeleportDestination,
                         };
@@ -1199,54 +1230,57 @@ impl Player {
                             },
                         )
                     }
-                    legacy => match execute::resolve(
-                        world,
-                        &session.slot.roster,
-                        source.name().map(|name| {
-                            (
-                                name,
-                                PlayerLocation {
-                                    pos: source.pos,
-                                    rotation: source.rotation,
-                                },
-                            )
-                        }),
-                        crate::commands::execute::Execute {
-                            run: legacy,
-                            ..command
-                        },
-                    ) {
-                        Ok(execute::Resolved::Redirect(..)) => {
-                            unreachable!("nested commands use the player source")
+                    legacy => {
+                        run.cost()?;
+                        match execute::resolve(
+                            world,
+                            &session.slot.roster,
+                            source.name().map(|name| {
+                                (
+                                    name,
+                                    PlayerLocation {
+                                        pos: source.pos,
+                                        rotation: source.rotation,
+                                    },
+                                )
+                            }),
+                            crate::commands::execute::Execute {
+                                run: legacy,
+                                ..command
+                            },
+                        ) {
+                            Ok(execute::Resolved::Redirect(..)) => {
+                                unreachable!("nested commands use the player source")
+                            }
+                            Ok(execute::Resolved::Teleport(target, action)) => {
+                                self.target_command(session, &target, action)
+                            }
+                            Ok(execute::Resolved::Clone(level, request)) => {
+                                fill::clone_player(level, *request, session)
+                            }
+                            Ok(execute::Resolved::Fill(level, request)) => {
+                                fill::player(level, request, session)
+                            }
+                            Ok(execute::Resolved::FillBiome(level, request)) => {
+                                fill::player_biome(level, request, session)
+                            }
+                            Ok(execute::Resolved::Place(level, request)) => {
+                                fill::player_place(level, request, session)
+                            }
+                            Ok(execute::Resolved::ForceLoad(level, origin, request)) => {
+                                forceload::player(level, origin, request, session)
+                            }
+                            Ok(execute::Resolved::Spawn(level, change)) => {
+                                let Some(world) = session.resolve_world(level.id()) else {
+                                    return session.command_reply(team::failure(
+                                        "Spawn dimension is not mounted",
+                                    ));
+                                };
+                                change.apply(self, world, session)
+                            }
+                            Err(reply) => session.command_reply(reply),
                         }
-                        Ok(execute::Resolved::Teleport(target, action)) => {
-                            self.target_command(session, &target, action)
-                        }
-                        Ok(execute::Resolved::Clone(level, request)) => {
-                            fill::clone_player(level, *request, session)
-                        }
-                        Ok(execute::Resolved::Fill(level, request)) => {
-                            fill::player(level, request, session)
-                        }
-                        Ok(execute::Resolved::FillBiome(level, request)) => {
-                            fill::player_biome(level, request, session)
-                        }
-                        Ok(execute::Resolved::Place(level, request)) => {
-                            fill::player_place(level, request, session)
-                        }
-                        Ok(execute::Resolved::ForceLoad(level, origin, request)) => {
-                            forceload::player(level, origin, request, session)
-                        }
-                        Ok(execute::Resolved::Spawn(level, change)) => {
-                            let Some(world) = session.resolve_world(level.id()) else {
-                                return session.command_reply(team::failure(
-                                    "Spawn dimension is not mounted",
-                                ));
-                            };
-                            change.apply(self, world, session)
-                        }
-                        Err(reply) => session.command_reply(reply),
-                    },
+                    }
                 }
             }
             Command::TeleportTargets(request) => execute::teleport(self, session, source, request),
@@ -1435,7 +1469,7 @@ impl Player {
             Command::BossBar(action) => session.bossbar(action, source),
             Command::Team(action) => session.team(action),
             Command::Scoreboard(action) => session.scoreboard(action, run.is_nested()),
-            Command::Trigger { objective, action } => session.trigger(objective, action),
+            Command::Trigger { objective, action } => session.trigger(source, objective, action),
             Command::Stopwatch(action) => {
                 let reply = session.time.stopwatch(session.world, action)?;
                 if reply.failed() || session.level_time.rules().send_command_feedback {
@@ -1531,7 +1565,7 @@ impl Player {
                 session.command_reply(reply)
             }
             Command::Harm(request) => mailbox::harm::player(self, session, source, *request),
-            Command::View(request) => mailbox::view::player(self, session, *request),
+            Command::View(request) => mailbox::view::player(self, session, source, *request),
             Command::WaypointList => session.command_reply(mailbox::view::list_waypoints(
                 session.world,
                 &session.slot.roster,
@@ -1969,4 +2003,294 @@ fn player_selector_dispatch_filters_before_delivery_and_honors_execute_origin() 
         assert_eq!(point.unwrap().pos, [1, 65, 2]);
     }
     server.shutdown()
+}
+
+#[cfg(test)]
+fn with_command_players(
+    prepare: impl FnOnce(&std::path::Path) -> io::Result<()>,
+    test: impl FnOnce(
+        &crate::play::LocalServer,
+        &mut Player,
+        &mut Session<'_>,
+        &mut Player,
+        &mut Session<'_>,
+    ) -> io::Result<()>,
+) -> io::Result<()> {
+    use crate::play::{LocalServer, PlaySettings, Profile, transport::Transport};
+    use crate::protocol::Connection;
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir()?;
+    prepare(root.path())?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let server = LocalServer::with_settings(root.path(), 0, registry.clone(), settings.clone())?;
+    {
+        let world = &server.world;
+        let login = |name: &str, id: u8, offset: f64| -> io::Result<_> {
+            let profile = Profile {
+                name: name.into(),
+                id: [id; 16],
+                properties: Vec::new(),
+            };
+            let slot = server.roster.reserve(world, &profile)?.unwrap();
+            let mut player = Player {
+                pose: world.spawn(),
+                ..Default::default()
+            };
+            player.pose.pos[0] += offset;
+
+            let mut equipment = crate::play::roster::Equipment::default();
+            if id == 2 {
+                let mut pick = crate::player_data::Item::new("diamond_pickaxe", 1)?;
+                pick.set_enchantment("silk_touch", 1, &registry)?;
+                equipment[0] = Some(pick.clone());
+                player.inventory[player.selected] = Some(pick);
+            }
+            slot.stage(
+                player.pose,
+                equipment,
+                GameMode::Survival,
+                Default::default(),
+            );
+            Ok((slot, player))
+        };
+        let (sender, mut player) = login("Sender", 1, 0.)?;
+        let (alex, mut remote) = login("Alex", 2, 4.)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while server.roster.snapshots().len() < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(server.roster.snapshots().len(), 2);
+
+        let mut connection = Connection::new(Transport::Memory(io::Cursor::default()));
+        let mut remote_connection = Connection::new(Transport::Memory(io::Cursor::default()));
+        let (view, _) = world.watch(player.pose.chunk())?;
+        let (remote_view, _) = world.watch(remote.pose.chunk())?;
+        let mut session = Session::new(
+            &mut connection,
+            &registry,
+            world,
+            &sender,
+            &server.time,
+            &settings,
+            view,
+        );
+        let mut remote_session = Session::new(
+            &mut remote_connection,
+            &registry,
+            world,
+            &alex,
+            &server.time,
+            &settings,
+            remote_view,
+        );
+        let runtime = vanilla::Runtime::default();
+        session.vanilla = Some(&runtime);
+        session.worlds = Some(&server.worlds);
+        remote_session.worlds = Some(&server.worlds);
+
+        test(
+            &server,
+            &mut player,
+            &mut session,
+            &mut remote,
+            &mut remote_session,
+        )?;
+    }
+    server.shutdown()
+}
+
+#[cfg(test)]
+fn dispatch_test_command(
+    player: &mut Player,
+    session: &mut Session<'_>,
+    input: &str,
+) -> io::Result<()> {
+    player.execute_native_command(
+        session,
+        input,
+        CommandSet::all(),
+        &mut functions::Run::default(),
+    )
+}
+
+#[test]
+fn execute_as_routes_trigger_transfer_dialog_and_data_source_to_executor() -> io::Result<()> {
+    with_command_players(
+        |_| Ok(()),
+        |server, player, session, alex, alex_session| {
+            server.world_command("scoreboard objectives add relay trigger")?;
+            server.world_command("scoreboard players enable Sender relay")?;
+            server.world_command("scoreboard players enable Alex relay")?;
+            dispatch_test_command(player, session, "execute as Alex run trigger relay set 7")?;
+            let board = server.time.objectives();
+            assert_eq!(board.score("Alex", "relay"), Some(7));
+            assert_eq!(board.score("Sender", "relay"), Some(0));
+            assert!(board.primed("Sender", "relay"));
+
+            dispatch_test_command(player, session, "execute as Alex run transfer example.org")?;
+            assert!(matches!(
+                alex_session.slot.command_requests.try_recv(),
+                Ok(mailbox::Request::TransferServer(_))
+            ));
+            assert!(session.slot.command_requests.try_recv().is_err());
+
+            dispatch_test_command(player, session, "execute as Alex run dialog clear @s")?;
+            assert!(
+                matches!(alex_session.slot.command_requests.try_recv(), Ok(mailbox::Request::Dialog(id, 142, _)) if id == alex_session.slot.profile_id)
+            );
+
+            dispatch_test_command(
+                player,
+                session,
+                "execute as Alex run data modify storage demo:actor item set from entity @s SelectedItem.id",
+            )?;
+            alex.poll_commands(alex_session)?;
+            player.poll_commands(session)?;
+            assert_eq!(
+                server.worlds.data_source("demo:actor")?.get("item"),
+                Some(&crate::nbt::Tag::String("minecraft:diamond_pickaxe".into()))
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn execute_entity_operations_use_transformed_origin_rotation_and_hands() -> io::Result<()> {
+    with_command_players(
+        |root| {
+            crate::datapack::tests::write_pack(
+                root,
+                "demo",
+                None,
+                &[(
+                    "demo/loot_table/held.json",
+                    r#"{
+                "type":"minecraft:fishing",
+                "pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:glass"}],
+                "conditions":[{"condition":"minecraft:match_tool","predicate":{"items":"minecraft:diamond_pickaxe"}}]}]
+            }"#,
+                )],
+            )
+        },
+        |_server, player, session, alex, alex_session| {
+            dispatch_test_command(
+                player,
+                session,
+                "execute positioned ~4 ~ ~ run attribute @n minecraft:scale base set 2",
+            )?;
+            alex.poll_commands(alex_session)?;
+            player.poll_commands(session)?;
+            assert_eq!(alex.attributes.base(crate::attributes::Key::Scale, 1.), 2.);
+            assert_eq!(
+                player.attributes.base(crate::attributes::Key::Scale, 1.),
+                1.
+            );
+
+            dispatch_test_command(
+                player,
+                session,
+                "execute as Alex rotated 90 0 run rotate @s ~10 ~",
+            )?;
+            alex.poll_commands(alex_session)?;
+            player.poll_commands(session)?;
+            assert_eq!(alex.pose.rotation, [100., 0.]);
+
+            dispatch_test_command(
+                player,
+                session,
+                "execute as Alex run loot give @s fish demo:held ~ ~ ~ mainhand",
+            )?;
+            alex.poll_commands(alex_session)?;
+            player.poll_commands(session)?;
+            assert!(
+                alex.inventory
+                    .iter()
+                    .flatten()
+                    .any(|item| item.id == "minecraft:glass")
+            );
+            assert!(
+                !player
+                    .inventory
+                    .iter()
+                    .flatten()
+                    .any(|item| item.id == "minecraft:glass")
+            );
+            Ok(())
+        },
+    )
+}
+
+#[test]
+fn live_commands_share_level_rules_across_execute_and_function_calls() -> io::Result<()> {
+    with_command_players(
+        |root| {
+            crate::datapack::tests::write_pack(
+                root,
+                "demo",
+                None,
+                &[
+                    (
+                        "demo/function/chain.mcfunction",
+                        "execute as @a run function demo:leaf\n",
+                    ),
+                    (
+                        "demo/function/leaf.mcfunction",
+                        "scoreboard players add @s visits 1\n",
+                    ),
+                    (
+                        "demo/function/recur.mcfunction",
+                        "scoreboard players add #recursion visits 1\nfunction demo:recur\n",
+                    ),
+                ],
+            )
+        },
+        |server, player, session, _, _| {
+            server.world_command("scoreboard objectives add visits dummy")?;
+            server.world_command("gamerule max_command_forks 3")?;
+            server.world_command("gamerule max_command_sequence_length 4")?;
+            dispatch_test_command(player, session, "function demo:chain")?;
+            let visits = || {
+                let board = server.time.objectives();
+                board.score("Alex", "visits").unwrap_or(0)
+                    + board.score("Sender", "visits").unwrap_or(0)
+            };
+            assert_eq!(visits(), 1);
+
+            server.world_command("gamerule max_command_forks 2")?;
+            server.world_command("gamerule max_command_sequence_length 100")?;
+            dispatch_test_command(player, session, "function demo:chain")?;
+            assert_eq!(visits(), 1);
+            dispatch_test_command(player, session, "function demo:recur")?;
+            assert_eq!(
+                server.time.objectives().score("#recursion", "visits"),
+                Some(50)
+            );
+            assert!(
+                server
+                    .world_command("execute positioned ~ ~ ~ run function demo:recur")
+                    .unwrap_err()
+                    .to_string()
+                    .contains("execution limit")
+            );
+            assert_eq!(
+                server.time.objectives().score("#recursion", "visits"),
+                Some(99)
+            );
+
+            server.world_command("gamerule max_command_forks 0")?;
+            dispatch_test_command(
+                player,
+                session,
+                "execute as @s run scoreboard players add Sender visits 1",
+            )?;
+            assert_eq!(visits(), 1);
+            server.world_command("gamerule max_command_sequence_length 0")?;
+            dispatch_test_command(player, session, "scoreboard players add Sender visits 1")?;
+            assert_eq!(visits(), 2);
+            Ok(())
+        },
+    )
 }

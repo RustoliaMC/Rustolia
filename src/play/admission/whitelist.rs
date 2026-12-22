@@ -155,28 +155,37 @@ impl Roster {
                 ));
             }
         };
-        let online = self.online_identity(name, explicit)?;
-        let name = online.as_ref().map_or(name, |p| p.name.as_str());
-        let id = match (online.as_ref(), explicit) {
-            (Some(player), _) => player.uuid,
-            (None, Some(id)) => id,
-            (None, None) if !add => current
-                .named(name)?
-                .ok_or_else(|| invalid("player is not whitelisted"))?,
-            (None, None) => self.offline_identity(name)?,
+        let (name, id, resolved) = if add {
+            let profile = self.administrative_profile(name, explicit)?;
+            (profile.name, profile.id, true)
+        } else if let Some(player) = self.online_identity(name, explicit)? {
+            (player.name, player.uuid, true)
+        } else if let Some(profile) = self
+            .verified_cached_identity(name)
+            .filter(|profile| explicit.is_none_or(|id| id == profile.id))
+        {
+            (profile.name, profile.id, true)
+        } else {
+            let id = match explicit {
+                Some(id) => id,
+                None => current
+                    .named(name)?
+                    .ok_or_else(|| invalid("player is not whitelisted"))?,
+            };
+            (name.to_owned(), id, false)
         };
 
         match (add, current.members.get(&id)) {
             (true, Some(_)) => return Err(invalid("player is already whitelisted")),
             (false, None) => return Err(invalid("player is not whitelisted")),
-            (false, Some(stored)) if online.is_none() && !stored.eq_ignore_ascii_case(name) => {
+            (false, Some(stored)) if !resolved && !stored.eq_ignore_ascii_case(&name) => {
                 return Err(invalid("UUID and name differ from the whitelist entry"));
             }
             _ => {}
         }
         // WhitelistCommand counts eligible targets even if UserWhiteList
         // vetoes persistence. Its removal sweep checks the actual live list.
-        self.change_whitelist(access, &current, id, name, add)?;
+        self.change_whitelist(access, &current, id, &name, add)?;
         if !add {
             self.kick_unlisted_players()?;
         }

@@ -37,6 +37,10 @@ impl NameAndId {
         })
     }
 
+    pub(crate) fn cache_expiry(row: &Map<String, Value>) -> Option<i64> {
+        CivilTime::parse_seconds(row.get("expiresOn")?.as_str()?)
+    }
+
     pub fn append_to(&self, object: &mut Map<String, Value>) {
         object.insert("uuid".into(), format_uuid(self.id).into());
         object.insert("name".into(), self.name.clone().into());
@@ -240,10 +244,7 @@ impl CachedUserNameToIdResolver {
                     for row in rows.into_iter().rev() {
                         if let Some(row) = row.as_object()
                             && let Some(profile) = NameAndId::from_json(row)
-                            && let Some(seconds) = row
-                                .get("expiresOn")
-                                .and_then(Value::as_str)
-                                .and_then(CivilTime::parse_seconds)
+                            && let Some(seconds) = NameAndId::cache_expiry(row)
                         {
                             state.insert(profile, i128::from(seconds) * 1000);
                         }

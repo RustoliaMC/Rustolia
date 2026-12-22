@@ -1,4 +1,4 @@
-use super::{Player, Roster, Session, World, mailbox, team};
+use super::{Player, Roster, Session, World, mailbox, targets, team};
 use crate::commands::data::{Accessor, Candidate, Feedback, Request, Selector};
 use crate::level::BuiltinDimension;
 use crate::nbt::{Compound, Tag};
@@ -10,7 +10,7 @@ use team::{Arg, Reply, failure, string, translated};
 enum Destination {
     Actor(BuiltinDimension, Candidate),
     Block([i32; 3]),
-    Player(i32, String),
+    Player(i32, [u8; 16], String),
     Storage(String),
 }
 
@@ -20,6 +20,7 @@ enum Destination {
 #[derive(Clone)]
 pub(in crate::play) struct PlayerTask {
     id: i32,
+    uuid: [u8; 16],
     request: Request,
     to: Option<(BuiltinDimension, Destination)>,
 }
@@ -32,21 +33,13 @@ enum Answer {
 struct Context<'a> {
     worlds: &'a Worlds,
     world: &'a World,
-    roster: &'a Roster,
-    origin: [f64; 3],
-    sender: Option<i32>,
+    coordinates: crate::command_args::coordinates::CoordinateSource,
+    select: &'a dyn Fn(&Selector) -> Vec<targets::Target>,
 }
 
 impl Context<'_> {
     fn resolve(&self, selector: &Selector) -> io::Result<Destination> {
-        let mut selected = super::targets::select(
-            self.worlds,
-            self.world,
-            self.roster,
-            self.sender,
-            self.origin,
-            selector,
-        );
+        let mut selected = (self.select)(selector);
         let target = selected
             .pop()
             .ok_or_else(|| io::Error::other("No entity was found"))?;
@@ -54,7 +47,7 @@ impl Context<'_> {
             return Err(io::Error::other("Only one entity is allowed"));
         }
         Ok(if let Some(name) = target.player {
-            Destination::Player(target.actor.id, name)
+            Destination::Player(target.actor.id, target.actor.uuid, name)
         } else {
             Destination::Actor(target.dimension, target.actor)
         })
@@ -65,7 +58,7 @@ impl Context<'_> {
             Accessor::Storage(id) => Ok(Destination::Storage(id.clone())),
             Accessor::Block(pos) => pos
                 .clone()
-                .resolve(self.origin)
+                .resolve(self.coordinates)
                 .map(Destination::Block)
                 .map_err(|_| io::Error::other("That position is out of this world")),
             Accessor::Entity(selector) => self.resolve(selector),
@@ -74,11 +67,12 @@ impl Context<'_> {
 
     fn run(&self, mut request: Request) -> io::Result<Answer> {
         let target = self.destination(&request.target)?;
-        if let Destination::Player(id, name) = target {
+        if let Destination::Player(id, uuid, name) = target {
             return Ok(Answer::Target(
                 name,
                 mailbox::Action::Data(Box::new(PlayerTask {
                     id,
+                    uuid,
                     request,
                     to: None,
                 })),
@@ -97,11 +91,12 @@ impl Context<'_> {
                     Some(self.world.block_data(pos, |data| Ok(data.clone()))?)
                 }
                 Destination::Storage(_) => None,
-                Destination::Player(id, name) => {
+                Destination::Player(id, uuid, name) => {
                     return Ok(Answer::Target(
                         name,
                         mailbox::Action::Data(Box::new(PlayerTask {
                             id,
+                            uuid,
                             request,
                             to: Some((self.world.dimension(), target)),
                         })),
@@ -164,17 +159,20 @@ impl Destination {
 pub(super) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
+    source: &super::execute::Source,
     request: Request,
 ) -> io::Result<()> {
     let Some(worlds) = session.worlds else {
         return session.message("Command storage is unavailable");
     };
+    let Some(world) = source.world(session) else {
+        return session.command_reply(failure("World unavailable"));
+    };
     let context = Context {
         worlds,
-        world: session.world,
-        roster: &session.slot.roster,
-        origin: player.pose.pos,
-        sender: Some(session.slot.id),
+        world,
+        coordinates: source.coordinates(session),
+        select: &|selector| source.select_arg(session, selector, false),
     };
     match context.run(request) {
         Ok(Answer::Direct(reply)) => session.command_reply(checked(reply)),
@@ -193,9 +191,8 @@ pub(in crate::play) fn console(
     let context = Context {
         worlds,
         world,
-        roster,
-        origin,
-        sender: None,
+        coordinates: origin.into(),
+        select: &|selector| targets::select(worlds, world, roster, None, origin, selector),
     };
     match context.run(request)? {
         Answer::Direct(reply) => reply.console(),
@@ -206,10 +203,11 @@ pub(in crate::play) fn console(
 pub(super) fn read_player(player: &Player, session: &Session<'_>, task: PlayerTask) -> Reply {
     let PlayerTask {
         id,
+        uuid,
         mut request,
         to,
     } = task;
-    if id != session.slot.id {
+    if id != session.slot.id || uuid != session.slot.profile_id {
         return mailbox::missing_entity();
     }
     if let Some((dimension, target)) = to {

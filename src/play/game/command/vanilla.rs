@@ -19,8 +19,14 @@ pub(in crate::play) struct Runtime {
     scheduler: Mutex<Scheduler>,
     debug: Mutex<Option<Sample>>,
     perf: Mutex<Option<Perf>>,
-    profiles: Mutex<BTreeMap<[u8; 16], Profile>>,
+    profiles: Mutex<BTreeMap<[u8; 16], CachedProfile>>,
     stop: AtomicBool,
+}
+
+struct CachedProfile {
+    profile: Profile,
+    observed: bool,
+    expires_at: Option<i64>,
 }
 
 #[derive(Default)]
@@ -195,11 +201,22 @@ impl Runtime {
     }
 
     pub(in crate::play) fn remember(&self, profile: &Profile) {
+        self.cache_profile(profile.clone(), true, None);
+    }
+
+    fn cache_profile(&self, profile: Profile, observed: bool, expires_at: Option<i64>) {
         let mut profiles = self.profiles.lock().unwrap();
         profiles.retain(|id, previous| {
-            *id == profile.id || !previous.name.eq_ignore_ascii_case(&profile.name)
+            *id == profile.id || !previous.profile.name.eq_ignore_ascii_case(&profile.name)
         });
-        profiles.insert(profile.id, profile.clone());
+        profiles.insert(
+            profile.id,
+            CachedProfile {
+                profile,
+                observed,
+                expires_at,
+            },
+        );
     }
 
     fn profile(&self, query: &ProfileQuery) -> Option<Profile> {
@@ -207,11 +224,30 @@ impl Runtime {
         match query {
             ProfileQuery::Name(query) => profiles
                 .values()
-                .find(|profile| profile.name.eq_ignore_ascii_case(query)),
+                .find(|cached| cached.profile.name.eq_ignore_ascii_case(query)),
             ProfileQuery::Id(id) => profiles.get(id),
             ProfileQuery::Entity(_) => None,
         }
-        .cloned()
+        .map(|cached| cached.profile.clone())
+    }
+
+    pub(in crate::play) fn cached_verified_profile(&self, name: &str) -> Option<Profile> {
+        // A shared usercache.json can contain offline-mode UUIDs. Only a
+        // login observed by this server can vouch for a version 3 UUID.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs() as i64;
+        self.profiles
+            .lock()
+            .unwrap()
+            .values()
+            .find(|cached| {
+                cached.profile.name.eq_ignore_ascii_case(name)
+                    && (cached.observed || cached.profile.id[6] >> 4 != 3)
+                    && cached.expires_at.is_none_or(|expiry| expiry > now)
+            })
+            .map(|cached| cached.profile.clone())
     }
 
     pub(in crate::play) fn load_profiles(&self, cache_file: &std::path::Path) {
@@ -231,12 +267,22 @@ impl Runtime {
         ) else {
             return;
         };
-        for entry in rows.iter().rev().filter_map(NameAndId::from_json) {
-            self.remember(&Profile {
-                id: entry.id,
-                name: entry.name,
-                properties: Vec::new(),
-            });
+        for row in rows.iter().rev() {
+            let Some(entry) = NameAndId::from_json(row) else {
+                continue;
+            };
+            let expires_at = row
+                .get("expiresOn")
+                .map(|_| NameAndId::cache_expiry(row).unwrap_or(i64::MIN));
+            self.cache_profile(
+                Profile {
+                    id: entry.id,
+                    name: entry.name,
+                    properties: Vec::new(),
+                },
+                false,
+                expires_at,
+            );
         }
     }
 
@@ -377,14 +423,9 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         command: Command,
-        commands: CommandSet,
+        source: &super::execute::Source,
         run: &mut functions::Run,
     ) -> io::Result<()> {
-        if let Command::Return(action) = command {
-            return run.return_command(action, &mut |input, run| {
-                self.execute_native_command(session, input, commands, run)
-            });
-        }
         let Some(runtime) = session.vanilla else {
             return session.command_reply(team::failure("Server command runtime is unavailable"));
         };
@@ -429,7 +470,7 @@ impl Player {
                     start: now,
                     ticks: tick,
                 };
-                match self.run_datapack_function(session, call, run) {
+                match self.run_datapack_at(session, call, run, source) {
                     Ok(count) => {
                         let (ticks, seconds, _) =
                             sample.elapsed(Instant::now(), session.time.global_tick());
@@ -490,20 +531,10 @@ impl Player {
                     }
                     Dialog::Clear(selector) => (selector, CLEAR_DIALOG, Vec::new(), "clear"),
                 };
-                let Some(worlds) = session.worlds else {
-                    return session.command_reply(team::failure("Player selection is unavailable"));
-                };
                 let roster = &session.slot.roster;
                 let body: Arc<[u8]> = body.into();
                 let mut recipients = Vec::new();
-                for target in targets::select(
-                    worlds,
-                    session.world,
-                    roster,
-                    Some(session.slot.id),
-                    self.pose.pos,
-                    &selector.0,
-                ) {
+                for target in source.select_arg(session, &selector.0, true) {
                     if let Some(name) = target.player {
                         if target.actor.id == session.slot.id {
                             session.conn.send(packet, &body)?;
