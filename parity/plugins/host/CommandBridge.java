@@ -966,6 +966,18 @@ final class CommandBridge {
                 if (id < -1 || length < InventoryExtraEvents.HEADER || length > PluginMenus.LIMIT) return 0;
                 long header = (long) read.invokeExact(0);
                 int sub = (int) (header >>> 56);
+                if (sub == 0) {
+                    if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
+                    var player = onlinePlayer(id);
+                    return writeBinaryReply(player == null ? new byte[]{0} : menus.openNative(player));
+                }
+                if (sub >= 11 && sub <= 16 || sub == 19) {
+                    if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
+                    var level = host.worlds.level((int) (header >>> 48) & 255);
+                    var player = sub == 14 ? onlinePlayer(id) : null;
+                    if (level == null || sub == 14 && player == null) return 0;
+                    return writeBinaryReply(InventoryExtraEvents.machine(host.manager, level.world, player, rawInput(length)));
+                }
                 if (!InventoryExtraEvents.listening(sub)) {
                     line("allow");
                     return 1;
@@ -974,9 +986,9 @@ final class CommandBridge {
                 var level = host.worlds.level((int) (header >>> 48) & 255);
                 if (level == null || InventoryExtraEvents.needsPlayer(sub) && player == null) {
                     line("allow");
-                } else if (sub == 0 || sub == 1) {
+                } else if (sub == 1) {
                     var payload = rawInput(length);
-                    line(menus.lifecycle(player, sub == 0, () ->
+                    line(menus.closeNative(player, () ->
                         InventoryExtraEvents.dispatch(host.manager, level.world, player, payload, length)));
                 } else {
                     line(InventoryExtraEvents.dispatch(host.manager, level.world, player, rawInput(length), length));

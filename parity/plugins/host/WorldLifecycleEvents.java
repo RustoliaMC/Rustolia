@@ -179,8 +179,12 @@ final class WorldLifecycleEvents {
             }
             case 1 -> {
                 var chunk = world.getChunkAt(input.getInt(2), input.getInt(6));
-                manager.callEvent(new ChunkUnloadEvent(chunk, data[10] != 0));
                 manager.callEvent(new EntitiesUnloadEvent(chunk, List.of(chunk.getEntities())));
+                // Canvas starts with saving allowed. A listener can suppress a pending
+                // write, but cannot force a clean or read-only chunk to be saved.
+                var event = new ChunkUnloadEvent(chunk, true);
+                manager.callEvent(event);
+                return event.isSaveChunk() ? "allow" : "discard";
             }
             case 2 -> manager.callEvent(new ChunkPopulateEvent(world.getChunkAt(input.getInt(2), input.getInt(6))));
             case 3 -> manager.callEvent(new WorldSaveEvent(world));

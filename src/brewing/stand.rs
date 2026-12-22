@@ -67,7 +67,14 @@ impl BrewingStand {
                 continue;
             }
             let accepted = match i {
-                0..=2 => item.count == 1 && tables.is_bottle(item),
+                0..=2 => {
+                    (item.count == 1 && tables.is_bottle(item))
+                        || self.slots[i].as_ref().is_some_and(|old| {
+                            old.id == item.id
+                                && old.components() == item.components()
+                                && old.count > item.count
+                        })
+                }
                 3 => tables.is_reagent(item),
                 _ => tables.is_fuel(item),
             };
@@ -93,22 +100,33 @@ impl BrewingStand {
     }
 
     pub fn tick(&mut self, tables: &Brewing) -> Tick {
-        self.tick_with_event(tables, |_, _| true)
+        self.tick_with_event(tables, |_, _, _| true)
     }
 
     pub(crate) fn tick_with_event(
         &mut self,
         tables: &Brewing,
-        allow: impl FnOnce(&Item, i32) -> bool,
+        mut allow: impl FnMut(
+            crate::play::ContainerAction,
+            &str,
+            &mut crate::furnace::MachineChange,
+        ) -> bool,
     ) -> Tick {
+        use crate::{furnace::MachineChange, play::ContainerAction};
         let mut step = Tick::default();
         if self.data[1] == 0
             && let Some(fuel) = self.slots[4].as_ref().and_then(|i| tables.fuels.get(&i.id))
         {
-            self.data[1] = fuel.uses;
-            self.data[3] = fuel.uses;
+            let mut change = MachineChange::new(fuel.uses, &self.slots[4..]);
+            if !allow(ContainerAction::BrewingFuel, &fuel.item, &mut change) {
+                return step;
+            }
+            self.data[1] = change.value.max(0);
+            self.data[3] = self.data[1];
             self.speed = fuel.speed;
-            self.consume(4, tables, &mut step.dropped);
+            if self.data[1] > 0 && change.consuming {
+                self.consume(4, tables, &mut step.dropped);
+            }
             step.changed = true;
         }
         let ingredient = self.slots[3].as_ref();
@@ -120,17 +138,21 @@ impl BrewingStand {
             step.changed = true;
             // The finishing tick checks matching recipes before testing for
             // an ingredient change. An interrupted batch never refunds fuel.
-            if self.data[0] == 0
-                && brewable
-                && ingredient.is_some_and(|item| allow(item, self.data[1]))
-            {
-                for (slot, result) in self.slots[..3].iter_mut().zip(results) {
-                    if let Some(stack) = result {
-                        *slot = Some(stack.clone());
+            if self.data[0] == 0 && brewable {
+                let mut change = MachineChange::new(self.data[1], &self.slots);
+                change.results = results
+                    .iter()
+                    .enumerate()
+                    .map(|(i, result)| result.cloned().or_else(|| self.slots[i].clone()))
+                    .collect();
+                if allow(ContainerAction::Brew, &ingredient.unwrap().id, &mut change) {
+                    let mut results = change.results.into_iter();
+                    for slot in &mut self.slots[..3] {
+                        *slot = results.next().flatten();
                     }
+                    self.consume(3, tables, &mut step.dropped);
+                    step.completed = true;
                 }
-                self.consume(3, tables, &mut step.dropped);
-                step.completed = true;
             } else if !brewable || ingredient.map(|i| &i.id) != self.ingredient.as_ref() {
                 self.data[0] = 0;
             }
@@ -141,8 +163,18 @@ impl BrewingStand {
             self.data[1] -= 1;
             let speed = if self.speed > 0. { self.speed } else { 1. };
             let duration = (400.0_f32 / speed).ceil() as i32;
-            self.data[0] = duration;
-            self.data[2] = duration;
+            let mut start = MachineChange::new(duration, &self.slots[3..4]);
+            if allow(
+                ContainerAction::BrewingStart,
+                &ingredient.unwrap().id,
+                &mut start,
+            ) {
+                self.data[0] = start.value.max(0);
+                self.data[2] = start.total.max(1);
+            } else {
+                self.data[0] = duration;
+                self.data[2] = duration;
+            }
             self.ingredient = ingredient.map(|i| i.id.clone());
             step.changed = true;
         }
@@ -167,8 +199,9 @@ fn container_events_veto_completed_brewing() -> io::Result<()> {
     };
     let mut stand = before.clone();
     let mut called = false;
-    let step = stand.tick_with_event(&tables, |item, fuel| {
-        assert_eq!((item, fuel), (&ingredient, 4));
+    let step = stand.tick_with_event(&tables, |action, item, change| {
+        assert_eq!(action, crate::play::ContainerAction::Brew);
+        assert_eq!((item, change.value), (ingredient.id.as_str(), 4));
         called = true;
         false
     });
@@ -178,5 +211,79 @@ fn container_events_veto_completed_brewing() -> io::Result<()> {
     assert_eq!(stand.slots(), before.slots());
     assert_eq!(stand.data()[0], 0);
     assert!(before.clone().tick(&tables).completed);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla brewing and registry snapshots"]
+fn brewing_edits_fuel_start_and_all_result_slots() -> io::Result<()> {
+    use crate::play::ContainerAction::*;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let tables = Brewing::load(VANILLA_BREWING, &registry)?;
+    let mut potion = Item::new("potion", 1)?;
+    potion.set_potion("awkward", &registry)?;
+    let fuel = Item::new("blaze_powder", 3)?;
+    let mut stand = BrewingStand {
+        slots: [
+            Some(potion.clone()),
+            None,
+            Some(potion),
+            Some(Item::new("sugar", 2)?),
+            Some(fuel.clone()),
+        ],
+        ..Default::default()
+    };
+    let before = stand.clone();
+    stand.tick_with_event(&tables, |action, _, _| action != BrewingFuel);
+    assert_eq!(stand, before);
+    stand.tick_with_event(&tables, |action, _, change| {
+        match action {
+            BrewingFuel => {
+                change.value = 5;
+                change.consuming = false;
+            }
+            BrewingStart => {
+                change.value = 1;
+                change.total = 90;
+            }
+            _ => unreachable!(),
+        }
+        true
+    });
+    assert_eq!(stand.data(), [1, 4, 90, 5]);
+    let result = Item::new("glass_bottle", 3)?;
+    let step = stand.tick_with_event(&tables, |action, _, change| {
+        assert_eq!(action, Brew);
+        assert_eq!(change.inputs, before.slots());
+        assert_eq!(
+            change.results[0].as_ref().unwrap().base_potion().as_deref(),
+            Some("minecraft:swiftness")
+        );
+        assert_eq!(change.results[1], None);
+        change.results = vec![None, Some(result.clone())];
+        true
+    });
+    assert!(step.completed);
+    assert_eq!(
+        stand.slots(),
+        &[
+            None,
+            Some(result),
+            None,
+            Some(Item::new("sugar", 1)?),
+            Some(fuel)
+        ]
+    );
+    let saved = stand.to_nbt([0, 64, 0], &registry)?;
+    let mut restored = BrewingStand::from_nbt(&saved, &registry)?;
+    assert_eq!(restored, stand);
+    let mut slots = restored.slots().clone();
+    slots[1].as_mut().unwrap().count = 2;
+    assert!(restored.set_slots(&slots, &tables, &registry)?);
+    assert!(
+        restored
+            .set_slots(stand.slots(), &tables, &registry)
+            .is_err()
+    );
     Ok(())
 }

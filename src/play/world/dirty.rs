@@ -28,13 +28,38 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct Dirty {
-    pending: Mutex<Pending>,
+    pending: Arc<Mutex<Pending>>,
     // Serialize saves and remember the next stripe for the budgeted pass.
     checkpoint: Mutex<usize>,
     save_started: Mutex<Option<Instant>>,
 }
 
-pub(super) struct Publication<'a>(&'a Dirty, ThreadId);
+// RegionEvents delivers unloads inside the current publication. Keep the
+// decision local to that owner and restore the enclosing world on reentry.
+thread_local! {
+    static PUBLISHING: std::cell::Cell<Weak<Mutex<Pending>>> = const { std::cell::Cell::new(Weak::new()) };
+}
+
+pub(super) fn discard(pos: ChunkPos, unloading: &Published) {
+    let owner = PUBLISHING.take();
+    let pending = owner.upgrade();
+    PUBLISHING.set(owner);
+    if let Some(pending) = pending {
+        let mut state = pending.lock().unwrap();
+        if state
+            .chunks
+            .get(&pos)
+            .is_some_and(|chunk| Arc::ptr_eq(chunk, unloading))
+        {
+            state.chunks.remove(&pos);
+            if let Some(Some(capture)) = state.owners.get_mut(&current().id()) {
+                capture.changed.remove(&pos);
+            }
+        }
+    }
+}
+
+pub(super) struct Publication<'a>(&'a Dirty, ThreadId, Weak<Mutex<Pending>>);
 
 struct ActiveSave<'a>(&'a Dirty);
 
@@ -46,6 +71,7 @@ impl Drop for ActiveSave<'_> {
 
 impl Drop for Publication<'_> {
     fn drop(&mut self) {
+        PUBLISHING.set(std::mem::take(&mut self.2));
         let capture = self.0.pending.lock().unwrap().owners.remove(&self.1);
         if let Some(Some(capture)) = capture
             && !std::thread::panicking()
@@ -66,7 +92,7 @@ impl Dirty {
     pub(super) fn publication(&self) -> Publication<'_> {
         let id = current().id();
         self.pending.lock().unwrap().owners.insert(id, None);
-        Publication(self, id)
+        Publication(self, id, PUBLISHING.replace(Arc::downgrade(&self.pending)))
     }
 
     pub(super) fn mark(&self, pos: ChunkPos, loaded: &Loaded) {
@@ -168,6 +194,9 @@ impl Dirty {
                 })?;
             snapshots.extend(updates);
         }
+        // An unload can suppress a snapshot selected before the owner replied.
+        let state = self.pending.lock().unwrap();
+        snapshots.retain(|pos, _| state.chunks.contains_key(pos));
         Ok(snapshots)
     }
 }
@@ -399,6 +428,49 @@ mod tests {
             false,
         ));
         world.dirty.pending.lock().unwrap().mark(pos, &chunk);
+    }
+
+    #[test]
+    fn unload_veto_discards_only_the_pending_residency() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (tx, rx) = mpsc::channel();
+        let access = Arc::new(std::sync::OnceLock::<WorldAccess>::new());
+        let lookup = access.clone();
+        let settings = PlaySettings {
+            chunk_lifecycle_events: Some(Arc::new(move |event| {
+                if event.chunk == CENTER && !event.loaded {
+                    event.suppress_save();
+                    let access = lookup.get().unwrap();
+                    let _ = tx.send((
+                        access.scheduler().owns(CENTER),
+                        access.owned_chunk(CENTER).is_some(),
+                    ));
+                }
+            })),
+            ..Default::default()
+        };
+        let (world, executor) = World::configured(dir.path(), &settings)?;
+        access.get_or_init(|| world.access());
+        let (view, _) = world.watch(CENTER)?;
+        let other = ChunkPos::new(CENTER.x + i32::from(VIEW_RADIUS) + 1, CENTER.z);
+        let (outer, _) = world.watch(other)?;
+        let dirty = world.dirty.clone();
+        world.call(CENTER, move |chunks| dirty.mark(CENTER, &chunks[&CENTER]))?;
+        mark_flat(&world, other);
+        drop(view);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            (true, true)
+        );
+        world.call(other, |_| ())?;
+        assert!(rx.try_recv().is_err());
+        assert!(world.dirty.pending(CENTER).is_none());
+        assert!(world.dirty.pending(other).is_some());
+        mark_flat(&world, CENTER);
+        assert!(world.dirty.pending(CENTER).is_some());
+        drop(outer);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

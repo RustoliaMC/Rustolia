@@ -161,10 +161,16 @@ impl Player {
         };
         let packet = menu.open_with_title(title(&boat), session.registry)?;
         let pos = boat.pose.pos.map(|v| v.floor() as i32);
-        if !self.open_native_menu(session, id, pos, boat.name.as_deref().unwrap_or(boat.kind))? {
+        if !self.prepare_inventory_open(
+            session,
+            &menu,
+            pos,
+            boat.name.as_deref().unwrap_or(boat.kind),
+            if menu.is_hopper() { "HOPPER" } else { "CHEST" },
+        )? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &packet)?;
+        self.send_open_screen(session, packet)?;
         self.menus.boat = Some(Screen {
             id: boat.id,
             uuid: boat.uuid,

@@ -103,17 +103,18 @@ impl Cooking {
                 let (pos, furnace) = &mut active[index];
                 let [x, y, z] = *pos;
                 let before = furnace.data();
-                let step = furnace.tick_with_events(&self.tables, |action, metadata, amount| {
+                let step = furnace.tick_with_events(&self.tables, |action, metadata, change| {
                     self.events.as_ref().is_none_or(|handler| {
-                        handler(ContainerEvent {
+                        ContainerEvent {
                             action,
                             player: None,
                             world: self.world,
                             pos: *pos,
-                            aux1: amount,
-                            aux2: 0,
+                            aux1: change.value,
+                            aux2: change.total,
                             metadata,
-                        })
+                        }
+                        .process(handler, &ground.registry, change)
                     })
                 });
                 let lit = if furnace.is_lit() { "true" } else { "false" };

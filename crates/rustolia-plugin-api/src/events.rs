@@ -345,7 +345,18 @@ events!(
     on_player_chunk_load => PlayerChunkLoad: PlayerChunkLoadEvent { player: Uuid, world: Uuid, chunk: (i32, i32) },
     on_player_chunk_unload => PlayerChunkUnload: PlayerChunkUnloadEvent { player: Uuid, world: Uuid, chunk: (i32, i32) },
     on_craft_item => CraftItem: CraftItemEvent { player: Uuid, world: Uuid, pos: BlockPos, recipe: String },
-    on_furnace_smelt => FurnaceSmelt: FurnaceSmeltEvent { world: Uuid, pos: BlockPos, recipe: String },
+    on_furnace_burn => FurnaceBurn: FurnaceBurnEvent {
+        world: Uuid, pos: BlockPos, fuel: ItemStack, ticks: i32, burning: bool, consuming: bool
+    },
+    on_furnace_start => FurnaceStart: FurnaceStartEvent {
+        world: Uuid, pos: BlockPos, recipe: String, source: ItemStack, ticks: i32
+    },
+    on_furnace_smelt => FurnaceSmelt: FurnaceSmeltEvent {
+        world: Uuid, pos: BlockPos, recipe: String, source: ItemStack, result: Option<ItemStack>
+    },
+    on_furnace_extract => FurnaceExtract: FurnaceExtractEvent {
+        player: Uuid, world: Uuid, pos: BlockPos, item: ItemStack, amount: i32, experience: i32
+    },
     on_enchant_item => EnchantItem: EnchantItemEvent {
         player: Uuid, world: Uuid, pos: BlockPos, cost: u32, offer: u32
     },

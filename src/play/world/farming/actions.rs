@@ -6,22 +6,24 @@ pub(super) enum Decision<T> {
 }
 
 impl Patch<'_> {
-    fn blocked(&self, pos: Pos) -> bool {
-        let Some(block) = self.block(pos) else {
-            return true;
-        };
-        let Some(meta) = self.registry.chunk_metadata(&block) else {
-            return true;
-        };
-        if meta.collision.is_empty() {
-            return false;
-        }
-        let players = self.sim.players.mob_targets();
-        let at = pos.map(f64::from);
-        meta.collision.iter().any(|shape| {
-            let bounds = shape.translated(at);
-            players.iter().any(|p| p.body.intersects_entity(&bounds))
-        })
+    fn blocked(&self, actor: [u8; 16], pos: Pos) -> bool {
+        let viewer = self.sim.players.current_id(actor);
+        // The staged patch also contains upper halves of tall plants.
+        self.batch
+            .edits
+            .iter()
+            .filter(|edit| edit.pos == pos || edit.pos == offset(pos, 1))
+            .any(|edit| {
+                self.registry.chunk_metadata(&edit.new).is_none_or(|meta| {
+                    meta.collision.iter().any(|shape| {
+                        self.sim.blocks_building_for(
+                            cell(edit.pos),
+                            shape.translated(edit.pos.map(f64::from)),
+                            viewer,
+                        )
+                    })
+                })
+            })
     }
 
     pub(super) fn bone_meal(&mut self, pos: Pos, expected: &BlockState) -> io::Result<bool> {
@@ -104,7 +106,7 @@ impl Patch<'_> {
                 aquatic::coral::place(self, &place.item.id, pos, face, player.location.rotation)?
             };
             if let Some(at) = placed {
-                return Ok(if self.blocked(at) {
+                return Ok(if self.blocked(actor, at) {
                     FarmResult::Denied
                 } else {
                     FarmResult::Plant(at)
@@ -121,7 +123,7 @@ impl Patch<'_> {
                 .and_then(|id| self.sim.players.state(id))
                 .is_some_and(|p| p.flags & 2 != 0);
             if let Some(at) = aquatic::place_pickle(self, pos, face, secondary)? {
-                return Ok(if self.blocked(at) {
+                return Ok(if self.blocked(actor, at) {
                     FarmResult::Denied
                 } else {
                     FarmResult::Plant(at)
@@ -172,7 +174,7 @@ impl Patch<'_> {
                 FarmResult::Denied
             });
         } else if let Some(target) = plant::plant(self, pos, expected, face, &place.item)? {
-            return Ok(if self.blocked(target) {
+            return Ok(if self.blocked(actor, target) {
                 FarmResult::Denied
             } else {
                 FarmResult::Plant(target)

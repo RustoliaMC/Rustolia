@@ -103,17 +103,18 @@ impl Brewers {
                 let pos = *pos;
                 let [x, y, z] = pos;
                 let fuel = stand.slots()[4].as_ref().map(|item| item.count);
-                let step = stand.tick_with_event(&self.tables, |ingredient, fuel| {
+                let step = stand.tick_with_event(&self.tables, |action, metadata, change| {
                     self.events.as_ref().is_none_or(|handler| {
-                        handler(ContainerEvent {
-                            action: ContainerAction::Brew,
+                        ContainerEvent {
+                            action,
                             player: None,
                             world: self.world,
                             pos,
-                            aux1: fuel,
-                            aux2: 0,
-                            metadata: &ingredient.id,
-                        })
+                            aux1: change.value,
+                            aux2: change.total,
+                            metadata,
+                        }
+                        .process(handler, &ground.registry, change)
                     })
                 });
                 let consumed = fuel != stand.slots()[4].as_ref().map(|item| item.count);

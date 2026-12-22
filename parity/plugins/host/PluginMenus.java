@@ -287,22 +287,59 @@ final class PluginMenus {
         return result == 1;
     }
 
-    String lifecycle(Player player, boolean opening, java.util.function.Supplier<String> callback) {
-        var state = snapshot(player, opening);
-        if (state == null) return callback.get();
+    byte[] openNative(Player player) {
+        var state = snapshot(player, true);
+        if (state == null || state.window == 0 || state.token >= 0) return new byte[]{0};
+        var view = nativeView(player, state);
+        boolean accepted = false;
+        try {
+            var event = callOpen(view);
+            if (event == null) return new byte[]{0};
+            accepted = true;
+            if (event.titleOverride() == null) return new byte[]{1};
+            var output = buffer();
+            try {
+                output.writeByte(1);
+                ComponentSerialization.TRUSTED_STREAM_CODEC.encode(output, PaperAdventure.asVanilla(event.titleOverride()));
+                return bytes(output);
+            } finally {
+                output.release();
+            }
+        } finally {
+            if (!accepted) external.remove(player.getEntityId(), view);
+        }
+    }
+
+    String closeNative(Player player, java.util.function.Supplier<String> callback) {
+        var state = snapshot(player, false);
+        if (state == null) return "allow";
         var view = nativeView(player, state);
         var before = dispatchView.get();
         dispatchView.set(view);
-        if (!opening) view.closing = true;
-        boolean accepted = false;
+        view.closing = true;
         try {
-            var result = callback.get();
-            accepted = opening && "allow".equals(result);
-            return result;
+            return callback.get();
         } finally {
             dispatchView.set(before);
-            if (!accepted) external.remove(player.getEntityId(), view);
+            external.remove(player.getEntityId(), view);
         }
+    }
+
+    private InventoryOpenEvent callOpen(View view) {
+        var before = dispatchView.get();
+        dispatchView.set(view);
+        try {
+            var event = new InventoryOpenEvent(view);
+            return event.callEvent() && !active.containsKey(view.player.getEntityId()) ? event : null;
+        } finally {
+            dispatchView.set(before);
+        }
+    }
+
+    private boolean closePrevious(Player player) {
+        var previous = current(player);
+        return previous == null || previous instanceof NativeView nativeView && nativeView.window == 0
+            || closeView(previous, Reason.OPEN_NEW);
     }
 
     // EnderInventory owns the live storage proxy. Closing that inventory
@@ -438,10 +475,7 @@ final class PluginMenus {
     private InventoryView openUtility(View view) {
         requireOwner(view.player);
         int id = view.player.getEntityId();
-        var previous = active.get(id);
-        var event = new InventoryOpenEvent(view);
-        if (!event.callEvent() || active.get(id) != previous) return null;
-        if (previous != null) close(view.player, Reason.OPEN_NEW);
+        if (!closePrevious(view.player) || callOpen(view) == null) return null;
         if (active.putIfAbsent(id, view) != null) return null;
         view.menus = this;
         if (view.player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
@@ -518,7 +552,7 @@ final class PluginMenus {
         requireOwner(player);
         var layout = layout(inventory);
         int id = player.getEntityId();
-        var previous = active.get(id);
+        if (!closePrevious(player)) return null;
         var title = inventory.getType().defaultTitle();
         if (inventory instanceof CraftInventoryCustom custom) {
             title = custom.title();
@@ -528,8 +562,8 @@ final class PluginMenus {
         int token = tokens.updateAndGet(value -> value == Integer.MAX_VALUE ? 1 : value + 1);
         var view = new View(token, player, inventory, title, layout.menu());
         view.menus = this;
-        var event = new InventoryOpenEvent(view);
-        if (!event.callEvent() || active.get(id) != previous) return null;
+        var event = callOpen(view);
+        if (event == null) return null;
 
         var output = buffer();
         try {
@@ -543,8 +577,7 @@ final class PluginMenus {
         } finally {
             output.release();
         }
-        if (previous != null) fireClose(previous, Reason.OPEN_NEW);
-        if (previous != null && active.replace(id, previous, view) || active.putIfAbsent(id, view) == null) {
+        if (active.putIfAbsent(id, view) == null) {
             if (inventory instanceof CraftInventory craft && player instanceof org.bukkit.craftbukkit.entity.CraftHumanEntity viewer) {
                 synchronized (craft.getInventory()) {
                     craft.getInventory().onOpen(viewer);

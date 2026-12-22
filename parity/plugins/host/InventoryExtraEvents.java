@@ -9,12 +9,10 @@ import net.minecraft.world.inventory.MerchantContainer;
 import net.minecraft.world.inventory.ResultContainer;
 import net.minecraft.world.inventory.TransientCraftingContainer;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.BrewingStand;
 import org.bukkit.craftbukkit.inventory.*;
 import org.bukkit.enchantments.EnchantmentOffer;
 import org.bukkit.entity.Player;
@@ -33,7 +31,7 @@ import org.bukkit.inventory.view.EnchantmentView;
 import org.bukkit.inventory.view.MerchantView;
 import org.bukkit.plugin.PluginManager;
 
-/** Action 255 converts the native notification into a Bukkit event and returns its veto. */
+/** Action 255 dispatches inventory proposals and returns cancellations or edited values. */
 final class InventoryExtraEvents {
     static final int HEADER = 22;
 
@@ -59,6 +57,7 @@ final class InventoryExtraEvents {
             case 15 -> BrewEvent.getHandlerList();
             case 16 -> BrewingStandFuelEvent.getHandlerList();
             case 17 -> CampfireStartEvent.getHandlerList();
+            case 19 -> BrewingStartEvent.getHandlerList();
             default -> null;
         };
         return handlers != null && handlers.getRegisteredListeners().length != 0;
@@ -153,7 +152,6 @@ final class InventoryExtraEvents {
         InventoryView view = needsPlayer(sub) ? player.getOpenInventory() : null;
         Block block = sub >= 5 && sub != 8 ? world.getBlockAt(x, y, z) : null;
         Event event = switch (sub) {
-            case 0 -> new InventoryOpenEvent(view);
             case 1 -> new InventoryCloseEvent(view, switch (aux2) {
                 case 1 -> InventoryCloseEvent.Reason.PLAYER;
                 case 2 -> InventoryCloseEvent.Reason.PLUGIN;
@@ -181,11 +179,7 @@ final class InventoryExtraEvents {
             }
             case 8 -> new TradeSelectEvent(view instanceof MerchantView current ? current : new TradeMenuView(player), aux1);
             case 9, 10 -> enchant(player, view, block, sub, aux1, aux2, meta);
-            case 11 -> new FurnaceBurnEvent(block, item(meta), aux1);
-            case 12, 13, 17 -> cook(block, sub, aux1, aux2, meta);
-            case 14 -> new FurnaceExtractEvent(player, block, item(meta), aux1, aux2);
-            case 15 -> brew(block, aux1);
-            case 16 -> new BrewingStandFuelEvent(block, item(meta), aux1);
+            case 17 -> cook(block, aux2, meta);
             default -> null;
         };
         if (event == null) return "allow";
@@ -248,51 +242,103 @@ final class InventoryExtraEvents {
             hint == null ? Map.of() : Map.of(hint, level), hint, level, aux2);
     }
 
-    private static Event cook(Block block, int sub, int aux1, int aux2, String meta) {
-        var recipe = recipe(meta) instanceof CookingRecipe<?> cooking ? cooking : null;
-        var source = recipe == null ? item(meta) : recipe.getInputChoice().getItemStack();
-        return switch (sub) {
-            case 12 -> new FurnaceSmeltEvent(block, source, recipe == null ? ItemStack.empty() : recipe.getResult(), recipe);
-            case 13 -> new FurnaceStartSmeltEvent(block, source, recipe, recipe == null ? aux1 : recipe.getCookingTime());
-            case 17 -> {
-                if (!(recipe instanceof CampfireRecipe campfire)) yield null;
-                var event = new CampfireStartEvent(block, source, campfire);
-                if (aux2 > 0) event.setTotalCookTime(aux2);
-                yield event;
-            }
-            default -> throw new AssertionError(sub);
-        };
+    private static Event cook(Block block, int duration, String meta) {
+        if (!(recipe(meta) instanceof CampfireRecipe recipe)) return null;
+        var event = new CampfireStartEvent(block, recipe.getInputChoice().getItemStack(), recipe);
+        if (duration > 0) event.setTotalCookTime(duration);
+        return event;
     }
 
-    private static BrewEvent brew(Block block, int fuel) {
-        BrewerInventory inventory;
+    // Machines send the actual source and assembled stacks. Reading block state
+    // here would expose the previous tick and could reenter the owner transaction.
+    static byte[] machine(PluginManager manager, World world, Player player, byte[] data) {
+        var input = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data),
+            org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
         try {
-            inventory = block.getState() instanceof BrewingStand stand ? stand.getInventory() : null;
-        } catch (UnsupportedOperationException unavailable) {
-            inventory = null;
-        }
-        if (inventory == null) {
-            inventory = new CraftInventoryBrewer(new SimpleContainer(5)) {
-                @Override public InventoryType getType() { return InventoryType.BREWING; }
-                @Override public org.bukkit.Location getLocation() { return block.getLocation(); }
+            int sub = input.readUnsignedByte();
+            input.skipBytes(1);
+            var block = world.getBlockAt(input.readInt(), input.readInt(), input.readInt());
+            int amount = input.readInt();
+            input.skipBytes(4);
+            var meta = input.readCharSequence(input.readInt(), StandardCharsets.UTF_8).toString();
+            int value = input.readInt(), total = input.readInt(), flags = input.readUnsignedByte();
+            var source = new ItemStack[sub == 15 ? 5 : 1];
+            for (int i = 0; i < source.length; i++) {
+                source[i] = CraftItemStack.asBukkitCopy(net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input));
+            }
+            int count = sub == 15 ? 3 : sub == 12 ? 1 : 0;
+            var results = new ArrayList<ItemStack>(count);
+            for (int i = 0; i < count; i++) {
+                results.add(CraftItemStack.asBukkitCopy(net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input)));
+            }
+            if (input.isReadable()) throw new IllegalArgumentException("Trailing machine data");
+            Event event = switch (sub) {
+                case 11 -> {
+                    var burn = new FurnaceBurnEvent(block, source[0], value);
+                    burn.setBurning((flags & 2) != 0);
+                    burn.setConsumeFuel((flags & 1) != 0);
+                    yield burn;
+                }
+                case 12 -> new FurnaceSmeltEvent(block, source[0], results.getFirst(),
+                    recipe(meta) instanceof CookingRecipe<?> cooking ? cooking : null);
+                case 13 -> new FurnaceStartSmeltEvent(block, source[0],
+                    recipe(meta) instanceof CookingRecipe<?> cooking ? cooking : null, value);
+                case 14 -> new FurnaceExtractEvent(player, block, source[0], amount, value);
+                case 15 -> {
+                    var inventory = new CraftInventoryBrewer(new SimpleContainer(5)) {
+                        @Override public InventoryType getType() { return InventoryType.BREWING; }
+                        @Override public org.bukkit.Location getLocation() { return block.getLocation(); }
+                    };
+                    inventory.setContents(source);
+                    yield new BrewEvent(block, inventory, results, value);
+                }
+                case 16 -> {
+                    var fuel = new BrewingStandFuelEvent(block, source[0], value);
+                    fuel.setConsuming((flags & 1) != 0);
+                    yield fuel;
+                }
+                case 19 -> {
+                    var start = new BrewingStartEvent(block, source[0], value);
+                    start.setRecipeBrewTime(total);
+                    yield start;
+                }
+                default -> throw new IllegalArgumentException("Unknown machine event");
             };
+            manager.callEvent(event);
+            if (event instanceof org.bukkit.event.Cancellable cancellable && cancellable.isCancelled()) return new byte[]{0};
+            switch (event) {
+                case FurnaceBurnEvent burn -> {
+                    value = burn.getBurnTime();
+                    flags = (burn.willConsumeFuel() ? 1 : 0) | (burn.isBurning() ? 2 : 0);
+                }
+                case FurnaceSmeltEvent smelt -> results.set(0, smelt.getResult());
+                case FurnaceStartSmeltEvent start -> value = start.getTotalCookTime();
+                case FurnaceExtractEvent extract -> value = extract.getExpToDrop();
+                case BrewingStandFuelEvent fuel -> {
+                    value = fuel.getFuelPower();
+                    flags = fuel.isConsuming() ? 1 : 0;
+                }
+                case BrewingStartEvent start -> {
+                    value = start.getBrewingTime();
+                    total = start.getRecipeBrewTime();
+                }
+                default -> {} // BrewEvent edits the supplied list directly.
+            }
+            var reply = new java.io.ByteArrayOutputStream();
+            reply.writeBytes(ByteBuffer.allocate(10).put((byte) 2).putInt(value).putInt(total).put((byte) flags).array());
+            for (int i = 0; i < count; i++) {
+                var stack = i < results.size() ? results.get(i) : null;
+                reply.writeBytes(PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(stack)));
+            }
+            return reply.toByteArray();
+        } finally {
+            input.release();
         }
-        var results = new ArrayList<ItemStack>(3);
-        for (int slot = 0; slot < 3; slot++) {
-            var item = inventory.getItem(slot);
-            results.add(item == null ? ItemStack.empty() : item.clone());
-        }
-        return new BrewEvent(block, inventory, results, fuel);
     }
 
     private static Recipe recipe(String meta) {
         var key = NamespacedKey.fromString(meta);
         return key == null ? null : Bukkit.getRecipe(key);
-    }
-
-    private static ItemStack item(String meta) {
-        var material = Material.matchMaterial(meta);
-        return material == null || !material.isItem() || material.isAir() ? ItemStack.empty() : ItemStack.of(material);
     }
 
     private static InventoryView withTop(Player player, InventoryView view, Inventory inventory) {

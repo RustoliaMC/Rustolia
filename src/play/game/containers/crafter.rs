@@ -33,14 +33,20 @@ impl Player {
             session.registry,
             session.world.maps.clone(),
         )?;
-        if !self.open_native_menu(session, id, pos, label.as_deref().unwrap_or("Crafter"))? {
+        if !self.prepare_inventory_open(
+            session,
+            &active,
+            pos,
+            label.as_deref().unwrap_or("Crafter"),
+            "CRAFTER",
+        )? {
             return Ok(true);
         }
         let open = match label {
             Some(name) => active.open_packet(&name, session.registry)?,
             None => active.open_crafter_packet(session.registry)?,
         };
-        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.send_open_screen(session, open)?;
         self.menus.active = active;
         self.menus.shared = Some(SharedMenu {
             pos,

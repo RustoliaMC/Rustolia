@@ -524,9 +524,12 @@ pub(super) fn decode_hex(encoded: &str) -> Option<Vec<u8>> {
 }
 
 fn bed_overlay(line: &str) -> Option<rustolia::nbt::Tag> {
+    component(&decode_hex(line.strip_prefix("overlay ")?)?)
+}
+
+fn component(bytes: &[u8]) -> Option<rustolia::nbt::Tag> {
     use rustolia::nbt::{Tag, read_network};
-    let bytes = decode_hex(line.strip_prefix("overlay ")?)?;
-    match read_network(&bytes, Default::default()).ok()? {
+    match read_network(bytes, Default::default()).ok()? {
         tag @ (Tag::String(_) | Tag::Compound(_) | Tag::List(_)) => Some(tag),
         _ => None,
     }
@@ -642,11 +645,11 @@ pub(super) fn exchange_bytes(
         12 | 18 | 19 | 23 | 25 | 26 | 36 | 44 | 45 | 61 | 158 => 8192,
         _ => 1024,
     };
-    if FRAME.with_borrow(Option::is_some) || input.len() > limit {
+    if (kind != 253 && FRAME.with_borrow(Option::is_some)) || input.len() > limit {
         return None;
     }
     let length = input.len() as i32;
-    FRAME.set(Some(Exchange {
+    let outer = FRAME.replace(Some(Exchange {
         chat_output: kind == 4,
         command_output: kind == 5,
         packed_limit: if kind == 34 {
@@ -658,7 +661,7 @@ pub(super) fn exchange_bytes(
         ..Default::default()
     }));
     let status = rustolia::scheduler::profiler::measure_jvm_bridge(|| dispatch(id, kind, length));
-    let reply = FRAME.take()?;
+    let reply = FRAME.replace(outer)?;
     (status == 1 && reply.partial.is_empty()).then_some(reply.output)
 }
 
@@ -1253,7 +1256,9 @@ pub(super) fn chunk_lifecycle(dispatch: Dispatch, event: rustolia::play::ChunkLi
     )
     .to_vec();
     payload.push(u8::from(event.flag));
-    exchange_bytes(dispatch, -1, 253, payload);
+    if exchange_bytes(dispatch, -1, 253, payload).is_some_and(|lines| lines == ["discard"]) {
+        event.suppress_save();
+    }
 }
 
 pub(super) fn world_save(dispatch: Dispatch, world: rustolia::level::BuiltinDimension) {
@@ -1313,9 +1318,79 @@ pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEven
     for field in event.pos.into_iter().chain([event.aux1, event.aux2]) {
         payload.extend(field.to_be_bytes());
     }
+    if matches!(
+        event.action,
+        ContainerAction::FurnaceBurn
+            | ContainerAction::FurnaceStart
+            | ContainerAction::FurnaceSmelt
+            | ContainerAction::FurnaceExtract
+            | ContainerAction::Brew
+            | ContainerAction::BrewingFuel
+            | ContainerAction::BrewingStart
+    ) {
+        return event.edit_changes(|change| {
+            let Some(registry) = change.registry.as_deref() else {
+                return false;
+            };
+            let machine = &mut change.machine;
+            payload.extend((event.metadata.len() as u32).to_be_bytes());
+            payload.extend(event.metadata.as_bytes());
+            payload.extend(machine.value.to_be_bytes());
+            payload.extend(machine.total.to_be_bytes());
+            payload.push(u8::from(machine.consuming) | (u8::from(machine.burning) << 1));
+            for stack in machine.inputs.iter().chain(&machine.results) {
+                if rustolia::menu::write_stack(&mut payload, registry, stack.as_ref()).is_err() {
+                    return false;
+                }
+            }
+            let Some(reply) = binary_exchange(dispatch, event.player.unwrap_or(-1), 255, payload)
+            else {
+                return false;
+            };
+            machine_reply(machine, &reply, registry)
+        });
+    }
     payload.extend_from_slice(event.metadata.as_bytes());
+    if event.action == ContainerAction::Open {
+        let Some(reply) = binary_exchange(dispatch, event.player.unwrap_or(-1), 255, payload)
+        else {
+            return false;
+        };
+        return match reply.as_slice() {
+            [1] => true,
+            [1, title @ ..] if component(title).is_some() => event.edit_changes(|change| {
+                change.title = Some(title.to_vec());
+                true
+            }),
+            _ => false,
+        };
+    }
     exchange_bytes(dispatch, event.player.unwrap_or(-1), 255, payload)
         .is_none_or(|lines| !lines.iter().any(|line| line == "cancel"))
+}
+
+fn machine_reply(
+    machine: &mut rustolia::furnace::MachineChange,
+    reply: &[u8],
+    registry: &rustolia::registry::RegistrySnapshot,
+) -> bool {
+    match reply {
+        [1] => true,
+        [2, data @ ..] if data.len() >= 9 && data[8] <= 3 => {
+            let Ok(results) =
+                rustolia::menu::read_plugin_stacks(&data[9..], machine.results.len(), registry)
+            else {
+                return false;
+            };
+            machine.value = i32::from_be_bytes(data[..4].try_into().unwrap());
+            machine.total = i32::from_be_bytes(data[4..8].try_into().unwrap());
+            machine.consuming = data[8] & 1 != 0;
+            machine.burning = data[8] & 2 != 0;
+            machine.results = results;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Menu callbacks exchange binary stack payloads on the command channel.
@@ -1608,8 +1683,7 @@ mod tests {
             }
             CALLS.with_borrow_mut(|calls| calls.push((id, action, bytes)));
             if action == 255 && id == 42 {
-                let _ = rustolia_command_write(i64::from_be_bytes(*b"cancel\0\0"), 6);
-                let _ = rustolia_command_write(0, 0);
+                let _ = rustolia_command_write(0, 1);
             }
             1
         }
@@ -1655,7 +1729,7 @@ mod tests {
             metadata: "Café",
         };
         assert!(!container(dispatch, event));
-        assert!(container(
+        assert!(!container(
             dispatch,
             ContainerEvent {
                 action: ContainerAction::Brew,
@@ -1667,8 +1741,6 @@ mod tests {
             0, 1, 255, 255, 255, 254, 0, 0, 0, 64, 0, 1, 2, 3, 0, 0, 0, 5, 255, 255, 255, 255,
         ];
         open.extend_from_slice("Café".as_bytes());
-        let mut brew = open.clone();
-        brew[0] = 15;
         assert_eq!(
             CALLS.take(),
             [
@@ -1678,9 +1750,30 @@ mod tests {
                 (42, 254, vec![0, 2, 255, 255, 255, 254, 0, 1, 2, 3]),
                 (42, 254, vec![1, 2, 255, 255, 255, 254, 0, 1, 2, 3]),
                 (42, 255, open),
-                (-1, 255, brew),
             ]
         );
+    }
+
+    #[test]
+    fn machine_reply_keeps_fuel_flags_and_requires_complete_stack_edits() -> std::io::Result<()> {
+        let registry = rustolia::registry::RegistrySnapshot::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT),
+        )?;
+        let mut machine = rustolia::furnace::MachineChange::default();
+        machine.results = vec![Some(rustolia::player_data::Item::new("iron_ingot", 1)?)];
+        let mut reply = vec![2, 0, 0, 0, 8, 0, 0, 0, 9, 2];
+        assert!(!machine_reply(&mut machine, &reply, &registry));
+        assert!(machine.consuming);
+        assert!(machine.results[0].is_some());
+        reply.extend([1, 0]);
+        assert!(machine_reply(&mut machine, &reply, &registry));
+        assert_eq!((machine.value, machine.total), (8, 9));
+        assert!(machine.burning && !machine.consuming);
+        assert_eq!(machine.results, [None]);
+        assert!(!machine_reply(&mut machine, &[0], &registry));
+        Ok(())
     }
 
     #[test]

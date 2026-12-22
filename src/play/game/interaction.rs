@@ -814,46 +814,20 @@ impl Player {
             self.send_slot(session.conn, session.registry, index)?;
             return Ok(false);
         }
-        let Some(metadata) = session.registry.chunk_metadata(&state) else {
+        let Some(shapes) = World::placement_shapes(session.registry, pos, &state) else {
             return Ok(false);
         };
-        let boxes = &metadata.collision;
-        let origin = if spike {
-            crate::play::world::farming::pointed::origin(pos)
-        } else {
-            pos.map(f64::from)
-        };
-        let companion = if door {
-            Some((
-                redstone::offset(pos, 1),
-                state.clone().with_property("half", "upper"),
-            ))
-        } else {
-            crate::chunk::Bed::from_half(pos, &state).map(|bed| {
-                let [_, head] = bed.states();
-                (bed.head, head)
-            })
-        };
-        let peers = session.slot.others();
-        let players = std::iter::once((self.pose, self.geometry())).chain(
-            peers
-                .values()
-                .filter(|peer| peer.mode != GameMode::Spectator)
-                .filter_map(|peer| peer.pose.map(|(pose, _)| (pose, peer.metadata.geometry()))),
-        );
-        for (player, stance) in players {
-            let body = stance.body(player.pos);
-            if boxes.iter().any(|b| b.translated(origin).intersects(&body))
-                || companion.as_ref().is_some_and(|(at, state)| {
-                    session.registry.chunk_metadata(state).is_none_or(|m| {
-                        m.collision
-                            .iter()
-                            .any(|b| b.translated(at.map(f64::from)).intersects(&body))
+        // Include this connection's latest pose even before the roster refresh.
+        let intersects = |body| shapes.iter().any(|(_, shape)| shape.intersects(&body));
+        if intersects(self.geometry().body(self.pose.pos))
+            || session.slot.others().values().any(|peer| {
+                peer.mode != GameMode::Spectator
+                    && peer.pose.is_some_and(|(pose, _)| {
+                        intersects(peer.metadata.geometry().body(pose.pos))
                     })
-                })
-            {
-                return Ok(false);
-            }
+            })
+        {
+            return Ok(false);
         }
         let place = BlockPlacement {
             door: door.then(|| (self.pose.rotation[0], shaped::door_hit(hit, against, pos))),
@@ -1825,6 +1799,91 @@ mod tests {
         }
         drop(session);
         drop(slot);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn living_mob_blocks_hand_and_farm_placement_before_debit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let settings = PlaySettings::default();
+        let (mut world, executor) = World::configured(root.path(), &settings)?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            root.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        let time = time::Time::start(root.path(), &registry, &world, None)?;
+        world.time = Some(time.clone());
+        let roster = Roster::default();
+        world.install_circuit(false, 1_000_000, None);
+        world.install_mobs(
+            root.path(),
+            registry.clone(),
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let slot = roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: "Builder".into(),
+                    id: [8; 16],
+                    properties: vec![],
+                },
+            )?
+            .unwrap();
+        world.install_placement_events(None);
+        let (view, _) = world.watch(CENTER)?;
+        world
+            .live
+            .control(CENTER)
+            .unwrap()
+            .post(crate::tick::Action::Pause)
+            .unwrap();
+        let support = [42, 70, 41];
+        let target = [42, 71, 41];
+        world.set_block(&view, support, BlockState::new("minecraft:sand"))?;
+        world.set_block(&view, [41, 70, 41], BlockState::new("minecraft:stone"))?;
+        world.summon(&view, "minecraft:cow", [42.5, 71., 41.5])?;
+        let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            abilities: PlayerAbilities::new(GameMode::Survival),
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        player.pose.pos = [42.5, 71., 44.];
+        player.pose.rotation = [-90., 0.];
+        session.refresh(&player)?;
+        for name in ["stone", "cactus"] {
+            let stack = Item::new(name, 2)?;
+            player.inventory[0] = Some(stack.clone());
+            assert!(!player.place(&mut session, target, 0, 1, [0.5, 1., 0.5])?);
+            assert_eq!(player.inventory[0].as_ref(), Some(&stack));
+            assert_eq!(*session.view.block(target).unwrap().name(), "minecraft:air");
+        }
+        // Only the bed head reaches the cow. Neither half may be published.
+        let foot = [41, 71, 41];
+        player.inventory[0] = Some(Item::new("red_bed", 1)?);
+        assert!(!player.place(&mut session, foot, 0, 1, [0.5; 3])?);
+        for cell in [foot, target] {
+            assert_eq!(*session.view.block(cell).unwrap().name(), "minecraft:air");
+        }
+        assert!(player.inventory[0].is_some());
+        // The torch has no collision even in the occupied cell.
+        player.inventory[0] = Some(Item::new("torch", 1)?);
+        assert!(player.place(&mut session, target, 0, 1, [0.5; 3])?);
+        player.inventory[0] = Some(Item::new("stone", 2)?);
+        assert!(player.place(&mut session, [41, 71, 41], 0, 1, [0.5, 1., 0.5])?);
+        assert_eq!(player.inventory[0].as_ref().unwrap().count, 1);
+        drop(session);
         executor.shutdown().unwrap();
         Ok(())
     }

@@ -1903,6 +1903,51 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn native_brew_preserves_empty_positions_and_applies_listener_results() -> io::Result<()> {
+        use crate::{
+            furnace::MachineChange,
+            play::{ContainerAction, ContainerEvent},
+        };
+        let registry = crate::registry::RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let mut change = MachineChange::new(4, &[]);
+        change.results = vec![None, Some(Item::new("glass_bottle", 1)?), None];
+        let event = ContainerEvent {
+            action: ContainerAction::Brew,
+            player: None,
+            world: BuiltinDimension::Overworld,
+            pos: [0; 3],
+            aux1: 4,
+            aux2: 0,
+            metadata: "minecraft:sugar",
+        };
+        assert!(machine_event(
+            event,
+            (1, 2),
+            rustolia_plugin_api::world::BlockPos { x: 0, y: 0, z: 0 },
+            None,
+            &mut change,
+            &registry,
+            |mut reply| {
+                let Extra::Brew(brew) = &mut reply else {
+                    panic!()
+                };
+                assert_eq!(brew.results.len(), 3);
+                assert_eq!(brew.results[0].count, 0);
+                assert_eq!(brew.results[1].material.key, "glass_bottle");
+                brew.results.swap(0, 1);
+                brew.results.truncate(1);
+                reply
+            }
+        ));
+        assert_eq!(
+            change.results,
+            [Some(Item::new("glass_bottle", 1)?), None, None]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn command_event_cancels_or_applies_a_valid_rewrite_for_the_same_player() {
         let player = (1, 2);
         let mut reply = ControlReply::default();
@@ -3277,6 +3322,142 @@ fn extended_control<G: Gameplay>(
     reply.cancelled |= dispatch(event).cancelled();
 }
 
+fn machine_event(
+    event: crate::play::ContainerEvent<'_>,
+    world: Uuid,
+    pos: rustolia_plugin_api::world::BlockPos,
+    player: Option<Uuid>,
+    change: &mut crate::furnace::MachineChange,
+    registry: &crate::registry::RegistrySnapshot,
+    dispatch: impl FnOnce(Extra) -> Extra,
+) -> bool {
+    use crate::play::ContainerAction::*;
+    use rustolia_plugin_api::{events::*, inventory::ItemStack};
+    let stack = |item: &Item| ItemStack::from(live_imports::item_snapshot(item));
+    let source = || stack(change.inputs[0].as_ref().expect("machine source"));
+    let proposed = match event.action {
+        FurnaceBurn => Event::FurnaceBurn(FurnaceBurnEvent {
+            world,
+            pos,
+            fuel: source(),
+            ticks: change.value,
+            burning: change.burning,
+            consuming: change.consuming,
+            cancelled: false,
+        }),
+        FurnaceStart => Event::FurnaceStart(FurnaceStartEvent {
+            world,
+            pos,
+            recipe: event.metadata.into(),
+            source: source(),
+            ticks: change.value,
+            cancelled: false,
+        }),
+        FurnaceSmelt => Event::FurnaceSmelt(FurnaceSmeltEvent {
+            world,
+            pos,
+            recipe: event.metadata.into(),
+            source: source(),
+            result: change.results[0].as_ref().map(stack),
+            cancelled: false,
+        }),
+        FurnaceExtract => {
+            let Some(player) = player else {
+                return true;
+            };
+            Event::FurnaceExtract(FurnaceExtractEvent {
+                player,
+                world,
+                pos,
+                item: source(),
+                amount: event.aux1,
+                experience: change.value,
+                cancelled: false,
+            })
+        }
+        BrewingFuel => Event::BrewingStandFuel(BrewingStandFuelEvent {
+            world,
+            pos,
+            fuel: source(),
+            power: change.value,
+            consuming: change.consuming,
+            cancelled: false,
+        }),
+        BrewingStart => Event::BrewingStart(BrewingStartEvent {
+            world,
+            pos,
+            ingredient: source(),
+            ticks: change.value,
+            cancelled: false,
+        }),
+        Brew => Event::Brew(BrewEvent {
+            world,
+            pos,
+            fuel: change.value,
+            cancelled: false,
+            results: change
+                .results
+                .iter()
+                .map(|slot| {
+                    slot.as_ref().map(stack).unwrap_or_else(|| {
+                        ItemStack::new(
+                            rustolia_plugin_api::pdc::NamespacedKey::new("minecraft", "air")
+                                .unwrap(),
+                            0,
+                        )
+                    })
+                })
+                .collect(),
+        }),
+        _ => return true,
+    };
+    let reply = dispatch(proposed);
+    if reply.cancelled() {
+        return false;
+    }
+    let results = match reply {
+        Event::FurnaceBurn(e) => {
+            change.value = e.ticks;
+            change.burning = e.burning;
+            change.consuming = e.consuming;
+            return true;
+        }
+        Event::BrewingStandFuel(e) => {
+            change.value = e.power;
+            change.consuming = e.consuming;
+            return true;
+        }
+        Event::FurnaceStart(e) => {
+            change.value = e.ticks;
+            return true;
+        }
+        Event::FurnaceExtract(e) => {
+            change.value = e.experience;
+            return true;
+        }
+        Event::BrewingStart(e) => {
+            change.value = e.ticks;
+            return true;
+        }
+        Event::FurnaceSmelt(e) => vec![e.result],
+        Event::Brew(e) => e.results.into_iter().take(3).map(Some).collect(),
+        _ => return false,
+    };
+    let mut results = results.into_iter();
+    for slot in &mut change.results {
+        let next = results.next().flatten().filter(|s| {
+            s.count != 0 && (s.material.namespace != "minecraft" || s.material.key != "air")
+        });
+        let Ok(item) =
+            live_imports::slot_item_update(registry, slot.as_ref(), next.map(Into::into))
+        else {
+            return false;
+        };
+        *slot = item;
+    }
+    true
+}
+
 fn container_event(runtime: &impl Gameplay, event: crate::play::ContainerEvent<'_>) -> bool {
     use crate::play::ContainerAction;
     use rustolia_plugin_api::{events::*, world::BlockPos};
@@ -3286,22 +3467,34 @@ fn container_event(runtime: &impl Gameplay, event: crate::play::ContainerEvent<'
     let [x, y, z] = event.pos;
     let pos = BlockPos { x, y, z };
     let player = event.player.and_then(|id| runtime.actor(id));
+    if matches!(
+        event.action,
+        ContainerAction::FurnaceBurn
+            | ContainerAction::FurnaceStart
+            | ContainerAction::FurnaceSmelt
+            | ContainerAction::FurnaceExtract
+            | ContainerAction::Brew
+            | ContainerAction::BrewingStart
+            | ContainerAction::BrewingFuel
+    ) {
+        return event.edit_changes(|proposal| {
+            let Some(registry) = proposal.registry.as_deref() else {
+                return false;
+            };
+            machine_event(
+                event,
+                world,
+                pos,
+                player,
+                &mut proposal.machine,
+                registry,
+                |event| runtime.extended(event, true),
+            )
+        });
+    }
     let event = match (event.action, player) {
-        (ContainerAction::Brew, _) => Event::Brew(BrewEvent {
-            world,
-            pos,
-            results: Vec::new(),
-            fuel: event.aux1,
-            cancelled: false,
-        }),
         (ContainerAction::Craft, Some(player)) => Event::CraftItem(CraftItemEvent {
             player,
-            world,
-            pos,
-            recipe: event.metadata.into(),
-            cancelled: false,
-        }),
-        (ContainerAction::FurnaceSmelt, _) => Event::FurnaceSmelt(FurnaceSmeltEvent {
             world,
             pos,
             recipe: event.metadata.into(),

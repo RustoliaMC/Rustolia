@@ -60,15 +60,21 @@ impl Player {
             return Ok(false);
         };
         let id = self.menus.next_id;
-        if !self.open_native_menu(session, id, pos, label.as_deref().unwrap_or("Beacon"))? {
+        let screen = Menu::beacon(id)?;
+        if !self.prepare_inventory_open(
+            session,
+            &screen,
+            pos,
+            label.as_deref().unwrap_or("Beacon"),
+            "BEACON",
+        )? {
             return Ok(true);
         }
-        let screen = Menu::beacon(id)?;
         let open = match label {
             Some(name) => screen.open_packet(&name, session.registry)?,
             None => screen.open_beacon_packet(session.registry)?,
         };
-        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.send_open_screen(session, open)?;
         self.menus.active = screen;
         self.menus.station = Some(pos);
         self.sync_contents(session)?;

@@ -26,6 +26,10 @@ impl BrewingStand {
                 .iter()
                 .any(|key| root.get(key).is_some())
             || !matches!(root.get("keepPacked"), None | Some(Tag::Byte(0)))
+            || !matches!(
+                root.get("CustomName"),
+                None | Some(Tag::String(_) | Tag::Compound(_) | Tag::List(_))
+            )
             || root
                 .get("components")
                 .is_some_and(|v| !matches!(v, Tag::Compound(fields) if fields.is_empty()))
@@ -75,8 +79,10 @@ impl BrewingStand {
             };
             let stack = Item::parse(fields)?;
             menu::metadata(registry, &stack)?;
-            if (index < 3 && stack.count != 1) || slots[index].replace(stack).is_some() {
-                return Err(invalid("duplicate or oversized brewing slot"));
+            // BrewEvent may replace a bottle with a stackable result. The
+            // item's stack limit was checked above, insertion rules apply in set_slots.
+            if slots[index].replace(stack).is_some() {
+                return Err(invalid("duplicate brewing slot"));
             }
         }
         let ingredient = slots[3]

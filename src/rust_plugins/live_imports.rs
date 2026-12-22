@@ -542,7 +542,7 @@ fn same_item_metadata(mut current: ItemStack, mut requested: ItemStack) -> bool 
         )
 }
 
-fn slot_item_update(
+pub(super) fn slot_item_update(
     registry: &RegistrySnapshot,
     previous: Option<&Item>,
     stack: Option<ItemStack>,

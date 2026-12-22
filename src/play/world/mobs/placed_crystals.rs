@@ -219,7 +219,16 @@ impl Simulation {
         key: ChunkPos,
         area: CollisionBox,
     ) -> bool {
-        if self.living_fall_or_spike(key, area, None)
+        self.blocks_building_for(key, area, None)
+    }
+
+    pub(in crate::play::world) fn blocks_building_for(
+        &self,
+        key: ChunkPos,
+        area: CollisionBox,
+        viewer: Option<i32>,
+    ) -> bool {
+        if self.living_fall_or_spike(key, area, None, viewer)
             || self
                 .dragon
                 .upgrade()
@@ -246,7 +255,13 @@ impl Simulation {
             .any(|c| area.intersects_entity(&c.bounds()))
     }
 
-    fn living_fall_or_spike(&self, key: ChunkPos, area: CollisionBox, except: Option<i32>) -> bool {
+    fn living_fall_or_spike(
+        &self,
+        key: ChunkPos,
+        area: CollisionBox,
+        except: Option<i32>,
+        viewer: Option<i32>,
+    ) -> bool {
         {
             let stands = self.stands.lock().unwrap();
             if grid(key).filter_map(|p| stands.get(&p)).flatten().any(|s| {
@@ -255,18 +270,14 @@ impl Simulation {
                 return true;
             }
         }
-        if self
-            .players
-            .mob_targets()
+        if self.players.mob_targets().iter().any(|player| {
+            area.intersects_entity(&player.body)
+                && viewer.is_none_or(|id| self.players.can_see(id, player.id))
+        }) || self
+            .mob_snapshot(key)
             .iter()
-            .any(|player| area.intersects_entity(&player.body))
-            || self
-                .mob_snapshot(key)
-                .iter()
-                .flat_map(|group| group.iter())
-                .any(|mob| {
-                    except != Some(mob.id) && area.intersects_entity(&mob.body(mob.pose.pos))
-                })
+            .flat_map(|group| group.iter())
+            .any(|mob| except != Some(mob.id) && area.intersects_entity(&mob.body(mob.pose.pos)))
         {
             return true;
         }
@@ -286,7 +297,7 @@ impl Simulation {
     }
 
     pub(super) fn occupied(&self, key: ChunkPos, area: CollisionBox, except: Option<i32>) -> bool {
-        if self.living_fall_or_spike(key, area, except) {
+        if self.living_fall_or_spike(key, area, except, None) {
             return true;
         }
         {
@@ -314,6 +325,72 @@ impl Simulation {
 }
 
 impl World {
+    pub(in crate::play) fn placement_shapes(
+        registry: &RegistrySnapshot,
+        pos: [i32; 3],
+        state: &BlockState,
+    ) -> Option<Vec<(ChunkPos, CollisionBox)>> {
+        let metadata = registry.chunk_metadata(state)?;
+        let boxes = &metadata.collision;
+        let origin = if *state.name() == farming::pointed::ID {
+            crate::play::world::farming::pointed::origin(pos)
+        } else {
+            pos.map(f64::from)
+        };
+        let companion = if crate::redstone::kind(&state.name().to_string_lossy())
+            == crate::redstone::Kind::Door
+        {
+            Some((
+                crate::redstone::offset(pos, 1),
+                state.clone().with_property("half", "upper"),
+            ))
+        } else {
+            crate::chunk::Bed::from_half(pos, state).map(|bed| {
+                let [_, head] = bed.states();
+                (bed.head, head)
+            })
+        };
+        let key = |[x, _, z]: [i32; 3]| ChunkPos::new(x >> 4, z >> 4);
+        let mut shapes: Vec<_> = boxes
+            .iter()
+            .map(|b| (key(pos), b.translated(origin)))
+            .collect();
+        if let Some((at, state)) = companion {
+            let meta = registry.chunk_metadata(&state)?;
+            shapes.extend(
+                meta.collision
+                    .iter()
+                    .map(|b| (key(at), b.translated(at.map(f64::from)))),
+            );
+        }
+        Some(shapes)
+    }
+
+    // World::modify invokes the block hook on the owner after resolving the
+    // final state and both halves, before plugin callbacks or publication.
+    pub(in crate::play) fn install_placement_events(&mut self, listener: Option<BlockEvents>) {
+        let mobs = self.mobs.clone();
+        self.events = Some(Arc::new(move |event| {
+            if let Some(place) = &event.place
+                && let Some(sim) = mobs.get()
+                // Tool uses (e.g. stripping an existing log) share the hook.
+                && sim.registry.default_block_state(&place.item.id).is_some()
+            {
+                let Some(shapes) = Self::placement_shapes(&sim.registry, event.pos, &event.new)
+                else {
+                    return false;
+                };
+                let viewer = sim.players.current_id(event.uuid);
+                if shapes.into_iter().any(|(key, bounds)| {
+                    !event.owner.owns(key) || sim.blocks_building_for(key, bounds, viewer)
+                }) {
+                    return false;
+                }
+            }
+            listener.as_ref().is_none_or(|handler| handler(event))
+        }));
+    }
+
     /// None is a cancelled EntityPlaceEvent, which requires a full menu sync.
     pub(in crate::play) fn place_end_crystal(
         &self,

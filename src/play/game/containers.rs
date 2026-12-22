@@ -45,6 +45,7 @@ pub(super) struct Containers {
     token: i32,
     kind: &'static str,
     event_title: Option<String>,
+    title_override: Option<Vec<u8>>,
     event_menu: Option<([i32; 3], String)>,
     // InventoryMenu keeps its own state ID while a different container is
     // active. Its grid and cursor have already been returned on open.
@@ -110,6 +111,7 @@ impl Containers {
             self.inventory_state = self.active.state_id();
         }
         self.active = Menu::inventory_at(self.inventory_state);
+        self.title_override = None;
         self.token = native_token();
         self.kind = "CRAFTING";
     }
@@ -165,6 +167,7 @@ impl Default for Containers {
             token: native_token(),
             kind: "CRAFTING",
             event_title: None,
+            title_override: None,
             event_menu: None,
             inventory_state: 0,
             equipment_before: None,
@@ -255,6 +258,44 @@ impl Session<'_> {
                 .as_ref()
                 .is_none_or(|item| menu::metadata(self.registry, item).is_ok())
         }))
+    }
+
+    fn furnace_experience(
+        &self,
+        pos: [i32; 3],
+        mut item: Item,
+        taken: u8,
+        award: &mut crate::furnace::ResultAwards,
+    ) -> io::Result<()> {
+        if let (Some(handler), Some(registry)) = (
+            self.world.container_events.clone(),
+            self.world.registry.clone(),
+        ) {
+            let player = self.slot.id;
+            let world = self.world.dimension();
+            item.count = taken;
+            let mut rolls = std::mem::take(&mut award.rolls);
+            award.points = self.slot.on_owner(&self.world.live, move || {
+                for xp in &mut rolls {
+                    let event = ContainerEvent {
+                        action: ContainerAction::FurnaceExtract,
+                        player: Some(player),
+                        world,
+                        pos,
+                        aux1: i32::from(taken),
+                        aux2: *xp,
+                        metadata: &item.id,
+                    };
+                    let mut change = crate::furnace::MachineChange::new(*xp, &[Some(item.clone())]);
+                    if event.process(&handler, &registry, &mut change) {
+                        *xp = change.value;
+                    }
+                }
+                rolls.retain(|xp| *xp > 0);
+                rolls
+            })?;
+        }
+        Ok(())
     }
 
     fn container_event(
@@ -485,68 +526,83 @@ impl Player {
         title: &str,
         kind: &'static str,
     ) -> io::Result<bool> {
-        let id = menu.id();
-        let event_title = if session.controls.is_some() {
-            if session
-                .control(PlayerControl::InventoryOpen {
-                    id: u64::from(id),
-                    title: title.to_owned(),
-                })?
-                .cancelled
-            {
-                return Ok(false);
-            }
-            Some(title.to_owned())
-        } else {
-            None
-        };
-        if !self.stage_native_menu(session, id, pos, title, Some((menu, kind)))? {
-            return Ok(false);
+        let replacing = self.menus.active.id() != 0;
+        if replacing {
+            self.close_screen_for(session, CloseReason::Replaced)?;
         }
-        self.menus.event_title = event_title;
-        Ok(true)
-    }
-
-    fn open_native_menu(
-        &mut self,
-        session: &mut Session<'_>,
-        id: u8,
-        pos: [i32; 3],
-        title: &str,
-    ) -> io::Result<bool> {
-        self.stage_native_menu(session, id, pos, title, None)
-    }
-
-    fn stage_native_menu(
-        &mut self,
-        session: &mut Session<'_>,
-        id: u8,
-        pos: [i32; 3],
-        title: &str,
-        candidate: Option<(&Menu, &'static str)>,
-    ) -> io::Result<bool> {
+        let id = menu.id();
         let token = native_token();
-        if session.player_details
-            && let Some((menu, kind)) = candidate
-        {
+        if session.player_details {
             let mut opening = roster::MenuSnapshot::default();
             opening.update(token, menu, kind, title, &self.inventory);
             session.slot.opening_menu(Some(opening));
         }
-        let allowed =
-            session.container_event(ContainerAction::Open, pos, [i32::from(id), 0], title);
+        let decision = (|| -> io::Result<_> {
+            if session.controls.is_some()
+                && session
+                    .control(PlayerControl::InventoryOpen {
+                        id: u64::from(id),
+                        title: title.to_owned(),
+                    })?
+                    .cancelled
+            {
+                return Ok(None);
+            }
+            let Some(handler) = session.world.container_events.clone() else {
+                return Ok(Some(None));
+            };
+            let player = session.slot.id;
+            let world = session.world.dimension();
+            let title = title.to_owned();
+            session.slot.on_owner(&session.world.live, move || {
+                ContainerEvent {
+                    action: ContainerAction::Open,
+                    player: Some(player),
+                    world,
+                    pos,
+                    aux1: i32::from(id),
+                    aux2: 0,
+                    metadata: &title,
+                }
+                .dispatch(&handler, Default::default())
+                .map(|reply| reply.title)
+            })
+        })();
         if session.player_details {
             session.slot.opening_menu(None);
         }
-        if !allowed? {
+        let Some(override_title) = decision? else {
             return Ok(false);
+        };
+        // Keep the personal crafting grid and cursor intact on veto.
+        if !replacing {
+            self.close_screen_for(session, CloseReason::Replaced)?;
         }
-        self.close_screen_for(session, CloseReason::Replaced)?;
+        self.menus.title_override = override_title;
+        self.menus.event_title = session.controls.is_some().then(|| title.to_owned());
         self.menus.event_menu = Some((pos, title.to_owned()));
         self.menus.token = token;
-        self.menus.kind = candidate.map_or("CHEST", |(_, kind)| kind);
+        self.menus.kind = kind;
         self.menus.next_id = 1 + id % 100;
         Ok(true)
+    }
+
+    fn opening_packet(&mut self, mut packet: Vec<u8>) -> io::Result<Vec<u8>> {
+        if let Some(title) = self.menus.title_override.take() {
+            // Preserve both VarInts, especially specialized dispenser/dropper IDs.
+            let mut text = packet.as_slice();
+            crate::protocol::varint(&mut text, 5)?;
+            crate::protocol::varint(&mut text, 5)?;
+            packet.truncate(packet.len() - text.len());
+            packet.extend(title);
+        }
+        Ok(packet)
+    }
+
+    fn send_open_screen(&mut self, session: &mut Session<'_>, packet: Vec<u8>) -> io::Result<()> {
+        session
+            .conn
+            .send(menu::OPEN_SCREEN, &self.opening_packet(packet)?)
     }
 
     fn notify_container_closed(&mut self, session: &Session<'_>, reason: CloseReason) {
@@ -741,7 +797,7 @@ impl Player {
         if !self.prepare_inventory_open(session, &menu, pos, title, "WORKBENCH")? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &packet)?;
+        self.send_open_screen(session, packet)?;
         self.menus.station = Some(pos);
         self.menus.active = menu;
         self.sync_contents(session)?;
@@ -845,7 +901,7 @@ impl Player {
         )? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &screen)?;
+        self.send_open_screen(session, screen)?;
         self.menus.station = Some(pos);
         self.menus.last_station_sound = 0;
         self.menus.active = menu;
@@ -941,7 +997,7 @@ impl Player {
         )? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.send_open_screen(session, open)?;
         self.menus.station = Some(pos);
         self.menus.active = menu;
         self.sync_contents(session)?;
@@ -1311,7 +1367,7 @@ impl Player {
             self.menus.lid = Some(viewer);
         }
         session.flush_effects(true)?;
-        session.conn.send(menu::OPEN_SCREEN, &packet)?;
+        self.send_open_screen(session, packet)?;
         self.menus.double = double;
         self.menus.shared = (!grid.is_half()).then_some(SharedMenu {
             barrel,
@@ -1374,7 +1430,7 @@ impl Player {
         )? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.send_open_screen(session, open)?;
         self.menus.shared = Some(SharedMenu {
             barrel: None,
             pos,
@@ -1423,7 +1479,7 @@ impl Player {
         )? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &open)?;
+        self.send_open_screen(session, open)?;
         self.menus.shared = Some(SharedMenu {
             barrel: None,
             pos,
@@ -1482,7 +1538,7 @@ impl Player {
         )? {
             return Ok(true);
         }
-        session.conn.send(menu::OPEN_SCREEN, &packet)?;
+        self.send_open_screen(session, packet)?;
         self.menus.shared = Some(SharedMenu {
             barrel: None,
             pos,
@@ -2106,6 +2162,16 @@ impl Player {
             }
             shared.snapshot = snapshot;
             furnace_awards = award;
+            if changes.furnace_taken != 0
+                && let Some(item) = &self.menus.active.container()[2]
+            {
+                session.furnace_experience(
+                    shared.pos,
+                    item.clone(),
+                    changes.furnace_taken,
+                    &mut furnace_awards,
+                )?;
+            }
         }
         if let Some(award) = changes.grindstone_taken
             && !session.world.grindstone_award(
@@ -2430,6 +2496,8 @@ fn container_events_cancel_open_and_notify_close_at_the_same_position() -> io::R
     with_menu_session(&settings, |player, session| {
         let pos = [-3, 72, 19];
         let id = player.menus.next_id;
+        let cursor = Item::new("stone", 3)?;
+        player.menus.active.set_plugin_cursor(Some(cursor.clone()));
         assert!(!player.prepare_inventory_open(
             session,
             &Menu::workbench(id)?,
@@ -2439,6 +2507,7 @@ fn container_events_cancel_open_and_notify_close_at_the_same_position() -> io::R
         )?);
         assert_eq!(player.menus.active.id(), 0);
         assert_eq!(player.menus.next_id, id);
+        assert_eq!(player.menus.cursor(), Some(&cursor));
         assert!(player.prepare_inventory_open(
             session,
             &Menu::workbench(id)?,
@@ -2960,4 +3029,108 @@ mod inventory_event_tests {
             Ok(())
         })
     }
+}
+
+#[test]
+fn opening_title_preserves_specialized_screen_ids_and_is_single_use() -> io::Result<()> {
+    let mut player = Player::default();
+    let title = crate::nbt::write_network(&crate::nbt::Tag::String("Savings".into())).unwrap();
+    player.menus.title_override = Some(title.clone());
+    let packet = vec![5, 129, 1, 8, 0, 1, b'A'];
+    assert_eq!(
+        player.opening_packet(packet.clone())?,
+        [&packet[..3], &title].concat()
+    );
+    assert_eq!(player.opening_packet(packet.clone())?, packet);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn replacement_closes_before_beacon_candidate_and_veto_leaves_inventory() -> io::Result<()> {
+    let players = Arc::new(std::sync::OnceLock::<PlayerEntities>::new());
+    let lookup = players.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        player_details: true,
+        container_events: Some(Arc::new(move |event| {
+            let current = lookup.get().unwrap();
+            let id = event.player.unwrap();
+            let opening = event.action == ContainerAction::Open;
+            let view = current.plugin_menu_snapshot(id, opening).unwrap();
+            tx.send((event.action, view.kind, view.top.len(), event.aux2))
+                .unwrap();
+            if opening {
+                assert_eq!(current.plugin_menu_snapshot(id, false).unwrap().window, 0);
+                assert!(event.edit_changes(|change| {
+                    change.title = Some(vec![8, 0, 1, b'B']);
+                    true
+                }));
+            }
+            view.kind != "BEACON"
+        })),
+        ..Default::default()
+    };
+    with_menu_session(&settings, |player, session| {
+        let owner = players.get_or_init(|| session.slot.roster.entities());
+        let pos = [40, 68, 40];
+        let first = Menu::workbench(1)?;
+        assert!(player.prepare_inventory_open(session, &first, pos, "Workbench", "WORKBENCH")?);
+        assert_eq!(
+            player.menus.title_override.as_deref(),
+            Some(&[8, 0, 1, b'B'][..])
+        );
+        player.menus.active = first;
+        player.sync_contents(session)?;
+        assert!(!player.prepare_inventory_open(
+            session,
+            &Menu::beacon(2)?,
+            pos,
+            "Beacon",
+            "BEACON"
+        )?);
+        assert_eq!(player.menus.active.id(), 0);
+        assert!(owner.plugin_menu_snapshot(session.slot.id, true).is_none());
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                (ContainerAction::Open, "WORKBENCH", 10, 0),
+                (
+                    ContainerAction::Close,
+                    "WORKBENCH",
+                    10,
+                    CloseReason::Replaced as i32
+                ),
+                (ContainerAction::Open, "BEACON", 1, 0)
+            ]
+        );
+        Ok(())
+    })
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn furnace_extraction_edits_each_recipe_roll_including_zero() -> io::Result<()> {
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(|event| {
+            assert_eq!(event.action, ContainerAction::FurnaceExtract);
+            assert_eq!(event.aux1, 2);
+            event.edit_changes(|change| {
+                assert_eq!(change.machine.inputs[0].as_ref().unwrap().count, 2);
+                change.machine.value = if event.aux2 == 0 { 7 } else { 0 };
+                true
+            })
+        })),
+        ..Default::default()
+    };
+    with_menu_session(&settings, |_, session| {
+        let mut award = crate::furnace::ResultAwards {
+            rolls: vec![0, 6],
+            points: vec![6],
+            ..Default::default()
+        };
+        session.furnace_experience([40, 68, 40], Item::new("iron_ingot", 4)?, 2, &mut award)?;
+        assert_eq!(award.points, [7]);
+        Ok(())
+    })
 }

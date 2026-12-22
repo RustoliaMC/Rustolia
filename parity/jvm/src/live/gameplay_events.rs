@@ -1,20 +1,15 @@
-//! Chunk lifecycle notifications must never wait for a JVM listener.
+//! Dispatch synchronous gameplay events on their owner. Only reloads use a worker.
 use super::event_mask::{self, BIT_PLAYER_STATISTIC};
 use crate::commands::{self, Dispatch, gameplay};
-use rustolia::play::{ChunkLifecycleEvent, GameplayActor, PlaySettings, ReloadCause};
+use rustolia::play::{GameplayActor, PlaySettings, ReloadCause};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
-enum Notification {
-    Chunk(ChunkLifecycleEvent),
-    Reload(ReloadCause),
-}
-
 pub(super) struct Bridge {
     stopped: Arc<AtomicBool>,
-    chunks: mpsc::Sender<Option<Notification>>,
+    reloads: mpsc::Sender<Option<ReloadCause>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -29,32 +24,26 @@ impl Bridge {
             let stopped = stopped.clone();
             move || !stopped.load(Ordering::Acquire) && !failed.load(Ordering::Relaxed)
         };
-        let (chunks, incoming) = mpsc::channel();
+        let (reloads, incoming) = mpsc::channel();
         let enabled = running.clone();
         let worker = thread::Builder::new()
-            .name("rustolia-jvm-chunk-events".into())
+            .name("rustolia-jvm-reload-events".into())
             .spawn(move || {
                 while let Ok(Some(event)) = incoming.recv() {
                     if !enabled() {
                         break;
                     }
-                    match event {
-                        Notification::Chunk(event) => commands::chunk_lifecycle(dispatch, event),
-                        Notification::Reload(cause) => {
-                            gameplay::resources_reloaded(dispatch, cause)
-                        }
-                    }
+                    gameplay::resources_reloaded(dispatch, event);
                 }
             })?;
         let previous = settings.chunk_lifecycle_events.take();
-        let queue = chunks.clone();
         let enabled = running.clone();
         settings.chunk_lifecycle_events = Some(Arc::new(move |event| {
             if let Some(previous) = &previous {
                 previous(event);
             }
             if event_mask::enabled(event_mask::chunk_bit(event.loaded)) && enabled() {
-                let _ = queue.send(Some(Notification::Chunk(event)));
+                commands::chunk_lifecycle(dispatch, event);
             }
         }));
 
@@ -200,13 +189,13 @@ impl Bridge {
 
         let previous = settings.resources_reloaded_events.take();
         let enabled = running.clone();
-        let queue = chunks.clone();
+        let queue = reloads.clone();
         settings.resources_reloaded_events = Some(Arc::new(move |cause| {
             if let Some(f) = &previous {
                 f(cause);
             }
             if enabled() {
-                let _ = queue.send(Some(Notification::Reload(cause)));
+                let _ = queue.send(Some(cause));
             }
         }));
 
@@ -217,7 +206,7 @@ impl Bridge {
         }));
         Ok(Self {
             stopped,
-            chunks,
+            reloads,
             worker: Some(worker),
         })
     }
@@ -226,7 +215,7 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
-        let _ = self.chunks.send(None);
+        let _ = self.reloads.send(None);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -238,6 +227,37 @@ mod tests {
     use super::*;
     use rustolia::level::BuiltinDimension;
     use std::cell::Cell;
+
+    #[test]
+    fn chunk_callbacks_finish_on_the_calling_thread() -> io::Result<()> {
+        thread_local! { static SEEN: Cell<u8> = const { Cell::new(0) }; }
+        extern "C" fn dispatch(_: i32, action: i32, _: i32) -> i32 {
+            if action == 253 {
+                SEEN.set(SEEN.get() + 1);
+                commands::rustolia_command_write(i64::from_be_bytes(*b"discard\0"), 7);
+                commands::rustolia_command_write(0, 0);
+            }
+            1
+        }
+        let mut settings = PlaySettings::default();
+        let bridge = Bridge::attach(&mut settings, dispatch, Arc::default())?;
+        let callback = settings.chunk_lifecycle_events.unwrap();
+        let mut event = rustolia::play::ChunkLifecycleEvent {
+            world: BuiltinDimension::Nether,
+            chunk: rustolia::region::ChunkPos::new(3, -1),
+            loaded: true,
+            flag: true,
+        };
+        callback(event);
+        assert_eq!(SEEN.get(), 1);
+        event.loaded = false;
+        callback(event);
+        assert_eq!(SEEN.get(), 2);
+        drop(bridge);
+        callback(event);
+        assert_eq!(SEEN.get(), 2);
+        Ok(())
+    }
 
     #[test]
     fn native_edits_reach_java_and_survive_bridge_shutdown() -> io::Result<()> {

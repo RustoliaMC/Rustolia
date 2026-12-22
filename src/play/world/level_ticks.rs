@@ -31,6 +31,34 @@ impl Retired {
     }
 }
 
+thread_local! {
+    static UNLOAD: std::cell::Cell<Option<(crate::level::BuiltinDimension, ChunkPos, bool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+impl ChunkLifecycleEvent {
+    /// Only the current synchronous unload can veto its own pending write.
+    pub fn suppress_save(self) {
+        if !self.loaded && self.flag && UNLOAD.get() == Some((self.world, self.chunk, true)) {
+            UNLOAD.set(Some((self.world, self.chunk, false)));
+        }
+    }
+}
+
+impl RegionEvents {
+    fn unload(&self, pos: ChunkPos, editable: bool) -> bool {
+        struct Restore(Option<(crate::level::BuiltinDimension, ChunkPos, bool)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                UNLOAD.set(self.0);
+            }
+        }
+        let _restore = Restore(UNLOAD.replace(Some((self.world, pos, true))));
+        self.chunk(pos, false, editable);
+        UNLOAD.get().is_none_or(|(_, _, save)| save)
+    }
+}
+
 pub(super) type ChunkStores = Arc<Mutex<HashMap<RegionId, Weak<Mutex<Chunks>>>>>;
 
 pub(super) struct RegionChunks {
@@ -410,13 +438,24 @@ impl Chunks {
             if !loaded.lids.is_empty() || !loaded.barrels.is_empty() {
                 self.pending.insert(*pos);
             }
-            if keep(pos, loaded) {
+            // Claim the lifecycle callback here so the retention predicate
+            // cannot queue it for delivery after the column is unpublished.
+            let events = loaded.events.take();
+            let retained = keep(pos, loaded);
+            loaded.events = events;
+            if retained {
                 return false;
             }
             self.pending.remove(pos);
             true
         }) {
             evicted = true;
+            let save = loaded.events.as_ref().is_none_or(|events| {
+                events.lifecycle.is_none() || events.unload(pos, loaded.editable)
+            });
+            if !save {
+                dirty::discard(pos, &loaded.chunk);
+            }
             self.farm_active.remove(&pos);
             self.claims.remove(&pos);
             *loaded.chunk.terrain.lock().unwrap() = Weak::new();
@@ -426,12 +465,13 @@ impl Chunks {
                 index.remove(&pos);
                 shrink_sparse(&mut index);
             }
-            if (loaded.gateways.active()
-                || loaded.circuit.registration.is_some()
-                || loaded
-                    .liquid
-                    .as_ref()
-                    .is_some_and(|q| q.registration.is_some()))
+            if save
+                && (loaded.gateways.active()
+                    || loaded.circuit.registration.is_some()
+                    || loaded
+                        .liquid
+                        .as_ref()
+                        .is_some_and(|q| q.registration.is_some()))
                 && resident(pos)
             {
                 // The queues still publish into the same shared chunk.
@@ -442,7 +482,8 @@ impl Chunks {
                 loaded.farm = Default::default();
                 self.dormant.insert(pos, loaded);
             } else {
-                if let Some(delay) = loaded.lightning_tick
+                if save
+                    && let Some(delay) = loaded.lightning_tick
                     && resident(pos)
                 {
                     self.lightning.insert(pos, delay);

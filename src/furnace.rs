@@ -252,6 +252,8 @@ pub struct Tick {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ResultAwards {
+    // Orb payouts omit zeroes. Extraction listeners still see one roll per recipe.
+    pub(crate) rolls: Vec<i32>,
     pub points: Vec<i32>,
     pub recipes: Vec<String>,
 }
@@ -281,6 +283,42 @@ fn consume(slot: &mut Option<Item>) {
         item.count -= 1;
         if item.count == 0 {
             *slot = None;
+        }
+    }
+}
+
+/// Proposed machine state, committed only after all synchronous listeners approve.
+pub struct MachineChange {
+    pub value: i32,
+    pub total: i32,
+    pub consuming: bool,
+    pub burning: bool,
+    pub inputs: Vec<Option<Item>>,
+    pub results: Vec<Option<Item>>,
+    pub(crate) limit: u8,
+}
+
+impl Default for MachineChange {
+    fn default() -> Self {
+        Self {
+            value: 0,
+            total: 0,
+            consuming: true,
+            burning: true,
+            inputs: Vec::new(),
+            results: Vec::new(),
+            limit: 64,
+        }
+    }
+}
+
+impl MachineChange {
+    pub(crate) fn new(value: i32, inputs: &[Option<Item>]) -> Self {
+        Self {
+            value,
+            total: value,
+            inputs: inputs.to_vec(),
+            ..Self::default()
         }
     }
 }
@@ -415,8 +453,14 @@ impl Furnace {
         })
     }
 
-    fn light(&mut self, recipe: &Recipe, fuel: Option<&Fuel>, update: &mut Tick) {
-        self.lit_remaining = fuel.map_or(0, |value| value.ticks);
+    fn light(
+        &mut self,
+        recipe: &Recipe,
+        fuel: Option<&Fuel>,
+        change: &MachineChange,
+        update: &mut Tick,
+    ) {
+        self.lit_remaining = change.value.max(0);
         self.lit_total = self.lit_remaining;
         self.speed = fuel.map_or(1., |value| value.speed);
         if self.cooking_total > 0 && self.cooking < self.cooking_total {
@@ -424,7 +468,7 @@ impl Furnace {
             self.cooking_total = self.total(recipe);
             self.cooking = (ratio * self.cooking_total as f32).ceil() as i32;
         }
-        if self.is_lit() {
+        if self.is_lit() && change.burning && change.consuming {
             consume(&mut self.slots[1]);
             if let Some(remainder) = fuel.and_then(|value| value.remainder.as_ref()) {
                 if self.slots[1].is_none() {
@@ -437,13 +481,21 @@ impl Furnace {
         }
     }
 
-    fn cook(&mut self, recipe: &Recipe) {
-        self.cooking = 0;
-        self.cooking_total = self.total(recipe);
-        if let Some(output) = &mut self.slots[2] {
-            output.count += recipe.output.count;
-        } else {
-            self.slots[2] = Some(recipe.output.clone());
+    fn cook(&mut self, recipe: &Recipe, mut change: MachineChange) -> bool {
+        if change.results.len() != 1 {
+            return false;
+        }
+        if let Some(result) = change.results.pop().flatten() {
+            if let Some(output) = &mut self.slots[2] {
+                if !same(output, &result)
+                    || u16::from(output.count) + u16::from(result.count) > u16::from(change.limit)
+                {
+                    return false;
+                }
+                output.count += result.count;
+            } else {
+                self.slots[2] = Some(result);
+            }
         }
         if self.slots[0]
             .as_ref()
@@ -457,6 +509,7 @@ impl Furnace {
         consume(&mut self.slots[0]);
         let uses = self.used.entry(recipe.id.clone()).or_default();
         *uses = uses.saturating_add(1);
+        true
     }
 
     /// AbstractFurnaceBlockEntity.serverTick with default event outcomes.
@@ -468,7 +521,7 @@ impl Furnace {
     pub(crate) fn tick_with_events(
         &mut self,
         tables: &Furnaces,
-        mut allow: impl FnMut(crate::play::ContainerAction, &str, i32) -> bool,
+        mut allow: impl FnMut(crate::play::ContainerAction, &str, &mut MachineChange) -> bool,
     ) -> Tick {
         use crate::play::ContainerAction;
         let active = tables.active_datapacks();
@@ -485,27 +538,42 @@ impl Furnace {
                         if !self.is_lit() {
                             let fuel = self.slots[1]
                                 .as_ref()
-                                .and_then(|item| Some((item, tables.fuel(self.kind, item)?)));
-                            if let Some((item, fuel)) = fuel
-                                && fuel.ticks > 0
-                                && !allow(ContainerAction::FurnaceBurn, &item.id, fuel.ticks)
+                                .and_then(|item| tables.fuel(self.kind, item));
+                            let mut burn =
+                                MachineChange::new(fuel.map_or(0, |f| f.ticks), &self.slots[1..2]);
+                            if let Some(item) = &self.slots[1]
+                                && !allow(ContainerAction::FurnaceBurn, &item.id, &mut burn)
                             {
-                                self.cooking = 0;
                                 update.lit_changed = was_lit;
-                                // A veto can be lifted by a listener on a later tick.
                                 return update;
                             }
-                            self.light(&recipe, fuel.map(|(_, fuel)| fuel), &mut update);
+                            self.light(&recipe, fuel, &burn, &mut update);
+                            if !burn.burning || !self.is_lit() {
+                                self.cooking = 0;
+                                update.lit_changed = was_lit != self.is_lit();
+                                return update;
+                            }
                         }
                         if self.is_lit() {
                             if self.cooking == 0 {
-                                self.cooking_total = self.total(&recipe);
+                                let mut start =
+                                    MachineChange::new(self.total(&recipe), &self.slots[..1]);
+                                if allow(ContainerAction::FurnaceStart, &recipe.id, &mut start) {
+                                    self.cooking_total = start.value.max(0);
+                                } else {
+                                    self.cooking_total = self.total(&recipe);
+                                }
                             }
                             self.cooking = self.cooking.saturating_add(1);
                             if self.cooking >= self.cooking_total {
                                 self.cooking = 0;
-                                if allow(ContainerAction::FurnaceSmelt, &recipe.id, recipe.ticks) {
-                                    self.cook(&recipe);
+                                self.cooking_total = self.total(&recipe);
+                                let mut change = MachineChange::new(recipe.ticks, &self.slots[..1]);
+                                change.results.push(Some(recipe.output.clone()));
+                                change.limit = recipe.limit;
+                                if allow(ContainerAction::FurnaceSmelt, &recipe.id, &mut change)
+                                    && self.cook(&recipe, change)
+                                {
                                     update.cooked = true;
                                     update.slots_changed = true;
                                 }
@@ -547,9 +615,11 @@ impl Furnace {
             })
             .map(|entry| entry.recipe.clone())
             .collect();
+        let rolls = self.roll_experience(tables, random);
         ResultAwards {
             recipes,
-            points: self.take_experience_awards(tables, random),
+            points: rolls.iter().copied().filter(|&xp| xp > 0).collect(),
+            rolls,
         }
     }
 
@@ -568,6 +638,12 @@ impl Furnace {
         tables: &Furnaces,
         random: &mut impl RandomSource,
     ) -> Vec<i32> {
+        let mut points = self.roll_experience(tables, random);
+        points.retain(|&xp| xp > 0);
+        points
+    }
+
+    fn roll_experience(&mut self, tables: &Furnaces, random: &mut impl RandomSource) -> Vec<i32> {
         let active = tables.active_datapacks();
         let tables = active.as_deref().unwrap_or(tables);
         let mut xp = Vec::new();
@@ -579,9 +655,7 @@ impl Furnace {
                 if value.fract() != 0. && random.next_float() < value.fract() {
                     earned = earned.saturating_add(1);
                 }
-                if earned > 0 {
-                    xp.push(earned);
-                }
+                xp.push(earned);
             }
         }
         xp
@@ -653,7 +727,7 @@ fn container_events_veto_furnace_ignition_and_smelting() -> io::Result<()> {
     furnace.slots = [Some(input.clone()), Some(fuel.clone()), None];
     let mut calls = Vec::new();
     furnace.tick_with_events(&tables, |action, item, amount| {
-        calls.push((action, item.to_owned(), amount));
+        calls.push((action, item.to_owned(), amount.value));
         false
     });
     assert_eq!(calls, [(ContainerAction::FurnaceBurn, fuel.id.clone(), 4)]);
@@ -665,13 +739,18 @@ fn container_events_veto_furnace_ignition_and_smelting() -> io::Result<()> {
 
     calls.clear();
     let tick = furnace.tick_with_events(&tables, |action, item, amount| {
-        calls.push((action, item.to_owned(), amount));
+        calls.push((action, item.to_owned(), amount.value));
         action == ContainerAction::FurnaceBurn
     });
     assert_eq!(
         calls,
         [
             (ContainerAction::FurnaceBurn, fuel.id, 4),
+            (
+                ContainerAction::FurnaceStart,
+                "minecraft:iron_ingot".into(),
+                1
+            ),
             (
                 ContainerAction::FurnaceSmelt,
                 "minecraft:iron_ingot".into(),
@@ -683,5 +762,69 @@ fn container_events_veto_furnace_ignition_and_smelting() -> io::Result<()> {
     assert_eq!(furnace.slots(), &[Some(input), None, None]);
     assert!(furnace.tick(&tables).cooked);
     assert_eq!(furnace.slots(), &[None, None, Some(output)]);
+    Ok(())
+}
+
+#[test]
+fn burn_start_and_smelt_edits_commit_once_without_consuming_fuel() -> io::Result<()> {
+    use crate::play::ContainerAction::*;
+    let mut tables = Furnaces::default();
+    let mut furnace = Furnace::new(FurnaceKind::Furnace);
+    let input = Item::new("raw_iron", 2)?;
+    let fuel = Item::new("coal", 4)?;
+    let output = Item::new("iron_ingot", 1)?;
+    let edited = Item::new("gold_ingot", 3)?;
+    tables.kinds[0].recipes.insert(
+        input.id.clone(),
+        Recipe {
+            id: "minecraft:iron_ingot".into(),
+            output: output.clone(),
+            ticks: 200,
+            experience: 0.,
+            limit: 64,
+        },
+    );
+    tables.kinds[0].fuels.insert(
+        fuel.id.clone(),
+        Fuel {
+            ticks: 1600,
+            speed: 1.,
+            remainder: None,
+        },
+    );
+    furnace.slots = [Some(input.clone()), Some(fuel.clone()), None];
+    let tick = furnace.tick_with_events(&tables, |action, _, change| {
+        match action {
+            FurnaceBurn => {
+                assert_eq!(change.inputs[0].as_ref(), Some(&fuel));
+                change.value = 12;
+                change.consuming = false;
+            }
+            FurnaceStart => {
+                assert_eq!(change.inputs[0].as_ref(), Some(&input));
+                change.value = 1;
+            }
+            FurnaceSmelt => {
+                assert_eq!(change.results[0].as_ref(), Some(&output));
+                change.results[0] = Some(edited.clone());
+            }
+            _ => unreachable!(),
+        }
+        true
+    });
+    assert!(tick.cooked);
+    assert_eq!(furnace.data()[..2], [12, 12]);
+    assert_eq!(
+        furnace.slots(),
+        &[Some(Item::new("raw_iron", 1)?), Some(fuel), Some(edited)]
+    );
+    assert_eq!(furnace.recipes_used()["minecraft:iron_ingot"], 1);
+    tables.kinds[0]
+        .experience
+        .insert("minecraft:iron_ingot".into(), 0.);
+    let mut random = crate::random::LegacyRandomSource::new(777);
+    let award = furnace.take_result_awards(&tables, &mut random);
+    assert_eq!(award.rolls, [0]);
+    assert!(award.points.is_empty());
     Ok(())
 }

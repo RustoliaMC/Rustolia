@@ -87,7 +87,7 @@ impl Player {
         bytes.push(mob.horse.chest_columns(mob.kind));
         bytes.extend(entity.to_be_bytes());
         let pos = mob.pose.pos.map(|v| v.floor() as i32);
-        if !self.open_native_menu(session, id, pos, mob.kind.id())? {
+        if !self.prepare_inventory_open(session, &menu, pos, mob.kind.id(), "CHEST")? {
             return Ok(true);
         }
         session.conn.send(MOUNT_SCREEN_OPEN, &bytes)?;

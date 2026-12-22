@@ -80,13 +80,7 @@ impl Player {
         };
         let candidate = Menu::chest(id, rows.visible, slots)?;
         let packet = candidate.open_ender_packet(session.registry)?;
-        if !self.stage_native_menu(
-            session,
-            id,
-            pos,
-            "Ender Chest",
-            Some((&candidate, "ENDER_CHEST")),
-        )? {
+        if !self.prepare_inventory_open(session, &candidate, pos, "Ender Chest", "ENDER_CHEST")? {
             return Ok(true);
         }
         let opened = (|| {
@@ -111,7 +105,7 @@ impl Player {
                 pos,
                 revision: snapshot.revision,
             });
-            session.conn.send(menu::OPEN_SCREEN, &packet)?;
+            self.send_open_screen(session, packet)?;
             self.sync_contents(session)?;
             Ok(true)
         })();

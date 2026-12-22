@@ -211,7 +211,11 @@ pub enum ContainerAction {
     Enchant = 10,
     FurnaceBurn = 11,
     FurnaceSmelt = 12,
+    FurnaceStart = 13,
+    FurnaceExtract = 14,
     Brew = 15,
+    BrewingFuel = 16,
+    BrewingStart = 19,
     Creative = 18,
 }
 
@@ -243,7 +247,71 @@ thread_local! {
     static PROPOSAL: std::cell::Cell<Option<InventoryProposal>> = const { std::cell::Cell::new(None) };
 }
 
+// Proposal state belongs to this synchronous owner call, including reentrant
+// plugin dispatch. The handler signature remains compatible with veto-only hooks.
+#[derive(Default)]
+pub struct ContainerChanges {
+    pub machine: crate::furnace::MachineChange,
+    pub registry: Option<Arc<crate::registry::RegistrySnapshot>>,
+    pub title: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static CHANGES: Cell<Option<(ContainerAction, Option<i32>, ContainerChanges)>> = const { Cell::new(None) };
+}
+
 impl ContainerEvent<'_> {
+    pub(super) fn process(
+        self,
+        handler: &ContainerEvents,
+        registry: &Arc<crate::registry::RegistrySnapshot>,
+        change: &mut crate::furnace::MachineChange,
+    ) -> bool {
+        let proposal = ContainerChanges {
+            machine: std::mem::take(change),
+            registry: Some(registry.clone()),
+            title: None,
+        };
+        let Some(reply) = self.dispatch(handler, proposal) else {
+            return false;
+        };
+        *change = reply.machine;
+        for result in change.results.iter().flatten() {
+            let Ok(limit) = crate::furnace::stack_limit(result, registry) else {
+                return false;
+            };
+            change.limit = limit;
+        }
+        true
+    }
+
+    pub(super) fn dispatch(
+        self,
+        handler: &ContainerEvents,
+        changes: ContainerChanges,
+    ) -> Option<ContainerChanges> {
+        struct Restore(Option<(ContainerAction, Option<i32>, ContainerChanges)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CHANGES.set(self.0.take());
+            }
+        }
+        let _restore = Restore(CHANGES.replace(Some((self.action, self.player, changes))));
+        if !handler(self) {
+            return None;
+        }
+        Some(CHANGES.take()?.2)
+    }
+
+    pub fn edit_changes(self, edit: impl FnOnce(&mut ContainerChanges) -> bool) -> bool {
+        let Some((action, player, mut changes)) = CHANGES.take() else {
+            return false;
+        };
+        let accepted = action == self.action && player == self.player && edit(&mut changes);
+        CHANGES.set(Some((action, player, changes)));
+        accepted
+    }
+
     pub(super) fn propose(
         self,
         handler: &ContainerEvents,

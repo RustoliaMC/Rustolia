@@ -471,7 +471,7 @@ impl World {
         self.barrel_rows = settings.purpur_containers.barrel_rows as u8;
         self.disable_chest_cat_detection = settings.disable_chest_cat_detection;
         self.chests_can_open_with_full_block_above = settings.chests_can_open_with_full_block_above;
-        self.events = settings.block_events.clone();
+        self.install_placement_events(settings.block_events.clone());
         self.break_events = settings.break_events.clone();
         self.block_drop_events = settings.block_drop_events.clone();
         self.block_multi_place_events = settings.block_multi_place_events.clone();
