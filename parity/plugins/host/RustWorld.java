@@ -1288,7 +1288,10 @@ final class RustWorld {
                 case ZOMBIFIED_PIGLIN -> Material.GOLDEN_SWORD;
                 default -> null;
             };
-            if (weapon != null) living.getEquipment().setItemInMainHand(randomize ? ItemStack.of(weapon) : null);
+            if (weapon != null) {
+                living.getEquipment().setItemInMainHand(randomize ? ItemStack.of(weapon) : null);
+                if (randomize) spawn.editedEquipment.remove(EquipmentSlot.HAND);
+            }
         }
         if (initialize != null) initialize.accept(entity);
         // Slimes and lightning already have cancellable native spawn hooks.
@@ -1304,7 +1307,9 @@ final class RustWorld {
             if (((org.bukkit.event.Cancellable) event).isCancelled()) spawn.removed = true;
         }
         if (spawn.removed) return entity;
-        int id = api.spawnEntity(dimension, type.getKey().toString(),
+        String request = type == EntityType.LIGHTNING_BOLT ? type.getKey().toString()
+            : "spawn " + randomize + " " + spawn.uuid + " " + type.getKey();
+        int id = api.spawnEntity(dimension, request,
             at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch());
         return spawn.publish(id);
     }
@@ -1363,8 +1368,7 @@ final class RustWorld {
         final Location at;
         final SpawnReason reason;
         final Entity entity;
-        // The native allocator supplies the final ID and UUID at publication.
-        final UUID provisional = UUID.randomUUID();
+        final UUID uuid = UUID.randomUUID();
         RustApiBridge.EntityView preview;
         volatile InvocationHandler liveHandler;
         boolean removed;
@@ -1374,6 +1378,8 @@ final class RustWorld {
         boolean visible = true;
         Double health;
         EntityEquipment equipment;
+        EntityEquipment equipmentHandle;
+        final java.util.EnumSet<EquipmentSlot> editedEquipment = java.util.EnumSet.noneOf(EquipmentSlot.class);
         org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer data;
 
         PendingSpawn(EntityType type, Location at, SpawnReason reason) {
@@ -1381,6 +1387,34 @@ final class RustWorld {
             this.at = at;
             this.reason = reason;
             this.entity = adapter(type.getEntityClass(), this);
+        }
+
+        private EntityEquipment equipmentHandle(Object entityProxy, java.lang.reflect.Method getter, Object[] getterArgs) {
+            if (equipmentHandle != null) return equipmentHandle;
+            var snapshot = (EntityEquipment) EntityAdapterDefaults.read(entityProxy, getter, getterArgs);
+            equipment = snapshot;
+            var handler = java.lang.reflect.Proxy.getInvocationHandler(snapshot);
+            equipmentHandle = adapter(EntityEquipment.class, (proxy, method, args) -> {
+                if (liveHandler != null) {
+                    var live = ((LivingEntity) entity).getEquipment();
+                    return java.lang.reflect.Proxy.getInvocationHandler(live).invoke(live, method, args);
+                }
+                var result = handler.invoke(snapshot, method, args);
+                switch (method.getName()) {
+                    case "setItem" -> editedEquipment.add((EquipmentSlot) args[0]);
+                    case "setItemInHand", "setItemInMainHand" -> editedEquipment.add(EquipmentSlot.HAND);
+                    case "setItemInOffHand" -> editedEquipment.add(EquipmentSlot.OFF_HAND);
+                    case "setBoots" -> editedEquipment.add(EquipmentSlot.FEET);
+                    case "setLeggings" -> editedEquipment.add(EquipmentSlot.LEGS);
+                    case "setChestplate" -> editedEquipment.add(EquipmentSlot.CHEST);
+                    case "setHelmet" -> editedEquipment.add(EquipmentSlot.HEAD);
+                    case "setArmorContents" -> editedEquipment.addAll(List.of(
+                        EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD));
+                    case "clear" -> editedEquipment.addAll(java.util.EnumSet.allOf(EquipmentSlot.class));
+                }
+                return result;
+            });
+            return equipmentHandle;
         }
 
         @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
@@ -1396,7 +1430,7 @@ final class RustWorld {
                 case "getLocation" -> entityLocation(at, args);
                 case "getType" -> type;
                 case "getEntityId" -> preview == null ? -1 : preview.id();
-                case "getUniqueId" -> preview == null ? provisional : preview.uuid();
+                case "getUniqueId" -> preview == null ? uuid : preview.uuid();
                 case "isValid", "isInWorld", "isTicking" -> false;
                 case "isDead" -> removed;
                 case "remove" -> { removed = true; yield null; }
@@ -1410,10 +1444,7 @@ final class RustWorld {
                     if (data == null) data = EntityAdapterDefaults.persistentData(entity);
                     yield data;
                 }
-                case "getEquipment" -> {
-                    if (equipment == null) equipment = (EntityEquipment) EntityAdapterDefaults.read(proxy, method, args);
-                    yield equipment;
-                }
+                case "getEquipment" -> equipmentHandle(proxy, method, args);
                 case "getHealth" -> health == null ? ((LivingEntity) entity).getMaxHealth() : health;
                 case "setHealth" -> {
                     double value = (double) args[0];
@@ -1458,7 +1489,7 @@ final class RustWorld {
                     if (flags[field]) checkEntityWrite(api.editEntity(dimension, id, field, 1, null));
                 if (health != null) checkEntityWrite(api.setMobHealth(dimension, id, health));
                 if (equipment != null) {
-                    for (var slot : EquipmentSlot.values()) {
+                    for (var slot : editedEquipment) {
                         int index = equipmentSlot(slot);
                         if (index >= 0) writeEquipment(id, index, equipment.getItem(slot));
                     }
@@ -1847,6 +1878,14 @@ final class RustWorld {
         } finally {
             buffer.release();
         }
+    }
+
+    ItemStack sulfurBodyItem(org.bukkit.entity.SulfurCube cube) {
+        var views = api.entityViews(dimension, cube.getEntityId());
+        if (views.isEmpty()) return ItemStack.empty();
+        var view = views.getFirst();
+        return view.uuid().equals(cube.getUniqueId()) && view.item().length != 0
+            ? decodeStack(view.item()) : ItemStack.empty();
     }
 
     private static int equipmentSlot(EquipmentSlot slot) {

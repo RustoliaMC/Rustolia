@@ -1026,6 +1026,18 @@ impl WorldAccess {
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;
         let ground = self.ground.upgrade();
+        // Preserve the plain resource ID form for direct native callers.
+        let (randomize, uuid, entity_id) = if let Some(request) = entity_id.strip_prefix("spawn ") {
+            let mut args = request.splitn(3, ' ');
+            let randomize = match args.next() {
+                Some("true") => true,
+                Some("false") => false,
+                _ => return Err(Unavailable),
+            };
+            (randomize, Some(args.next().ok_or(Unavailable)?), args.next().ok_or(Unavailable)?)
+        } else {
+            (false, None, entity_id)
+        };
         let canonical;
         let entity_id = if entity_id.contains(':') {
             entity_id
@@ -1033,12 +1045,13 @@ impl WorldAccess {
             canonical = format!("minecraft:{entity_id}");
             &canonical
         };
-        sim.summon_record(
+        sim.summon_plugin(
             &chunks,
             ground.as_ref().and_then(|ground| ground.get()),
             entity_id,
             pose,
-            crate::nbt::Compound::new(),
+            randomize,
+            uuid,
         )
         .ok()
         .and_then(mobs::SummonOutcome::spawned)
@@ -1190,19 +1203,29 @@ impl WorldAccess {
         editable(key)?;
         let ground = self.ground.upgrade().ok_or(Unavailable)?;
         let ground = ground.get().ok_or(Unavailable)?;
+        if !ground.writable_entities(key) {
+            return Err(Unavailable);
+        }
         let drop = ground
             .prepare_plugin_drop(pos, item, natural)
             .map_err(|_| Unavailable)?;
-        if !valid_pos(drop.pos()) {
+        if !valid_pos(drop.pos()) || !ground.writable_entities(drop.chunk()) {
             return Err(Unavailable);
         }
         if drop.chunk() != key {
             check_owner(drop.chunk())?;
             editable(drop.chunk())?;
         }
+        std::mem::drop(chunks);
         if !ground.allow_spawn(&drop) {
             return Err(Unavailable);
         }
+        check_owner(drop.chunk())?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        chunks
+            .get(&drop.chunk())
+            .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
+            .ok_or(Unavailable)?;
         Ok(ground.publish_plugin_drop(drop))
     }
 
@@ -1251,6 +1274,12 @@ impl WorldAccess {
         let mut views = Vec::new();
         if let Some(sim) = self.mobs.upgrade().as_ref().and_then(|mobs| mobs.get()) {
             sim.plugin_views(id, &mut views);
+            if id > 0
+                && let [view] = views.as_mut_slice()
+                && view.kind == "minecraft:sulfur_cube"
+            {
+                view.item = sim.plugin_sulfur_body_item(view);
+            }
         }
         if (id != 0 && !views.is_empty()) || id < 0 {
             return views;
@@ -1292,6 +1321,9 @@ impl WorldAccess {
 
         if entity_id <= 0 {
             return Err(Unavailable);
+        }
+        if let Some(removed) = ground::discard_spawning(self.dimension, entity_id) {
+            return Ok(removed);
         }
         let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
         let sim = mobs.get().ok_or(Unavailable)?;

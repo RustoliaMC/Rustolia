@@ -8,7 +8,43 @@ use crate::play::{HitMob, PlateEntity};
 use crate::player_data::Item;
 use crate::random::RandomSource;
 
+struct CubeVehicle {
+    pose: EntityPose,
+    height: f64,
+    controlled_by_player: bool,
+}
+
+impl CubeVehicle {
+    fn mob(mob: &Mob, player: i32) -> Self {
+        let controls = if mob.kind.equine() || mob.kind.nautilus() {
+            mob.saddle.is_some()
+        } else {
+            mob.brain.controlled
+        };
+        Self {
+            pose: mob.pose,
+            height: mob.dimensions()[1],
+            controlled_by_player: controls && mob.passenger() == Some(player),
+        }
+    }
+}
+
 impl Simulation {
+    pub(in crate::play::world) fn plugin_sulfur_body_item(
+        &self,
+        view: &PluginEntityView,
+    ) -> Option<Item> {
+        self.state
+            .lock()
+            .unwrap()
+            .by_chunk
+            .get(&view.pose.chunk())?
+            .iter()
+            .find(|mob| mob.id == view.id && mob.uuid == view.uuid)?
+            .sulfur_body_item()
+            .cloned()
+    }
+
     pub(in crate::play::world) fn sulfur(
         &self,
         live: &TickWorld,
@@ -228,6 +264,9 @@ impl World {
         let live = self.live.clone();
         let sim = self.mobs.clone();
         let center = view.center;
+        let player = slot.id;
+        let actor = slot.actor();
+        let interactions = self.player_action_events.clone();
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
             let Some(sim) = sim.get() else {
                 return claim.respond(None);
@@ -248,16 +287,64 @@ impl World {
             let rules = CubeItems::load(&sim.registry)?;
             rules.refresh(&sim.registry, &mut mob);
             mob.sulfur_cube.as_mut().unwrap().tnt_explodes = sim.clock.rules().tnt_explodes;
+            let old_item = mob.mouth.clone();
             let Some((action, dropped, sound)) = rules.use_item(&mut mob, id, &held) else {
                 return claim.respond(None);
             };
+            let offhand = || {
+                sim.players
+                    .plugin_inventory_snapshot(player)
+                    .is_some_and(|(items, _)| {
+                        items.inventory[items.selected].as_ref() != Some(&held)
+                            && items.inventory[40].as_ref() == Some(&held)
+                    })
+            };
+            if sound == "minecraft:entity.sulfur_cube.absorb"
+                && let Some(hook) = &interactions
+                && !hook(
+                    actor,
+                    events::PlayerAction::InteractEntity {
+                        target: entity,
+                        offhand: offhand(),
+                    },
+                )
+            {
+                return claim.respond(None);
+            }
+            let mut stacks: Vec<_> = dropped.into_iter().collect();
+            if matches!(action, super::husbandry::AnimalAction::Shear(_))
+                && let Some(hook) = &sim.shear_entity_events
+            {
+                let hand = offhand();
+                let Some(approved) = hook(events::ShearEntityEvent {
+                    player,
+                    hand: hand.into(),
+                    tool: held,
+                    entity,
+                    mob: HitMob {
+                        uuid: mob.uuid,
+                        kind: mob.kind.id(),
+                        pose: mob.pose,
+                        health: mob.health,
+                    },
+                    wool_color: 0,
+                    drops: stacks,
+                    chunk: chunks[&key].chunk.read().unwrap().clone(),
+                    owner: live.clone(),
+                }) else {
+                    return claim.respond(None);
+                };
+                if approved
+                    .iter()
+                    .any(|item| crate::drops::stack_limit(item, &sim.registry).is_err())
+                {
+                    return claim.respond(None);
+                }
+                stacks = approved;
+            }
             let mut origin = mob.pose.pos;
             origin[1] += mob.dimensions()[1];
-            let drops = ground.prepare(
-                chunks,
-                ground::Source::Mob(origin),
-                dropped.into_iter().collect(),
-            )?;
+            let drops = ground.prepare(chunks, ground::Source::Mob(origin), stacks)?;
             rules.refresh(&sim.registry, &mut mob);
             let _checkpoint = sim.rewards.read().unwrap();
             claim.commit(|| {
@@ -267,7 +354,10 @@ impl World {
                     .get_mut(&key)
                     .and_then(|group| Arc::make_mut(group).get_mut(index))
                     .filter(|current| {
-                        current.id == entity && current.uuid == mob.uuid && current.health > 0.
+                        current.id == entity
+                            && current.uuid == mob.uuid
+                            && current.health > 0.
+                            && current.mouth == old_item
                     })
                 else {
                     return Ok(None);
@@ -835,41 +925,34 @@ impl Simulation {
         players: &[crate::mobs::Target],
     ) {
         for player in players {
-            if (mob.pose.pos[0] - player.pos[0]).hypot(mob.pose.pos[2] - player.pos[2]) >= 3. {
-                continue;
-            }
             let vehicle = self
                 .players
                 .living_state(player.id)
                 .is_some_and(|state| state.riding);
-            let ridden = vehicle
-                .then(|| {
-                    let boats = self.boats.lock().unwrap();
-                    grid(mob.pose.chunk())
-                        .filter_map(|key| boats.get(&key))
-                        .flatten()
-                        .find(|boat| boat.passengers().contains(&player.id))
-                        .map(|boat| {
-                            let bounds = boat.body();
-                            (
-                                boat.pose.pos,
-                                bounds.max[1] - bounds.min[1],
-                                boat.pose.motion,
-                            )
-                        })
-                })
-                .flatten();
-            let (pos, height, motion) = ridden.unwrap_or_else(|| {
+            let player_motion = || {
+                self.players
+                    .witch_target(player.id, live)
+                    .map(|(_, movement)| movement)
+                    .or_else(|| self.players.plugin_player_velocity(player.id))
+                    .unwrap_or_default()
+            };
+            let (pos, height, motion) = if vehicle {
+                let Some(pusher) = self.sulfur_vehicle(mob.pose.chunk(), player.id) else {
+                    continue;
+                };
+                let motion = if pusher.controlled_by_player {
+                    player_motion()
+                } else {
+                    pusher.pose.motion
+                };
+                (pusher.pose.pos, pusher.height, motion)
+            } else {
                 (
                     player.pos,
                     player.body.max[1] - player.body.min[1],
-                    self.players
-                        .witch_target(player.id, live)
-                        .map(|(_, movement)| movement)
-                        .or_else(|| self.players.plugin_player_velocity(player.id))
-                        .unwrap_or_default(),
+                    player_motion(),
                 )
-            });
+            };
             let speed = motion.into_iter().map(|v| v * v).sum::<f64>().sqrt();
             if let Some(sound) = mob.sulfur_push(pos, height, speed, vehicle)
                 && !mob.silent
@@ -877,6 +960,49 @@ impl Simulation {
                 self.play_sound(sound, 6, mob.pose.pos, 1., 1.);
             }
         }
+    }
+
+    fn sulfur_vehicle(&self, center: ChunkPos, player: i32) -> Option<CubeVehicle> {
+        let state = self.state.lock().unwrap();
+        let residents = || {
+            grid(center)
+                .filter_map(|key| state.by_chunk.get(&key))
+                .flat_map(|group| group.iter())
+        };
+        let mut mount = residents().find(|mob| mob.rider_ids().contains(&Some(player)));
+        // Each edge is a passenger-to-vehicle link. Bound the walk even if a
+        // malformed saved passenger graph contains a cycle.
+        for _ in 0..16 {
+            match mount.and_then(|mob| mob.brain.mob_mount) {
+                Some(parent) => mount = Some(residents().find(|mob| mob.id == parent)?),
+                None => break,
+            }
+        }
+        if let Some(mob) = mount
+            && mob.brain.cart.is_none()
+            && mob.brain.mob_mount.is_none()
+        {
+            return Some(CubeVehicle::mob(mob, player));
+        }
+        let passenger = mount.map_or(player, |mob| mob.id);
+        drop(state);
+        let boats = self.boats.lock().unwrap();
+        grid(center)
+            .filter_map(|key| boats.get(&key))
+            .flatten()
+            .find(|boat| boat.passengers().contains(&passenger))
+            .map(|boat| {
+                let bounds = boat.body();
+                CubeVehicle {
+                    pose: boat.pose,
+                    height: bounds.max[1] - bounds.min[1],
+                    controlled_by_player: !boat.is_cart()
+                        && boat
+                            .driver_seats()
+                            .next()
+                            .is_some_and(|seat| seat.player == player),
+                }
+            })
     }
 
     pub(super) fn cube_contacts(
@@ -1055,6 +1181,141 @@ mod tests {
         let mut mob = Mob::new(1, Kind::SulfurCube, Default::default(), false)?;
         mob.resize_sulfur_cube(2);
         Ok(mob)
+    }
+
+    #[test]
+    fn sulfur_mob_mount_uses_vehicle_bounds_and_passenger_speed_scale() -> io::Result<()> {
+        let mut cube = adult()?;
+        cube.mouth = Some(Box::new(Item::new("minecraft:stone", 1)?));
+        cube.pose.pos = [0., 0., 0.];
+        cube.pose.grounded = true;
+        let mut horse = Mob::new(
+            2,
+            Kind::Horse,
+            EntityPose {
+                pos: [-1., 0., 0.],
+                motion: [0.5, 0., 0.],
+                ..EntityPose::default()
+            },
+            false,
+        )?;
+        let saddle = Arc::new(crate::mobs::Seat::new(horse.id, 42, [42; 16]));
+        horse.brain.rider = Arc::downgrade(&saddle);
+        let vehicle = CubeVehicle::mob(&horse, 42);
+        assert!(!vehicle.controlled_by_player);
+        cube.sulfur_push(vehicle.pose.pos, vehicle.height, 0.5, true);
+        assert_eq!(cube.pose.motion[0], f64::from(0.16f32));
+        assert_eq!(cube.pose.motion[1], f64::from(0.16f32) * f64::from(0.3f32));
+        horse.saddle = Some(Item::new("minecraft:saddle", 1)?);
+        assert!(CubeVehicle::mob(&horse, 42).controlled_by_player);
+        assert!(!CubeVehicle::mob(&horse, 43).controlled_by_player);
+        Ok(())
+    }
+
+    #[test]
+    fn sulfur_swallow_and_shear_event_vetoes_preserve_body_item() -> io::Result<()> {
+        use crate::play::{CENTER, Roster, time};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let sheared = Arc::new(AtomicBool::new(false));
+        let swallowed = Arc::new(AtomicBool::new(false));
+        let settings = PlaySettings {
+            shear_entity_events: Some(Arc::new({
+                let sheared = sheared.clone();
+                move |event| {
+                    assert_eq!(event.mob.kind, "minecraft:sulfur_cube");
+                    assert_eq!(event.drops[0].id, "minecraft:stone");
+                    sheared.store(true, Ordering::Relaxed);
+                    None
+                }
+            })),
+            player_action_events: Some(Arc::new({
+                let swallowed = swallowed.clone();
+                move |_, event| {
+                    assert!(matches!(event, events::PlayerAction::InteractEntity { .. }));
+                    swallowed.store(true, Ordering::Relaxed);
+                    false
+                }
+            })),
+            ..Default::default()
+        };
+        let directory = tempfile::tempdir()?;
+        let registry = registry()?;
+        let (mut world, executor) = World::configured(directory.path(), &settings)?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            directory.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(time::Time::start(
+            directory.path(),
+            &registry,
+            &world,
+            None,
+        )?);
+        let roster = Roster::default();
+        world.install_mobs(
+            directory.path(),
+            registry,
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let slot = roster
+            .reserve(
+                &world,
+                &crate::protocol::online::AuthenticatedProfile {
+                    name: "Alex".into(),
+                    id: [3; 16],
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        world
+            .live
+            .control(CENTER)
+            .unwrap()
+            .post(crate::tick::Action::Pause)
+            .unwrap();
+        slot.on_owner(&world.live, || ())?;
+        let mobs = world.mobs.clone();
+        let id = world.call(CENTER, move |_| -> io::Result<i32> {
+            let sim = mobs.get().unwrap();
+            let mut cube = sim.spawn(Kind::SulfurCube, [40.5, 64., 42.5], true)?;
+            cube.mouth = Some(Box::new(Item::new("minecraft:stone", 1)?));
+            let id = cube.id;
+            sim.state.lock().unwrap().insert(cube);
+            Ok(id)
+        })??;
+        for item in ["minecraft:shears", "minecraft:magma_block"] {
+            assert!(
+                world
+                    .use_sulfur_cube(
+                        &view,
+                        &slot,
+                        id,
+                        [40.5, 65.6, 40.5],
+                        6.,
+                        Item::new(item, 1)?
+                    )?
+                    .is_none()
+            );
+        }
+        assert!(sheared.load(Ordering::Relaxed));
+        assert!(swallowed.load(Ordering::Relaxed));
+        let groups = world.mob_snapshot(CENTER);
+        let cube = groups
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == id)
+            .unwrap();
+        assert_eq!(cube.sulfur_body_item().unwrap().id, "minecraft:stone");
+        assert_eq!(cube.sulfur_cube.unwrap().pickup_timer, 0);
+        executor.shutdown().unwrap();
+        Ok(())
     }
 
     #[test]

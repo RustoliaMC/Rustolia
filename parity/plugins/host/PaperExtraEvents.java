@@ -178,6 +178,7 @@ final class PaperExtraEvents {
     }
 
     static boolean listening(int action, int subtype) {
+        if (action == 262 && subtype == 0 && listening(SulfurCubeSwallowItemEvent.getHandlerList())) return true;
         return switch (action) {
             case 258, 259, 260, 261, 262, 263 -> PlayerEntityExtraEvents.listening(action, subtype);
             case 264 -> InventoryExtraEvents.listeningSupplemental(subtype);
@@ -194,6 +195,18 @@ final class PaperExtraEvents {
      * carries server or connection lifecycle notifications.
      */
     static String dispatch(LiveHost host, RustWorld level, int id, int action, int subtype, ByteBuffer input) {
+        if (action == 262 && subtype == 0 && input.remaining() == Integer.BYTES + 1
+                && level.liveEntity(input.getInt(input.position())) instanceof SulfurCube cube
+                && level.liveEntity(id) instanceof Player player) {
+            int hand = Byte.toUnsignedInt(input.get(input.position() + Integer.BYTES));
+            var at = cube.getLocation();
+            if (hand > 1 || !host.ownsEntity(player)
+                    || !host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return "cancel";
+            var held = player.getInventory().getItem(hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND);
+            var event = sulfurCubeSwallowItem(host.manager, cube, player, level.sulfurBodyItem(cube),
+                held == null ? ItemStack.empty() : held.clone());
+            return event == null ? "allow" : decision(event);
+        }
         return switch (action) {
             case 258, 259, 260, 261, 262, 263 ->
                 PlayerEntityExtraEvents.dispatchSupplemental(host, level, id, action, subtype, input);
@@ -204,6 +217,9 @@ final class PaperExtraEvents {
     }
 
     static String decision(Event event) {
+        if (event instanceof org.bukkit.event.entity.ItemSpawnEvent spawn && spawn.getEntity().isDead()) {
+            return "cancel";
+        }
         return event instanceof Cancellable cancellable && cancellable.isCancelled() ? "cancel" : "allow";
     }
 

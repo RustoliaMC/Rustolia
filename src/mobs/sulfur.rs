@@ -9,6 +9,83 @@ pub(crate) fn archetypes() -> &'static [(SulfurCubeArchetypes, SulfurCubeArchety
     BUILTINS.get_or_init(|| SulfurCubeArchetypes::bootstrap().collect())
 }
 
+#[derive(Clone, Copy)]
+struct SulfurHitSource {
+    pub feet: [f64; 3],
+    pub eye: [f64; 3],
+    pub look: [f64; 3],
+    pub effect_power: Option<f64>,
+}
+
+fn norm(vector: [f64; 3]) -> [f64; 3] {
+    let length = vector.into_iter().map(|n| n * n).sum::<f64>().sqrt();
+    if length < 1e-5 {
+        [0.; 3]
+    } else {
+        vector.map(|n| n / length)
+    }
+}
+
+#[test]
+fn sulfur_hit_angles_rotate_direction_and_transfer_power() -> std::io::Result<()> {
+    use crate::auxiliary::EntityPose;
+    use crate::mobs::Kind;
+
+    let mut cube = Mob::new(1, Kind::SulfurCube, EntityPose::default(), false)?;
+    cube.resize_sulfur_cube(2);
+    let center = cube.dimensions()[1] / 2.;
+    let source = SulfurHitSource {
+        feet: [-2., 0., 0.],
+        eye: [-2., center, 0.],
+        look: [1., 0., 0.],
+        effect_power: None,
+    };
+    let close = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 0.0001, "{actual} != {expected}");
+    };
+    let aligned = cube.sulfur_hit_vector([2., 0.], 4., Some(source));
+    close(aligned[0], 0.264);
+    close(aligned[1], 0.144);
+    close(aligned[2], 0.);
+
+    let glancing = SulfurHitSource {
+        look: [0., 0., 1.],
+        ..source
+    };
+    let rotated = cube.sulfur_hit_vector([2., 0.], 4., Some(glancing));
+    let angle = -0.8 * std::f64::consts::PI;
+    close(rotated[0], aligned[0] * angle.cos());
+    close(rotated[1], aligned[1]);
+    close(rotated[2], aligned[0] * angle.sin());
+
+    let low = SulfurHitSource {
+        look: [1., -1., 0.],
+        ..source
+    };
+    let rising = cube.sulfur_hit_vector([2., 0.], 4., Some(low));
+    close(rising[0], aligned[0] / 3.);
+    close(rising[1], aligned[1]);
+
+    let elevated = SulfurHitSource {
+        feet: [-2., 2., 0.],
+        ..source
+    };
+    let rotated_power = cube.sulfur_hit_vector([2., 0.], 4., Some(elevated));
+    assert!(rotated_power[1] < 0., "elevated attacks can push downward");
+    let effect = SulfurHitSource {
+        effect_power: Some(2.),
+        ..source
+    };
+    let reduced = cube.sulfur_hit_vector([2., 0.], 4., Some(effect));
+    assert_eq!(reduced, aligned.map(|component| component * 0.5));
+    Ok(())
+}
+
+fn rotate([x, y]: [f32; 2], angle: f32) -> [f32; 2] {
+    let (sin, cos) = crate::physics::sin_cos_radians(angle);
+    [x * cos - y * sin, y * cos + x * sin]
+}
+
 impl Mob {
     pub(crate) fn sulfur_body_item(&self) -> Option<&crate::player_data::Item> {
         self.sulfur_cube?;
@@ -93,21 +170,75 @@ impl Mob {
         cube.fuse == 0
     }
 
-    pub(crate) fn sulfur_hit_impulse(&mut self, [x, z]: [f64; 2], damage: f32) {
-        let length = x.hypot(z);
-        if !length.is_finite() || length < 1e-5 {
-            return;
-        }
+    fn sulfur_hit_vector(
+        &self,
+        [mut x, mut z]: [f64; 2],
+        damage: f32,
+        source: Option<SulfurHitSource>,
+    ) -> [f64; 3] {
         let modifier = self.sulfur_archetypes().next_back().map_or(
             SulfurCubeArchetype::<f32>::DEFAULT_KNOCKBACK_MODIFIERS,
             |data| data.knockback_modifiers,
         );
-        let scale = f64::from(damage.max(0.).sqrt()) * self.knockback_scale();
-        let horizontal = (f64::from(modifier.horizontal_power * 0.4) * scale).clamp(0., 128.);
-        let vertical = (f64::from(modifier.vertical_power) * scale).clamp(0., 128.);
-        self.pose.motion[0] += x / length * horizontal;
-        self.pose.motion[1] += vertical * 1.2;
-        self.pose.motion[2] += z / length * horizontal;
+        let mut power = [modifier.horizontal_power, modifier.vertical_power];
+        let mut multiplier = damage.max(0.).sqrt();
+        if let Some(source) = source {
+            if let Some(effect_power) = source.effect_power {
+                multiplier *= effect_power as f32 * 0.25;
+            }
+            let [target_x, target_y, target_z] = self.pose.pos;
+            let [eye_x, eye_y, eye_z] = source.eye;
+            let height = self.dimensions()[1] as f32;
+            let half_height = f64::from(0.5 * height);
+            let aim = norm(source.look);
+            let to_center = norm([
+                target_x - eye_x,
+                target_y + half_height - eye_y,
+                target_z - eye_z,
+            ]);
+            let cross = aim[0] * to_center[2] - aim[2] * to_center[0];
+            let dot = aim[0] * to_center[0] + aim[2] * to_center[2];
+            [x, z] = rotate([x as f32, z as f32], cross.atan2(dot) as f32 * 1.6).map(f64::from);
+            let top = norm([
+                target_x - eye_x,
+                target_y + half_height + half_height - eye_y,
+                target_z - eye_z,
+            ])[1];
+            let bottom = norm([target_x - eye_x, target_y - eye_y, target_z - eye_z])[1];
+            let factor = (-1. + 2. * ((aim[1] - top) / (bottom - top)).clamp(0., 1.)) as f32;
+            let transfer = factor * 0.5;
+            let [dx, dy, dz] = std::array::from_fn(|axis| self.pose.pos[axis] - source.feet[axis]);
+            let elevation = (-dy).atan2((dx * dx + dz * dz).sqrt()) as f32;
+            power = rotate(
+                [power[0] * (1. - transfer), power[1] * (1. + transfer)],
+                -elevation * 0.8,
+            );
+            let ratio = power
+                .into_iter()
+                .zip([modifier.horizontal_power, modifier.vertical_power])
+                .filter(|(_, original)| *original > 0.)
+                .map(|(value, original)| value.abs() / original)
+                .fold(1., f32::max);
+            power = power.map(|component| component * ratio.recip());
+        }
+        let resistance = self.knockback_scale() as f32;
+        let horizontal = f64::from((power[0] * multiplier * resistance * 0.4).clamp(-128., 128.));
+        let vertical = f64::from((power[1] * multiplier * resistance).clamp(-128., 128.));
+        let [dx, _, dz] = norm([x, 0., z]);
+        [dx * horizontal, vertical * 1.2, dz * horizontal]
+    }
+
+    pub(crate) fn sulfur_hit_impulse(&mut self, direction: [f64; 2], damage: f32) {
+        if direction[0].hypot(direction[1]) < 1e-5 {
+            return;
+        }
+        let impulse = self.sulfur_hit_vector(direction, damage, None);
+        if !impulse.into_iter().all(f64::is_finite) {
+            return;
+        }
+        for (velocity, push) in self.pose.motion.iter_mut().zip(impulse) {
+            *velocity += push;
+        }
         self.sulfur_cube.as_mut().unwrap().hit_sound = true;
     }
 

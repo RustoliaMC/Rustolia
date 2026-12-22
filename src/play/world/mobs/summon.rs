@@ -578,6 +578,84 @@ impl Simulation {
         Ok(id)
     }
 
+    pub(in crate::play) fn summon_plugin(
+        &self,
+        chunks: &Chunks,
+        ground: Option<&ground::Ground>,
+        name: &str,
+        pose: EntityPose,
+        randomize: bool,
+        uuid: Option<&str>,
+    ) -> io::Result<SummonOutcome> {
+        let mut fields = Compound::new();
+        if let Some(uuid) = uuid {
+            fields.insert("UUID", Tag::String(uuid.into()));
+        }
+        let Some(kind) = Kind::from_id(name).filter(|_| randomize) else {
+            return self.summon_record(chunks, ground, name, pose, fields);
+        };
+        let uuid = identity::take(&mut fields)?;
+        if !self.allowed(kind) {
+            return Err(invalid("hostile mob unavailable on peaceful difficulty"));
+        }
+        let key = pose.chunk();
+        let chunk = || chunks[&key].chunk.read().unwrap().clone();
+        let mob = if kind.cube_size().is_some() {
+            self.summon_cube(kind, pose.pos, false)?
+        } else {
+            let [x, y, z] = self.biome_cell(pose.pos.map(|value| value.floor() as i32));
+            let biome = chunks
+                .get(&ChunkPos::new(x >> 4, z >> 4))
+                .and_then(|loaded| loaded.chunk.read().unwrap().biome(x, y, z).cloned())
+                .map_or_else(
+                    || "minecraft:plains".to_owned(),
+                    |biome| biome.to_string_lossy(),
+                );
+            let variant_biome = kind.wild_group()
+                || matches!(
+                    kind,
+                    Kind::Wolf
+                        | Kind::Frog
+                        | Kind::Villager
+                        | Kind::ZombieVillager
+                        | Kind::ZombieNautilus
+                );
+            let mut mob = self.prepare_summon(
+                kind,
+                pose.pos,
+                variant_biome.then(|| biome.clone()),
+                0,
+                None,
+            )?;
+            if !kind.farm_sounds().is_empty() || kind == Kind::Sheep {
+                farming::precipitation::with_level_random(|random| {
+                    if kind == Kind::Sheep {
+                        self.wild_variant(&mut mob, &biome, random)
+                    } else {
+                        self.finalize_farm_variants(&mut mob, &biome, random)
+                    }
+                })?;
+            }
+            mob
+        };
+        let mut mob = mob;
+        if let Some(uuid) = uuid {
+            mob.uuid = uuid;
+        }
+        mob.pose.rotation = pose.rotation;
+        [mob.brain.head_yaw, mob.brain.body_yaw] = [pose.rotation[0]; 2];
+        let id = mob.id;
+        if !self.approve_slime(&mob, SlimeSpawnReason::Command, chunk) {
+            return Ok(SummonOutcome::Cancelled(id));
+        }
+        self.publish_summon(ground, uuid, None, || {
+            farming::precipitation::with_level_random(|random| {
+                self.insert_spawn(mob, chunk, random)
+            })?;
+            Ok(SummonOutcome::Spawned(id))
+        })
+    }
+
     pub(in crate::play) fn summon_record(
         &self,
         chunks: &Chunks,
@@ -857,3 +935,60 @@ impl Simulation {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn plugin_summon_finalizes_cube_before_insertion_only_when_requested() -> io::Result<()> {
+    use crate::play::{CENTER, Roster, time};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::open(root.path(), settings.rate)?;
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let residents = world.mobs.clone();
+    let result = world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let pose = EntityPose {
+            pos: [40.5, 94., 40.5],
+            rotation: [90., 10.],
+            ..Default::default()
+        };
+        for (randomize, size, health, uuid) in [
+            (false, 1, 4., "00000000-0000-4000-8000-000000000001"),
+            (true, 2, 8., "00000000-0000-4000-8000-000000000002"),
+        ] {
+            let id = sim
+                .summon_plugin(
+                    chunks,
+                    None,
+                    "minecraft:sulfur_cube",
+                    pose,
+                    randomize,
+                    Some(uuid),
+                )?
+                .spawned()
+                .unwrap();
+            let state = sim.state.lock().unwrap();
+            let mob = state.by_chunk[&pose.chunk()]
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap();
+            assert_eq!(mob.pose.rotation, pose.rotation);
+            assert_eq!(mob.sulfur_cube.unwrap().size, size);
+            assert_eq!(mob.health, health);
+            assert_eq!(mob.uuid, crate::play::operators::parse_uuid(uuid).unwrap());
+        }
+        Ok(())
+    })?;
+    executor.shutdown().unwrap();
+    result
+}

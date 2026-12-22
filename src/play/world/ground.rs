@@ -142,10 +142,16 @@ fn legacy_records(data: &nbt::Compound) -> io::Result<&[Tag]> {
 // A spawn listener needs a live item before publication. Expose the pending
 // stack only on the dispatching owner, never to tracking, pickup or saves.
 thread_local! {
-    static SPAWNING: std::cell::RefCell<Option<(crate::level::BuiltinDimension, GroundItem)>> = const { std::cell::RefCell::new(None) };
+    static SPAWNING: std::cell::RefCell<Option<SpawnPreview>> = const { std::cell::RefCell::new(None) };
 }
 
-struct SpawnScope(Option<(crate::level::BuiltinDimension, GroundItem)>);
+struct SpawnPreview {
+    world: crate::level::BuiltinDimension,
+    item: GroundItem,
+    removed: bool,
+}
+
+struct SpawnScope(Option<SpawnPreview>);
 impl Drop for SpawnScope {
     fn drop(&mut self) {
         SPAWNING.set(self.0.take());
@@ -154,7 +160,11 @@ impl Drop for SpawnScope {
 
 pub(super) fn spawning(world: crate::level::BuiltinDimension, id: i32) -> Option<PluginEntityView> {
     SPAWNING.with_borrow(|current| {
-        let (dimension, item) = current.as_ref()?;
+        let SpawnPreview {
+            world: dimension,
+            item,
+            ..
+        } = current.as_ref()?;
         if *dimension != world || item.id() != id {
             return None;
         }
@@ -167,6 +177,15 @@ pub(super) fn spawning(world: crate::level::BuiltinDimension, id: i32) -> Option
         );
         view.item = item.item().cloned();
         Some(view)
+    })
+}
+
+pub(super) fn discard_spawning(world: crate::level::BuiltinDimension, id: i32) -> Option<bool> {
+    SPAWNING.with_borrow_mut(|current| {
+        let preview = current
+            .as_mut()
+            .filter(|p| p.world == world && p.item.id() == id)?;
+        Some(!std::mem::replace(&mut preview.removed, true))
     })
 }
 
@@ -195,8 +214,13 @@ impl Ground {
         if item.is_removed() {
             return false;
         }
-        let _scope = SpawnScope(SPAWNING.replace(Some((self.dimension, item.clone()))));
+        let _scope = SpawnScope(SPAWNING.replace(Some(SpawnPreview {
+            world: self.dimension,
+            item: item.clone(),
+            removed: false,
+        })));
         handler(self.actor(item.id()), ItemLifecycle::Spawn)
+            && SPAWNING.with_borrow(|current| current.as_ref().is_some_and(|p| !p.removed))
     }
 
     fn approve_spawns(&self, batch: &mut Vec<GroundItem>) {
@@ -1194,6 +1218,35 @@ fn gameplay_item_spawn_and_despawn_vetoes_preserve_stacks() -> io::Result<()> {
     ground.review_despawn(&source, &mut item, settings.despawn_rate)?;
     assert_eq!(item.item(), source.item());
     assert_eq!(item.age(), 0);
+    Ok(())
+}
+
+#[test]
+fn plugin_drop_discarded_during_spawn_retains_identity_without_publication() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut ground = Ground::new(dir.path(), registry, Default::default(), Default::default());
+    let drop = ground.prepare_plugin_drop([40.5, 64., 40.5], Item::new("stone", 3)?, true)?;
+    assert_eq!(drop.pickup_delay(), 10);
+    assert!(drop.chunk() == ChunkPos::new(2, 2));
+    let id = drop.id();
+    let uuid = drop.uuid();
+    let pos = drop.pos();
+    ground.item_lifecycle_events = Some(Arc::new(move |actor, event| {
+        assert_eq!(event, ItemLifecycle::Spawn);
+        assert_eq!(actor.id, id);
+        let preview = spawning(actor.world, id).unwrap();
+        assert_eq!(preview.uuid, uuid);
+        assert_eq!(preview.pose.pos, pos);
+        assert_eq!(preview.item.unwrap().count, 3);
+        assert_eq!(discard_spawning(actor.world, id + 1), None);
+        assert_eq!(discard_spawning(actor.world, id), Some(true));
+        assert_eq!(discard_spawning(actor.world, id), Some(false));
+        true
+    }));
+    assert!(!ground.allow_spawn(&drop));
+    assert!(spawning(ground.dimension, id).is_none());
+    assert!(!ground.has_identity(uuid));
     Ok(())
 }
 
