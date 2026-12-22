@@ -7,6 +7,8 @@ use crate::attributes::{Key, Native};
 use crate::chunk_wire::ChunkIds;
 use std::{io, sync::Arc};
 
+const BASE_ATTACK_DAMAGE: f64 = 1.;
+
 pub(super) fn interaction_buffer(settings: &super::PlaySettings) -> f64 {
     settings
         .paper
@@ -100,7 +102,8 @@ impl Player {
     pub(super) fn native_attribute(&self, key: Key, stats: ArmorStats, legacy: bool) -> Native {
         let mut native = Native::new(match key {
             Key::MaxHealth => 20.,
-            Key::AttackDamage | Key::BreakSpeed | Key::FallDamage => 1.,
+            Key::AttackDamage => BASE_ATTACK_DAMAGE,
+            Key::BreakSpeed | Key::FallDamage => 1.,
             Key::AttackSpeed if legacy => 20.,
             Key::AttackSpeed => 4.,
             Key::MovementSpeed => f64::from(self.abilities.walk_speed),
@@ -263,6 +266,10 @@ impl Player {
                             .any(|modifier| modifier.attribute.as_str() == key.id())
                     })
             })
+    }
+
+    pub(super) fn base_attack_damage(&self) -> f32 {
+        self.attributes.base(Key::AttackDamage, BASE_ATTACK_DAMAGE) as f32
     }
 
     pub(super) fn attribute_value(&self, key: Key) -> f64 {

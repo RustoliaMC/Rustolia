@@ -64,6 +64,25 @@ pub(super) fn phantom(callback: Dispatch) -> rustolia::play::PhantomEvents {
     })
 }
 
+pub(super) fn strider_temperature_events(server: &rustolia::play::LocalServer, callback: Dispatch) {
+    for &dimension in server.dimensions() {
+        let Some(world) = server.dimension_access(dimension) else {
+            continue;
+        };
+        world.set_strider_temperature_events(move |entity, mob, cold, chunk, owner| {
+            let dispatch = || {
+                let live = live_access()?;
+                let frame = Frame::local(&live, owner, chunk)?;
+                let mut data = vec![u8::from(cold)];
+                data.extend(entity.to_be_bytes());
+                write_mob(&live, &mut data, mob.uuid, mob.kind, mob.pose, mob.health)?;
+                frame.event_reply(&live.players, callback, -1, 269, data)
+            };
+            dispatch().as_deref() == Some("allow")
+        });
+    }
+}
+
 pub(super) fn bat(callback: Dispatch) -> rustolia::play::BatEvents {
     Arc::new(move |event| {
         let attempt = || {

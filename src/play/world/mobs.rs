@@ -370,6 +370,9 @@ pub(super) struct Population {
     animals: Option<Vec<Mob>>,
 }
 
+type StriderTemperatureEvents =
+    Box<dyn Fn(i32, crate::play::HitMob, bool, Arc<ChunkData>, &Arc<TickWorld>) -> bool + Send + Sync>;
+
 pub(super) struct Simulation {
     in_place_java: bool,
     treasure: Arc<treasure::Treasure>,
@@ -453,6 +456,7 @@ pub(super) struct Simulation {
     fertilize_events: Option<events::FertilizeEvents>,
     turtle_events: Option<events::TurtleEvents>,
     bat_events: Option<events::BatEvents>,
+    strider_temperature_events: OnceLock<StriderTemperatureEvents>,
     piglin_barter_events: Option<events::PiglinBarterEvents>,
     phantom_events: Option<events::PhantomEvents>,
     career_events: Option<events::CareerEvents>,
@@ -1882,7 +1886,9 @@ impl Simulation {
                             mob.pose.motion[1] *= 0.6;
                         }
                         if mob.kind == Kind::Strider {
-                            mob.strider_temperature(&self.registry, &block);
+                            mob.strider_temperature(&self.registry, &block, |mob, cold| {
+                                self.approve_strider_temperature(chunks, mob, cold)
+                            });
                         }
                         if mob.kind == Kind::Enderman
                             && let Some(intent) =
@@ -3222,6 +3228,40 @@ impl Simulation {
         })
     }
 
+    fn approve_strider_temperature(&self, chunks: &Chunks, mob: &Mob, cold: bool) -> bool {
+        let Some(callback) = self.strider_temperature_events.get() else {
+            return true;
+        };
+        let key = mob.pose.chunk();
+        let Some(owner) = self.owner.upgrade().filter(|owner| owner.owns(key)) else {
+            return false;
+        };
+        let Some(chunk) = chunks
+            .get(&key)
+            .map(|column| column.chunk.read().unwrap().clone())
+        else {
+            return false;
+        };
+        let actor = crate::play::HitMob {
+            uuid: mob.uuid,
+            kind: mob.kind.id(),
+            pose: mob.pose,
+            health: mob.health,
+        };
+        callback(mob.id, actor, cold, chunk, &owner)
+    }
+
+    fn melee_target(
+        &self,
+        chunks: &Chunks,
+        center: ChunkPos,
+        hit: &Hit,
+    ) -> Option<(ChunkPos, usize, Mob)> {
+        let target = self.target(chunks, center, hit.entity, hit.eye, hit.reach)?;
+        let edges = self.border.at(self.clock.game_time()).edges(self.border.limit);
+        melee_target_in_border(target.2.pose.pos, edges).then_some(target)
+    }
+
     // Melee and projectile hits share one reward and publication path.
     // The collector has already released every borrowed group.
     fn commit_impacts(
@@ -3508,6 +3548,30 @@ impl Simulation {
     }
 }
 
+impl WorldAccess {
+    /// Install the host's synchronous temperature veto for this dimension.
+    pub fn set_strider_temperature_events(
+        &self,
+        callback: impl Fn(i32, crate::play::HitMob, bool, Arc<ChunkData>, &Arc<TickWorld>) -> bool
+            + Send
+            + Sync
+            + 'static,
+    ) -> bool {
+        let Some(mobs) = self.mobs.upgrade() else {
+            return false;
+        };
+        mobs.get()
+            .is_some_and(|sim| sim.strider_temperature_events.set(Box::new(callback)).is_ok())
+    }
+}
+
+fn melee_target_in_border([x, _, z]: [f64; 3], edges: [[f64; 2]; 2]) -> bool {
+    edges
+        .into_iter()
+        .zip([x.floor(), z.floor()])
+        .all(|([min, max], block)| (min..max).contains(&block))
+}
+
 #[derive(Clone)]
 pub(in crate::play) struct Hit {
     pub entity: i32,
@@ -3576,9 +3640,7 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return Ok(None);
             };
-            let Some((pos, index, mut mob)) =
-                sim.target(chunks, center, hit.entity, hit.eye, hit.reach)
-            else {
+            let Some((pos, index, mut mob)) = sim.melee_target(chunks, center, &hit) else {
                 return Ok(None);
             };
             if mob.likes(hit.uuid) {
@@ -3794,6 +3856,7 @@ impl World {
             fertilize_events: settings.fertilize_events.clone(),
             turtle_events: settings.turtle_events.clone(),
             bat_events: settings.bat_events.clone(),
+            strider_temperature_events: OnceLock::new(),
             piglin_barter_events: settings.piglin_barter_events.clone(),
             phantom_events: settings.phantom_events.clone(),
             career_events: settings.career_events.clone(),
@@ -4433,6 +4496,89 @@ impl World {
             Ok(id)
         })?
     }
+}
+
+#[test]
+fn both_mob_melee_paths_require_the_target_block_inside_the_live_border() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let center = crate::play::CENTER;
+    let (view, _) = world.watch(center)?;
+    world
+        .live
+        .control(center)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    let residents = world.mobs.clone();
+    let pos = [43.75, 71., 40.5];
+    let entity = world.call(center, move |_| -> io::Result<i32> {
+        let sim = residents.get().unwrap();
+        let mob = sim.spawn(Kind::Cow, pos, true)?;
+        let id = mob.id;
+        sim.state.lock().unwrap().insert(mob);
+        Ok(id)
+    })??;
+    let sim = world.mobs.get().unwrap();
+    let resize = |size| {
+        world.border.edit(sim.clock.game_time(), |state| {
+            state.center_x = 40.5;
+            state.center_z = 40.5;
+            state.size = size;
+            state.lerp_target = size;
+            state.lerp_time = 0;
+        });
+    };
+    let hit = Hit {
+        entity,
+        player: 1,
+        uuid: [7; 16],
+        eye: [41.5, 72., 40.5],
+        reach: 3.,
+        damage: 1.,
+        knockback: [0.; 2],
+        sweep: None,
+        critical: false,
+        cooled: 1.,
+        disable_shield: false,
+    };
+
+    // The target's block X equals the exclusive upper edge.
+    resize(5.);
+    assert!(world.hit_mob(&view, hit.clone())?.is_none());
+    assert!(
+        world
+            .hit_mob_with_weapon(&view, hit.clone(), "minecraft:spear", 0, 0)?
+            .is_none()
+    );
+
+    // The target's block is inside after the resize, even though its center is outside.
+    resize(6.);
+    assert!(world.hit_mob(&view, hit.clone())?.is_some());
+    assert!(
+        world
+            .hit_mob_with_weapon(&view, hit, "minecraft:spear", 0, 0)?
+            .is_some()
+    );
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[test]

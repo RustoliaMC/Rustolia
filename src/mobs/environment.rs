@@ -336,14 +336,18 @@ impl Mob {
         &mut self,
         registry: &RegistrySnapshot,
         block: &dyn Fn(i32, i32, i32) -> Option<u32>,
+        approve: impl FnOnce(&Self, bool) -> bool,
     ) {
         let [x, y, z] = self.pose.pos;
-        self.brain.cold = !self.brain.in_lava
+        let cold = !self.brain.in_lava
             && ![y, y - f64::from(0.2f32)].into_iter().any(|h| {
                 block(x.floor() as i32, h.floor() as i32, z.floor() as i32)
                     .and_then(|id| registry.block_state(id))
                     .is_some_and(|s| s.name == "minecraft:lava")
             });
+        if cold != self.brain.cold && approve(self, cold) {
+            self.brain.cold = cold;
+        }
     }
 
     pub(crate) fn melt_snow(&mut self, registry: &crate::registry::RegistrySnapshot) {
@@ -692,6 +696,35 @@ impl Mob {
         }
         Ok(())
     }
+}
+
+#[test]
+fn strider_temperature_only_changes_when_the_transition_is_allowed() {
+    let registry = crate::registry::terrain_registry(&["minecraft:lava"]);
+    let lava = registry.default_block_state("minecraft:lava").unwrap();
+    let mut strider = Mob::with_uuid(1, [1; 16], Kind::Strider, EntityPose::default(), false);
+    let dry = |_, _, _| None;
+    let warm = |_, _, _| Some(lava);
+
+    strider.brain.cold = false;
+    strider.strider_temperature(&registry, &warm, |_, _| panic!("already warm"));
+    strider.strider_temperature(&registry, &dry, |actor, cold| {
+        assert!(cold && !actor.brain.cold);
+        false
+    });
+    assert!(!strider.brain.cold);
+
+    strider.strider_temperature(&registry, &dry, |_, cold| cold);
+    assert!(strider.brain.cold);
+    strider.strider_temperature(&registry, &dry, |_, _| panic!("already cold"));
+    strider.strider_temperature(&registry, &warm, |actor, cold| {
+        assert!(!cold && actor.brain.cold);
+        false
+    });
+    assert!(strider.brain.cold);
+
+    strider.strider_temperature(&registry, &warm, |_, cold| !cold);
+    assert!(!strider.brain.cold);
 }
 
 #[test]

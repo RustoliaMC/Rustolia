@@ -137,13 +137,17 @@ fn strider_lava_birth_and_fed_baby_survive_checkpoint() -> io::Result<()> {
     let calf = restored.iter_mut().find(|m| m.uuid == uuid).unwrap();
     assert_eq!((calf.age, calf.forced_age, calf.in_love), (-21600, 2400, 0));
     // Temperature is recomputed, independent of the persisted age.
-    calf.strider_temperature(&registry, &|_, _, _| {
-        registry.default_block_state("minecraft:air")
-    });
+    calf.strider_temperature(
+        &registry,
+        &|_, _, _| registry.default_block_state("minecraft:air"),
+        |_, _| true,
+    );
     assert!(calf.brain.cold);
-    calf.strider_temperature(&registry, &|_, _, _| {
-        registry.default_block_state("minecraft:lava")
-    });
+    calf.strider_temperature(
+        &registry,
+        &|_, _, _| registry.default_block_state("minecraft:lava"),
+        |_, _| true,
+    );
     assert!(!calf.brain.cold);
     assert_eq!(
         restored

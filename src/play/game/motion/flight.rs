@@ -153,6 +153,32 @@ impl Player {
         Ok(())
     }
 
+    fn movement_speed_factor(&self, session: &Session<'_>, pose: Pose) -> f64 {
+        if self.abilities.flying || self.gliding() {
+            return 1.;
+        }
+        let speed_factor = |state: &BlockState| {
+            session
+                .registry
+                .chunk_metadata(state)
+                .map_or(1., |meta| meta.speed_factor)
+        };
+        let feet = session.view.block(pose.pos.map(|v| v.floor() as i32));
+        let here = feet.as_ref().map_or(1., speed_factor);
+        let factor = if here != 1.
+            || feet.is_some_and(|state| {
+                *state.name() == "minecraft:water" || *state.name() == "minecraft:bubble_column"
+            })
+        {
+            here
+        } else {
+            let support = self.supporting_pos(session, pose, self.pose.pos, 0.500001);
+            session.view.block(support).as_ref().map_or(1., speed_factor)
+        };
+        let efficiency = self.attribute_value(Key::Movement) as f32;
+        f64::from(factor + efficiency * (1. - factor))
+    }
+
     pub(super) fn flight_step(
         &self,
         session: &Session<'_>,
@@ -233,6 +259,19 @@ impl Player {
             }),
             horizontal: blocked[0] || blocked[2],
         };
+        // Entity.move scales the remaining horizontal velocity at the new position.
+        let moved = Pose {
+            pos: std::array::from_fn(|i| self.pose.pos[i] + displacement[i]),
+            grounded: if delta[1] == 0. {
+                self.pose.grounded
+            } else {
+                delta[1] < 0. && blocked[1]
+            },
+            ..self.pose
+        };
+        let speed_factor = self.movement_speed_factor(session, moved);
+        step.velocity[0] *= speed_factor;
+        step.velocity[2] *= speed_factor;
         if let Some(liquid) = liquid {
             self.fluid_drag(session, liquid, &mut step, gravity, falling, mc136249)?;
         } else if !self.gliding() {
@@ -283,4 +322,55 @@ fn climbable_limits_descent_and_horizontal_speed_before_drag() {
     assert_eq!(climb_motion([1., -1., -2.], false), [limit, -limit, -limit]);
     assert_eq!(climb_motion([0., -1., 0.], true), [0.; 3]);
     assert_eq!(climb_motion([0., 0.3, 0.], true), [0., 0.3, 0.]);
+}
+
+#[test]
+fn flight_step_applies_movement_efficiency_at_the_destination() -> io::Result<()> {
+    mining::tests::with_event_session(PlaySettings::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        player.pose = Pose {
+            pos: [40.75, 64.875, 40.5],
+            grounded: true,
+            ..Default::default()
+        };
+        session.refresh(player)?;
+        // Mud and soul sand have the same collision height (14/16 of a block).
+        for (x, block) in [(40, "minecraft:mud"), (41, "minecraft:soul_sand")] {
+            assert!(session.world.set_block(
+                &session.view,
+                [x, 64, 40],
+                BlockState::new(block),
+            )?);
+        }
+        let delta = [0.75, 0., 0.1];
+        let motion = |player: &Player| player.flight_step(session, delta, false).map(Option::unwrap);
+        let ordinary = motion(player)?;
+        player.attributes.set(Key::Movement, 0.5);
+        let partial = motion(player)?;
+        player.attributes.set(Key::Movement, 1.);
+        let full = motion(player)?;
+        assert_eq!(ordinary.displacement, delta);
+        assert_eq!(partial.displacement, delta);
+        assert_eq!(full.displacement, delta);
+        for axis in [0, 2] {
+            assert!((ordinary.velocity[axis] / full.velocity[axis] - 0.4).abs() < 1e-6);
+            assert!((partial.velocity[axis] / full.velocity[axis] - 0.7).abs() < 1e-6);
+        }
+        assert_eq!(ordinary.velocity[1], full.velocity[1]);
+
+        player.attributes.set(Key::Movement, 0.);
+        player.abilities.flying = true;
+        let flying = motion(player)?;
+        assert_eq!(flying.velocity[0], full.velocity[0]);
+        assert_eq!(flying.velocity[2], full.velocity[2]);
+
+        player.abilities.flying = false;
+        player.restore_glide(delta);
+        let over_soul_sand = Pose {
+            pos: std::array::from_fn(|i| player.pose.pos[i] + delta[i]),
+            ..player.pose
+        };
+        assert_eq!(player.movement_speed_factor(session, over_soul_sand), 1.);
+        Ok(())
+    })
 }

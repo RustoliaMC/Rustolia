@@ -828,6 +828,27 @@ final class PaperExtraEvents {
         return event;
     }
 
+    static String striderTemperature(LiveHost host, byte[] data, int length) {
+        if (!listening(StriderTemperatureChangeEvent.getHandlerList())) return "allow";
+        if (MobSnapshot.current.get() != null) return "cancel";
+        var input = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(data, 0, length));
+        try {
+            int shivering = input.readUnsignedByte();
+            var entity = MobSnapshot.animal(host, input, method -> switch (method) {
+                case "isShivering" -> shivering == 0;
+                default -> throw new UnsupportedOperationException(method);
+            });
+            if (shivering > 1 || !(entity instanceof Strider strider)
+                    || strider.isDead() || input.isReadable()) return "cancel";
+            MobSnapshot.current.set(entity);
+            var event = striderTemperatureChange(host.manager, strider, shivering == 1);
+            return event == null || !event.isCancelled() ? "allow" : "cancel";
+        } finally {
+            MobSnapshot.current.remove();
+            input.release();
+        }
+    }
+
     static StriderTemperatureChangeEvent striderTemperatureChange(PluginManager manager, Strider strider,
             boolean shivering) {
         if (!listening(StriderTemperatureChangeEvent.getHandlerList())) return null;

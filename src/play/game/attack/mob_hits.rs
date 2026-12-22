@@ -17,9 +17,7 @@ impl World {
             let Some(sim) = simulation.get() else {
                 return Ok(None);
             };
-            let Some((pos, index, mut mob)) =
-                sim.target(chunks, center, hit.entity, hit.eye, hit.reach)
-            else {
+            let Some((pos, index, mut mob)) = sim.melee_target(chunks, center, &hit) else {
                 return Ok(None);
             };
             if mob.likes(hit.uuid) {

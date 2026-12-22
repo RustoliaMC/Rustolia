@@ -135,6 +135,39 @@ fn arthropod(kind: crate::mobs::Kind) -> bool {
     )
 }
 
+fn sharpness_bonus(level: f32) -> f32 {
+    if level > 0. { 0.5 + 0.5 * level } else { 0. }
+}
+
+fn melee_enchantment_damage(
+    registry: &RegistrySnapshot,
+    item: &Item,
+    player: bool,
+    species: Option<crate::mobs::Kind>,
+) -> f32 {
+    let level = |name| f32::from(item.enchantment(name));
+    let sharp_bonus = sharpness_bonus(level("sharpness"));
+    let species_bonus = species.map_or(0., |kind| {
+        let mut bonus = 0.;
+        if kind.undead() {
+            bonus += 2.5 * level("smite");
+        }
+        if arthropod(kind) {
+            bonus += 2.5 * level("bane_of_arthropods");
+        }
+        bonus
+    });
+    let target = if player {
+        Some("minecraft:player")
+    } else {
+        species.map(|kind| kind.id())
+    };
+    let impaling = target.map_or(0., |target| {
+        crate::mobs::Mob::impaling_bonus(registry, item, target)
+    });
+    sharp_bonus + species_bonus + impaling
+}
+
 fn attack_scale(speed: f64, elapsed: i64, legacy: bool, partial_tick: f32) -> f32 {
     if legacy {
         return 1.;
@@ -428,12 +461,6 @@ impl Player {
             attack_scale(speed, elapsed, legacy, 0.5)
         };
         let level = |name| held.map_or(0., |item| f32::from(item.enchantment(name)));
-        let sharpness = level("sharpness");
-        let sharp_bonus = if sharpness > 0. {
-            0.5 + 0.5 * sharpness
-        } else {
-            0.
-        };
         let player = session.slot.is_player(entity);
         // Look up the victim's species only for enchantments that need it.
         let species =
@@ -448,25 +475,9 @@ impl Player {
             } else {
                 None
             };
-        let species_bonus = species.map_or(0., |kind| {
-            let mut bonus = 0.;
-            if kind.undead() {
-                bonus += 2.5 * level("smite");
-            }
-            if arthropod(kind) {
-                bonus += 2.5 * level("bane_of_arthropods");
-            }
-            bonus
+        let magic = charge * held.map_or(0., |item| {
+            melee_enchantment_damage(session.registry, item, player, species)
         });
-        let target = if player {
-            Some("minecraft:player")
-        } else {
-            species.map(|kind| kind.id())
-        };
-        let impaling = held.zip(target).map_or(0., |(weapon, target)| {
-            crate::mobs::Mob::impaling_bonus(session.registry, weapon, target)
-        });
-        let magic = charge * (sharp_bonus + species_bonus + impaling);
         let mut base = if spin_slot.is_some() {
             scaled_damage(8., 0., charge)
         } else if self.attributes.has(crate::attributes::Key::AttackDamage)
@@ -663,6 +674,7 @@ impl Player {
             knockback: [-f64::from(sin) * extra, f64::from(cos) * extra],
             sweep: sweep.then(|| {
                 let n = level("sweeping_edge");
+                let sharp_bonus = sharpness_bonus(level("sharpness"));
                 let ratio = self
                     .command_value(crate::attributes::Key::Sweep, f64::from(n / (n + 1.)))
                     as f32;

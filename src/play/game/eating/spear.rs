@@ -67,7 +67,7 @@ impl Charge {
         (0..self.duration).contains(&(self.charge_ticks - self.delay))
     }
 
-    fn impact(&self, speed: f64, target: f64) -> Option<(f32, bool, bool)> {
+    fn impact(&self, base_damage: f32, speed: f64, target: f64) -> Option<(f32, bool, bool)> {
         let relative = speed - target;
         if !self.active() || !relative.is_finite() || relative < self.min_relative {
             return None;
@@ -75,7 +75,7 @@ impl Charge {
         let meets = |(duration, threshold): (i32, f64)| {
             self.charge_ticks - self.delay < duration && speed >= threshold
         };
-        let damage = attack::properties(&self.id).0 + (relative * self.multiplier).floor() as f32;
+        let damage = base_damage + (relative * self.multiplier).floor() as f32;
         Some((damage, meets(self.knockback), meets(self.dismount)))
     }
 }
@@ -166,13 +166,14 @@ impl Player {
         let mut eye = self.pose.pos;
         eye[1] += self.geometry().eye();
         let slot = self.hand_slot(charge.hand);
+        let base_damage = self.base_attack_damage();
         for target in self.stab_targets(session) {
             if !charge.available(target.id) {
                 continue;
             }
             charge.record_hit(target.id);
             let Some((damage, push, dismount)) =
-                charge.impact(project(movement), project(target.motion))
+                charge.impact(base_damage, project(movement), project(target.motion))
             else {
                 continue;
             };
@@ -238,6 +239,28 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diamond_charge_uses_the_attack_damage_base() -> io::Result<()> {
+        use crate::attributes::Key;
+
+        let mut player = Player::default();
+        let spear = Item::new("minecraft:diamond_spear", 1)?;
+        let mut charge = Charge::start(Hand::Main, &spear).unwrap();
+        charge.charge_ticks = charge.delay;
+        player.inventory[player.selected] = Some(spear);
+
+        assert_eq!(
+            charge.impact(player.base_attack_damage(), 10., 0.).unwrap().0,
+            11.
+        );
+        player.attributes.set(Key::AttackDamage, 3.5);
+        assert_eq!(
+            charge.impact(player.base_attack_damage(), 10., 0.).unwrap().0,
+            13.5
+        );
+        Ok(())
+    }
 
     #[test]
     fn spear_jab_and_charge_offer_damage_to_an_eligible_player() -> io::Result<()> {
@@ -311,6 +334,8 @@ mod tests {
 
             let mut item = Item::new("minecraft:netherite_spear", 1)?;
             item.remove_use_component("!minecraft:minimum_attack_charge", true);
+            item.set_enchantment("sharpness", 3, session.registry)?;
+            item.set_enchantment("smite", 3, session.registry)?;
             player.inventory[0] = Some(item.clone());
             let ready_charge = || {
                 let mut charge = Charge::start(Hand::Main, &item).unwrap();
@@ -335,13 +360,17 @@ mod tests {
             let world = session.world;
             std::thread::scope(|scope| -> io::Result<()> {
                 let receiver = scope.spawn(move || {
-                    for _ in 0..2 {
+                    for charge in [false, true] {
                         let request = victim
                             .incoming_hits
                             .recv_timeout(Duration::from_secs(3))
                             .unwrap();
                         assert_eq!(request.hit.entity, target_id);
-                        assert!(request.hit.damage > 0.);
+                        if charge {
+                            assert_eq!(request.hit.damage, 27.);
+                        } else {
+                            assert!(request.hit.damage > 0.);
+                        }
                         assert_eq!(
                             attack::weapon::received(world, &request).damage_type(),
                             "spear"
@@ -383,12 +412,14 @@ mod tests {
             let stack = Item::new(&format!("minecraft:{name}_spear"), 1).unwrap();
             let mut charge = Charge::start(Hand::Main, &stack).unwrap();
             charge.charge_ticks = delay - 1;
-            assert!(charge.impact(20., 0.).is_none());
+            assert!(charge.impact(1., 20., 0.).is_none());
             charge.charge_ticks += 1;
-            assert!(charge.impact(10., 6.).is_none());
-            assert!(charge.impact(10., -5.).unwrap().0 > charge.impact(10., 0.).unwrap().0);
-            assert!(!charge.impact(charge.dismount.1 - 0.01, 0.).unwrap().2);
-            assert!(charge.impact(charge.dismount.1, 0.).unwrap().2);
+            assert!(charge.impact(1., 10., 6.).is_none());
+            assert!(
+                charge.impact(1., 10., -5.).unwrap().0 > charge.impact(1., 10., 0.).unwrap().0
+            );
+            assert!(!charge.impact(1., charge.dismount.1 - 0.01, 0.).unwrap().2);
+            assert!(charge.impact(1., charge.dismount.1, 0.).unwrap().2);
             charge.record_hit(1);
             assert!(!charge.available(1));
             assert!(charge.available(2));

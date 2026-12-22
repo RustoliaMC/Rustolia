@@ -46,7 +46,7 @@ pub(in crate::play::game) struct SpearTarget {
 }
 
 enum SpearTargetKind {
-    Mob,
+    Mob(crate::mobs::Kind),
     Player,
     Interaction,
 }
@@ -329,7 +329,7 @@ impl Player {
                 SpearTarget {
                     id: mob.id,
                     motion,
-                    kind: SpearTargetKind::Mob,
+                    kind: SpearTargetKind::Mob(mob.kind),
                     rider,
                 },
             );
@@ -410,11 +410,12 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         target: &SpearTarget,
-        hit: world::Hit,
+        mut hit: world::Hit,
         item: &Item,
     ) -> io::Result<Option<world::HitOutcome>> {
         match target.kind {
             SpearTargetKind::Player => {
+                hit.damage += melee_enchantment_damage(session.registry, item, true, None);
                 let weapon = Weapon {
                     cause: Some("spear"),
                     breach: item.enchantment("breach"),
@@ -432,21 +433,24 @@ impl Player {
                 );
                 Ok(None)
             }
-            SpearTargetKind::Mob => Ok(session
-                .world
-                .hit_mob_with_weapon(
-                    &session.view,
-                    hit,
-                    "minecraft:spear",
-                    item.enchantment("breach"),
-                    item.enchantment("fire_aspect"),
-                )?
-                .map(|(outcome, kills)| {
-                    for _ in 0..kills {
-                        session.time.score_mob_kill(&session.slot.name);
-                    }
-                    outcome
-                })),
+            SpearTargetKind::Mob(species) => {
+                hit.damage += melee_enchantment_damage(session.registry, item, false, Some(species));
+                Ok(session
+                    .world
+                    .hit_mob_with_weapon(
+                        &session.view,
+                        hit,
+                        "minecraft:spear",
+                        item.enchantment("breach"),
+                        item.enchantment("fire_aspect"),
+                    )?
+                    .map(|(outcome, kills)| {
+                        for _ in 0..kills {
+                            session.time.score_mob_kill(&session.slot.name);
+                        }
+                        outcome
+                    }))
+            }
         }
     }
 

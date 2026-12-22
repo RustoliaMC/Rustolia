@@ -75,9 +75,9 @@ fn strider_lava_contact_and_water_vulnerability() -> io::Result<()> {
     };
     let water = cell("minecraft:water");
     let lava = cell("minecraft:lava");
-    mob.strider_temperature(&registry, &water);
+    mob.strider_temperature(&registry, &water, |_, _| true);
     assert!(mob.brain.cold);
-    mob.strider_temperature(&registry, &lava);
+    mob.strider_temperature(&registry, &lava, |_, _| true);
     assert!(!mob.brain.cold);
     mob.fall_distance = 24.;
     let old = mob.clone();

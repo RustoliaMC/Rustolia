@@ -949,7 +949,7 @@ final class CommandBridge {
                 line(host.environment(action, rawInput(length), length));
                 return 1;
             }
-            if (action == 203) {
+            if (action == 203 || action == 269) {
                 if (id != -1 || length != 5 + MobSnapshot.LENGTH) return 0;
                 line(host.environment(action, rawInput(length), length));
                 return 1;

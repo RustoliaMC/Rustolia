@@ -1086,6 +1086,11 @@ fn run_live_session(
             (&*config.server).into(),
             permissions,
         );
+        if registration.is_some()
+            && let Some(callback) = commands
+        {
+            animals::strider_temperature_events(&server, callback);
+        }
         let address = server.address();
         if is_dedicated {
             rustolia::util_runtime::eventlog::log_line(&format!("RUSTOLIA READY {address}"));
