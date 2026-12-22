@@ -210,6 +210,7 @@ impl Player {
     pub(super) fn advancement_command(
         &mut self,
         session: &mut Session<'_>,
+        source: &super::execute::Source,
         target: &str,
         grant: bool,
         scope: AdvancementScope,
@@ -218,7 +219,7 @@ impl Player {
             return session.command_reply(failure("Advancements are unavailable"));
         };
         match action(worlds, grant, scope) {
-            Ok(action) => self.target_command(session, target, action),
+            Ok(action) => self.selected_command(session, source, target, action),
             Err(error) => session.command_reply(error),
         }
     }

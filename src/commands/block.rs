@@ -100,7 +100,7 @@ pub(super) fn input(
 
 pub(super) fn set(
     args: &str,
-    origin: [f64; 3],
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
     registry: &RegistrySnapshot,
 ) -> Result<super::Command, CommandError> {
     use super::{Command, UNKNOWN, execute::BlockPosition};

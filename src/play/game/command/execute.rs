@@ -23,6 +23,11 @@ struct Entity {
 }
 
 pub(in crate::play) enum Resolved {
+    Redirect(
+        BuiltinDimension,
+        crate::command_args::coordinates::CoordinateSource,
+        String,
+    ),
     Teleport(String, Action),
     Spawn(BuiltinDimension, super::spawnpoint::Change),
     Clone(BuiltinDimension, Box<crate::commands::CloneBlocks>),
@@ -49,7 +54,17 @@ pub(in crate::play) fn resolve_rotated(
     command: Execute,
 ) -> Result<Resolved, Reply> {
     let mut command = command;
-    if let Run::Command { input, .. } = &command.run {
+    if let Run::Command { input, parsed } = &command.run
+        && !matches!(
+            parsed.as_ref(),
+            Command::SetBlock { .. }
+                | Command::SetBlockWith { .. }
+                | Command::LocatePoi { .. }
+                | Command::TeleportTargets(_)
+                | Command::Item(_)
+                | Command::Loot(_)
+        )
+    {
         let registry = world
             .registry
             .as_deref()
@@ -94,6 +109,19 @@ fn resolve_source(
         };
         Ok(Entity { name, level, pose })
     };
+    let eye_offset = |actor: Option<&Entity>, anchor| {
+        if anchor == Anchor::Feet {
+            return 0.;
+        }
+        let Some(actor) = actor else { return 0. };
+        roster
+            .snapshots()
+            .into_iter()
+            .find(|p| p.name == actor.name)
+            .and_then(|p| roster.entities_for(p.dimension).state(p.id))
+            .map_or(1.62, |state| state.eye_height)
+    };
+    let mut anchor = Anchor::Feet;
     for step in command.contexts {
         match step {
             Context::As(name) => actor = Some(lookup(&name, actor.as_ref())?),
@@ -121,7 +149,11 @@ fn resolve_source(
                 origin[2] *= scale;
                 level = next;
             }
-            Context::Positioned(pos) => origin = pos.resolve(origin, rotation, 0.),
+            Context::Anchored(value) => anchor = value,
+            Context::Positioned(pos) => {
+                origin = pos.resolve(origin, rotation, eye_offset(actor.as_ref(), anchor));
+                anchor = Anchor::Feet;
+            }
             Context::Rotated(angles) => rotation = angles.resolve(rotation),
             Context::Align(axes) => {
                 for (i, align) in axes.into_iter().enumerate() {
@@ -130,9 +162,11 @@ fn resolve_source(
                     }
                 }
             }
-            Context::Anchored(_) => {}
             Context::Facing(Facing::Position(pos)) => {
-                rotation = look_at(origin, pos.resolve(origin, rotation, 0.));
+                let eyes = eye_offset(actor.as_ref(), anchor);
+                let mut from = origin;
+                from[1] += eyes;
+                rotation = look_at(from, pos.resolve(origin, rotation, eyes));
             }
             Context::Check {
                 unless,
@@ -157,6 +191,11 @@ fn resolve_source(
         }
     }
 
+    let coordinates = crate::command_args::coordinates::CoordinateSource::command(
+        origin,
+        rotation,
+        eye_offset(actor.as_ref(), anchor),
+    );
     let (target, destination) = match command.run {
         Run::Teleport {
             target,
@@ -164,25 +203,25 @@ fn resolve_source(
         } => (target, destination),
         Run::Clone(request) => {
             let resolved = request
-                .resolve(origin)
+                .resolve(coordinates)
                 .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::Clone(level, Box::new(resolved)));
         }
         Run::Fill(request) => {
             let request = request
-                .resolve(origin)
+                .resolve(coordinates)
                 .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::Fill(level, request));
         }
         Run::Place(request) => {
             let request = request
-                .resolve(origin)
+                .resolve(coordinates)
                 .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::Place(level, request));
         }
         Run::FillBiome(request) => {
             let request = request
-                .resolve(origin)
+                .resolve(coordinates)
                 .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::FillBiome(level, request));
         }
@@ -208,11 +247,20 @@ fn resolve_source(
                     .clone(),
             };
             let (pos, angles) = location
-                .resolve(origin)
+                .resolve(coordinates)
                 .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::Spawn(
                 level,
-                super::spawnpoint::Change::Personal(Some(target), pos, angles.resolve(rotation)),
+                super::spawnpoint::Change::Personal(
+                    Some({
+                        let mut tail = target.as_str();
+                        let selector = Selector::read_entities(&mut tail, true)
+                            .map_err(|_| mailbox::missing_player())?;
+                        targets::select_in(None, world, roster, None, origin, &selector, true)
+                    }),
+                    pos,
+                    angles.resolve(rotation),
+                ),
             ));
         }
         Run::Test => {
@@ -222,14 +270,10 @@ fn resolve_source(
                 [],
             ));
         }
-        Run::Command { .. } => {
-            return Err(team::failure(
-                "Execute command is unavailable for this source",
-            ));
-        }
+        Run::Command { input, .. } => return Ok(Resolved::Redirect(level, coordinates, input)),
         Run::SetWorldSpawn(location) => {
             let (pos, angles) = location
-                .resolve(origin)
+                .resolve(coordinates)
                 .map_err(|error| team::failure(error.to_string()))?;
             return Ok(Resolved::Spawn(
                 level,
@@ -347,6 +391,17 @@ impl Source {
         session.resolve_world(self.level.id())
     }
 
+    pub(super) fn coordinates(
+        &self,
+        session: &Session<'_>,
+    ) -> crate::command_args::coordinates::CoordinateSource {
+        crate::command_args::coordinates::CoordinateSource::command(
+            self.pos,
+            self.rotation,
+            self.eye_offset(session),
+        )
+    }
+
     fn eye_offset(&self, session: &Session<'_>) -> f64 {
         if self.anchor == Anchor::Feet {
             return 0.;
@@ -423,18 +478,10 @@ impl Source {
     }
 
     fn rotation_of(&self, session: &Session<'_>, actor: &targets::Target) -> [f32; 2] {
-        if actor.player.is_some() {
-            session
-                .slot
-                .roster
-                .selector_state(actor.actor.id, actor.actor.uuid)
-                .map_or([0.; 2], |(_, _, rotation, _)| rotation)
-        } else {
-            session
-                .resolve_world(actor.dimension.id())
-                .and_then(|world| world.selector_properties(actor.actor))
-                .map_or([0.; 2], |(rotation, _, _)| rotation)
-        }
+        actor
+            .world(session.worlds, session.world)
+            .and_then(|world| actor.rotation(world, &session.slot.roster))
+            .unwrap_or_default()
     }
 
     fn point(&self, session: &Session<'_>, facing: &Facing) -> Option<[f64; 3]> {
@@ -505,7 +552,7 @@ impl Source {
                     .ok_or_else(|| invalid_dimension(self.level.id()))?;
                 let pos = position
                     .clone()
-                    .resolve(self.pos)
+                    .resolve(self.coordinates(session))
                     .map_err(|error| team::failure(error.to_string()))?;
                 let state = loaded_block(session, world, pos).ok_or_else(|| {
                     argument_error(
@@ -550,7 +597,7 @@ impl Source {
             .ok_or_else(|| invalid_dimension(self.level.id()))?;
         let pos = position
             .clone()
-            .resolve(self.pos)
+            .resolve(self.coordinates(session))
             .map_err(|error| team::failure(error.to_string()))?;
         Ok((world, pos))
     }
@@ -667,16 +714,21 @@ fn loaded_block(
 }
 
 fn eye_height(session: &Session<'_>, target: &targets::Target) -> f64 {
+    target_eye_height(
+        &session.slot.roster,
+        session.resolve_world(target.dimension.id()),
+        target,
+    )
+}
+
+fn target_eye_height(roster: &Roster, world: Option<&World>, target: &targets::Target) -> f64 {
     if target.player.is_some() {
-        return session
-            .slot
-            .roster
+        return roster
             .entities_for(target.dimension)
             .state(target.actor.id)
             .map_or(1.62, |state| state.eye_height);
     }
-    session
-        .resolve_world(target.dimension.id())
+    world
         .and_then(|world| {
             let [x, _, z] = target.actor.pos.map(|value| value.floor() as i32);
             let groups = world.mob_snapshot(crate::region::ChunkPos::new(x >> 4, z >> 4));
@@ -951,6 +1003,128 @@ pub(super) fn sources(
     Ok(current)
 }
 
+pub(in crate::play) fn console_teleport(
+    worlds: &crate::play::dimensions::Worlds,
+    world: &World,
+    roster: &Roster,
+    origin: [f64; 3],
+    rotation: [f32; 2],
+    request: Teleport,
+) -> io::Result<String> {
+    let Some(raw) = request.target else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "An entity is required to run this command here",
+        ));
+    };
+    let select = |raw: &str| targets::console(worlds, world, roster, origin, raw, false);
+    let recipients = select(&raw);
+    if recipients.is_empty() {
+        return mailbox::missing_entity().console();
+    }
+    let (label, level, pos, angles, focus) = match request.destination {
+        TeleportDestination::Entity(raw) => {
+            let Some(target) = select(&raw).into_iter().next() else {
+                return mailbox::missing_entity().console();
+            };
+            let angles = target
+                .world(Some(worlds), world)
+                .and_then(|w| target.rotation(w, roster));
+            (
+                target.player,
+                target.dimension,
+                target.actor.pos,
+                angles,
+                None,
+            )
+        }
+        TeleportDestination::Position(pos, angles, facing) => {
+            let focus = match facing {
+                None => None,
+                Some(Facing::Position(pos)) => Some(pos.resolve(origin, rotation, 0.)),
+                Some(Facing::Entity(raw, anchor)) => {
+                    let Some(target) = select(&raw).into_iter().next() else {
+                        return mailbox::missing_entity().console();
+                    };
+                    let mut point = target.actor.pos;
+                    if anchor == Anchor::Eyes {
+                        point[1] +=
+                            target_eye_height(roster, target.world(Some(worlds), world), &target);
+                    }
+                    Some(point)
+                }
+            };
+            (
+                None,
+                world.dimension(),
+                pos.resolve(origin, rotation, 0.),
+                angles.map(|a| a.resolve(rotation)),
+                focus,
+            )
+        }
+    };
+    if !allowed(pos) {
+        return Err(io::Error::other("Invalid position for teleport"));
+    }
+    if world.live.on_tick_owner() {
+        return Err(io::Error::other(
+            "cannot wait for a teleport on a tick owner",
+        ));
+    }
+    let mut replies = Vec::new();
+    let mut pending = Vec::new();
+    let mut failure = None;
+    for target in recipients {
+        let Some(owner) = target.world(Some(worlds), world) else {
+            continue;
+        };
+        let Some(current) = target.rotation(owner, roster) else {
+            continue;
+        };
+        let rotation =
+            normalize(focus.map_or_else(|| angles.unwrap_or(current), |point| look_at(pos, point)));
+        if let Some(name) = target.player {
+            pending.push(mailbox::target(
+                roster,
+                &name,
+                Action::Teleport(label.clone(), level, PlayerLocation { pos, rotation }),
+            ));
+        } else if owner.access().plugin_entity_teleport_async(
+            target.actor.id,
+            target.actor.uuid,
+            level,
+            crate::auxiliary::EntityPose {
+                pos,
+                rotation,
+                ..Default::default()
+            },
+            |_| {},
+        ) {
+            replies.push(format!(
+                "Teleported {} to {}, {}, {}",
+                target.label().1,
+                pos[0],
+                pos[1],
+                pos[2]
+            ));
+        }
+    }
+    // Submit every target before waiting for any connection to acknowledge.
+    for request in pending {
+        match request
+            .map_or_else(|reply| reply, mailbox::Pending::wait)
+            .console()
+        {
+            Ok(text) => replies.push(text),
+            Err(error) => failure = Some(error),
+        }
+    }
+    if replies.is_empty() {
+        return Err(failure.unwrap_or_else(|| io::Error::other("Could not teleport any targets")));
+    }
+    Ok(replies.join("\n"))
+}
+
 pub(super) fn teleport(
     player: &mut Player,
     session: &mut Session<'_>,
@@ -1071,10 +1245,7 @@ pub(super) fn bind_actor(
     source: &Source,
     session: &Session<'_>,
 ) -> Result<Command, Reply> {
-    use crate::commands::{
-        BossBarCommand, BossBarOption, ScoreboardCommand, TeamCommand, data::Accessor, item, loot,
-        view,
-    };
+    use crate::commands::{ScoreboardCommand, TeamCommand, data::Accessor, item, loot, view};
     if source.id() == Some(session.slot.id) {
         return Ok(command);
     }
@@ -1148,22 +1319,10 @@ pub(super) fn bind_actor(
             }
         }
         Command::GameModeTargets(_, target) => entity(&mut target.0)?,
-        Command::Clear { target, .. }
-        | Command::Effect { target, .. }
-        | Command::Enchant { target, .. }
-        | Command::Experience { target, .. }
-        | Command::TellRaw { target, .. }
-        | Command::Title { target, .. }
-        | Command::Recipe { target, .. }
-        | Command::Advancement { target, .. } => bind(target)?,
-        Command::SpawnPoint { target, .. }
-        | Command::Sound { target, .. }
-        | Command::RegionBar { target, .. }
-        | Command::Team(TeamCommand::Join(_, target)) => optional(target)?,
-        Command::Team(TeamCommand::Leave(target)) => bind(target)?,
-        Command::BossBar(BossBarCommand::Set(_, BossBarOption::Players(Some(target)))) => {
-            bind(target)?
+        Command::RegionBar { target, .. } | Command::Team(TeamCommand::Join(_, target)) => {
+            optional(target)?
         }
+        Command::Team(TeamCommand::Leave(target)) => bind(target)?,
         Command::Scoreboard(action) => {
             let holder = |name: &mut String| -> Result<(), Reply> {
                 if name == "@s" {

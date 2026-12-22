@@ -99,12 +99,43 @@ fn valid(point: &RespawnConfig, dimension: &str) -> bool {
 }
 
 impl Roster {
+    #[cfg(test)]
     pub(in crate::play) fn set_spawnpoint(
         &self,
         live: &TickWorld,
         sender: Option<i32>,
         selector: &str,
         point: RespawnConfig,
+    ) -> io::Result<Vec<String>> {
+        self.set_matching_spawnpoint(live, sender, point, |id, profile| match selector {
+            "@s" => Some(id) == sender,
+            "@a" => true,
+            name => name.eq_ignore_ascii_case(&profile.name),
+        })
+    }
+
+    pub(in crate::play) fn set_selected_spawnpoint(
+        &self,
+        live: &TickWorld,
+        sender: Option<i32>,
+        selected: &[crate::play::game::command::targets::Target],
+        point: RespawnConfig,
+    ) -> io::Result<Vec<String>> {
+        let ids: std::collections::HashSet<_> = selected
+            .iter()
+            .map(|t| (t.actor.id, t.actor.uuid))
+            .collect();
+        self.set_matching_spawnpoint(live, sender, point, |id, profile| {
+            ids.contains(&(id, profile.id))
+        })
+    }
+
+    fn set_matching_spawnpoint(
+        &self,
+        live: &TickWorld,
+        sender: Option<i32>,
+        point: RespawnConfig,
+        matches: impl Fn(i32, &Profile) -> bool,
     ) -> io::Result<Vec<String>> {
         if live.on_tick_owner() {
             return Err(io::Error::new(
@@ -121,11 +152,7 @@ impl Roster {
                 let own = Some(**id) == sender;
                 peer.kick.get().is_none()
                     && (own || peer.pose.is_some())
-                    && match selector {
-                        "@s" => own,
-                        "@a" => true,
-                        name => name.eq_ignore_ascii_case(&peer.profile.name),
-                    }
+                    && matches(**id, &peer.profile)
             })
             .map(|(&id, peer)| {
                 (

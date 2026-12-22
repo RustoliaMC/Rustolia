@@ -37,10 +37,7 @@ fn message(value: &str) -> Result<Tag, CommandError> {
 }
 
 pub(super) fn tellraw(args: &str) -> Result<Command, CommandError> {
-    let (target, value) = args.split_once(' ').ok_or(UNKNOWN)?;
-    if !spawnpoint::target_name(target) {
-        return Err(UNKNOWN);
-    }
+    let (target, value) = super::PlayerSelector::prefix(args, true)?;
     Ok(Command::TellRaw {
         target: target.into(),
         message: message(value)?,
@@ -48,10 +45,7 @@ pub(super) fn tellraw(args: &str) -> Result<Command, CommandError> {
 }
 
 pub(super) fn parse(args: &str) -> Result<Command, CommandError> {
-    let (target, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
-    if !spawnpoint::target_name(target) {
-        return Err(UNKNOWN);
-    }
+    let (target, rest) = super::PlayerSelector::prefix(args, true)?;
     let action = match rest {
         "clear" => TitleAction::Clear,
         "reset" => TitleAction::Reset,

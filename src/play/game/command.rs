@@ -45,8 +45,7 @@ pub(in crate::play) mod vanilla;
 pub(in crate::play) fn give_limit_error(
     error: DispatchError<'_>,
     registry: &RegistrySnapshot,
-    roster: &Roster,
-    source: Option<&str>,
+    found: impl FnOnce(&str) -> bool,
 ) -> Option<team::Reply> {
     let DispatchError::GiveLimit {
         target,
@@ -56,9 +55,7 @@ pub(in crate::play) fn give_limit_error(
     else {
         return None;
     };
-    if !source.is_some_and(|sender| target == "@s" || target.eq_ignore_ascii_case(sender))
-        && roster.command_target(target).is_none()
-    {
+    if !found(target) {
         return Some(mailbox::missing_player());
     }
     let (display, label) = registry.item_display(item)?;
@@ -968,35 +965,27 @@ impl Player {
         budget: &mut usize,
     ) -> io::Result<()> {
         session.command_result = Some(1);
-        let command = match commands.parse_for_dispatch(input, source.pos, session.registry) {
+        let coordinates = source.coordinates(session);
+        let command = match commands.parse_for_dispatch(input, coordinates, session.registry) {
             Ok(command) => command,
             Err(error) => {
                 session.command_result = None;
                 run.result = None;
-                if let DispatchError::GiveLimit {
-                    target,
-                    item,
-                    maximum,
-                } = error
+                if let DispatchError::GiveLimit { target, .. } = error
+                    && target.starts_with('@')
+                    && !run.is_nested()
+                    && !message::selectors(session)?
                 {
-                    if target.starts_with('@') && !run.is_nested() && !message::selectors(session)?
-                    {
-                        return session.command_reply(team::argument_error(
-                            "argument.entity.selector.not_allowed",
-                            vec![],
-                            "Selector not allowed".into(),
-                        ));
-                    }
-                    if source.select(session, target, true).is_empty() {
-                        return session.command_reply(mailbox::missing_player());
-                    }
-                    if let Some((display, label)) = session.registry.item_display(item) {
-                        return session.command_reply(team::argument_error(
-                            "commands.give.failed.toomanyitems",
-                            vec![crate::nbt::Tag::Int(maximum), display],
-                            format!("Can't give more than {maximum} of {label}"),
-                        ));
-                    }
+                    return session.command_reply(team::argument_error(
+                        "argument.entity.selector.not_allowed",
+                        vec![],
+                        "Selector not allowed".into(),
+                    ));
+                }
+                if let Some(reply) = give_limit_error(error, session.registry, |target| {
+                    !source.select(session, target, true).is_empty()
+                }) {
+                    return session.command_reply(reply);
                 }
                 return session.message(&error.plain().to_string());
             }
@@ -1227,6 +1216,9 @@ impl Player {
                             ..command
                         },
                     ) {
+                        Ok(execute::Resolved::Redirect(..)) => {
+                            unreachable!("nested commands use the player source")
+                        }
                         Ok(execute::Resolved::Teleport(target, action)) => {
                             self.target_command(session, &target, action)
                         }
@@ -1333,18 +1325,25 @@ impl Player {
                 target,
                 item,
                 max_count,
-            } => self.target_command(session, &target, mailbox::Action::Clear(item, max_count)),
-            Command::Effect { target, action } => self.target_command(
+            } => self.selected_command(
                 session,
+                source,
                 &target,
-                mailbox::Action::Effect(action, Some(session.slot.id)),
+                mailbox::Action::Clear(item, max_count),
+            ),
+            Command::Effect { target, action } => self.selected_command(
+                session,
+                source,
+                &target,
+                mailbox::Action::Effect(action, source.id()),
             ),
             Command::Enchant {
                 target,
                 enchantment,
                 level,
-            } => self.target_command(
+            } => self.selected_command(
                 session,
+                source,
                 &target,
                 mailbox::Action::Enchant(enchantment, level),
             ),
@@ -1352,7 +1351,12 @@ impl Player {
                 target,
                 action,
                 unit,
-            } => self.target_command(session, &target, mailbox::Action::Experience(action, unit)),
+            } => self.selected_command(
+                session,
+                source,
+                &target,
+                mailbox::Action::Experience(action, unit),
+            ),
             Command::SetWorldSpawn { pos, rotation } => {
                 spawnpoint::Change::World(pos, rotation.resolve(source.rotation))
                     .apply(self, world, session)
@@ -1361,8 +1365,12 @@ impl Player {
                 target,
                 pos,
                 rotation,
-            } => spawnpoint::Change::Personal(target, pos, rotation.resolve(source.rotation))
-                .apply(self, world, session),
+            } => spawnpoint::Change::Personal(
+                Some(source.select(session, target.as_deref().unwrap_or("@s"), true)),
+                pos,
+                rotation.resolve(source.rotation),
+            )
+            .apply(self, world, session),
             Command::CanvasHelp => canvas::help::show(session, commands),
             Command::CanvasReload => canvas::reload(session),
             Command::Canvas(request) => {
@@ -1389,26 +1397,30 @@ impl Player {
                 target,
                 grant,
                 scope,
-            } => self.advancement_command(session, &target, grant, scope),
+            } => self.advancement_command(session, source, &target, grant, scope),
             Command::Sound { target, action } => {
                 let request = sounds::request(action, source.level);
-                self.target_command(session, target.as_deref().unwrap_or("@s"), request)
+                self.selected_command(session, source, target.as_deref().unwrap_or("@s"), request)
             }
-            Command::Message { target, message } => message::player(session, &target, &message),
+            Command::Message { target, message } => {
+                message::player(session, source, &target, &message)
+            }
             Command::TellRaw { target, message } => {
-                let source = session.slot.name.clone();
-                self.target_command(
+                let sender = source.name().map(str::to_owned);
+                self.selected_command(
                     session,
+                    source,
                     &target,
-                    mailbox::Action::TellRaw(std::sync::Arc::new(message), Some(source)),
+                    mailbox::Action::TellRaw(std::sync::Arc::new(message), sender),
                 )
             }
             Command::Title { target, action } => {
-                let source = session.slot.name.clone();
-                self.target_command(
+                let sender = source.name().map(str::to_owned);
+                self.selected_command(
                     session,
+                    source,
                     &target,
-                    mailbox::Action::Title(std::sync::Arc::new(action), Some(source)),
+                    mailbox::Action::Title(std::sync::Arc::new(action), sender),
                 )
             }
             Command::Raid(action) => raid::player(self, session, action),
@@ -1417,10 +1429,10 @@ impl Player {
                 give,
                 recipe,
             } => match recipe::action(session.world, give, recipe) {
-                Ok(action) => self.target_command(session, &target, action),
+                Ok(action) => self.selected_command(session, source, &target, action),
                 Err(error) => session.command_reply(error),
             },
-            Command::BossBar(action) => session.bossbar(action),
+            Command::BossBar(action) => session.bossbar(action, source),
             Command::Team(action) => session.team(action),
             Command::Scoreboard(action) => session.scoreboard(action, run.is_nested()),
             Command::Trigger { objective, action } => session.trigger(objective, action),
@@ -1467,30 +1479,12 @@ impl Player {
                 target,
                 item,
                 count,
-            } => {
-                let targets = source.select(session, &target, true);
-                if targets.is_empty() {
-                    return session.command_reply(mailbox::missing_player());
-                }
-                let count_targets = targets.len();
-                for target in targets {
-                    if let Some(name) = target.player
-                        && session
-                            .slot
-                            .roster
-                            .selector_state(target.actor.id, target.actor.uuid)
-                            .is_some()
-                    {
-                        self.target_command(
-                            session,
-                            &name,
-                            mailbox::Action::Give(Box::new(item.clone()), count),
-                        )?;
-                    }
-                }
-                session.command_result = Some(count_targets as i32);
-                Ok(())
-            }
+            } => self.selected_command(
+                session,
+                source,
+                &target,
+                mailbox::Action::Give(Box::new(item), count),
+            ),
             Command::Particle(request) => {
                 let Some(worlds) = session.worlds else {
                     return session.command_reply(mailbox::missing_player());
@@ -1560,7 +1554,7 @@ impl Player {
                 }
                 session.success(&usage)
             }
-            Command::SpreadPlayers(request) => spread::player(session, request),
+            Command::SpreadPlayers(request) => spread::player(session, source, request),
             Command::LocateBiome { biome, origin } if source.level != session.world.dimension() => {
                 let reply = locate::biome::console(world, biome, origin)
                     .map_or_else(|error| team::failure(error.to_string()), team::Reply::plain);
@@ -1702,7 +1696,10 @@ fn give_limit_preserves_display_and_resolves_target_first() -> io::Result<()> {
             commands.parse(input, [0.; 3], &registry).unwrap_err(),
             error.plain()
         );
-        let reply = give_limit_error(error, &registry, &roster, Some("Alex")).unwrap();
+        let reply = give_limit_error(error, &registry, |name| {
+            name == "@s" || name.eq_ignore_ascii_case("Alex")
+        })
+        .unwrap();
         let id = registry
             .id("minecraft:item", &format!("minecraft:{item}"))
             .unwrap();
@@ -1723,7 +1720,10 @@ fn give_limit_preserves_display_and_resolves_target_first() -> io::Result<()> {
             reply.console().unwrap_err().to_string(),
             format!("Can't give more than {cap} of {label}")
         );
-        let missing = give_limit_error(error, &registry, &roster, None).unwrap();
+        let missing = give_limit_error(error, &registry, |name| {
+            roster.command_target(name).is_some()
+        })
+        .unwrap();
         assert_eq!(
             missing.console().unwrap_err().to_string(),
             "No player was found"
@@ -1737,7 +1737,11 @@ fn give_limit_preserves_display_and_resolves_target_first() -> io::Result<()> {
         let error = commands
             .parse_for_dispatch(input, [0.; 3], &registry)
             .unwrap_err();
-        assert!(give_limit_error(error, &registry, &roster, Some("Alex")).is_none());
+        assert!(
+            give_limit_error(error, &registry, |name| name == "@s"
+                || name.eq_ignore_ascii_case("Alex"))
+            .is_none()
+        );
     }
     Ok(())
 }
@@ -1750,54 +1754,79 @@ fn set_block(
     mode: crate::commands::SetBlockMode,
     data: Option<crate::nbt::Compound>,
 ) -> io::Result<()> {
+    let local = Some((session.world, &session.view));
+    match change_block(world, session.registry, local, pos, state, mode, data) {
+        Ok(message) => {
+            session.flush()?;
+            session.success(&message)
+        }
+        Err(error) => session.command_reply(team::failure(error.to_string())),
+    }
+}
+
+pub(in crate::play) fn change_block(
+    world: &World,
+    registry: &RegistrySnapshot,
+    local: Option<(&World, &crate::play::world::View)>,
+    pos: [i32; 3],
+    state: crate::chunk::BlockState,
+    mode: crate::commands::SetBlockMode,
+    data: Option<crate::nbt::Compound>,
+) -> io::Result<String> {
     use crate::commands::{SetBlockMode, data::Selector};
-    let Some(metadata) = session.registry.chunk_metadata(&state) else {
-        return session.command_reply(team::failure("Unknown block state"));
+    let Some(metadata) = registry.chunk_metadata(&state) else {
+        return Err(io::Error::other("Unknown block state"));
     };
     if metadata.has_block_entity && !world.supports_container(&state) {
-        return session.command_reply(team::failure("Block entity placement is unavailable"));
+        return Err(io::Error::other("Block entity placement is unavailable"));
     }
     if !world.dimension().build_range().contains(&pos[1])
         || [pos[0], pos[2]]
             .iter()
             .any(|p| !(-30_000_000..30_000_000).contains(p))
     {
-        return session.command_reply(team::failure("That position is out of this world"));
+        return Err(io::Error::other("That position is out of this world"));
     }
     if mode == SetBlockMode::Strict {
-        let request = match crate::commands::strict_fill(pos, state, session.registry) {
-            Ok(request) => request,
-            Err(error) => return session.command_reply(team::failure(error.to_string())),
-        };
+        let request =
+            crate::commands::strict_fill(pos, state, registry).map_err(io::Error::other)?;
         match world.fill(request) {
-            Ok(1) => {}
-            Ok(_) => return session.command_reply(team::failure("Could not set the block")),
+            Ok(1) => {
+                if metadata.has_block_entity
+                    && let Some(data) = data
+                {
+                    world.block_data(pos, move |fields| {
+                        Ok(Selector::merge_compound(fields, &data))
+                    })?;
+                }
+            }
+            Ok(_) => return Err(io::Error::other("Could not set the block")),
             Err(_) => {
-                return session
-                    .command_reply(team::failure("Could not set the block in strict mode"));
+                return Err(io::Error::other("Could not set the block in strict mode"));
             }
         }
     } else {
         let key = crate::region::ChunkPos::new(pos[0] >> 4, pos[2] >> 4);
         let remote;
-        let view = if std::ptr::eq(world, session.world) && session.view.chunk(key).is_some() {
-            &session.view
+        let view = if let Some((_, view)) =
+            local.filter(|(level, view)| std::ptr::eq(world, *level) && view.chunk(key).is_some())
+        {
+            view
         } else {
-            if !world.access().is_chunk_loaded(key.x, key.z) {
-                return session.command_reply(team::failure("That position is not loaded"));
+            if local.is_some() && !world.access().is_chunk_loaded(key.x, key.z) {
+                return Err(io::Error::other("That position is not loaded"));
             }
             remote = world.watch(key)?.0;
             &remote
         };
         let Some(old) = view.block(pos) else {
-            return session.command_reply(team::failure("That position is not loaded"));
+            return Err(io::Error::other("That position is not loaded"));
         };
-        let old_air = session
-            .registry
+        let old_air = registry
             .chunk_metadata(&old)
             .is_some_and(|meta| meta.is_air);
         if mode == SetBlockMode::Keep && !old_air {
-            return session.command_reply(team::failure("Could not set the block"));
+            return Err(io::Error::other("Could not set the block"));
         }
         let changed = match mode {
             SetBlockMode::Keep => {
@@ -1827,10 +1856,7 @@ fn set_block(
             }
             _ => world.set_block(view, pos, state.clone()),
         };
-        let changed = match changed {
-            Ok(changed) => changed,
-            Err(error) => return session.command_reply(team::failure(error.to_string())),
-        };
+        let changed = changed?;
         let mut data_changed = false;
         if metadata.has_block_entity
             && (changed || old == state)
@@ -1840,14 +1866,107 @@ fn set_block(
                 Ok(Selector::merge_compound(fields, &data))
             }) {
                 Ok(changed) => data_changed = changed,
-                Err(error) => return session.command_reply(team::failure(error.to_string())),
+                Err(error) => return Err(io::Error::other(error.to_string())),
             }
         }
         if !changed && !data_changed {
-            return session.command_reply(team::failure("Could not set the block"));
+            return Err(io::Error::other("Could not set the block"));
         }
     }
-    session.flush()?;
     let [x, y, z] = pos;
-    session.success(&format!("Changed the block at {x}, {y}, {z}"))
+    Ok(format!("Changed the block at {x}, {y}, {z}"))
+}
+
+#[test]
+fn player_selector_dispatch_filters_before_delivery_and_honors_execute_origin() -> io::Result<()> {
+    use crate::play::{LocalServer, PlaySettings, Profile, transport::Transport};
+    use crate::protocol::Connection;
+    use std::sync::Arc;
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let server = LocalServer::with_settings(root.path(), 0, registry.clone(), settings.clone())?;
+    {
+        let world = &server.world;
+        let (view, _) = world.watch(world.spawn().chunk())?;
+        let login = |name: &str, id, dx| -> io::Result<_> {
+            let slot = server
+                .roster
+                .reserve(
+                    world,
+                    &Profile {
+                        name: name.into(),
+                        id: [id; 16],
+                        properties: vec![],
+                    },
+                )?
+                .unwrap();
+            let mut pose = world.spawn();
+            pose.pos[0] += dx;
+            slot.stage(
+                pose,
+                Default::default(),
+                crate::properties::GameMode::Survival,
+                Default::default(),
+            );
+            Ok(slot)
+        };
+        let sender = login("Sender", 1, 0.)?;
+        let far = login("Far", 2, 4.)?;
+        let near = login("Near", 3, 1.)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while server.roster.snapshots().len() < 3 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(server.roster.snapshots().len(), 3);
+        let mut conn = Connection::new(Transport::Memory(io::Cursor::default()));
+        let mut session = Session::new(
+            &mut conn,
+            &registry,
+            world,
+            &sender,
+            &server.time,
+            &settings,
+            view,
+        );
+        session.worlds = Some(&server.worlds);
+        let mut player = Player {
+            pose: world.spawn(),
+            ..Default::default()
+        };
+        let mut run = |input| {
+            player.execute_native_command(
+                &mut session,
+                input,
+                CommandSet::all(),
+                &mut functions::Run::default(),
+            )
+        };
+        run("execute positioned ~4 ~ ~ run xp add @p 1 levels")?;
+        assert!(matches!(
+            far.command_requests.try_recv(),
+            Ok(mailbox::Request::Target(mailbox::Action::Experience(..), _))
+        ));
+        assert!(near.command_requests.try_recv().is_err());
+        run("clear @a[name=!Sender]")?;
+        for slot in [&far, &near] {
+            assert!(matches!(
+                slot.command_requests.try_recv(),
+                Ok(mailbox::Request::Target(mailbox::Action::Clear(..), _))
+            ));
+        }
+        server.world_command("msg @a[name=Near] private")?;
+        assert!(matches!(
+            near.command_requests.try_recv(),
+            Ok(mailbox::Request::Whisper(_))
+        ));
+        assert!(far.command_requests.try_recv().is_err());
+        server.world_command("spawnpoint @a[name=Far] 1 65 2")?;
+        let mut point = None;
+        near.receive_spawnpoint(&mut point, false);
+        assert!(point.is_none());
+        far.receive_spawnpoint(&mut point, false);
+        assert_eq!(point.unwrap().pos, [1, 65, 2]);
+    }
+    server.shutdown()
 }

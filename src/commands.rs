@@ -5,9 +5,9 @@
 //!
 //! This is a subset of the pinned command tree. It uses an unsigned greedy
 //! string for local /say and a literal day timeline. /team and /scoreboard
-//! accept @s. /clear, /enchant and /experience accept @s or an online
-//! player name. /give and /teleport use entity selectors.
-//! Local coordinates are supported for /summon.
+//! accept @s. Player and entity arguments use the shared selector parser.
+
+use crate::command_args::coordinates::CoordinateSource;
 
 pub mod admin;
 mod advancement;
@@ -419,6 +419,12 @@ const DIFFICULTIES: [(&str, Difficulty); 4] = [
 pub struct PlayerSelector(pub(crate) data::Selector);
 
 impl PlayerSelector {
+    fn prefix(args: &str, multiple: bool) -> Result<(&str, &str), CommandError> {
+        let mut tail = args;
+        Self::read(&mut tail, multiple)?;
+        Ok((args[..args.len() - tail.len()].trim_end_matches(' '), tail))
+    }
+
     fn single(args: &mut &str) -> Result<Self, CommandError> {
         Self::read(args, false)
     }
@@ -673,19 +679,20 @@ impl CommandSet {
     pub(crate) fn parse_for_dispatch<'a>(
         self,
         input: &'a str,
-        origin: [f64; 3],
+        source: impl Into<CoordinateSource>,
         registry: &RegistrySnapshot,
     ) -> Result<Command, DispatchError<'a>> {
-        self.parse_bounded(input, origin, registry, 0)
+        self.parse_bounded(input, source.into(), registry, 0)
     }
 
     fn parse_bounded<'a>(
         self,
         input: &'a str,
-        origin: [f64; 3],
+        source: CoordinateSource,
         registry: &RegistrySnapshot,
         depth: usize,
     ) -> Result<Command, DispatchError<'a>> {
+        let origin = source.position;
         if depth >= execute::MAX_DEPTH {
             return Err(CommandError("Command nesting limit exceeded").into());
         }
@@ -727,24 +734,23 @@ impl CommandSet {
                 let action = vanilla::parse_return(args)?;
                 if let vanilla::Return::Run(nested) = &action {
                     let nested = nested.strip_prefix("minecraft:").unwrap_or(nested);
-                    self.parse_bounded(nested, origin, registry, depth + 1)
+                    self.parse_bounded(nested, source, registry, depth + 1)
                         .map_err(|error| error.plain())?;
                 }
                 Ok(Command::Return(action))
             }
             CommandKind::PlaySound => sound::play(args, origin),
             CommandKind::StopSound => sound::stop(args),
-            CommandKind::Message => match args.split_once(' ') {
-                Some((target, message))
-                    if spawnpoint::target_name(target) && !message.is_empty() =>
-                {
-                    Ok(Command::Message {
-                        target: target.to_owned(),
-                        message: message.to_owned(),
-                    })
+            CommandKind::Message => {
+                let (target, message) = PlayerSelector::prefix(args, true)?;
+                if message.is_empty() {
+                    return Err(UNKNOWN.into());
                 }
-                _ => Err(UNKNOWN),
-            },
+                Ok(Command::Message {
+                    target: target.into(),
+                    message: message.into(),
+                })
+            }
             CommandKind::TellRaw => title::tellraw(args),
             CommandKind::Title => title::parse(args),
             CommandKind::Raid => raid::parse(args).map(Command::Raid),
@@ -758,10 +764,10 @@ impl CommandSet {
             CommandKind::BossBar if !body.ends_with(' ') => {
                 bossbar::parse(args).map(Command::BossBar)
             }
-            CommandKind::SpawnPoint if !body.ends_with(' ') => spawnpoint::parse(args, origin),
+            CommandKind::SpawnPoint if !body.ends_with(' ') => spawnpoint::parse(args, source),
             CommandKind::SetWorldSpawn if !body.ends_with(' ') => {
                 let (pos, rotation) =
-                    spawnpoint::destination((!args.is_empty()).then_some(args), origin)?;
+                    spawnpoint::destination((!args.is_empty()).then_some(args), source)?;
                 Ok(Command::SetWorldSpawn { pos, rotation })
             }
             CommandKind::DataPack => parse_datapack(args).map(Command::DataPack),
@@ -770,8 +776,8 @@ impl CommandSet {
             CommandKind::Data => data::parse(args)
                 .map(|request| Command::Data(Box::new(request)))
                 .map_err(|_| CommandError(data::USAGE)),
-            CommandKind::Loot => loot::parse(args, origin, registry),
-            CommandKind::Item => item::parse(args, origin, registry),
+            CommandKind::Loot => loot::parse(args, source, registry),
+            CommandKind::Item => item::parse(args, source, registry),
             CommandKind::Attribute => attribute::parse(args, registry),
             CommandKind::Ride
             | CommandKind::Rotate
@@ -802,14 +808,14 @@ impl CommandSet {
             CommandKind::List if args.is_empty() => Ok(Command::List),
             CommandKind::List if args == "uuids" => Ok(Command::ListUuids),
             CommandKind::Clone if !body.ends_with(' ') => CloneBlocks::parse(args, registry)?
-                .resolve(origin)
+                .resolve(source)
                 .map(|request| Command::Clone(Box::new(request))),
             CommandKind::Fill => fill::parse(args, registry)?
-                .resolve(origin)
+                .resolve(source)
                 .map(Command::Fill),
-            CommandKind::Place => place::parse(args)?.resolve(origin).map(Command::Place),
+            CommandKind::Place => place::parse(args)?.resolve(source).map(Command::Place),
             CommandKind::FillBiome => fillbiome::parse(args, registry)?
-                .resolve(origin)
+                .resolve(source)
                 .map(Command::FillBiome),
             CommandKind::ForceLoad => forceload::parse(args).map(Command::ForceLoad),
             CommandKind::SpreadPlayers => spread::parse(args, origin),
@@ -884,7 +890,7 @@ impl CommandSet {
                 return execute::parse(self, args, origin, registry, depth);
             }
             CommandKind::Teleport => execute::teleport(args, origin),
-            CommandKind::SetBlock => block::set(args, origin, registry),
+            CommandKind::SetBlock => block::set(args, source, registry),
             CommandKind::TimeQuery | CommandKind::TimeSet => self.parse_time(args),
             CommandKind::Stopwatch => parse_stopwatch(args),
             CommandKind::Trigger => scoreboard::trigger(args),
@@ -911,8 +917,7 @@ impl CommandSet {
             }
             return match self.root_kind(root)? {
                 CommandKind::Message => {
-                    let (_, text) = args.split_once(' ')?;
-                    let text = text.trim_start_matches(' ');
+                    let (_, text) = PlayerSelector::prefix(args, true).ok()?;
                     (!text.is_empty()).then_some(("message", text))
                 }
                 CommandKind::BanIp => {
@@ -1194,10 +1199,7 @@ fn pack_argument(input: &str) -> Result<(String, &str), CommandError> {
 }
 
 fn parse_enchant(args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
-    let (target, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
-    if !give::target_name(target) {
-        return Err(CommandError("Expected a player name or @s"));
-    }
+    let (target, rest) = execute::target_prefix(args, true)?;
     let (name, level) = rest.split_once(' ').unwrap_or((rest, "1"));
     let enchantment = block::qualified(name);
     if registry
@@ -1244,8 +1246,8 @@ pub(crate) fn stopwatch_id(raw: &str) -> Option<String> {
 
 fn parse_recipe(args: &str) -> Result<Command, CommandError> {
     let (action, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
-    let (target, key) = rest.split_once(' ').ok_or(UNKNOWN)?;
-    if !spawnpoint::target_name(target) || key.is_empty() {
+    let (target, key) = PlayerSelector::prefix(rest, true)?;
+    if key.is_empty() {
         return Err(UNKNOWN);
     }
     let give = match action {
@@ -1536,5 +1538,148 @@ mod tests {
             set.parse_time("query day repetition"),
             Ok(Command::TimeQuery(TimeQuery::DayRepetition))
         );
+    }
+}
+
+#[cfg(test)]
+mod command_argument_regressions {
+    use super::*;
+
+    #[test]
+    fn player_arguments_consume_whole_selectors_and_preserve_arity() -> std::io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let commands = CommandSet::all();
+        let parse = |s: &str| commands.parse(s, [0.; 3], &registry);
+        let selector = r#"@e[type=minecraft:player,name="Alex Smith",limit=1]"#;
+        for template in [
+            "give % diamond",
+            "clear % * 0",
+            "xp query % points",
+            "experience add % 1 levels",
+            "msg % hello there",
+            "w % hello",
+            "tell % hello",
+            "recipe give % *",
+            "advancement revoke % everything",
+            "title % clear",
+            "tellraw % \"hi\"",
+            "playsound test master % ~ ~ ~",
+            "stopsound % * test",
+            "bossbar set test players %",
+            "spawnpoint % ~ ~ ~",
+        ] {
+            let line = template.replace('%', selector);
+            assert!(parse(&line).is_ok(), "{line} {:?}", parse(&line));
+            assert!(
+                parse(&template.replace('%', "@e[type=cow]")).is_err(),
+                "{template}"
+            );
+        }
+        assert_eq!(
+            commands.signable_message(&format!("msg {selector} hello there")),
+            Some(("message", "hello there"))
+        );
+        for line in [
+            "xp add @a 5",
+            "xp query @p levels",
+            "clear @r",
+            "clear @a[distance=..3]",
+            "title 00000000-0000-4000-8000-000000000001 clear",
+        ] {
+            assert!(parse(line).is_ok(), "{line}");
+        }
+        for line in [
+            "xp query @a points",
+            "clear @e",
+            "give @e stone",
+            "title @a[limit=0] clear",
+            "stopsound @a[",
+            "msg @p",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn entity_commands_preserve_collection_selectors() -> std::io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let parse = |s: &str| CommandSet::all().parse(s, [0.; 3], &registry);
+        for line in [
+            "effect give @e[type=minecraft:cow] minecraft:speed 30",
+            "effect clear @e[type=!player]",
+            "enchant @e[type=minecraft:zombie] minecraft:sharpness 1",
+            "spreadplayers 0 0 5 100 under 100 false @e[type=minecraft:pig]",
+            r#"spreadplayers ~ ~ 0 10 true @e[name="Test Pig"]"#,
+        ] {
+            assert!(parse(line).is_ok(), "{line} {:?}", parse(line));
+        }
+        for line in [
+            "effect clear @e[",
+            "spreadplayers 0 0 5 100 false @e extra",
+            "enchant @x sharpness",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_block_positions_follow_rotation_and_eye_anchor() -> std::io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let source = CoordinateSource::command([0.25, 64.5, -0.75], [90., 0.], 1.62);
+        let parse = |s: &str| {
+            CommandSet::all()
+                .parse_for_dispatch(s, source, &registry)
+                .map_err(DispatchError::plain)
+        };
+        assert!(matches!(
+            parse("setblock ^ ^ ^3 minecraft:stone"),
+            Ok(Command::SetBlock {
+                pos: [-3, 66, -1],
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("fill ^-1 ^ ^2 ^1 ^2 ^4 minecraft:glass"),
+            Ok(Command::Fill(Fill {
+                from: [-2, 66, -2],
+                to: [-4, 68, 0],
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse("fillbiome ^ ^ ^ ^ ^ ^3 plains"),
+            Ok(Command::FillBiome(FillBiome {
+                from: [0, 66, -1],
+                to: [-3, 66, -1],
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse("place feature oak ^ ^ ^3"),
+            Ok(Command::Place(Place {
+                pos: [-3, 66, -1],
+                ..
+            }))
+        ));
+        assert!(matches!(
+            parse("spawnpoint @p ^ ^ ^3"),
+            Ok(Command::SpawnPoint {
+                pos: [-3, 66, -1],
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse("setblock ~-0.5 ~ ~ stone"),
+            Ok(Command::SetBlock {
+                pos: [-1, 64, -1],
+                ..
+            })
+        ));
+        for invalid in ["^ ~ ^", "0 ^ ^", "^ ^ 3", "^ ^ ^3oops", "1.5 64 0"] {
+            assert!(parse(&format!("setblock {invalid} stone")).is_err());
+        }
+        Ok(())
     }
 }

@@ -111,6 +111,7 @@ enum Tracker {
     Harm(harm::Results),
     View(view::Results),
     Effect(effect::Tracker),
+    Enchant(Option<Reply>, i32),
     Advancement(advancement::Tracker),
     Recipe(recipe::Tracker),
     Sound(sounds::Tracker),
@@ -121,6 +122,7 @@ enum Tracker {
 impl Tracker {
     fn for_action(action: &Action) -> Option<Self> {
         match action {
+            Action::Enchant(..) => Some(Self::Enchant(None, 0)),
             Action::Sound(request) => Some(Self::Sound(sounds::Tracker::new(request.clone()))),
             Action::TellRaw(..) => Some(Self::Silent(None)),
             Action::Title(action, _) => Some(Self::Title(title::Tracker::new(action.clone()))),
@@ -146,6 +148,14 @@ impl Tracker {
             Self::Sound(tracker) => tracker.track(reply),
             Self::Title(tracker) => tracker.track(reply),
             Self::Recipe(tracker) => tracker.track(reply),
+            Self::Enchant(first, count) => {
+                if !reply.failed {
+                    *count += 1;
+                }
+                if first.as_ref().is_none_or(|old| old.failed && !reply.failed) {
+                    *first = Some(reply);
+                }
+            }
             Self::Effect(tracker) => tracker.track(reply),
             Self::Advancement(tracker) => tracker.track(reply),
         }
@@ -160,6 +170,12 @@ impl Tracker {
             Self::Sound(tracker) => tracker.finish(),
             Self::Title(tracker) => tracker.finish(),
             Self::Recipe(tracker) => tracker.finish(),
+            Self::Enchant(first, count) => {
+                if count < 2 {
+                    return first.unwrap_or_else(|| failure(enchant::RETIRED));
+                }
+                Reply::plain(format!("Applied enchantment to {count} entities"))
+            }
             Self::Effect(tracker) => tracker.finish(),
             Self::Advancement(tracker) => tracker.finish(),
         }
@@ -228,7 +244,7 @@ impl Pending {
         self.recv.try_recv().unwrap_or_else(|_| (self.expired)())
     }
 
-    fn wait(self) -> Reply {
+    pub(super) fn wait(self) -> Reply {
         self.recv
             .recv_timeout(self.until.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|_| self.cancel())
@@ -251,7 +267,7 @@ pub(super) fn missing_entity() -> Reply {
     )
 }
 
-fn target(roster: &Roster, name: &str, action: Action) -> Result<Pending, Reply> {
+pub(super) fn target(roster: &Roster, name: &str, action: Action) -> Result<Pending, Reply> {
     let queue = roster.command_target(name).ok_or_else(|| match action {
         Action::Attribute(_) | Action::Item(_) | Action::View(_) => missing_entity(),
         Action::Harm(..)
@@ -358,44 +374,143 @@ pub(super) fn items(
     Ok(())
 }
 
+fn living(action: &Action) -> bool {
+    matches!(action, Action::Effect(..) | Action::Enchant(..))
+}
+
+// Resolve once before editing anything. Remote players share a deadline and
+// one pending-reply slot, regardless of the size of the selection.
+fn selected(
+    worlds: Option<&crate::play::dimensions::Worlds>,
+    world: &World,
+    roster: &Roster,
+    targets: Vec<super::targets::Target>,
+    action: &Action,
+    connection: Option<i32>,
+) -> Result<(PendingReplies, bool), Reply> {
+    if targets.is_empty() {
+        return Err(if living(action) {
+            missing_entity()
+        } else {
+            missing_player()
+        });
+    }
+    let mut tracker = Tracker::for_action(action);
+    let mut queue = VecDeque::new();
+    let mut local = false;
+    let until = Instant::now() + TIMEOUT;
+    for target in targets {
+        let actor = target.actor;
+        let reply = if let Some(name) = &target.player {
+            if Some(actor.id) == connection {
+                local = true;
+                continue;
+            }
+            let result = roster
+                .selector_state(actor.id, actor.uuid)
+                .and_then(|_| roster.command_target(name))
+                .ok_or_else(missing_player)
+                .and_then(|sender| enqueue(&sender, action.clone(), until));
+            match result {
+                Ok(pending) => {
+                    queue.push_back(pending);
+                    continue;
+                }
+                Err(reply) => reply,
+            }
+        } else {
+            let Some(owner) = target.world(worlds, world) else {
+                continue;
+            };
+            match action {
+                Action::Effect(effect, _) => {
+                    let access = owner.access();
+                    let change = effect.clone();
+                    let changed = crate::play::roster::Slot::on_region(
+                        &owner.live,
+                        actor.chunk(),
+                        move || {
+                            access
+                                .command_mob_effect(actor.id, actor.uuid, &change)
+                                .unwrap_or(false)
+                        },
+                    )
+                    .unwrap_or(false);
+                    if !changed {
+                        continue;
+                    }
+                    effect::success(effect, target.label(), false)
+                }
+                Action::Enchant(id, level) => enchant::entity(owner, &target, id.clone(), *level),
+                _ => continue,
+            }
+        };
+        if let Some(tracker) = &mut tracker {
+            tracker.track(reply);
+        } else {
+            // Preserve an enqueue error without abandoning later recipients.
+            let (receipt, pending) = channel(until, missing_player);
+            receipt.accept(reply, || {});
+            queue.push_back(pending);
+        }
+    }
+    Ok((PendingReplies { queue, tracker }, local))
+}
+
+pub(in crate::play) fn console_selected(
+    worlds: &crate::play::dimensions::Worlds,
+    world: &World,
+    roster: &Roster,
+    origin: [f64; 3],
+    raw: &str,
+    action: Action,
+) -> io::Result<String> {
+    if world.live.on_tick_owner() {
+        return Err(io::Error::other(
+            "cannot wait for a command on a tick owner",
+        ));
+    }
+    if matches!(action, Action::Enchant(..)) && world.anvils.is_none() {
+        return Err(io::Error::other("Enchantment tables are unavailable"));
+    }
+    let targets = super::targets::console(worlds, world, roster, origin, raw, !living(&action));
+    let (mut batch, _) = match selected(Some(worlds), world, roster, targets, &action, None) {
+        Ok(batch) => batch,
+        Err(reply) => return reply.console(),
+    };
+    let mut lines = Vec::new();
+    let mut error = None;
+    for pending in batch.queue {
+        let reply = pending.wait();
+        if let Some(tracker) = &mut batch.tracker {
+            tracker.track(reply);
+        } else {
+            match reply.console() {
+                Ok(line) => lines.push(line),
+                Err(e) => error = Some(e),
+            }
+        }
+    }
+    if let Some(tracker) = batch.tracker {
+        return tracker.finish().console();
+    }
+    if lines.is_empty() {
+        return Err(error.unwrap_or_else(|| io::Error::other("No player was found")));
+    }
+    Ok(lines.join("\n"))
+}
+
 pub(in crate::play) fn console(
     world: &World,
     roster: &Roster,
     name: &str,
     action: Action,
 ) -> io::Result<String> {
-    if matches!(action, Action::Enchant(..)) && world.anvils.is_none() {
-        return Err(io::Error::other("Enchantment tables are unavailable"));
-    }
     if world.live.on_tick_owner() {
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
             "cannot wait for a player command on a tick owner",
         ));
-    }
-    if name == "@a"
-        && let Some(mut tracker) = Tracker::for_action(&action)
-    {
-        let until = Instant::now() + TIMEOUT;
-        let requests: Vec<_> = roster
-            .command_recipients(None)
-            .iter()
-            .map(|sender| enqueue(sender, action.clone(), until))
-            .collect();
-        if requests.is_empty() {
-            return match action {
-                Action::Sound(..)
-                | Action::TellRaw(..)
-                | Action::Title(..)
-                | Action::Recipe(..)
-                | Action::Advancement(_) => missing_player().console(),
-                _ => failure("No entity was found").console(),
-            };
-        }
-        for request in requests {
-            tracker.track(request.map_or_else(|e| e, Pending::wait));
-        }
-        return tracker.finish().console();
     }
     if name == "@a"
         && let Action::RegionBar(bar, placement) = action
@@ -487,6 +602,49 @@ impl Session<'_> {
 }
 
 impl Player {
+    pub(super) fn selected_command(
+        &mut self,
+        session: &mut Session<'_>,
+        source: &super::execute::Source,
+        raw: &str,
+        action: Action,
+    ) -> io::Result<()> {
+        let targets = source.select(session, raw, !living(&action));
+        if matches!(targets.as_slice(), [target] if target.player.is_some() && target.actor.id == session.slot.id)
+        {
+            return self.apply_targeted(session, action, None);
+        }
+        if session.command_replies.len() >= CAPACITY {
+            return session.command_reply(failure("Too many pending player commands"));
+        }
+        let count = targets.len();
+        let (mut batch, local) = match selected(
+            session.worlds,
+            session.world,
+            &session.slot.roster,
+            targets,
+            &action,
+            Some(session.slot.id),
+        ) {
+            Ok(batch) => batch,
+            Err(reply) => return session.command_reply(reply),
+        };
+        if local {
+            let (receipt, pending) = channel(Instant::now() + TIMEOUT, missing_player);
+            self.apply_targeted(session, action, Some(receipt))?;
+            batch.queue.push_front(pending);
+        }
+        if batch.queue.is_empty() {
+            if let Some(tracker) = batch.tracker {
+                return session.command_reply(tracker.finish());
+            }
+        } else {
+            session.command_replies.push_back(batch);
+        }
+        session.command_result = Some(count as i32);
+        Ok(())
+    }
+
     pub(super) fn target_command(
         &mut self,
         session: &mut Session<'_>,
@@ -498,31 +656,6 @@ impl Player {
         }
         if session.command_replies.len() >= CAPACITY {
             return session.command_reply(failure("Too many pending player commands"));
-        }
-        if name == "@a"
-            && let Some(mut tracker) = Tracker::for_action(&action)
-        {
-            let until = Instant::now() + TIMEOUT;
-            let mut queue = VecDeque::new();
-            for sender in session
-                .slot
-                .roster
-                .command_recipients(Some(session.slot.id))
-            {
-                match enqueue(&sender, action.clone(), until) {
-                    Ok(p) => queue.push_back(p),
-                    Err(reply) => tracker.track(reply),
-                }
-            }
-            // The issuing player has no need to enter its own inbox.
-            let (receipt, pending) = channel(until, missing_player);
-            self.apply_targeted(session, action, Some(receipt))?;
-            queue.push_front(pending);
-            session.command_replies.push_back(PendingReplies {
-                queue,
-                tracker: Some(tracker),
-            });
-            return Ok(());
         }
         if name == "@a"
             && let Action::RegionBar(bar, placement) = action

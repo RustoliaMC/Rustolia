@@ -1,7 +1,9 @@
 //! FillCommand with block-state and block-tag predicates. A predicate
 //! restricts only explicitly supplied properties, never the full default state.
 mod clone;
-use super::{BlockState, COORDINATES, CommandError, RegistrySnapshot, UNKNOWN, block, coordinates};
+use super::{
+    BlockState, COORDINATES, CommandError, CoordinateSource, RegistrySnapshot, UNKNOWN, block,
+};
 pub use clone::{CloneBlocks, CloneMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,29 +96,27 @@ fn predicate(input: &str, registry: &RegistrySnapshot) -> Result<Predicate, Comm
 /// Retain offsets until execute has redirected the source position and
 /// scaled it for the destination dimension. Floor only the final values.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BlockPosition {
-    point: [f64; 3],
-    relative: [bool; 3],
-}
+pub struct BlockPosition(crate::command_args::coordinates::Coordinates);
 
 impl BlockPosition {
     pub(super) fn parse(input: &str) -> Result<(Self, &str), CommandError> {
-        let (point, rest) = coordinates(input, [0.; 3], true)?;
-        let mut fields = input.split(' ');
-        let relative =
-            std::array::from_fn(|_| fields.next().is_some_and(|field| field.starts_with('~')));
-        Ok((Self { point, relative }, rest))
+        use crate::command_args::{Argument, Reader, coordinates::BlockPosArgument};
+        let mut reader = Reader::new(input);
+        let pos = BlockPosArgument
+            .parse(&mut reader)
+            .map_err(|_| COORDINATES)?;
+        let tail = reader.remaining();
+        if !tail.is_empty() && !tail.starts_with(' ') {
+            return Err(COORDINATES);
+        }
+        Ok((Self(pos), tail.trim_start_matches(' ')))
     }
 
-    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<[i32; 3], CommandError> {
-        let point: [f64; 3] = std::array::from_fn(|i| {
-            (if self.relative[i] {
-                origin[i] + self.point[i]
-            } else {
-                self.point[i]
-            })
-            .floor()
-        });
+    pub(crate) fn resolve(
+        self,
+        origin: impl Into<CoordinateSource>,
+    ) -> Result<[i32; 3], CommandError> {
+        let point = self.0.position(origin.into()).map(f64::floor);
         if point
             .iter()
             .any(|&value| !(i32::MIN as f64..=i32::MAX as f64).contains(&value))
@@ -128,7 +128,10 @@ impl BlockPosition {
 }
 
 impl Fill<BlockPosition> {
-    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<Fill, CommandError> {
+    pub(crate) fn resolve(
+        self,
+        origin: impl Into<CoordinateSource> + Copy,
+    ) -> Result<Fill, CommandError> {
         Ok(Fill {
             from: self.from.resolve(origin)?,
             to: self.to.resolve(origin)?,

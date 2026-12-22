@@ -51,12 +51,8 @@ pub(crate) fn component_target(
 
 pub(super) fn parse(args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
     let args = if args.is_empty() { "@s" } else { args };
-    let (target, next) = args
-        .split_once(' ')
-        .map_or((args, None), |(t, n)| (t, Some(n)));
-    if !give::target_name(target) {
-        return Err(CommandError("Expected a player name or @s"));
-    }
+    let (target, tail) = super::PlayerSelector::prefix(args, true)?;
+    let next = (!tail.is_empty()).then_some(tail);
     let (item, count) = if let Some(input) = next {
         let (raw, fields, tail) = give::components::parse(input, registry)?;
         let mut item = predicate(raw, registry)?;

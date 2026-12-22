@@ -885,6 +885,126 @@ impl Simulation {
     }
 }
 
+// Keep both halves detached until the initializer and spawn event accept
+// the primary. A borrowed chicken is identified again at commit, so an
+// initializer can neither overwrite its edits nor steal an occupied seat.
+enum PluginJockey {
+    New(Box<Mob>),
+    Existing(i32, [u8; 16], EntityPose),
+}
+
+impl Simulation {
+    fn plugin_jockey(
+        &self,
+        mob: &mut Mob,
+        base: Arc<ChunkData>,
+    ) -> io::Result<Option<PluginJockey>> {
+        use crate::{mobs::SpawnOrigin, random::RandomSource};
+        let kind = if mob.baby_zombie && mob.kind.zombie() {
+            match mob.brain.jockey.take() {
+                Some(false) => {
+                    let Some(owner) = self.owner.upgrade() else {
+                        return Ok(None);
+                    };
+                    let mut search = mob.body(mob.pose.pos);
+                    for (axis, radius) in [5., 3., 5.].into_iter().enumerate() {
+                        search.min[axis] -= radius;
+                        search.max[axis] += radius;
+                    }
+                    let keys: Vec<_> = grid(mob.pose.chunk())
+                        .filter(|&key| owner.owns(key))
+                        .collect();
+                    let state = self.state.lock().unwrap();
+                    for key in keys {
+                        let Some(group) = state.by_chunk.get(&key) else {
+                            continue;
+                        };
+                        for chicken in group.iter().filter(|m| {
+                            m.kind == Kind::Chicken
+                                && m.mob_passenger().is_none()
+                                && search.intersects_entity(&m.body(m.pose.pos))
+                        }) {
+                            if chicken.clone().mount_jockey(mob) {
+                                return Ok(Some(PluginJockey::Existing(
+                                    chicken.id,
+                                    chicken.uuid,
+                                    chicken.pose,
+                                )));
+                            }
+                        }
+                    }
+                    return Ok(None);
+                }
+                Some(true) => Kind::Chicken,
+                None => return Ok(None),
+            }
+        } else if mob.kind == Kind::Spider
+            && farming::precipitation::with_level_random(|rng| Ok(rng.next_bounded(100)))? == 0
+        {
+            Kind::Skeleton
+        } else {
+            return Ok(None);
+        };
+        // Drowned and zombie horse jockeys are natural-spawn only.
+        let mut other = self.spawn_at(kind, mob.pose, false)?;
+        let reason = farming::precipitation::with_level_random(|random| {
+            if kind == Kind::Chicken {
+                let [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
+                if let Some(name) = base.biome(x, y, z) {
+                    self.wild_variant(&mut other, &name.to_string_lossy(), random)?;
+                }
+                other.chicken_jockey = true;
+                other.spawn_origin = Some(SpawnOrigin::Mount);
+                Ok(events::CreatureSpawnReason::Mount)
+            } else {
+                self.equip(&mut other, random, None);
+                other.spawn_origin = mob.spawn_origin;
+                Ok(events::CreatureSpawnReason::Default)
+            }
+        })?;
+        if !self.approve_creature(&other, reason, || base) {
+            return Ok(None);
+        }
+        let mounted = if kind == Kind::Chicken {
+            other.mount_jockey(mob)
+        } else {
+            mob.mount_jockey(&mut other)
+        };
+        Ok(mounted.then(|| PluginJockey::New(Box::new(other))))
+    }
+
+    fn publish_plugin_mob(&self, mob: Mob, jockey: Option<PluginJockey>) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap();
+        match jockey {
+            Some(PluginJockey::Existing(id, uuid, pose)) => {
+                let chicken = state
+                    .by_chunk
+                    .get_mut(&pose.chunk())
+                    .and_then(|group| {
+                        Arc::make_mut(group).iter_mut().find(|m| {
+                            m.id == id
+                                && m.uuid == uuid
+                                && m.kind == Kind::Chicken
+                                && m.pose.pos == pose.pos
+                                && m.health > 0.
+                                && m.mob_passenger().is_none()
+                                && m.front_rider().is_none()
+                                && m.brain.cart.is_none()
+                                && m.brain.mob_mount.is_none()
+                        })
+                    })
+                    .ok_or_else(|| invalid("jockey mount unavailable"))?;
+                chicken.chicken_jockey = true;
+                chicken.set_mob_passenger(Some(mob.id));
+            }
+            Some(PluginJockey::New(other)) => state.insert(*other),
+            None => {}
+        }
+        state.insert(mob);
+        Ok(())
+    }
+}
+
 enum PluginActor {
     Mob(Box<Mob>),
     Stand(ArmorStand),
@@ -1047,16 +1167,9 @@ impl PluginActor {
         Ok(())
     }
 
-    fn publish(self, sim: &Simulation, chunks: &Chunks, randomize: bool) -> io::Result<()> {
+    fn publish(self, sim: &Simulation, jockey: Option<PluginJockey>) -> io::Result<()> {
         match self {
-            Self::Mob(mob) if randomize => {
-                let key = mob.pose.chunk();
-                let chunk = || chunks[&key].chunk.read().unwrap().clone();
-                farming::precipitation::with_level_random(|random| {
-                    sim.insert_spawn(*mob, chunk, random)
-                })?;
-            }
-            Self::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
+            Self::Mob(mob) => sim.publish_plugin_mob(*mob, jockey)?,
             Self::Stand(stand) => sim
                 .stands
                 .lock()
@@ -1216,11 +1329,22 @@ impl WorldAccess {
         let sim = simulation.get().ok_or(Unavailable)?;
         let ground = self.ground.upgrade();
         let ground = ground.as_ref().and_then(|ground| ground.get());
-        let mut actor = {
+        let (mut actor, base) = {
             let chunks = store.try_lock().map_err(|_| Unavailable)?;
             Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
-            sim.prepare_plugin_actor(&chunks, ground, name, pose, randomize)
-                .map_err(|_| Unavailable)?
+            let actor = sim
+                .prepare_plugin_actor(&chunks, ground, name, pose, randomize)
+                .map_err(|_| Unavailable)?;
+            let base = chunks[&pose.chunk()].chunk.read().unwrap().clone();
+            (actor, base)
+        };
+        // Companion approval can call back into this column. Hold no chunk
+        // or simulation locks across it or either primary callback.
+        let jockey = match &mut actor {
+            PluginActor::Mob(mob) if randomize => {
+                sim.plugin_jockey(mob, base).map_err(|_| Unavailable)?
+            }
+            _ => None,
         };
         let draft = actor.view();
         let Some(edits) = initialize(&draft, &actor.equipment()).map_err(|_| Unavailable)? else {
@@ -1239,8 +1363,12 @@ impl WorldAccess {
         let store = self.plugin_spawn_store(draft.pose)?;
         let chunks = store.try_lock().map_err(|_| Unavailable)?;
         Self::validate_plugin_spawn_column(&chunks, draft.pose.chunk())?;
-        sim.publish_summon(ground, Some(draft.uuid), None, || {
-            actor.publish(sim, &chunks, randomize)
+        let companion = match &jockey {
+            Some(PluginJockey::New(other)) => Some(other.uuid),
+            _ => None,
+        };
+        sim.publish_summon(ground, Some(draft.uuid), companion, || {
+            actor.publish(sim, jockey)
         })
         .map_err(|_| Unavailable)?;
         Ok(draft.id)
@@ -1564,6 +1692,102 @@ fn summon_initializer_and_spawn_veto_leave_only_the_approved_identity() -> io::R
                 .windows(2)
                 .all(|pair| pair[0].0 != pair[1].0 && pair[0].1 != pair[1].1)
         );
+    })?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn plugin_jockey_precedes_initializer_and_event_only_for_randomized_spawns() -> io::Result<()> {
+    use crate::play::{CENTER, Roster, time};
+    use crate::random::RandomSource;
+    use farming::precipitation::{WorkerRandom, with_level_random};
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let riders = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut settings = PlaySettings::default();
+    let events = riders.clone();
+    settings.creature_spawn_events = Some(Arc::new(move |event| {
+        if event.kind == "minecraft:skeleton" {
+            events.lock().unwrap().push(event.id);
+        }
+        true
+    }));
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let access = world.access();
+    let residents = world.mobs.clone();
+    roster::Slot::on_region(&world.live, CENTER, move || {
+        let pose = EntityPose {
+            pos: [40.5, 94., 40.5],
+            ..Default::default()
+        };
+        for (randomize, accept) in [(false, true), (true, false), (true, true)] {
+            // Advance to a known successful spider roll after the base
+            // follow-range and left-handed draws, without drawing it yet.
+            let before = with_level_random(|rng| {
+                loop {
+                    let mut peek = WorkerRandom::from_state(rng.state()).unwrap();
+                    peek.triangle(0., 0.11485000000000001);
+                    peek.next_float();
+                    if peek.next_bounded(100) == 0 {
+                        break;
+                    }
+                    rng.next_float();
+                }
+                Ok(rng.state().seed)
+            })
+            .unwrap();
+            riders.lock().unwrap().clear();
+            let mut primary = 0;
+            let result = access
+                .plugin_spawn_initialized("minecraft:spider", pose, randomize, |draft, _| {
+                    primary = draft.id;
+                    let events = riders.lock().unwrap();
+                    assert_eq!(events.len(), usize::from(randomize));
+                    assert!(access.plugin_entities(primary).is_empty());
+                    for &id in events.iter() {
+                        assert!(access.plugin_entities(id).is_empty());
+                    }
+                    Ok(accept.then(Compound::new))
+                })
+                .unwrap();
+            assert_eq!(result, if accept { primary } else { 0 });
+            if !randomize {
+                assert_eq!(
+                    before,
+                    with_level_random(|rng| Ok(rng.state().seed)).unwrap()
+                );
+            }
+            let sim = residents.get().unwrap();
+            let state = sim.state.lock().unwrap();
+            let find = |id| {
+                state
+                    .by_chunk
+                    .get(&CENTER)
+                    .and_then(|group| group.iter().find(|mob| mob.id == id))
+            };
+            assert_eq!(find(primary).is_some(), accept);
+            if randomize {
+                let rider = riders.lock().unwrap()[0];
+                assert_eq!(find(rider).is_some(), accept);
+                if accept {
+                    assert_eq!(find(primary).unwrap().mob_passenger(), Some(rider));
+                    assert_eq!(find(rider).unwrap().brain.mob_mount, Some(primary));
+                }
+            } else {
+                assert_eq!(find(primary).unwrap().mob_passenger(), None);
+            }
+        }
     })?;
     executor.shutdown().unwrap();
     Ok(())

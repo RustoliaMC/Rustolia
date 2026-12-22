@@ -109,7 +109,7 @@ fn poi_type(state: &crate::chunk::BlockState, kinds: &[&str]) -> Option<&'static
         })
 }
 
-pub(super) fn poi(
+pub(in crate::play) fn poi(
     world: &World,
     registry: &crate::registry::RegistrySnapshot,
     name: &str,

@@ -914,6 +914,62 @@ impl WorldAccess {
         })
     }
 
+    pub(in crate::play) fn command_mob_effect(
+        &self,
+        id: i32,
+        uuid: [u8; 16],
+        action: &crate::commands::EffectAction,
+    ) -> Result<bool, PluginBlockError> {
+        use crate::commands::EffectAction;
+        use crate::effects::{Details, Kind as Effect};
+        self.with_plugin_mob(id, |sim, _, impact| {
+            let mut state = sim.state.lock().unwrap();
+            let mob = state
+                .by_chunk
+                .get_mut(&impact.pos)
+                .and_then(|group| Arc::make_mut(group).get_mut(impact.index))
+                .filter(|mob| mob.id == id && mob.uuid == uuid && mob.health > 0.)
+                .ok_or(PluginBlockError::Unavailable)?;
+            let changed = match action {
+                EffectAction::Clear(None) => !mob.effects.clear().is_empty(),
+                EffectAction::Clear(Some(name)) => Effect::lookup(name)
+                    .and_then(|kind| mob.effects.remove(kind))
+                    .is_some(),
+                EffectAction::Give {
+                    effect,
+                    amplifier,
+                    hide_particles,
+                    ..
+                } => {
+                    let Some(kind) = Effect::lookup(effect) else {
+                        return Ok(false);
+                    };
+                    if !super::splash::can_affect(mob.kind, effect) {
+                        return Ok(false);
+                    }
+                    mob.effects
+                        .give(
+                            kind,
+                            Details {
+                                duration: action
+                                    .duration_ticks(kind.instantaneous())
+                                    .expect("give duration"),
+                                amplifier: *amplifier,
+                                ambient: false,
+                                visible: !*hide_particles,
+                                icon: !*hide_particles,
+                            },
+                        )
+                        .map_err(|_| PluginBlockError::Unavailable)?
+                        .is_some()
+                }
+            };
+            mob.health = mob.health.min(mob.max_health());
+            mob.attributes.cap_absorption(&mut mob.effects);
+            Ok(changed)
+        })
+    }
+
     pub fn plugin_check_mob_owner(&self, id: i32) -> Result<(), PluginBlockError> {
         self.with_plugin_mob(id, |_, _, _| Ok(()))
     }

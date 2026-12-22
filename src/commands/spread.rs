@@ -1,5 +1,5 @@
-//! SpreadPlayersCommand, limited to online player targets.
-use super::{Command, CommandError, UNKNOWN, coordinates, numeric, spawnpoint};
+//! SpreadPlayersCommand, including non-player entities.
+use super::{Command, CommandError, UNKNOWN, coordinates, execute, numeric};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spread {
@@ -22,8 +22,15 @@ fn number(value: &str, minimum: f32) -> Result<f32, CommandError> {
 }
 
 pub(super) fn parse(args: &str, origin: [f64; 3]) -> Result<Command, CommandError> {
-    let mut words = args.split(' ');
-    let mut next = || words.next().ok_or(UNKNOWN);
+    if args.ends_with(' ') {
+        return Err(UNKNOWN);
+    }
+    let mut tail = args;
+    let mut next = || {
+        let (word, rest) = tail.split_once(' ').ok_or(UNKNOWN)?;
+        tail = rest;
+        Ok::<_, CommandError>(word)
+    };
     let x = next()?;
     let z = next()?;
     // Vec2Argument uses the same WorldCoordinate centering as Vec3,
@@ -48,8 +55,8 @@ pub(super) fn parse(args: &str, origin: [f64; 3]) -> Result<Command, CommandErro
         None
     };
     let teams = flag.parse().map_err(|_| UNKNOWN)?;
-    let target = next()?;
-    if !spawnpoint::target_name(target) || words.next().is_some() {
+    let (target, rest) = execute::target_prefix(tail, true)?;
+    if !rest.is_empty() {
         return Err(UNKNOWN);
     }
     Ok(Command::SpreadPlayers(Spread {

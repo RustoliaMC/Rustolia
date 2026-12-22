@@ -43,7 +43,7 @@ pub(super) fn parse<'a>(
     args: &'a str,
     registry: &RegistrySnapshot,
 ) -> Result<Command, DispatchError<'a>> {
-    let (target, rest) = super::execute::target_prefix(args, true)?;
+    let (target, rest) = super::PlayerSelector::prefix(args, true)?;
     let (raw, patch, tail) = components::parse(rest, registry)?;
     let amount = tail.strip_prefix(' ').unwrap_or("1");
     let name = block::qualified(raw);

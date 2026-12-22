@@ -54,7 +54,7 @@ fn unchanged(action: &EffectAction) -> Reply {
     })
 }
 
-fn success(action: &EffectAction, target: Arg, multiple: bool) -> Reply {
+pub(super) fn success(action: &EffectAction, target: Arg, multiple: bool) -> Reply {
     let (key, pattern, args) = match action {
         EffectAction::Clear(None) => (
             "clear.everything",

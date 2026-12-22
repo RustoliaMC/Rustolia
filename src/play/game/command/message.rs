@@ -112,7 +112,12 @@ fn prepare(session: &mut Session<'_>, text: &str) -> io::Result<Option<Delivery>
     }))
 }
 
-pub(super) fn player(session: &mut Session<'_>, target: &str, text: &str) -> io::Result<()> {
+pub(super) fn player(
+    session: &mut Session<'_>,
+    source: &super::execute::Source,
+    target: &str,
+    text: &str,
+) -> io::Result<()> {
     if target.starts_with('@') && !selectors(session)? {
         return session.command_reply(team::argument_error(
             "argument.entity.selector.not_allowed",
@@ -121,7 +126,7 @@ pub(super) fn player(session: &mut Session<'_>, target: &str, text: &str) -> io:
         ));
     }
     let slot = session.slot;
-    let targets = slot.roster.chat_targets(slot.id, target);
+    let targets = source.select(session, target, true);
     if targets.is_empty() {
         return session.command_reply(mailbox::missing_player());
     }
@@ -137,7 +142,9 @@ pub(super) fn player(session: &mut Session<'_>, target: &str, text: &str) -> io:
         &sender,
         None,
     )?;
-    for (id, name) in targets {
+    for target in targets {
+        let Some(name) = target.player else { continue };
+        let id = target.actor.id;
         let mut outgoing = incoming.clone();
         outgoing.bound = bound(
             session.registry,
@@ -224,18 +231,30 @@ pub(in crate::play) fn console_emote(
     roster: &Roster,
     text: &str,
 ) -> io::Result<String> {
-    console_send(registry, time, roster, "@a", text, true)
+    console_send(registry, time, roster, None, text)
 }
 
 fn console_send(
     registry: &RegistrySnapshot,
     time: &time::Time,
     roster: &Roster,
-    target: &str,
+    selected: Option<Vec<super::targets::Target>>,
     text: &str,
-    emote: bool,
 ) -> io::Result<String> {
-    let targets = roster.command_targets(None, target);
+    let emote = selected.is_none();
+    let targets = if let Some(selected) = selected {
+        selected
+            .into_iter()
+            .filter_map(|target| {
+                let name = target.player?;
+                roster.selector_state(target.actor.id, target.actor.uuid)?;
+                let inbox = roster.command_target(&name)?;
+                Some((name, inbox))
+            })
+            .collect()
+    } else {
+        roster.command_targets(None, "@a")
+    };
     if !emote && targets.is_empty() {
         return mailbox::missing_player().console();
     }
@@ -275,8 +294,8 @@ pub(in crate::play) fn console(
     registry: &RegistrySnapshot,
     time: &time::Time,
     roster: &Roster,
-    target: &str,
+    targets: Vec<super::targets::Target>,
     text: &str,
 ) -> io::Result<String> {
-    console_send(registry, time, roster, target, text, false)
+    console_send(registry, time, roster, Some(targets), text)
 }

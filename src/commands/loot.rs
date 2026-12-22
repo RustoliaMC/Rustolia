@@ -75,7 +75,10 @@ pub(crate) fn tables() -> impl Iterator<Item = String> {
         )
 }
 
-fn pos(input: &mut &str, origin: [f64; 3]) -> Result<[i32; 3], CommandError> {
+fn pos(
+    input: &mut &str,
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
+) -> Result<[i32; 3], CommandError> {
     let (pos, rest) = BlockPosition::parse(input)?;
     *input = rest.trim_start_matches(' ');
     pos.resolve(origin)
@@ -117,14 +120,14 @@ fn tool(input: &str, registry: &RegistrySnapshot) -> Result<Tool, CommandError> 
 }
 pub(super) fn parse(
     mut args: &str,
-    origin: [f64; 3],
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
     registry: &RegistrySnapshot,
 ) -> Result<Command, CommandError> {
     let destination = match item::word(&mut args) {
         "give" => Destination::Give(PlayerSelector::parse(&mut args)?),
         "insert" => Destination::Insert(pos(&mut args, origin)?),
         "spawn" => {
-            let (point, tail) = Point::parse(args, origin, true)?;
+            let (point, tail) = Point::parse(args, origin.into().position, true)?;
             args = tail.trim_start_matches(' ');
             Destination::Spawn(point)
         }

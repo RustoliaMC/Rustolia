@@ -870,6 +870,7 @@ fn dispatch(
             | "time"
             | "gamerule"
             | "seed"
+            | "setblock"
             | "locate"
             | "summon"
             | "stopwatch"

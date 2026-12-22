@@ -3,7 +3,7 @@ use crate::commands::{Command, CommandKind, CommandSet};
 use crate::play::LocalServer;
 use crate::play::game::command::{
     advancement, data, datapack, execute, fill, forceload, functions, give_limit_error, mailbox,
-    message, sounds, spawnpoint::Change,
+    message, sounds, spawnpoint::Change, targets,
 };
 use crate::weather::Weather;
 use std::io;
@@ -287,6 +287,18 @@ impl ConsoleSource<'_> {
     }
 
     fn command(&self, input: &str, run: &mut functions::Run) -> io::Result<String> {
+        self.command_at(input, run, None)
+    }
+
+    fn command_at(
+        &self,
+        input: &str,
+        run: &mut functions::Run,
+        redirected: Option<(
+            crate::level::BuiltinDimension,
+            crate::command_args::coordinates::CoordinateSource,
+        )>,
+    ) -> io::Result<String> {
         let commands = CommandSet::only(&[
             CommandKind::Data,
             CommandKind::Item,
@@ -395,7 +407,19 @@ impl ConsoleSource<'_> {
         };
         // MinecraftServer.createCommandSourceStack resolves the selected
         // level and the lower corner of its default spawn, with zero angles.
-        let (dimension, world, origin, rotation) = if let Some(cart) = &self.cart {
+        let (dimension, world, origin, rotation) = if let Some((dimension, source)) = redirected {
+            let world = self
+                .worlds
+                .get(dimension)
+                .ok_or_else(|| io::Error::other("Command dimension is not mounted"))?;
+            let [pitch, yaw] = source.rotation;
+            (
+                dimension,
+                world.world.as_ref(),
+                source.position,
+                [yaw, pitch],
+            )
+        } else if let Some(cart) = &self.cart {
             (
                 self.world.dimension(),
                 self.world.as_ref(),
@@ -426,15 +450,27 @@ impl ConsoleSource<'_> {
             .as_deref()
             .ok_or_else(|| io::Error::other("world has no registry"))?;
         let body = input.strip_prefix('/').unwrap_or(input);
-        let command = match commands.parse_for_dispatch(input, origin, registry) {
+        let source = redirected.map_or_else(
+            || crate::command_args::coordinates::CoordinateSource::command(origin, rotation, 0.),
+            |(_, source)| source,
+        );
+        let command = match commands.parse_for_dispatch(input, source, registry) {
             Ok(command) => command,
             Err(error) => {
-                if let Some(reply) = give_limit_error(error, registry, self.roster, None) {
+                if let Some(reply) = give_limit_error(error, registry, |target| {
+                    !targets::console(self.worlds, world, self.roster, origin, target, true)
+                        .is_empty()
+                }) {
                     return reply.console();
                 }
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, error.plain()));
             }
         };
+        let send = |target: &str, action| {
+            mailbox::console_selected(self.worlds, world, self.roster, origin, target, action)
+        };
+        let players =
+            |raw: &str| targets::console(self.worlds, world, self.roster, origin, raw, true);
         match command {
             Command::Return(action) => {
                 crate::play::game::command::console_return(action, run, &mut |input, run| {
@@ -559,16 +595,11 @@ impl ConsoleSource<'_> {
                 grant,
                 scope,
             } => match advancement::action(self.worlds, grant, scope) {
-                Ok(action) => mailbox::console(self.world, self.roster, &target, action),
+                Ok(action) => send(&target, action),
                 Err(reply) => reply.console(),
             },
             Command::Sound { target, action } => match target {
-                Some(target) => mailbox::console(
-                    world,
-                    self.roster,
-                    &target,
-                    sounds::request(action, dimension),
-                ),
+                Some(target) => send(&target, sounds::request(action, dimension)),
                 None => sounds::too_far().console(),
             },
             Command::Emote(text) => message::console_emote(registry, self.time, self.roster, &text),
@@ -576,17 +607,13 @@ impl ConsoleSource<'_> {
                 "An entity is required to run this command",
             )),
             Command::Message { target, message } => {
-                message::console(registry, self.time, self.roster, &target, &message)
+                message::console(registry, self.time, self.roster, players(&target), &message)
             }
-            Command::TellRaw { target, message } => mailbox::console(
-                self.world,
-                self.roster,
+            Command::TellRaw { target, message } => send(
                 &target,
                 mailbox::Action::TellRaw(std::sync::Arc::new(message), None),
             ),
-            Command::Title { target, action } => mailbox::console(
-                self.world,
-                self.roster,
+            Command::Title { target, action } => send(
                 &target,
                 mailbox::Action::Title(std::sync::Arc::new(action), None),
             ),
@@ -598,7 +625,7 @@ impl ConsoleSource<'_> {
                 give,
                 recipe,
             } => match crate::play::game::command::recipe::action(world, give, recipe) {
-                Ok(action) => mailbox::console(self.world, self.roster, &target, action),
+                Ok(action) => send(&target, action),
                 Err(reply) => reply.console(),
             },
             Command::Function(call) => self
@@ -612,21 +639,29 @@ impl ConsoleSource<'_> {
                 );
                 Ok(text)
             }
-            Command::SetBlock { pos, state } => {
-                if registry
-                    .chunk_metadata(&state)
-                    .is_none_or(|m| m.has_block_entity && !world.supports_container(&state))
-                {
-                    return Err(io::Error::other("Block entity placement is unavailable"));
-                }
-                let chunk = crate::region::ChunkPos::new(pos[0] >> 4, pos[2] >> 4);
-                let (view, _) = world.watch(chunk)?;
-                if !world.set_block(&view, pos, state)? {
-                    return Err(io::Error::other("Could not set the block"));
-                }
-                let [x, y, z] = pos;
-                Ok(format!("Changed the block at {x}, {y}, {z}"))
-            }
+            Command::SetBlock { pos, state } => crate::play::game::command::change_block(
+                world,
+                registry,
+                None,
+                pos,
+                state,
+                crate::commands::SetBlockMode::Replace,
+                None,
+            ),
+            Command::SetBlockWith {
+                pos,
+                state,
+                mode,
+                data,
+            } => crate::play::game::command::change_block(
+                world,
+                registry,
+                None,
+                pos,
+                state,
+                mode,
+                data.map(|data| *data),
+            ),
             Command::DataPack(request) => datapack::run(self.world, request).console(),
             Command::Reload => datapack::reload(self.world).console(),
             Command::Data(request) => {
@@ -662,12 +697,7 @@ impl ConsoleSource<'_> {
                 target,
                 item,
                 count,
-            } => mailbox::console(
-                self.world,
-                self.roster,
-                &target,
-                mailbox::Action::Give(Box::new(item), count),
-            ),
+            } => send(&target, mailbox::Action::Give(Box::new(item), count)),
             // Bare clear calls getPlayerOrException. Explicit @s uses the
             // selector path and fails with "No player was found" instead.
             Command::Clone(request) => {
@@ -681,9 +711,10 @@ impl ConsoleSource<'_> {
             }
             Command::Execute(command) => {
                 match execute::resolve_rotated(world, self.roster, rotation, command) {
-                    Ok(execute::Resolved::Teleport(target, action)) => {
-                        mailbox::console(self.world, self.roster, &target, action)
+                    Ok(execute::Resolved::Redirect(level, source, input)) => {
+                        self.command_at(&input, run, Some((level, source)))
                     }
+                    Ok(execute::Resolved::Teleport(target, action)) => send(&target, action),
                     Ok(execute::Resolved::Clone(level, request)) => {
                         let mounted = self
                             .worlds
@@ -724,6 +755,14 @@ impl ConsoleSource<'_> {
                     Err(reply) => reply.console(),
                 }
             }
+            Command::TeleportTargets(request) => execute::console_teleport(
+                self.worlds,
+                world,
+                self.roster,
+                origin,
+                rotation,
+                request,
+            ),
             Command::TeleportTo {
                 target: Some(target),
                 destination,
@@ -734,7 +773,7 @@ impl ConsoleSource<'_> {
                         "No entity was found",
                     ));
                 };
-                mailbox::console(self.world, self.roster, &target, action)
+                send(&target, action)
             }
             Command::TeleportTo { .. } | Command::Teleport(_) => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -752,42 +791,24 @@ impl ConsoleSource<'_> {
                 target,
                 item,
                 max_count,
-            } => mailbox::console(
-                self.world,
-                self.roster,
-                &target,
-                mailbox::Action::Clear(item, max_count),
-            ),
+            } => send(&target, mailbox::Action::Clear(item, max_count)),
             Command::Effect { .. } if body == "effect clear" => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "An entity is required to run this command here",
             )),
-            Command::Effect { target, action } => mailbox::console(
-                self.world,
-                self.roster,
-                &target,
-                mailbox::Action::Effect(action, None),
-            ),
+            Command::Effect { target, action } => {
+                send(&target, mailbox::Action::Effect(action, None))
+            }
             Command::Enchant {
                 target,
                 enchantment,
                 level,
-            } => mailbox::console(
-                self.world,
-                self.roster,
-                &target,
-                mailbox::Action::Enchant(enchantment, level),
-            ),
+            } => send(&target, mailbox::Action::Enchant(enchantment, level)),
             Command::Experience {
                 target,
                 action,
                 unit,
-            } => mailbox::console(
-                self.world,
-                self.roster,
-                &target,
-                mailbox::Action::Experience(action, unit),
-            ),
+            } => send(&target, mailbox::Action::Experience(action, unit)),
             Command::SetWorldSpawn { pos, rotation } => {
                 Change::World(pos, rotation.resolve([0.; 2])).console(self.time, world, self.roster)
             }
@@ -795,11 +816,12 @@ impl ConsoleSource<'_> {
                 target,
                 pos,
                 rotation,
-            } => Change::Personal(target, pos, rotation.resolve([0.; 2])).console(
-                self.time,
-                world,
-                self.roster,
-            ),
+            } => Change::Personal(
+                target.as_deref().map(players),
+                pos,
+                rotation.resolve([0.; 2]),
+            )
+            .console(self.time, world, self.roster),
             Command::RegionBar {
                 bar,
                 target,
@@ -824,6 +846,7 @@ impl ConsoleSource<'_> {
                 self.roster,
                 None,
                 action,
+                players,
             )?
             .console(),
             Command::Scoreboard(action) => crate::play::game::command::scoreboard::console(
@@ -861,8 +884,16 @@ impl ConsoleSource<'_> {
                 let id = world.summon_command(&view, &entity, pos)?;
                 Ok(format!("Summoned {entity} (entity {id})"))
             }
-            Command::SpreadPlayers(request) => {
-                crate::play::game::command::spread::console(world, self.time, self.roster, request)
+            Command::SpreadPlayers(request) => crate::play::game::command::spread::console(
+                self.worlds,
+                origin,
+                world,
+                self.time,
+                self.roster,
+                request,
+            ),
+            Command::LocatePoi { poi, origin } => {
+                crate::play::game::command::locate::poi(world, registry, &poi, origin).console()
             }
             Command::LocateBiome { biome, origin } => {
                 crate::play::game::command::locate::biome::console(world, biome, origin)
@@ -1030,5 +1061,124 @@ mod tests {
              \n  #1: TPS: 20.00, MSPT: 3.46, chunks: 12, players: 2\
              \n  #2: TPS: 19.50, MSPT: 51.00, chunks: 1, players: 0"
         );
+    }
+}
+
+#[cfg(test)]
+mod dispatch_regressions {
+    use super::*;
+    use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+    use std::sync::Arc;
+
+    fn wait_for_pig(server: &LocalServer, arrived: impl Fn(&crate::auxiliary::EntityPose) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let snapshot = server.world.mob_snapshot(crate::play::CENTER);
+            let pose = snapshot
+                .iter()
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.kind == crate::mobs::Kind::Pig)
+                .map(|mob| mob.pose);
+            if pose.as_ref().is_some_and(&arrived) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pig did not arrive: {pose:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn console_dispatches_modes_facing_and_poi_lookup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let server = LocalServer::start(
+            root.path(),
+            0,
+            Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+        )?;
+        let (_view, _) = server.world.watch(crate::play::CENTER)?;
+        let run = |input| server.world_command(input);
+        let reply =
+            run("execute positioned 40.25 100 40.25 rotated 90 0 run setblock ^ ^ ^3 stone keep")?;
+        assert!(reply.contains("37, 100, 40"), "{reply}");
+        run("setblock 40 100 40 stone keep")?;
+        assert!(
+            run("setblock 40 100 40 glass keep")
+                .unwrap_err()
+                .to_string()
+                .contains("Could not set")
+        );
+        run("setblock 40 100 40 glass strict")?;
+        run("setblock 40 100 40 stone destroy")?;
+        run(
+            r#"setblock 39 100 40 barrel{Items:[{Slot:0b,id:"minecraft:stone",count:2}]} replace"#,
+        )?;
+        assert!(server.world.block_data([39, 100, 40], |fields| {
+            Ok(matches!(fields.get("Items"), Some(crate::nbt::Tag::List(items)) if items.len() == 1))
+        })?);
+        run("setblock 41 100 40 bell")?;
+        assert!(run("locate poi minecraft:meeting")?.contains("41"));
+        run("summon pig 40 102 40 {NoAI:1b}")?;
+        run("tp @e[type=pig] 42 102 40 facing 0 64 0")?;
+        wait_for_pig(&server, |pose| {
+            pose.pos[0] == 42.5
+                && pose.pos[2] == 40.5
+                && pose.rotation[0] > 90.
+                && pose.rotation[1] > 0.
+        });
+        assert!(
+            run("tp ^ ^ ^3")
+                .unwrap_err()
+                .to_string()
+                .contains("entity is required")
+        );
+        assert!(
+            run("tp @a 10 70 10 facing 0 64 0")
+                .unwrap_err()
+                .to_string()
+                .contains("No entity")
+        );
+        server.shutdown()
+    }
+
+    #[test]
+    fn console_applies_and_clears_mob_effects_enchants_and_spreads() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+        let mut settings = crate::play::PlaySettings::default();
+        settings.anvils = Some(Arc::new(crate::anvil::Anvils::load(
+            crate::anvil::VANILLA_ANVIL,
+            &registry,
+        )?));
+        let server = LocalServer::with_settings(root.path(), 0, registry, settings)?;
+        let (_view, _) = server.world.watch(crate::play::CENTER)?;
+        let run = |input| server.world_command(input);
+        run("summon cow 40 95 40 {NoAI:1b}")?;
+        run("summon pig 41 95 40 {NoAI:1b}")?;
+        run("effect give @e[type=cow] speed 30")?;
+        assert!(run("effect clear @e[type=pig] speed").is_err());
+        run("effect clear @e[type=cow] speed")?;
+        assert!(run("effect clear @e[type=cow] speed").is_err());
+        run(
+            r#"summon zombie 42 95 40 {NoAI:1b,equipment:{mainhand:{id:"minecraft:iron_sword",count:1}}}"#,
+        )?;
+        run("enchant @e[type=zombie] sharpness 1")?;
+        let snapshot = server.world.mob_snapshot(crate::play::CENTER);
+        let zombie = snapshot
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.kind == crate::mobs::Kind::Zombie)
+            .unwrap();
+        assert_eq!(zombie.equipped_item(0).unwrap().enchantment("sharpness"), 1);
+        assert!(run("enchant @e[type=cow] sharpness 1").is_err());
+        run("spreadplayers 36 36 2 2 under 100 false @e[type=pig]")?;
+        wait_for_pig(&server, |pose| {
+            (34.0..39.0).contains(&pose.pos[0])
+                && (34.0..39.0).contains(&pose.pos[2])
+                && pose.pos[1] < 101.
+        });
+        server.shutdown()
     }
 }

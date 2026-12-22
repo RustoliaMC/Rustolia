@@ -31,7 +31,7 @@ pub(in crate::play) fn run(
     world: &World,
     roster: &Roster,
     sender: Option<i32>,
-    target: Option<&str>,
+    target: Option<&[super::targets::Target]>,
     pos: [i32; 3],
     rotation: [f32; 2],
 ) -> io::Result<(String, Tag)> {
@@ -48,10 +48,10 @@ pub(in crate::play) fn run(
         ));
     }
     let dimension = world.dimension().id();
-    let names = roster.set_spawnpoint(
+    let names = roster.set_selected_spawnpoint(
         &world.live,
         sender,
-        target.unwrap_or("@s"),
+        target.unwrap_or_default(),
         RespawnConfig {
             dimension: dimension.into(),
             pos,
@@ -98,7 +98,7 @@ pub(super) fn missing_player() -> Tag {
 }
 
 pub(in crate::play) enum Change {
-    Personal(Option<String>, [i32; 3], [f32; 2]),
+    Personal(Option<Vec<super::targets::Target>>, [i32; 3], [f32; 2]),
     World([i32; 3], [f32; 2]),
 }
 

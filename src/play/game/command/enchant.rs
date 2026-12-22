@@ -75,6 +75,105 @@ fn registered_name(
     Ok(Arg(nbt, text))
 }
 
+type Stack = crate::player_data::Item;
+
+fn prepare(
+    world: &super::World,
+    id: String,
+    level: i32,
+) -> impl FnOnce(Option<Stack>) -> Result<(Stack, Arg), Error> + Send + 'static {
+    let tables = world.anvils.clone();
+    let registry = world.registry.clone();
+    let settings = world
+        .reload
+        .current()
+        .as_deref()
+        .map_or(&world.enchant_command, |s| &s.enchant_command)
+        .clone();
+    move |mut next| {
+        let tables = tables.as_deref().ok_or(Error::Invalid)?;
+        let registry = registry.as_deref().ok_or(Error::Invalid)?;
+        let definitions = registry
+            .enchantment_definitions()
+            .map_err(|_| Error::Invalid)?;
+        command::apply_with_definitions(
+            tables,
+            registry,
+            &definitions,
+            &settings,
+            next.as_mut(),
+            &id,
+            level,
+        )?;
+        let name = if let Some(definition) = definitions.get(&id) {
+            let curse = registry
+                .id(crate::enchantments::REGISTRY, &id)
+                .is_some_and(|id| {
+                    registry
+                        .tag_ids(crate::enchantments::REGISTRY, "minecraft:curse")
+                        .is_ok_and(|tag| tag.is_some_and(|members| members.contains(&id)))
+                });
+            registered_name(definition, &id, level, curse)?
+        } else {
+            let max = command::vanilla_max_level(tables, &id).ok_or(Error::Invalid)?;
+            full_name(&id, level, max)
+        };
+        Ok((next.ok_or(Error::Itemless)?, name))
+    }
+}
+
+fn rejected(error: Error, level: i32, label: Arg) -> team::Reply {
+    match error {
+        Error::Level(max) => argument_error(
+            "commands.enchant.failed.level",
+            vec![Tag::Int(level), Tag::Int(max)],
+            format!(
+                "{level} is higher than the maximum level of {max} supported by that enchantment"
+            ),
+        ),
+        Error::Itemless => failure(format!("{} is not holding any item", label.1)),
+        Error::Incompatible(item) => failure(format!("{item} cannot support that enchantment")),
+        Error::Invalid => failure("Cannot enchant this item with the loaded data"),
+    }
+}
+
+pub(super) fn entity(
+    world: &super::World,
+    target: &super::targets::Target,
+    id: String,
+    level: i32,
+) -> team::Reply {
+    let access = world.access();
+    let actor = target.actor;
+    let apply = prepare(world, id, level);
+    let result = crate::play::roster::Slot::on_region(&world.live, actor.chunk(), move || {
+        if !access
+            .plugin_entities(actor.id)
+            .iter()
+            .any(|view| view.uuid == actor.uuid)
+        {
+            return None;
+        }
+        let held = access.plugin_get_mob_equipment(actor.id, 0).ok()?;
+        match apply(held) {
+            Err(error) => Some(Err(error)),
+            Ok((item, name)) => access
+                .plugin_set_mob_equipment(actor.id, 0, Some(item))
+                .ok()?
+                .then_some(Ok(name)),
+        }
+    });
+    match result {
+        Ok(Some(Ok(name))) => team::translated(
+            "commands.enchant.success.single",
+            "Applied enchantment %s to %s's item",
+            [name, target.label()],
+        ),
+        Ok(Some(Err(error))) => rejected(error, level, target.label()),
+        _ => failure(RETIRED),
+    }
+}
+
 impl Player {
     pub(super) fn apply_enchant(
         &mut self,
@@ -87,67 +186,18 @@ impl Player {
         let slot = session.slot;
         let entity = slot.entity_handle();
         let at = session.view.center;
-        let tables = world.anvils.clone();
-        let registry = world.registry.clone();
-        let settings = world
-            .reload
-            .current()
-            .as_deref()
-            .map_or(&world.enchant_command, |s| &s.enchant_command)
-            .clone();
-        let mut next = self.inventory[self.selected].clone();
+        let apply = prepare(world, id, level);
+        let next = self.inventory[self.selected].clone();
         // The connection cannot switch slots while this owner validates the
         // staged item. A rejected task leaves the authoritative stack intact.
         let result = slot.on_owner(&world.live, move || {
-            entity.while_attached(at, || {
-                let tables = tables.as_deref().ok_or(Error::Invalid)?;
-                let registry = registry.as_deref().ok_or(Error::Invalid)?;
-                let definitions = registry
-                    .enchantment_definitions()
-                    .map_err(|_| Error::Invalid)?;
-                command::apply_with_definitions(
-                    tables,
-                    registry,
-                    &definitions,
-                    &settings,
-                    next.as_mut(),
-                    &id,
-                    level,
-                )?;
-                let name = if let Some(definition) = definitions.get(&id) {
-                    let curse = registry
-                        .id(crate::enchantments::REGISTRY, &id)
-                        .is_some_and(|id| {
-                            registry
-                                .tag_ids(crate::enchantments::REGISTRY, "minecraft:curse")
-                                .is_ok_and(|tag| tag.is_some_and(|members| members.contains(&id)))
-                        });
-                    registered_name(definition, &id, level, curse)?
-                } else {
-                    let max = command::vanilla_max_level(tables, &id).ok_or(Error::Invalid)?;
-                    full_name(&id, level, max)
-                };
-                Ok((next.ok_or(Error::Itemless)?, name))
-            })
+            entity.while_attached(at, || apply(next))
         })?;
         let mut old = None;
         let player = || team::member(&slot.name, true, session.time.teams().by_member(&slot.name));
         let reply = match result {
             None => failure(RETIRED),
-            Some(Err(Error::Level(max))) => argument_error(
-                "commands.enchant.failed.level",
-                vec![Tag::Int(level), Tag::Int(max)],
-                format!(
-                    "{level} is higher than the maximum level of {max} supported by that enchantment"
-                ),
-            ),
-            Some(Err(Error::Itemless)) => {
-                failure(format!("{} is not holding any item", player().1))
-            }
-            Some(Err(Error::Incompatible(item))) => {
-                failure(format!("{item} cannot support that enchantment"))
-            }
-            Some(Err(Error::Invalid)) => failure("Cannot enchant this item with the loaded data"),
+            Some(Err(error)) => rejected(error, level, player()),
             Some(Ok((item, name))) => {
                 if Some(&item) != self.inventory[self.selected].as_ref() {
                     old = self.inventory[self.selected].replace(item);

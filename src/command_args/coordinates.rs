@@ -177,6 +177,28 @@ pub struct CoordinateSource {
     pub eye_height: Option<f64>,
 }
 
+impl From<[f64; 3]> for CoordinateSource {
+    fn from(position: [f64; 3]) -> Self {
+        Self::command(position, [0.; 2], 0.)
+    }
+}
+
+impl CoordinateSource {
+    /// Command sources store yaw first. Only local axes use the anchor offset.
+    pub(crate) fn command(position: [f64; 3], [yaw, pitch]: [f32; 2], eye_offset: f64) -> Self {
+        Self {
+            position,
+            rotation: [pitch, yaw],
+            anchor: if eye_offset == 0. {
+                Anchor::Feet
+            } else {
+                Anchor::Eyes
+            },
+            eye_height: Some(eye_offset),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Coordinates {
     World(WorldCoordinates),
@@ -398,4 +420,17 @@ impl Argument for SwizzleArgument {
         }
         Ok(axes)
     }
+}
+
+#[test]
+fn command_block_source_uses_pitch_for_forward_and_anchors_only_local_axes() {
+    let source = CoordinateSource::command([-1.25, 63.5, 7.25], [0., -90.], 1.6);
+    let block = |text| {
+        BlockPosArgument
+            .parse(&mut Reader::new(text))
+            .unwrap()
+            .block(source)
+    };
+    assert_eq!(block("^ ^ ^2"), [-2, 67, 7]);
+    assert_eq!(block("~ ~ ~2"), [-2, 63, 9]);
 }

@@ -93,7 +93,7 @@ fn number(n: i32) -> Arg {
 fn apply(
     time: &Time,
     online: &[Online],
-    sender: Option<[u8; 16]>,
+    selected: &[[u8; 16]],
     command: &Command,
 ) -> io::Result<Reply> {
     let bars = time.bosses();
@@ -159,18 +159,7 @@ fn apply(
                 Edit::Visible(show) => Change::Visible(*show),
                 // EntityArgument.getOptionalPlayers yields an empty selection
                 // for a missing name or for @s on the dedicated console.
-                Edit::Players(target) => Change::Players(
-                    online
-                        .iter()
-                        .filter(|(uuid, name)| match target.as_deref() {
-                            None => false,
-                            Some("@a") => true,
-                            Some("@s") => Some(*uuid) == sender,
-                            Some(who) => name.eq_ignore_ascii_case(who),
-                        })
-                        .map(|(uuid, _)| *uuid)
-                        .collect(),
-                ),
+                Edit::Players(_) => Change::Players(selected.iter().copied().collect()),
             };
             let bar = match bars.set(id, change) {
                 Ok(Some(bar)) => bar,
@@ -226,24 +215,36 @@ pub(in crate::play) fn run(
     roster: &Roster,
     sender: Option<[u8; 16]>,
     command: Command,
+    select: impl FnOnce(&str) -> Vec<super::targets::Target>,
 ) -> io::Result<Reply> {
+    let selected = match &command {
+        Command::Set(_, Edit::Players(Some(target))) => {
+            select(target).into_iter().map(|t| t.actor.uuid).collect()
+        }
+        _ => Vec::new(),
+    };
     let online = match command {
         Command::Set(_, Edit::Players(_)) | Command::Get(_, Query::Players) => {
             roster.boss_targets(sender)
         }
         _ => vec![],
     };
-    time.on_global(world, move |time| apply(time, &online, sender, &command))
+    time.on_global(world, move |time| apply(time, &online, &selected, &command))
 }
 
 impl Session<'_> {
-    pub(super) fn bossbar(&mut self, command: Command) -> io::Result<()> {
+    pub(super) fn bossbar(
+        &mut self,
+        command: Command,
+        source: &super::execute::Source,
+    ) -> io::Result<()> {
         let reply = run(
             self.time,
             self.world,
             &self.slot.roster,
             Some(self.slot.profile_id),
             command,
+            |target| source.select(self, target, true),
         )?;
         self.sync_bosses()?;
         if reply.failed || self.level_time.rules().send_command_feedback {

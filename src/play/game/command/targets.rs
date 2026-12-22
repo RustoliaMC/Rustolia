@@ -24,6 +24,32 @@ pub(in crate::play) fn select(
     select_in(Some(worlds), world, roster, sender, origin, selector, false)
 }
 
+pub(in crate::play) fn console(
+    worlds: &Worlds,
+    world: &World,
+    roster: &Roster,
+    origin: [f64; 3],
+    raw: &str,
+    players: bool,
+) -> Vec<Target> {
+    let mut tail = raw;
+    let Ok(selector) = Selector::read_entities(&mut tail, true) else {
+        return Vec::new();
+    };
+    if !tail.is_empty() {
+        return Vec::new();
+    }
+    select_in(
+        Some(worlds),
+        world,
+        roster,
+        None,
+        origin,
+        &selector,
+        players,
+    )
+}
+
 pub(super) fn select_in(
     worlds: Option<&Worlds>,
     world: &World,
@@ -308,6 +334,28 @@ pub(super) fn select_in(
 }
 
 impl Target {
+    pub(super) fn world<'a>(
+        &self,
+        worlds: Option<&'a Worlds>,
+        source: &'a World,
+    ) -> Option<&'a World> {
+        if self.dimension == source.dimension() {
+            Some(source)
+        } else {
+            Some(&worlds?.get(self.dimension)?.world)
+        }
+    }
+
+    pub(super) fn rotation(&self, world: &World, roster: &Roster) -> Option<[f32; 2]> {
+        if self.player.is_some() {
+            roster
+                .selector_state(self.actor.id, self.actor.uuid)
+                .map(|state| state.2)
+        } else {
+            world.selector_properties(self.actor).map(|state| state.0)
+        }
+    }
+
     pub(super) fn label(&self) -> super::team::Arg {
         use super::team::{self, Arg, string};
         use crate::nbt::{Compound, Tag};

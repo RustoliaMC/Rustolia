@@ -1,6 +1,6 @@
 //! PlaySoundCommand accepts arbitrary resource-pack sounds and defaults to
 //! the player who issued the command. StopSoundCommand requires a target.
-use super::{Command, CommandError, UNKNOWN, coordinates, numeric, spawnpoint, stopwatch_id};
+use super::{Command, CommandError, PlayerSelector, UNKNOWN, coordinates, numeric, stopwatch_id};
 
 pub(super) const SOURCES: [&str; 11] = [
     "master", "music", "record", "weather", "block", "hostile", "neutral", "player", "ambient",
@@ -65,16 +65,20 @@ pub(super) fn play(args: &str, origin: [f64; 3]) -> Result<Command, CommandError
     if args.ends_with(' ') {
         return Err(UNKNOWN);
     }
-    let mut parts = args.splitn(4, ' ');
+    let mut parts = args.splitn(3, ' ');
     let name = sound(parts.next().ok_or(UNKNOWN)?)?;
     let source = source(parts.next().unwrap_or("master"))?;
-    let target = parts.next();
-    if target.is_some_and(|t| !spawnpoint::target_name(t)) {
-        return Err(UNKNOWN);
-    }
-    let (position, rest) = match parts.next() {
-        Some(pos) => coordinates(pos, origin, false)?,
-        None => (origin, ""),
+    let (target, tail) = match parts.next() {
+        Some(args) => {
+            let (target, tail) = PlayerSelector::prefix(args, true)?;
+            (Some(target), tail)
+        }
+        None => (None, ""),
+    };
+    let (position, rest) = if tail.is_empty() {
+        (origin, "")
+    } else {
+        coordinates(tail, origin, false)?
     };
     let mut params = rest.split_terminator(' ');
     let volume = number(params.next().unwrap_or("1"), f32::MAX)?;
@@ -97,11 +101,11 @@ pub(super) fn play(args: &str, origin: [f64; 3]) -> Result<Command, CommandError
 }
 
 pub(super) fn stop(args: &str) -> Result<Command, CommandError> {
-    let mut parts = args.splitn(3, ' ');
-    let target = parts
-        .next()
-        .filter(|t| spawnpoint::target_name(t))
-        .ok_or(UNKNOWN)?;
+    if args.ends_with(' ') {
+        return Err(UNKNOWN);
+    }
+    let (target, tail) = PlayerSelector::prefix(args, true)?;
+    let mut parts = tail.splitn(2, ' ').filter(|part| !part.is_empty());
     let category = parts.next();
     let name = parts.next().map(sound).transpose()?;
     let source = match category {

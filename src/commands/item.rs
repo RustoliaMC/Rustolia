@@ -497,7 +497,10 @@ pub(super) fn word<'a>(s: &mut &'a str) -> &'a str {
     first
 }
 
-pub(super) fn target(input: &mut &str, origin: [f64; 3]) -> Result<(Target, Slots), CommandError> {
+pub(super) fn target(
+    input: &mut &str,
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
+) -> Result<(Target, Slots), CommandError> {
     let target = match word(input) {
         "entity" => Target::Entity(Selector::read_entities(input, true).map_err(|_| INVALID)?),
         "block" => {
@@ -512,7 +515,7 @@ pub(super) fn target(input: &mut &str, origin: [f64; 3]) -> Result<(Target, Slot
 
 pub(super) fn parse(
     mut input: &str,
-    origin: [f64; 3],
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
     registry: &RegistrySnapshot,
 ) -> Result<Command, CommandError> {
     let mode = match word(&mut input) {

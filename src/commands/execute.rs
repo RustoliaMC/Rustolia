@@ -469,7 +469,7 @@ pub(super) fn parse<'a>(
         }
         if let Some(nested) = args.strip_prefix("run ") {
             let nested = nested.strip_prefix("minecraft:").unwrap_or(nested);
-            let parsed = commands.parse_bounded(nested, [0.; 3], registry, depth + 1)?;
+            let parsed = commands.parse_bounded(nested, [0.; 3].into(), registry, depth + 1)?;
             break Run::Command {
                 input: nested.to_owned(),
                 parsed: Box::new(parsed),

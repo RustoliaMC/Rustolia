@@ -1,6 +1,6 @@
 //! EffectCommands accepts registered holders. Dispatch decides which living
 //! targets can receive the effect and whether adding or removing it succeeded.
-use super::{Command, CommandError, RegistrySnapshot, UNKNOWN, block, spawnpoint};
+use super::{Command, CommandError, RegistrySnapshot, UNKNOWN, block, execute};
 
 pub(super) const REGISTRY: &str = "minecraft:mob_effect";
 pub(super) const MAX_SECONDS: i32 = 1_000_000;
@@ -62,13 +62,16 @@ pub(super) fn amplifier(raw: &str) -> Result<u8, CommandError> {
 }
 
 pub(super) fn parse(args: &str, registry: &RegistrySnapshot) -> Result<Command, CommandError> {
-    let mut fields = args.split(' ');
-    let op = fields.next().ok_or(UNKNOWN)?;
-    let target = match fields.next() {
-        Some(target) if spawnpoint::target_name(target) => target,
-        None if op == "clear" => "@s",
-        _ => return Err(UNKNOWN),
+    if args.ends_with(' ') {
+        return Err(UNKNOWN);
+    }
+    let (op, args) = args.split_once(' ').unwrap_or((args, ""));
+    let (target, tail) = if args.is_empty() && op == "clear" {
+        ("@s", "")
+    } else {
+        execute::target_prefix(args, true)?
     };
+    let mut fields = tail.split_terminator(' ');
     let effect = fields.next().map(|raw| id(raw, registry)).transpose()?;
     let action = match op {
         "clear" => EffectAction::Clear(effect),

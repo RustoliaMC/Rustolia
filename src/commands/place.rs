@@ -40,7 +40,10 @@ impl PlaceKind {
 }
 
 impl Place<BlockPosition> {
-    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<Place, CommandError> {
+    pub(crate) fn resolve(
+        self,
+        origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
+    ) -> Result<Place, CommandError> {
         Ok(Place {
             pos: self.pos.resolve(origin)?,
             id: self.id,

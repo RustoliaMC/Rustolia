@@ -30,7 +30,10 @@ impl CloneBlocks {
 }
 
 impl CloneBlocks<BlockPosition> {
-    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<CloneBlocks, CommandError> {
+    pub(crate) fn resolve(
+        self,
+        origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
+    ) -> Result<CloneBlocks, CommandError> {
         Ok(CloneBlocks {
             source: self.source,
             begin: self.begin.resolve(origin)?,

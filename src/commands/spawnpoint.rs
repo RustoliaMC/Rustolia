@@ -1,6 +1,6 @@
 //! SetSpawnCommand and SetWorldSpawnCommand resolve position and rotation
 //! against the command source, including when selecting another player.
-use super::{COORDINATES, Command, CommandError, coordinates, give, numeric};
+use super::{COORDINATES, Command, CommandError, fill::BlockPosition, give, numeric};
 
 const ROTATION: CommandError = CommandError("Expected yaw and pitch");
 
@@ -57,7 +57,10 @@ pub(super) fn target_name(target: &str) -> bool {
     target == "@a" || give::target_name(target)
 }
 
-pub(super) fn parse(args: &str, origin: [f64; 3]) -> Result<Command, CommandError> {
+pub(super) fn parse(
+    args: &str,
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
+) -> Result<Command, CommandError> {
     let (target, location) = personal(args)?;
     let (pos, rotation) = location.resolve(origin)?;
     Ok(Command::SpawnPoint {
@@ -68,12 +71,12 @@ pub(super) fn parse(args: &str, origin: [f64; 3]) -> Result<Command, CommandErro
 }
 
 pub(super) fn personal(args: &str) -> Result<(Option<String>, Location), CommandError> {
-    let (target, position) = args
-        .split_once(' ')
-        .map_or((args, None), |(name, pos)| (name, Some(pos)));
-    if !args.is_empty() && !target_name(target) {
-        return Err(CommandError("Expected a player name, @s or @a"));
-    }
+    let (target, tail) = if args.is_empty() {
+        ("", "")
+    } else {
+        super::PlayerSelector::prefix(args, true)?
+    };
+    let position = (!tail.is_empty()).then_some(tail);
     Ok((
         (!target.is_empty()).then(|| target.to_owned()),
         Location::parse(position)?,
@@ -82,7 +85,7 @@ pub(super) fn personal(args: &str) -> Result<(Option<String>, Location), Command
 
 pub(super) fn destination(
     position: Option<&str>,
-    origin: [f64; 3],
+    origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
 ) -> Result<([i32; 3], SpawnRotation), CommandError> {
     Location::parse(position)?.resolve(origin)
 }
@@ -92,7 +95,7 @@ pub(super) fn destination(
 /// resulting block position without an explicit spawn-bounds check.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Location {
-    position: Option<([f64; 3], [bool; 3])>,
+    position: Option<BlockPosition>,
     rotation: SpawnRotation,
 }
 impl Location {
@@ -103,38 +106,32 @@ impl Location {
                 rotation: SpawnRotation::default(),
             });
         };
-        let (point, angles) = coordinates(text, [0.; 3], true)?;
-        let mut parts = text.split(' ');
-        let relative = std::array::from_fn(|_| parts.next().is_some_and(|s| s.starts_with('~')));
+        let (point, angles) = BlockPosition::parse(text)?;
         let rotation = if angles.is_empty() {
             SpawnRotation::default()
         } else {
             SpawnRotation::parse(angles)?
         };
         Ok(Self {
-            position: Some((point, relative)),
+            position: Some(point),
             rotation,
         })
     }
 
     pub(crate) fn resolve(
         self,
-        origin: [f64; 3],
+        origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
     ) -> Result<([i32; 3], SpawnRotation), CommandError> {
-        let point = match self.position {
-            Some((values, relative)) => std::array::from_fn(|i| {
-                if relative[i] {
-                    origin[i] + values[i]
-                } else {
-                    values[i]
+        let pos = match &self.position {
+            Some(point) => point.clone().resolve(origin)?,
+            None => {
+                let point = origin.into().position;
+                if !point.iter().all(|v| v.is_finite()) {
+                    return Err(COORDINATES);
                 }
-            }),
-            None => origin,
+                point.map(|v| v.floor() as i32)
+            }
         };
-        if !point.iter().all(|v| v.is_finite()) {
-            return Err(COORDINATES);
-        }
-        let pos = point.map(|v| v.floor() as i32);
         // BlockPosArgument.getSpawnablePos only checks an explicit argument.
         if self.position.is_some()
             && (!(-30_000_000..30_000_000).contains(&pos[0])

@@ -1,6 +1,6 @@
 //! BossBarCommands accepts an identifier before lookup. The live dispatcher
 //! resolves saved bars and player targets only after parsing succeeds.
-use super::{CommandError, UNKNOWN, spawnpoint, stopwatch_id, team};
+use super::{CommandError, PlayerSelector, UNKNOWN, stopwatch_id, team};
 use crate::nbt::Tag;
 use crate::protocol::boss::{Color, Overlay};
 
@@ -52,7 +52,9 @@ fn option(args: &str) -> Result<BossBarOption, CommandError> {
             .ok_or(UNKNOWN),
         "style" => Overlay::from_name(value).map(Style).ok_or(UNKNOWN),
         "visible" => value.parse().map(Visible).map_err(|_| UNKNOWN),
-        "players" if spawnpoint::target_name(value) => Ok(Players(Some(value.into()))),
+        "players" if PlayerSelector::prefix(value, true)?.1.is_empty() => {
+            Ok(Players(Some(value.into())))
+        }
         "value" | "max" if !value.starts_with('+') => {
             let n: i32 = value.parse().map_err(|_| UNKNOWN)?;
             match name {

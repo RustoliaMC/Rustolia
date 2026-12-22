@@ -1,4 +1,4 @@
-use super::{Command, CommandError, UNKNOWN, give};
+use super::{Command, CommandError, PlayerSelector, UNKNOWN};
 
 pub(super) const ACTIONS: [&str; 3] = ["add", "set", "query"];
 pub(super) const UNITS: [&str; 2] = ["points", "levels"];
@@ -32,10 +32,7 @@ pub(super) fn amount(action: &str, text: &str) -> Option<ExperienceAction> {
 
 pub(super) fn parse(args: &str) -> Result<Command, CommandError> {
     let (action, args) = args.split_once(' ').ok_or(UNKNOWN)?;
-    let (target, rest) = args.split_once(' ').ok_or(UNKNOWN)?;
-    if !give::target_name(target) {
-        return Err(CommandError("Expected a player name or @s"));
-    }
+    let (target, rest) = PlayerSelector::prefix(args, action != "query")?;
     let (action, unit) = if action == "query" {
         (ExperienceAction::Query, rest)
     } else {

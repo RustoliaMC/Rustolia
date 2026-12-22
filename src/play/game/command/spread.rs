@@ -1,6 +1,6 @@
 //! Canvas plans a spread away from region ticks and schedules one command
 //! teleport on each selected entity. No player or region lock spans a search.
-use super::{Roster, Session, World, allowed, mailbox, team, time};
+use super::{Roster, Session, World, allowed, mailbox, targets, team, time};
 use crate::canvas_runtime::util::FasterRandomSource;
 use crate::chunk::ChunkData;
 use crate::commands::Spread;
@@ -13,7 +13,16 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use team::{Arg, Reply, failure};
 
-type Target = (usize, mpsc::SyncSender<mailbox::Request>);
+enum Recipient {
+    Player(mpsc::SyncSender<mailbox::Request>),
+    Entity(
+        Box<crate::play::world::WorldAccess>,
+        i32,
+        [u8; 16],
+        [f32; 2],
+    ),
+}
+type Target = (usize, Recipient);
 type Point = [f64; 2];
 
 fn roll_position(random: &mut FasterRandomSource, low: Point, high: Point) -> Point {
@@ -33,28 +42,33 @@ struct Plan {
     height: i32,
 }
 
-pub(super) fn player(session: &mut Session<'_>, request: Spread) -> io::Result<()> {
+pub(super) fn player(
+    session: &mut Session<'_>,
+    source: &super::execute::Source,
+    request: Spread,
+) -> io::Result<()> {
+    let Some(mounted) = session.worlds.and_then(|worlds| worlds.get(source.level)) else {
+        return session.command_reply(failure("Spread dimension is not mounted"));
+    };
+    let world = mounted.world.clone();
+    let selected = source.select(session, &request.target, false);
     let plan = match Plan::prepare(
-        session.world,
+        session.worlds,
+        &world,
         session.time,
         &session.slot.roster,
-        Some(session.slot.id),
+        selected,
         request,
     ) {
         Ok(plan) => plan,
         Err(reply) => return session.command_reply(reply),
     };
-    let Some(mounted) = session
-        .worlds
-        .and_then(|worlds| worlds.get(session.world.dimension()))
-    else {
-        return session.command_reply(failure("Spread dimension is not mounted"));
-    };
-    let world = mounted.world.clone();
     session.defer_lookup(move |active| plan.run(&world, active))
 }
 
 pub(in crate::play) fn console(
+    worlds: &crate::play::dimensions::Worlds,
+    origin: [f64; 3],
     world: &World,
     time: &time::Time,
     roster: &Roster,
@@ -64,7 +78,8 @@ pub(in crate::play) fn console(
         return Err(io::Error::other("cannot spread players on a tick owner"));
     }
     let deadline = Instant::now() + Duration::from_secs(60);
-    match Plan::prepare(world, time, roster, None, request) {
+    let selected = targets::console(worlds, world, roster, origin, &request.target, false);
+    match Plan::prepare(Some(worlds), world, time, roster, selected, request) {
         Ok(plan) => plan.run(world, &|| Instant::now() < deadline),
         Err(reply) => reply,
     }
@@ -73,13 +88,13 @@ pub(in crate::play) fn console(
 
 impl Plan {
     fn prepare(
+        worlds: Option<&crate::play::dimensions::Worlds>,
         world: &World,
         time: &time::Time,
         roster: &Roster,
-        sender: Option<i32>,
+        selected: Vec<targets::Target>,
         request: Spread,
     ) -> Result<Self, Reply> {
-        let selected = roster.command_targets(sender, &request.target);
         if selected.is_empty() {
             return Err(mailbox::missing_entity());
         }
@@ -107,7 +122,29 @@ impl Plan {
         let teams = time.teams();
         let mut by_team = HashMap::new();
         let mut targets = Vec::with_capacity(selected.len());
-        for (name, inbox) in selected {
+        for target in selected {
+            let Some(owner) = target.world(worlds, world) else {
+                continue;
+            };
+            let Some(rotation) = target.rotation(owner, roster) else {
+                continue;
+            };
+            let (name, recipient) = if let Some(name) = target.player {
+                let Some(inbox) = roster.command_target(&name) else {
+                    continue;
+                };
+                (name, Recipient::Player(inbox))
+            } else {
+                (
+                    crate::play::operators::format_uuid(target.actor.uuid),
+                    Recipient::Entity(
+                        Box::new(owner.access()),
+                        target.actor.id,
+                        target.actor.uuid,
+                        rotation,
+                    ),
+                )
+            };
             let group = if request.teams
                 && let Some(team) = teams.by_member(&name)
             {
@@ -115,7 +152,10 @@ impl Plan {
             } else {
                 next()
             };
-            targets.push((group, inbox));
+            targets.push((group, recipient));
+        }
+        if targets.is_empty() {
+            return Err(mailbox::missing_entity());
         }
         Ok(Self {
             request,
@@ -239,14 +279,32 @@ impl Plan {
         let until = Instant::now() + Duration::from_secs(5);
         let mut total = 0.;
         let mut sent = 0;
-        for (group, inbox) in &self.targets {
+        for (group, recipient) in &self.targets {
             let pos = landings[*group];
-            let command = mailbox::Request::Spread {
-                level: world.dimension(),
-                pos,
-                until,
+            let queued = match recipient {
+                Recipient::Player(inbox) => inbox
+                    .try_send(mailbox::Request::Spread {
+                        level: world.dimension(),
+                        pos,
+                        until,
+                    })
+                    .is_ok(),
+                Recipient::Entity(access, id, uuid, rotation) => {
+                    inside(world, pos)
+                        && access.plugin_entity_teleport_async(
+                            *id,
+                            *uuid,
+                            world.dimension(),
+                            crate::auxiliary::EntityPose {
+                                pos,
+                                rotation: *rotation,
+                                ..Default::default()
+                            },
+                            |_| {},
+                        )
+                }
             };
-            if inbox.try_send(command).is_ok() {
+            if queued {
                 total += nearest[*group];
                 sent += 1;
             }

@@ -11,7 +11,10 @@ pub struct FillBiome<P = [i32; 3]> {
 }
 
 impl FillBiome<BlockPosition> {
-    pub(crate) fn resolve(self, origin: [f64; 3]) -> Result<FillBiome, CommandError> {
+    pub(crate) fn resolve(
+        self,
+        origin: impl Into<crate::command_args::coordinates::CoordinateSource> + Copy,
+    ) -> Result<FillBiome, CommandError> {
         Ok(FillBiome {
             from: self.from.resolve(origin)?,
             to: self.to.resolve(origin)?,

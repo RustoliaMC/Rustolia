@@ -1,5 +1,5 @@
 //! Syntax only. The mounted advancement tree resolves ids and criteria.
-use super::{Command, CommandError, UNKNOWN, spawnpoint, stopwatch_id};
+use super::{Command, CommandError, PlayerSelector, UNKNOWN, stopwatch_id};
 
 pub(super) const MODES: [&str; 5] = ["only", "from", "until", "through", "everything"];
 
@@ -19,10 +19,7 @@ pub(super) fn parse(args: &str) -> Result<Command, CommandError> {
         "revoke" => false,
         _ => return Err(UNKNOWN),
     };
-    let (target, rest) = rest.split_once(' ').ok_or(UNKNOWN)?;
-    if !spawnpoint::target_name(target) {
-        return Err(UNKNOWN);
-    }
+    let (target, rest) = PlayerSelector::prefix(rest, true)?;
     let scope = if rest == "everything" {
         AdvancementScope::Everything
     } else {
