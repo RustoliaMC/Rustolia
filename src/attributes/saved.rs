@@ -166,7 +166,7 @@ impl Attributes {
                 Entry::decode(key, tag).ok_or_else(|| invalid("Invalid attribute entry"))?;
             entries.push(entry);
         }
-        Ok(Self((!entries.is_empty()).then(|| Arc::new(entries))))
+        Ok(Self((!entries.is_empty()).then(|| Arc::new(entries)), None))
     }
 
     pub(crate) fn save(&self, root: &mut Compound) {

@@ -147,7 +147,11 @@ struct Entry {
 }
 
 #[derive(Debug, Default, Clone)]
-pub(crate) struct Attributes(Option<Arc<Vec<Entry>>>);
+pub(crate) struct Attributes(
+    Option<Arc<Vec<Entry>>>,
+    // Equipment is never serialized with the permanent entries.
+    Option<Arc<Vec<(Key, Vec<Modifier>)>>>,
+);
 
 pub(crate) struct Native {
     pub base: f64,
@@ -228,7 +232,7 @@ impl Native {
 
 impl Attributes {
     pub fn empty(&self) -> bool {
-        self.0.is_none()
+        self.0.is_none() && self.1.is_none()
     }
     pub(crate) fn scale(&self) -> f32 {
         if !self.has(Key::Scale) {
@@ -240,12 +244,18 @@ impl Attributes {
         self.0.as_ref()?.iter().find(|v| v.key == key)
     }
     pub fn has(&self, key: Key) -> bool {
-        self.entry(key).is_some()
+        self.entry(key).is_some() || self.enchanted(key).is_some()
     }
     pub(crate) fn keys(&self) -> impl Iterator<Item = Key> + '_ {
         self.0
             .iter()
             .flat_map(|entries| entries.iter().map(|e| e.key))
+            .chain(
+                self.1
+                    .iter()
+                    .flat_map(|entries| entries.iter().map(|e| e.0))
+                    .filter(|&key| self.entry(key).is_none()),
+            )
     }
     pub fn base(&self, key: Key, default: f64) -> f64 {
         self.entry(key).map_or(default, |e| e.base)
@@ -274,7 +284,7 @@ impl Attributes {
         true
     }
     pub fn remove(&mut self, key: Key, id: &str) -> bool {
-        if !self.has(key) {
+        if self.entry(key).is_none() {
             return false;
         }
         let entry = self.edit(key, 0.);
@@ -283,21 +293,34 @@ impl Attributes {
         before != entry.modifiers.len()
     }
 
-    fn modifiers<'a>(
+    pub(crate) fn modifiers<'a>(
         &'a self,
         key: Key,
         native: &'a Native,
     ) -> impl Iterator<Item = (&'a str, f64, u8)> + Clone {
         let permanent = self.entry(key).map_or(&[][..], |e| e.modifiers.as_slice());
+        let enchanted = self.enchanted(key);
         permanent
             .iter()
+            .chain(
+                enchanted
+                    .into_iter()
+                    .flatten()
+                    .filter(move |m| !permanent.iter().any(|p| p.id == m.id)),
+            )
             .map(|m| (m.id.as_str(), m.amount, m.op))
             .chain(
                 native
                     .transient
                     .iter()
                     .map(|&(id, n, op)| -> (&'a str, f64, u8) { (id, n, op) })
-                    .filter(move |(id, _, _)| !permanent.iter().any(|m| m.id == *id)),
+                    .filter(move |(id, _, _)| {
+                        !permanent.iter().any(|m| m.id == *id)
+                            && !enchanted.is_some_and(|mods| {
+                                id.starts_with("minecraft:enchantment.")
+                                    || mods.iter().any(|m| m.id == *id)
+                            })
+                    }),
             )
     }
     pub fn names(&self, key: Key, native: &Native) -> Vec<String> {

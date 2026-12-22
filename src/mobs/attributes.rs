@@ -440,68 +440,10 @@ impl crate::attributes::Attributes {
         key: Key,
         native: &Native,
     ) -> (f64, f64, Vec<(String, f64, u8)>) {
-        use crate::nbt::{Compound, Tag};
-        let mut modifiers = Vec::new();
-        if self.has(key) {
-            // Read the operation from the packed entry as well as its amount.
-            let mut data = Compound::new();
-            self.save(&mut data);
-            if let Some(Tag::List(entries)) = data.get("attributes") {
-                for entry in entries {
-                    let Tag::Compound(entry) = entry else {
-                        continue;
-                    };
-                    if !matches!(entry.get("id"), Some(Tag::String(id)) if id.to_string_lossy() == key.id())
-                    {
-                        continue;
-                    }
-                    let Some(Tag::List(list)) = entry.get("modifiers") else {
-                        break;
-                    };
-                    for item in list {
-                        let Tag::Compound(item) = item else { continue };
-                        if let (
-                            Some(Tag::String(id)),
-                            Some(Tag::Double(bits)),
-                            Some(Tag::String(op)),
-                        ) = (item.get("id"), item.get("amount"), item.get("operation"))
-                            && let Some(index) = crate::attributes::OPERATIONS
-                                .iter()
-                                .position(|&s| s == op.to_string_lossy())
-                        {
-                            modifiers.push((
-                                id.to_string_lossy(),
-                                f64::from_bits(*bits),
-                                index as u8,
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        // Vanilla equipment modifiers are additive. Permanent modifiers
-        // with the same identifier already shadow the native entry.
-        for id in self.names(key, native) {
-            if modifiers.iter().any(|(name, _, _)| *name == id) {
-                continue;
-            }
-            let op = match id.as_str() {
-                "minecraft:baby" | "minecraft:suffocating" => 1,
-                "minecraft:sprinting"
-                | "minecraft:effect.speed"
-                | "minecraft:effect.slowness"
-                | "minecraft:effect.haste"
-                | "minecraft:effect.mining_fatigue"
-                | "minecraft:effect.waypoint_transmit_range_hide"
-                | "minecraft:waypoint_transmit_range_crouch"
-                | "minecraft:enchantment.aqua_affinity/head" => 2,
-                name if name.starts_with("minecraft:enchantment.fire_protection/") => 1,
-                _ => 0,
-            };
-            if let Some(amount) = self.amount(key, native, &id) {
-                modifiers.push((id, amount, op));
-            }
-        }
+        let modifiers = self
+            .modifiers(key, native)
+            .map(|(id, amount, op)| (id.to_owned(), amount, op))
+            .collect();
         (
             self.base(key, native.base),
             self.value(key, native),

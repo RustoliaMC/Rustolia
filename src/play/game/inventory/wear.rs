@@ -124,18 +124,16 @@ impl Player {
         session: &mut Session<'_>,
         armor: &Armor,
         cause: &str,
-        amount: f32,
+        outcome: crate::armor::DamageOutcome,
     ) -> io::Result<ArmorHit> {
         let registry = session.registry;
         let mut broken = Vec::new();
         let mut events = self.wear_events(session);
-        let result = armor.hurt_with_wear(
+        let result = armor.apply_wear(
             &mut self.inventory,
             registry,
             cause,
-            amount,
-            &mut self.life.effects,
-            &self.attributes,
+            outcome,
             |inventory, wear| {
                 let slot = wear.slot;
                 let prior = inventory[slot].as_ref().map(|stack| stack.id.clone());

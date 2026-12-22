@@ -11,7 +11,7 @@ use crate::random::RandomSource;
 use crate::registry::RegistrySnapshot;
 use std::io;
 
-pub(super) fn equipment(selected: usize) -> impl Iterator<Item = (EquipmentSlot, usize)> {
+fn slots(selected: usize) -> [(EquipmentSlot, usize); 6] {
     [
         (EquipmentSlot::Mainhand, selected),
         (EquipmentSlot::Offhand, 40),
@@ -20,8 +20,12 @@ pub(super) fn equipment(selected: usize) -> impl Iterator<Item = (EquipmentSlot,
         (EquipmentSlot::Chest, 38),
         (EquipmentSlot::Head, 39),
     ]
-    .into_iter()
-    .filter(move |&(slot, _)| slot != EquipmentSlot::Mainhand || selected < 9)
+}
+
+pub(super) fn equipment(selected: usize) -> impl Iterator<Item = (EquipmentSlot, usize)> {
+    slots(selected)
+        .into_iter()
+        .filter(move |&(slot, _)| slot != EquipmentSlot::Mainhand || selected < 9)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +52,20 @@ fn squared(level: u8) -> f64 {
 }
 
 impl Passives {
+    /// Cache only active levels. Durability, counts and stored books cannot
+    /// change equipment attribute modifiers.
+    pub(crate) fn equipped_levels(
+        inventory: &Inventory,
+        selected: usize,
+    ) -> [Option<&crate::nbt::Tag>; 6] {
+        slots(selected).map(|(slot, index)| {
+            if slot == EquipmentSlot::Mainhand && index >= 9 {
+                return None;
+            }
+            inventory[index].as_ref()?.components().get(super::ACTIVE)
+        })
+    }
+
     /// Visit the attribute modifiers for equipped stacks, including
     /// datapack attributes and modifiers on the offhand.
     pub fn for_each_modifier(

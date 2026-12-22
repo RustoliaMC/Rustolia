@@ -201,43 +201,54 @@ impl Contact {
     }
 }
 
-// Block.fallOn reduces distance first for bouncy beds. Hay and honey
-// instead scale the damage after subtracting SAFE_FALL_DISTANCE.
-fn block_landing(mut distance: f64, block: Option<&BlockState>) -> Landing {
-    let mut cause = "minecraft:fall";
-    let modifier = match block.map(|state| state.name.as_str()) {
-        Some("minecraft:slime_block" | "minecraft:powder_snow") => 0.,
-        Some("minecraft:hay_block" | "minecraft:honey_block") => 0.2f32,
-        Some(name)
-            if name == "minecraft:shelf_mushroom"
-                || name.ends_with("_bed") && name != "minecraft:straw_bed" =>
-        {
-            distance *= 0.5;
-            1.
+impl BlockState {
+    fn reduces_fall_distance(&self) -> bool {
+        self.name == "minecraft:shelf_mushroom" || crate::chunk::Bed::is_bed(&self.name)
+    }
+
+    pub(crate) fn bounce_restitution(&self) -> f64 {
+        match self.name.as_str() {
+            "minecraft:slime_block" => 1.,
+            _ if self.reduces_fall_distance() => 0.75,
+            _ => 0.,
         }
-        Some("minecraft:pointed_dripstone")
-            if block.is_some_and(|s| {
-                s.pairs().any(|p| p == ("vertical_direction", "up"))
-                    && s.pairs().any(|p| p == ("thickness", "tip"))
-            }) =>
-        {
-            cause = "minecraft:stalagmite";
-            distance += 2.5;
-            2.
+    }
+
+    // Block.fallOn reduces distance first for bouncy beds. Hay and honey
+    // instead scale the damage after subtracting SAFE_FALL_DISTANCE.
+    pub(crate) fn landing(mut distance: f64, block: Option<&BlockState>) -> Landing {
+        let mut cause = "minecraft:fall";
+        let modifier = match block.map(|state| state.name.as_str()) {
+            Some("minecraft:slime_block" | "minecraft:powder_snow") => 0.,
+            Some("minecraft:hay_block" | "minecraft:honey_block") => 0.2f32,
+            Some(_) if block.is_some_and(Self::reduces_fall_distance) => {
+                distance *= 0.5;
+                1.
+            }
+            Some("minecraft:pointed_dripstone")
+                if block.is_some_and(|s| {
+                    s.pairs().any(|p| p == ("vertical_direction", "up"))
+                        && s.pairs().any(|p| p == ("thickness", "tip"))
+                }) =>
+            {
+                cause = "minecraft:stalagmite";
+                distance += 2.5;
+                2.
+            }
+            _ => 1.,
+        };
+        Landing {
+            distance,
+            modifier,
+            cause,
         }
-        _ => 1.,
-    };
-    Landing {
-        distance,
-        modifier,
-        cause,
     }
 }
 
 impl super::Seat {
     pub(crate) fn land_on(&self, distance: f64, support: Option<&BlockState>) {
         // Leave the safe distance and attribute multiplier to the passenger.
-        *self.landing.lock().unwrap() = Some(block_landing(distance, support));
+        *self.landing.lock().unwrap() = Some(BlockState::landing(distance, support));
     }
 }
 
@@ -277,7 +288,7 @@ impl Mob {
                     | Kind::IronGolem
             )
         {
-            let landing = block_landing(distance, support);
+            let landing = BlockState::landing(distance, support);
             let multiplier = self
                 .custom_value(crate::attributes::Key::FallDamage)
                 .unwrap_or(1.);
@@ -685,13 +696,13 @@ impl Mob {
 
 #[test]
 fn mob_jump_boost_safe_distance_applies_before_landing_multiplier() {
-    assert_eq!(block_landing(7., None).damage(5.), 2.);
+    assert_eq!(BlockState::landing(7., None).damage(5.), 2.);
     let hay = BlockState {
         name: "minecraft:hay_block".into(),
         properties: vec![],
     };
-    assert_eq!(block_landing(8., Some(&hay)).damage(5.), 0.);
-    assert_eq!(block_landing(10., Some(&hay)).damage(5.), 1.);
+    assert_eq!(BlockState::landing(8., Some(&hay)).damage(5.), 0.);
+    assert_eq!(BlockState::landing(10., Some(&hay)).damage(5.), 1.);
 }
 
 #[test]
@@ -845,6 +856,6 @@ fn mob_travel_slides_against_honey_after_drag_and_clears_the_fall() -> io::Resul
     assert!((mob.pose.motion[2] - before[2] * 0.125).abs() < 1e-8);
     assert_eq!(mob.fall_distance, 0.);
     let state = registry.block_state(honey).unwrap();
-    assert_eq!(block_landing(13., Some(state)).damage(3.), 2.);
+    assert_eq!(BlockState::landing(13., Some(state)).damage(3.), 2.);
     Ok(())
 }

@@ -1095,6 +1095,7 @@ impl Player {
                 self.poll_commands(session)?;
             }
         }
+        self.refresh_enchantments(session)?;
         // Capture the animation before an interaction can consume or replace the stack.
         if matches!(packet.id, 26 | 66 | 67)
             || (packet.id == 41 && packet.payload.first() == Some(&6))
@@ -1671,6 +1672,7 @@ fn run_session(
         session.appearance = info.into();
         session.filter_text = info.filter_text;
     }
+    player.refresh_enchantments(&session)?;
     enter(&mut session, &player, profile)?;
     if player.dead() {
         // Joining while dead still restores active effects. Their removal

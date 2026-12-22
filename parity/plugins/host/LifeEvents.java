@@ -32,9 +32,7 @@ import org.bukkit.event.player.PlayerItemDamageEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import static org.mockito.Mockito.*;
 
-/** Run the actual Canvas factories against a detached handle. The launcher
- * has no native armor or status effects enabled. A cooldown reduction is
- * recalculated when a listener changes base damage. */
+/** Run Canvas factories against the detached player using the live Rust hit snapshot. */
 final class LifeEvents {
     @SuppressWarnings("removal")
     static void attach(CraftPlayer player) {
@@ -175,10 +173,11 @@ final class LifeEvents {
         int id = input.readInt();
         int attack = input.readUnsignedByte();
         float blocked = input.readFloat();
+        var hitModifiers = Mitigation.read(input);
         if (attack == 11) {
             if (id != -6 || !Float.isFinite(blocked) || blocked > 0) return "cancel";
             var source = CommandDamage.read(host, player, input, null);
-            return source == null ? "cancel" : apply(player, source, amount, prior, blocked);
+            return source == null ? "cancel" : apply(player, source, amount, prior, blocked, hitModifiers);
         }
         if (attack == 4 && input.readableBytes() < 16) return "cancel";
         var uuid = attack == 4 ? input.readUUID() : null;
@@ -205,7 +204,7 @@ final class LifeEvents {
             if (hit == null) return "cancel";
             MobSnapshot.current.set((org.bukkit.entity.Mob) hit.getDirectEntity().getBukkitEntity());
             try {
-                return apply(player, hit, amount, prior, blocked);
+                return apply(player, hit, amount, prior, blocked, hitModifiers);
             } finally {
                 MobSnapshot.current.remove();
             }
@@ -214,7 +213,7 @@ final class LifeEvents {
             if (fangs == null || id != -1 || !FangEvents.matches(fangs, cause)) return "cancel";
             FangEvents.enter(fangs);
             try {
-                return apply(player, fangs, amount, prior, blocked);
+                return apply(player, fangs, amount, prior, blocked, hitModifiers);
             } finally {
                 FangEvents.exit();
             }
@@ -223,7 +222,7 @@ final class LifeEvents {
             if (wind == null || id != -1 || !cause.equals("wind_charge")) return "cancel";
             LaunchEvents.current.set((org.bukkit.entity.AbstractWindCharge) wind.getDirectEntity().getBukkitEntity());
             try {
-                return apply(player, wind, amount, prior, blocked);
+                return apply(player, wind, amount, prior, blocked, hitModifiers);
             } finally {
                 LaunchEvents.current.remove();
             }
@@ -233,7 +232,7 @@ final class LifeEvents {
                 instanceof org.bukkit.entity.Trident ? "trident" : "arrow")) return "cancel";
             ArrowEvents.current.set((org.bukkit.craftbukkit.entity.CraftAbstractArrow) arrow.getDirectEntity().getBukkitEntity());
             try {
-                return apply(player, arrow, amount, prior, blocked);
+                return apply(player, arrow, amount, prior, blocked, hitModifiers);
             } finally {
                 ArrowEvents.current.remove();
             }
@@ -242,7 +241,7 @@ final class LifeEvents {
             if (lightning == null || id != -1 || !cause.equals("lightning_bolt")) return "cancel";
             LightningEvents.current.set(lightning);
             try {
-                return apply(player, source(cause).eventEntityDamager(lightning.getHandle()), amount, prior, blocked);
+                return apply(player, source(cause).eventEntityDamager(lightning.getHandle()), amount, prior, blocked, hitModifiers);
             } finally {
                 LightningEvents.current.remove();
             }
@@ -256,7 +255,7 @@ final class LifeEvents {
             else if (actor instanceof org.bukkit.entity.Wither boss) MobSnapshot.current.set(boss);
             else return "cancel";
             try {
-                return apply(player, fireball, amount, prior, blocked);
+                return apply(player, fireball, amount, prior, blocked, hitModifiers);
             } finally {
                 FireballEvents.current.remove();
                 if (actor instanceof org.bukkit.entity.Wither) MobSnapshot.current.remove();
@@ -266,7 +265,7 @@ final class LifeEvents {
             if (fireworks == null || !cause.equals("fireworks")) return "cancel";
             RocketEvents.current.set((org.bukkit.entity.Firework) fireworks.getDirectEntity().getBukkitEntity());
             try {
-                return apply(player, fireworks, amount, prior, blocked);
+                return apply(player, fireworks, amount, prior, blocked, hitModifiers);
             } finally {
                 RocketEvents.current.remove();
             }
@@ -276,7 +275,7 @@ final class LifeEvents {
                 if (explosion == null || !cause.equals("explosion") && !cause.equals("player_explosion")) return "cancel";
                 TntEvents.current.set(explosion.getDirectEntity().getBukkitEntity());
                 try {
-                    return apply(player, explosion, amount, prior, blocked);
+                    return apply(player, explosion, amount, prior, blocked, hitModifiers);
                 } finally {
                     TntEvents.current.remove();
                 }
@@ -285,7 +284,7 @@ final class LifeEvents {
             if (id == -2) {
                 MobSnapshot.current.set((org.bukkit.entity.Creeper) explosion.getDirectEntity().getBukkitEntity());
                 try {
-                    return apply(player, explosion, amount, prior, blocked);
+                    return apply(player, explosion, amount, prior, blocked, hitModifiers);
                 } finally {
                     MobSnapshot.current.remove();
                 }
@@ -293,7 +292,7 @@ final class LifeEvents {
             CrystalEvents.current.set((org.bukkit.craftbukkit.entity.CraftEnderCrystal)
                 explosion.getDirectEntity().getBukkitEntity());
             try {
-                return apply(player, explosion, amount, prior, blocked);
+                return apply(player, explosion, amount, prior, blocked, hitModifiers);
             } finally {
                 CrystalEvents.current.remove();
             }
@@ -302,14 +301,14 @@ final class LifeEvents {
             if (falling == null || id != -1 || !cause.equals("falling_stalactite")) return "cancel";
             FallingEvents.current.set((org.bukkit.entity.FallingBlock) falling.getEntity().getBukkitEntity());
             try {
-                return apply(player, falling, amount, prior, blocked);
+                return apply(player, falling, amount, prior, blocked, hitModifiers);
             } finally {
                 FallingEvents.current.remove();
             }
         }
         if (attack == 8 || cause.equals("bad_respawn_point")) {
             if (anchor == null || id != -1 || !cause.equals("bad_respawn_point") || !host.ownsEntity(player)) return "cancel";
-            return apply(player, anchor, amount, prior, blocked);
+            return apply(player, anchor, amount, prior, blocked, hitModifiers);
         }
         if (uuid != null) {
             if (!cause.equals("ender_pearl") || id <= 0 || id == player.getEntityId()
@@ -317,7 +316,7 @@ final class LifeEvents {
             var projectile = pearl(player, id, uuid);
             LaunchEvents.current.set(projectile);
             try {
-                return apply(player, source(cause).eventEntityDamager(projectile.getHandle()), amount, prior, blocked);
+                return apply(player, source(cause).eventEntityDamager(projectile.getHandle()), amount, prior, blocked, hitModifiers);
             } finally {
                 LaunchEvents.current.remove();
             }
@@ -329,30 +328,73 @@ final class LifeEvents {
         var source = source(cause, attacker);
         if (attack == 1) source = source.critical();
         if (attack == 2) source = source.knownCause(DamageCause.ENTITY_SWEEP_ATTACK);
-        return apply(player, source, amount, prior, blocked);
+        return apply(player, source, amount, prior, blocked, hitModifiers);
     }
 
-    private static String apply(CraftPlayer player, DamageSource source, float amount, float prior, float blocked) {
-        Function<Double, Double> zero = ignored -> 0.0;
+    // The signed deltas come from Rust. The remaining fields let Bukkit
+    // recalculate each stage when setDamage(double) changes the base.
+    record Mitigation(float hat, float armor, float resistance, float magic, float absorption,
+            float blockFraction, float points, float toughness, float breach, float resistanceLevel,
+            float magicFactor, float hearts, boolean helmet) {
+        static Mitigation read(RegistryFriendlyByteBuf input) {
+            return new Mitigation(input.readFloat(), input.readFloat(), input.readFloat(),
+                input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(),
+                input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat(),
+                input.readFloat(), input.readBoolean());
+        }
+
+        double magicDelta(double value) {
+            return (float) value * magicFactor - value;
+        }
+
+        double absorptionDelta(double value) {
+            return -Math.clamp(value, 0.0, (double) hearts);
+        }
+
+        double armorDelta(double value) {
+            float incoming = (float) value;
+            float effective = Math.clamp(points - incoming / (2F + toughness / 4F), points * 0.2F, 20F);
+            float physical = incoming * (1F - effective / 25F);
+            if (breach > 0) {
+                physical = incoming - (incoming - physical) * Math.clamp(1F - 0.15F * breach, 0F, 1F);
+            }
+            return physical - value;
+        }
+
+        double resistanceDelta(double value) {
+            return resistanceLevel == 0 ? 0 : Math.max((float) value * (25F - resistanceLevel * 5F) / 25F, 0F) - value;
+        }
+    }
+
+    private static String apply(CraftPlayer player, DamageSource source, float amount, float prior,
+            float blocked, Mitigation hit) {
         Function<Double, Double> reduction = value ->
             prior == 0 || value.floatValue() < prior ? 0.0 : (double) -prior;
-        // Canvas SwordItem halves the post-immunity amount, a plain shield
-        // blocks it all. Apply the same factor after a listener edits BASE.
-        float scale = blocked == -(amount - prior) * 0.5F ? 0.5F : 1.0F;
-        Function<Double, Double> block = value ->
-            blocked < 0 && value.floatValue() > 0 ? (double) (-value.floatValue() * scale) : 0.0;
         var event = CraftEventFactory.handleLivingEntityDamageEvent(player.getHandle(), source, amount,
-            0, 0, blocked, 0, 0, 0, 0, zero, zero, block, zero, zero, zero, zero, (values, functions) -> {
+            0, hit.hat, blocked, hit.armor, hit.resistance, hit.magic, hit.absorption,
+            ignored -> 0.0,
+            value -> hit.helmet ? -value * 0.25 : 0.0,
+            value -> (double) (-Math.max(value.floatValue(), 0F) * hit.blockFraction),
+            hit::armorDelta, hit::resistanceDelta, hit::magicDelta, hit::absorptionDelta,
+            (values, functions) -> {
                 values.put(DamageModifier.INVULNERABILITY_REDUCTION, reduction.apply((double) amount));
                 functions.put(DamageModifier.INVULNERABILITY_REDUCTION, reduction);
             });
+        return damageReply(event);
+    }
+
+    static String damageReply(EntityDamageEvent event) {
         if (event.isCancelled()) return "cancel";
         float base = (float) event.getDamage(DamageModifier.BASE);
         float blocking = (float) event.getDamage(DamageModifier.BLOCKING);
-        base += blocking;
-        base += (float) event.getDamage(DamageModifier.FREEZING);
-        base += (float) event.getDamage(DamageModifier.HARD_HAT);
-        return "damage " + base + " " + (float) event.getFinalDamage() + " " + blocking;
+        float freezing = (float) event.getDamage(DamageModifier.FREEZING);
+        float hat = (float) event.getDamage(DamageModifier.HARD_HAT);
+        float last = base + blocking + freezing + hat;
+        float helmetWear = base + (float) event.getDamage(DamageModifier.INVULNERABILITY_REDUCTION)
+            + blocking + freezing;
+        float absorbed = (float) -event.getDamage(DamageModifier.ABSORPTION);
+        return "damage " + last + " " + Math.max(0F, (float) event.getFinalDamage()) + " " + blocking
+            + " " + Math.max(0F, absorbed) + " " + Math.max(0F, helmetWear) + " " + Math.max(0F, helmetWear + hat);
     }
 
     static String dispatch(LiveHost host, CraftPlayer player,

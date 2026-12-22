@@ -1,8 +1,6 @@
 use super::*;
 use crate::effects::{ActiveEffects, Kind};
-use crate::living_combat::{
-    damage_after_armor_absorb, damage_after_magic_absorb, knockback_after_resistance,
-};
+use crate::living_combat::knockback_after_resistance;
 use crate::player_data::{Exposure, FoodChange, Vitals};
 
 mod anchor;
@@ -222,6 +220,8 @@ pub(super) struct Life {
     pub metadata: roster::Metadata,
     pub armor: crate::armor::ArmorStats,
     pub passives: crate::enchantments::Passives,
+    pub(super) definitions: Option<crate::enchantment_system::EnchantmentRegistry>,
+    pub(super) equipped_levels: [Option<crate::nbt::Tag>; 6],
 }
 
 /// Entity.handlePortal decrements after collecting inside-block contacts
@@ -233,6 +233,27 @@ pub(super) fn process_portal_cooldown(cooldown: &mut i32) {
 }
 
 impl Player {
+    pub(super) fn refresh_enchantments(&mut self, session: &Session<'_>) -> io::Result<()> {
+        let levels = crate::enchantments::Passives::equipped_levels(&self.inventory, self.selected);
+        if levels == self.life.equipped_levels.each_ref().map(Option::as_ref) {
+            return Ok(());
+        }
+        if self.life.definitions.is_none() {
+            self.life.definitions = Some(session.registry.enchantment_definitions()?);
+        }
+        self.attributes.equip_enchantments(
+            &self.inventory,
+            self.selected,
+            self.life.definitions.as_ref().unwrap(),
+        )?;
+        self.life.equipped_levels = levels.map(|level| level.cloned());
+        self.attribute_packet = None;
+        self.attributes.cap_absorption(&mut self.life.effects);
+        self.life.state.health = self.life.state.health.min(self.max_health());
+        session.slot.remember_attributes(&self.attributes);
+        Ok(())
+    }
+
     pub(super) fn passives(&self) -> crate::enchantments::Passives {
         crate::enchantments::Passives::from_inventory(&self.inventory, self.selected)
     }
@@ -460,6 +481,7 @@ impl Player {
         session: &mut Session<'_>,
         settings: &PlaySettings,
     ) -> io::Result<()> {
+        self.refresh_enchantments(session)?;
         self.apply_plugin_living(session)?;
         self.tick_plugin_combat(session)?;
         self.block_lifts(session)?;
@@ -623,6 +645,7 @@ impl Player {
                 stats,
             )?;
         }
+        self.refresh_enchantments(session)?;
         let effects = self.passives();
         if self.life.passives != effects {
             self.attribute_packet = None;
@@ -705,6 +728,7 @@ impl Player {
             self.life.state.fall_distance = 0.;
             return Ok(());
         }
+        self.refresh_enchantments(session)?;
         let pose = self.pose;
         let contact = hazards::Contact::at(session, self, false)?;
         self.life
@@ -723,26 +747,45 @@ impl Player {
         Ok(())
     }
 
-    fn landed_on_stalagmite(&self, session: &Session<'_>, old: Pose) -> bool {
-        let support = crate::play::world::farming::trample::support(
+    fn landing_support<'a>(
+        &self,
+        session: &Session<'a>,
+        old: Pose,
+    ) -> Option<&'a crate::registry::BlockState> {
+        let block = |x, y, z| {
+            let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
+            session.registry.block_id(chunk.block(x, y, z)?)
+        };
+        let [x, y, z] = self.pose.pos;
+        let [x, y, z] = crate::play::world::farming::trample::support(
             session.registry,
             self.geometry().body(self.pose.pos),
             self.pose.pos,
             old.pos,
-            &|x, y, z| {
-                let chunk = session.view.chunk(ChunkPos::new(x >> 4, z >> 4))?;
-                session.registry.block_id(chunk.block(x, y, z)?)
-            },
-        );
-        support
-            .and_then(|pos| session.view.block(pos))
-            .is_some_and(|state| {
-                *state.name() == "minecraft:pointed_dripstone"
-                    && state
-                        .property("vertical_direction")
-                        .is_some_and(|v| *v == "up")
-                    && state.property("thickness").is_some_and(|v| *v == "tip")
-            })
+            &block,
+        )
+        .unwrap_or_else(|| [x, y - f64::from(0.2_f32), z].map(|v| v.floor() as i32));
+        session.registry.block_state(block(x, y, z)?)
+    }
+
+    fn rebound(&self, dy: f64, restitution: f64) -> Option<f64> {
+        use crate::attributes::Key;
+        if self.motion.shift || dy >= 0. || restitution <= 0. {
+            return None;
+        }
+        let mut gravity = self.command_value(Key::Gravity, 0.08);
+        if self.life.effects.level(Kind::SlowFalling) > 0 {
+            gravity = gravity.min(0.01);
+        }
+        // The final packet may cover only a fraction of the incoming motion.
+        let incoming = self.velocity[1].min(dy);
+        if -incoming <= gravity {
+            return None;
+        }
+        let portion = dy / incoming;
+        let drag = f64::from(self.attributes.friction(Key::Drag, 0.98));
+        let bounce = restitution.max(self.command_value(Key::Bounce, 0.));
+        Some((portion * gravity - incoming) * (1. + portion * (drag - 1.)) * bounce)
     }
 
     fn jump_from_ground(&mut self, session: &Session<'_>, old: Pose) {
@@ -788,8 +831,7 @@ impl Player {
         old: Pose,
         contact: &hazards::Contact,
     ) -> io::Result<()> {
-        let [x, y, z] = self.pose.pos;
-        let below = [x, y - f64::from(0.2_f32), z].map(|v| v.floor() as i32);
+        let y = self.pose.pos[1];
         let vulnerable = self.vulnerable();
         let dy = y - old.pos[1];
         if dy > 0. || contact.resets_fall() {
@@ -876,17 +918,21 @@ impl Player {
         // FarmlandBlock receives the complete descent, before jump boost
         // reduces damage. This includes the final movement packet.
         let distance = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
+        if !self.pose.grounded {
+            self.life.state.fall_distance = if self.life.effects.level(Kind::SlowFalling) > 0 {
+                0.
+            } else {
+                distance
+            };
+            return Ok(());
+        }
+        self.life.state.fall_distance = 0.;
+        if distance <= 0. {
+            return Ok(());
+        }
+        let block = self.landing_support(session, old);
         let farmland = self.landing_farmland(session, old, distance);
-        let block = session
-            .view
-            .block(farmland.as_ref().map_or(below, |(pos, _)| *pos));
-        // PowderSnowBlock.fallOn plays only the entity sound, without calling
-        // causeFallDamage or playing the ordinary block impact sound.
-        if self.pose.grounded
-            && block
-                .as_ref()
-                .is_some_and(|s| *s.name() == "minecraft:powder_snow")
-        {
+        if block.is_some_and(|state| state.name == "minecraft:powder_snow") {
             if let Some(key) = powder_fall_sound(distance)
                 && let Some(id) = session.registry.id("minecraft:sound_event", key)
             {
@@ -899,35 +945,24 @@ impl Player {
                     Some(session.slot.id),
                 );
             }
-            self.life.state.fall_distance = 0.;
             return Ok(());
         }
-        let stalagmite =
-            self.pose.grounded && distance > 0. && self.landed_on_stalagmite(session, old);
-        let modifier = match block
-            .as_ref()
-            .map(|s| s.name().to_string_lossy())
-            .as_deref()
-        {
-            Some("minecraft:hay_block" | "minecraft:honey_block") => 0.2,
-            Some("minecraft:slime_block") if !self.motion.shift => 0.,
-            Some(id) if id.ends_with("_bed") => 0.5,
-            _ => 1.,
-        };
-        // SlimeBlock.updateEntityMovementAfterFallOn reverses the downward
-        // velocity unless the player is suppressing the bounce. Fall damage
-        // is already zero through the modifier above.
-        if self.pose.grounded
-            && !old.grounded
-            && dy < 0.
-            && !self.motion.shift
-            && block
-                .as_ref()
-                .is_some_and(|s| *s.name() == "minecraft:slime_block")
+        if !old.grounded
+            && let Some(state) = block
+            && let Some(up) = self.rebound(dy, state.bounce_restitution())
+            && !session
+                .registry
+                .tag_ids("minecraft:block", "minecraft:suppresses_bounce")?
+                .is_some_and(|ids| {
+                    session
+                        .registry
+                        .id("minecraft:block", &state.name)
+                        .is_some_and(|id| ids.contains(&id))
+                })
         {
             let velocity = [
                 self.pose.pos[0] - old.pos[0],
-                -dy,
+                up,
                 self.pose.pos[2] - old.pos[2],
             ];
             self.set_flight_motion(velocity);
@@ -937,46 +972,36 @@ impl Player {
             )?;
         }
         if self.life.effects.level(Kind::SlowFalling) > 0 {
-            self.life.state.fall_distance = 0.;
             return Ok(());
         }
-        let delta = if self.pose.grounded {
-            // The landing descent already includes this packet. Apply the
-            // impulse limit before jump boost raises the safe fall distance.
-            let effective = if vulnerable && distance > 0. {
-                self.attack.impulse.land(distance, self.pose.pos[1])
-            } else {
-                distance
-            };
-            if vulnerable && effective >= 2. {
-                self.stats.custom(
-                    session,
-                    "minecraft:fall_one_cm",
-                    (effective * 100.).round() as i32,
-                );
-            }
-            let safe = self.command_value(
-                crate::attributes::Key::SafeFall,
-                3. + f64::from(self.life.effects.level(Kind::JumpBoost)),
-            );
-            // Upward dripstone lowers the damage threshold from three blocks to two.
-            let threshold = if stalagmite { safe - 1. } else { safe };
-            self.life.state.fall_distance = effective - (threshold - 3.);
-            0.
+        let effective = if vulnerable {
+            self.attack.impulse.land(distance, y)
         } else {
-            dy
+            distance
         };
-        let modifier = if stalagmite { 2. } else { modifier }
-            * self.command_value(crate::attributes::Key::FallDamage, 1.) as f32;
-        let amount = self
-            .life
-            .state
-            .landing_damage(delta, self.pose.grounded, modifier);
+        if vulnerable && effective >= 2. {
+            self.stats.custom(
+                session,
+                "minecraft:fall_one_cm",
+                (effective * 100.).round() as i32,
+            );
+        }
+        let safe = self.command_value(
+            crate::attributes::Key::SafeFall,
+            3. + f64::from(self.life.effects.level(Kind::JumpBoost)),
+        );
+        let support = block.filter(|s| !self.motion.shift || s.name != "minecraft:slime_block");
+        let landing = crate::registry::BlockState::landing(effective, support);
+        let amount = Vitals::fall_damage(
+            landing.distance,
+            safe,
+            landing.modifier,
+            self.command_value(crate::attributes::Key::FallDamage, 1.),
+        );
         if vulnerable && amount > 0 {
-            // Vitals consumes the accumulator. CombatTracker sees the
-            // unmodified descent until the landing callback returns.
+            // CombatTracker sees the unmodified descent during the callback.
             self.life.combat.landing = Some(distance as f32);
-            let cause = if stalagmite { "stalagmite" } else { "fall" };
+            let cause = landing.cause.trim_start_matches("minecraft:");
             let result = self.hurt_from(session, cause, amount as f32, None);
             self.life.combat.landing = None;
             if result? {
@@ -1363,7 +1388,7 @@ impl Player {
         self.publish_cooldown(session);
         let mut cooldown = self.life.cooldown;
         let bypass = kill || tags.has("minecraft:bypasses_cooldown");
-        let Some((cost, animate)) = cooldown.apply_for(amount, bypass) else {
+        let Some((_, animate)) = cooldown.apply_for(amount, bypass) else {
             // Paper still wears and disables the shield during damage immunity.
             if let Some(block) = block.filter(|_| amount > 0.) {
                 let stopped = block.reduction(amount);
@@ -1382,11 +1407,16 @@ impl Player {
             }
             return Ok(DamageResult::Ignored);
         };
-        // CraftBukkit's lastHurt includes BASE and BLOCKING but omits
-        // INVULNERABILITY_REDUCTION. Wear uses the final BLOCKING modifier.
-        let mut blocking = block.map_or(0., |block| -block.reduction(cost));
-        let mut last = amount + blocking;
-        let mut adjusted = cost + blocking;
+        self.refresh_enchantments(session)?;
+        let mitigation = self.mitigation(
+            session,
+            cause,
+            breach,
+            block.map_or(0., |b| b.reduction(1.)),
+            kill,
+        )?;
+        let reduction = if animate { 0. } else { self.life.cooldown.last };
+        let mut outcome = mitigation.resolve(amount, reduction);
         if session.controls.is_some() {
             let response = self.life_event(
                 session,
@@ -1421,35 +1451,41 @@ impl Player {
                     critical: matches!(strike, Some(Impact::Player(request, _)) if request.hit.critical),
                     sweep: matches!(strike, Some(Impact::Player(request, _)) if request.swept()),
                     amount,
-                    reduction: amount - cost,
-                    blocking,
+                    reduction,
+                    mitigation,
+                    blocking: outcome.blocking,
                 },
             )?;
             if response.cancelled {
                 return Ok(DamageResult::Cancelled);
             }
             if let Some(change) = response.life {
-                let LifeChange::Damage {
-                    base,
-                    damage,
-                    blocking: modifier,
-                } = change
-                else {
-                    return Ok(DamageResult::Cancelled);
+                outcome = match change {
+                    LifeChange::FinalDamage(edited) => edited,
+                    // Native controls edit the post-shield amount. The JVM
+                    // returns a fully resolved event through FinalDamage.
+                    LifeChange::Damage {
+                        base,
+                        damage,
+                        blocking,
+                    } if damage.is_finite() && damage >= 0. => {
+                        let mut native = mitigation;
+                        native.block_fraction = 0.;
+                        crate::armor::DamageOutcome {
+                            last: base,
+                            blocking,
+                            ..native.resolve(damage, 0.)
+                        }
+                    }
+                    _ => return Ok(DamageResult::Cancelled),
                 };
-                if !base.is_finite()
-                    || base < 0.
-                    || !damage.is_finite()
-                    || damage < 0.
-                    || !modifier.is_finite()
-                {
-                    return Ok(DamageResult::Cancelled);
-                }
-                last = base;
-                adjusted = damage;
-                blocking = modifier;
             }
         }
+        if !outcome.valid() {
+            return Ok(DamageResult::Cancelled);
+        }
+        let last = outcome.last;
+        let blocking = outcome.blocking;
         if (matches!(
             strike,
             Some(Impact::Potion(_) | Impact::Falling(_) | Impact::Firework(..))
@@ -1466,18 +1502,10 @@ impl Player {
         self.publish_cooldown(session);
         let absorption = self.life.effects.absorption();
         let incoming = amount;
-        let amount = adjusted;
-        let amount = if kill {
-            amount
-        } else if let Some(armor) = session.armor {
-            let hit = if breach > 0 {
-                self.hurt_armor_with_breach(session, armor, cause, amount, breach)?
-            } else {
-                self.hurt_armor(session, armor, cause, amount)?
-            };
-            if hit.damage > 0. {
-                self.exhaust(session, "DAMAGED", hit.exhaustion)?;
-            }
+        let amount = outcome.damage;
+        self.life.effects.absorb(outcome.absorbed);
+        if !kill && let Some(armor) = session.armor {
+            let hit = self.hurt_armor(session, armor, cause, outcome)?;
             for slot in hit.broken {
                 let body = crate::armor::break_packet(session.slot.id, slot)?;
                 session.entity_event(crate::armor::ENTITY_EVENT, &body)?;
@@ -1488,40 +1516,14 @@ impl Player {
                 }
                 session.refresh(self)?;
             }
-            hit.damage
-        } else {
+        }
+        if !kill && amount > 0. && self.vulnerable() {
             let exhaustion = tags
                 .id
                 .and_then(|id| session.registry.damage_definition(id))
                 .map_or(0., |ty| ty.exhaustion);
-            let mut stats = crate::armor::ArmorStats::default();
-            self.attributes.apply_armor(&mut stats, 0.);
-            let physical = if tags.has("minecraft:bypasses_armor") {
-                amount
-            } else {
-                let armored =
-                    damage_after_armor_absorb(amount, stats.armor as f32, stats.toughness);
-                if breach == 0 {
-                    armored
-                } else {
-                    crate::mobs::Mob::damage_after_breach(amount, armored, breach)
-                }
-            };
-            let resistance = self
-                .life
-                .effects
-                .get(Kind::Resistance)
-                .filter(|_| !tags.has("minecraft:bypasses_resistance"))
-                .map(|effect| effect.current().amplifier);
-            let bypasses_effects = tags.has("minecraft:bypasses_effects");
-            let damage =
-                damage_after_magic_absorb(physical, resistance, 0., false, bypasses_effects);
-            let damage = damage - self.life.effects.absorb(damage);
-            if damage > 0. && self.vulnerable() {
-                self.exhaust(session, "DAMAGED", exhaustion)?;
-            }
-            damage
-        };
+            self.exhaust(session, "DAMAGED", exhaustion)?;
+        }
         if session.player_details && self.life.effects.absorption() != absorption {
             let flags = self.metadata(&session.world.visual_settings()).flags;
             session
@@ -2661,4 +2663,200 @@ fn hardcore_login_and_death_preserve_spectator_but_credits_do_not_switch() -> io
     drop(slot);
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+fn partial_support_beds_honey_and_suppressed_rebound() -> io::Result<()> {
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        for (x, name, height, shift, damage, bounces) in [
+            (38, "red_bed", 9. / 16., false, 2., true),
+            (40, "red_bed", 9. / 16., true, 2., false),
+            (42, "straw_bed", 4. / 16., false, 7., false),
+            (44, "honey_block", 15. / 16., false, 1., false),
+        ] {
+            let pos = [x, 70, 40];
+            let block = BlockState::new(format!("minecraft:{name}").as_str());
+            assert!(session.world.set_block(
+                &session.view,
+                [x, 69, 40],
+                BlockState::new("minecraft:stone")
+            )?);
+            assert!(session.world.set_block(&session.view, pos, block)?);
+            player.pose = Pose {
+                pos: [f64::from(x) + 1.05, 70. + height, 40.5],
+                grounded: true,
+                ..Default::default()
+            };
+            player.motion.shift = shift;
+            player.life.cooldown.reset();
+            player.life.state.health = 20.;
+            player.life.state.fall_distance = 9.5;
+            player.velocity = [0., -1., 0.];
+            let mut old = player.pose;
+            old.pos[1] += 0.5;
+            old.grounded = false;
+            assert_eq!(
+                player.landing_support(session, old).unwrap().name,
+                format!("minecraft:{name}")
+            );
+            player.fall(session, old)?;
+            assert_eq!(
+                player.life.state.health,
+                20. - damage,
+                "{name} shift={shift}"
+            );
+            assert_eq!(player.life.state.fall_distance, 0.);
+            if bounces {
+                let expected = (1. + 0.5 * 0.08) * (1. + 0.5 * (f64::from(0.98_f32) - 1.)) * 0.75;
+                assert_eq!(player.velocity[1], expected);
+            } else {
+                assert!(player.velocity[1] <= 0.);
+            }
+        }
+        player.motion.shift = false;
+        player.velocity[1] = -0.08;
+        assert_eq!(player.rebound(-0.04, 0.75), None);
+        Ok(())
+    })
+}
+
+#[test]
+fn upward_tip_adds_two_and_a_half_before_safe_distance_and_protection() -> io::Result<()> {
+    use crate::attributes::Key;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let settings = PlaySettings {
+        armor: Some(Arc::new(crate::armor::Armor::load(
+            crate::armor::VANILLA_ARMOR,
+            &registry,
+        )?)),
+        controls: Some(Arc::new(|_, action| {
+            if let PlayerControl::Damage { cause, amount, .. } = action {
+                assert_eq!(cause, "stalagmite");
+                assert!(amount == 7. || amount == 10.);
+            }
+            ControlReply::default()
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        let state = BlockState::new("minecraft:pointed_dripstone")
+            .with_property("vertical_direction", "up")
+            .with_property("thickness", "tip")
+            .with_property("waterlogged", "false");
+        session
+            .world
+            .set_block(&session.view, [40, 70, 40], state)?;
+        player.pose = Pose {
+            pos: [40.5, 70. + 11. / 16., 40.5],
+            grounded: true,
+            ..Default::default()
+        };
+        let mut old = player.pose;
+        old.pos[1] += 0.5;
+        old.grounded = false;
+        player.life.state.fall_distance = 3.5;
+        player.fall(session, old)?;
+        assert_eq!(player.life.state.health, 13.);
+        player.life.cooldown.reset();
+        player.attributes.set(Key::SafeFall, 4.);
+        player.attributes.set(Key::FallDamage, 2.);
+        let mut boots = Item::new("diamond_boots", 1)?;
+        boots.set_enchantment("feather_falling", 2, session.registry)?;
+        player.inventory[36] = Some(boots);
+        player.life.state.fall_distance = 3.5;
+        player.fall(session, old)?;
+        assert!((player.life.state.health - (13. - 10. * 0.76)).abs() < 1e-5);
+        Ok(())
+    })
+}
+
+#[test]
+fn damage_event_commits_edited_cost_absorption_and_wear_once() -> io::Result<()> {
+    use crate::armor::{Armor, VANILLA_ARMOR};
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let settings = PlaySettings {
+        armor: Some(Arc::new(Armor::load(VANILLA_ARMOR, &registry)?)),
+        controls: Some(Arc::new(|_, action| {
+            let mut reply = ControlReply::default();
+            if let PlayerControl::Damage {
+                mitigation,
+                amount,
+                reduction,
+                ..
+            } = action
+            {
+                let mut outcome = mitigation.resolve(amount, reduction);
+                assert_eq!(reduction, 0.);
+                let [hat, blocking, armor, resistance, magic, absorption] =
+                    mitigation.modifiers(amount);
+                assert_eq!(hat, -amount * 0.25);
+                assert_eq!(blocking, 0.);
+                assert!(armor < 0. && resistance < 0. && magic < 0.);
+                assert_eq!(absorption, -2.);
+                if amount == 12. {
+                    reply.cancelled = true;
+                } else {
+                    outcome.damage = 6.75;
+                    outcome.absorbed = 0.5;
+                    outcome.helmet_wear = 8.;
+                    outcome.armor_wear = 4.;
+                    reply.life = Some(LifeChange::FinalDamage(outcome));
+                }
+            }
+            reply
+        })),
+        ..Default::default()
+    };
+    mining::tests::with_event_session(settings, |player, session, _| {
+        player.abilities = PlayerAbilities::new(GameMode::Survival);
+        let mut helmet = Item::new("diamond_helmet", 1)?;
+        helmet.set_enchantment("protection", 3, session.registry)?;
+        player.inventory[39] = Some(helmet);
+        player.life.effects.plugin_absorption(2.)?;
+        player.life.effects.give(
+            Kind::Resistance,
+            crate::effects::Details {
+                duration: 100,
+                amplifier: 0,
+                ambient: false,
+                visible: false,
+                icon: false,
+            },
+        )?;
+        player.hurt(session, "falling_anvil", 12.)?;
+        assert_eq!(player.life.state.health, 20.);
+        assert_eq!(player.life.cooldown.remaining, 0);
+        assert_eq!(player.life.effects.absorption(), 2.);
+        assert_eq!(player.inventory[39].as_ref().unwrap().damage(), 0);
+        player.hurt(session, "falling_anvil", 16.)?;
+        assert_eq!(player.life.state.health, 13.25);
+        assert_eq!(player.life.cooldown.last, 12.);
+        assert_eq!(player.life.effects.absorption(), 1.5);
+        assert_eq!(player.inventory[39].as_ref().unwrap().damage(), 3);
+        Ok(())
+    })
+}
+
+#[test]
+fn live_equipment_refresh_combines_enchantments_with_base_and_resets_on_switch() -> io::Result<()> {
+    use crate::attributes::Key;
+    mining::tests::with_event_session(Default::default(), |player, session, _| {
+        let mut pick = Item::new("diamond_pickaxe", 1)?;
+        pick.set_enchantment("efficiency", 3, session.registry)?;
+        player.inventory[0] = Some(pick);
+        player.attributes.set(Key::Efficiency, 2.);
+        player.refresh_enchantments(session)?;
+        assert_eq!(player.command_value(Key::Efficiency, 0.), 12.);
+        let native = player.live_attribute(Key::Efficiency, session)?;
+        assert_eq!(
+            player.attributes.names(Key::Efficiency, &native),
+            ["minecraft:enchantment.efficiency/mainhand"]
+        );
+        player.select_hotbar(session, 1)?;
+        player.refresh_enchantments(session)?;
+        assert_eq!(player.command_value(Key::Efficiency, 0.), 2.);
+        Ok(())
+    })
 }

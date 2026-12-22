@@ -176,7 +176,11 @@ impl Vitals {
             return 0;
         }
         let distance = std::mem::take(&mut self.fall_distance);
-        ((distance + 1.0e-6 - 3.) * f64::from(modifier))
+        Self::fall_damage(distance, 3., modifier, 1.)
+    }
+
+    pub(crate) fn fall_damage(distance: f64, safe: f64, modifier: f32, multiplier: f64) -> i32 {
+        ((distance + 1.0e-6 - safe) * f64::from(modifier) * multiplier)
             .floor()
             .max(0.) as i32
     }

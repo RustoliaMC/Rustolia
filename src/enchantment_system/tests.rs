@@ -951,3 +951,67 @@ fn datapack_enchantment_effect_components_evaluate_from_active_snapshot() -> std
     assert_eq!(effects.actions, ["exhaustion", "exhaustion"]);
     Ok(())
 }
+
+#[test]
+fn equipped_datapack_attributes_stack_by_slot_and_reset_without_saving() -> std::io::Result<()> {
+    use crate::attributes::{Attributes, Key, Native};
+    use crate::datapack::{DataPackOverlay, tests::write_pack};
+    use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+
+    let dir = tempfile::tempdir()?;
+    let definition = json!({
+        "description":{"text":"Reach"}, "supported_items":"minecraft:stick",
+        "weight":1,"max_level":2,"anvil_cost":1,
+        "min_cost":{"base":1,"per_level_above_first":1},
+        "max_cost":{"base":20,"per_level_above_first":1},
+        "slots":["hand"],
+        "effects":{"minecraft:attributes":[
+            {"id":"probe:reach","attribute":"minecraft:entity_interaction_range",
+             "amount":{"type":"linear","base":1,"per_level_above_first":1},"operation":"add_value"},
+            {"id":"probe:base","attribute":"minecraft:entity_interaction_range","amount":0.25,"operation":"add_multiplied_base"},
+            {"id":"probe:total","attribute":"minecraft:entity_interaction_range","amount":0.5,"operation":"add_multiplied_total"}
+        ]}
+    });
+    write_pack(
+        dir.path(),
+        "reach",
+        None,
+        &[("probe/enchantment/reach.json", &definition.to_string())],
+    )?;
+    let pack = DataPackOverlay::discover(dir.path(), &[], &[])?;
+    let registry = RegistrySnapshot::load(VANILLA_SNAPSHOT)?.with_datapacks(&pack.overlay)?;
+    let definitions = registry.enchantment_definitions()?;
+    let mut stick = Item::new("stick", 1)?;
+    stick.set_enchantment("probe:reach", 2, &registry)?;
+    let mut items = std::array::from_fn(|_| None);
+    for i in [0, 1, 39, 40] {
+        items[i] = Some(stick.clone());
+    }
+    let mut attributes = Attributes::default();
+    let key = Key::EntityRange;
+    let native = Native::new(3.);
+    attributes.equip_enchantments(&items, 0, &definitions)?;
+    assert_eq!(attributes.value(key, &native), (3. + 4.) * 1.5 * 1.5 * 1.5);
+    assert_eq!(attributes.names(key, &native).len(), 6);
+    assert_eq!(
+        attributes.amount(key, &native, "probe:reach/offhand"),
+        Some(2.)
+    );
+    let mut saved = crate::nbt::Compound::new();
+    attributes.save(&mut saved);
+    assert!(saved.is_empty());
+    attributes.set(key, 5.);
+    attributes.equip_enchantments(&items, 2, &definitions)?;
+    assert_eq!(attributes.value(key, &native), 7. * 1.25 * 1.5);
+    items[40] = None;
+    attributes.equip_enchantments(&items, 2, &definitions)?;
+    assert_eq!(attributes.value(key, &native), 5.);
+    assert!(attributes.names(key, &native).is_empty());
+    assert!(
+        attributes
+            .packet(1, &registry, |_| Native::new(3.))?
+            .unwrap()
+            .ends_with(&[0])
+    );
+    Ok(())
+}

@@ -298,6 +298,41 @@ fn rocket(
     rustolia::menu::write_stack(payload, &live.registry, Some(item)).ok()
 }
 
+fn damage_modifiers(payload: &mut Vec<u8>, m: rustolia::armor::Mitigation, cost: f32) {
+    let [hat, _, armor, resistance, magic, absorption] = m.modifiers(cost);
+    for value in [
+        hat,
+        armor,
+        resistance,
+        magic,
+        absorption,
+        m.block_fraction,
+        m.armor as f32,
+        m.toughness,
+        f32::from(m.breach),
+        m.resistance as f32,
+        1. - f32::from(m.protection) / 25.,
+        m.absorption,
+    ] {
+        payload.extend(value.to_be_bytes());
+    }
+    payload.push(u8::from(m.helmet));
+}
+
+fn damage_reply(text: &str) -> Option<LifeChange> {
+    let mut fields = text.strip_prefix("damage ")?.split_whitespace();
+    let mut number = || fields.next()?.parse::<f32>().ok();
+    let outcome = rustolia::armor::DamageOutcome {
+        last: number()?,
+        damage: number()?,
+        blocking: number()?,
+        absorbed: number()?,
+        helmet_wear: number()?,
+        armor_wear: number()?,
+    };
+    (fields.next().is_none() && outcome.valid()).then_some(LifeChange::FinalDamage(outcome))
+}
+
 fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlReply> {
     let mut payload = Vec::new();
     let discovery = matches!(event, PlayerControl::DiscoverRecipe { .. });
@@ -713,6 +748,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             command: Some(source),
             amount,
             reduction,
+            mitigation,
             blocking,
             ..
         } => {
@@ -723,6 +759,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             payload.extend((-6_i32).to_be_bytes());
             payload.push(11);
             payload.extend(blocking.to_be_bytes());
+            damage_modifiers(&mut payload, mitigation, amount - reduction);
             command_damage(&mut payload, source)?;
             payload.extend(cause.as_bytes());
             16
@@ -749,6 +786,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             sweep,
             amount,
             reduction,
+            mitigation,
             blocking,
         } => {
             payload.extend(amount.to_be_bytes());
@@ -874,6 +912,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             payload.extend(source.to_be_bytes());
             payload.push(kind);
             payload.extend(blocking.to_be_bytes());
+            damage_modifiers(&mut payload, mitigation, amount - reduction);
             if let Some((pos, prior)) = anchor {
                 for v in pos {
                     payload.extend(v.to_be_bytes());
@@ -1085,26 +1124,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 }
                 LifeChange::Launch { motion, consume }
             }
-            16 => {
-                let (base, rest) = text.strip_prefix("damage ")?.split_once(' ')?;
-                let (damage, blocking) = rest.split_once(' ')?;
-                let base: f32 = base.parse().ok()?;
-                let damage: f32 = damage.parse().ok()?;
-                let blocking: f32 = blocking.parse().ok()?;
-                if !base.is_finite()
-                    || !damage.is_finite()
-                    || !blocking.is_finite()
-                    || base < 0.
-                    || damage < 0.
-                {
-                    return None;
-                }
-                LifeChange::Damage {
-                    base,
-                    damage,
-                    blocking,
-                }
-            }
+            16 => damage_reply(text)?,
             53 | 227 => {
                 let ticks: i32 = text.strip_prefix("shield ")?.parse().ok()?;
                 if ticks < 0 {
@@ -1179,5 +1199,24 @@ fn exhaustion_bridge_distinguishes_signed_edits_from_cancellation() {
     assert!(veto.cancelled && veto.life.is_none());
     for id in [3, 4] {
         assert!(checked(dispatch, id, event()).is_none());
+    }
+}
+
+#[test]
+fn final_damage_reply_preserves_wear_and_rejects_invalid_values() {
+    let Some(LifeChange::FinalDamage(outcome)) = damage_reply("damage 7 2.25 -1 0.5 6 5") else {
+        panic!()
+    };
+    assert_eq!(outcome.damage, 2.25);
+    assert_eq!(outcome.absorbed, 0.5);
+    assert_eq!(outcome.blocking, -1.);
+    assert_eq!((outcome.helmet_wear, outcome.armor_wear), (6., 5.));
+    for text in [
+        "damage 7 2 -1",
+        "damage 7 NaN 0 0 0 0",
+        "damage 7 2 0 -1 0 0",
+        "damage 7 2 0 0 0 0 3",
+    ] {
+        assert!(damage_reply(text).is_none());
     }
 }

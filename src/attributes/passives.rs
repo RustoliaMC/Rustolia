@@ -1,6 +1,6 @@
 //! LivingEntity.createLivingAttributes defaults, plus the passives that can
 //! be derived from the selected item and equipped stacks.
-use super::{Attributes, Key, Native};
+use super::{Attributes, Key, Modifier, Native};
 use crate::enchantments::Passives;
 
 impl Key {
@@ -84,6 +84,81 @@ impl Native {
 }
 
 impl Attributes {
+    pub(super) fn enchanted(&self, key: Key) -> Option<&[Modifier]> {
+        self.1
+            .as_ref()?
+            .iter()
+            .find(|e| e.0 == key)
+            .map(|e| e.1.as_slice())
+    }
+
+    pub(crate) fn equip_enchantments(
+        &mut self,
+        inventory: &crate::menu::Inventory,
+        selected: usize,
+        definitions: &crate::enchantment_system::EnchantmentRegistry,
+    ) -> std::io::Result<()> {
+        use crate::enchantment_system::effects::AttributeOperation;
+        // Retain previously sent keys so unequipping also sends a reset.
+        let mut entries: Vec<(Key, Vec<Modifier>)> = self
+            .1
+            .iter()
+            .flat_map(|old| old.iter().map(|e| (e.0, Vec::new())))
+            .collect();
+        let mut insert = |key: Key, modifier: Option<Modifier>| {
+            let index = entries.iter().position(|e| e.0 == key).unwrap_or_else(|| {
+                entries.push((key, Vec::new()));
+                entries.len() - 1
+            });
+            if let Some(modifier) = modifier {
+                let mods = &mut entries[index].1;
+                mods.retain(|m| m.id != modifier.id);
+                mods.push(modifier);
+            }
+        };
+        Passives::for_each_modifier(inventory, selected, definitions, |effect| {
+            if let Some(key) = Key::parse(effect.attribute).filter(|key| key.player()) {
+                insert(
+                    key,
+                    Some(Modifier {
+                        id: effect.id,
+                        amount: effect.amount,
+                        op: match effect.operation {
+                            AttributeOperation::AddValue => 0,
+                            AttributeOperation::AddMultipliedBase => 1,
+                            AttributeOperation::AddMultipliedTotal => 2,
+                        },
+                    }),
+                );
+            }
+        })?;
+        // A pack can remove or relocate a vanilla effect. Override the
+        // corresponding legacy equipment snapshot even when no effect remains.
+        let old = Passives::from_inventory(inventory, selected);
+        for (key, present) in [
+            (Key::Burning, old.fire_protection != [0; 4]),
+            (Key::Explosion, old.blast_protection != [0; 4]),
+            (Key::Oxygen, old.respiration != 0),
+            (Key::Submerged, old.aqua_affinity != 0),
+            (Key::Water, old.depth_strider != 0),
+            (Key::Sneaking, old.swift_sneak != 0),
+            (Key::Efficiency, old.efficiency != 0),
+            (
+                Key::Sweep,
+                selected < 9
+                    && inventory[selected]
+                        .as_ref()
+                        .is_some_and(|i| i.enchantment("sweeping_edge") != 0),
+            ),
+        ] {
+            if present {
+                insert(key, None);
+            }
+        }
+        self.1 = (!entries.is_empty()).then(|| std::sync::Arc::new(entries));
+        Ok(())
+    }
+
     pub(crate) fn decrease_air(
         bonus: f64,
         current: i32,

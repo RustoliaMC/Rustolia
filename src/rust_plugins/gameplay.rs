@@ -817,6 +817,17 @@ fn apply_damage(player: Uuid, original: DamageProposal, event: Event, reply: &mu
             let scale = f64::from(data.amount) / f64::from(original.amount);
             let limit = f64::from(f32::MAX);
             let scaled = |value: f32| (f64::from(value) * scale).clamp(-limit, limit) as f32;
+            if let Some(LifeChange::FinalDamage(hit)) = reply.life.as_ref() {
+                reply.life = Some(LifeChange::FinalDamage(crate::armor::DamageOutcome {
+                    last: scaled(hit.last),
+                    damage: scaled(hit.damage),
+                    blocking: scaled(hit.blocking),
+                    absorbed: scaled(hit.absorbed),
+                    helmet_wear: scaled(hit.helmet_wear),
+                    armor_wear: scaled(hit.armor_wear),
+                }));
+                return;
+            }
             LifeChange::Damage {
                 base: scaled(original.last_hit).max(0.),
                 damage: scaled(original.health_cost).max(0.),
@@ -1318,6 +1329,12 @@ trait Gameplay: Send + Sync + 'static {
                 ..
             } => {
                 let original = match reply.life.as_ref() {
+                    Some(LifeChange::FinalDamage(hit)) => DamageProposal {
+                        amount: hit.last,
+                        last_hit: hit.last,
+                        health_cost: hit.damage,
+                        blocking: hit.blocking,
+                    },
                     Some(LifeChange::Damage {
                         base,
                         damage,

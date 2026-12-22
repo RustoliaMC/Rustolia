@@ -218,12 +218,14 @@ pub struct PlayerDeath {
 pub enum LifeChange {
     /// Explicit approval of a pre-cancelled, empty-hand resurrection.
     Resurrect,
-    /// Last-hit value, final health cost, and signed Bukkit BLOCKING modifier.
+    /// A pre-mitigation edit from native controls.
     Damage {
         base: f32,
         damage: f32,
         blocking: f32,
     },
+    /// The listener has already applied all Bukkit damage modifiers.
+    FinalDamage(crate::armor::DamageOutcome),
     /// Only consulted when an existing effect would be updated.
     EffectOverride(bool),
     RecipeClick {
@@ -534,6 +536,7 @@ pub enum PlayerControl {
         sweep: bool,
         amount: f32,
         reduction: f32,
+        mitigation: crate::armor::Mitigation,
         /// Negative blocked damage after the invulnerability reduction.
         blocking: f32,
     },

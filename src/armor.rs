@@ -119,9 +119,9 @@ impl DamageType {
                 .is_some_and(|boots| boots.enchantment("minecraft:frost_walker") > 0)
     }
 
-    pub(crate) fn after_magic(self, inventory: &Inventory, damage: f32) -> f32 {
-        if self.bypass_magic || damage <= 0. {
-            return damage;
+    fn protection(tags: tags::DamageTags<'_>, inventory: &Inventory) -> u8 {
+        if tags.bypasses_protection() {
+            return 0;
         }
         let mut protection = 0;
         for item in inventory[36..40].iter().flatten() {
@@ -129,17 +129,33 @@ impl DamageType {
             // Even Feather Falling is defined on EquipmentSlotGroup.ARMOR.
             protection += level("minecraft:protection");
             for (tag, name, weight) in [
-                (self.fire, "minecraft:fire_protection", 2),
-                (self.fall, "minecraft:feather_falling", 3),
-                (self.explosion, "minecraft:blast_protection", 2),
-                (self.projectile, "minecraft:projectile_protection", 2),
+                (
+                    tags.has("minecraft:is_fire"),
+                    "minecraft:fire_protection",
+                    2,
+                ),
+                (
+                    tags.has("minecraft:is_fall"),
+                    "minecraft:feather_falling",
+                    3,
+                ),
+                (
+                    tags.has("minecraft:is_explosion"),
+                    "minecraft:blast_protection",
+                    2,
+                ),
+                (
+                    tags.has("minecraft:is_projectile"),
+                    "minecraft:projectile_protection",
+                    2,
+                ),
             ] {
                 if tag {
                     protection += weight * level(name);
                 }
             }
         }
-        damage * (1. - protection.min(20) as f32 / 25.)
+        protection.min(20) as u8
     }
 }
 
@@ -158,14 +174,116 @@ pub struct Armor {
     pieces: Vec<Option<Piece>>,
 }
 
-pub(crate) fn resist(tags: tags::DamageTags<'_>, damage: f32, level: i32) -> f32 {
-    if level <= 0
-        || tags.has("minecraft:bypasses_effects")
-        || tags.has("minecraft:bypasses_resistance")
-    {
-        damage
-    } else {
-        (damage * (25 - level * 5) as f32 / 25.).max(0.)
+/// Inputs for the Bukkit modifier functions. All are captured before wear
+/// or absorption, so listeners can recalculate a hit after changing BASE.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mitigation {
+    pub helmet: bool,
+    pub block_fraction: f32,
+    pub armor: i32,
+    pub toughness: f32,
+    pub breach: u8,
+    pub resistance: i32,
+    pub protection: u8,
+    pub absorption: f32,
+}
+
+/// Health, cooldown and durability use different subsets of the event.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DamageOutcome {
+    pub last: f32,
+    pub damage: f32,
+    pub blocking: f32,
+    pub absorbed: f32,
+    pub helmet_wear: f32,
+    pub armor_wear: f32,
+}
+
+impl DamageOutcome {
+    pub fn valid(self) -> bool {
+        [
+            self.last,
+            self.damage,
+            self.absorbed,
+            self.helmet_wear,
+            self.armor_wear,
+        ]
+        .into_iter()
+        .all(|n| n.is_finite() && n >= 0.)
+            && self.blocking.is_finite()
+    }
+}
+
+impl Mitigation {
+    pub(crate) fn new(
+        tags: tags::DamageTags<'_>,
+        stats: ArmorStats,
+        items: &Inventory,
+        effects: &ActiveEffects,
+    ) -> Self {
+        let bypass = tags.has("minecraft:bypasses_armor");
+        Self {
+            helmet: tags.has("minecraft:damages_helmet") && items[39].is_some(),
+            armor: if bypass { 0 } else { stats.armor },
+            toughness: stats.toughness,
+            resistance: if tags.has("minecraft:bypasses_effects")
+                || tags.has("minecraft:bypasses_resistance")
+            {
+                0
+            } else {
+                effects.level(Kind::Resistance)
+            },
+            protection: DamageType::protection(tags, items),
+            absorption: effects.absorption(),
+            ..Default::default()
+        }
+    }
+
+    /// HARD_HAT, BLOCKING, ARMOR, RESISTANCE, MAGIC, ABSORPTION in event order.
+    pub fn modifiers(self, cost: f32) -> [f32; 6] {
+        let hat = if self.helmet { -cost * 0.25 } else { 0. };
+        let blocking = -(cost + hat) * self.block_fraction;
+        let incoming = cost + hat + blocking;
+        let stats = ArmorStats {
+            armor: self.armor,
+            toughness: self.toughness,
+            ..Default::default()
+        };
+        let physical = stats.absorb(incoming);
+        let armor = if self.breach == 0 {
+            physical
+        } else {
+            crate::mobs::Mob::damage_after_breach(incoming, physical, self.breach)
+        } - incoming;
+        let remaining = incoming + armor;
+        let resistance = if self.resistance > 0 {
+            (remaining * (25 - self.resistance * 5) as f32 / 25.).max(0.) - remaining
+        } else {
+            0.
+        };
+        let remaining = remaining + resistance;
+        let magic = remaining * (1. - f32::from(self.protection) / 25.) - remaining;
+        let absorption = -(remaining + magic).max(0.).min(self.absorption);
+        [hat, blocking, armor, resistance, magic, absorption]
+    }
+
+    pub fn resolve(self, amount: f32, reduction: f32) -> DamageOutcome {
+        let cost = amount - reduction;
+        let modifiers = self.modifiers(cost);
+        let [hat, blocking, _, _, _, absorption] = modifiers;
+        let damage = modifiers
+            .into_iter()
+            .fold(f64::from(amount) - f64::from(reduction), |sum, value| {
+                sum + f64::from(value)
+            });
+        DamageOutcome {
+            last: amount + blocking + hat,
+            damage: damage.max(0.) as f32,
+            blocking,
+            absorbed: -absorption,
+            helmet_wear: cost + blocking,
+            armor_wear: cost + blocking + hat,
+        }
     }
 }
 
@@ -327,67 +445,39 @@ impl Armor {
         effects: &mut ActiveEffects,
         random: &mut impl RandomSource,
     ) -> io::Result<ArmorHit> {
-        self.hurt_with_wear(
+        if !amount.is_finite() || amount < 0. {
+            return Err(invalid("invalid armor damage"));
+        }
+        let source = self.damage_type(registry, cause)?;
+        let stats = self.stats(inventory, registry)?;
+        if amount == 0. || source.immune(inventory) {
+            return Ok(ArmorHit::default());
+        }
+        let outcome = Mitigation::new(
+            tags::DamageTags::new(registry, cause),
+            stats,
             inventory,
-            registry,
-            cause,
-            amount,
             effects,
-            &crate::attributes::Attributes::default(),
-            |inventory, wear| wear.apply(inventory, random, |_, _, _| Ok(None)),
         )
+        .resolve(amount, 0.);
+        effects.absorb(outcome.absorbed);
+        self.apply_wear(inventory, registry, cause, outcome, |inventory, wear| {
+            wear.apply(inventory, random, |_, _, _| Ok(None))
+        })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Keep independent operation inputs explicit in the existing interface"
-    )]
-    pub(crate) fn hurt_with_wear(
+    pub(crate) fn apply_wear(
         &self,
         inventory: &mut Inventory,
         registry: &RegistrySnapshot,
         cause: &str,
-        amount: f32,
-        effects: &mut ActiveEffects,
-        attributes: &crate::attributes::Attributes,
+        outcome: DamageOutcome,
         mut apply: impl FnMut(&mut Inventory, wear::Wear) -> io::Result<bool>,
     ) -> io::Result<ArmorHit> {
-        if !amount.is_finite() || amount < 0. {
-            return Err(invalid("invalid armor damage"));
-        }
         let (id, source) = self.source(registry, cause)?;
-        let (pieces, mut stats) = self.equipped(inventory, registry)?;
-        attributes.apply_armor(&mut stats, 0.);
-        if amount == 0. || source.immune(inventory) {
-            return Ok(ArmorHit::default());
-        }
-        let helmet = source.helmet && pieces[3].is_some();
-        let hard_hat = if helmet { -amount * 0.25 } else { 0. };
-        let incoming = amount + hard_hat;
-        // CraftBukkit computes each modifier at float precision, then adds
-        // those modifiers to the original amount in the double-valued event.
-        let reduction = if source.bypass {
-            0.
-        } else {
-            stats.absorb(incoming) - incoming
-        };
-        let physical = incoming + reduction;
-        let resistance = resist(
-            tags::DamageTags::new(registry, cause),
-            physical,
-            effects.level(Kind::Resistance),
-        ) - physical;
-        let remaining = physical + resistance;
-        let magic = source.after_magic(inventory, remaining) - remaining;
-        let absorbed = effects.absorb(remaining + magic);
-        let damage = (f64::from(amount)
-            + f64::from(hard_hat)
-            + f64::from(reduction)
-            + f64::from(resistance)
-            + f64::from(magic)
-            - f64::from(absorbed)) as f32;
+        let (pieces, _) = self.equipped(inventory, registry)?;
         let mut hit = ArmorHit {
-            damage,
+            damage: outcome.damage,
             exhaustion: source.exhaustion,
             ..Default::default()
         };
@@ -418,12 +508,12 @@ impl Armor {
         };
         // Falling objects can damage the helmet twice. The first pass uses
         // raw damage and can break it before the ordinary armor pass.
-        if helmet {
-            wear(3, amount)?;
+        if source.helmet {
+            wear(3, outcome.helmet_wear)?;
         }
         if !source.bypass {
             for i in 0..4 {
-                wear(i, incoming)?;
+                wear(i, outcome.armor_wear)?;
             }
         }
         Ok(hit)
@@ -443,4 +533,31 @@ pub fn break_packet(entity_id: i32, slot: usize) -> io::Result<Vec<u8>> {
     let mut body = entity_id.to_be_bytes().to_vec();
     body.push(break_event(slot).ok_or_else(|| invalid("invalid armor break slot"))?);
     Ok(body)
+}
+
+#[test]
+fn mitigation_orders_cooldown_helmet_shield_breach_effects_and_absorption() {
+    let hit = Mitigation {
+        helmet: true,
+        block_fraction: 0.5,
+        armor: 20,
+        toughness: 8.,
+        breach: 4,
+        resistance: 1,
+        protection: 10,
+        absorption: 1.,
+    };
+    let [hat, block, armor, resistance, magic, absorbed] = hit.modifiers(16.);
+    assert_eq!((hat, block), (-4., -6.));
+    let physical = 6. * (1. - 18.5 / 25. * 0.4);
+    assert!((armor - (physical - 6.)).abs() < 1e-5);
+    assert!((resistance + physical * 0.2).abs() < 1e-5);
+    assert!((magic + physical * 0.8 * 0.4).abs() < 1e-5);
+    assert_eq!(absorbed, -1.);
+    let result = hit.resolve(20., 4.);
+    assert_eq!(
+        (result.last, result.helmet_wear, result.armor_wear),
+        (10., 10., 6.)
+    );
+    assert!((result.damage - (physical * 0.8 * 0.6 - 1.)).abs() < 1e-5);
 }
