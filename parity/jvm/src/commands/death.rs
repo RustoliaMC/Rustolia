@@ -1,17 +1,12 @@
-//! Bounded exchange for a single pre-commit player death. Negative stack
-//! tokens identify unchanged entries in the proposal, including components.
-//! Positive tokens use the host's plain-stack replacement format.
+//! Bounded exchange for a single pre-commit player death.
 
-use super::{Dispatch, exchange_bytes};
+use super::{Dispatch, decode_hex, exchange_bytes};
 use rustolia::play::{ControlReply, PlayerDeath};
 use rustolia::player_data::Item;
 use std::str::{FromStr, SplitWhitespace};
 
 pub(super) fn send(dispatch: Dispatch, id: i32, death: Box<PlayerDeath>) -> ControlReply {
-    invoke(dispatch, id, death).unwrap_or_else(|| ControlReply {
-        cancelled: true,
-        ..Default::default()
-    })
+    invoke(dispatch, id, death).unwrap_or_default()
 }
 
 fn field<T: FromStr>(fields: &mut SplitWhitespace<'_>) -> Option<T> {
@@ -19,24 +14,20 @@ fn field<T: FromStr>(fields: &mut SplitWhitespace<'_>) -> Option<T> {
 }
 
 fn items(
-    fields: &mut SplitWhitespace<'_>,
-    originals: &[Item],
-    mut plain: impl FnMut(i64) -> Option<Item>,
+    lines: &[String],
+    prefix: &str,
+    count: i32,
+    decode: impl FnOnce(&[u8], usize) -> Option<Vec<Item>>,
 ) -> Option<Vec<Item>> {
-    let count: usize = field(fields)?;
-    if count > 128 {
+    let count = usize::try_from(count).ok()?;
+    let mut bytes = Vec::new();
+    for line in lines.iter().filter_map(|line| line.strip_prefix(prefix)) {
+        bytes.extend(decode_hex(line)?);
+    }
+    if bytes.len() > 12 * 1024 || count > bytes.len() / 2 {
         return None;
     }
-    (0..count)
-        .map(|_| {
-            let token = field::<i64>(fields)?;
-            if token < 0 {
-                originals.get(usize::try_from(!token).ok()?).cloned()
-            } else {
-                plain(token)
-            }
-        })
-        .collect()
+    decode(&bytes, count)
 }
 
 fn write_source(payload: &mut Vec<u8>, death: &mut PlayerDeath) -> Option<()> {
@@ -192,7 +183,20 @@ fn invoke(dispatch: Dispatch, id: i32, mut death: Box<PlayerDeath>) -> Option<Co
     for stack in &death.drops {
         rustolia::menu::write_stack(&mut payload, &live.registry, Some(stack)).ok()?;
     }
-    let mut messages = exchange_bytes(dispatch, id, 28, payload)?;
+    let messages = exchange_bytes(dispatch, id, 28, payload)?;
+    decision(death, messages, |stack, count| {
+        rustolia::menu::read_plugin_stacks(stack, count, &live.registry)
+            .ok()?
+            .into_iter()
+            .collect()
+    })
+}
+
+fn decision(
+    mut death: Box<PlayerDeath>,
+    mut messages: Vec<String>,
+    decode: impl Fn(&[u8], usize) -> Option<Vec<Item>>,
+) -> Option<ControlReply> {
     let decision = messages.pop()?;
     let mut fields = decision.split_whitespace();
     let cancelled = match fields.next()? {
@@ -216,15 +220,18 @@ fn invoke(dispatch: Dispatch, id: i32, mut death: Box<PlayerDeath>) -> Option<Co
             if death.new_level < 0 || death.new_total_exp < 0 || death.dropped_exp > 1_000_000 {
                 return None;
             }
-            let plain = |change| {
-                let mut item = None;
-                live.apply_item(&mut item, change)?;
-                item
-            };
-            death.items_to_keep = items(&mut fields, &death.drops, plain)?;
-            death.drops = items(&mut fields, &death.drops, plain)?;
-            death.screen_override = Some(messages.pop()?);
-            death.message = messages.pop()?;
+            let keep = field(&mut fields)?;
+            let drop = field(&mut fields)?;
+            let mut lines = messages.drain(..);
+            death.message = lines.next()?;
+            death.screen_override = Some(lines.next()?);
+            let lines = lines.collect::<Vec<_>>();
+            if let Some(kept) = items(&lines, "keep ", keep, &decode) {
+                death.items_to_keep = kept;
+            }
+            if let Some(drops) = items(&lines, "drop ", drop, &decode) {
+                death.drops = drops;
+            }
             false
         }
         _ => return None,
@@ -241,15 +248,116 @@ fn invoke(dispatch: Dispatch, id: i32, mut death: Box<PlayerDeath>) -> Option<Co
 mod tests {
     use super::*;
 
+    fn proposal() -> Box<PlayerDeath> {
+        Box::new(PlayerDeath {
+            cause: "fall",
+            command: None,
+            attacker: None,
+            anchor: None,
+            falling: None,
+            crystal: None,
+            creeper: None,
+            tnt: None,
+            firework: None,
+            fireball: None,
+            wind: None,
+            fangs: None,
+            spit: None,
+            arrow: None,
+            lightning: None,
+            bee: None,
+            revive_health: 20.,
+            keep_inventory: false,
+            drops: vec![Item::new("stick", 1).unwrap()],
+            items_to_keep: Vec::new(),
+            keep_level: false,
+            drop_experience: true,
+            dropped_exp: 3,
+            new_level: 0,
+            new_total_exp: 0,
+            new_exp: 0,
+            show_death_messages: true,
+            message: "original".into(),
+            screen_override: None,
+        })
+    }
+
+    fn reply(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).into()).collect()
+    }
+
     #[test]
-    fn death_stack_references_require_a_complete_valid_list() {
-        let mut axe = Item::new("iron_axe", 1).unwrap();
-        axe.set_damage(7).unwrap();
-        let original = [Item::new("stick", 3).unwrap(), axe.clone()];
-        let decode = |input: &str| items(&mut input.split_whitespace(), &original, |_| None);
-        assert_eq!(decode("2 -2 -1"), Some(vec![axe, original[0].clone()]));
-        for invalid in ["1 -3", "1 0", "2 -1", "1 -9223372036854775808", "129"] {
-            assert_eq!(decode(invalid), None);
+    fn component_death_drops_transfer_without_cancelling_death() {
+        let mut reward = Item::new("iron_axe", 1).unwrap();
+        reward.set_custom_name(Some("Last wish")).unwrap();
+        let result = decision(
+            proposal(),
+            reply(&[
+                "broadcast",
+                "screen",
+                "drop 0401",
+                "drop 020000",
+                "death false false true true 8 0 0 0 0 1",
+            ]),
+            |bytes, count| match (bytes, count) {
+                ([], 0) => Some(Vec::new()),
+                ([4, 1, 2, 0, 0], 1) => Some(vec![reward.clone()]),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert!(!result.cancelled);
+        let death = result.death.unwrap();
+        assert_eq!(death.drops, [reward]);
+        assert_eq!(death.dropped_exp, 8);
+        assert_eq!(death.message, "broadcast");
+        assert_eq!(death.screen_override.as_deref(), Some("screen"));
+    }
+
+    #[test]
+    fn failed_death_stack_transfer_preserves_drops_without_reviving() {
+        for (line, count) in [("drop xyz", "1"), ("drop ff", "1"), ("drop ", "-1")] {
+            let original = proposal();
+            let header = format!("death false false true true 8 0 0 0 1 {count}");
+            let gift = Item::new("diamond", 1).unwrap();
+            let result = decision(
+                original.clone(),
+                reply(&["broadcast", "screen", "keep 0401020000", line, &header]),
+                |bytes, count| (bytes == [4, 1, 2, 0, 0] && count == 1).then(|| vec![gift.clone()]),
+            )
+            .unwrap();
+            assert!(!result.cancelled);
+            let death = result.death.unwrap();
+            assert_eq!(death.drops, original.drops);
+            assert_eq!(death.items_to_keep, [gift]);
+            assert_eq!(death.dropped_exp, 8);
         }
+
+        extern "C" fn failed_dispatch(_: i32, _: i32, _: i32) -> i32 {
+            0
+        }
+        let failed = send(failed_dispatch, 1, proposal());
+        assert!(!failed.cancelled);
+        assert!(failed.death.is_none());
+
+        let cancelled =
+            decision(proposal(), reply(&["cancel 7.5"]), |_, _| unreachable!()).unwrap();
+        assert!(cancelled.cancelled);
+        assert_eq!(cancelled.death.unwrap().revive_health, 7.5);
+    }
+
+    #[test]
+    fn death_drop_lists_use_the_transport_bound_instead_of_a_stack_count_cap() {
+        let line = format!("drop {}", "0401020000".repeat(129));
+        let result = decision(
+            proposal(),
+            reply(&["", "", &line, "death false false true true 3 0 0 0 0 129"]),
+            |bytes, count| {
+                (bytes.len() == count * 5).then(|| vec![Item::new("stick", 1).unwrap(); count])
+            },
+        )
+        .unwrap();
+        assert!(!result.cancelled);
+        assert_eq!(result.death.unwrap().drops.len(), 129);
     }
 }

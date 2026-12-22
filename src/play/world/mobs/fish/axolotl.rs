@@ -1,7 +1,130 @@
 //! AxolotlAi activities against the same active snapshot as the fish schools.
 use super::*;
+use crate::world_subsystems::pathfinder::{AmphibiousNodeEvaluator, PathType};
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+fn amphibious_route(start: Cell, goal: Cell, terrain: impl Fn(Cell) -> PathType) -> Vec<Cell> {
+    let remaining = |p: Cell| (0..3).map(|i| goal[i].abs_diff(p[i])).sum::<u32>();
+    let mut open = BinaryHeap::from([Reverse((remaining(start), 0, start))]);
+    // Terrain preference scores the queue without reducing the walking budget.
+    let mut best = HashMap::from([(start, (0, 0, start))]);
+    let mut closest = start;
+    for _ in 0..256 {
+        let Some(Reverse((_, cost, node))) = open.pop() else {
+            break;
+        };
+        let (known, walked, _) = best[&node];
+        if cost != known {
+            continue;
+        }
+        if remaining(node) < remaining(closest) {
+            closest = node;
+        }
+        if node == goal {
+            break;
+        }
+        if walked == 24 {
+            continue;
+        }
+        let mut visit = |next: Cell, kind: PathType| {
+            let malus = AmphibiousNodeEvaluator::terrain_malus(kind);
+            if malus < 0. {
+                return;
+            }
+            let score = cost + 1 + malus as u32;
+            if best.get(&next).is_some_and(|(old, _, _)| *old <= score) {
+                return;
+            }
+            best.insert(next, (score, walked + 1, node));
+            open.push(Reverse((score + remaining(next), score, next)));
+        };
+        let [x, y, z] = node;
+        // Canvas's evaluator only adds vertical neighbors of type WATER.
+        for dy in [-1, 1] {
+            let next = [x, y + dy, z];
+            if terrain(next) == PathType::Water {
+                visit(next, PathType::Water);
+            }
+        }
+        for (dx, dz) in [(0, -1), (-1, 0), (1, 0), (0, 1)] {
+            let next = [x + dx, y, z + dz];
+            let kind = terrain(next);
+            match kind {
+                PathType::Water | PathType::WaterBorder | PathType::Walkable => visit(next, kind),
+                PathType::Blocked if terrain([x, y + 1, z]) != PathType::Blocked => {
+                    let up = [next[0], y + 1, next[2]];
+                    if terrain(up) == PathType::Walkable {
+                        visit(up, PathType::Walkable);
+                    }
+                }
+                PathType::Open => {
+                    let down = [next[0], y - 1, next[2]];
+                    let floor = terrain(down);
+                    if matches!(
+                        floor,
+                        PathType::Water | PathType::WaterBorder | PathType::Walkable
+                    ) {
+                        visit(down, floor);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut path = Vec::new();
+    while closest != start {
+        path.push(closest);
+        closest = best[&closest].2;
+    }
+    path
+}
+
+fn amphibious_type(pos @ [x, y, z]: Cell, raw: impl Fn(Cell) -> Option<PathType>) -> PathType {
+    match raw(pos) {
+        Some(PathType::Water) => {
+            AmphibiousNodeEvaluator::water_type(pos, |node| raw(node).unwrap_or(PathType::Blocked))
+        }
+        Some(PathType::Open) if raw([x, y - 1, z]) == Some(PathType::Blocked) => PathType::Walkable,
+        kind => kind.unwrap_or(PathType::Blocked),
+    }
+}
+
+fn amphibious_point([x, y, z]: Cell, kind: PathType) -> Point {
+    [
+        f64::from(x) + 0.5,
+        f64::from(y) + if kind == PathType::Walkable { 0. } else { 0.5 },
+        f64::from(z) + 0.5,
+    ]
+}
 
 impl Schools<'_> {
+    fn amphibious_type(&self, pos: Cell) -> PathType {
+        amphibious_type(pos, |at @ [x, y, z]| {
+            let id = (self.block)(x, y, z)?;
+            let meta = self.sim.registry.block_metadata(id)?;
+            let name = self.sim.registry.block_state(id)?.name.as_str();
+            Some(if self.water(at) {
+                PathType::Water
+            } else if meta.has_fluid {
+                PathType::Lava
+            } else if matches!(
+                name,
+                "minecraft:fire" | "minecraft:soul_fire" | "minecraft:magma_block"
+            ) {
+                PathType::Fire
+            } else if matches!(
+                name,
+                "minecraft:cactus" | "minecraft:sweet_berry_bush" | "minecraft:wither_rose"
+            ) {
+                PathType::Damaging
+            } else if meta.collision.is_empty() {
+                PathType::Open
+            } else {
+                PathType::Blocked
+            })
+        })
+    }
+
     fn prey(&self, mob: &Mob) -> Option<Target> {
         let pos = mob.pose.pos;
         let old = mob.brain.prey;
@@ -100,20 +223,16 @@ impl Schools<'_> {
         let pos = mob.pose.pos;
         let brain = &mut mob.brain;
         brain.repath_delay = (brain.repath_delay - 1).max(0);
-        if !mob.fish.in_water {
-            brain.path.clear();
-            if select && brain.repath_delay == 0 {
-                brain.target = goal.or_else(|| self.seek_water(cell(pos)));
-                brain.repath_delay = 20;
-            }
-            return goal.or(brain.target);
-        }
         while let Some(&node) = brain.path.last() {
-            if !self.water(node) {
+            let kind = self.amphibious_type(node);
+            if !matches!(
+                kind,
+                PathType::Water | PathType::WaterBorder | PathType::Walkable
+            ) {
                 brain.path.clear();
                 break;
             }
-            if distance(pos, center(node)) > 0.25 {
+            if distance(pos, amphibious_point(node, kind)) > 0.25 {
                 break;
             }
             brain.path.pop();
@@ -121,20 +240,28 @@ impl Schools<'_> {
         if select && brain.repath_delay == 0 {
             let mut random = brain.rng();
             if goal.is_none() && brain.path.is_empty() {
-                goal = self
-                    .destination(pos, None, Activity::Swim, &mut random)
-                    .map(center);
+                goal = if mob.fish.in_water {
+                    self.destination(pos, None, Activity::Swim, &mut random)
+                        .map(center)
+                } else {
+                    self.seek_water(cell(pos))
+                };
             }
             if let Some(to) = goal
                 && (brain.target.map(cell) != Some(cell(to)) || brain.path.is_empty())
             {
                 brain.target = Some(to);
-                brain.path = self.route(cell(pos), cell(to));
+                brain.path = amphibious_route(cell(pos), cell(to), |at| self.amphibious_type(at));
             }
             brain.random = random.state().seed;
             brain.repath_delay = 10;
         }
-        brain.path.last().copied().map(center).or(goal)
+        brain
+            .path
+            .last()
+            .copied()
+            .map(|at| amphibious_point(at, self.amphibious_type(at)))
+            .or(goal.filter(|&to| cell(pos) == cell(to)))
     }
 
     pub(super) fn axolotl(
@@ -189,7 +316,10 @@ impl Schools<'_> {
             }
         }
         let waypoint = self.waypoint(mob, goal, select);
-        (mob.swim_axolotl(waypoint, pace), false, None)
+        let jump = !water
+            && mob.pose.grounded
+            && waypoint.is_some_and(|to| cell(to)[1] > cell(mob.pose.pos)[1]);
+        (mob.swim_axolotl(waypoint, pace), jump, None)
     }
 
     fn support(&mut self, mob: &Mob, dead: Target) {
@@ -227,5 +357,53 @@ pub(super) fn contact(mob: &Mob, target: i32) -> Strike {
         armed: false,
         trial_knockback: false,
         baby_zombie: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn axolotl_route_prefers_open_water_over_dry_and_shore_shortcuts() {
+        let terrain = |pos| {
+            amphibious_type(pos, |[x, y, z]| {
+                Some(match (x, y, z) {
+                    (0..=4, 0, 0) | (1..=3, 0..=2, 1) => PathType::Blocked,
+                    (1..=3, 1, 0) => PathType::Open,
+                    (0..=4, 1, 2..=4) | (0 | 4, 1, 0..=1) => PathType::Water,
+                    _ => PathType::Open,
+                })
+            })
+        };
+        assert_eq!(terrain([2, 1, 0]), PathType::Walkable);
+        assert_eq!(terrain([2, 1, 2]), PathType::WaterBorder);
+        assert_eq!(terrain([2, 1, 3]), PathType::Water);
+
+        let goal = [4, 1, 0];
+        let path = amphibious_route([0, 1, 0], goal, terrain);
+        assert_eq!(path.first(), Some(&goal));
+        assert!(path.contains(&[2, 1, 3]), "{path:?}");
+        assert!(path.iter().all(|&node| terrain(node) != PathType::Walkable));
+    }
+
+    #[test]
+    fn axolotl_route_crosses_a_walkable_shore_when_water_is_disconnected() {
+        let terrain = |pos| {
+            amphibious_type(pos, |[x, y, z]| match (x, y, z) {
+                (0..=2, 0, 0) => Some(PathType::Blocked),
+                (0 | 2, 1, 0) => Some(PathType::Water),
+                (1, 1, 0) => Some(PathType::Open),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            amphibious_route([0, 1, 0], [2, 1, 0], terrain),
+            [[2, 1, 0], [1, 1, 0]]
+        );
+        assert_eq!(
+            amphibious_point([1, 1, 0], terrain([1, 1, 0])),
+            [1.5, 1., 0.5]
+        );
     }
 }

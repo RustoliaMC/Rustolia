@@ -1,6 +1,7 @@
 import io.netty.buffer.Unpooled;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -27,28 +28,33 @@ final class DeathEvents {
         return message == null ? "" : PlainTextComponentSerializer.plainText().serialize(message);
     }
 
-    private static String stacks(List<org.bukkit.inventory.ItemStack> result, List<ItemStack> before) {
-        if (result.size() > 128) return null;
-        var tokens = new ArrayList<String>();
-        for (var stack : result) {
-            if (stack == null || stack.isEmpty()) continue;
-            var item = CraftItemStack.asNMSCopy(stack);
-            int original = -1;
-            for (int i = 0; i < before.size(); ++i) {
-                if (ItemStack.matches(before.get(i), item)) {
-                    original = i;
-                    break;
-                }
+    // The command exchange permits 8 KiB per line and 64 KiB overall.
+    private static int stacks(List<String> reply, String prefix,
+                              List<org.bukkit.inventory.ItemStack> result) {
+        var registry = CraftRegistry.getMinecraftRegistry();
+        var output = new RegistryFriendlyByteBuf(Unpooled.buffer(128, 12 * 1024), registry);
+        var scratch = new RegistryFriendlyByteBuf(Unpooled.buffer(128, 12 * 1024), registry);
+        try {
+            int count = 0;
+            for (var stack : result) {
+                if (stack == null || stack.isEmpty()) continue;
+                PluginMenus.writeDelimitedStack(output, scratch, stack);
+                ++count;
             }
-            if (original >= 0) {
-                tokens.add(Integer.toString(-1 - original));
-            } else {
-                long token = ItemChanges.encode(ItemStack.EMPTY, stack);
-                if (token <= 1) return null;
-                tokens.add(Long.toString(token));
+            byte[] bytes = new byte[output.readableBytes()];
+            output.getBytes(0, bytes);
+            var hex = HexFormat.of();
+            for (int offset = 0; offset < bytes.length; offset += 4000) {
+                reply.add(prefix + hex.formatHex(bytes, offset, Math.min(offset + 4000, bytes.length)));
             }
+            return count;
+        } catch (RuntimeException failure) {
+            // Preserve the native list if the plugin list cannot be serialized.
+            return -1;
+        } finally {
+            scratch.release();
+            output.release();
         }
-        return tokens.isEmpty() ? "0" : tokens.size() + " " + String.join(" ", tokens);
     }
 
     static List<String> dispatch(LiveHost host, Player player, byte[] payload, int length) {
@@ -91,11 +97,9 @@ final class DeathEvents {
             boolean display = input.readBoolean();
             var message = Component.text(input.readCharSequence(input.readUnsignedShort(), StandardCharsets.UTF_8).toString());
             int count = input.readUnsignedShort();
-            var before = new ArrayList<ItemStack>(count);
             var drops = new ArrayList<org.bukkit.inventory.ItemStack>(count);
             for (int i = 0; i < count; ++i) {
                 var item = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
-                before.add(item);
                 drops.add(CraftItemStack.asBukkitCopy(item));
             }
             if (input.isReadable()) throw new IllegalStateException("Trailing death proposal data");
@@ -151,15 +155,18 @@ final class DeathEvents {
                 if (arrow != null) ArrowEvents.current.remove();
             }
             if (event.isCancelled()) return List.of("cancel " + event.getReviveHealth());
-            String retained = stacks(event.getItemsToKeep(), before);
-            String emitted = stacks(event.getDrops(), before);
-            if (retained == null || emitted == null) return List.of("cancel " + player.getMaxHealth());
             String broadcast = plain(event.deathMessage());
             String screen = event.deathScreenMessageOverride() == null ? broadcast : plain(event.deathScreenMessageOverride());
-            return List.of(broadcast, screen, "death " + event.getKeepInventory() + " " + event.getKeepLevel()
+            var reply = new ArrayList<String>();
+            reply.add(broadcast);
+            reply.add(screen);
+            int retained = stacks(reply, "keep ", event.getItemsToKeep());
+            int emitted = stacks(reply, "drop ", event.getDrops());
+            reply.add("death " + event.getKeepInventory() + " " + event.getKeepLevel()
                 + " " + event.getShowDeathMessages() + " " + event.shouldDropExperience()
                 + " " + event.getDroppedExp() + " " + event.getNewLevel() + " " + event.getNewTotalExp()
                 + " " + event.getNewExp() + " " + retained + " " + emitted);
+            return reply;
         } finally {
             input.release();
         }

@@ -610,18 +610,18 @@ impl Player {
         };
         if session.controls.is_some() {
             let reply = self.life_event(session, PlayerControl::Death(Box::new(death.clone())))?;
-            if let Some(edited) = reply.death {
-                death = *edited;
-            }
             if reply.cancelled {
-                self.life.state.health =
-                    if death.revive_health > 0. && death.revive_health <= max_health {
-                        death.revive_health
-                    } else {
-                        max_health
-                    };
+                self.life.state.health = reply
+                    .death
+                    .as_ref()
+                    .map(|edited| edited.revive_health)
+                    .filter(|&health| health > 0. && health <= max_health)
+                    .unwrap_or(max_health);
                 session.refresh(self)?;
                 return Ok(None);
+            }
+            if let Some(edited) = reply.death {
+                death = *edited;
             }
         }
 
