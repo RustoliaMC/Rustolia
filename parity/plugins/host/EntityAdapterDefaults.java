@@ -2,7 +2,6 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.EnumMap;
 import java.util.WeakHashMap;
 import java.util.UUID;
@@ -94,27 +93,29 @@ final class EntityAdapterDefaults {
     static final int BABY_AGE = -24000;
     private static final Map<LivingEntity, LivingState> LIVING = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Entity, EntityState> ENTITIES = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final int MAX_EVENT_DATA = 4096;
     private static final CraftPersistentDataTypeRegistry DATA_TYPES = new CraftPersistentDataTypeRegistry();
-    private static final Map<UUID, CraftPersistentDataContainer> EVENT_DATA =
-        Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75F, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<UUID, CraftPersistentDataContainer> entry) {
-                return size() > MAX_EVENT_DATA;
-            }
-        });
-    private static final Map<Entity, CraftPersistentDataContainer> UNIDENTIFIED_DATA =
+    // Synthetic probes have no native entity or world file. Keep their
+    // wrappers coherent only while their identities are still referenced.
+    private static final Map<Object, CraftPersistentDataContainer> DETACHED =
         Collections.synchronizedMap(new WeakHashMap<>());
 
-    // Distinct event wrappers for the same projectile must see the tags set at launch.
-    static CraftPersistentDataContainer persistentData(Entity entity) {
+    static CraftPersistentDataContainer detachedData(Entity entity) {
         var uuid = entity.getUniqueId();
-        return uuid == null
-            ? UNIDENTIFIED_DATA.computeIfAbsent(entity, ignored -> new CraftPersistentDataContainer(DATA_TYPES))
-            : EVENT_DATA.computeIfAbsent(uuid, ignored -> new CraftPersistentDataContainer(DATA_TYPES));
+        return DETACHED.computeIfAbsent(uuid == null ? entity : uuid,
+            ignored -> new CraftPersistentDataContainer(DATA_TYPES));
+    }
+
+    static CraftPersistentDataContainer persistentData(Entity entity) {
+        var level = RustWorld.liveLevel(entity.getWorld());
+        return level == null ? detachedData(entity) : level.entityPersistentData(entity);
+    }
+
+    static boolean eventHolder(Entity entity) {
+        return entity instanceof org.bukkit.entity.Projectile || entity instanceof org.bukkit.entity.Item;
     }
 
     static boolean hasNativePersistentData(Entity entity) {
-        return entity instanceof LivingEntity && !(entity instanceof Player)
+        return eventHolder(entity) || entity instanceof LivingEntity && !(entity instanceof Player)
             || entity instanceof org.bukkit.entity.Boat || entity instanceof org.bukkit.entity.Minecart;
     }
 
@@ -130,10 +131,24 @@ final class EntityAdapterDefaults {
         return withSettings().stubOnly().defaultAnswer(EntityAdapterDefaults::mockDefault);
     }
 
+    private static Object mobAI(Mob entity, String name, Object[] args) {
+        var level = RustWorld.liveLevel(entity.getWorld());
+        if (level != null) return level.mobAI(entity, name, args);
+        return switch (name) {
+            case "isAware" -> true;
+            case "getTarget" -> null;
+            case "isAggressive" -> false;
+            default -> throw new IllegalStateException("Mob mutation requires a live owner");
+        };
+    }
+
     static Object mockDefault(InvocationOnMock call) throws Throwable {
         return switch (call.getMethod().getName()) {
             case "saveData", "loadData" -> throw new IllegalStateException("Player data requires a live login owner");
             case "getPersistentDataContainer", "getPersistentDataView" -> persistentData((Entity) call.getMock());
+            case "isAware", "setAware", "getTarget", "setTarget", "isAggressive", "setAggressive" ->
+                call.getMock() instanceof Mob mob ? mobAI(mob, call.getMethod().getName(), call.getArguments())
+                    : RETURNS_DEFAULTS.answer(call);
             case "getMetadata" -> List.of();
             case "hasMetadata" -> false;
             case "getScoreboardTags" -> Set.of();
@@ -181,9 +196,8 @@ final class EntityAdapterDefaults {
         volatile int age, slimeSize = 1, maxFuseTicks = 30, fuseTicks, explosionRadius = 3;
         volatile int villagerLevel = 1, villagerExperience, conversionTime = -1;
         volatile boolean ageLocked, canBreed = true, awake = true, tamed, sitting, saddled, powered, ignited;
-        volatile boolean burnsInDay = true, aware = true, aggressive, leftHanded;
+        volatile boolean burnsInDay = true, leftHanded;
         volatile AnimalTamer owner;
-        volatile LivingEntity target;
         volatile Entity igniter;
         volatile Villager.Profession profession;
         volatile Villager.Type villagerType;
@@ -772,12 +786,8 @@ final class EntityAdapterDefaults {
             case "setConversionTime" -> { data.conversionTime = Math.max(-1, (int) args[0]); yield null; }
             case "shouldBurnInDay" -> data.burnsInDay;
             case "setShouldBurnInDay" -> { data.burnsInDay = (boolean) args[0]; yield null; }
-            case "isAware" -> data.aware;
-            case "setAware" -> { data.aware = (boolean) args[0]; yield null; }
-            case "getTarget" -> data.target;
-            case "setTarget" -> { data.target = args[0] == entity ? null : (LivingEntity) args[0]; yield null; }
-            case "isAggressive" -> data.aggressive;
-            case "setAggressive" -> { data.aggressive = (boolean) args[0]; yield null; }
+            case "isAware", "setAware", "getTarget", "setTarget", "isAggressive", "setAggressive" ->
+                mobAI((Mob) entity, name, args);
             case "isLeftHanded" -> data.leftHanded;
             case "setLeftHanded" -> { data.leftHanded = (boolean) args[0]; yield null; }
             case "getEyeHeight" -> eyeHeight(entity, args.length > 0 && (boolean) args[0]);

@@ -95,7 +95,7 @@ final class ArrowEvents {
         return mob;
     }
 
-    private record Shot(CraftAbstractArrow arrow, ItemStack bow, ItemStack item, int hand, float force, boolean consume) {}
+    private record Shot(CraftAbstractArrow arrow, ItemStack bow, ItemStack item, int hand, float force, boolean consume, LaunchEvents.Edits edits) {}
 
     private static Shot read(LiveHost host, World world, RegistryFriendlyByteBuf input,
                              CraftPlayer player, boolean placed) {
@@ -122,7 +122,7 @@ final class ArrowEvents {
             force = input.readFloat();
             int debit = input.readUnsignedByte();
             consume = debit == 1;
-            pickup = consume ? 1 : 2;
+            pickup = debit == 0 ? 2 : 1;
             ticks = 0;
             damage = 2;
             shooter = player.getUniqueId();
@@ -130,10 +130,10 @@ final class ArrowEvents {
             flags = 4 | (force == 1 ? 16 : 0);
             bow = ItemStack.STREAM_CODEC.decode(input);
             item = ItemStack.STREAM_CODEC.decode(input);
-            if (hand > 1 || debit > 1 || !(force >= 0 && force <= 1) || !bow.is(Items.BOW)
+            if (hand > 1 || debit > 2 || !(force >= 0 && force <= 1) || !(bow.is(Items.BOW) || bow.is(Items.CROSSBOW))
                 || !(item.is(Items.ARROW) || item.is(Items.TIPPED_ARROW) || item.is(Items.SPECTRAL_ARROW)))
                 throw new IllegalArgumentException("Invalid bow shot");
-            if (!consume) item.set(DataComponents.INTANGIBLE_PROJECTILE, net.minecraft.util.Unit.INSTANCE);
+            if (pickup == 2) item.set(DataComponents.INTANGIBLE_PROJECTILE, net.minecraft.util.Unit.INSTANCE);
             contents = item.getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY);
         } else {
             int ownerId = input.readInt();
@@ -149,9 +149,9 @@ final class ArrowEvents {
             boolean ominous = pickup == 1 && (flags & 135) == 0 && ammo == 0;
             boolean pillager = ammo == 3;
             boolean trident = ammo == 4 || ammo == 5;
-            if (pickup > 2 || ammo > 5 || (pillager || ammo == 4) && (pickup != 0 || (flags & 4) != 0)
+            if (pickup > 2 || ammo > 5 || (pillager || ammo == 4) && (flags & 4) != 0
                 || ammo == 5 && (flags & 4) == 0
-                || trident && (flags & 16) != 0 || potion < -1 || potion >= 0 && ammo != 1 && !ominous
+                || potion < -1 || potion >= 0 && ammo != 1 && !ominous
                 || coating != 0 && ammo != 0)
                 throw new IllegalArgumentException("Invalid arrow contents");
             if (id == ownerId || ticks < 0 || (flags & 4) != 0 && (flags & 131) != 0
@@ -200,9 +200,13 @@ final class ArrowEvents {
             : spectral
             ? mock(net.minecraft.world.entity.projectile.arrow.SpectralArrow.class, withSettings().stubOnly())
             : mock(net.minecraft.world.entity.projectile.arrow.Arrow.class, withSettings().stubOnly());
-        CraftAbstractArrow arrow = trident ? mock(CraftTrident.class, EntityAdapterDefaults.mockSettings())
-            : spectral ? mock(CraftSpectralArrow.class, EntityAdapterDefaults.mockSettings())
-            : mock(CraftArrow.class, EntityAdapterDefaults.mockSettings());
+        var edits = new LaunchEvents.Edits(motion);
+        edits.damage = damage;
+        edits.pickup = pickup;
+        edits.critical = (flags & 16) != 0;
+        CraftAbstractArrow arrow = trident ? mock(CraftTrident.class, edits.settings())
+            : spectral ? mock(CraftSpectralArrow.class, edits.settings())
+            : mock(CraftArrow.class, edits.settings());
         doReturn(arrow).when(handle).getBukkitEntity();
         doAnswer(call -> actor == null ? null : actor.getHandle()).when(handle).getOwner();
         doReturn(id).when(handle).getId();
@@ -219,20 +223,11 @@ final class ArrowEvents {
         doReturn(at.getZ()).when(arrow).getZ();
         doReturn(at.getYaw()).when(arrow).getYaw();
         doReturn(at.getPitch()).when(arrow).getPitch();
-        doAnswer(call -> motion.clone()).when(arrow).getVelocity();
-        doAnswer(call -> {
-            Vector velocity = call.getArgument(0);
-            velocity.checkFinite();
-            motion.copy(velocity);
-            return null;
-        }).when(arrow).setVelocity(any(Vector.class));
         doReturn(actor).when(arrow).getShooter();
         doReturn(LaunchEvents.ownerId(shooter)).when(arrow).getOwnerUniqueId();
         doReturn(ticks).when(arrow).getTicksLived();
-        doReturn(damage).when(arrow).getDamage();
         doReturn(bow.is(Items.CROSSBOW)).when(arrow).isShotFromCrossbow();
         doReturn((flags & 64) != 0).when(arrow).isInBlock();
-        doReturn((flags & 16) != 0).when(arrow).isCritical();
         doReturn((flags & 32) != 0).when(arrow).hasLeftShooter();
         doReturn(placed).when(arrow).hasBeenShot();
         doAnswer(call -> CraftItemStack.asBukkitCopy(item.copyWithCount(1))).when(arrow).getItemStack();
@@ -257,13 +252,12 @@ final class ArrowEvents {
         } else if (arrow instanceof CraftSpectralArrow glow) {
             doReturn(200).when(glow).getGlowingTicks();
         }
-        doReturn(PickupStatus.values()[pickup]).when(arrow).getPickupStatus();
         doAnswer(call -> removed.get()).when(arrow).isDead();
         doAnswer(call -> { removed.set(true); return null; }).when(arrow).remove();
         doAnswer(call -> placed
             && (current.get() == arrow || PlateEvents.current.get() == arrow) && !removed.get()).when(arrow).isInWorld();
         doAnswer(call -> arrow.isInWorld()).when(arrow).isValid();
-        return new Shot(arrow, bow, item, hand, force, consume);
+        return new Shot(arrow, bow, item, hand, force, consume, edits);
     }
 
     static Entity contact(LiveHost host, World world, RegistryFriendlyByteBuf input) {
@@ -401,7 +395,7 @@ final class ArrowEvents {
             boolean consume = shot.consume();
             if (action == 177) {
                 if (!(arrow instanceof CraftTrident) || shooter != player || arrow.getTicksLived() != 0
-                    || arrow.getPickupStatus() != PickupStatus.ALLOWED) return "cancel";
+                    || arrow.getPickupStatus() == PickupStatus.DISALLOWED) return "cancel";
                 var use = new com.destroystokyo.paper.event.player.PlayerLaunchProjectileEvent(
                     player, CraftItemStack.asBukkitCopy(shot.item()), arrow);
                 host.manager.callEvent(use);
@@ -419,11 +413,9 @@ final class ArrowEvents {
             var launch = new ProjectileLaunchEvent(arrow);
             host.manager.callEvent(launch);
             if (launch.isCancelled() || arrow.isDead()) return "cancel";
-            var velocity = arrow.getVelocity();
             // ProjectileWeaponItem has already split the arrow and does not
             // consult the deprecated shouldConsumeItem flag after dispatch.
-            String result = action == 130 ? "velocity " : consume ? "consume " : "keep ";
-            return result + velocity.getX() + " " + velocity.getY() + " " + velocity.getZ();
+            return shot.edits().reply(action == 130 ? "velocity" : consume ? "consume" : "keep");
         } finally {
             current.remove();
             input.release();

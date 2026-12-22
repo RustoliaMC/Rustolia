@@ -32,6 +32,7 @@ pub use events::{ShearEntityEvent, ShearEntityEvents};
 mod events;
 pub use crate::hopper::InventoryMoveReply;
 pub use crate::mobs::TargetReason;
+pub use crate::thrown::{LaunchEdit, LaunchProperties};
 pub use events::{
     AbsorbedBlocks, AirChangeEvents, BlockDamageAbortEvents, BlockDamageEvent, BlockDamageEvents,
     BlockLevelChange, BlockLevelEvents, EntityNotice, EntityNoticeEvents, FoodLevelChangeEvents,

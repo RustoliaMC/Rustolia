@@ -337,21 +337,22 @@ impl Simulation {
                 shooter: mob.id,
                 chunk,
                 owner,
-            });
+            })
+            .is_some_and(|edit| shot.apply_launch(edit));
         }
         if let Some(callback) = &self.arrow_events {
             let Some(owner) = self.owner.upgrade() else {
                 return false;
             };
             let chunk = cell.chunk.read().unwrap().clone();
-            let Some(velocity) = callback(ArrowEvent {
+            let Some(edit) = callback(ArrowEvent {
                 arrow: ArrowSource::from_shot(shot, mob.uuid, Some(mob)),
                 chunk,
                 owner,
             }) else {
                 return false;
             };
-            return shot.replace_motion(velocity);
+            return shot.apply_launch(edit);
         }
         true
     }

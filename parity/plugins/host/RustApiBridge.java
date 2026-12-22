@@ -72,7 +72,7 @@ final class RustApiBridge {
     private final MethodHandle playerVelocity, playerPing, checkPlayerOwner, setPlayerVelocity, swingPlayer;
     private final MethodHandle receiveEffect, decideEffect;
     private final MethodHandle menuOpen, menuClose, menuWord, menuSnapshot, inventoryWord, menuCursor;
-    enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD }
+    enum PersistentHolder { PLAYER, ENTITY, CHUNK, WORLD, EVENT }
     static final int PDC_LIMIT = 1024 * 1024;
     private final MethodHandle pdcRead, pdcWrite, tileRead, tileWrite;
 
@@ -1154,7 +1154,8 @@ final class RustApiBridge {
     static final int INVULNERABLE = 4, GRAVITY = 5, PERSISTENT = 6, AI = 7, COLLIDABLE = 8,
         PICKUP = 9, DESPAWN = 10, IMMUNITY = 11, MAX_IMMUNITY = 12, LAST_DAMAGE = 13,
         ABSORPTION = 14, MOTION = 15, ROTATION = 16, ATTRIBUTE = 17, DAMAGE = 18, SAVE = 19, LOAD = 20, HEALTH = 21,
-        FRESH_HIT = 22, STRONGER_HIT = 23;
+        FRESH_HIT = 22, STRONGER_HIT = 23, TARGET = 24, AWARE = 25, AGGRESSIVE = 26;
+    static final int PROJECTILE_PROPERTIES = 0x7ffe, MOB_AI = 0x7fff;
 
     ByteBuffer livingView(int target, int id, int selector) {
         var receiver = new ContainerBytes();

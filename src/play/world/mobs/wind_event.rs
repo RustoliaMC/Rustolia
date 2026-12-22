@@ -16,7 +16,7 @@ impl Simulation {
     pub(super) fn wind_launch(
         &self,
         chunks: &Chunks,
-        shot: &Thrown,
+        shot: &mut Thrown,
         shooter: Option<&Mob>,
     ) -> bool {
         let Some(callback) = &self.wind_launch_events else {
@@ -64,6 +64,7 @@ impl Simulation {
             chunk,
             owner,
         })
+        .is_some_and(|edit| shot.apply_launch(edit))
     }
 
     pub(super) fn wind_prime(

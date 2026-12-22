@@ -95,7 +95,10 @@ pub(super) fn provider(callback: Dispatch) -> TargetEvents {
             return Some(None);
         }
         let id = reply.strip_prefix("target ")?.parse().ok()?;
-        (id != event.source_id && (mob_ids.contains(&Some(id)) || player(&live, dimension, id)))
-            .then_some(Some(id))
+        (id != event.source_id
+            && (mob_ids.contains(&Some(id))
+                || player(&live, dimension, id)
+                || live.dimension(dimension)?.plugin_mob_ai(id).is_some()))
+        .then_some(Some(id))
     })
 }

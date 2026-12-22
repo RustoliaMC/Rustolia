@@ -7,6 +7,7 @@ use crate::targeting::{clip_entity, clip_path, view_vector};
 
 #[derive(Clone)]
 pub(in crate::play) struct Rocket {
+    _event_data: crate::auxiliary::EventData,
     pub(super) id: i32,
     pub(super) uuid: [u8; 16],
     pub(super) item: Arc<Item>,
@@ -22,6 +23,7 @@ impl Rocket {
         let (uuid, pose, lifetime) =
             crate::thrown::Thrown::rocket_trajectory(pos, fireworks.flight_duration)?;
         Ok(Self {
+            _event_data: crate::auxiliary::EventData::new(id, uuid),
             id,
             uuid,
             item: Arc::new(item.clone()),
@@ -184,9 +186,10 @@ impl Player {
             }
             match result.life {
                 Some(LifeChange::Launch {
-                    motion,
+                    edit,
                     consume: take,
-                }) if placed.is_some() => {
+                }) => {
+                    let motion = edit.motion;
                     if motion
                         .iter()
                         .any(|value| !value.is_finite() || value.abs() > 16.)

@@ -128,7 +128,7 @@ impl Simulation {
         aim[1] += (target.body.max[1] - target.body.min[1]) * if passenger { 0.8 } else { 0.3 };
         let mut random =
             LegacyRandomSource::new(getrandom::u64().map_err(io::Error::other)? as i64);
-        let shot = Thrown::breeze_charge(
+        let mut shot = Thrown::breeze_charge(
             self.allocate()?,
             mob.id,
             pos,
@@ -136,7 +136,7 @@ impl Simulation {
             self.difficulty() as i32,
             &mut random,
         )?;
-        if !self.wind_launch(chunks, &shot, Some(mob)) {
+        if !self.wind_launch(chunks, &mut shot, Some(mob)) {
             return Ok(false);
         }
         let mut flight = Flight::new(shot, mob.uuid);

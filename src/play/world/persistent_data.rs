@@ -50,6 +50,23 @@ impl WorldAccess {
         Ok(Compound::new())
     }
 
+    pub fn plugin_event_persistent_data(
+        &self,
+        id: i32,
+        hash: i32,
+        replacement: Option<Compound>,
+    ) -> Result<Compound, PluginBlockError> {
+        let data = crate::auxiliary::EventData::find(id, hash).ok_or(Unavailable)?;
+        if let Some(replacement) = replacement {
+            if self.live.local_data_owner().is_none() {
+                return Err(WrongOwner);
+            }
+            data.replace(replacement);
+            return Ok(Compound::new());
+        }
+        Ok(data.snapshot())
+    }
+
     pub fn plugin_entity_persistent_data(
         &self,
         id: i32,

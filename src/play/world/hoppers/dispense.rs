@@ -275,7 +275,7 @@ impl Context<'_> {
             );
             let approved = match result {
                 DispenseReply::Allow => Some((one, velocity)),
-                DispenseReply::Cancel => None,
+                DispenseReply::Cancel | DispenseReply::Launch(_) => None,
                 DispenseReply::Replace { item, velocity } => Some((item, velocity)),
             };
             // DefaultDispenseItemBehavior plays both effects even if its

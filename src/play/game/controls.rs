@@ -235,9 +235,9 @@ pub enum LifeChange {
     RecipeNotification(bool),
     /// PlayerItemCooldownEvent replaces the duration in ticks.
     ItemCooldown(i32),
-    /// Final velocity and consumption after both projectile launch events.
+    /// Motion, projectile properties and consumption after both launch events.
     Launch {
-        motion: [f64; 3],
+        edit: crate::play::LaunchEdit,
         consume: bool,
     },
     WindAttack {
@@ -457,6 +457,7 @@ pub enum PlayerControl {
         projectile: Item,
         force: f32,
         consume: bool,
+        creative_only: bool,
     },
     ArrowCount {
         old: i32,
@@ -1002,10 +1003,7 @@ impl Player {
             return Ok(None);
         }
         match reply.life {
-            Some(LifeChange::Launch { motion, consume })
-                if motion.iter().all(|v| v.abs() <= 16.) =>
-            {
-                shot.pose.motion = motion;
+            Some(LifeChange::Launch { edit, consume }) if shot.apply_launch(edit) => {
                 Ok(Some(consume))
             }
             None => Ok(Some(true)),

@@ -136,7 +136,9 @@ impl Simulation {
                 shooter: mob.id,
                 chunk,
                 owner,
-            }) {
+            })
+            .is_some_and(|edit| shot.apply_launch(edit))
+            {
                 return Ok(());
             }
         }
@@ -306,13 +308,15 @@ impl Simulation {
                     return Ok(());
                 };
                 let chunk = chunks[&key].chunk.read().unwrap().clone();
-                if !callback(FireworkEvent {
+                if callback(FireworkEvent {
                     launch: false,
                     rocket: source.clone(),
                     shooter: source.villager.as_ref().map_or(owner, |(id, _)| *id),
                     chunk,
                     owner: runtime,
-                }) {
+                })
+                .is_none()
+                {
                     continue;
                 }
             }

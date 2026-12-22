@@ -1799,7 +1799,7 @@ final class CommandBridge {
                 return 1;
             }
             if (action == 116) {
-                if (!host.ownsEntity(player) || length != 101 && length != 181) return 0;
+                if (!host.ownsEntity(player) || length != 101 && length != 181 && length != 105 && length != 185) return 0;
                 line(FireballEvents.dispatch(host, player, action, rawInput(length), length));
                 return 1;
             }

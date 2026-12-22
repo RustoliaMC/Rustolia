@@ -346,7 +346,12 @@ impl Resident {
 
     pub(super) fn assign(&mut self, id: i32) {
         match self {
-            Self::Flight(v, _) => v.id = id,
+            Self::Flight(v, _) => {
+                v.id = id;
+                let mut fields = Compound::new();
+                v.event_data.write(&mut fields);
+                v.event_data = crate::auxiliary::EventData::load(id, v.uuid, &fields);
+            }
             Self::Bullet(v, _) => v.id = id,
             Self::Eye(v) => v.id = id,
             Self::Tnt(v) => v.id = id,

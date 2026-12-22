@@ -1143,8 +1143,91 @@ impl WorldAccess {
         })
     }
 
+    pub fn plugin_projectile_properties(&self, id: i32) -> Option<crate::play::LaunchProperties> {
+        use crate::play::LaunchProperties;
+        use crate::thrown::Kind as Shot;
+        let mobs = self.mobs.upgrade()?;
+        let shots = mobs.get()?.shots.try_lock().ok()?;
+        let shot = &shots
+            .values()
+            .flat_map(|group| group.iter())
+            .find(|f| f.shot.id == id)?
+            .shot;
+        match shot.kind {
+            Shot::Arrow(a) => Some(LaunchProperties::Arrow {
+                damage: a.base_damage(),
+                critical: a.critical,
+                pickup: a.pickup,
+                pierce: Some(a.pierce),
+            }),
+            kind if kind.hurting() => {
+                let (radius, incendiary) = shot.explosion.unwrap_or(match kind {
+                    Shot::LargeFireball {
+                        power, incendiary, ..
+                    } => (f32::from(power), incendiary),
+                    Shot::SmallFireball { incendiary } => (1., incendiary),
+                    _ => (1., kind.wind()),
+                });
+                Some(LaunchProperties::Fireball { radius, incendiary })
+            }
+            _ => None,
+        }
+    }
+
     // Additional living state is requested by ID only. Keep the spatial
     // enumeration and projectile/item rows at their existing fixed cost.
+    pub fn plugin_mob_ai(&self, id: i32) -> Option<[i32; 3]> {
+        let mobs = self.mobs.upgrade()?;
+        let state = mobs.get()?.state.try_lock().ok()?;
+        let mob = state
+            .by_chunk
+            .values()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == id && mob.health > 0. && self.live.owns(mob.pose.chunk()))?;
+        Some([
+            mob.brain.prey.unwrap_or_default(),
+            i32::from(!mob.brain.unaware),
+            i32::from(mob.aggressive()),
+        ])
+    }
+
+    pub fn plugin_edit_mob_ai(
+        &self,
+        id: i32,
+        field: i32,
+        value: i32,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let mut state = sim.state.try_lock().map_err(|_| Unavailable)?;
+        let locate = |id| {
+            state.by_chunk.iter().find_map(|(&key, group)| {
+                group
+                    .iter()
+                    .position(|m| m.id == id && m.health > 0.)
+                    .map(|index| (key, index))
+            })
+        };
+        let (key, index) = locate(id).ok_or(Unavailable)?;
+        if !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if field == 24 && value > 0 {
+            if (FIRST_ID..END_ID).contains(&value) {
+                if !locate(value).is_some_and(|(key, _)| self.live.owns(key)) {
+                    return Err(Unavailable);
+                }
+            } else if sim.players.shot_player(value, &self.live).is_none() {
+                return Err(Unavailable);
+            }
+        }
+        Ok(
+            Arc::make_mut(state.by_chunk.get_mut(&key).unwrap())[index]
+                .edit_plugin_ai(field, value),
+        )
+    }
+
     pub fn plugin_mob_properties(&self, id: i32) -> Option<[i32; 5]> {
         let mobs = self.mobs.upgrade()?;
         let sim = mobs.get()?;

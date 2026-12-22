@@ -104,6 +104,7 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
             };
             let mut target = None;
             let mut place = false;
+            let mut launch = None;
             let proposal = match event.action {
                 DispenseAction::Failed => {
                     data.push(0);
@@ -226,6 +227,7 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                     if entity <= 0 || !event.owner.owns(pose.chunk()) {
                         return None;
                     }
+                    launch = Some(pose.motion);
                     data.push(6);
                     super::entity_pose(&mut data, (entity, uuid, pose));
                     // Reuse the automated launch snapshot. New shots have
@@ -257,6 +259,9 @@ pub(super) fn dispense(callback: Dispatch) -> rustolia::play::DispenseEvents {
                 _ => return None,
             };
             let reply = frame.event_reply(&live.players, callback, -1, 139, data)?;
+            if let Some(motion) = launch {
+                return super::arrows::launch_reply(&reply, motion).map(DispenseReply::Launch);
+            }
             if reply == "allow" {
                 return Some(DispenseReply::Allow);
             }

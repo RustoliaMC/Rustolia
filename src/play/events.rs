@@ -838,7 +838,8 @@ pub enum FishingAction {
 
 /// Villager firework launches and FireworkExplodeEvent for free rockets.
 /// When the source leaves the region, shooter is zero and its UUID is retained.
-pub type FireworkEvents = Arc<dyn Fn(FireworkEvent) -> bool + Send + Sync>;
+pub type FireworkEvents =
+    Arc<dyn Fn(FireworkEvent) -> Option<crate::play::LaunchEdit> + Send + Sync>;
 
 pub struct FireworkEvent {
     pub launch: bool,
@@ -931,7 +932,7 @@ pub struct ArrowEvent {
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
 }
-pub type ArrowEvents = Arc<dyn Fn(ArrowEvent) -> Option<[f64; 3]> + Send + Sync>;
+pub type ArrowEvents = Arc<dyn Fn(ArrowEvent) -> Option<crate::play::LaunchEdit> + Send + Sync>;
 
 pub struct ArrowPickupEvent {
     pub arrow: ArrowSource,
@@ -947,7 +948,8 @@ pub struct SmallFireballEvent {
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
 }
-pub type SmallFireballEvents = Arc<dyn Fn(SmallFireballEvent) -> bool + Send + Sync>;
+pub type SmallFireballEvents =
+    Arc<dyn Fn(SmallFireballEvent) -> Option<crate::play::LaunchEdit> + Send + Sync>;
 pub type FireballPrimeEvents = Arc<dyn Fn(SmallFireballEvent) -> Option<(f32, bool)> + Send + Sync>;
 
 /// EntitySpawnEvent applies independently to each grounded fang in a cast.
@@ -1086,7 +1088,8 @@ pub struct WindLaunchEvent {
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,
 }
-pub type WindLaunchEvents = Arc<dyn Fn(WindLaunchEvent) -> bool + Send + Sync>;
+pub type WindLaunchEvents =
+    Arc<dyn Fn(WindLaunchEvent) -> Option<crate::play::LaunchEdit> + Send + Sync>;
 
 /// ExplosionPrimeEvent follows any direct hit, and also runs on expiry.
 pub struct WindPrimeEvent {
@@ -2134,6 +2137,7 @@ pub enum DispenseAction {
 }
 
 pub enum DispenseReply {
+    Launch(crate::play::LaunchEdit),
     Allow,
     Cancel,
     Replace { item: Item, velocity: [f64; 3] },

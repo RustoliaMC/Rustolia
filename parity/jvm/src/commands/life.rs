@@ -541,12 +541,21 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             projectile,
             force,
             consume,
+            creative_only,
         } => {
             let live = crate::plugins::live_access()?;
             crate::live::entity_pose(&mut payload, (id, uuid, pose));
             payload.push(hand);
             payload.extend(force.to_be_bytes());
-            payload.push(u8::from(consume));
+            // A charged crossbow already spent the ammo and may still fire
+            // a collectible arrow. Keep that distinct from an intangible copy.
+            payload.push(if consume {
+                1
+            } else if creative_only {
+                0
+            } else {
+                2
+            });
             rustolia::menu::write_stack(&mut payload, &live.registry, Some(&bow)).ok()?;
             rustolia::menu::write_stack(&mut payload, &live.registry, Some(&projectile)).ok()?;
             136
@@ -1105,24 +1114,15 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 }
                 LifeChange::FireballCombust(seconds)
             }
-            55 | 106 | 136 | 177 => {
-                let mut fields = text.split(' ');
-                let consume = match fields.next()? {
+            55 | 102 | 106 | 136 | 177 => {
+                let (decision, values) = text.split_once(' ')?;
+                let consume = match decision {
                     "consume" => true,
                     "keep" => false,
                     _ => return None,
                 };
-                let mut motion = [0_f64; 3];
-                for value in &mut motion {
-                    *value = fields.next()?.parse().ok()?;
-                    if !value.is_finite() || value.abs() > 16. {
-                        return None;
-                    }
-                }
-                if fields.next().is_some() {
-                    return None;
-                }
-                LifeChange::Launch { motion, consume }
+                let edit = crate::live::arrows::launch_values(values)?;
+                LifeChange::Launch { edit, consume }
             }
             16 => damage_reply(text)?,
             53 | 227 => {

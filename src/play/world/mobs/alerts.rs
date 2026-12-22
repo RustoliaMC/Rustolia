@@ -129,7 +129,7 @@ impl Batch {
                         || ally.id == attacker
                         || !responds(kind, ally.kind)
                         || ally.no_ai
-                        || ally.brain.piglin.unaware
+                        || ally.brain.unaware
                         || (ally.kind.nether() && ally.baby())
                         || ally.health <= 0.
                         || ally.brain.prey.is_some()

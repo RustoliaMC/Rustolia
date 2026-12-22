@@ -144,7 +144,29 @@ fn living_view(
 ) -> Option<i32> {
     let live = crate::plugins::live_access()?;
     let mut bytes = Vec::new();
-    if selector == 1 {
+    if selector == 0x7ffe {
+        use rustolia::play::LaunchProperties;
+        match live.dimension(target)?.plugin_projectile_properties(id)? {
+            LaunchProperties::Arrow {
+                damage,
+                critical,
+                pickup,
+                pierce,
+            } => {
+                bytes.extend(damage.to_be_bytes());
+                bytes.extend([u8::from(critical), pickup, pierce?]);
+            }
+            LaunchProperties::Fireball { radius, incendiary } => {
+                bytes.extend(radius.to_be_bytes());
+                bytes.push(u8::from(incendiary));
+            }
+            LaunchProperties::Unchanged => return None,
+        }
+    } else if selector == 0x7fff {
+        for value in live.dimension(target)?.plugin_mob_ai(id)? {
+            bytes.extend(value.to_be_bytes());
+        }
+    } else if selector == 1 {
         let fields = if target == PLAYER {
             live.players.plugin_living_properties(id)?
         } else {
@@ -525,6 +547,13 @@ pub(crate) fn edit_entity(
 ) -> Option<i32> {
     if id <= 0 {
         return None;
+    }
+    if (24..=26).contains(&field) && read.is_none() {
+        let live = crate::plugins::live_access()?;
+        return entity_status(
+            live.dimension(dimension)?
+                .plugin_edit_mob_ai(id, field, value),
+        );
     }
     if dimension == PLAYER || (11..=18).contains(&field) {
         return living_edit(dimension, id, field, value, read);

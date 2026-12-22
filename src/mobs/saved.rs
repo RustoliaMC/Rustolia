@@ -961,17 +961,15 @@ impl Mob {
                 return Err(invalid("invalid portal piglin origin"));
             }
             mob.brain.piglin.portal = true;
-            mob.brain.piglin.unaware = match tag.get("Bukkit.Aware") {
-                Some(Tag::Byte(0)) => true,
-                Some(Tag::Byte(1)) => false,
-                _ => return Err(invalid("invalid portal piglin awareness")),
-            };
-        } else if ["Paper.FromNetherPortal", "Bukkit.Aware"]
-            .iter()
-            .any(|key| tag.get(key).is_some())
-        {
+        } else if tag.get("Paper.FromNetherPortal").is_some() {
             return Err(invalid("unexpected portal piglin data"));
         }
+        mob.brain.unaware = match tag.get("Bukkit.Aware") {
+            Some(Tag::Byte(0)) => true,
+            Some(Tag::Byte(1)) => false,
+            None if !portal => false,
+            _ => return Err(invalid("invalid mob awareness")),
+        };
         if matches!(
             kind,
             Kind::Enderman
@@ -1700,10 +1698,9 @@ impl Mob {
         if self.brain.piglin.portal {
             tag.insert(SPAWN_REASON, Tag::String("NETHER_PORTAL".into()));
             tag.insert("Paper.FromNetherPortal", Tag::Byte(1));
-            tag.insert(
-                "Bukkit.Aware",
-                Tag::Byte((!self.brain.piglin.unaware).into()),
-            );
+        }
+        if self.brain.piglin.portal || self.brain.unaware {
+            tag.insert("Bukkit.Aware", Tag::Byte((!self.brain.unaware).into()));
         }
         if self.brain.piglin.portal || self.portal_cooldown != 0 {
             tag.insert("PortalCooldown", Tag::Int(self.portal_cooldown));

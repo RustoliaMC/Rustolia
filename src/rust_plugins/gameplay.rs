@@ -253,13 +253,15 @@ fn install_projectiles<G: Gameplay>(settings: &mut PlaySettings, manager: &Sessi
         let shot = &event.arrow;
         let mut pose = shot.pose;
         let (projectile, kind, shooter) = (shot.uuid, arrow_kind(shot), present_uuid(shot.shooter));
-        if let Some(prior) = &prior {
-            pose.motion = prior(event)?;
-        }
+        let edit = match &prior {
+            Some(prior) => prior(event)?,
+            None => crate::play::LaunchEdit::velocity(pose.motion),
+        };
+        pose.motion = edit.motion;
         let cancelled = plugins().zip(world).is_some_and(|(plugins, world)| {
             plugins.projectile_launch(world, projectile, kind, shooter, pose)
         });
-        (!cancelled).then_some(pose.motion)
+        (!cancelled).then_some(edit)
     }));
 
     let plugins = manager.clone();
@@ -277,7 +279,15 @@ fn install_projectiles<G: Gameplay>(settings: &mut PlaySettings, manager: &Sessi
                 )
             })
         });
-        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+        if !allowed {
+            return None;
+        }
+        match &prior {
+            Some(prior) => prior(event),
+            None => Some(crate::play::LaunchEdit::velocity(
+                event.projectile.pose.motion,
+            )),
+        }
     }));
 
     let plugins = manager.clone();
@@ -303,7 +313,13 @@ fn install_projectiles<G: Gameplay>(settings: &mut PlaySettings, manager: &Sessi
                 )
             })
         });
-        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+        if !allowed {
+            return None;
+        }
+        match &prior {
+            Some(prior) => prior(event),
+            None => Some(crate::play::LaunchEdit::velocity(event.pose.motion)),
+        }
     }));
 
     let plugins = manager.clone();
@@ -322,7 +338,13 @@ fn install_projectiles<G: Gameplay>(settings: &mut PlaySettings, manager: &Sessi
                     )
                 })
             });
-        allowed && prior.as_ref().is_none_or(|prior| prior(event))
+        if !allowed {
+            return None;
+        }
+        match &prior {
+            Some(prior) => prior(event),
+            None => Some(crate::play::LaunchEdit::velocity(event.rocket.pose.motion)),
+        }
     }));
 }
 
@@ -749,8 +771,8 @@ fn swap_event(player: Uuid, hands: &PlayerHands) -> (EventKind, Payload) {
 }
 
 fn launch_pose(mut pose: EntityPose, reply: &ControlReply) -> EntityPose {
-    if let Some(LifeChange::Launch { motion, .. }) = &reply.life {
-        pose.motion = *motion;
+    if let Some(LifeChange::Launch { edit, .. }) = &reply.life {
+        pose.motion = edit.motion;
     }
     pose
 }

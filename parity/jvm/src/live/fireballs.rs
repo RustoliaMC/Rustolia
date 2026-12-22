@@ -14,7 +14,7 @@ pub(super) fn launches(callback: Dispatch) -> SmallFireballEvents {
             let frame = Frame::local(&live, &event.owner, event.chunk)?;
             frame.event_reply(&live.players, callback, -1, 112, actor(&event.projectile)?)
         };
-        attempt().as_deref() == Some("allow")
+        super::arrows::launch_reply(&attempt()?, event.projectile.pose.motion)
     })
 }
 
@@ -77,7 +77,16 @@ pub(crate) fn actor(shot: &FireballHit) -> Option<Vec<u8>> {
             | (u8::from(shot.wither == Some(true)) << 6)
             | (u8::from(shot.spawn) << 7),
     );
-    data.extend(shot.ticks.to_be_bytes());
+    // A negative age marks an extended snapshot with a fractional Bukkit yield.
+    let ticks = if shot.yield_override.is_some() {
+        !shot.ticks
+    } else {
+        shot.ticks
+    };
+    data.extend(ticks.to_be_bytes());
+    if let Some(radius) = shot.yield_override {
+        data.extend(radius.to_be_bytes());
+    }
     if let Some(power) = shot.power {
         data.push(power as u8);
     }

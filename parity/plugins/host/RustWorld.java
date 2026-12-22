@@ -278,6 +278,14 @@ final class RustWorld {
         fixtureDifficulty = value;
     }
 
+    private static final Map<World, WeakReference<RustWorld>> LIVE_LEVELS =
+        java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    static RustWorld liveLevel(World world) {
+        var ref = LIVE_LEVELS.get(world);
+        return ref == null ? null : ref.get();
+    }
+
     static RustWorld live(SymbolLookup symbols, RustApiBridge api, int dimension) {
         return new RustWorld(symbols, null, api, dimension);
     }
@@ -921,6 +929,7 @@ final class RustWorld {
                 throw new UnsupportedOperationException(method.toString());
             }
         });
+        if (live) LIVE_LEVELS.put(world, new WeakReference<>(this));
     }
 
     private Location findLightningRod(Location at) throws Throwable {
@@ -968,8 +977,15 @@ final class RustWorld {
         else if (type == SpectralArrow.class) entityType = EntityType.SPECTRAL_ARROW;
         else if (type == Trident.class) entityType = EntityType.TRIDENT;
         else throw new IllegalArgumentException("Unsupported arrow class " + type.getName());
-        // The native spawn call carries rotation. Launch motion requires native support.
-        return (AbstractArrow) world.spawnEntity(at, entityType);
+        checkSpawnOwner(at);
+        var motion = direction.isZero() ? new Vector() : direction.clone().normalize();
+        var random = java.util.concurrent.ThreadLocalRandom.current();
+        double noise = 0.0172275 * spread;
+        motion.add(new Vector(random.nextDouble() - random.nextDouble(), random.nextDouble() - random.nextDouble(),
+            random.nextDouble() - random.nextDouble()).multiply(noise)).multiply(speed);
+        var spawn = new PendingSpawn(entityType, at, SpawnReason.CUSTOM);
+        return (AbstractArrow) spawn.initializeNative(1, entityType.getKey().toString()
+            .getBytes(java.nio.charset.StandardCharsets.UTF_8), arrow -> arrow.setVelocity(motion));
     }
 
     @SuppressWarnings("removal")
@@ -1240,6 +1256,36 @@ final class RustWorld {
         return views.isEmpty() || !views.getFirst().uuid().equals(uuid) ? null : entityHandle(views.getFirst());
     }
 
+    boolean ownsLiving(org.bukkit.entity.LivingEntity entity) {
+        if (entity.getWorld() != world || entity.getEntityId() <= 0) return false;
+        if (entity instanceof Player player)
+            return host() != null && host().ownsEntity(player) && liveEntity(player.getEntityId()) == player;
+        return entity instanceof Mob && api.livingView(dimension, entity.getEntityId(), RustApiBridge.MOB_AI) != null
+            && liveEntity(entity.getEntityId()) instanceof Mob current
+            && current.getUniqueId().equals(entity.getUniqueId());
+    }
+
+    Object mobAI(Mob mob, String name, Object[] args) {
+        int id = mob.getEntityId();
+        if (name.equals("setTarget")) {
+            var target = (org.bukkit.entity.LivingEntity) args[0];
+            if (target != null && target.getEntityId() == id) return null;
+            Preconditions.checkArgument(target == null || ownsLiving(target), "Target is not a live local entity");
+            return api.editLiving(dimension, id, RustApiBridge.TARGET, target == null ? 0 : target.getEntityId(), null);
+        }
+        if (name.equals("setAware") || name.equals("setAggressive"))
+            return api.editLiving(dimension, id, name.equals("setAware") ? RustApiBridge.AWARE : RustApiBridge.AGGRESSIVE,
+                (boolean) args[0] ? 1 : 0, null);
+        var state = api.livingView(dimension, id, RustApiBridge.MOB_AI);
+        if (state == null) throw new IllegalStateException("Mob is unavailable on this owner");
+        return switch (name) {
+            case "getTarget" -> liveEntity(state.getInt()) instanceof org.bukkit.entity.LivingEntity target ? target : null;
+            case "isAware" -> state.getInt(4) != 0;
+            case "isAggressive" -> state.getInt(8) != 0;
+            default -> throw new UnsupportedOperationException(name);
+        };
+    }
+
     private record EntityBinding(RustWorld level, RustApiBridge.EntityView view) {}
 
     Entity liveEntity(int id) {
@@ -1257,11 +1303,24 @@ final class RustWorld {
         // An unpublished entity or a simulation lock held by the callback can make native data unavailable.
         var holder = RustApiBridge.PersistentHolder.ENTITY;
         int id = entity.getEntityId();
+        if (EntityAdapterDefaults.eventHolder(entity) && entity.getUniqueId() != null) {
+            var event = RustApiBridge.PersistentHolder.EVENT;
+            int hash = entity.getUniqueId().hashCode();
+            if (api.persistentDataIfAvailable(event, dimension, id, hash) != null)
+                return new LivePersistentData(
+                    () -> LivePersistentData.decode(api.persistentData(event, dimension, id, hash)),
+                    tag -> {
+                        var at = entity.getLocation();
+                        if (!Bukkit.isOwnedByCurrentRegion(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
+                            throw new IllegalStateException("Wrong persistent data owner");
+                        api.setPersistentData(event, dimension, id, hash, LivePersistentData.encode(tag));
+                    });
+        }
         if (EntityAdapterDefaults.hasNativePersistentData(entity)
             && api.persistentDataIfAvailable(holder, dimension, id, 0) != null) {
             return new LivePersistentData(api, holder, dimension, id, 0);
         }
-        return EntityAdapterDefaults.persistentData(entity);
+        return EntityAdapterDefaults.detachedData(entity);
     }
 
     @SuppressWarnings("unchecked")
@@ -1383,7 +1442,9 @@ final class RustWorld {
         final boolean[] flags = new boolean[5];
         final boolean[] editedFlags = new boolean[5];
         boolean rotated, nameEdited, healthEdited;
-        Boolean gravity, ai, removeWhenFarAway;
+        Boolean gravity, ai, removeWhenFarAway, aware, aggressive;
+        LivingEntity target;
+        LaunchEvents.Edits launch;
         Integer pickupDelay;
         boolean visible = true;
         Double health;
@@ -1398,6 +1459,11 @@ final class RustWorld {
             this.at = at;
             this.reason = reason;
             this.entity = adapter(type.getEntityClass(), this);
+            if (entity instanceof org.bukkit.entity.Projectile) {
+                launch = new LaunchEvents.Edits(new Vector());
+                launch.pickup = 0;
+                if (entity instanceof Trident) launch.damage = 8;
+            }
         }
 
         private EntityEquipment equipmentHandle(Object entityProxy, java.lang.reflect.Method getter, Object[] getterArgs) {
@@ -1436,9 +1502,22 @@ final class RustWorld {
                     && !EntityAdapterDefaults.hasNativePersistentData(entity))) {
                 return handler.invoke(proxy, method, args);
             }
+            if (launch != null && LaunchEvents.Edits.handles(method.getName()))
+                return launch.property(method.getName(), args);
             return switch (method.getName()) {
                 case "getWorld" -> world;
                 case "getLocation" -> entityLocation(at, args);
+                case "getTarget" -> target;
+                case "setTarget" -> {
+                    var selected = (LivingEntity) args[0];
+                    Preconditions.checkArgument(selected == null || ownsLiving(selected), "Target is not a live local entity");
+                    target = selected;
+                    yield null;
+                }
+                case "isAware" -> aware == null || aware;
+                case "setAware" -> { aware = (boolean) args[0]; yield null; }
+                case "isAggressive" -> aggressive != null && aggressive;
+                case "setAggressive" -> { aggressive = (boolean) args[0]; yield null; }
                 case "getType" -> type;
                 case "getEntityId" -> id;
                 case "getUniqueId" -> uuid;
@@ -1457,6 +1536,8 @@ final class RustWorld {
                     yield null;
                 }
                 case "getPersistentDataContainer", "getPersistentDataView" -> {
+                    if (EntityAdapterDefaults.eventHolder(entity) && uuid != null)
+                        yield entityPersistentData(entity);
                     if (dataHandle == null) {
                         data = new org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer(
                             new org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry());
@@ -1593,6 +1674,25 @@ final class RustWorld {
                 if (pickupDelay != null) edits.putShort("PickupDelay", pickupDelay.shortValue());
                 return LivePersistentData.encode(edits);
             }
+            if (launch != null) {
+                var motion = new net.minecraft.nbt.ListTag();
+                for (double value : new double[] {launch.motion.getX(), launch.motion.getY(), launch.motion.getZ()})
+                    motion.add(net.minecraft.nbt.DoubleTag.valueOf(value));
+                edits.put("Motion", motion);
+                if (launch.arrowEdited) {
+                    edits.putDouble("damage", launch.damage);
+                    edits.putBoolean("crit", launch.critical);
+                    edits.putByte("pickup", (byte) launch.pickup);
+                    edits.putByte("PierceLevel", (byte) launch.pierce);
+                }
+                if (launch.fireballEdited) {
+                    edits.putFloat("Yield", launch.radius);
+                    edits.putBoolean("Incendiary", launch.incendiary);
+                }
+            }
+            if (aware != null) edits.putBoolean("Bukkit.Aware", aware);
+            if (aggressive != null) edits.putBoolean("Aggressive", aggressive);
+            if (target != null) edits.putInt("Target", target.getEntityId());
             if (healthEdited) edits.putFloat("Health", health.floatValue());
             if (nameEdited && name != null) edits.put("CustomName", AdventureComponents.tag(name));
             var keys = List.of("", "CustomNameVisible", "Glowing", "Silent", "Invulnerable");
@@ -1757,7 +1857,24 @@ final class RustWorld {
                 case "isValid" -> level.currentEntity(view) != null;
                 case "getLocation" -> entityLocation(level.entityLocation(level.currentOrInitial(view)), args);
                 case "getBoundingBox" -> entityBounds(level.currentOrInitial(view));
-                case "getVelocity" -> {
+                case "getDamage", "isCritical", "getPickupStatus", "getPierceLevel", "getYield", "isIncendiary" -> {
+                    if (!(proxy instanceof AbstractArrow || proxy instanceof org.bukkit.entity.Fireball))
+                        yield EntityAdapterDefaults.read(proxy, method, args);
+                    var row = api.livingView(dimension, view.id(), RustApiBridge.PROJECTILE_PROPERTIES);
+                    if (row == null) throw new IllegalStateException("Projectile is unavailable");
+                    yield switch (method.getName()) {
+                        case "getDamage" -> row.getDouble();
+                        case "isCritical" -> row.get(8) != 0;
+                        case "getPickupStatus" -> AbstractArrow.PickupStatus.values()[row.get(9)];
+                        case "getPierceLevel" -> (int) row.get(10);
+                        case "getYield" -> row.getFloat();
+                        case "isIncendiary" -> row.get(4) != 0;
+                        default -> throw new UnsupportedOperationException(method.toString());
+                    };
+                }
+                case "getVelocity", "getPower", "getDirection", "getAcceleration" -> {
+                    if (!method.getName().equals("getVelocity") && !(proxy instanceof org.bukkit.entity.Fireball))
+                        yield EntityAdapterDefaults.read(proxy, method, args);
                     var current = level.currentOrInitial(view);
                     yield new Vector(current.vx(), current.vy(), current.vz());
                 }

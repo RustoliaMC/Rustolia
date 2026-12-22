@@ -309,7 +309,7 @@ impl Simulation {
             let key = spawner.pose.chunk();
             let loaded = &chunks[&key];
             let pos = point.map(|v| v.floor() as i32);
-            if let Some((flight, sound)) = self.ominous_projectile(&spawner)? {
+            if let Some((mut flight, sound)) = self.ominous_projectile(&spawner)? {
                 // Only explicit ProjectileItem overrides play a dispense event.
                 if sound != 1002 {
                     loaded.effects.level_event_data(pos, sound, 0);
@@ -331,6 +331,7 @@ impl Simulation {
                         chunk,
                         owner,
                     })
+                    .is_some_and(|edit| flight.shot.apply_launch(edit))
                 });
                 if allowed {
                     let mut shots = self.shots.lock().unwrap();
@@ -425,7 +426,8 @@ mod tests {
             wind_launch_events: Some(Arc::new(move |event| {
                 assert!(event.shooter.is_none());
                 log.lock().unwrap().push(event.item.id.clone());
-                event.item.id != "minecraft:brown_egg"
+                (event.item.id != "minecraft:brown_egg")
+                    .then(|| crate::play::LaunchEdit::velocity(event.pose.motion))
             })),
             ..Default::default()
         };

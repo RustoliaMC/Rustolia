@@ -13,16 +13,98 @@ pub(super) fn launches(callback: Dispatch) -> ArrowEvents {
         }
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
         let line = frame.event_reply(&live.players, callback, -1, 130, actor(shot)?)?;
-        let mut values = line.strip_prefix("velocity ")?.split(' ');
-        let mut motion = [0f64; 3];
-        for speed in &mut motion {
-            *speed = values.next()?.parse().ok()?;
-            if !speed.is_finite() || speed.abs() > 16. {
+        launch_reply(&line, shot.pose.motion)
+    })
+}
+
+pub(crate) fn launch_reply(line: &str, original: [f64; 3]) -> Option<rustolia::play::LaunchEdit> {
+    if line == "allow" {
+        return Some(rustolia::play::LaunchEdit::velocity(original));
+    }
+    launch_values(line.strip_prefix("velocity ")?)
+}
+
+pub(crate) fn launch_values(values: &str) -> Option<rustolia::play::LaunchEdit> {
+    use rustolia::play::{LaunchEdit, LaunchProperties};
+    let mut values = values.split(' ');
+    let mut motion = [0_f64; 3];
+    for speed in &mut motion {
+        *speed = values.next()?.parse().ok()?;
+        if !speed.is_finite() || speed.abs() > 16. {
+            return None;
+        }
+    }
+    let properties = match values.next() {
+        None => LaunchProperties::Unchanged,
+        Some("arrow") => {
+            let damage = values.next()?.parse::<f64>().ok()?;
+            let critical = values.next()?.parse().ok()?;
+            let pickup = values.next()?.parse().ok()?;
+            let pierce = match values.next()? {
+                "-" => None,
+                value => Some(value.parse().ok()?),
+            };
+            if !damage.is_finite() || damage < 0. || pickup > 2 || pierce.is_some_and(|n| n > 127) {
                 return None;
             }
+            LaunchProperties::Arrow {
+                damage,
+                critical,
+                pickup,
+                pierce,
+            }
         }
-        values.next().is_none().then_some(motion)
-    })
+        Some("fireball") => {
+            let radius = values.next()?.parse::<f32>().ok()?;
+            let incendiary = values.next()?.parse().ok()?;
+            if !radius.is_finite() || radius < 0. {
+                return None;
+            }
+            LaunchProperties::Fireball { radius, incendiary }
+        }
+        _ => return None,
+    };
+    values
+        .next()
+        .is_none()
+        .then_some(LaunchEdit { motion, properties })
+}
+
+#[test]
+fn typed_launch_decisions_reject_invalid_or_trailing_fields() {
+    use rustolia::play::LaunchProperties;
+    let parse = |line| launch_reply(line, [1.; 3]);
+    assert_eq!(parse("allow").unwrap().motion, [1.; 3]);
+    assert_eq!(
+        parse("velocity 0 1 -2 arrow 7.5 true 2 3")
+            .unwrap()
+            .properties,
+        LaunchProperties::Arrow {
+            damage: 7.5,
+            critical: true,
+            pickup: 2,
+            pierce: Some(3)
+        }
+    );
+    assert_eq!(
+        parse("velocity 0 0 0 fireball 2.5 false")
+            .unwrap()
+            .properties,
+        LaunchProperties::Fireball {
+            radius: 2.5,
+            incendiary: false
+        }
+    );
+    for invalid in [
+        "cancel",
+        "velocity 17 0 0",
+        "velocity 1 0 NaN",
+        "velocity 1 2 3 arrow NaN true 0 -",
+        "velocity 1 2 3 arrow 1 false 3 -",
+        "velocity 1 2 3 fireball 2 false extra",
+    ] {
+        assert!(parse(invalid).is_none());
+    }
 }
 
 pub(super) fn pickup(callback: Dispatch) -> rustolia::play::ArrowPickupEvents {
@@ -99,7 +181,6 @@ pub(crate) fn actor(shot: &ArrowSource) -> Option<Vec<u8>> {
             || shot.stray
             || shot.bogged
             || shot.parched
-            || shot.critical
             || shot.pickup > 2
             || shot.shooter_mob.is_some()
         {
@@ -115,12 +196,10 @@ pub(crate) fn actor(shot: &ArrowSource) -> Option<Vec<u8>> {
             || shot.stray
             || shot.bogged
             || shot.parched
-            || shot.critical
-            || shot.pickup != 0
         {
             return None;
         }
-        data.extend([0, 4]);
+        data.extend([shot.pickup, 4]);
         data.extend(u32::MAX.to_be_bytes());
     } else if shot.pillager {
         if shot.player
@@ -129,7 +208,6 @@ pub(crate) fn actor(shot: &ArrowSource) -> Option<Vec<u8>> {
             || shot.parched
             || shot.ammo.id != "minecraft:arrow"
             || potion.is_some()
-            || shot.pickup != 0
         {
             return None;
         }

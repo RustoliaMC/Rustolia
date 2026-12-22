@@ -104,6 +104,10 @@ impl Player {
             return self.force_held_slot(session, slot);
         }
         let mut shot = Thrown::player_trident(id, session.slot.id, pose, item.clone())?;
+        let creative = self.abilities.mode == GameMode::Creative;
+        if creative && let Kind::Arrow(arrow) = &mut shot.kind {
+            arrow.pickup = 2;
+        }
         let mut consume = true;
         if session.controls.is_some() {
             let event = self.life_event(
@@ -115,22 +119,17 @@ impl Player {
             match event.life {
                 _ if event.cancelled => return self.force_held_slot(session, slot),
                 Some(LifeChange::Launch {
-                    motion,
+                    edit,
                     consume: charge,
-                }) if motion.iter().all(|v| v.abs() <= 16.) => {
-                    shot.pose.motion = motion;
+                }) if shot.apply_launch(edit) => {
                     consume = charge;
                 }
                 None => {}
                 _ => return self.force_held_slot(session, slot),
             }
         }
-        let creative = self.abilities.mode == GameMode::Creative;
         if consume && !creative {
             self.wear_trident(session, slot, &mut shot.item)?;
-        }
-        if creative && let Kind::Arrow(arrow) = &mut shot.kind {
-            arrow.pickup = 2;
         }
         let sound = session
             .registry

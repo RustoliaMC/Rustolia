@@ -88,7 +88,7 @@ final class RocketEvents {
         doReturn(at.getYaw()).when(actor).getYaw();
         doReturn(at.getPitch()).when(actor).getPitch();
         doAnswer(call -> velocity.clone()).when(actor).getVelocity();
-        if (!attached && !placed) {
+        if (!placed) {
             doAnswer(call -> {
                 Vector value = call.getArgument(0);
                 value.checkFinite();
@@ -160,10 +160,9 @@ final class RocketEvents {
             if (action == 226) return FireEvents.projectile(host, rocket, input.nioBuffer());
             if (action == 175) return SplashEvents.dispatch(host, rocket, input, contact, 0);
             if (action == 176) {
-                var velocity = rocket.getVelocity();
                 var launch = new ProjectileLaunchEvent(rocket);
                 host.manager.callEvent(launch);
-                return launch.isCancelled() || rocket.isDead() || !rocket.getVelocity().equals(velocity) ? "cancel" : "allow";
+                return launch.isCancelled() || rocket.isDead() ? "cancel" : new LaunchEvents.Edits(rocket.getVelocity()).reply("velocity");
             }
             if (impact) {
                 var event = new FireworkExplodeEvent(rocket);
@@ -191,7 +190,7 @@ final class RocketEvents {
             var launch = new ProjectileLaunchEvent(rocket);
             host.manager.callEvent(launch);
             if (launch.isCancelled() || rocket.isDead()) return "cancel";
-            return boost.shouldConsume() ? "consume" : "keep";
+            return new LaunchEvents.Edits(rocket.getVelocity()).reply(boost.shouldConsume() ? "consume" : "keep");
         } finally {
             current.remove();
             input.release();

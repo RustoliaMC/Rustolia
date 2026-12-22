@@ -127,7 +127,7 @@ impl Pack<'_> {
                     getrandom::u64().map_err(io::Error::other)? as i64,
                 );
                 let id = self.sim.allocate()?;
-                let shot = if llama {
+                let mut shot = if llama {
                     Thrown::llama_spit(id, mob, p, &mut random)?
                 } else {
                     Thrown::golem_ball(id, mob, p, &mut random)?
@@ -138,7 +138,7 @@ impl Pack<'_> {
                         .chunks
                         .get(&key)
                         .is_some_and(|c| c.editable && !c.copied)
-                    && self.sim.wind_launch(self.chunks, &shot, Some(mob))
+                    && self.sim.wind_launch(self.chunks, &mut shot, Some(mob))
                 {
                     let mut flight = thrown::Flight::new(shot, mob.uuid);
                     flight.pending_launch = true;

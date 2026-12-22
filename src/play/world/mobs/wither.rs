@@ -116,6 +116,7 @@ impl Simulation {
                     left_shooter: true,
                     incendiary: false,
                     power: Some(7),
+                    yield_override: None,
                     explosion: false,
                     wither: None,
                     spawn: true,

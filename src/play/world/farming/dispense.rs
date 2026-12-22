@@ -684,7 +684,7 @@ impl Device<'_> {
                 batch.dispensed = Some(actor);
             }
             Use::Projectile(direction) => {
-                let Some(shot) =
+                let Some(mut shot) =
                     sim.dispense_shot(self.pos, self.face, direction, stack.clone())?
                 else {
                     return Ok(Outcome::Handled);
@@ -696,20 +696,21 @@ impl Device<'_> {
                 // ProjectileDispenseBehavior shrinks the stack after the
                 // spawn attempt even if ProjectileLaunchEvent vetoes it.
                 if sim.dispense_events.as_ref().is_none_or(|callback| {
-                    matches!(
-                        callback(DispenseEvent {
-                            pos: self.pos,
-                            chunk: self.source.clone(),
-                            owner: live.clone(),
-                            action: DispenseAction::Launch {
-                                item: shot.item.clone(),
-                                entity: shot.id,
-                                uuid: shot.uuid,
-                                pose: shot.pose,
-                            },
-                        }),
-                        DispenseReply::Allow
-                    )
+                    match callback(DispenseEvent {
+                        pos: self.pos,
+                        chunk: self.source.clone(),
+                        owner: live.clone(),
+                        action: DispenseAction::Launch {
+                            item: shot.item.clone(),
+                            entity: shot.id,
+                            uuid: shot.uuid,
+                            pose: shot.pose,
+                        },
+                    }) {
+                        DispenseReply::Allow => true,
+                        DispenseReply::Launch(edit) => shot.apply_launch(edit),
+                        _ => false,
+                    }
                 }) {
                     batch.dispensed = Some(Actor::Projectile(Box::new(shot)));
                 }

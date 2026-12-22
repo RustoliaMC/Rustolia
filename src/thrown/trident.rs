@@ -10,7 +10,8 @@ pub(crate) enum ReturnOwner {
 
 impl Thrown {
     pub(crate) fn player_arrow(&self) -> bool {
-        self.bow.is_some() || matches!(self.kind, Kind::Arrow(a) if a.trident && a.pickup != 0)
+        self.bow.is_some()
+            || matches!(self.kind, Kind::Arrow(a) if a.trident && a.source_pickup() != 0)
     }
 
     pub(crate) fn player_trident(
@@ -32,7 +33,7 @@ impl Thrown {
     }
 
     pub(crate) fn loyalty(&self) -> u8 {
-        if matches!(self.kind, Kind::Arrow(a) if a.trident && a.pickup != 0) {
+        if matches!(self.kind, Kind::Arrow(a) if a.trident && a.source_pickup() != 0) {
             self.item.enchantment("loyalty").min(127)
         } else {
             0

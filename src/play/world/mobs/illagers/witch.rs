@@ -303,7 +303,7 @@ impl Goals<'_> {
         let mut noise = crate::random::LegacyRandomSource::new(
             getrandom::u64().map_err(io::Error::other)? as i64,
         );
-        let shot = Thrown::witch_potion(
+        let mut shot = Thrown::witch_potion(
             self.sim.allocate()?,
             mob,
             item,
@@ -311,7 +311,7 @@ impl Goals<'_> {
             d <= 2.,
             &mut noise,
         )?;
-        if self.sim.wind_launch(chunks, &shot, Some(mob)) {
+        if self.sim.wind_launch(chunks, &mut shot, Some(mob)) {
             let mut flight = thrown::Flight::new(shot, mob.uuid);
             flight.pending_launch = true;
             let mut shots = self.sim.shots.lock().unwrap();

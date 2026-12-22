@@ -79,9 +79,10 @@ final class TargetEvents {
             if (event.isCancelled()) return "cancel";
             var chosen = event.getTarget();
             if (chosen == null) return "clear";
+            if (chosen.getWorld() != world || chosen.getEntityId() == source.getEntityId()) return "cancel";
             if (chosen instanceof Player p) {
                 if (player(host, world, p.getEntityId()) != p) return "cancel";
-            } else if (chosen != proposed && chosen != previous) {
+            } else if (chosen != proposed && chosen != previous && !LiveHost.captured(host).ownsLiving(chosen)) {
                 return "cancel";
             }
             return "target " + chosen.getEntityId();

@@ -919,31 +919,7 @@ impl Metadata {
                 [0; 2]
             },
             chest: mob.horse.chested,
-            aggressive: mob.brain.drowned.aiming && mob.health > 0.
-                || mob.kind.zombie() && mob.health > 0. && !mob.no_ai && mob.brain.pursuing
-                    && mob.brain.raise_arm_ticks >= 5 && mob.brain.attack_delay < 10
-                || mob.kind.nether() && mob.brain.prey.is_some()
-                // Illusioner uses the aggressive bit for BowAndArrow.
-                // The spell byte takes priority in its client arm pose.
-                || mob.kind == Kind::Illusioner && mob.health > 0. && mob.brain.pursuing
-                || matches!(
-                    mob.kind,
-                    Kind::Wolf
-                        | Kind::Ravager
-                        | Kind::IronGolem
-                        | Kind::Skeleton
-                        | Kind::WitherSkeleton
-                        | Kind::Vindicator
-                        | Kind::Stray
-                        | Kind::Bogged
-                        | Kind::Parched
-                        | Kind::Spider
-                        | Kind::CaveSpider
-                        | Kind::Enderman
-                        | Kind::Endermite
-                        | Kind::Creaking
-                        | Kind::Silverfish
-                ) && mob.brain.pursuing,
+            aggressive: mob.aggressive(),
             farm_variant: match mob.kind {
                 Kind::Chicken => mob.chicken_variant,
                 Kind::Cow | Kind::Pig => mob.land_variant,

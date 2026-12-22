@@ -75,6 +75,11 @@ final class FireballEvents {
 
     private static CraftFireball read(LiveHost host, World world, RegistryFriendlyByteBuf input,
                                       boolean placed, boolean wind) {
+        return read(host, world, input, placed, wind, new LaunchEvents.Edits(new Vector()));
+    }
+
+    private static CraftFireball read(LiveHost host, World world, RegistryFriendlyByteBuf input,
+                                      boolean placed, boolean wind, LaunchEvents.Edits edits) {
         int id = input.readInt();
         var uuid = input.readUUID();
         var at = new Location(world, input.readDouble(), input.readDouble(), input.readDouble());
@@ -85,7 +90,9 @@ final class FireballEvents {
         motion.checkFinite();
         int shooterId = input.readInt();
         var shooter = input.readUUID();
-        int flags = input.readUnsignedByte(), ticks = input.readInt();
+        int flags = input.readUnsignedByte(), encodedTicks = input.readInt();
+        int ticks = encodedTicks < 0 ? ~encodedTicks : encodedTicks;
+        Float editedYield = encodedTicks < 0 ? input.readFloat() : null;
         boolean large = (flags & 8) != 0;
         boolean skull = (flags & 32) != 0;
         boolean spawn = (flags & 128) != 0;
@@ -96,6 +103,9 @@ final class FireballEvents {
             || !host.owns(world, at.getBlockX() >> 4, at.getBlockZ() >> 4))
             throw new IllegalArgumentException("Invalid fireball");
         float power = large ? input.readByte() : 1.0F;
+        edits.motion.copy(motion);
+        edits.radius = editedYield == null ? power : editedYield;
+        edits.incendiary = wind || (flags & 1) != 0;
         boolean breeze = wind && (flags & 1) != 0;
         if (wind && !breeze && (flags & 4) != 0) throw new IllegalArgumentException("Invalid wind shooter");
         CraftLivingEntity owner;
@@ -110,23 +120,23 @@ final class FireballEvents {
         CraftFireball shot;
         if (breeze) {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.BreezeWindCharge.class, withSettings().stubOnly());
-            shot = mock(CraftBreezeWindCharge.class, EntityAdapterDefaults.mockSettings());
+            shot = mock(CraftBreezeWindCharge.class, edits.settings());
         } else if (wind) {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.windcharge.WindCharge.class, withSettings().stubOnly());
-            shot = mock(CraftWindCharge.class, EntityAdapterDefaults.mockSettings());
+            shot = mock(CraftWindCharge.class, edits.settings());
         } else if (skull || spawn) {
             var skullHandle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull.class, withSettings().stubOnly());
-            var skullShot = mock(org.bukkit.craftbukkit.entity.CraftWitherSkull.class, EntityAdapterDefaults.mockSettings());
+            var skullShot = mock(org.bukkit.craftbukkit.entity.CraftWitherSkull.class, edits.settings());
             doReturn((flags & 64) != 0).when(skullHandle).isDangerous();
             doReturn((flags & 64) != 0).when(skullShot).isCharged();
             handle = skullHandle;
             shot = skullShot;
         } else if (large) {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.LargeFireball.class, withSettings().stubOnly());
-            shot = mock(CraftLargeFireball.class, EntityAdapterDefaults.mockSettings());
+            shot = mock(CraftLargeFireball.class, edits.settings());
         } else {
             handle = mock(net.minecraft.world.entity.projectile.hurtingprojectile.SmallFireball.class, withSettings().stubOnly());
-            shot = mock(CraftSmallFireball.class, EntityAdapterDefaults.mockSettings());
+            shot = mock(CraftSmallFireball.class, edits.settings());
         }
         doReturn(shot).when(handle).getBukkitEntity();
         doReturn(id).when(handle).getId();
@@ -146,14 +156,9 @@ final class FireballEvents {
         doReturn(at.getZ()).when(shot).getZ();
         doReturn(at.getYaw()).when(shot).getYaw();
         doReturn(at.getPitch()).when(shot).getPitch();
-        doAnswer(call -> motion.clone()).when(shot).getVelocity();
-        doAnswer(call -> motion.clone()).when(shot).getDirection();
-        doAnswer(call -> motion.clone()).when(shot).getAcceleration();
         doReturn(ticks).when(shot).getTicksLived();
-        doReturn(wind || (flags & 1) != 0).when(shot).isIncendiary();
         doReturn((flags & 2) != 0).when(shot).hasLeftShooter();
         doReturn(placed).when(shot).hasBeenShot();
-        doReturn(power).when(shot).getYield();
         if (shot instanceof CraftSizedFireball fire) {
             doAnswer(call -> org.bukkit.inventory.ItemStack.of(Material.FIRE_CHARGE)).when(fire).getDisplayItem();
         }
@@ -230,7 +235,8 @@ final class FireballEvents {
         var world = player == null ? LiveHost.captured(host).world : player.getWorld();
         var input = new RegistryFriendlyByteBuf(Unpooled.wrappedBuffer(data, 0, length), CraftRegistry.getMinecraftRegistry());
         try {
-            var shot = read(host, world, input, action != 112, false);
+            var edits = new LaunchEvents.Edits(new Vector());
+            var shot = read(host, world, input, action != 112, false, edits);
             current.set(shot);
             if (action == 231) {
                 if (!(shot instanceof CraftLargeFireball || shot instanceof org.bukkit.entity.WitherSkull)) return "cancel";
@@ -273,7 +279,8 @@ final class FireballEvents {
             if (action != 112) return "cancel";
             var event = new ProjectileLaunchEvent(shot);
             host.manager.callEvent(event);
-            return event.isCancelled() ? "cancel" : "allow";
+            if (event.isCancelled()) return "cancel";
+            return edits.reply("allow");
         } finally {
             current.remove();
             input.release();

@@ -6,6 +6,34 @@ use crate::play::operators::format_uuid;
 use crate::random::RandomSource;
 use std::cell::OnceCell;
 
+impl Mob {
+    pub(super) fn edit_plugin_ai(&mut self, field: i32, value: i32) -> bool {
+        match (field, value) {
+            (24, 0..) if value != self.id => {
+                self.brain.target_revision = self.brain.target_revision.wrapping_add(1);
+                self.brain.prey = (value != 0).then_some(value);
+                self.brain.retaliating = false;
+                self.brain.unseen_ticks = 0;
+                self.brain.path.clear();
+                self.brain.pursuing = false;
+            }
+            (25, 0 | 1) => self.brain.unaware = value == 0,
+            (26, 0 | 1) => self.brain.aggressive = Some(value != 0),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn merge_plugin_ai(&mut self, old: &Mob, edited: &Mob) {
+        if old.brain.target_revision != edited.brain.target_revision {
+            self.edit_plugin_ai(24, edited.brain.prey.unwrap_or_default());
+        }
+        self.brain.unaware = edited.brain.unaware;
+        self.brain.aggressive = edited.brain.aggressive;
+        self.brain.target_revision = edited.brain.target_revision;
+    }
+}
+
 impl World {
     // A projectile shooter can be beyond the victim's view but still owned
     // by this region. Only search the wider region on a local snapshot miss.
@@ -236,7 +264,7 @@ impl<'a> Decisions<'a> {
         proposed: Option<Target>,
         mut reason: TargetReason,
     ) -> Option<Option<Target>> {
-        if mob.no_ai {
+        if mob.no_ai || mob.brain.unaware {
             return Some(None);
         }
         let id = proposed.map(|t| t.id);
@@ -723,6 +751,28 @@ mod tests {
         .unwrap();
         mob.brain.random = 12345;
         mob
+    }
+
+    #[test]
+    fn plugin_target_and_awareness_survive_ai_publication() {
+        let old = actor(1, Kind::Zombie, 0.);
+        let mut published = old.clone();
+        let mut ticking = old.clone();
+        let third = FIRST_ID + 3;
+        assert!(!published.edit_plugin_ai(24, old.id));
+        assert!(published.edit_plugin_ai(24, third));
+        assert!(published.edit_plugin_ai(25, 0));
+        assert!(published.edit_plugin_ai(26, 1));
+        ticking.brain.prey = Some(FIRST_ID + 2);
+        ticking.merge_plugin_ai(&old, &published);
+        assert_eq!(ticking.brain.prey, Some(third));
+        assert!(ticking.brain.unaware && !ticking.no_ai && ticking.aggressive());
+        let restored = Mob::load(FIRST_ID + 9, &ticking.save()).unwrap();
+        assert!(restored.brain.unaware && !restored.no_ai);
+        assert!(ticking.edit_plugin_ai(24, 0));
+        assert!(ticking.brain.prey.is_none());
+        assert!(ticking.edit_plugin_ai(25, 1));
+        assert!(!ticking.brain.unaware);
     }
 
     fn flat(_: i32, y: i32, _: i32) -> Option<u32> {

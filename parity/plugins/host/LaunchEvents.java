@@ -35,6 +35,95 @@ import org.bukkit.util.Vector;
 final class LaunchEvents {
     static final ThreadLocal<Projectile> current = new ThreadLocal<>();
 
+    // Both the Craft mocks and the dispenser proxies share this state across
+    // the pre-launch and launch events. Unedited fields retain native defaults.
+    static final class Edits {
+        final Vector motion;
+        double damage = 2;
+        boolean critical, incendiary = true;
+        int pickup = 1, pierce;
+        float radius = 1;
+        boolean arrowEdited, fireballEdited, motionEdited, pierceEdited;
+
+        Edits(Vector motion) { this.motion = motion; }
+
+        Object property(String method, Object[] args) {
+            return switch (method) {
+                case "getVelocity", "getPower", "getDirection", "getAcceleration" -> motion.clone();
+                case "setVelocity", "setPower", "setAcceleration", "setDirection" -> {
+                    var next = ((Vector) java.util.Objects.requireNonNull(args[0])).clone();
+                    next.checkFinite();
+                    if (method.equals("setDirection") && !next.isZero()) next.normalize().multiply(motion.length());
+                    next.checkFinite();
+                    motion.copy(next);
+                    motionEdited = true;
+                    yield null;
+                }
+                case "getDamage" -> damage;
+                case "setDamage" -> {
+                    double value = (double) args[0];
+                    if (!Double.isFinite(value) || value < 0) throw new IllegalArgumentException("Invalid damage");
+                    damage = value;
+                    arrowEdited = true;
+                    yield null;
+                }
+                case "isCritical" -> critical;
+                case "setCritical" -> { critical = (boolean) args[0]; arrowEdited = true; yield null; }
+                case "getPierceLevel" -> pierce;
+                case "setPierceLevel" -> {
+                    int level = (int) args[0];
+                    if (level < 0 || level > 127) throw new IllegalArgumentException("Invalid pierce level");
+                    pierce = level;
+                    pierceEdited = true;
+                    arrowEdited = true;
+                    yield null;
+                }
+                case "getPickupStatus" -> org.bukkit.entity.AbstractArrow.PickupStatus.values()[pickup];
+                case "setPickupStatus" -> {
+                    if (args[0] == null) throw new IllegalArgumentException("Missing pickup status");
+                    pickup = ((org.bukkit.entity.AbstractArrow.PickupStatus) args[0]).ordinal();
+                    arrowEdited = true;
+                    yield null;
+                }
+                case "isIncendiary" -> incendiary;
+                case "setIsIncendiary" -> { incendiary = (boolean) args[0]; fireballEdited = true; yield null; }
+                case "getYield" -> radius;
+                case "setYield" -> {
+                    float value = (float) args[0];
+                    if (!Float.isFinite(value) || value < 0) throw new IllegalArgumentException("Invalid yield");
+                    radius = value;
+                    fireballEdited = true;
+                    yield null;
+                }
+                default -> throw new UnsupportedOperationException(method);
+            };
+        }
+
+        static boolean handles(String method) {
+            return switch (method) {
+                case "getVelocity", "setVelocity", "getDirection", "setDirection", "getAcceleration", "setAcceleration",
+                    "getPower", "setPower", "isIncendiary", "setIsIncendiary", "getYield", "setYield",
+                    "getDamage", "setDamage", "getPickupStatus", "setPickupStatus", "isCritical", "setCritical",
+                    "getPierceLevel", "setPierceLevel" -> true;
+                default -> false;
+            };
+        }
+
+        org.mockito.MockSettings settings() {
+            return EntityAdapterDefaults.mockSettings().defaultAnswer(call -> handles(call.getMethod().getName())
+                ? property(call.getMethod().getName(), call.getArguments()) : EntityAdapterDefaults.mockDefault(call));
+        }
+
+        String reply(String decision) {
+            if (decision.equals("allow") && !motionEdited && !arrowEdited && !fireballEdited) return decision;
+            String result = (decision.equals("allow") ? "velocity" : decision)
+                + " " + motion.getX() + " " + motion.getY() + " " + motion.getZ();
+            if (arrowEdited) return result + " arrow " + damage + " " + critical + " " + pickup + " " + (pierceEdited ? pierce : "-");
+            if (fireballEdited) return result + " fireball " + radius + " " + incendiary;
+            return result;
+        }
+    }
+
     // Unowned non-player projectiles use a zero UUID in fixed-width snapshots.
     static java.util.UUID ownerId(java.util.UUID id) {
         return id != null && id.getMostSignificantBits() == 0 && id.getLeastSignificantBits() == 0 ? null : id;
@@ -135,8 +224,10 @@ final class LaunchEvents {
             if (action == 62 && type != EntityType.EXPERIENCE_BOTTLE) return "cancel";
 
             var removed = new java.util.concurrent.atomic.AtomicBoolean();
+            var edits = new Edits(velocity);
             Projectile shot = RustWorld.adapter(type.getEntityClass().asSubclass(Projectile.class),
-                (proxy, method, args) -> switch (method.getName()) {
+                (proxy, method, args) -> Edits.handles(method.getName()) ? edits.property(method.getName(), args)
+                    : switch (method.getName()) {
                     case "getEntityId" -> id;
                     case "getUniqueId" -> uuid;
                     case "getShooter" -> dispenser != null ? dispenser : ranged != null ? ranged : breeze != null ? breeze : player;
@@ -148,16 +239,11 @@ final class LaunchEvents {
                     case "getFireworkMeta" -> CraftItemStack.asBukkitCopy(held).getItemMeta();
                     case "getAttachedTo" -> null;
                     case "getItem", "getItemStack" -> CraftItemStack.asBukkitCopy(held.copyWithCount(1));
-                    case "getDirection", "getAcceleration", "getPower" -> velocity.clone();
-                    case "isIncendiary" -> true;
-                    case "getYield" -> 1.0F;
-                    case "getPickupStatus" -> org.bukkit.entity.AbstractArrow.PickupStatus.ALLOWED;
-                    case "isCritical", "isInBlock" -> false;
+                    case "isInBlock" -> false;
                     case "hasCustomEffects" -> !held.getOrDefault(DataComponents.POTION_CONTENTS,
                         PotionContents.EMPTY).customEffects().isEmpty();
                     case "getWeapon" -> null;
-                    case "getDamage" -> 2.0;
-                    case "getKnockbackStrength", "getPierceLevel" -> 0;
+                    case "getKnockbackStrength" -> 0;
                     case "getCustomEffects" -> held.getOrDefault(DataComponents.POTION_CONTENTS,
                         PotionContents.EMPTY).customEffects().stream().map(CraftPotionUtil::toBukkit).toList();
                     case "getBasePotionType" -> held.getOrDefault(DataComponents.POTION_CONTENTS, PotionContents.EMPTY)
@@ -193,13 +279,6 @@ final class LaunchEvents {
                         target.setPitch(pitch);
                         yield target.set(x, y, z);
                     }
-                    case "getVelocity" -> velocity.clone();
-                    case "setVelocity" -> {
-                        var updated = (Vector) args[0];
-                        updated.checkFinite();
-                        velocity.copy(updated);
-                        yield null;
-                    }
                     default -> EntityAdapterDefaults.read(proxy, method, args);
                 });
             if (phase != 0 || action == 67) {
@@ -209,10 +288,9 @@ final class LaunchEvents {
             }
             current.set(shot);
             if (automated) {
-                var original = velocity.clone();
                 var event = new ProjectileLaunchEvent(shot);
                 host.manager.callEvent(event);
-                return event.isCancelled() || removed.get() || !velocity.equals(original) ? "cancel" : "allow";
+                return event.isCancelled() || removed.get() ? "cancel" : edits.reply("allow");
             }
             if (action == 165) {
                 if (!wind || input.readableBytes() != 4) return "cancel";
@@ -238,8 +316,7 @@ final class LaunchEvents {
             // Hand edits have no safe counterpart in this launch contract.
             if (launch.isCancelled() || removed.get()
                 || !ItemStack.matches(held, CraftItemStack.asNMSCopy(use.getItemStack()))) return "cancel";
-            return (use.shouldConsume() ? "consume " : "keep ")
-                + velocity.getX() + " " + velocity.getY() + " " + velocity.getZ();
+            return edits.reply(use.shouldConsume() ? "consume" : "keep");
         } catch (IndexOutOfBoundsException | IllegalArgumentException | DecoderException malformed) {
             return "cancel";
         } finally {

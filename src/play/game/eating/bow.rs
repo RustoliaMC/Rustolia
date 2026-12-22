@@ -145,16 +145,12 @@ impl Player {
                     projectile,
                     force,
                     consume,
+                    creative_only: !consume,
                 },
             )?;
             match response.life {
                 _ if response.cancelled => false,
-                Some(LifeChange::Launch { motion, .. })
-                    if motion.iter().all(|v| v.abs() <= 16.) =>
-                {
-                    shot.pose.motion = motion;
-                    true
-                }
+                Some(LifeChange::Launch { edit, .. }) => shot.apply_launch(edit),
                 None => true,
                 _ => false,
             }

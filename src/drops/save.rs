@@ -64,6 +64,7 @@ impl GroundItem {
         pose.motion = pose.loaded_motion();
         Ok(Self {
             pickup_order: id as u64,
+            event_data: crate::auxiliary::EventData::load(id, record.uuid, root),
             scoreboard_tags: crate::auxiliary::EntityTags::read(root),
             id,
             uuid: record.uuid,
@@ -139,7 +140,37 @@ impl GroundItem {
             }
         }
         root.insert("Item", item.compound(None));
+        self.event_data.write(&mut root);
         self.scoreboard_tags.write(&mut root);
         Ok(root)
     }
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn item_entity_data_is_distinct_from_stack_and_survives_reload() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let drop = GroundItem::new(
+        117,
+        [3; 16],
+        Item::new("diamond", 2)?,
+        [0., 64., 0.],
+        [0.; 3],
+        &registry,
+    )?;
+    let state: Compound = [("plugin:sentinel", Tag::String("saved".into()))]
+        .into_iter()
+        .collect();
+    drop.clone().event_data.replace(state.clone());
+    let fields = drop.to_nbt()?;
+    assert_eq!(
+        fields.get("BukkitValues"),
+        Some(&Tag::Compound(state.clone()))
+    );
+    let restored = GroundItem::from_nbt(118, &fields, &registry)?;
+    assert_eq!(restored.item(), drop.item());
+    assert_eq!(restored.event_data.snapshot(), state);
+    restored.event_data.replace(Compound::new());
+    assert!(restored.to_nbt()?.get("BukkitValues").is_none());
+    Ok(())
 }

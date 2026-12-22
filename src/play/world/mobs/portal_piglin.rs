@@ -62,7 +62,7 @@ impl Simulation {
             return Ok(None);
         }
         mob.brain.piglin.portal = true;
-        mob.brain.piglin.unaware = self.nerf_pigmen_from_nether_portals;
+        mob.brain.unaware = self.nerf_pigmen_from_nether_portals;
         mob.portal_cooldown = 300;
         Ok(Some(mob))
     }

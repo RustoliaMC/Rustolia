@@ -1076,6 +1076,28 @@ impl PluginActor {
 
     fn apply(&mut self, mut edits: Compound, sim: &Simulation) -> io::Result<()> {
         if let Self::Mob(mob) = self {
+            if let Some(Tag::Int(target)) = edits.remove("Target") {
+                let owner = sim
+                    .owner
+                    .upgrade()
+                    .ok_or_else(|| invalid("missing spawn owner"))?;
+                let local = if (FIRST_ID..END_ID).contains(&target) {
+                    sim.state
+                        .lock()
+                        .unwrap()
+                        .by_chunk
+                        .iter()
+                        .any(|(key, group)| {
+                            owner.owns(*key)
+                                && group.iter().any(|m| m.id == target && m.health > 0.)
+                        })
+                } else {
+                    sim.players.shot_player(target, &owner).is_some()
+                };
+                if !local || !mob.edit_plugin_ai(24, target) {
+                    return Err(invalid("invalid spawn target"));
+                }
+            }
             return mob.apply_plugin_spawn(edits, &sim.registry);
         }
         let rotation = edits
@@ -1129,6 +1151,34 @@ impl PluginActor {
                 }
             }
             Self::Shot(shot) => {
+                use crate::play::{LaunchEdit, LaunchProperties};
+                let motion = vector::<3>(&mut edits, "Motion")?;
+                let properties = if let Some(Tag::Double(bits)) = edits.remove("damage") {
+                    let (Some(Tag::Byte(pickup)), Some(Tag::Byte(pierce))) =
+                        (edits.remove("pickup"), edits.remove("PierceLevel"))
+                    else {
+                        return Err(invalid("incomplete arrow properties"));
+                    };
+                    LaunchProperties::Arrow {
+                        damage: f64::from_bits(bits),
+                        critical: flag(&mut edits, "crit")?,
+                        pickup: pickup as u8,
+                        pierce: Some(pierce as u8),
+                    }
+                } else if let Some(Tag::Float(bits)) = edits.remove("Yield") {
+                    LaunchProperties::Fireball {
+                        radius: f32::from_bits(bits),
+                        incendiary: flag(&mut edits, "Incendiary")?,
+                    }
+                } else {
+                    LaunchProperties::Unchanged
+                };
+                if !shot.apply_launch(LaunchEdit { motion, properties }) {
+                    return Err(invalid("invalid launch properties"));
+                }
+                if let Some(data) = data {
+                    shot.event_data.replace(data);
+                }
                 if let Some(rotation) = rotation {
                     shot.pose.rotation = rotation;
                     shot.pose.validate()?;
@@ -1417,6 +1467,12 @@ impl Mob {
                 *value = flag(&mut edits, key)?;
             }
         }
+        if edits.get("Bukkit.Aware").is_some() {
+            self.brain.unaware = !flag(&mut edits, "Bukkit.Aware")?;
+        }
+        if edits.get("Aggressive").is_some() {
+            self.brain.aggressive = Some(flag(&mut edits, "Aggressive")?);
+        }
         if let Some(Tag::Compound(equipment)) = edits.remove("equipment") {
             let slots = self.plugin_equipment.get_or_insert_with(Default::default);
             for (index, key) in armor_stands::SLOTS.iter().enumerate() {
@@ -1592,6 +1648,188 @@ fn plugin_summon_finalizes_cube_before_insertion_only_when_requested() -> io::Re
     })?;
     executor.shutdown().unwrap();
     result
+}
+
+#[test]
+fn item_and_arrow_callback_data_survive_world_reopen() -> io::Result<()> {
+    use crate::play::{CENTER, Roster, time};
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    for reopen in [false, true] {
+        let (mut world, executor) = World::configured(root.path(), &settings)?;
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            root.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+        world.install_mobs(
+            root.path(),
+            registry.clone(),
+            Roster::default().entities(),
+            &settings,
+            false,
+        )?;
+        let (view, _) = world.watch(CENTER)?;
+        let access = world.access();
+        roster::Slot::on_region(&world.live, CENTER, move || {
+            let pose = EntityPose {
+                pos: [40.5, 94., 40.5],
+                ..Default::default()
+            };
+            let hash = |uuid: [u8; 16]| {
+                uuid.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .fold(0, |v, word| v ^ i32::from_be_bytes(*word))
+            };
+            for name in ["minecraft:item", "minecraft:arrow"] {
+                let data: Compound = [("plugin:name", Tag::String(name.into()))]
+                    .into_iter()
+                    .collect();
+                if reopen {
+                    let entity = access
+                        .plugin_entities(0)
+                        .into_iter()
+                        .find(|e| e.kind == name)
+                        .unwrap();
+                    assert_eq!(
+                        access.plugin_event_persistent_data(entity.id, hash(entity.uuid), None),
+                        Ok(data)
+                    );
+                } else {
+                    let tag = |draft: &PluginEntityView, _: &[Option<Item>]| {
+                        access
+                            .plugin_event_persistent_data(
+                                draft.id,
+                                hash(draft.uuid),
+                                Some(data.clone()),
+                            )
+                            .unwrap();
+                        Ok(Some(Compound::new()))
+                    };
+                    let id = if name == "minecraft:item" {
+                        access.plugin_drop_initialized(pose, Item::new("stone", 1).unwrap(), tag)
+                    } else {
+                        access.plugin_spawn_initialized(name, pose, false, tag)
+                    };
+                    assert!(id.unwrap() > 0);
+                }
+            }
+        })?;
+        drop(view);
+        executor.shutdown().unwrap();
+        if !reopen {
+            world.save_ground()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn plugin_spawn_applies_target_awareness_and_projectile_edits_before_publication() -> io::Result<()>
+{
+    use crate::play::{CENTER, Roster, time};
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let access = world.access();
+    roster::Slot::on_region(&world.live, CENTER, move || {
+        let pose = EntityPose {
+            pos: [40.5, 94., 40.5],
+            ..Default::default()
+        };
+        let spawn = |name, edits| {
+            access
+                .plugin_spawn_initialized(name, pose, false, |_, _| Ok(Some(edits)))
+                .unwrap()
+        };
+        let previous = spawn("minecraft:cow", Compound::new());
+        let third = spawn("minecraft:cow", Compound::new());
+        let mob = spawn(
+            "minecraft:zombie",
+            [
+                ("Target", Tag::Int(previous)),
+                ("Bukkit.Aware", Tag::Byte(0)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(access.plugin_mob_ai(mob), Some([previous, 0, 0]));
+        assert_eq!(access.plugin_edit_mob_ai(mob, 24, third), Ok(true));
+        assert_eq!(access.plugin_edit_mob_ai(mob, 25, 1), Ok(true));
+        assert_eq!(access.plugin_mob_ai(mob), Some([third, 1, 0]));
+        assert_eq!(access.plugin_edit_mob_ai(mob, 24, 0), Ok(true));
+        assert_eq!(access.plugin_mob_ai(mob), Some([0, 1, 0]));
+        let motion = [0_f64, 1., -2.];
+        let mut key = None;
+        let data: Compound = [("plugin:launch", Tag::Int(1))].into_iter().collect();
+        let arrow = access
+            .plugin_spawn_initialized("minecraft:arrow", pose, false, |draft, _| {
+                let hash = draft
+                    .uuid
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .fold(0, |v, b| v ^ i32::from_be_bytes(*b));
+                key = Some((draft.id, hash));
+                access
+                    .plugin_event_persistent_data(draft.id, hash, Some(data.clone()))
+                    .unwrap();
+                Ok(Some(
+                    [
+                        (
+                            "Motion",
+                            Tag::List(motion.map(|n| Tag::Double(n.to_bits())).to_vec()),
+                        ),
+                        ("damage", Tag::Double(5.5_f64.to_bits())),
+                        ("crit", Tag::Byte(1)),
+                        ("pickup", Tag::Byte(2)),
+                        ("PierceLevel", Tag::Byte(3)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ))
+            })
+            .unwrap();
+        let (id, hash) = key.unwrap();
+        assert_eq!(id, arrow);
+        assert_eq!(
+            access.plugin_event_persistent_data(id, hash, None),
+            Ok(data)
+        );
+        assert!(
+            access
+                .plugin_event_persistent_data(id, !hash, None)
+                .is_err()
+        );
+        assert_eq!(access.plugin_entities(arrow)[0].pose.motion, motion);
+        assert_eq!(
+            access.plugin_projectile_properties(arrow),
+            Some(crate::play::LaunchProperties::Arrow {
+                damage: 5.5,
+                critical: true,
+                pickup: 2,
+                pierce: Some(3),
+            })
+        );
+    })?;
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[test]

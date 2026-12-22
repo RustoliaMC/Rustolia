@@ -17,6 +17,10 @@ fn arrow(fields: &Compound, data: &mut Compound, name: &str, owner: Uuid) -> io:
         _ => return Err(invalid("invalid Java pickup mode")),
     };
     data.insert("pickup", Tag::Byte(pickup));
+    let pickup = match data.get("Rustolia.LaunchPickup") {
+        Some(Tag::Byte(n)) => *n,
+        _ => pickup,
+    };
     data.insert("item", stack(fields, "item", name)?);
     for (key, fallback) in [
         ("life", Tag::Short(0)),
@@ -110,6 +114,10 @@ fn decode(
         fields,
         &mut data,
         &[
+            "BukkitValues",
+            "Rustolia.LaunchPickup",
+            "Rustolia.Yield",
+            "Rustolia.Fire",
             "Rustolia.InWater",
             "rustolia:witch",
             "rustolia:snow_golem",
@@ -204,7 +212,7 @@ fn decode(
 pub(super) fn save(shot: &Thrown, shooter: Uuid) -> io::Result<Compound> {
     let mut native = shot.clone();
     native.uuid = native_uuid(shot.uuid);
-    let weaponless = matches!(shot.kind, Shot::Arrow(a) if !a.trident && (a.pickup != 0 || a.spectral || a.critical))
+    let weaponless = matches!(shot.kind, Shot::Arrow(a) if !a.trident && (a.source_pickup() != 0 || a.spectral || a.critical && !a.launch_edited()))
         && shot.bow.is_none();
     let mut fields = if weaponless {
         native.owner = 0;

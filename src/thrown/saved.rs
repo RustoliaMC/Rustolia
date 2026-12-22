@@ -70,6 +70,11 @@ impl Thrown {
             return Err(invalid("invalid in-flight projectile"));
         }
         let mut data = EntityRecord::create(self.kind.id(), self.uuid, self.pose)?;
+        self.event_data.write(&mut data);
+        if let Some((radius, fire)) = self.explosion {
+            data.insert("Rustolia.Yield", Tag::Float(radius.to_bits()));
+            data.insert("Rustolia.Fire", Tag::Byte(fire.into()));
+        }
         self.scoreboard_tags.write(&mut data);
         if shooter == [0; 16] {
             data.insert("Rustolia.Ownerless", Tag::Byte(1));
@@ -217,6 +222,7 @@ impl Thrown {
         shot.left_owner = data.get("LeftOwner") == Some(&Tag::Byte(1));
         let launched = shot.left_owner || data.get("HasBeenShot") == Some(&Tag::Byte(1));
         shot.ticks = record.ticks_lived.max(i32::from(launched));
+        shot.event_data = crate::auxiliary::EventData::load(id, uuid, &data);
         shot.scoreboard_tags = crate::auxiliary::EntityTags::read(&data);
         shot.portal_cooldown = u16::try_from(record.state.portal_cooldown)
             .ok()
@@ -252,26 +258,28 @@ impl Thrown {
             || record.id == "minecraft:trident"
         {
             let arrow = Arrow::load(fields, record.id == "minecraft:trident")?;
-            let item =
-                if arrow.trident || (arrow.spectral && arrow.pickup == 0) || shooter == [0; 16] {
-                    let Some(Tag::Compound(stack)) = fields.get("item") else {
-                        return Err(invalid("missing arrow or trident stack"));
-                    };
-                    Item::parse(stack)?
-                } else if arrow.pickup == 0 {
-                    Item::new("minecraft:arrow", 1)?
-                } else {
-                    let Some(Tag::Compound(ammo)) = fields.get("item") else {
-                        return Err(invalid("missing arrow item"));
-                    };
-                    if fields.get("Rustolia.OminousItemSpawner") != Some(&Tag::Byte(1)) {
-                        let Some(Tag::Compound(weapon)) = fields.get("weapon") else {
-                            return Err(invalid("missing player arrow weapon"));
-                        };
-                        bow = Some(Box::new(Item::parse(weapon)?));
-                    }
-                    Item::parse(ammo)?
+            let item = if arrow.trident
+                || (arrow.spectral && arrow.source_pickup() == 0)
+                || shooter == [0; 16]
+            {
+                let Some(Tag::Compound(stack)) = fields.get("item") else {
+                    return Err(invalid("missing arrow or trident stack"));
                 };
+                Item::parse(stack)?
+            } else if arrow.source_pickup() == 0 {
+                Item::new("minecraft:arrow", 1)?
+            } else {
+                let Some(Tag::Compound(ammo)) = fields.get("item") else {
+                    return Err(invalid("missing arrow item"));
+                };
+                if fields.get("Rustolia.OminousItemSpawner") != Some(&Tag::Byte(1)) {
+                    let Some(Tag::Compound(weapon)) = fields.get("weapon") else {
+                        return Err(invalid("missing player arrow weapon"));
+                    };
+                    bow = Some(Box::new(Item::parse(weapon)?));
+                }
+                Item::parse(ammo)?
+            };
             (Kind::Arrow(arrow), item)
         } else if record.id == "minecraft:wither_skull" {
             let dangerous = match fields.get("dangerous") {
@@ -352,6 +360,17 @@ impl Thrown {
             hit: None,
             show_effect: true,
             impulse_revision: 0,
+            explosion: match (fields.get("Rustolia.Yield"), fields.get("Rustolia.Fire")) {
+                (Some(&Tag::Float(bits)), Some(&Tag::Byte(fire @ 0..=1)))
+                    if kind.hurting()
+                        && f32::from_bits(bits).is_finite()
+                        && f32::from_bits(bits) >= 0. =>
+                {
+                    Some((f32::from_bits(bits), fire != 0))
+                }
+                (None, None) => None,
+                _ => return Err(invalid("invalid projectile explosion properties")),
+            },
             acceleration_power: match fields.get("acceleration_power") {
                 Some(Tag::Double(bits)) => f64::from_bits(*bits),
                 _ => kind.power(),
@@ -370,6 +389,7 @@ impl Thrown {
                 _ => return Err(invalid("invalid embedded arrow state")),
             },
             in_water: fields.get("Rustolia.InWater") == Some(&Tag::Byte(1)),
+            event_data: crate::auxiliary::EventData::load(id, record.uuid, fields),
             scoreboard_tags: crate::auxiliary::EntityTags::read(fields),
             portal_cooldown: u16::try_from(record.state.portal_cooldown)
                 .ok()
@@ -390,5 +410,114 @@ impl Thrown {
             shooter
         };
         Ok((shot, player))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auxiliary::EventData;
+
+    fn bow() -> io::Result<Thrown> {
+        Thrown::bow(
+            32,
+            1,
+            EntityPose::default(),
+            Item::new("bow", 1)?,
+            false,
+            false,
+            Item::new("arrow", 1)?,
+        )
+    }
+
+    #[test]
+    fn launch_data_survives_wrapper_pressure_reload_and_removal() -> io::Result<()> {
+        let shot = bow()?;
+        let hash = shot
+            .uuid
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(0, |v, word| v ^ i32::from_be_bytes(*word));
+        let data: Compound = [("plugin:counter", Tag::Int(99))].into_iter().collect();
+        EventData::find(shot.id, hash)
+            .unwrap()
+            .replace(data.clone());
+        let others = (0..4100)
+            .map(|i| EventData::new(100 + i, [7; 16]))
+            .collect::<Vec<_>>();
+        assert_eq!(EventData::find(shot.id, hash).unwrap().snapshot(), data);
+        let saved = shot.save([1; 16])?;
+        drop(shot);
+        assert!(EventData::find(32, hash).is_none());
+        drop(others);
+        let (loaded, owner) = Thrown::load(45, &saved)?;
+        assert_eq!(loaded.event_data.snapshot(), data);
+        EventData::find(45, hash).unwrap().replace(Compound::new());
+        assert!(loaded.save(owner)?.get("BukkitValues").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn typed_launch_updates_arrow_impact_pickup_and_checkpoint() -> io::Result<()> {
+        let mut shot = bow()?;
+        let edit = LaunchEdit {
+            motion: [0., 2., 0.],
+            properties: LaunchProperties::Arrow {
+                damage: 7.5,
+                critical: true,
+                pickup: 0,
+                pierce: Some(3),
+            },
+        };
+        assert!(shot.apply_launch(edit));
+        let (loaded, _) = Thrown::load(56, &shot.save([1; 16])?)?;
+        assert!(loaded.player_arrow());
+        let Kind::Arrow(arrow) = loaded.kind else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                arrow.base_damage(),
+                arrow.critical,
+                arrow.pickup,
+                arrow.pierce
+            ),
+            (7.5, true, 0, 3)
+        );
+        assert_eq!(arrow.damage(loaded.pose.motion, 0), 15.);
+        assert!(!shot.apply_launch(LaunchEdit {
+            motion: [f64::NAN; 3],
+            ..edit
+        }));
+        assert_eq!(shot.pose.motion, edit.motion);
+        Ok(())
+    }
+
+    #[test]
+    fn typed_launch_updates_fireball_motion_fire_and_fractional_yield() -> io::Result<()> {
+        let mut shot = Thrown::small_fireball(
+            42,
+            4,
+            crate::mobs::Volley {
+                pos: [0., 64., 0.],
+                direction: [0., 0., 1.],
+                rotation: [0.; 2],
+            },
+            true,
+        )?;
+        let edit = LaunchEdit {
+            motion: [1., 0., 0.],
+            properties: LaunchProperties::Fireball {
+                radius: 2.5,
+                incendiary: false,
+            },
+        };
+        assert!(shot.apply_launch(edit));
+        let (loaded, _) = Thrown::load(49, &shot.save([1; 16])?)?;
+        assert_eq!(loaded.pose.motion, edit.motion);
+        assert_eq!(loaded.explosion, Some((2.5, false)));
+        assert_eq!(loaded.kind, Kind::SmallFireball { incendiary: false });
+        Ok(())
     }
 }

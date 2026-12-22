@@ -214,6 +214,7 @@ impl Player {
                         projectile: item.clone(),
                         force: 1.,
                         consume: false,
+                        creative_only: *intangible || self.abilities.mode == GameMode::Creative,
                     }
                 };
                 let result = self.life_event(session, event)?;
@@ -221,11 +222,7 @@ impl Player {
                     continue;
                 }
                 match result.life {
-                    Some(LifeChange::Launch { motion, .. })
-                        if motion.iter().all(|v| v.is_finite() && v.abs() <= 16.) =>
-                    {
-                        shot.pose.motion = motion;
-                    }
+                    Some(LifeChange::Launch { edit, .. }) if shot.apply_launch(edit) => {}
                     None => {}
                     _ => continue,
                 }

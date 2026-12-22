@@ -172,6 +172,7 @@ final class CraftHandles {
         doReturn(id).when(handle).getId();
         doReturn(profile.id()).when(handle).getUUID();
         doReturn(profile).when(handle).getGameProfile();
+        doCallRealMethod().when(player).getProfile();
         doReturn(profile.name()).when(handle).getScoreboardName();
         doAnswer(call -> player.getWorld() instanceof CraftWorld world ? world.getHandle() : null)
             .when(handle).level();

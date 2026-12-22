@@ -1855,7 +1855,7 @@ impl Simulation {
                     } else if mob.health <= 0. {
                         // A lethal effect skips AI. Death time begins next tick.
                         deaths.push(mob.clone());
-                    } else if !mob.no_ai {
+                    } else if !mob.no_ai && !mob.brain.unaware {
                         if mob.kind.camel() {
                             self.camel_before_travel(&mut mob, chunks, &block);
                         }
@@ -2048,8 +2048,6 @@ impl Simulation {
                                     | Kind::ZombieVillager
                                     | Kind::ZombifiedPiglin
                             )
-                            && !mob.brain.piglin.unaware
-                            && !mob.no_ai
                         {
                             following.or(egg_goals.tick(self, &terrain, &mut mob)?)
                         } else {
@@ -2354,10 +2352,6 @@ impl Simulation {
                             && let Some(enemy) = hunt.retaliation(&mob)
                         {
                             mob.steer(&self.registry, &block, &[enemy], None)
-                        } else if mob.brain.piglin.unaware {
-                            // Paper nerfed portal mobs still experience gravity,
-                            // pushes and hazards, but skip Mob.serverAiStep.
-                            ([0.; 2], false, None)
                         } else if mob.kind == Kind::ZombifiedPiglin {
                             let target =
                                 self.piglin_ai(&mut mob, chunks, &block, &players, &decisions);
@@ -2620,14 +2614,21 @@ impl Simulation {
                             stepped_eggs.push((pos, entity, fall));
                         }
                     } else {
-                        // LivingEntity.aiStep gates serverAiStep and travel on
-                        // isEffectiveAi. A controlling player still runs travelRidden.
                         self.ambient(&mut mob);
                         if mob.kind.camel() {
                             self.camel_before_travel(&mut mob, chunks, &block);
                         }
-                        if mob.saddle.is_some() && mob.steer_rider() {
-                            let input = if mob.kind.equine() {
+                        // Bukkit awareness disables goal selection, independently
+                        // of NoAI. Continue travel with zero steering input.
+                        let ridden = mob.saddle.is_some() && mob.steer_rider();
+                        if ridden
+                            || !mob.no_ai
+                                && mob.brain.cart.is_none()
+                                && mob.brain.mob_mount.is_none()
+                        {
+                            let input = if !ridden {
+                                [0.; 2]
+                            } else if mob.kind.equine() {
                                 mob.ridden_input()
                             } else {
                                 [0., 1.]
@@ -2803,6 +2804,7 @@ impl Simulation {
                     continue;
                 }
                 if !mob.no_ai
+                    && !mob.brain.unaware
                     && mob.kind == Kind::Allay
                     && mob.health > 0.
                     && mob.allay.held.is_some()
@@ -2810,12 +2812,13 @@ impl Simulation {
                     couriers.reached(&mob);
                 }
                 if !mob.no_ai
+                    && !mob.brain.unaware
                     && mob.kind == Kind::Bee
                     && (mob.bee.request_entry || mob.bee.grow_crops)
                 {
                     bee_actions.push((mob.pose.chunk(), mob.id));
                 }
-                if !mob.no_ai && mob.kind == Kind::Villager {
+                if !mob.no_ai && !mob.brain.unaware && mob.kind == Kind::Villager {
                     village.check_doors(&mut mob, &block, &self.registry);
                     village.check_bed(&mut mob, &block, &self.registry);
                     village.collect_meal(&mut mob);
@@ -2823,7 +2826,8 @@ impl Simulation {
                 if mob.kind == Kind::CopperGolem && mob.health > 0. {
                     copper_golems.push((mob.pose.chunk(), mob.id));
                 }
-                if mob.kind == Kind::Dolphin && mob.health > 0. && !mob.no_ai {
+                if mob.kind == Kind::Dolphin && mob.health > 0. && !mob.no_ai && !mob.brain.unaware
+                {
                     dolphins.push((mob.pose.chunk(), mob.id));
                 }
                 if let Some(request) = self.portal_contact(&mut mob, source, &terrain, chunks) {
@@ -2990,6 +2994,27 @@ impl Simulation {
         let conversion_checkpoint = conversion_checkpoint.then(|| self.rewards.read().unwrap());
         self.rebind_conversion_vehicles(&mut next);
         let mut state = self.state.lock().unwrap();
+        // A synchronous listener can edit the published group while the AI
+        // is working on a snapshot. Carry only those edits into its successor.
+        for (key, original) in &groups {
+            let Some(current) = state
+                .by_chunk
+                .get(key)
+                .filter(|g| !Arc::ptr_eq(g, original))
+            else {
+                continue;
+            };
+            for edited in current.iter() {
+                if let Some(old) = original.iter().find(|m| m.id == edited.id)
+                    && (edited.brain.target_revision != old.brain.target_revision
+                        || edited.brain.unaware != old.brain.unaware
+                        || edited.brain.aggressive != old.brain.aggressive)
+                    && let Some(mob) = next.values_mut().flatten().find(|m| m.id == edited.id)
+                {
+                    mob.merge_plugin_ai(old, edited);
+                }
+            }
+        }
         for mut mob in removed {
             if let Some(copper) = &mut mob.copper {
                 copper.stop();

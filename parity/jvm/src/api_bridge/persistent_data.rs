@@ -13,6 +13,7 @@ pub(super) const LIMIT: usize = 1024 * 1024;
 enum Holder {
     Player(i32),
     Entity(i32, i32),
+    Event(i32, i32, i32),
     Chunk(i32, ChunkPos),
     World(i32),
 }
@@ -27,6 +28,7 @@ impl Holder {
             2 if mounted && column(x) && column(z) => {
                 Some(Self::Chunk(dimension, ChunkPos::new(x, z)))
             }
+            4 if mounted && x > 0 => Some(Self::Event(dimension, x, z)),
             3 if mounted && x == 0 && z == 0 => Some(Self::World(dimension)),
             _ => None,
         }
@@ -37,6 +39,10 @@ impl Holder {
         let live = live_access().ok_or(Unavailable)?;
         match self {
             Self::Player(id) => live.players.plugin_persistent_data(id, replacement),
+            Self::Event(dimension, id, hash) => live
+                .dimension(dimension)
+                .ok_or(Unavailable)?
+                .plugin_event_persistent_data(id, hash, replacement),
             Self::Entity(dimension, id) => live
                 .dimension(dimension)
                 .ok_or(Unavailable)?

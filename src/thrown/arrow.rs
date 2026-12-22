@@ -14,6 +14,9 @@ pub(crate) struct Arrow {
     pub bogged: bool,
     pub parched: bool,
     pub pickup: u8,
+    // The original pickup policy identifies mob vs player equipment in
+    // older checkpoints. An edit must not change the shooter's identity.
+    launch_pickup: Option<u8>,
     pub(crate) drop_on_rejection: bool,
     pub spectral: bool,
     pub critical: bool,
@@ -146,6 +149,7 @@ impl Arrow {
 
     pub(super) fn dispensed() -> Self {
         Self {
+            launch_pickup: None,
             drop_on_rejection: false,
             pickup: 1,
             critical: false,
@@ -180,6 +184,30 @@ impl Arrow {
         self.embedded_ticks > 4
     }
 
+    pub(super) fn apply_launch(
+        &mut self,
+        damage: f64,
+        critical: bool,
+        pickup: u8,
+        pierce: Option<u8>,
+    ) {
+        self.launch_pickup.get_or_insert(self.pickup);
+        self.pickup = pickup;
+        self.critical = critical;
+        self.damage = damage.to_bits();
+        if let Some(level) = pierce {
+            self.pierce = level;
+        }
+    }
+
+    pub(crate) fn launch_edited(self) -> bool {
+        self.launch_pickup.is_some()
+    }
+
+    pub(crate) fn source_pickup(self) -> u8 {
+        self.launch_pickup.unwrap_or(self.pickup)
+    }
+
     pub(crate) fn base_damage(self) -> f64 {
         f64::from_bits(self.damage)
     }
@@ -204,6 +232,9 @@ impl Arrow {
         data.insert("shake", Tag::Byte(self.shake as i8));
         data.insert("inGround", Tag::Byte(self.embedded.into()));
         data.insert("pickup", Tag::Byte(self.pickup as i8));
+        if let Some(original) = self.launch_pickup {
+            data.insert("Rustolia.LaunchPickup", Tag::Byte(original as i8));
+        }
         if self.spectral {
             data.insert("Duration", Tag::Int(self.duration));
         }
@@ -219,17 +250,20 @@ impl Arrow {
         }
         data.insert("item", item);
         match shot.bow.as_deref() {
-            Some(bow) if self.pickup != 0 && valid_bow(bow) => {
+            Some(bow) if self.source_pickup() != 0 && valid_bow(bow) => {
                 data.insert("weapon", bow.compound(None));
             }
             None if self.trident => {
                 data.insert("DealtDamage", Tag::Byte(self.dealt_damage.into()));
             }
             None if data.get("Rustolia.Ownerless").is_some() => {}
-            None if self.pickup == 0 => {
+            None if self.source_pickup() == 0 => {
                 data.insert("weapon", self.mob_bow.stack()?.compound(None));
             }
-            None if self.pickup == 1 && !self.critical && shot.item.id == "minecraft:arrow" => {
+            None if self.source_pickup() == 1
+                && (!self.critical || self.launch_pickup.is_some())
+                && shot.item.id == "minecraft:arrow" =>
+            {
                 // A dispenser arrow can be picked up but has no weapon.
                 // Distinguish it from a broken player-shot checkpoint.
                 data.insert("Rustolia.OminousItemSpawner", Tag::Byte(1));
@@ -269,13 +303,20 @@ impl Arrow {
         let Some(Tag::Byte(pickup @ 0..=2)) = data.get("pickup") else {
             return Err(invalid("invalid arrow pickup"));
         };
-        let custom = *pickup == 0 && item.get("components").is_some();
+        let launch_pickup = match data.get("Rustolia.LaunchPickup") {
+            Some(&Tag::Byte(n @ 0..=2)) => Some(n as u8),
+            None => None,
+            _ => return Err(invalid("invalid launch pickup policy")),
+        };
+        let source = launch_pickup.unwrap_or(*pickup as u8);
+        let custom = source == 0 && item.get("components").is_some();
         let bogged = custom && item.get("components") == Some(&skeleton_coating(true, false));
         let parched = custom && item.get("components") == Some(&skeleton_coating(false, true));
         let arrow = Self {
             trident,
             dealt_damage: data.get("DealtDamage") == Some(&Tag::Byte(1)),
             returning: false,
+            launch_pickup,
             drop_on_rejection: false,
             pickup: *pickup as u8,
             critical: data.get("crit") == Some(&Tag::Byte(1)),
@@ -299,7 +340,7 @@ impl Arrow {
                 Some(_) => return Err(invalid("invalid arrow pierce level")),
             },
             mob_bow: match data.get("weapon") {
-                Some(Tag::Compound(bow)) if *pickup == 0 => MobBow::from_item(&Item::parse(bow)?),
+                Some(Tag::Compound(bow)) if source == 0 => MobBow::from_item(&Item::parse(bow)?),
                 _ => MobBow::Plain,
             },
             damage,
@@ -310,21 +351,22 @@ impl Arrow {
             || arrow.shake > 7
             || !(0..=if trident { 5 } else { life }).contains(&arrow.embedded_ticks)
             || (arrow.stray || arrow.bogged || arrow.parched) && arrow.embedded_ticks >= 600
-            || (arrow.pickup == 0
-                && (arrow.critical || arrow.spectral && !arrow.pillager())
-                && data.get("Rustolia.Ownerless").is_none())
-            || (!trident && arrow.pickup != 0 && arrow.base_damage() != 2.)
-            || arrow.pillager() && (custom || arrow.base_damage() != 2.)
             || arrow.fire < 0
-            || if trident {
-                arrow.critical
-                    || arrow.spectral
-                    || custom
-                    || arrow.base_damage() != 8.
-                    || data.get("weapon").is_some()
-            } else {
-                !(1.4..=3.).contains(&arrow.base_damage())
-            }
+            || !arrow.base_damage().is_finite()
+            || arrow.base_damage() < 0.
+            || arrow.pillager() && custom
+            || trident && (arrow.spectral || custom || data.get("weapon").is_some())
+            || launch_pickup.is_none()
+                && (arrow.pickup == 0
+                    && (arrow.critical || arrow.spectral && !arrow.pillager())
+                    && data.get("Rustolia.Ownerless").is_none()
+                    || (!trident && arrow.pickup != 0 || arrow.pillager())
+                        && arrow.base_damage() != 2.
+                    || if trident {
+                        arrow.critical || arrow.base_damage() != 8.
+                    } else {
+                        !(1.4..=3.).contains(&arrow.base_damage())
+                    })
         {
             return Err(invalid("invalid arrow checkpoint"));
         }
@@ -352,6 +394,7 @@ impl Thrown {
             stray: false,
             bogged: false,
             parched: false,
+            launch_pickup: None,
             drop_on_rejection: false,
             pickup: if creative_only { 2 } else { 1 },
             spectral: ammo.id == "minecraft:spectral_arrow",
@@ -414,6 +457,7 @@ impl Thrown {
             stray: shooter == crate::mobs::Kind::Stray,
             bogged: shooter == crate::mobs::Kind::Bogged,
             parched: shooter == crate::mobs::Kind::Parched,
+            launch_pickup: None,
             drop_on_rejection: false,
             pickup: 0,
             critical: false,

@@ -17,6 +17,7 @@ pub struct FireballHit {
     /// None identifies a SmallFireball. LargeFireball.explosionPower is
     /// distinct from the acceleration power shared by both projectiles.
     pub power: Option<i8>,
+    pub yield_override: Option<f32>,
     pub wither: Option<bool>,
     pub spawn: bool,
     pub explosion: bool,
@@ -55,7 +56,8 @@ impl FireballHit {
             pose: shot.pose,
             ticks: shot.ticks,
             left_shooter: shot.left_owner,
-            incendiary,
+            incendiary: shot.explosion.map_or(incendiary, |(_, fire)| fire),
+            yield_override: shot.explosion.map(|(radius, _)| radius),
             spawn: false,
             wither: match shot.kind {
                 ProjectileKind::WitherSkull { dangerous } => Some(dangerous),
@@ -129,7 +131,9 @@ impl Simulation {
                 projectile: FireballHit::from_shot(&shot, mob.uuid, incendiary, Some(mob)),
                 chunk,
                 owner,
-            }) {
+            })
+            .is_some_and(|edit| shot.apply_launch(edit))
+            {
                 return Ok(());
             }
         }
@@ -342,7 +346,10 @@ impl Simulation {
             };
             approved
         } else {
-            (f32::from(power), shot.incendiary)
+            (
+                shot.yield_override.unwrap_or(f32::from(power)),
+                shot.incendiary,
+            )
         };
         shot.explosion = true;
         let source = farming::blast::BlastSource::Fireball {
@@ -509,6 +516,7 @@ fn fireball_contact_only_damages_and_ignites_a_mounted_enderman() -> io::Result<
                 left_shooter: true,
                 incendiary: true,
                 power: None,
+                yield_override: None,
                 wither: None,
                 spawn: false,
                 explosion: false,
@@ -597,6 +605,7 @@ fn raised_fireball_prime_radius_breaks_blocks_and_hits_mobs_in_distant_owned_col
             left_shooter: true,
             incendiary: false,
             power: Some(24),
+            yield_override: None,
             wither: None,
             spawn: false,
             explosion: false,

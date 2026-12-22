@@ -35,6 +35,38 @@ type Pos = [i32; 3];
 // the pose. Leave room for the launch impulse and bound every swept query.
 const MAX_COMPONENT: f64 = 16.;
 
+/// The launch callback returns None for a veto. Only the proposed projectile
+/// receives these values, before publication to trackers or the next tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaunchEdit {
+    pub motion: [f64; 3],
+    pub properties: LaunchProperties,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LaunchProperties {
+    Unchanged,
+    Arrow {
+        damage: f64,
+        critical: bool,
+        pickup: u8,
+        pierce: Option<u8>,
+    },
+    Fireball {
+        radius: f32,
+        incendiary: bool,
+    },
+}
+
+impl LaunchEdit {
+    pub fn velocity(motion: [f64; 3]) -> Self {
+        Self {
+            motion,
+            properties: LaunchProperties::Unchanged,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Kind {
     Snowball,
@@ -182,12 +214,12 @@ impl Kind {
             if arrow.trident {
                 return item.id == "minecraft:trident"
                     && item.count == 1
-                    && (arrow.pickup != 0 || !item.has_components());
+                    && (arrow.source_pickup() != 0 || !item.has_components());
             }
             item.count == 1
                 && coating::item_id(item).is_some()
                 && arrow.spectral == (item.id == "minecraft:spectral_arrow")
-                && (arrow.pickup != 0
+                && (arrow.source_pickup() != 0
                     || matches!(
                         item.id.as_str(),
                         "minecraft:arrow" | "minecraft:spectral_arrow"
@@ -273,6 +305,7 @@ struct Piercing {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Thrown {
+    pub(crate) event_data: crate::auxiliary::EventData,
     pub id: i32,
     pub uuid: [u8; 16],
     pub owner: i32,
@@ -298,6 +331,7 @@ pub(crate) struct Thrown {
     pub impulse_revision: u32,
     // AbstractHurtingProjectile.onDeflection edits the current power.
     pub acceleration_power: f64,
+    pub(crate) explosion: Option<(f32, bool)>,
     // Projectile.lastDeflectedBy is a reference to the last live entity.
     pub last_deflector: Option<[u8; 16]>,
     pub left_owner: bool,
@@ -339,6 +373,44 @@ fn inflate(bounds: CollisionBox, distance: f64) -> CollisionBox {
 }
 
 impl Thrown {
+    pub(crate) fn apply_launch(&mut self, edit: LaunchEdit) -> bool {
+        if !edit.motion.iter().all(|d| d.abs() <= MAX_COMPONENT) {
+            return false;
+        }
+        match (&mut self.kind, edit.properties) {
+            (_, LaunchProperties::Unchanged) => (),
+            (
+                Kind::Arrow(arrow),
+                LaunchProperties::Arrow {
+                    damage,
+                    critical,
+                    pickup,
+                    pierce,
+                },
+            ) if damage.is_finite()
+                && damage >= 0.
+                && pickup <= 2
+                && pierce.is_none_or(|p| p <= 127) =>
+            {
+                arrow.apply_launch(damage, critical, pickup, pierce);
+            }
+            (kind, LaunchProperties::Fireball { radius, incendiary })
+                if radius.is_finite() && radius >= 0. && kind.hurting() =>
+            {
+                self.explosion = Some((radius, incendiary));
+                if let Kind::SmallFireball { incendiary: fire }
+                | Kind::LargeFireball {
+                    incendiary: fire, ..
+                } = kind
+                {
+                    *fire = incendiary;
+                }
+            }
+            _ => return false,
+        }
+        self.replace_motion(edit.motion)
+    }
+
     /// Shooter position is at the feet, motion is the last known movement.
     /// Rotation uses the noisy shot before adding shooter velocity.
     pub fn launch(
@@ -579,6 +651,7 @@ impl Thrown {
             show_effect: true,
             impulse_revision: 0,
             acceleration_power: kind.power(),
+            explosion: None,
             last_deflector: None,
             left_owner: owner == 0,
             bow: None,
@@ -593,6 +666,7 @@ impl Thrown {
             explicit_owner: None,
             last_state: None,
             in_water: false,
+            event_data: crate::auxiliary::EventData::new(id, uuid),
             scoreboard_tags: Default::default(),
             portal_cooldown: 0,
             unsupported_portal: false,

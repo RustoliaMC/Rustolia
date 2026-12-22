@@ -860,7 +860,6 @@ pub(crate) struct EndermanMind {
 pub(crate) struct PiglinMind {
     pub ate_recently: u8,
     pub portal: bool,
-    pub unaware: bool,
     pub spear: bool,
     pub angry_at: Option<[u8; 16]>,
     pub anger_end: i64,
@@ -1054,6 +1053,9 @@ pub(crate) struct Brain {
     pub parent_delay: i32,
     pub spawn_animation: bool,
     pub prey: Option<i32>,
+    pub unaware: bool,
+    pub aggressive: Option<bool>,
+    pub target_revision: u32,
     pub acquisition_reason: Option<TargetReason>,
     pub guardian: Guardian,
     pub drowned: behavior::Drowned,
@@ -1272,6 +1274,36 @@ impl Default for SulfurCube {
 }
 
 impl Mob {
+    pub(crate) fn aggressive(&self) -> bool {
+        self.brain.aggressive.unwrap_or_else(|| {
+            self.brain.drowned.aiming && self.health > 0.
+                || self.kind.zombie() && self.health > 0. && !self.no_ai && self.brain.pursuing
+                    && self.brain.raise_arm_ticks >= 5 && self.brain.attack_delay < 10
+                || self.kind.nether() && self.brain.prey.is_some()
+                // Illusioner uses the aggressive bit for BowAndArrow.
+                // The spell byte takes priority in its client arm pose.
+                || self.kind == Kind::Illusioner && self.health > 0. && self.brain.pursuing
+                || matches!(
+                    self.kind,
+                    Kind::Wolf
+                        | Kind::Ravager
+                        | Kind::IronGolem
+                        | Kind::Skeleton
+                        | Kind::WitherSkeleton
+                        | Kind::Vindicator
+                        | Kind::Stray
+                        | Kind::Bogged
+                        | Kind::Parched
+                        | Kind::Spider
+                        | Kind::CaveSpider
+                        | Kind::Enderman
+                        | Kind::Endermite
+                        | Kind::Creaking
+                        | Kind::Silverfish
+                ) && self.brain.pursuing
+        })
+    }
+
     pub fn has_leash(&self) -> bool {
         self.leash_holder().is_some()
     }

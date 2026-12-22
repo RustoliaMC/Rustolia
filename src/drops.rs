@@ -80,6 +80,7 @@ pub struct Thrower {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GroundItem {
     /// Runtime-only insertion rank in the current Moonrise section.
+    pub(crate) event_data: crate::auxiliary::EventData,
     pub(crate) pickup_order: u64,
     pub(crate) scoreboard_tags: crate::auxiliary::EntityTags,
     id: i32,
@@ -148,6 +149,7 @@ impl GroundItem {
         stack_limit(&item, registry)?;
         Ok(Self {
             pickup_order: id as u64,
+            event_data: crate::auxiliary::EventData::new(id, uuid),
             scoreboard_tags: Default::default(),
             id,
             uuid,

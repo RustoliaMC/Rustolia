@@ -237,6 +237,12 @@ public final class PluginProbe {
         var dedicated = mock(net.minecraft.server.dedicated.DedicatedServer.class, withSettings().stubOnly());
         field(server, "console", dedicated);
         dedicated.server = server;
+        var players = mock(net.minecraft.server.dedicated.DedicatedPlayerList.class, withSettings().stubOnly());
+        doReturn(players).when(dedicated).getPlayerList();
+        doAnswer(call -> server.getPlayerExact(call.getArgument(0)) instanceof CraftPlayer player
+            ? player.getHandle() : null).when(players).getPlayerByName(anyString());
+        doAnswer(call -> server.getPlayer((java.util.UUID) call.getArgument(0)) instanceof CraftPlayer player
+            ? player.getHandle() : null).when(players).getPlayer(any(java.util.UUID.class));
         server.activeCompatibilities = Set.of();
         CraftMagicNumbers.INSTANCE.getCommodore().updateReroute(server.activeCompatibilities::contains);
         doCallRealMethod().when(server).getServer();

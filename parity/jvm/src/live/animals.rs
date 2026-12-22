@@ -1280,7 +1280,7 @@ pub(super) fn wind_launches(callback: Dispatch) -> rustolia::play::WindLaunchEve
             }
             frame.event_reply(&live.players, callback, -1, 164, data)
         };
-        attempt().as_deref() == Some("allow")
+        super::arrows::launch_reply(&attempt()?, event.pose.motion)
     })
 }
 
@@ -1418,7 +1418,7 @@ pub(super) fn fireworks(callback: Dispatch) -> rustolia::play::FireworkEvents {
             let action = if event.launch { 176 } else { 107 };
             frame.event_reply(&live.players, callback, sender, action, data)
         };
-        attempt().as_deref() == Some("allow")
+        super::arrows::launch_reply(&attempt()?, event.rocket.pose.motion)
     })
 }
 
