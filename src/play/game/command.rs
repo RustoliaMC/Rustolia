@@ -772,7 +772,7 @@ impl Player {
         session.command_reply(reply)
     }
 
-    fn apply_game_mode(
+    pub(super) fn apply_game_mode(
         &mut self,
         mode: GameMode,
         session: &mut Session<'_>,

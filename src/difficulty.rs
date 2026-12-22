@@ -63,6 +63,10 @@ impl SavedDifficulty {
         })
     }
 
+    pub(crate) fn hardcore(&self) -> bool {
+        self.template.hardcore
+    }
+
     pub(crate) fn get(&self) -> (Difficulty, bool) {
         // The lock and level form one snapshot for persistence and notifications.
         let state = self.current.load(Ordering::Acquire);

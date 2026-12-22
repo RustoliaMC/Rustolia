@@ -205,7 +205,8 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
         },
         &mut session,
     )?;
-    assert!(player.debug_subscriptions.is_empty());
+    assert_eq!(player.debug_subscriptions.len(), 1);
+    assert!(player.debug_tracking.is_none());
 
     operators.update("Editor", true, false, Some(profile.id))?;
     player.handle(
@@ -1083,5 +1084,213 @@ fn reconfiguration_acknowledgement_requires_one_pending_switch() -> io::Result<(
     assert!(super::acknowledge_configuration(&mut runtime, &ack).is_err());
     runtime.enter_play().unwrap();
     assert_eq!(runtime.phase(), Phase::Play);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the registry snapshot"]
+fn debug_subscriptions_follow_tracking_permissions_and_region_events() -> io::Result<()> {
+    use crate::protocol_game::{DebugSubscription as Sub, DebugValue};
+    use std::io::Cursor;
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    world.time = Some(time.clone());
+    let operators = Arc::new(Operators::empty(2));
+    let mut roster = Roster::default();
+    roster.operators = Some(operators.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.install_circuit(false, 10000, None);
+    world.install_mobs(
+        dir.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    let events = world.debug_events().unwrap();
+    let profile = Profile {
+        id: [13; 16],
+        name: "Viewer".into(),
+        properties: vec![],
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let center = world.spawn().chunk();
+    let (view, _) = world.watch(center)?;
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    session.revisions.insert(center, 0);
+    let mut player = Player {
+        pose: world.spawn(),
+        waiting: false,
+        ..Default::default()
+    };
+    player.confirm_pose(&world);
+    player.client_load.confirm();
+    session.refresh(&player)?;
+    slot.set_mob_active(true);
+    let mut mobs = mobs::Tracker::default();
+    let players = tracking::Tracker::default();
+    let request = || Packet {
+        id: 23,
+        payload: vec![6, 0, 1, 8, 11, 14, 15],
+    };
+    let mut offset = 0;
+    let mut read = |session: &mut Session<'_>| -> io::Result<Vec<ClientboundGamePacket>> {
+        let transport::Transport::Memory(output) = session.conn.stream() else {
+            unreachable!()
+        };
+        let mut wire = Connection::new(Cursor::new(output.get_ref()[offset..].to_vec()));
+        offset = output.get_ref().len();
+        let mut packets = Vec::new();
+        while wire.stream().position() < wire.stream().get_ref().len() as u64 {
+            let packet = wire.receive()?;
+            if (26..=30).contains(&packet.id) {
+                packets.push(packet.decode_clientbound_game()?);
+            }
+        }
+        Ok(packets)
+    };
+    player.handle(request(), &mut session)?;
+    player.sync_debug(&mut session, &mobs, &players)?;
+    assert!(read(&mut session)?.is_empty());
+    assert!(!events.neighbors_enabled());
+    operators.update("Viewer", true, false, Some(profile.id))?;
+    let bee = world.summon(&session.view, "minecraft:bee", [42.5, 65., 40.5])?;
+    mobs.sync(&mut session, &player)?;
+    assert!(mobs.shown(bee));
+    // A request made before promotion becomes effective without a resend.
+    player.sync_debug(&mut session, &mobs, &players)?;
+    let packets = read(&mut session)?;
+    assert!(
+        packets
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugEntityValue(p)
+        if p.entity_id == bee && p.update.subscription == Sub::Bees))
+    );
+    assert!(
+        packets
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugChunkValue(p)
+        if p.chunk_pos == center && p.update.subscription == Sub::Raids))
+    );
+    assert!(events.neighbors_enabled() && events.games_enabled());
+    let switch = BlockState::new("minecraft:lever")
+        .with_property("face", "floor")
+        .with_property("facing", "east")
+        .with_property("powered", "false");
+    world.edit(&session.view, COMMAND, Some(switch.clone()))?;
+    world.use_switch(&session.view, COMMAND, &switch, slot.id, 0.)?;
+    world.edit(
+        &session.view,
+        [41, 64, 40],
+        Some(BlockState::new("minecraft:lectern")),
+    )?;
+    world.player_game_event(slot.id, player.pose.pos, "minecraft:step")?;
+    events.neighbor([2000, 64, 40]);
+    let advance = |player: &mut Player, session: &mut Session<'_>| -> io::Result<()> {
+        let start = Instant::now();
+        let tick = slot.tick();
+        while slot.tick() == tick {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        player.sync_debug(session, &mobs, &players)
+    };
+    advance(&mut player, &mut session)?;
+    let updates = read(&mut session)?;
+    assert!(
+        updates
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugSample(p)
+        if p.sample.len() == 4 && p.sample[0] > 0))
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugBlockValue(p)
+        if p.block_pos == [41,64,40] && p.update.subscription == Sub::Pois))
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugEvent(p)
+        if matches!(p.event.value, DebugValue::NeighborUpdates(_))))
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugEvent(p)
+        if matches!(p.event.value, DebugValue::GameEvents(_))))
+    );
+    assert!(
+        !updates
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugEvent(p)
+        if p.event.value == DebugValue::NeighborUpdates([2000,64,40])))
+    );
+    let uuid = world
+        .mob_snapshot(center)
+        .iter()
+        .flat_map(|group| group.iter())
+        .find(|mob| mob.id == bee)
+        .unwrap()
+        .uuid;
+    assert!(roster.entities().set_mob_visibility(slot.id, uuid, false));
+    advance(&mut player, &mut session)?;
+    assert!(
+        !read(&mut session)?
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugEntityValue(_)))
+    );
+    assert!(roster.entities().set_mob_visibility(slot.id, uuid, true));
+    advance(&mut player, &mut session)?;
+    assert!(
+        read(&mut session)?
+            .iter()
+            .any(|p| matches!(p,ClientboundGamePacket::DebugEntityValue(p) if p.entity_id == bee))
+    );
+    events.neighbor(COMMAND);
+    session.revisions.clear();
+    advance(&mut player, &mut session)?;
+    assert!(
+        read(&mut session)?
+            .iter()
+            .all(|p| matches!(p, ClientboundGamePacket::DebugSample(_)))
+    );
+    session.revisions.insert(center, 0);
+    advance(&mut player, &mut session)?;
+    assert!(
+        read(&mut session)?
+            .iter()
+            .any(|p| matches!(p, ClientboundGamePacket::DebugChunkValue(_)))
+    );
+    operators.update("Viewer", false, false, Some(profile.id))?;
+    events.neighbor(COMMAND);
+    player.sync_debug(&mut session, &mobs, &players)?;
+    assert!(read(&mut session)?.is_empty());
+    assert!(!events.neighbors_enabled());
+    operators.update("Viewer", true, false, Some(profile.id))?;
+    player.sync_debug(&mut session, &mobs, &players)?;
+    assert!(events.neighbors_enabled());
+    player.handle(
+        Packet {
+            id: 23,
+            payload: vec![0],
+        },
+        &mut session,
+    )?;
+    assert!(!events.neighbors_enabled() && !events.games_enabled());
+    drop(session);
+    drop(slot);
+    executor.shutdown().unwrap();
     Ok(())
 }

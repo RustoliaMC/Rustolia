@@ -24,7 +24,8 @@ impl Simulation {
         listeners: &[ChunkPos],
         actors: &[Arc<Vec<crate::mobs::Mob>>],
     ) {
-        if listeners.is_empty() && sim.game_events.is_none() {
+        let report = sim.game_events.is_some() || self.debug.games_enabled();
+        if listeners.is_empty() && !report {
             chunks.sensor_motion = None;
             return;
         }
@@ -34,7 +35,7 @@ impl Simulation {
         }
         for (id, uuid, pose, sneak) in sim.players.vibration_players() {
             let key = chunk(block(pose.pos));
-            if (sim.game_events.is_some()
+            if (report
                 || listeners
                     .iter()
                     .any(|p| key.x.abs_diff(p.x) <= 1 && key.z.abs_diff(p.z) <= 1))

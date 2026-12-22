@@ -43,7 +43,9 @@ impl Player {
             profile,
             settings,
             registry,
-            world.players.load(profile.id)?,
+            world
+                .players
+                .load_login(profile.id, &profile.name, settings.verifier.is_some())?,
         )
     }
 
@@ -65,6 +67,10 @@ impl Player {
                 data
             }
         };
+        let migrating = data.uuid != profile.id && settings.verifier.is_some();
+        if migrating {
+            data.rebind_login(profile.id, &profile.name)?;
+        }
         data.check_import_login(
             world.copied(),
             settings.verifier.is_some(),
@@ -98,7 +104,7 @@ impl Player {
             grounded: data.pose.grounded,
         };
         let mut abilities = data.abilities()?;
-        if settings.force_mode {
+        if settings.force_mode && !(world.hardcore() && abilities.mode == GameMode::Spectator) {
             abilities.change_mode(default_mode, pose.grounded);
         }
         // A disconnect on the death screen is not a respawn request.
@@ -177,6 +183,9 @@ impl Player {
             // PlayerList's initial connection.teleport uses Vec3.ZERO
             // regardless of the incoming entity Motion.
             player.restore_glide([0.; 3]);
+        }
+        if migrating {
+            world.players.migrate_login(&data)?;
         }
         Ok((player, data))
     }
@@ -699,6 +708,54 @@ fn autosave_excludes_transient_modifiers_without_changing_live_health() -> io::R
         restored.attributes.amount(key, &native, "probe:bonus"),
         None
     );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the registry snapshot"]
+fn online_login_rebinds_offline_inventory_only_after_validation() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let profile = Profile {
+        name: "Traveler".into(),
+        id: [7; 16],
+        properties: vec![],
+    };
+    let offline = crate::protocol::Profile::offline(&profile.name)?.id;
+    let mut saved = PlayerData::new_creative(&profile.name, offline, world.spawn().into())?;
+    saved.set_stack(0, Some(Item::new("minecraft:stone", 17)?))?;
+    saved.set_dimension(BuiltinDimension::End);
+    world.players.save(&saved)?;
+    let path = crate::player_data::player_path(dir.path(), offline);
+    let original = std::fs::read(&path)?;
+    let settings = PlaySettings {
+        verifier: Some(Arc::new(
+            crate::protocol::online::MinecraftSessionVerifier::new(false),
+        )),
+        ..Default::default()
+    };
+    assert!(Player::load(&world, &profile, &settings, &registry).is_err());
+    assert_eq!(std::fs::read(&path)?, original);
+    assert!(world.players.load(profile.id)?.is_none());
+    saved.set_dimension(BuiltinDimension::Overworld);
+    world.players.save(&saved)?;
+    let original = std::fs::read(&path)?;
+    let (player, data) = Player::load(&world, &profile, &settings, &registry)?;
+    assert_eq!(player.inventory[0].as_ref().unwrap().count, 17);
+    assert_eq!(data.uuid, profile.id);
+    assert!(!path.exists());
+    assert_eq!(
+        std::fs::read(path.with_extension("dat.offline-read"))?,
+        original
+    );
+    assert_eq!(
+        world.players.load(profile.id)?.unwrap().as_nbt(),
+        data.as_nbt()
+    );
+    let (rejoined, _) = Player::load(&world, &profile, &settings, &registry)?;
+    assert_eq!(rejoined.inventory[0], player.inventory[0]);
     executor.shutdown().unwrap();
     Ok(())
 }

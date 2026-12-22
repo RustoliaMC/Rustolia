@@ -168,6 +168,10 @@ impl PlayerStore {
             .writer
             .lock()
             .map_err(|_| io::Error::other("player store poisoned"))?;
+        self.load_current(uuid)
+    }
+
+    fn load_current(&self, uuid: [u8; 16]) -> io::Result<Option<PlayerData>> {
         let (path, backup) = self.paths(uuid)?;
         if let Some(data) = Self::load_pair(&path, &backup, uuid)? {
             return Ok(Some(data));
@@ -186,11 +190,97 @@ impl PlayerStore {
         }
     }
 
+    /// Route by the offline profile's saved dimension, but defer consuming it
+    /// until admission, inventory and all other live login checks succeed.
+    pub(crate) fn load_login(
+        &self,
+        uuid: [u8; 16],
+        name: &str,
+        online: bool,
+    ) -> io::Result<Option<PlayerData>> {
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("player store poisoned"))?;
+        let current = self.load_current(uuid)?;
+        if current.is_some() || !online {
+            return Ok(current);
+        }
+        let Ok(offline) = crate::protocol::Profile::offline(name) else {
+            return Ok(None);
+        };
+        if offline.id == uuid {
+            return Ok(None);
+        }
+        Ok(self.offline_candidate(offline.id)?.map(|(_, data)| data))
+    }
+
+    fn offline_candidate(&self, uuid: [u8; 16]) -> io::Result<Option<(PathBuf, PlayerData)>> {
+        let (path, backup) = self.paths(uuid)?;
+        // A consumed primary must never allow a second claim via its old copy.
+        for source in [&path, &backup] {
+            match offline_marker(source).symlink_metadata() {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        ErrorKind::AlreadyExists,
+                        "offline profile already claimed",
+                    ));
+                }
+            }
+        }
+        Self::read_pair(&path, &backup, uuid)
+    }
+
+    pub(crate) fn migrate_login(&self, data: &PlayerData) -> io::Result<()> {
+        let name = data
+            .name
+            .as_deref()
+            .ok_or_else(|| invalid("missing login name"))?;
+        let offline = crate::protocol::Profile::offline(name)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| io::Error::other("player store poisoned"))?;
+        if self.load_current(data.uuid)?.is_some() {
+            return Err(io::Error::new(
+                ErrorKind::AlreadyExists,
+                "login profile already exists",
+            ));
+        }
+        let (source, mut original) = self
+            .offline_candidate(offline.id)?
+            .ok_or_else(|| invalid("missing offline profile"))?;
+        original.rebind_login(data.uuid, name)?;
+        if original.as_nbt() != data.as_nbt() {
+            return Err(invalid("offline profile changed during login"));
+        }
+        // Reserve the archive without overwriting an earlier claim. The source
+        // remains readable until the authenticated copy is durable.
+        let marker = offline_marker(&source);
+        fs::hard_link(&source, &marker)?;
+        if let Err(error) = self.publish_new(data) {
+            let _ = fs::remove_file(&marker);
+            return Err(error);
+        }
+        fs::remove_file(source)?;
+        sync_directory(&self.data)
+    }
+
     fn load_pair(path: &Path, backup: &Path, uuid: [u8; 16]) -> io::Result<Option<PlayerData>> {
+        Ok(Self::read_pair(path, backup, uuid)?.map(|(_, data)| data))
+    }
+
+    fn read_pair(
+        path: &Path,
+        backup: &Path,
+        uuid: [u8; 16],
+    ) -> io::Result<Option<(PathBuf, PlayerData)>> {
         match PlayerData::read(path, uuid) {
-            Ok(data) => Ok(Some(data)),
+            Ok(data) => Ok(Some((path.to_owned(), data))),
             Err(error) if recoverable(&error) => match PlayerData::read(backup, uuid) {
-                Ok(data) => Ok(Some(data)),
+                Ok(data) => Ok(Some((backup.to_owned(), data))),
                 Err(e) if e.kind() == ErrorKind::NotFound => {
                     if error.kind() == ErrorKind::NotFound {
                         Ok(None)
@@ -214,6 +304,10 @@ impl PlayerStore {
             .writer
             .lock()
             .map_err(|_| io::Error::other("player store poisoned"))?;
+        self.publish_new(data)
+    }
+
+    fn publish_new(&self, data: &PlayerData) -> io::Result<PathBuf> {
         let (path, backup) = self.paths(data.uuid)?;
         for candidate in [&path, &backup] {
             match candidate.symlink_metadata() {
@@ -285,6 +379,12 @@ impl PlayerStore {
     }
 }
 
+fn offline_marker(source: &Path) -> PathBuf {
+    let mut path = source.as_os_str().to_owned();
+    path.push(".offline-read");
+    path.into()
+}
+
 fn recoverable(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -332,6 +432,54 @@ mod tests {
 
     fn write(path: &Path, data: &PlayerData) -> io::Result<()> {
         fs::write(path, nbt::encode_gzip_save(data.as_nbt())?)
+    }
+
+    #[test]
+    fn offline_migration_respects_mode_identity_backups_and_collisions() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = PlayerStore::open_java(MountedJava::primary(root.path())?)?;
+        let offline = crate::protocol::Profile::offline("Steve")?.id;
+        let online = [7; 16];
+        let candidate = PlayerData::new_creative("Steve", offline, Default::default())?;
+        let (source, old) = store.paths(offline)?;
+        let (dest, backup) = store.paths(online)?;
+        write(&old, &candidate)?;
+        assert!(store.load_login(online, "Steve", false)?.is_none());
+        let load = || store.load_login(online, "Steve", true);
+        let mut data = load()?.unwrap();
+        data.rebind_login(online, "Steve")?;
+        let marker = offline_marker(&old);
+        fs::write(&marker, b"claimed")?;
+        assert_eq!(
+            store.migrate_login(&data).unwrap_err().kind(),
+            ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(&marker)?, b"claimed");
+        assert!(!dest.exists());
+        fs::remove_file(&marker)?;
+        let existing = PlayerData::new_creative("Other", online, Default::default())?;
+        write(&backup, &existing)?;
+        assert_eq!(load()?.unwrap().as_nbt(), existing.as_nbt());
+        assert!(store.migrate_login(&data).is_err());
+        assert!(old.exists() && !marker.exists());
+        fs::remove_file(&backup)?;
+        write(&source, &existing)?;
+        assert_eq!(load().unwrap_err().kind(), ErrorKind::InvalidInput);
+        write(
+            &source,
+            &PlayerData::new_creative("Other", offline, Default::default())?,
+        )?;
+        assert!(store.migrate_login(&data).is_err());
+        assert!(!dest.exists() && source.exists());
+        fs::remove_file(&source)?;
+        store.migrate_login(&data)?;
+        assert!(marker.exists() && !old.exists());
+        assert_eq!(
+            PlayerData::read(marker, offline)?.as_nbt(),
+            candidate.as_nbt()
+        );
+        assert_eq!(load()?.unwrap().as_nbt(), data.as_nbt());
+        Ok(())
     }
 
     #[test]

@@ -2033,7 +2033,11 @@ impl LocalServer {
                 let mut runtime = None;
                 let mut brand = None;
                 loop {
-                    let saved = destinations.primary().players.load(profile.id)?;
+                    let saved = destinations.primary().players.load_login(
+                        profile.id,
+                        &profile.name,
+                        matches!(conn.stream(), transport::Transport::Encrypted(_)),
+                    )?;
                     let Some(destination) = destinations.for_player(saved.as_ref())? else {
                         return disconnect(&mut conn, "Saved dimension is not available");
                     };

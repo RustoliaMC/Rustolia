@@ -22,6 +22,7 @@ pub enum TeleportCause {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameModeCause {
+    HardcoreDeath,
     Command,
     Switcher,
     Default,

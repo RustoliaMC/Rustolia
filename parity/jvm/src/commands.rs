@@ -383,6 +383,7 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             PlayerControl::HeldSlot { from, to } => (6, format!("{from} {to}")),
             PlayerControl::GameMode { from, to, cause } => {
                 let cause = match cause {
+                    GameModeCause::HardcoreDeath => "HARDCORE_DEATH",
                     GameModeCause::Command => "COMMAND",
                     GameModeCause::Switcher => "GAMEMODE_SWITCHER",
                     GameModeCause::Default => "DEFAULT_GAMEMODE",

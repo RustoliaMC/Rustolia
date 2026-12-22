@@ -27,6 +27,23 @@ fn document(path: &Path) -> io::Result<Value> {
     Ok(value)
 }
 
+impl super::CanvasConfig {
+    pub(crate) fn enabled_dimensions(&self, root: &Path) -> io::Result<[bool; 2]> {
+        let nether = self
+            .paper
+            .global
+            .loaded
+            .document
+            .get(&["misc", "enable-nether"])
+            .and_then(|value| value.as_bool())
+            .unwrap_or(true);
+        let end = document(&root.join("bukkit.yml"))?["settings"]["allow-end"]
+            .as_bool()
+            .unwrap_or(true);
+        Ok([nether, end])
+    }
+}
+
 // Keep the native NaturalSpawner order, followed by the ambient category.
 pub(crate) const DEFAULT_SPAWN_CAPS: [i32; 7] = [70, 10, 5, 5, 5, 20, 15];
 

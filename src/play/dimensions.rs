@@ -226,10 +226,19 @@ impl Worlds {
             && (settings.terrain_seed.is_some() || primary.copied())
         {
             let base = crate::config::CanvasConfig::load(config_root)?;
-            for (id, preset, suffix) in [
-                (BuiltinDimension::Nether, BiomePreset::Nether, "_nether"),
-                (BuiltinDimension::End, BiomePreset::End, "_the_end"),
+            let [nether, end] = base.enabled_dimensions(config_root)?;
+            for (id, preset, suffix, enabled) in [
+                (
+                    BuiltinDimension::Nether,
+                    BiomePreset::Nether,
+                    "_nether",
+                    nether,
+                ),
+                (BuiltinDimension::End, BiomePreset::End, "_the_end", end),
             ] {
+                if !enabled {
+                    continue;
+                }
                 let mut child = settings.clone();
                 let (mut world, executor, directory) = if let Some(seed) = settings.terrain_seed {
                     let (world, executor) = World::open_dimension(
@@ -563,4 +572,74 @@ fn custom_dimension_paths_preserve_nested_names_and_reject_traversal() {
     for name in ["../demo:outer", "demo:../sky", "demo:/sky", "demo:a//b"] {
         assert!(dimension_storage_dir(root, name).is_err())
     }
+}
+
+#[test]
+#[ignore = "requires the terrain and registry snapshots"]
+fn unexplored_java_dimensions_follow_saved_stems_and_server_settings() -> io::Result<()> {
+    use crate::level::{Dimension, SessionLock};
+    use crate::nbt;
+    use BuiltinDimension::{End, Nether, Overworld};
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let world = root.join("existing");
+    fs::create_dir(&world)?;
+    crate::play::world::tests::java_world(&world);
+    let layout = |id: BuiltinDimension| Dimension {
+        id: id.id().into(),
+        path: dimension_storage_dir(&world, id.id()).unwrap(),
+    };
+    let path = layout(Overworld).world_gen_settings_path();
+    fs::create_dir_all(path.parent().unwrap())?;
+    let mut settings = nbt::snbt::compound(
+        r#"{data:{seed:4321L,generate_structures:0b,dimensions:{
+        overworld:{type:overworld,generator:{type:noise,settings:overworld,biome_source:{type:multi_noise,preset:overworld}}},
+        the_nether:{type:the_nether,generator:{type:noise,settings:nether,biome_source:{type:multi_noise,preset:nether}}},
+        the_end:{type:the_end,generator:{type:noise,settings:end,biome_source:{type:the_end}}}
+    }}}"#,
+    )?;
+    settings.insert("DataVersion", nbt::Tag::Int(crate::chunk::DATA_VERSION));
+    fs::write(path, nbt::encode_gzip_save(&settings)?)?;
+    let properties = ServerProperties::from_bytes(
+        b"level-name=existing\nonline-mode=false\nserver-port=0\nserver-ip=127.0.0.1\n",
+    )?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let boot = || {
+        LocalServer::with_properties(
+            DedicatedWorld::resolve(root, &properties)?,
+            registry.clone(),
+            PlaySettings::default(),
+        )
+    };
+    fs::create_dir_all(root.join("config"))?;
+    for enabled in [false, true, true] {
+        fs::write(
+            root.join("config/paper-global.yml"),
+            format!("misc:\n  enable-nether: {enabled}\n"),
+        )?;
+        fs::write(
+            root.join("bukkit.yml"),
+            format!("settings:\n  allow-end: {enabled}\n"),
+        )?;
+        let server = boot()?;
+        assert!(SessionLock::is_locked(&world)?);
+        for (id, spawn) in [(Nether, [0, 64, 0]), (End, [100, 49, 0])] {
+            assert_eq!(server.dimensions().contains(&id), enabled);
+            assert_eq!(server.dimension_access(id).is_some(), enabled);
+            let child = layout(id);
+            assert_eq!(child.path.exists(), enabled);
+            if enabled {
+                let mounted = server.worlds.get(id).unwrap();
+                assert_eq!(mounted.world.seed(), Some(4321));
+                assert_eq!(child.level_overrides()?.unwrap().spawn.pos, spawn);
+                let (view, _) = mounted.world.watch(ChunkPos::new(0, 0))?;
+                assert!(view.block([0, 64, 0]).is_some());
+            }
+        }
+        server.shutdown()?;
+        assert!(!SessionLock::is_locked(&world)?);
+    }
+    Ok(())
 }

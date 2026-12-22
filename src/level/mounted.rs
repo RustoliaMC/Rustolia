@@ -52,6 +52,7 @@ impl MountedJava {
             .to_os_string();
         name.push(suffix);
         let sibling = root.with_file_name(name);
+        let mut initial_spawn = None;
         let (path, local) = if present(&sibling)? {
             let lock = SessionLock::open(&sibling)?;
             let nested = sibling.join(vanilla);
@@ -69,18 +70,60 @@ impl MountedJava {
         } else {
             let path = dimension_path(root, id.id())?;
             if !namespaced_present(root, &path)? {
-                return Ok(None);
+                let metadata = self.metadata()?;
+                metadata.require_current()?;
+                // Modern saves declare the available stems independently of
+                // which dimensions have ever generated a chunk. Older seeded
+                // saves use the built-in presets.
+                let registered = match overworld_layout(root)?.world_gen_settings()? {
+                    Some(settings) => settings.stem(id.id()).is_some(),
+                    None => level_options(id, &metadata, true)?.is_some(),
+                };
+                if !registered {
+                    return Ok(None);
+                }
+                // Namespaced dimensions belong to the primary session. Never
+                // traverse a symlink or acquire a second sibling world lock.
+                let mut dir = root.clone();
+                for part in path.strip_prefix(root).expect("dimension under world") {
+                    dir.push(part);
+                    if !present(&dir)? {
+                        fs::create_dir(&dir)?;
+                    }
+                }
+                initial_spawn = Some(Self::dimension_spawn(id, &metadata.spawn));
             }
             (path, None)
         };
-        Ok(Some(Self::register(Self {
+        let mount = Self::register(Self {
             path,
             id,
             primary: self.primary.clone(),
             metadata_writer: self.metadata_writer.clone(),
             primary_path: root.clone(),
             local,
-        })))
+        });
+        if let Some(spawn) = initial_spawn {
+            mount.save_spawn(spawn, false)?;
+        }
+        Ok(Some(mount))
+    }
+
+    pub(crate) fn dimension_spawn(id: BuiltinDimension, saved: &super::Spawn) -> super::Spawn {
+        if saved.dimension == id.id() {
+            return saved.clone();
+        }
+        let (pos, yaw) = match id {
+            BuiltinDimension::Overworld => return saved.clone(),
+            BuiltinDimension::Nether => ([0, 64, 0], 0.),
+            BuiltinDimension::End => ([100, 49, 0], 90.),
+        };
+        super::Spawn {
+            dimension: id.id().into(),
+            pos,
+            yaw,
+            pitch: 0.,
+        }
     }
 
     pub fn layout(&self, id: BuiltinDimension) -> io::Result<Dimension> {
@@ -393,6 +436,14 @@ fn level_generation_options(
     id: BuiltinDimension,
     metadata: &LevelMetadata,
 ) -> io::Result<Option<GenerationOptions>> {
+    level_options(id, metadata, false)
+}
+
+fn level_options(
+    id: BuiltinDimension,
+    metadata: &LevelMetadata,
+    allow_absent_stem: bool,
+) -> io::Result<Option<GenerationOptions>> {
     let Some(seed) = metadata.world_seed()? else {
         return Ok(None);
     };
@@ -425,6 +476,9 @@ fn level_generation_options(
         let saved = super::WorldGenSettings::from_nbt(
             [("data", Tag::Compound(fields))].into_iter().collect(),
         )?;
+        if allow_absent_stem && saved.stem(id.id()).is_none() {
+            return Ok(None);
+        }
         return GenerationOptions::saved(id, saved).map(Some);
     }
     if data.get("generatorOptions").is_some()
@@ -464,6 +518,48 @@ fn namespaced_present(root: &Path, path: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use crate::nbt::{Compound, Tag};
+
+    #[test]
+    fn provisioning_skips_unregistered_stems_and_retains_the_primary_lock() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut data = crate::nbt::snbt::compound(
+            r#"{version:19133,WorldGenSettings:{
+            seed:456L,generate_features:0b,dimensions:{
+                overworld:{type:overworld,generator:{type:noise}},
+                the_nether:{type:the_nether,generator:{type:noise,settings:nether}}
+            }
+        }}"#,
+        )?;
+        data.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION));
+        data.insert(
+            "Version",
+            Tag::Compound(
+                [("Id", Tag::Int(crate::chunk::DATA_VERSION))]
+                    .into_iter()
+                    .collect(),
+            ),
+        );
+        let metadata =
+            LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
+        metadata.write_new(root.path().join("level.dat"))?;
+        let primary = MountedJava::primary(root.path())?;
+        assert!(primary.dimension(BuiltinDimension::End)?.is_none());
+        assert!(!dimension_path(root.path(), BuiltinDimension::End.id())?.exists());
+        let nether = primary.dimension(BuiltinDimension::Nether)?.unwrap();
+        drop(primary);
+        assert!(SessionLock::is_locked(root.path())?);
+        let layout = nether.layout(nether.id)?;
+        assert_eq!(layout.level_overrides()?.unwrap().spawn.pos, [0, 64, 0]);
+        let options = nether
+            .generation_options(&layout, &nether.metadata()?)?
+            .unwrap();
+        assert!(!options.structures);
+        assert_eq!(options.seed, 456);
+        assert!(options.stem.is_some());
+        drop(nether);
+        assert!(!SessionLock::is_locked(root.path())?);
+        Ok(())
+    }
 
     #[test]
     fn generation_options_select_inline_stem_by_dimension() -> io::Result<()> {

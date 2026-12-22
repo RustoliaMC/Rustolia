@@ -2135,6 +2135,7 @@ impl Player {
                 destination.watch_player(session.slot, center, same.then_some(&session.view))?
             };
         session.place_player(&detached, destination, spawn, view)?;
+        self.debug_tracking = None;
 
         self.client_load = Default::default();
         if !self.life.rockets.is_empty() {
@@ -2209,6 +2210,19 @@ impl Player {
                 Err(error) => eprintln!("Respawn anchor depletion failed after placement: {error}"),
             }
         }
+        // Commit the new mode before terrain delivery can fail. An alive
+        // respawn after the End credits does not run the death callback.
+        if !alive && fallback.hardcore() {
+            use crate::gamerules::{Rule, Value};
+            session.level_time.edit_rules(
+                fallback,
+                session.slot.id,
+                vec![(Rule::SpectatorsGenerateChunks, Value::Bool(false))],
+                false,
+            )?;
+            self.apply_game_mode(GameMode::Spectator, session, GameModeCause::HardcoreDeath)?;
+        }
+
         self.effect_events(session, removed_effects)?;
         let mut fields = super::spawn_info(self, session.world, session.registry)?;
         fields.push(0);
@@ -2576,4 +2590,75 @@ fn ordinary_jump_uses_takeoff_attributes_and_keeps_airborne_impact_velocity() ->
         assert_eq!(player.velocity[1], 1.);
         Ok(())
     })
+}
+
+#[test]
+#[ignore = "requires the registry snapshot"]
+fn hardcore_login_and_death_preserve_spectator_but_credits_do_not_switch() -> io::Result<()> {
+    use std::io::Cursor;
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (tx, rx) = mpsc::channel();
+    let settings = PlaySettings {
+        controls: Some(Arc::new(move |_, action| {
+            if let PlayerControl::GameMode { cause, to, .. } = action {
+                tx.send((cause, to)).unwrap();
+            }
+            ControlReply::default()
+        })),
+        default_mode: GameMode::Survival,
+        force_mode: true,
+        ..Default::default()
+    };
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.difficulty = Some(Arc::new(
+        crate::difficulty::SavedDifficulty::open_disposable(
+            dir.path(),
+            world.difficulty(settings.difficulty),
+            true,
+        )?,
+    ));
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    world.time = Some(time.clone());
+    let roster = Roster::default();
+    let profile = Profile {
+        id: [7; 16],
+        name: "Traveler".into(),
+        properties: vec![],
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let (mut player, mut data) = Player::load(&world, &profile, &settings, &registry)?;
+    let (view, _) = world.watch(player.pose.chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    enter(&mut session, &player, &profile)?;
+    let transport::Transport::Memory(stream) = session.conn.stream() else {
+        unreachable!()
+    };
+    let login = Connection::new(Cursor::new(stream.get_ref().clone())).receive()?;
+    assert_eq!(login.id, 50);
+    assert_eq!(login.payload[4], 1);
+    player.confirm_pose(&world);
+    session.refresh(&player)?;
+    let detached = slot.detach_for_respawn(&world.live)?;
+    player.finish_respawn(&mut session, detached, true)?;
+    assert_eq!(player.abilities.mode, GameMode::Survival);
+    assert!(time.rules().spectators_generate_chunks);
+    assert!(rx.try_recv().is_err());
+    player.life.state.health = 0.;
+    player.respawn(&mut session)?;
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        (GameModeCause::HardcoreDeath, GameMode::Spectator)
+    );
+    assert!(!time.rules().spectators_generate_chunks);
+    assert!(!slot.can_generate(&world));
+    player.save(&world.players, &mut data, &registry)?;
+    let (restored, _) = Player::load(&world, &profile, &settings, &registry)?;
+    assert_eq!(restored.abilities.mode, GameMode::Spectator);
+    drop(session);
+    drop(slot);
+    executor.shutdown().unwrap();
+    Ok(())
 }

@@ -77,6 +77,7 @@ pub(super) struct Simulation {
     commands: Mutex<Vec<command_block::Invocation>>,
     structure_root: PathBuf,
     structures: operator::CircuitTemplates,
+    debug: Arc<crate::play::game::DebugEvents>,
     entity_events: vibration::EntityEvents,
     events: Option<RedstoneEvents>,
     owner: Weak<TickWorld>,
@@ -194,6 +195,10 @@ pub(in crate::play) enum SwitchUse {
 }
 
 impl World {
+    pub(in crate::play) fn debug_events(&self) -> Option<Arc<crate::play::game::DebugEvents>> {
+        self.circuit.get().map(|circuit| circuit.debug.clone())
+    }
+
     pub(in crate::play) fn install_circuit(
         &self,
         disabled: bool,
@@ -228,6 +233,7 @@ impl World {
                 commands: Mutex::default(),
                 structure_root: self.save.root().to_owned(),
                 structures: Default::default(),
+                debug: Arc::default(),
                 entity_events: vibration::EntityEvents::default(),
                 events,
                 owner: Arc::downgrade(&self.live),
@@ -1174,7 +1180,12 @@ impl Simulation {
             _ => None,
         };
         let limit = if wait.is_some() { 0 } else { self.limit };
-        let mut batch = view.propagate_guarded(actions, limit, &mut handler, &mut |p| {
+        let notify = |pos| self.debug.neighbor(pos);
+        let debug = self
+            .debug
+            .neighbors_enabled()
+            .then_some(&notify as &dyn Fn(Pos));
+        let mut batch = view.propagate_observed(actions, limit, &mut handler, debug, &mut |p| {
             let loaded = &chunks[&chunk(p)];
             if alternate && read(p).is_some_and(|id| self.wire_power(id).is_some()) {
                 // The chain can still evaluate wire output for devices.

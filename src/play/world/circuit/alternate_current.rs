@@ -640,6 +640,9 @@ impl WireLevel for LiveLevel<'_> {
     }
 
     fn update_neighbor(&mut self, pos: Pos, _: Pos) {
+        if self.sim.debug.neighbors_enabled() {
+            self.sim.debug.neighbor(pos);
+        }
         let node = self.node(pos);
         if !node.air && node.wire_power.is_none() {
             self.neighbors.push(Action::Recheck(pos));
@@ -694,7 +697,14 @@ impl WireWorld for LiveLevel<'_> {
         self.redstone_event(pos, old, proposed)
     }
 
+    fn debug_orientation(&mut self, pos: Pos, orientation: Orientation) {
+        self.sim.debug.orientation(pos, orientation.index());
+    }
+
     fn notify_neighbor(&mut self, pos: Pos, _: Option<Orientation>) {
+        if self.sim.debug.neighbors_enabled() {
+            self.sim.debug.neighbor(pos);
+        }
         // Dust-to-dust propagation already completed in the two power passes.
         if !self.node(pos).air && self.wire_power(pos).is_none() {
             self.neighbors.push(Action::Recheck(pos));

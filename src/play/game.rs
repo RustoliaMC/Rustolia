@@ -30,7 +30,7 @@ mod chat;
 mod chorus;
 mod client_load;
 mod operator_packets;
-pub(super) use operator_packets::acknowledge_configuration;
+pub(super) use operator_packets::{DebugEvents, acknowledge_configuration};
 mod queries;
 mod shoulders;
 pub use chat::ChatEvents;
@@ -461,7 +461,7 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     let online = matches!(transport, transport::Transport::Encrypted(_));
     // ClientboundLoginPacket and CommonPlayerSpawnInfo
     let mut login = slot.id.to_be_bytes().to_vec();
-    login.push(0);
+    login.push(u8::from(world.hardcore()));
     let mounted: Vec<_> = session
         .worlds
         .into_iter()
@@ -879,6 +879,7 @@ struct Player {
     last_move: Option<PlayerLocation>,
     teleport: u32,
     waiting: bool,
+    debug_tracking: Option<Box<operator_packets::DebugTracking>>,
     debug_subscriptions: std::collections::BTreeSet<crate::protocol_game::DebugSubscription>,
     selected: usize,
     inventory: [Option<Item>; 41],
@@ -925,6 +926,7 @@ impl Default for Player {
             last_move: None,
             teleport: 1,
             waiting: true,
+            debug_tracking: None,
             debug_subscriptions: Default::default(),
             selected: 0,
             inventory: std::array::from_fn(|_| None),
@@ -1827,6 +1829,7 @@ fn run_session(
                 raid.reset(&mut session)?;
                 player.displays.reset(&mut session)?;
                 player.displays = Default::default();
+                player.debug_tracking = None;
                 tracker.changed_world(world);
                 session.slot.visibility.reset_tracking();
                 (ground, boats, clouds, thrown, falling, mobs) = fresh_trackers(settings);
@@ -1897,6 +1900,7 @@ fn run_session(
             if player.watching_credits() {
                 player.release_ride(world);
                 dragon.reset(session.conn)?;
+                player.debug_tracking = None;
                 raid.reset(&mut session)?;
                 player.displays.reset(&mut session)?;
                 session.slot.region_samples.poll(false);
@@ -2117,6 +2121,7 @@ fn run_session(
                             || crystals.shown(id)
                     })?;
                 }
+                player.sync_debug(&mut session, &mobs, &tracker)?;
                 let conn = &mut *session.conn;
                 if let Some((id, motion)) = player.life.dismount_correction.take()
                     && player.waiting

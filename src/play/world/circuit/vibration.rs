@@ -625,6 +625,11 @@ impl Simulation {
         let Some(radius) = self.generic(chunks, sim, &live, origin, event, &source) else {
             return;
         };
+        if self.debug.games_enabled()
+            && let Some(id) = self.registry.id("minecraft:game_event", event)
+        {
+            self.debug.game(from, origin, id);
+        }
         if event == crate::redstone::music::PLAY
             && let Some(loaded) = chunks.get_mut(&chunk(from))
         {

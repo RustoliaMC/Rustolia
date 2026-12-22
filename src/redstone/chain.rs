@@ -189,6 +189,7 @@ pub(crate) type Listener<'a> = dyn FnMut(&Batch, Pos, u8, u8) -> i32 + 'a;
 
 struct Chain<'a> {
     signals: &'a Signals<'a>,
+    debug: Option<&'a dyn Fn(Pos)>,
     event: &'a mut Listener<'a>,
     writable: &'a mut dyn FnMut(Pos) -> bool,
     limit: i32,
@@ -206,6 +207,7 @@ impl Signals<'_> {
         self.propagate_guarded(actions, limit, event, &mut |_| true)
     }
 
+    #[cfg(test)]
     pub(crate) fn propagate_guarded(
         &self,
         actions: &[Action],
@@ -213,8 +215,20 @@ impl Signals<'_> {
         event: &mut Listener<'_>,
         writable: &mut dyn FnMut(Pos) -> bool,
     ) -> Batch {
+        self.propagate_observed(actions, limit, event, None, writable)
+    }
+
+    pub(crate) fn propagate_observed(
+        &self,
+        actions: &[Action],
+        limit: i32,
+        event: &mut Listener<'_>,
+        debug: Option<&dyn Fn(Pos)>,
+        writable: &mut dyn FnMut(Pos) -> bool,
+    ) -> Batch {
         let mut chain = Chain {
             signals: self,
+            debug,
             event,
             writable,
             limit,
@@ -796,6 +810,9 @@ impl Chain<'_> {
             }
             let p = offset(center, ORDER[i]);
             let Some(id) = self.read(p) else { continue };
+            if let Some(debug) = self.debug {
+                debug(p);
+            }
             let state = self.signals.registry.block_state(id).unwrap();
             let limit = self.limit;
             let mut enqueue = |origins: &[Pos]| {

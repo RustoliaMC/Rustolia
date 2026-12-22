@@ -72,6 +72,14 @@ impl World {
         File::open(self.save.root())?.sync_all()
     }
 
+    // Dedicated dimensions share the primary's resolved difficulty settings.
+    pub(in crate::play) fn hardcore(&self) -> bool {
+        self.difficulty.as_ref().map_or_else(
+            || self.java_hardcore().unwrap_or(false),
+            |settings| settings.hardcore(),
+        )
+    }
+
     pub(in crate::play) fn java_hardcore(&self) -> Option<bool> {
         self.save.java_hardcore
     }
@@ -131,15 +139,9 @@ impl Save {
         let spawn = overrides
             .as_ref()
             .map_or(&metadata.spawn, |local| &local.spawn);
-        let ([x, y, z], rotation) = if spawn.dimension == id.id() {
-            (spawn.pos, [spawn.yaw, spawn.pitch])
-        } else {
-            match id {
-                BuiltinDimension::Overworld => (spawn.pos, [spawn.yaw, spawn.pitch]),
-                BuiltinDimension::Nether => ([0, 64, 0], [0., 0.]),
-                BuiltinDimension::End => ([100, 49, 0], [90., 0.]),
-            }
-        };
+        let spawn = MountedJava::dimension_spawn(id, spawn);
+        let [x, y, z] = spawn.pos;
+        let rotation = [spawn.yaw, spawn.pitch];
         let spawn = Pose {
             pos: [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
             rotation,

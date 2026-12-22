@@ -388,6 +388,20 @@ impl PlayerData {
         self.root.insert("PortalCooldown", Tag::Int(ticks));
     }
 
+    pub(crate) fn rebind_login(&mut self, uuid: [u8; 16], name: &str) -> io::Result<()> {
+        check_uuid(uuid)?;
+        if self.is_imported()
+            || self.name.as_deref().is_some_and(|saved| saved != name)
+            || self.uuid != crate::protocol::Profile::offline(name)?.id
+        {
+            return Err(invalid("offline profile identity does not match login"));
+        }
+        self.set_name(name)?;
+        self.root.insert("UUID", uuid_tag(uuid));
+        self.info.uuid = uuid;
+        Ok(())
+    }
+
     pub fn set_name(&mut self, name: &str) -> io::Result<()> {
         validate_name(name)?;
         child_mut(&mut self.root, "bukkit").insert("lastKnownName", Tag::String(name.into()));
