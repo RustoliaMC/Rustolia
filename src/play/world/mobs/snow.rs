@@ -119,7 +119,7 @@ fn farming_raises_entities_on_covered_paths_and_trampled_farmland() -> std::io::
         let on_soil = [f64::from(x) + 0.5, 64.9375, 40.5];
         let outside = [f64::from(x) + 1.75, 64.9375, 40.5];
         let motion = [0.02, -0.01, 0.];
-        assert!(world.set_block(&view, pos, soil)?);
+        assert!(world.set_block(&view, pos, soil.clone())?);
         world.drop_stacks(
             &view,
             None,
@@ -166,7 +166,17 @@ fn farming_raises_entities_on_covered_paths_and_trampled_farmland() -> std::io::
                     }
                 }
             } else {
-                assert!(farming::trample_soil(sim, chunks, ground, pos)?);
+                let actor = {
+                    let state = sim.state.lock().unwrap();
+                    let mob = state.by_chunk[&CENTER]
+                        .iter()
+                        .find(|mob| mob.id == x)
+                        .unwrap();
+                    farming::trample::Actor::Mob(mob.id, mob.contact_actor())
+                };
+                assert!(farming::trample_soil(
+                    sim, chunks, ground, pos, &soil, actor
+                )?);
             }
             {
                 let state = sim.state.lock().unwrap();

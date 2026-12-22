@@ -525,7 +525,7 @@ impl Player {
                     self.life.air_before_hazards = Some(self.life.exposure.air);
                 }
                 let was_swimming = self.motion.swimming;
-                self.tick_hazards(session, settings.optimize_suffocation)?;
+                let eyes_in_water = self.tick_hazards(session, settings.optimize_suffocation)?;
                 self.publish_cooldown(session);
                 self.review_air(session)?;
                 self.review_swimming(session, was_swimming)?;
@@ -558,6 +558,7 @@ impl Player {
                         break;
                     }
                 }
+                self.refresh_turtle_helmet(session, eyes_in_water)?;
                 self.tick_impulse_velocity(session, settings.mc136249)?;
                 self.tick_glide(session, settings.mc136249)?;
                 if self.dead() {
@@ -823,7 +824,9 @@ impl Player {
         // reduces damage. This includes the final movement packet.
         let distance = self.life.state.fall_distance + f64::from((-dy).max(0.) as f32);
         let farmland = self.landing_farmland(session, old, distance);
-        let block = session.view.block(farmland.unwrap_or([x, y - 1, z]));
+        let block = session
+            .view
+            .block(farmland.as_ref().map_or([x, y - 1, z], |(pos, _)| *pos));
         let stalagmite =
             self.pose.grounded && distance > 0. && self.landed_on_stalagmite(session, old);
         let modifier = match block
@@ -916,8 +919,8 @@ impl Player {
                 self.landing_sounds(session, amount > 4);
             }
         }
-        if let Some(pos) = farmland {
-            self.trample(session, pos, distance)?;
+        if let Some(landing) = farmland {
+            self.trample(session, landing, distance)?;
         }
         Ok(())
     }
@@ -2155,9 +2158,7 @@ impl Player {
             .conn
             .send(73, &position_packet(self.teleport, self.pose))?;
         self.sync_contents(session)?;
-        if alive {
-            self.refresh_self_data(session)?;
-        }
+        self.refresh_self_data(session)?;
         session.conn.send(107, &[self.selected as u8])?;
         session.send_rules_after_respawn()?;
         session.conn.send(65, &self.abilities.packet())?;

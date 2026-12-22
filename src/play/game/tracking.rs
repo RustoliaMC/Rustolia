@@ -74,7 +74,7 @@ impl Player {
         Metadata {
             movement: self.attack.known_movement().map(f64::to_bits),
             flight_motion: self.flight_motion().map(f64::to_bits),
-            riding: self.ride.is_some(),
+            vehicle: self.ride.as_ref().map(super::riding::Ride::vehicle_id),
             air: self.life.exposure.air,
             input: self.motion.input,
             flying: self.abilities.flying,
@@ -140,7 +140,7 @@ impl Metadata {
         self.blocking_sword = next.blocking_sword;
         self.movement = next.movement;
         self.flight_motion = next.flight_motion;
-        self.riding = next.riding;
+        self.vehicle = next.vehicle;
         self.input = next.input;
         self.flying = next.flying;
         self.on_fire = next.on_fire;

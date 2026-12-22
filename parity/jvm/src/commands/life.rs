@@ -123,6 +123,7 @@ fn effect_source(
         EffectCause::Conduit => data.push(flags | (11 << 3)),
         EffectCause::Totem => data.push(flags | (15 << 3)),
         EffectCause::Nautilus => data.push(flags | (16 << 3)),
+        EffectCause::TurtleHelmet => data.push(flags | (17 << 3)),
         EffectCause::Beacon => data.push(flags | (12 << 3)),
         EffectCause::Expiration => data.push(flags | (7 << 3)),
         EffectCause::Arrow {

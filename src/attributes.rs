@@ -36,6 +36,7 @@ macro_rules! keys {
         #[derive(Debug,Clone,Copy,PartialEq,Eq)]
         pub(crate) enum Key { $($k),+ }
         impl Key {
+            const ALL: [Self; [$(Self::$k),+].len()] = [$(Self::$k),+];
             pub(crate) fn parse(s:&str)->Option<Self>{
                 Some(match s.strip_prefix("minecraft:").unwrap_or(s){
                     $($id=>Self::$k,)+
@@ -371,23 +372,59 @@ impl Attributes {
         registry: &RegistrySnapshot,
         mut native: impl FnMut(Key) -> Native,
     ) -> io::Result<Option<Vec<u8>>> {
-        let Some(entries) = &self.0 else {
-            return Ok(None);
-        };
+        self.write_packet(id, registry, self.keys(), &mut native, None)
+    }
+
+    pub(crate) fn player_delta(
+        &self,
+        id: i32,
+        registry: &RegistrySnapshot,
+        mut native: impl FnMut(Key) -> Native,
+        max_health: f32,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.write_packet(id, registry, self.keys(), &mut native, Some(max_health))
+    }
+
+    pub(crate) fn player_snapshot(
+        &self,
+        id: i32,
+        registry: &RegistrySnapshot,
+        mut native: impl FnMut(Key) -> Native,
+        max_health: f32,
+    ) -> io::Result<Vec<u8>> {
+        let keys = Key::ALL.into_iter().filter(|key| key.player());
+        Ok(self
+            .write_packet(id, registry, keys, &mut native, Some(max_health))?
+            .expect("player has syncable attributes"))
+    }
+
+    fn write_packet(
+        &self,
+        id: i32,
+        registry: &RegistrySnapshot,
+        keys: impl Iterator<Item = Key>,
+        native: &mut impl FnMut(Key) -> Native,
+        max_health: Option<f32>,
+    ) -> io::Result<Option<Vec<u8>>> {
         let mut body = crate::drops::wire::header(id);
         let at = body.len();
         body.push(0);
-        for entry in entries.iter() {
-            let key = entry.key;
-            if !key.syncable() {
-                continue;
-            }
+        for key in keys.filter(|key| key.syncable()) {
             let attribute = registry
                 .id(REGISTRY, key.id())
                 .ok_or_else(|| invalid("Missing attribute"))?;
             put_varint(&mut body, attribute as usize);
-            body.extend(entry.base.to_be_bytes());
+            body[at] += 1;
+            if key == Key::MaxHealth
+                && let Some(max) = max_health
+            {
+                // CraftPlayer injects the scaled value with no modifiers.
+                body.extend(f64::from(max).to_be_bytes());
+                body.push(0);
+                continue;
+            }
             let live = native(key);
+            body.extend(self.base(key, live.base).to_be_bytes());
             let mods = self.modifiers(key, &live);
             put_varint(&mut body, mods.clone().count());
             for (key, value, op) in mods {
@@ -395,7 +432,6 @@ impl Attributes {
                 body.extend(value.to_be_bytes());
                 body.push(op);
             }
-            body[at] += 1;
         }
         Ok((body[at] != 0).then_some(body))
     }

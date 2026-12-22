@@ -1,21 +1,66 @@
 //! FarmlandBlock.fallOn runs after fall damage. Both kinds of landing use
 //! the supporting column, including when only one edge of the body touches it.
-use super::Patch;
+use super::{BlockState, Patch, cell};
+use crate::play::{EntityChangeBlockEvent, EntityChangeSource, HitMob, PlateEntity, PlateEvent};
 use crate::random::RandomSource;
 use crate::registry::{CollisionBox, RegistrySnapshot};
-use std::io;
+
+pub(in crate::play::world) enum Actor {
+    Player(i32, [u8; 16]),
+    Mob(i32, HitMob),
+}
 
 impl Patch<'_> {
-    /// The owner rechecks the current state before turning the soil to dirt.
-    pub(super) fn trample(&mut self, pos: [i32; 3]) -> io::Result<bool> {
+    pub(super) fn allow_trample(&self, pos: [i32; 3], state: &BlockState, actor: Actor) -> bool {
+        let key = cell(pos);
         if self.settings.disable_farmland_trampling
-            || !self
-                .block(pos)
-                .is_some_and(|b| *b.name() == "minecraft:farmland")
+            || self.writing.contains(&key)
+            || *state.name() != "minecraft:farmland"
+            || self.block(pos).as_ref() != Some(state)
         {
-            return Ok(false);
+            return false;
         }
-        super::soil::to_dirt(self, pos)
+        let Some(owner) = self.sim.owner.upgrade() else {
+            return false;
+        };
+        if !owner.owns(key) {
+            return false;
+        }
+        let chunk = &self.terrain[&key];
+        // Pressure plates and farmland share the physical interaction hook.
+        if let Some(physical) = &self.sim.plate_events {
+            let entity = match &actor {
+                Actor::Player(id, _) => PlateEntity::Player(*id),
+                Actor::Mob(id, mob) => PlateEntity::Mob(*id, mob.clone()),
+            };
+            if !physical(PlateEvent {
+                pos,
+                chunk: chunk.clone(),
+                owner: owner.clone(),
+                inside: false,
+                entity,
+            }) {
+                return false;
+            }
+        }
+        self.sim
+            .entity_change_block_events
+            .as_ref()
+            .is_none_or(|change| {
+                let source = match actor {
+                    Actor::Player(_, uuid) => EntityChangeSource::Player(uuid),
+                    Actor::Mob(id, mob) => EntityChangeSource::Mob(id, mob),
+                };
+                change(EntityChangeBlockEvent {
+                    pos,
+                    old: state.clone(),
+                    new: BlockState::new("minecraft:dirt"),
+                    chunk: chunk.clone(),
+                    owner,
+                    source,
+                    default_cancelled: false,
+                })
+            })
     }
 }
 

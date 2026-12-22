@@ -33,6 +33,7 @@ pub enum GameModeCause {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EffectCause {
     Nautilus,
+    TurtleHelmet,
     Command,
     PotionDrink,
     Milk,

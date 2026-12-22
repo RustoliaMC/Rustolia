@@ -4,6 +4,7 @@ mod beacon;
 mod bullets;
 pub(in crate::play) use bullets::RangedHit;
 mod carts;
+mod collision;
 mod conduit;
 mod darkness;
 mod dragon;
@@ -66,6 +67,7 @@ struct Impacts {
     dragon: Mutex<Vec<dragon::Contact>>,
     raid: std::sync::atomic::AtomicU64,
     cart: Mutex<Option<carts::Impulse>>,
+    collision: Mutex<Option<collision::Push>>,
     shulker: shulker::Queue,
     fireworks: Mutex<Vec<fireworks::FireworkHit>>,
 }

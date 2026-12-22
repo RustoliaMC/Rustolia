@@ -593,16 +593,17 @@ pub(super) struct Simulation {
 }
 
 impl Mob {
+    fn contact_actor(&self) -> crate::play::HitMob {
+        crate::play::HitMob {
+            uuid: self.uuid,
+            kind: self.kind.id(),
+            pose: self.pose,
+            health: self.health,
+        }
+    }
+
     fn contact_entity(&self) -> crate::play::PlateEntity {
-        crate::play::PlateEntity::Mob(
-            self.id,
-            crate::play::HitMob {
-                uuid: self.uuid,
-                kind: self.kind.id(),
-                pose: self.pose,
-                health: self.health,
-            },
-        )
+        crate::play::PlateEntity::Mob(self.id, self.contact_actor())
     }
 }
 
@@ -1441,6 +1442,29 @@ impl Simulation {
         self.tick_boats(chunks, live, ground, flow, &mut knots)
     }
 
+    fn push_player_contacts(
+        &self,
+        live: &TickWorld,
+        mobs: &mut HashMap<ChunkPos, Vec<Mob>>,
+        mode: crate::config::EntityCollisionMode,
+        no_spawner_collision: bool,
+        ticking: impl Fn(ChunkPos) -> bool,
+    ) {
+        if mode == crate::config::EntityCollisionMode::NoCollisions {
+            return;
+        }
+        let teams = self.clock.teams();
+        self.players.entity_pushes(live, &teams, |players| {
+            crate::mobs::push_players(players, mobs, mode, no_spawner_collision, ticking, |mob| {
+                if teams.all().is_empty() {
+                    return None;
+                }
+                let team = teams.by_member(&crate::play::operators::format_uuid(mob.uuid))?;
+                Some((team.name.as_str(), team.collision))
+            });
+        });
+    }
+
     fn tick_residents(
         &self,
         chunks: &mut Chunks,
@@ -1458,12 +1482,31 @@ impl Simulation {
         self.tick_stands(chunks, live, ground)?;
         let signals = self.warden_signals(chunks);
         crate::scheduler::trace::mark("mob_init");
+        let collision_mode = self
+            .reload
+            .get(self.collision_mode, |s| s.entity_collision_mode);
+        let no_spawner_collision = self
+            .reload
+            .get(self.spawner.spawned_entities_have_no_collision, |s| {
+                s.spawner.spawned_entities_have_no_collision
+            });
+        let ticking = |pos| {
+            live.tick_readiness(pos)
+                .is_some_and(|state| state.status == FullChunkStatus::EntityTicking)
+        };
         let mut groups = {
             let mut state = self.state.lock().unwrap();
             self.portals.resume(&mut state, chunks, live);
             chunks.entity_groups(live, &state.by_chunk)
         };
         if groups.is_empty() {
+            self.push_player_contacts(
+                live,
+                &mut HashMap::new(),
+                collision_mode,
+                no_spawner_collision,
+                ticking,
+            );
             return Ok(());
         }
         groups.sort_unstable_by_key(|(pos, _)| *pos);
@@ -1623,6 +1666,7 @@ impl Simulation {
                 riding |= source.brain.mob_mount.is_some() || source.mob_passenger().is_some();
                 // Keep the published Arc immutable for concurrent observers
                 // and this tick's pre-movement AI and collision queries.
+                let mut farmland_landing = None;
                 let mut mob = source.clone();
                 if mob.sulfur_cube.is_some() && mob.health > 0. {
                     sulfur_items
@@ -2539,9 +2583,7 @@ impl Simulation {
                                 1.,
                             );
                         }
-                        if let Some(pos) = self.landing(&mut mob, source, &block) {
-                            landings.push(pos);
-                        }
+                        farmland_landing = self.landing(&mut mob, source, &block);
                         if !matches!(mob.kind, Kind::Turtle | Kind::Bat)
                             && mob.pose.grounded
                             && mob.pose.pos != source.pose.pos
@@ -2640,6 +2682,17 @@ impl Simulation {
                                 ),
                             },
                         )?;
+                        if let Some(pos @ [x, y, z]) = farmland_landing
+                            && let Some(state) = terrain
+                                .get(&ChunkPos::new(x >> 4, z >> 4))
+                                .and_then(|chunk| chunk.block(x, y, z))
+                        {
+                            landings.push((
+                                pos,
+                                state.clone(),
+                                farming::trample::Actor::Mob(mob.id, mob.contact_actor()),
+                            ));
+                        }
                         if mob.kind == Kind::Wolf && mob.health > 0. {
                             let wet = mob.immersion(&self.registry, &block)[0] > 0.
                                 || terrain.get(&mob.pose.chunk()).is_some_and(|chunk| {
@@ -2837,14 +2890,7 @@ impl Simulation {
         if riding {
             ravager::position_riders(&mut next);
         }
-        let collision_mode = self
-            .reload
-            .get(self.collision_mode, |s| s.entity_collision_mode);
         let max_cramming = self.clock.rules().max_entity_cramming;
-        let ticking = |pos| {
-            live.tick_readiness(pos)
-                .is_some_and(|state| state.status == FullChunkStatus::EntityTicking)
-        };
         let contacts =
             if max_cramming > 0 && collision_mode == crate::config::EntityCollisionMode::Vanilla {
                 let columns: HashSet<_> = next.keys().copied().flat_map(grid).collect();
@@ -2867,10 +2913,7 @@ impl Simulation {
             &self.registry,
             &mut next,
             collision_mode,
-            self.reload
-                .get(self.spawner.spawned_entities_have_no_collision, |s| {
-                    s.spawner.spawned_entities_have_no_collision
-                }),
+            no_spawner_collision,
             max_cramming,
             ticking,
             |key, bounds, limit| contacts.overlaps(key, bounds, None, limit),
@@ -2882,6 +2925,13 @@ impl Simulation {
                 Ok(())
             },
         )?;
+        self.push_player_contacts(
+            live,
+            &mut next,
+            collision_mode,
+            no_spawner_collision,
+            ticking,
+        );
         village.queue_defense(&mut next, live);
         village.births(self, chunks, &mut next, &terrain, &block, live)?;
         chunks.eye_light = climate.eye_light;
@@ -2971,8 +3021,8 @@ impl Simulation {
         drop(publication);
         // Publish movement before trampling so the lift sees every current
         // pose, including other mobs standing on the same block.
-        for pos in landings {
-            farming::trample_soil(self, chunks, ground, pos)?;
+        for (pos, state, actor) in landings {
+            farming::trample_soil(self, chunks, ground, pos, &state, actor)?;
         }
         cauldrons.publish(self, chunks)?;
         for action in wither_actions {
@@ -4460,6 +4510,125 @@ fn nonpersistent_mobs_stay_live_but_skip_both_world_saves() -> io::Result<()> {
     );
     assert_eq!(state.parked.len(), 1);
     drop(state);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn mob_landing_preserves_identity_damage_and_listener_block_edits() -> io::Result<()> {
+    use crate::play::{EntityChangeSource, PlateEntity};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let physical = events.clone();
+    let change = events.clone();
+    let edited = Arc::new(OnceLock::<super::Published>::new());
+    let edit = edited.clone();
+    let settings = PlaySettings {
+        plate_events: Some(Arc::new(move |event| {
+            let PlateEntity::Mob(id, mob) = event.entity else {
+                panic!("expected the landing cow");
+            };
+            assert_eq!(mob.kind, "minecraft:cow");
+            assert!(mob.health < 10.);
+            physical.lock().unwrap().push((event.pos, id, false));
+            event.pos[0] != 40
+        })),
+        entity_change_block_events: Some(Arc::new(move |event| {
+            let EntityChangeSource::Mob(id, mob) = event.source else {
+                panic!("expected the landing cow");
+            };
+            assert_eq!(mob.kind, "minecraft:cow");
+            assert!(mob.health < 10.);
+            assert!(!event.default_cancelled);
+            assert_eq!(*event.new.name(), "minecraft:dirt");
+            change.lock().unwrap().push((event.pos, id, true));
+            let [x, y, z] = event.pos;
+            if x == 44 {
+                // Publish a listener's replacement to the same chunk holder.
+                let mut current = edit.get().unwrap().write().unwrap();
+                let mut next = (**current).clone();
+                next.set_block(x, y, z, event.old.with_property("moisture", "6"))
+                    .unwrap();
+                *current = Arc::new(next);
+            }
+            x != 42
+        })),
+        ..Default::default()
+    };
+    world.install_mobs(root.path(), registry, roster.entities(), &settings, false)?;
+    let center = crate::play::CENTER;
+    let (view, _) = world.watch(center)?;
+    world
+        .live
+        .control(center)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    world.call(center, |_| ())?;
+    let soil = BlockState::new("minecraft:farmland").with_property("moisture", "7");
+    for x in [40, 42, 44, 46] {
+        assert!(world.set_block(&view, [x, 70, 40], soil.clone())?);
+    }
+    let sim = world.mobs.clone();
+    let ground = world.ground.clone();
+    let live = world.live.clone();
+    let ids = world.call(center, move |chunks| -> io::Result<Vec<_>> {
+        assert!(edited.set(chunks[&center].chunk.clone()).is_ok());
+        let sim = sim.get().unwrap();
+        let mut ids = Vec::new();
+        for x in [40, 42, 44, 46] {
+            let mut cow = sim.spawn(Kind::Cow, [f64::from(x) + 0.5, 71.25, 40.5], true)?;
+            cow.fall_distance = 6.;
+            cow.pose.motion[1] = -0.5;
+            ids.push(cow.id);
+            sim.state.lock().unwrap().insert(cow);
+        }
+        sim.tick_residents(
+            chunks,
+            &live,
+            ground.get().unwrap(),
+            None,
+            &mut leads::Knots::default(),
+        )?;
+        let state = sim.state.lock().unwrap();
+        assert!(state.by_chunk[&center].iter().all(|cow| cow.health < 10.));
+        Ok(ids)
+    })??;
+    let actual = events.lock().unwrap();
+    for (x, id) in [40, 42, 44, 46].into_iter().zip(ids) {
+        let pos = [x, 70, 40];
+        let stages: Vec<_> = actual
+            .iter()
+            .filter_map(|&(at, actor, stage)| (at == pos && actor == id).then_some(stage))
+            .collect();
+        assert_eq!(
+            stages,
+            if x == 40 {
+                vec![false]
+            } else {
+                vec![false, true]
+            }
+        );
+        let expected = match x {
+            44 => soil.clone().with_property("moisture", "6"),
+            46 => BlockState::new("minecraft:dirt"),
+            _ => soil.clone(),
+        };
+        assert_eq!(view.block(pos), Some(expected));
+    }
     executor.shutdown().unwrap();
     Ok(())
 }

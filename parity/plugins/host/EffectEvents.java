@@ -132,6 +132,7 @@ final class EffectEvents {
             case 14 -> Cause.DOLPHIN;
             case 15 -> Cause.TOTEM;
             case 16 -> Cause.NAUTILUS;
+            case 17 -> Cause.TURTLE_HELMET;
             default -> null;
         };
         flags &= 7;

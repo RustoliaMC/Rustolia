@@ -224,7 +224,7 @@ pub(super) struct Metadata {
     pub movement: [u64; 3],
     // Authoritative delta for pairing during flight, distinct from input.
     pub flight_motion: [u64; 3],
-    pub riding: bool,
+    pub vehicle: Option<i32>,
     pub input: u8,
     pub flying: bool,
     // Server-side isOnFire, before Canvas masks the visible flame bit.
@@ -262,7 +262,7 @@ impl Default for Metadata {
         Self {
             movement: [0; 3],
             flight_motion: [0; 3],
-            riding: false,
+            vehicle: None,
             air: 300,
             input: 0,
             flying: false,
@@ -1881,7 +1881,7 @@ impl PlayerEntities {
         let data = staged.as_ref()?.in_view(self)?.metadata;
         Some(PlayerLivingState {
             living: data.living,
-            riding: data.riding,
+            riding: data.vehicle.is_some(),
             arrows: data.arrow_count,
             stingers: data.stinger_count,
             absorption: f32::from_bits(data.absorption_bits),
@@ -2784,9 +2784,9 @@ impl Slot {
         }
     }
 
-    pub(super) fn publish_attributes(&self, packet: Arc<[u8]>) {
+    pub(super) fn publish_attributes(&self, packet: Option<Arc<[u8]>>) {
         if let Some(peer) = self.roster.peers.lock().unwrap().get_mut(&self.id) {
-            peer.command_attributes = Some(packet);
+            peer.command_attributes = packet;
         }
     }
 

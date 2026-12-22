@@ -51,7 +51,7 @@ impl PlayerEntities {
                 id,
                 eye,
                 vy,
-                !metadata.flying && !metadata.riding,
+                !metadata.flying && metadata.vehicle.is_none(),
                 peer.effects.clone(),
                 peer.hit_epoch.clone(),
                 peer.hit_epoch.load(Ordering::Acquire),

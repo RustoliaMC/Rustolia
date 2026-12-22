@@ -7,7 +7,7 @@ impl Player {
         session: &Session<'_>,
         old: Pose,
         distance: f64,
-    ) -> Option<[i32; 3]> {
+    ) -> Option<([i32; 3], BlockState)> {
         if !self.pose.grounded
             || distance <= 0.5
             || (session.world.copied() && !session.world.in_place_java())
@@ -29,19 +29,22 @@ impl Player {
         let [sx, _, sz] = trample::support(session.registry, body, self.pose.pos, old.pos, &block)
             .unwrap_or([x.floor() as i32, y, z.floor() as i32]);
         let pos = [sx, y, sz];
-        (*session.view.block(pos)?.name() == "minecraft:farmland").then_some(pos)
+        let state = session.view.block(pos)?;
+        (*state.name() == "minecraft:farmland").then_some((pos, state))
     }
 
     pub(super) fn trample(
         &mut self,
         session: &mut Session<'_>,
-        pos: [i32; 3],
+        (pos, state): ([i32; 3], BlockState),
         distance: f64,
     ) -> io::Result<()> {
         // Players use the spawn protection rule independently of mobGriefing.
         if session.spawn_protected(pos)
             || !trample::roll(distance)
-            || !session.world.trample(&session.view, pos)?
+            || !session
+                .world
+                .trample(&session.view, session.slot, pos, state)?
         {
             return Ok(());
         }
@@ -284,6 +287,97 @@ fn live_snow_and_dirt_lifts_recheck_the_surface_and_send_one_relative_teleport()
     assert!(player.waiting);
     assert_eq!(player.pose.pos[1], 65.);
     acknowledge(&mut player, &mut session)?;
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn player_farmland_vetoes_run_in_order_after_fall_damage() -> io::Result<()> {
+    use crate::play::{EntityChangeSource, PlateEntity};
+    use std::sync::Mutex;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let time = time::Time::start(root.path(), &registry, &world, None)?;
+    world.time = Some(time.clone());
+    let roster = Roster::default();
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Farmer".into(),
+                id: [9; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let id = slot.id;
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let physical = events.clone();
+    let change = events.clone();
+    let settings = PlaySettings {
+        plate_events: Some(Arc::new(move |event| {
+            assert!(matches!(event.entity, PlateEntity::Player(player) if player == id));
+            assert!(!event.inside);
+            physical.lock().unwrap().push("physical");
+            event.pos[0] != 40
+        })),
+        entity_change_block_events: Some(Arc::new(move |event| {
+            assert!(matches!(event.source, EntityChangeSource::Player(uuid) if uuid == [9; 16]));
+            assert_eq!(*event.old.name(), "minecraft:farmland");
+            assert_eq!(*event.new.name(), "minecraft:dirt");
+            change.lock().unwrap().push("change");
+            event.pos[0] != 42
+        })),
+        ..Default::default()
+    };
+    world.install_mobs(
+        root.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    let (view, _) = world.watch(CENTER)?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    for (x, expected, callbacks) in [
+        (40, "minecraft:farmland", &["physical"][..]),
+        (42, "minecraft:farmland", &["physical", "change"][..]),
+        (44, "minecraft:dirt", &["physical", "change"][..]),
+    ] {
+        let pos = [x, 70, 40];
+        let soil = BlockState::new("minecraft:farmland").with_property("moisture", "0");
+        assert!(world.set_block(&session.view, pos, soil)?);
+        let landed = Pose {
+            pos: [f64::from(x) + 0.5, 70.9375, 40.5],
+            grounded: true,
+            ..Default::default()
+        };
+        let mut player = Player {
+            abilities: PlayerAbilities::new(GameMode::Survival),
+            pose: landed,
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        let mut from = landed;
+        from.pos[1] += 6.;
+        from.grounded = false;
+        player.fall(&mut session, from)?;
+        assert_eq!(player.life.state.health, 17.);
+        assert_eq!(std::mem::take(&mut *events.lock().unwrap()), callbacks);
+        assert_eq!(*session.view.block(pos).unwrap().name(), expected);
+    }
     executor.shutdown().unwrap();
     Ok(())
 }

@@ -840,9 +840,16 @@ pub(super) fn trample_soil(
     chunks: &mut Chunks,
     ground: &ground::Ground,
     pos: Pos,
+    state: &BlockState,
+    actor: trample::Actor,
 ) -> io::Result<bool> {
+    let patch = Patch::new(sim, chunks, ground);
+    if !patch.allow_trample(pos, state, actor) {
+        return Ok(false);
+    }
+    // A physical or block-change listener can edit this column on its owner.
     let mut patch = Patch::new(sim, chunks, ground);
-    if !patch.trample(pos)? {
+    if patch.block(pos).as_ref() != Some(state) || !soil::to_dirt(&mut patch, pos)? {
         return Ok(false);
     }
     patch

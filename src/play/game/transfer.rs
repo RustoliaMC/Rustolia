@@ -26,130 +26,37 @@ impl From<&ClientInformation> for Appearance {
 }
 
 impl Player {
-    pub(super) fn refresh_self_data(&self, session: &mut Session<'_>) -> io::Result<()> {
+    pub(super) fn refresh_self_data(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         let id = session.slot.id;
         let registry = session.registry;
-        let attributes = self.transfer_attributes(
+        let visuals = session.world.visual_settings();
+        let legacy = session
+            .world
+            .combat_settings()
+            .restore_old_attack_delay_mechanics;
+        let mut stats = self.equipment_attribute_stats(session)?;
+        let attributes = self.attributes.player_snapshot(
             id,
             registry,
-            session.armor,
-            session
-                .world
-                .combat_settings()
-                .restore_old_attack_delay_mechanics,
+            |key| self.native_attribute(key, stats, legacy),
+            self.max_health(),
         )?;
-        let metadata = self.transfer_metadata(
-            id,
-            registry,
-            session.appearance,
-            &session.world.visual_settings(),
-        )?;
+        let command = self.command_attributes_packet(session, stats, legacy)?;
+        let next = self.metadata(&visuals);
+        let metadata = self.transfer_metadata(id, registry, session.appearance, next)?;
         session
             .conn
             .send(crate::armor::UPDATE_ATTRIBUTES, &attributes)?;
-        if let Some(packet) = &self.attribute_packet {
-            session.conn.send(crate::armor::UPDATE_ATTRIBUTES, packet)?;
-        }
-        session.conn.send(101, &metadata)
-    }
+        session.conn.send(101, &metadata)?;
 
-    fn transfer_attributes(
-        &self,
-        id: i32,
-        registry: &RegistrySnapshot,
-        armor: Option<&crate::armor::Armor>,
-        legacy: bool,
-    ) -> io::Result<Vec<u8>> {
-        let mut body = crate::drops::wire::header(id);
-        let count = body.len();
-        body.push(0); // At most 18 materialized attributes, one VarInt byte.
-        let attribute = |body: &mut Vec<u8>,
-                         name: &str,
-                         base: f64,
-                         modifier: Option<(&str, f64)>|
-         -> io::Result<()> {
-            let key = registry
-                .id("minecraft:attribute", name)
-                .ok_or_else(|| invalid("missing player attribute"))?;
-            put_varint(body, key as usize);
-            body.extend(base.to_be_bytes());
-            body.push(u8::from(modifier.is_some()));
-            if let Some((key, amount)) = modifier {
-                put_string(body, key);
-                body.extend(amount.to_be_bytes());
-                body.push(0);
-            }
-            body[count] += 1;
-            Ok(())
-        };
-        // ServerPlayer.updatePlayerAttributes runs even outside creative.
-        let creative = self.abilities.mode == GameMode::Creative;
-        attribute(
-            &mut body,
-            "minecraft:block_interaction_range",
-            4.5,
-            creative.then_some(("minecraft:creative_mode_block_range", 0.5)),
-        )?;
-        attribute(
-            &mut body,
-            "minecraft:entity_interaction_range",
-            3.,
-            creative.then_some(("minecraft:creative_mode_entity_range", 2.)),
-        )?;
-        let effects = &self.life.effects;
-        // Shared attributes are written once, including when only the
-        // negative effect is active.
-        for kind in [Kind::Speed, Kind::JumpBoost, Kind::Absorption, Kind::Luck] {
-            if kind == Kind::Speed
-                || effects.level(kind) > 0
-                || (kind == Kind::Luck && effects.level(Kind::Unluck) > 0)
-            {
-                let added = effects.write_attribute(
-                    &mut body,
-                    kind,
-                    registry,
-                    self.abilities.walk_speed,
-                    self.motion.sprint,
-                    self.soul_speed(),
-                )?;
-                body[count] += u8::from(added);
-            }
-        }
-        if self.soul_speed() != 0. {
-            attribute(
-                &mut body,
-                "minecraft:movement_efficiency",
-                0.,
-                Some((crate::effects::ActiveEffects::SOUL_SPEED, 1.)),
-            )?;
-        }
-        if let Some(table) = armor {
-            let stats = table.stats(&self.inventory, registry)?;
-            if stats != Default::default() {
-                stats.write_attributes(&mut body, registry)?;
-                body[count] += 2;
-            }
-        }
-        let modifiers = self
-            .passives()
-            .write_attributes(&mut body, registry, false)?;
-        body[count] += modifiers;
-        let held = self.inventory[self.selected]
-            .as_ref()
-            .and_then(|item| attack::held_speed(&item.id));
-        let speed = effects.attack_speed();
-        if legacy || held.is_some() || speed != crate::effects::AttackSpeed::default() {
-            speed.write(&mut body, registry, held, legacy)?;
-            body[count] += 1;
-        }
-        // CraftPlayer.injectScaledMaxHealth replaces any previous entry.
-        attribute(
-            &mut body,
-            "minecraft:max_health",
-            f64::from(self.max_health()),
-            None,
-        )?;
-        Ok(body)
+        self.cache_attributes(session, command);
+        self.attributes.apply_armor(&mut stats, 0.);
+        self.attributes.apply_resistance(&mut stats);
+        self.life.armor = stats;
+        self.life.passives = self.passives();
+        self.life.metadata = next;
+        self.life.sent_max_health = Some(self.max_health());
+        Ok(())
     }
 
     fn transfer_metadata(
@@ -157,9 +64,8 @@ impl Player {
         id: i32,
         registry: &RegistrySnapshot,
         appearance: Appearance,
-        visuals: &crate::config::Visuals,
+        next: roster::Metadata,
     ) -> io::Result<Vec<u8>> {
-        let next = self.metadata(visuals);
         let mut body = crate::drops::wire::header(id);
         // Entity.refreshEntityData sends packAll, including fields at their
         // construction values (name, name visibility, silent, no gravity).
@@ -272,4 +178,105 @@ pub(super) fn particle(
     let alpha = if ambient { 38 } else { 255 };
     body.extend((rgb | (alpha << 24)).to_be_bytes());
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn death_respawn_sends_full_self_state_and_reseeds_outbound_caches() -> io::Result<()> {
+    use crate::attributes::Key;
+    use std::io::Cursor;
+
+    mining::tests::with_event_session(PlaySettings::default(), |player, session, _| {
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.pose = session.world.spawn();
+        player.confirmed = Some(player.pose);
+        session.refresh(player)?;
+        player.attributes.set(Key::Scale, 1.25);
+        player.attributes.set(Key::MaxHealth, 32.);
+        player.publish_attributes(session)?;
+        let cached = player.attribute_packet.clone().unwrap();
+        player.life.effects.give(
+            Kind::HealthBoost,
+            crate::effects::Details {
+                duration: 600,
+                amplifier: 1,
+                ambient: false,
+                visible: false,
+                icon: true,
+            },
+        )?;
+        player.life.exposure.air = -18;
+        player.life.metadata.air = -18;
+        player.life.state.health = 0.;
+        player.respawn(session)?;
+
+        let transport::Transport::Memory(stream) = session.conn.stream() else {
+            unreachable!()
+        };
+        let mut wire = Connection::new(Cursor::new(stream.get_ref().clone()));
+        loop {
+            if wire.receive()?.id == 84 {
+                break;
+            }
+        }
+        let mut full_attributes = 0;
+        let mut full_metadata = 0;
+        while (wire.stream().position() as usize) < stream.get_ref().len() {
+            let packet = wire.receive()?;
+            let mut fields = packet.payload.as_slice();
+            match packet.id {
+                crate::armor::UPDATE_ATTRIBUTES => {
+                    assert_eq!(varint(&mut fields, 5)? as i32, session.slot.id);
+                    let n = varint(&mut fields, 5)?;
+                    assert_eq!(n, 31);
+                    let mut values = std::collections::HashMap::new();
+                    for _ in 0..n {
+                        let key = varint(&mut fields, 5)?;
+                        let base = f64::from_be_bytes(read(&mut fields)?);
+                        assert_eq!(varint(&mut fields, 5)?, 0);
+                        assert_eq!(values.insert(key, base), None);
+                    }
+                    assert!(fields.is_empty());
+                    for (key, expected) in [
+                        (Key::MaxHealth, 32.),
+                        (Key::Scale, 1.25),
+                        (Key::Armor, 0.),
+                        (Key::Gravity, 0.08),
+                        (Key::AttackSpeed, 4.),
+                    ] {
+                        let id = session
+                            .registry
+                            .id("minecraft:attribute", key.id())
+                            .unwrap();
+                        assert_eq!(values[&id], expected);
+                    }
+                    full_attributes += 1;
+                }
+                101 => {
+                    assert_eq!(varint(&mut fields, 5)? as i32, session.slot.id);
+                    assert_eq!(&fields[..5], &[0, 0, 0, 1, 1]);
+                    fields = &fields[5..];
+                    assert_eq!(varint(&mut fields, 5)?, 300);
+                    assert_eq!(&fields[fields.len() - 4..], &[20, 19, 0, 0xff]);
+                    full_metadata += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((full_attributes, full_metadata), (1, 1));
+        assert_eq!(player.life.state.health, 32.);
+        assert_eq!(player.life.sent_max_health, Some(32.));
+        assert_eq!(
+            player.life.metadata,
+            player.metadata(&session.world.visual_settings())
+        );
+        assert_eq!(player.attribute_packet.as_deref(), Some(cached.as_ref()));
+        let before = stream.get_ref().len();
+        player.publish_attributes(session)?;
+        let transport::Transport::Memory(stream) = session.conn.stream() else {
+            unreachable!()
+        };
+        assert_eq!(stream.get_ref().len(), before);
+        Ok(())
+    })
 }

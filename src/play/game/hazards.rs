@@ -261,7 +261,7 @@ impl Player {
         &mut self,
         session: &mut Session<'_>,
         optimize: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         self.life.cooldown.tick();
         self.life.age = self.life.age.wrapping_add(1);
         let suffocation = self.vulnerable()
@@ -286,6 +286,13 @@ impl Player {
             );
         }
         let portal = self.portal_entry(session, std::mem::take(&mut c.portals))?;
+        let eyes_in_water = if self.abilities.mode == GameMode::Spectator
+            && self.turtle_helmet_effect(session.registry, false).is_some()
+        {
+            Contact::at(session, self, false)?.underwater
+        } else {
+            c.underwater
+        };
         self.apply_contacts(session, c)?;
         if self.vulnerable()
             && !self.dead()
@@ -306,6 +313,56 @@ impl Player {
             Some(PortalEntry::End(entry)) => self.tick_end(session, entry)?,
             Some(PortalEntry::Nether(entry)) => self.tick_portal(session, Some(entry)),
             None => self.tick_portal(session, None),
+        }
+        Ok(eyes_in_water)
+    }
+
+    fn turtle_helmet_effect(
+        &self,
+        registry: &RegistrySnapshot,
+        eyes_in_water: bool,
+    ) -> Option<crate::effects::Details> {
+        if eyes_in_water {
+            return None;
+        }
+        [self.selected, 40, 36, 37, 38, 39]
+            .into_iter()
+            .enumerate()
+            .any(|(slot, index)| {
+                self.inventory[index].as_ref().is_some_and(|item| {
+                    item.id == "minecraft:turtle_helmet"
+                        && item.metadata(registry).is_some_and(|meta| {
+                            meta.enabled && meta.equipment_slot == Some(slot as u8)
+                        })
+                })
+            })
+            .then_some(crate::effects::Details {
+                duration: 200,
+                amplifier: 0,
+                ambient: false,
+                visible: false,
+                icon: true,
+            })
+    }
+
+    pub(super) fn refresh_turtle_helmet(
+        &mut self,
+        session: &mut Session<'_>,
+        eyes_in_water: bool,
+    ) -> io::Result<()> {
+        let kind = crate::effects::Kind::WaterBreathing;
+        if let Some(details) = self.turtle_helmet_effect(session.registry, eyes_in_water)
+            && let Some(change) = self.allow_effect(
+                session,
+                kind,
+                Some(details),
+                None,
+                false,
+                crate::play::EffectCause::TurtleHelmet,
+            )?
+        {
+            let event = change.apply(&mut self.life.effects)?;
+            self.effect_events(session, event.into_iter().collect())?;
         }
         Ok(())
     }
@@ -640,4 +697,73 @@ fn generic_kill_takes_full_player_damage_during_cooldown() {
     assert_eq!(cooldown.apply_for(2., false), None);
     assert_eq!(cooldown.apply_for(2., true), Some((2., true)));
     assert_eq!(cooldown.apply_for(3., false), Some((1., false)));
+}
+
+#[test]
+#[ignore = "requires the Canvas registry and loot snapshots"]
+fn turtle_helmet_refreshes_only_while_equipped_and_eyes_are_outside_water() -> io::Result<()> {
+    use crate::effects::Kind::WaterBreathing;
+
+    mining::tests::with_event_session(PlaySettings::default(), |player, session, _| {
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.pose.pos = [40.5, 70., 40.5];
+        player.confirmed = Some(player.pose);
+        session.refresh(player)?;
+        let settings = PlaySettings::default();
+        let tick = |player: &mut Player, session: &mut Session<'_>| {
+            player.life.tick = Some(session.slot.tick().wrapping_sub(1));
+            player.tick_life(session, &settings)
+        };
+        player.inventory[0] = Some(Item::new("turtle_helmet", 1)?);
+        tick(player, session)?;
+        assert!(player.life.effects.get(WaterBreathing).is_none());
+        player.inventory[39] = player.inventory[0].take();
+        for _ in 0..2 {
+            tick(player, session)?;
+            let effect = player.life.effects.get(WaterBreathing).unwrap().current();
+            assert_eq!((effect.duration, effect.amplifier), (200, 0));
+            assert!(!effect.ambient && !effect.visible && effect.icon);
+        }
+
+        // Wet feet do not stop the refresh. Eyes entering the water do.
+        let water = BlockState::new("minecraft:water").with_property("level", "0");
+        session
+            .world
+            .set_block(&session.view, [40, 70, 40], water.clone())?;
+        tick(player, session)?;
+        assert_eq!(
+            player
+                .life
+                .effects
+                .get(WaterBreathing)
+                .unwrap()
+                .current()
+                .duration,
+            200
+        );
+        session
+            .world
+            .set_block(&session.view, [40, 71, 40], water)?;
+        tick(player, session)?;
+        assert_eq!(player.life.exposure.air, 300);
+        assert_eq!(
+            player
+                .life
+                .effects
+                .get(WaterBreathing)
+                .unwrap()
+                .current()
+                .duration,
+            199
+        );
+        for _ in 0..198 {
+            player.tick_effects(session)?;
+        }
+        tick(player, session)?;
+        assert!(player.life.effects.get(WaterBreathing).is_none());
+        assert_eq!(player.life.exposure.air, 300);
+        tick(player, session)?;
+        assert_eq!(player.life.exposure.air, 299);
+        Ok(())
+    })
 }

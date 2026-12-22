@@ -7,7 +7,7 @@ use crate::attributes::{Key, Native};
 use std::{io, sync::Arc};
 
 impl Player {
-    fn native_attribute(&self, key: Key, stats: ArmorStats, legacy: bool) -> Native {
+    pub(super) fn native_attribute(&self, key: Key, stats: ArmorStats, legacy: bool) -> Native {
         let mut native = Native::new(match key {
             Key::MaxHealth => 20.,
             Key::AttackDamage | Key::BreakSpeed | Key::FallDamage => 1.,
@@ -46,6 +46,9 @@ impl Player {
                 if soul != 0. {
                     native.add(crate::effects::ActiveEffects::SOUL_SPEED, soul, 0)
                 }
+            }
+            Key::Movement if self.soul_speed() != 0. => {
+                native.add(crate::effects::ActiveEffects::SOUL_SPEED, 1., 0)
             }
             Key::BlockRange if creative => {
                 native.add("minecraft:creative_mode_block_range", 0.5, 0)
@@ -122,11 +125,7 @@ impl Player {
             return Ok(());
         }
         let stats = if self.attributes.has(Key::Armor) || self.attributes.has(Key::Toughness) {
-            session
-                .armor
-                .map(|a| a.stats(&self.inventory, session.registry))
-                .transpose()?
-                .unwrap_or_default()
+            self.equipment_attribute_stats(session)?
         } else {
             ArmorStats::default()
         };
@@ -135,18 +134,44 @@ impl Player {
                 .world
                 .combat_settings()
                 .restore_old_attack_delay_mechanics;
-        if let Some(body) = self
-            .attributes
-            .packet(session.slot.id, session.registry, |k| {
-                self.native_attribute(k, stats, legacy)
-            })?
+        if let Some(body) = self.command_attributes_packet(session, stats, legacy)?
             && self.attribute_packet.as_deref() != Some(body.as_slice())
         {
             session.conn.send(crate::armor::UPDATE_ATTRIBUTES, &body)?;
-            let packet = Arc::from(body);
-            session.slot.publish_attributes(Arc::clone(&packet));
-            self.attribute_packet = Some(packet);
+            self.cache_attributes(session, Some(body));
         }
         Ok(())
+    }
+
+    pub(super) fn equipment_attribute_stats(
+        &self,
+        session: &Session<'_>,
+    ) -> io::Result<ArmorStats> {
+        Ok(session
+            .armor
+            .map(|armor| armor.stats(&self.inventory, session.registry))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub(super) fn command_attributes_packet(
+        &self,
+        session: &Session<'_>,
+        stats: ArmorStats,
+        legacy: bool,
+    ) -> io::Result<Option<Vec<u8>>> {
+        self.attributes.player_delta(
+            session.slot.id,
+            session.registry,
+            |key| self.native_attribute(key, stats, legacy),
+            self.max_health(),
+        )
+    }
+
+    pub(super) fn cache_attributes(&mut self, session: &Session<'_>, body: Option<Vec<u8>>) {
+        self.attribute_packet = body.map(Arc::from);
+        session
+            .slot
+            .publish_attributes(self.attribute_packet.clone());
     }
 }

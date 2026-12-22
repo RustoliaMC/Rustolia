@@ -208,6 +208,20 @@ impl Player {
             // contact, so publish velocity to observers without a self packet.
             session.tracked_motion(self.add_flight_push(push), false)?;
         }
+        if let Some(push) = session.slot.effects.entity_push()
+            && !self.waiting
+            && !self.dead()
+            && self.abilities.mode != GameMode::Spectator
+        {
+            let current = if self.gliding() || self.spinning() {
+                self.flight_motion()
+            } else {
+                self.velocity
+            };
+            let velocity = std::array::from_fn(|axis| current[axis] + push[axis]);
+            self.set_flight_motion(velocity);
+            session.tracked_motion(velocity, false)?;
+        }
         self.tick_ranged_contacts(session)?;
         let slot = session.slot;
         for (contact, hit) in slot

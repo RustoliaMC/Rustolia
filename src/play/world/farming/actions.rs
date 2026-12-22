@@ -198,17 +198,24 @@ impl World {
             .is_some())
     }
 
-    pub(in crate::play) fn trample(&self, view: &View, pos: Pos) -> io::Result<bool> {
+    pub(in crate::play) fn trample(
+        &self,
+        view: &View,
+        slot: &crate::play::roster::Slot,
+        pos: Pos,
+        state: BlockState,
+    ) -> io::Result<bool> {
         if (self.copied() && !self.in_place_java()) || !visible(view.center, cell(pos)) {
             return Ok(false);
         }
         let residents = self.mobs.clone();
         let ground = self.ground.clone();
+        let actor = trample::Actor::Player(slot.id, slot.profile_id);
         self.call(view.center, move |chunks| {
             let (Some(sim), Some(ground)) = (residents.get(), ground.get()) else {
                 return Ok(false);
             };
-            trample_soil(sim, chunks, ground, pos)
+            trample_soil(sim, chunks, ground, pos, &state, actor)
         })?
     }
 

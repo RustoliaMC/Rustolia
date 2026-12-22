@@ -359,7 +359,7 @@ impl Player {
                     continue;
                 }
                 let mut vehicle = None;
-                if peer.metadata.riding {
+                if peer.metadata.vehicle.is_some() {
                     vehicle = boats
                         .iter()
                         .find(|boat| boat.passengers().contains(&id))
