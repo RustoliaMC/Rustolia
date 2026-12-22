@@ -191,6 +191,7 @@ pub(super) struct Life {
     pub(super) air_before_hazards: Option<i32>,
     pub cooldown: PlayerCooldown,
     pub invulnerable: bool,
+    pub last_hurt_by_mob: Option<([u8; 16], i32)>,
     pub last_hurt_by_player: Option<([u8; 16], i32)>,
     pub combat: combat_tracker::Tracker,
     pub age: u32,
@@ -1500,12 +1501,13 @@ impl Player {
             Some(Impact::Potion(hit)) => hit.shooter.as_ref().map(|p| p.uuid),
             _ => None,
         };
+        let source = combat_tracker::Source::of(strike, player);
         if amount > 0. {
             self.life.combat.record(
                 session,
                 self.life.age,
                 cause,
-                combat_tracker::Source::of(strike, player),
+                source,
                 amount,
                 self.life.state.fall_distance,
             )?;
@@ -1518,9 +1520,15 @@ impl Player {
                 "minecraft:entity_damage",
             )?;
         }
-        if let Some(uuid) = player {
-            self.life.last_hurt_by_player = Some((uuid, 100));
-        }
+        let no_anger = if session.registry.damage_tag("minecraft:no_anger").is_some() {
+            tags.has("minecraft:no_anger")
+        } else {
+            matches!(
+                cause,
+                "mob_attack_no_aggro" | "minecraft:mob_attack_no_aggro"
+            )
+        };
+        self.life.remember_attacker(session, source, no_anger);
         if player.is_some()
             || breath.is_some()
             || creeper.is_some()
@@ -1603,7 +1611,9 @@ impl Player {
             }
             session.entity_event(25, &body)?;
         }
+        let mut credit = None;
         let mut death = if self.dead() && (kill || !self.check_death_protection(session, cause)?) {
+            credit = self.life.kill_credit(session.slot, session.world);
             let message = death::message(
                 session,
                 &self.life.combat,
@@ -1611,7 +1621,7 @@ impl Player {
                 strike,
                 attacker,
                 player,
-                self.life.kill_credit(session.slot, session.world),
+                credit.as_ref().map(credit::Killer::display),
             );
             self.resolve_death(
                 session,
@@ -1632,6 +1642,7 @@ impl Player {
                 lightning,
                 bee,
                 command.map(|hit| hit.event()),
+                credit.as_ref(),
                 message,
             )?
         } else {
@@ -1659,37 +1670,19 @@ impl Player {
                 }
             }
             while session.slot.pearls.try_recv().is_ok() {}
-            let killer = match strike {
-                Some(Impact::Command(hit)) => hit.cause.as_ref().map(|t| t.actor.kind),
-                Some(Impact::Fangs(hit, _)) => (hit.source > 0).then_some(hit.kind.id()),
-                Some(Impact::Mob(m, _)) => Some(m.kind.id()),
-                Some(Impact::Player(..)) => Some("minecraft:player"),
-                Some(Impact::Dragon(_)) => Some("minecraft:ender_dragon"),
-                Some(Impact::Bullet(_)) => Some("minecraft:shulker"),
-                Some(Impact::Wind(_, Some(_))) => Some("minecraft:player"),
-                Some(Impact::Wind(hit, _)) if hit.shooter_mob.is_some() => Some("minecraft:breeze"),
-                Some(Impact::Creeper(_)) => Some("minecraft:creeper"),
-                Some(Impact::Arrow(arrow, _)) if arrow.player => Some("minecraft:player"),
-                Some(Impact::Arrow(arrow, _)) => arrow.shooter_mob.as_ref().map(|m| m.kind),
-                Some(Impact::Fireball(shot)) if shot.player() => Some("minecraft:player"),
-                Some(Impact::Fireball(shot)) => shot.shooter_mob.as_ref().map(|m| m.kind),
-                _ => None,
-            };
-            if let Some(id) = killer {
-                self.stats.increment(session, statistics::KILLED_BY, id, 1);
+            if let Some(killer) = &credit {
+                self.stats
+                    .increment(session, statistics::KILLED_BY, killer.kind(), 1);
             }
             self.stats.custom(session, "minecraft:deaths", 1);
             self.stats.reset(session, "minecraft:time_since_death");
             self.stats.reset(session, "minecraft:time_since_rest");
             session.time.score_death(&session.slot.name);
-            let credit = self.life.kill_credit(session.slot, session.world);
-            if credit.is_some() || killer.is_some_and(|id| id != "minecraft:player") {
+            if credit.is_some() {
                 self.advance_event(session, crate::advancements::Event::Death, "")?;
             }
-            if let Some(name) = credit {
-                if let Some((uuid, _)) = self.life.last_hurt_by_player {
-                    session.slot.credit_killer(uuid);
-                }
+            if let Some(credit::Killer::Player(uuid, name)) = credit {
+                session.slot.credit_killer(uuid);
                 session.time.score_player_kill(&name, &session.slot.name);
             }
             session.sync_scoreboard()?;
@@ -2100,6 +2093,7 @@ impl Player {
             self.life.cooldown.reset();
             self.publish_cooldown(session);
             self.life.last_hurt_by_player = None;
+            self.life.last_hurt_by_mob = None;
             self.life.combat = Default::default();
             self.life.item_cooldowns.clear();
             session

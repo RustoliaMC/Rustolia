@@ -778,10 +778,10 @@ impl Mob {
         if self.captain() && self.plugin_equipment_slot(5).is_none() {
             drops.push(Item::ominous_banner());
         }
+        self.drop_overrides(rng, credit, &mut drops);
         if !player_kill {
             return Ok((drops, 0));
         }
-        self.drop_overrides(rng, credit, &mut drops);
         if let Some(hands) = &self.protectors {
             for item in hands.iter().enumerate().filter_map(|(slot, item)| {
                 item.as_ref()

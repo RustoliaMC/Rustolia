@@ -16,6 +16,29 @@ use crate::world_subsystems::pathfinder::{AmphibiousNodeEvaluator, PathType, nei
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
+use crate::entity_ai_behaviors::spear::SpearStatus;
+use crate::entity_ai_core::goal::SpearUseState;
+use crate::item_components_crafting::component::KineticWeapon;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Spear {
+    target: i32,
+    weapon: &'static KineticWeapon,
+    state: SpearUseState,
+}
+
+impl Spear {
+    fn phase(&self) -> SpearStatus {
+        if self.state.not_engaged_yet() {
+            SpearStatus::Approach
+        } else if self.state.fleeing_ticks() > 0 {
+            SpearStatus::Retreat
+        } else {
+            SpearStatus::Charging
+        }
+    }
+}
+
 type Cell = [i32; 3];
 type Point = [f64; 3];
 pub(crate) const INFESTATION_HOSTS: [(&str, &str); 7] = [
@@ -1668,6 +1691,164 @@ impl Mob {
         target
     }
 
+    fn spear_weapon(&self) -> Option<&'static KineticWeapon> {
+        use crate::item_behaviors_inventory::ItemId;
+        use std::sync::OnceLock;
+        static IRON: OnceLock<KineticWeapon> = OnceLock::new();
+        static GOLD: OnceLock<KineticWeapon> = OnceLock::new();
+        if !matches!(
+            self.kind,
+            Kind::Zombie | Kind::Husk | Kind::ZombifiedPiglin | Kind::Piglin
+        ) {
+            return None;
+        }
+        let item = self.equipped_item(0)?;
+        if item.components().get("!minecraft:kinetic_weapon").is_some() {
+            return None;
+        }
+        let cache = match item.id.as_str() {
+            "minecraft:iron_spear" => &IRON,
+            "minecraft:golden_spear" => &GOLD,
+            _ => return None,
+        };
+        Some(cache.get_or_init(|| {
+            let data = ItemId::by_name(&item.id)
+                .unwrap()
+                .item()
+                .component("kinetic_weapon")
+                .unwrap();
+            serde_json::from_str(data).expect("built-in spear kinetic weapon")
+        }))
+    }
+
+    pub(crate) fn using_spear(&self) -> bool {
+        self.health > 0.
+            && !self.no_ai
+            && self.brain.spear_goal.as_ref().is_some_and(|s| {
+                s.phase() == SpearStatus::Charging
+                    && self.brain.prey == Some(s.target)
+                    && self.spear_weapon() == Some(s.weapon)
+            })
+    }
+
+    pub(crate) fn spear_ready(&self) -> bool {
+        self.brain.attack_delay == 0
+            && self.using_spear()
+            && self.brain.spear_goal.as_ref().is_some_and(|s| {
+                s.weapon.compute_damage_use_duration() - s.state.engagement_ticks()
+                    >= s.weapon.delay_ticks
+            })
+    }
+
+    pub(crate) fn spear_stab(&self, speed: f64, target_speed: f64) -> Option<f32> {
+        let s = self.brain.spear_goal.as_ref()?;
+        if !self.using_spear() || self.brain.attack_delay > 0 {
+            return None;
+        }
+        let elapsed = s.weapon.compute_damage_use_duration() - s.state.engagement_ticks();
+        let base = self.custom_melee().map(f64::from).unwrap_or_else(|| {
+            let unarmed = if matches!(self.kind, Kind::Zombie | Kind::Husk) {
+                3.
+            } else {
+                5.
+            };
+            let bonus = if self
+                .equipped_item(0)
+                .is_some_and(|it| it.id == "minecraft:iron_spear")
+            {
+                2.
+            } else {
+                0.
+            };
+            (unarmed + bonus + self.effects.attack_damage_modifier()).max(0.)
+        });
+        let hit = s.weapon.stab(elapsed, speed, target_speed, false, base)?;
+        hit.deals_damage.then_some(hit.damage)
+    }
+
+    pub(crate) fn stop_spear(&mut self) {
+        if self.brain.spear_goal.take().is_some() {
+            self.brain.path.clear();
+            self.brain.target = None;
+            self.brain.pursuing = false;
+            self.brain.attack_delay = 0;
+        }
+    }
+
+    // Both the zombie goal and Piglin fight activity use the same distances.
+    // Count item use every game tick and fleeing on reduced goal ticks.
+    pub(crate) fn spear_goal(
+        &mut self,
+        enemy: Target,
+        random: &mut LegacyRandomSource,
+    ) -> Option<(Point, Point)> {
+        let Some(weapon) = self.spear_weapon() else {
+            self.stop_spear();
+            return None;
+        };
+        if self
+            .brain
+            .spear_goal
+            .as_ref()
+            .is_some_and(|s| s.target != enemy.id || s.weapon != weapon)
+        {
+            self.stop_spear();
+        }
+        let s = self.brain.spear_goal.get_or_insert_with(|| {
+            Box::new(Spear {
+                target: enemy.id,
+                weapon,
+                state: SpearUseState::default(),
+            })
+        });
+        let pos = self.pose.pos;
+        let d = distance_sq(pos, enemy.pos);
+        self.brain.pursuing = true;
+        self.brain.look_target = Some(enemy.eyes());
+        self.brain.look_ticks = 2;
+        if s.state.not_engaged_yet() && d <= 100. {
+            s.state
+                .start_engagement(weapon.compute_damage_use_duration());
+        }
+        if s.state.tick_and_check_engagement() {
+            s.state.begin_retreat();
+        }
+        let retreat = s.phase() == SpearStatus::Retreat;
+        let reached = s
+            .state
+            .away_position()
+            .is_some_and(|p| distance_sq(pos, p) <= 1.);
+        if retreat && (reached || self.ticks & 1 == 0 && s.state.tick_and_check_fleeing()) {
+            self.stop_spear();
+            return Some((pos, enemy.eyes()));
+        }
+        if reached {
+            s.state.set_away_position(None);
+        }
+        if s.state.away_position().is_none() && (retreat || d < 4.) {
+            let radius = if retreat {
+                9. + random.next_double() * 2.
+            } else {
+                6. + random.next_double()
+            };
+            let radius = radius
+                + if self.brain.mob_mount.is_some() {
+                    2.
+                } else {
+                    0.
+                };
+            let angle = (pos[2] - enemy.pos[2]).atan2(pos[0] - enemy.pos[0])
+                + (random.next_double() - 0.5) * 0.6;
+            let (sin, cos) = angle.sin_cos();
+            s.state.set_away_position(Some([
+                enemy.pos[0] + radius * cos,
+                pos[1],
+                enemy.pos[2] + radius * sin,
+            ]));
+        }
+        Some((s.state.away_position().unwrap_or(enemy.pos), enemy.eyes()))
+    }
+
     /// Spider and wolf goals follow even when line of sight is lost.
     /// The goal start check, route refresh and swing each have their own timer.
     fn pursue(
@@ -1681,6 +1862,30 @@ impl Mob {
         let selected = self.select_prey(terrain, players, select, random);
         terrain.fall_limit = self.navigation_fall_limit();
         if self.kind == Kind::Creeper && self.creeper_goal(terrain, selected, select, random) {
+            return None;
+        }
+        if matches!(self.kind, Kind::Zombie | Kind::Husk | Kind::ZombifiedPiglin) {
+            if let Some((enemy, _)) = selected
+                && let Some((point, _)) = self.spear_goal(enemy, random)
+            {
+                self.brain.attack_delay = (self.brain.attack_delay - 1).max(0);
+                let goal = point.map(|v| v.floor() as i32);
+                if can_path
+                    && (self.brain.target.map(|p| p.map(|v| v.floor() as i32)) != Some(goal)
+                        || self.brain.path.is_empty())
+                {
+                    self.brain.path = terrain.path(self.pose.pos.map(|v| v.floor() as i32), goal);
+                    self.brain.target = Some(point);
+                }
+                self.face_player(enemy, false);
+                return None;
+            }
+            self.stop_spear();
+        }
+        if self.kind.spider() && self.mob_passenger().is_some() {
+            self.brain.pursuing = false;
+            self.brain.path.clear();
+            self.brain.target = None;
             return None;
         }
         let overridden = self.custom_melee();

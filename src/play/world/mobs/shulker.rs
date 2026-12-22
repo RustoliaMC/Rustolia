@@ -9,6 +9,10 @@ const HOSTILE: u8 = 5;
 mod lids;
 pub(super) use lids::Lids;
 
+fn attack_range(from: [f64; 3], to: [f64; 3]) -> bool {
+    (0..3).map(|i| (from[i] - to[i]).powi(2)).sum::<f64>() < 400.
+}
+
 fn face(mob: &mut Mob, target: Target) {
     let [x, y, z] = mob.eyes();
     let (dx, dy, dz) = (
@@ -72,6 +76,14 @@ impl Simulation {
             )
         };
         if let Some(target) = target {
+            if !attack_range(mob.pose.pos, target.pos) {
+                mob.brain.prey = None;
+                mob.brain.attack_delay = 0;
+                if mob.brain.peek != 0 {
+                    self.peek(mob, 0);
+                }
+                return Ok(());
+            }
             if mob.brain.attack_delay <= 0 {
                 mob.brain.attack_delay = 20;
                 mob.brain.look_ticks = 0;
@@ -235,4 +247,10 @@ impl Simulation {
         }
         Ok(Some(child))
     }
+}
+
+#[test]
+fn shulker_attack_stops_at_twenty_even_with_longer_tracking() {
+    assert!(attack_range([0.; 3], [0., 19.99, 0.]));
+    assert!(!attack_range([0.; 3], [12., 16., 0.]));
 }

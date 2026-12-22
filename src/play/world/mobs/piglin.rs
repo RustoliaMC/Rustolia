@@ -43,6 +43,7 @@ pub(super) fn target(mob: &mut Mob, id: i32) {
 }
 
 fn clear(mob: &mut Mob) {
+    mob.stop_spear();
     let brain = &mut mob.brain;
     brain.prey = None;
     brain.retaliating = false;
@@ -53,14 +54,23 @@ fn clear(mob: &mut Mob) {
     brain.pursuing = false;
 }
 
-fn forget(mob: &mut Mob) {
+pub(super) fn forget(mob: &mut Mob) {
     clear(mob);
+    mob.attacker = None;
+    mob.brain.piglin.alert_delay = 0;
+    mob.brain.piglin.hurt_sequence = Some(mob.damage_sequence);
+    mob.brain.path.clear();
     mob.brain.piglin.anger_end = -1;
     mob.brain.piglin.angry_at = None;
 }
 
 impl Simulation {
-    fn anger_duration(&self, mob: &mut Mob, chunks: &Chunks, target: i32) -> Option<i32> {
+    fn anger_duration(
+        &self,
+        mob: &mut Mob,
+        chunk: impl FnOnce(ChunkPos) -> Option<Arc<ChunkData>>,
+        target: i32,
+    ) -> Option<i32> {
         let mut rng = mob.brain.rng();
         let anger = rng.next_int_inclusive(400, 780);
         mob.brain.random = rng.state().seed;
@@ -72,7 +82,7 @@ impl Simulation {
         if !owner.owns(key) {
             return None;
         }
-        let chunk = chunks.get(&key)?.chunk.read().unwrap().clone();
+        let chunk = chunk(key)?;
         hook(crate::play::PigZombieAngerEvent {
             id: mob.id,
             uuid: mob.uuid,
@@ -83,6 +93,16 @@ impl Simulation {
             chunk,
             owner,
         })
+    }
+
+    pub(super) fn universal_anger(&self, mob: &mut Mob, decisions: &targeting::Decisions<'_>) {
+        forget(mob);
+        // No particular player owns this timer. The event uses zero for no target.
+        if let Some(duration) =
+            self.anger_duration(mob, |key| decisions.terrain.get(&key).cloned(), 0)
+        {
+            mob.brain.piglin.anger_end = self.clock.game_time().saturating_add(i64::from(duration));
+        }
     }
 
     pub(super) fn piglin_ai(
@@ -124,6 +144,11 @@ impl Simulation {
             && mob.brain.piglin.hurt_sequence != Some(mob.damage_sequence)
             && let Some(p) = mob.attacker.and_then(|id| find(mob, id))
         {
+            if self.clock.rules().universal_anger && decisions.entity(p.id).is_none() {
+                self.universal_anger(mob, decisions);
+                mob.brain.piglin.alert = true;
+                return None;
+            }
             mob.brain.piglin.hurt_sequence = Some(mob.damage_sequence);
             target(mob, p.id);
             mob.brain.retaliating = true;
@@ -190,7 +215,11 @@ impl Simulation {
         };
         // NeutralMob.updatePersistentAnger(level, true) restarts the timer
         // even for the same target. A plugin can veto each refresh.
-        let Some(duration) = self.anger_duration(mob, chunks, p.id) else {
+        let Some(duration) = self.anger_duration(
+            mob,
+            |key| Some(chunks.get(&key)?.chunk.read().unwrap().clone()),
+            p.id,
+        ) else {
             forget(mob);
             return None;
         };
@@ -219,6 +248,7 @@ fn mob_damage_shares_anger_and_preserves_the_attackers_uuid() -> io::Result<()> 
             let groups = [(key, Arc::new(vec![attacker.clone()]))];
             let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &groups);
             let mut pig = sim.spawn(Kind::ZombifiedPiglin, [40., 64., 40.], false)?;
+            pig.brain.piglin.spear = false;
             let prior = pig.clone();
             pig.hurt_ticks = 9;
             pig.attacker = Some(attacker.id);
@@ -541,6 +571,9 @@ impl Simulation {
 }
 
 fn equip(mob: &mut Mob, stack: Item, slot: usize) {
+    if mob.kind == Kind::Piglin {
+        mob.gear.preserve(slot);
+    }
     // Use native slots for the equipment represented by the Nether codec.
     // Keep exact stacks visible to observers via the equipment override.
     if mob.kind == Kind::Piglin && slot == 0 {
@@ -831,6 +864,92 @@ fn general_pickup_requires_permission_and_equips_the_stack() -> io::Result<()> {
         assert!(restored.can_pick_up);
         assert_eq!(restored.equipped_item(0), mob.equipped_item(0));
         assert_eq!(restored.equipped_item(4), mob.equipped_item(4));
+        Ok(())
+    })
+}
+
+#[test]
+fn forgiven_piglin_cannot_replay_retaliation() -> io::Result<()> {
+    let mut mob = Mob::new(1, Kind::ZombifiedPiglin, Default::default(), false)?;
+    mob.brain.piglin.anger_end = 400;
+    mob.brain.piglin.angry_at = Some([9; 16]);
+    mob.attacker = Some(2);
+    mob.brain.retaliating = true;
+    target(&mut mob, 2);
+    forget(&mut mob);
+    assert_eq!(mob.brain.prey, None);
+    assert_eq!(mob.attacker, None);
+    assert!(!mob.brain.retaliating);
+    assert_eq!(mob.brain.piglin.angry_at, None);
+    assert_eq!(mob.brain.piglin.anger_end, -1);
+    assert_eq!(mob.brain.piglin.alert_delay, 0);
+    Ok(())
+}
+
+#[test]
+fn piglin_pickup_preserves_only_acquired_slots_through_save_and_uncredited_death() -> io::Result<()>
+{
+    let mut mob = Mob::new(1, Kind::Piglin, Default::default(), false)?;
+    let mut sword = Item::new("diamond_sword", 1)?;
+    sword.set_damage(67)?;
+    let chest = Item::new("iron_chestplate", 1)?;
+    accept(&mut mob, Pickup::Equip(0), sword.clone(), 1);
+    accept(&mut mob, Pickup::Equip(4), chest.clone(), 1);
+    mob.plugin_equipment.as_mut().unwrap()[5] = Some(Some(Item::new("golden_helmet", 1)?));
+    let mut random = crate::random::XoroshiroRandomSource::new(17);
+    for pig in [mob.clone(), Mob::load(2, &mob.save())?] {
+        let (drops, xp) = pig.death_drops(&mut random, Default::default(), Some(vec![]))?;
+        assert_eq!(drops, [sword.clone(), chest.clone()]);
+        assert_eq!(xp, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn universal_refresh_forgets_a_remembered_uuid_on_busy_allies() -> io::Result<()> {
+    alerts::with_owner(|sim, live, chunks, key| {
+        let terrain = HashMap::from([(key, chunks[&key].chunk.read().unwrap().clone())]);
+        let decisions = targeting::Decisions::new(sim, live, &terrain, &[], &[]);
+        let mut source = sim.spawn(Kind::ZombifiedPiglin, [40., 64., 40.], false)?;
+        let mut ally = sim.spawn(Kind::ZombifiedPiglin, [42., 64., 40.], false)?;
+        for mob in [&mut source, &mut ally] {
+            target(mob, 42);
+            mob.brain.piglin.angry_at = Some([9; 16]);
+        }
+        let prior = source.clone();
+        sim.universal_anger(&mut source, &decisions);
+        source.brain.piglin.alert = true;
+        let mut batch = alerts::Batch::default();
+        batch.observe(&prior, &source);
+        let mut next = HashMap::from([(key, vec![source, ally])]);
+        batch.publish(sim, &mut next, &decisions, &|_, _, _| None);
+        for mob in &next[&key] {
+            assert_eq!(mob.brain.prey, None);
+            assert_eq!(mob.brain.piglin.angry_at, None);
+            assert!(mob.brain.piglin.anger_end > sim.clock.game_time());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn converted_piglin_keeps_the_preserved_pickup_after_reload() -> io::Result<()> {
+    alerts::with_owner(|sim, _, chunks, key| {
+        let mut mob = sim.spawn(Kind::Piglin, [40., 64., 40.], false)?;
+        let mut sword = Item::new("diamond_sword", 1)?;
+        sword.set_damage(37)?;
+        accept(&mut mob, Pickup::Equip(0), sword.clone(), 1);
+        let mut next = HashMap::new();
+        assert!(sim.convert_mob(&mob, chunks, &mut next)?);
+        let converted = Mob::load(3, &next[&key][0].save())?;
+        assert_eq!(converted.kind, Kind::ZombifiedPiglin);
+        let mut rng = crate::random::XoroshiroRandomSource::new(13);
+        assert_eq!(
+            converted
+                .death_drops(&mut rng, Default::default(), Some(vec![]))?
+                .0,
+            [sword]
+        );
         Ok(())
     })
 }

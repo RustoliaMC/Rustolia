@@ -6,10 +6,32 @@ use crate::play::operators::format_uuid;
 use crate::random::RandomSource;
 use std::cell::OnceCell;
 
+impl World {
+    // A projectile shooter can be beyond the victim's view but still owned
+    // by this region. Only search the wider region on a local snapshot miss.
+    pub(in crate::play) fn attacker_group(
+        &self,
+        center: ChunkPos,
+        region: crate::region::RegionId,
+        uuid: [u8; 16],
+    ) -> Option<Arc<Vec<Mob>>> {
+        let contains = |group: &Arc<Vec<Mob>>| group.iter().any(|m| m.uuid == uuid);
+        if let Some(group) = self.mob_snapshot(center).into_iter().find(contains) {
+            return Some(group);
+        }
+        let keys = self.live.region_chunks(region);
+        let state = self.mobs.get()?.state.lock().unwrap();
+        keys.iter()
+            .filter_map(|key| state.by_chunk.get(key))
+            .find(|g| contains(g))
+            .cloned()
+    }
+}
+
 pub(super) struct Decisions<'a> {
     sim: &'a Simulation,
     pub(super) live: &'a TickWorld,
-    terrain: &'a HashMap<ChunkPos, Arc<ChunkData>>,
+    pub(super) terrain: &'a HashMap<ChunkPos, Arc<ChunkData>>,
     players: &'a [Target],
     groups: &'a [(ChunkPos, Arc<Vec<Mob>>)],
     index: OnceCell<Index<'a>>,
@@ -644,7 +666,7 @@ fn avoids_llama(strength: u8, roll: i32) -> bool {
 }
 
 // CaveSpider overrides finalizeSpawn and skips SpiderEffectsGroupData.
-fn spider_effect(
+pub(super) fn spider_effect(
     difficulty: Difficulty,
     effective: f32,
     rng: &mut impl RandomSource,
@@ -667,13 +689,7 @@ impl Simulation {
         if mob.spawn_origin != Some(crate::mobs::SpawnOrigin::Natural) {
             return Ok(());
         }
-        let difficulty = self.difficulty();
-        let mut rng = mob.brain.rng();
-        if let Some(kind) = spider_effect(
-            difficulty,
-            self.clock.effective_difficulty(difficulty),
-            &mut rng,
-        ) {
+        if let Some(kind) = mob.brain.spider_effect.take() {
             mob.effects.give(
                 kind,
                 crate::effects::Details {
@@ -685,7 +701,6 @@ impl Simulation {
                 },
             )?;
         }
-        mob.brain.random = rng.state().seed;
         Ok(())
     }
 }

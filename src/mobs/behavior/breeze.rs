@@ -91,11 +91,12 @@ impl Breeze {
             return None;
         }
         let mut nearest = None;
-        let mut range = 24. * 24.;
+        let limit = mob.follow_range().powi(2);
+        let mut range = limit;
         let eyes = mob.eyes();
         for p in targets.filter(|p| p.vulnerable) {
             let d = distance_sq(mob.pose.pos, p.pos);
-            if d >= 24. * 24. || terrain.cell(cell(p.pos)).is_none() {
+            if d >= limit || terrain.cell(cell(p.pos)).is_none() {
                 continue;
             }
             if mob.brain.prey == Some(p.id) {
@@ -417,7 +418,7 @@ fn jump_vector(mob: &Mob, to: Point, random: &mut LegacyRandomSource) -> Option<
         let pitch = f64::from(angle * std::f32::consts::PI / 180.);
         let (sin, cos) = pitch.sin_cos();
         let v = (r2 * 0.08 / (r2.sqrt() * (2. * pitch).sin() - 2. * y * cos * cos)).sqrt();
-        if !v.is_finite() || v > f64::from(0.058333334f32 * 24.) {
+        if !v.is_finite() || v > f64::from(0.058333334f32 * mob.follow_range() as f32) {
             continue;
         }
         let scale = f64::from(0.95f32);
@@ -432,4 +433,41 @@ fn jump_vector(mob: &Mob, to: Point, random: &mut LegacyRandomSource) -> Option<
         return Some(velocity);
     }
     None
+}
+
+#[test]
+fn breeze_selection_uses_modified_follow_range() -> std::io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let air = registry.default_block_state("minecraft:air");
+    let block = |_, _, _| air;
+    let mut mob = Mob::new(1, Kind::Breeze, Default::default(), false)?;
+    let key = crate::attributes::Key::Follow;
+    let native = mob.native_attribute(key).unwrap();
+    mob.pose.pos = [0.5, 64., 0.5];
+    let pos = [28.5, 64., 0.5];
+    let target = Target {
+        id: 2,
+        pos,
+        eye: 65.6,
+        body: Kind::IronGolem.body(pos),
+        vulnerable: true,
+        lures: 0,
+        tempt_range: 0.,
+    };
+    for (edit, expected) in [("base 32", Some(2)), ("base 20", None)] {
+        assert!(mob.attributes.plugin_edit(key, &native, edit));
+        assert_eq!(
+            mob.follow_range(),
+            if expected.is_some() { 32. } else { 20. }
+        );
+        let terrain = Terrain::for_mob(&mob, &registry, &block);
+        let mut breeze = Breeze::default();
+        assert_eq!(
+            breeze
+                .select(&mut mob, &terrain, [target].into_iter())
+                .map(|p| p.id),
+            expected
+        );
+    }
+    Ok(())
 }

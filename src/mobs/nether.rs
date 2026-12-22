@@ -7,6 +7,8 @@ use std::io;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Nether {
     pub baby: bool,
+    pub ride_delay: u16,
+    pub ride: Option<(i32, u16)>,
     pub immune: bool,
     pub time: i32,
     pub cannot_hunt: bool,

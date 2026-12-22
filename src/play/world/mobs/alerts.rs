@@ -3,7 +3,7 @@ use super::*;
 use crate::registry::CollisionBox;
 
 #[derive(Default)]
-pub(super) struct Batch(Vec<Alert>);
+pub(super) struct Batch(Vec<Alert>, Vec<(i32, CollisionBox)>);
 
 struct Alert {
     kind: Kind,
@@ -27,6 +27,18 @@ fn responds(source: Kind, other: Kind) -> bool {
 
 impl Batch {
     pub(super) fn observe(&mut self, prior: &Mob, mob: &Mob) {
+        if mob.kind == Kind::ZombifiedPiglin && mob.brain.piglin.alert && mob.brain.prey.is_none() {
+            let [x, y, z] = mob.pose.pos;
+            let r = mob.follow_range();
+            self.1.push((
+                mob.id,
+                CollisionBox {
+                    min: [x - r, y - 10., z - r],
+                    max: [x + 1. + r, y + 11., z + 1. + r],
+                },
+            ));
+            return;
+        }
         let attacker = match mob.kind {
             Kind::Piglin | Kind::PiglinBrute | Kind::Hoglin if mob.hurt_ticks == 9 => mob.attacker,
             Kind::ZombifiedPiglin if mob.brain.piglin.alert => mob.brain.prey,
@@ -191,6 +203,18 @@ impl Batch {
                 }
             }
         }
+        // ResetUniversalAngerTargetGoal also resets allies already chasing someone.
+        for (id, area) in self.1 {
+            for ally in next.values_mut().flatten() {
+                if ally.id != id
+                    && ally.kind == Kind::ZombifiedPiglin
+                    && ally.health > 0.
+                    && area.intersects_entity(&ally.body(ally.pose.pos))
+                {
+                    sim.universal_anger(ally, decisions);
+                }
+            }
+        }
     }
 }
 
@@ -204,6 +228,7 @@ pub(super) fn resolve_melee(
     deaths: &mut Vec<Mob>,
     silverfish: &mut Vec<Mob>,
 ) -> io::Result<()> {
+    sim.resident_spears(chunks, next, deaths, silverfish)?;
     for hit in strikes.extract_if(.., |hit| {
         matches!(hit.kind, Kind::Blaze | Kind::ZombifiedPiglin)
             && (FIRST_ID..END_ID).contains(&hit.target)

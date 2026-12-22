@@ -49,7 +49,119 @@ fn hoglin_retreat(pos: Point, from: Point, range: f64) -> Option<(Point, Point)>
     Some(away(pos, from, range))
 }
 
+fn nemesis(kind: Kind) -> bool {
+    matches!(kind, Kind::WitherSkeleton | Kind::Wither)
+}
+
+// Both partners have moved by publication. Recheck eligibility before
+// acquiring the single seat, and publish the rider in the mount's column.
+pub(super) fn mount_babies(next: &mut HashMap<ChunkPos, Vec<Mob>>, rides: Vec<(i32, i32)>) {
+    for (id, mount) in rides {
+        let Some((key, index)) = next.iter().find_map(|(&key, group)| {
+            group
+                .iter()
+                .position(|m| {
+                    m.id == id
+                        && m.kind == Kind::Piglin
+                        && m.baby()
+                        && m.hurt_ticks == 0
+                        && m.brain.boarding_cooldown == 0
+                })
+                .map(|i| (key, i))
+        }) else {
+            continue;
+        };
+        let mut rider = next.get_mut(&key).unwrap().remove(index);
+        if let Some(boar) = next.values_mut().flatten().find(|m| {
+            m.id == mount
+                && m.kind == Kind::Hoglin
+                && m.baby()
+                && m.hurt_ticks == 0
+                && distance(m.pose.pos, rider.pose.pos) < 1.
+        }) && boar.mount_command(&mut rider)
+        {
+            rider.brain.path.clear();
+            rider.brain.target = None;
+            next.entry(rider.pose.chunk()).or_default().push(rider);
+        } else {
+            next.get_mut(&key).unwrap().insert(index, rider);
+        }
+    }
+}
+
 impl Goals<'_> {
+    fn ride_goal(&mut self, mob: &mut Mob) -> Option<(Point, Point)> {
+        let pos = mob.pose.pos;
+        let state = mob.nether.as_ref()?;
+        let busy =
+            state.flee.is_some() || state.offhand.is_some() || mob.hurt_ticks > 0 || !mob.baby();
+        if let Some((id, ticks)) = state.ride {
+            let mount = self
+                .nearby(mob.pose.chunk())
+                .find(|m| {
+                    m.id == id
+                        && m.kind == Kind::Hoglin
+                        && m.baby()
+                        && m.hurt_ticks == 0
+                        && distance(pos, m.pose.pos) < 64.
+                        && m.mob_passenger().is_none_or(|r| r == mob.id)
+                })
+                .map(|m| (m.pose.pos, m.eyes()));
+            if !busy
+                && ticks > 1
+                && let Some(goal) = mount
+            {
+                mob.nether.as_mut()?.ride = Some((id, ticks - 1));
+                if mob.brain.mob_mount.is_none() && distance(pos, goal.0) < 1. {
+                    self.rides.push((mob.id, id));
+                }
+                return Some(goal);
+            }
+            mob.nether.as_mut()?.ride = None;
+            if mob.brain.mob_mount == Some(id) {
+                mob.brain.mob_mount = None;
+                mob.brain.boarding_cooldown = 60;
+            }
+            mob.brain.target = None;
+            mob.brain.path.clear();
+            return None;
+        }
+        // A saved passenger can outlive the transient RIDE_TARGET memory.
+        if let Some(id) = mob.brain.mob_mount
+            && self
+                .nearby(mob.pose.chunk())
+                .any(|m| m.id == id && m.kind == Kind::Hoglin)
+        {
+            mob.brain.mob_mount = None;
+            mob.brain.boarding_cooldown = 60;
+        }
+        if busy || mob.brain.mob_mount.is_some() || mob.brain.boarding_cooldown > 0 {
+            return None;
+        }
+        let boar = self
+            .nearby(mob.pose.chunk())
+            .filter(|m| {
+                m.kind == Kind::Hoglin
+                    && m.baby()
+                    && m.mob_passenger().is_none()
+                    && m.hurt_ticks == 0
+                    && distance(pos, m.pose.pos) < 64.
+                    && self.visible(mob, m.eyes())
+            })
+            .min_by(|a, b| distance(pos, a.pose.pos).total_cmp(&distance(pos, b.pose.pos)))?;
+        let mut random = mob.brain.rng();
+        let state = mob.nether.as_mut()?;
+        if state.ride_delay == 0 {
+            state.ride_delay = random.next_int_inclusive(200, 800) as u16;
+        }
+        state.ride_delay -= 1;
+        if state.ride_delay == 0 {
+            state.ride = Some((boar.id, random.next_int_inclusive(200, 600) as u16));
+        }
+        mob.brain.random = random.state().seed;
+        state.ride.map(|_| (boar.pose.pos, boar.eyes()))
+    }
+
     fn repellent(&self, kind: Kind, pos: Point) -> Option<Point> {
         nearest_repellent(pos, |[x, y, z]| {
             let Some(state) =
@@ -190,8 +302,8 @@ impl Goals<'_> {
                 (Kind::Hoglin, Kind::Hoglin) => continue,
                 _ if angry => 0,
                 (Kind::Zoglin, _) => 1,
-                (Kind::Piglin, Kind::WitherSkeleton) => 1,
-                (Kind::PiglinBrute, Kind::WitherSkeleton) => 2,
+                (Kind::Piglin, foe) if nemesis(foe) => 1,
+                (Kind::PiglinBrute, foe) if nemesis(foe) => 2,
                 (Kind::Piglin, Kind::Hoglin) if !other.baby() => {
                     hoglins += 1;
                     if n.hunted > 0
@@ -234,7 +346,7 @@ impl Goals<'_> {
         reason = "Keep owner-local state and inputs explicit at the simulation call site"
     )]
     pub(in crate::play::world::mobs) fn nether_tick(
-        &self,
+        &mut self,
         mob: &mut Mob,
         chunks: &Chunks,
         decisions: &targeting::Decisions<'_>,
@@ -315,6 +427,24 @@ impl Goals<'_> {
                 }
             }
         }
+        if kind == Kind::Piglin
+            && baby
+            && sense
+            && n.flee.is_none()
+            && let Some(threat) = self
+                .nearby(mob.pose.chunk())
+                .filter(|m| {
+                    nemesis(m.kind)
+                        && distance(pos, m.pose.pos) <= 256.
+                        && self.visible(mob, m.eyes())
+                })
+                .min_by(|a, b| distance(pos, a.pose.pos).total_cmp(&distance(pos, b.pose.pos)))
+        {
+            let mut random = mob.brain.rng();
+            mob.nether.as_mut().unwrap().flee =
+                Some((threat.pose.pos, random.next_int_inclusive(100, 140)));
+            mob.brain.random = random.state().seed;
+        }
         // NearestVisibleZombified takes precedence over anger.
         if kind == Kind::Piglin
             && let Some(threat) = self
@@ -328,7 +458,14 @@ impl Goals<'_> {
         {
             mob.nether.as_mut().unwrap().flee = Some((threat.pose.pos, 100));
         }
+        let ride = if kind == Kind::Piglin && (baby || mob.nether.as_ref().unwrap().ride.is_some())
+        {
+            self.ride_goal(mob)
+        } else {
+            None
+        };
         if kind == Kind::Piglin && mob.nether.as_ref().unwrap().offhand.is_some() {
+            mob.stop_spear();
             let nearest = self
                 .players
                 .iter()
@@ -364,7 +501,18 @@ impl Goals<'_> {
             mob.brain.path.clear();
             mob.brain.target = None;
         }
-        let mut goal = family;
+        if let Some(enemy) = prey {
+            let mut random = mob.brain.rng();
+            if let Some(goal) = mob.spear_goal(enemy, &mut random) {
+                mob.brain.random = random.state().seed;
+                let step = mob.steer(&self.sim.registry, self.block, &[], Some(goal));
+                mob.face_player(enemy, false);
+                return Ok(step);
+            }
+        } else {
+            mob.stop_spear();
+        }
+        let mut goal = ride.or(family);
         let mut strike = None;
         let mut shoot = false;
         let attack_damage = mob.melee_damage();
@@ -514,7 +662,7 @@ impl Goals<'_> {
                     .and_then(|point| hoglin_retreat(pos, point, 8.))
             {
                 goal = Some(retreat);
-            } else if kind == Kind::Piglin {
+            } else if kind == Kind::Piglin && ride.is_none() {
                 if let Some(at) = gold.wanted(mob, |p| self.visible(mob, p)) {
                     goal = Some((at, at))
                 }
@@ -575,4 +723,34 @@ fn hoglin_finds_each_repellent_and_steers_away_from_the_nearest() {
         assert_eq!(memory.repellent, None);
     }
     assert!(hoglin_retreat(pos, pos, 8.).is_some());
+}
+
+#[test]
+fn baby_piglin_seat_is_exclusive_and_expires_when_hoglin_is_hurt() -> io::Result<()> {
+    assert!(nemesis(Kind::Wither) && nemesis(Kind::WitherSkeleton));
+    assert!(!nemesis(Kind::Skeleton));
+    alerts::with_owner(|sim, live, _, key| {
+        let mut rider = sim.spawn(Kind::Piglin, [40., 64., 40.], false)?;
+        let mut boar = sim.spawn(Kind::Hoglin, [40.5, 64., 40.], false)?;
+        rider.nether.as_mut().unwrap().baby = true;
+        rider.nether.as_mut().unwrap().ride_delay = 1;
+        boar.age = -200;
+        let groups = [(key, Arc::new(vec![boar.clone()]))];
+        let air = sim.registry.default_block_state("minecraft:air");
+        let block = |_, _, _| air;
+        let mut goals = Goals::new(sim, live, &groups, &[], &block);
+        assert!(goals.ride_goal(&mut rider).is_some());
+        goals.ride_goal(&mut rider);
+        let mut next = HashMap::from([(key, vec![boar.clone(), rider])]);
+        goals.finish(&mut next);
+        let mut rider = next.get_mut(&key).unwrap().pop().unwrap();
+        assert_eq!(rider.brain.mob_mount, Some(boar.id));
+        boar.hurt_ticks = 9;
+        let groups = [(key, Arc::new(vec![boar]))];
+        let mut goals = Goals::new(sim, live, &groups, &[], &block);
+        assert!(goals.ride_goal(&mut rider).is_none());
+        assert!(rider.brain.mob_mount.is_none());
+        assert!(rider.nether.unwrap().ride.is_none());
+        Ok(())
+    })
 }

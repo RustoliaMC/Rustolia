@@ -7,6 +7,73 @@ use std::io;
 pub(crate) type Uuid = [u8; 16];
 
 #[derive(Clone, Debug)]
+pub(crate) struct Signal {
+    pub delay: i32,
+    pub point: [f64; 3],
+    pub distance: f32,
+    pub source: Option<Uuid>,
+    pub projectile: bool,
+    pub resume: bool,
+}
+
+impl Signal {
+    fn read(listener: &Compound) -> io::Result<Option<Self>> {
+        let Some(event) = listener.get("event") else {
+            return Ok(None);
+        };
+        let Tag::Compound(data) = event else {
+            return Err(invalid("invalid warden event"));
+        };
+        let (Some(Tag::String(name)), Some(Tag::List(pos)), Some(&Tag::Float(bits))) = (
+            data.get("game_event"),
+            data.get("pos"),
+            data.get("distance"),
+        ) else {
+            return Err(invalid("incomplete warden event"));
+        };
+        let distance = f32::from_bits(bits);
+        if pos.len() != 3 || !(0. ..=16.).contains(&distance) {
+            return Err(invalid("invalid warden vibration range"));
+        }
+        let mut point = [0.; 3];
+        for (v, coord) in point.iter_mut().zip(pos) {
+            let Tag::Double(n) = coord else {
+                return Err(invalid("invalid warden event position"));
+            };
+            *v = f64::from_bits(*n);
+            if !v.is_finite() {
+                return Err(invalid("nonfinite warden event position"));
+            }
+        }
+        let delay = match listener.get("event_delay") {
+            None => 0,
+            Some(&Tag::Int(n @ 0..=16)) => n,
+            _ => return Err(invalid("invalid warden event delay")),
+        };
+        let owner = data.get("projectile_owner");
+        let source = match owner.or_else(|| data.get("source")) {
+            None => None,
+            Some(Tag::IntArray(parts)) if parts.len() == 4 => {
+                let mut uuid = [0; 16];
+                for (bytes, n) in uuid.as_chunks_mut::<4>().0.iter_mut().zip(parts) {
+                    bytes.copy_from_slice(&n.to_be_bytes());
+                }
+                Some(uuid)
+            }
+            _ => return Err(invalid("invalid warden event UUID")),
+        };
+        Ok(Some(Self {
+            delay,
+            point,
+            distance,
+            source,
+            projectile: owner.is_some() || *name == "minecraft:projectile_land",
+            resume: true,
+        }))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Warden {
     pub anger: i32,
     pub suspects: Vec<(Uuid, i32)>,
@@ -24,7 +91,7 @@ pub(crate) struct Warden {
     pub focus: Option<Uuid>,
     pub hurt: u32,
     pub discard: bool,
-    pub signal: Option<(i32, [f64; 3], Option<Uuid>, bool)>,
+    pub signal: Option<Signal>,
     listener: Compound,
     memories: Compound,
 }
@@ -56,6 +123,42 @@ impl Default for Warden {
 }
 
 impl Warden {
+    pub fn listen(&mut self, name: &str, point: [f64; 3], distance: f32, source: Option<Uuid>) {
+        let projectile = name == "minecraft:projectile_land";
+        let mut data = Compound::new();
+        data.insert("game_event", Tag::String(name.into()));
+        data.insert("distance", Tag::Float(distance.to_bits()));
+        data.insert(
+            "pos",
+            Tag::List(point.map(|n| Tag::Double(n.to_bits())).to_vec()),
+        );
+        if let Some(uuid) = source {
+            let words = uuid
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&n| i32::from_be_bytes(n))
+                .collect();
+            data.insert(
+                if projectile {
+                    "projectile_owner"
+                } else {
+                    "source"
+                },
+                Tag::IntArray(words),
+            );
+        }
+        self.listener.insert("event", Tag::Compound(data));
+        self.signal = Some(Signal {
+            delay: (distance as i32).max(1),
+            point,
+            distance,
+            source,
+            projectile,
+            resume: false,
+        });
+    }
+
     pub fn emerge(&mut self) {
         self.pose = 13;
         self.phase = 134;
@@ -143,6 +246,7 @@ impl Warden {
             let Tag::Compound(listener) = value else {
                 return Err(invalid("invalid warden listener"));
             };
+            self.signal = Signal::read(listener)?;
             self.listener = listener.clone();
         }
         if let Some(value) = tag.get("Brain") {
@@ -198,7 +302,14 @@ impl Warden {
             "anger",
             Tag::Compound([("suspects", Tag::List(pairs))].into_iter().collect()),
         );
-        tag.insert("listener", Tag::Compound(self.listener.clone()));
+        let mut listener = self.listener.clone();
+        if let Some(signal) = &self.signal {
+            listener.insert("event_delay", Tag::Int(signal.delay));
+        } else {
+            listener.remove("event");
+            listener.remove("event_delay");
+        }
+        tag.insert("listener", Tag::Compound(listener));
         let mut memories = self.memories.clone();
         for (name, ttl) in [
             ("minecraft:dig_cooldown", self.dig),
@@ -237,4 +348,29 @@ impl Warden {
             ),
         );
     }
+}
+
+#[test]
+fn warden_flight_resumes_at_remaining_delay_and_is_consumed_once() -> io::Result<()> {
+    let mut w = Warden::default();
+    w.listen(
+        "minecraft:projectile_land",
+        [1.5, 64., 2.],
+        9.5,
+        Some([42; 16]),
+    );
+    w.signal.as_mut().unwrap().delay = 4;
+    let mut tag = Compound::new();
+    w.save(&mut tag);
+    let mut loaded = Warden::default();
+    loaded.load(&tag)?;
+    let signal = loaded.signal.take().unwrap();
+    assert!(signal.resume && signal.projectile);
+    assert_eq!(signal.source, Some([42; 16]));
+    assert_eq!((signal.delay, signal.distance), (4, 9.5));
+    assert_eq!(signal.point, [1.5, 64., 2.]);
+    loaded.save(&mut tag);
+    loaded.load(&tag)?;
+    assert!(loaded.signal.is_none());
+    Ok(())
 }

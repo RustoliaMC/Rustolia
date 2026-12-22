@@ -41,6 +41,7 @@ pub(super) struct Goals<'a> {
     players: &'a [Target],
     block: &'a dyn Fn(i32, i32, i32) -> Option<u32>,
     summons: Vec<Mob>,
+    rides: Vec<(i32, i32)>,
     red: HashSet<i32>,
     blinded: HashMap<i32, crate::effects::Details>,
     orders: HashMap<i32, [i32; 3]>,
@@ -62,6 +63,7 @@ impl<'a> Goals<'a> {
             players,
             block,
             summons: Vec::new(),
+            rides: Vec::new(),
             red: HashSet::new(),
             blinded: HashMap::new(),
             orders: HashMap::new(),
@@ -437,6 +439,7 @@ impl<'a> Goals<'a> {
                 }
             }
         }
+        nether::mount_babies(next, self.rides);
         for mob in self.summons {
             next.entry(mob.pose.chunk()).or_default().push(mob);
         }

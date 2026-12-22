@@ -171,6 +171,11 @@ impl Simulation {
         chunks: &Chunks,
         live: &TickWorld,
     ) -> io::Result<()> {
+        let child_size = match victim.kind.cube_size() {
+            Some(0 | 1) => return Ok(()),
+            Some(size) => size / 2,
+            None => child_size,
+        };
         let child_kind = match victim.kind {
             Kind::Slime(_) => Kind::Slime(child_size),
             Kind::MagmaCube(_) => Kind::MagmaCube(child_size),
@@ -183,11 +188,10 @@ impl Simulation {
         let [x, y, z] = victim.pose.pos;
         let spacing = victim.dimensions()[0] * 0.5;
         let mut random = victim.brain.rng();
-        let mut count = if victim.kind == Kind::SulfurCube {
-            victim.sulfur_split_count()
-        } else {
-            2 + random.next_bounded(3)
-        };
+        let mut count = victim.cube_split_count(&mut random);
+        if count == 0 {
+            return Ok(());
+        }
         if let Some(listener) = &self.slime_split_events {
             let center = victim.pose.chunk();
             let Some(owner) = self.owner.upgrade() else {
@@ -202,7 +206,7 @@ impl Simulation {
                 id: victim.id,
                 uuid: victim.uuid,
                 pose: victim.pose,
-                size: child_size * 2,
+                size: victim.kind.cube_size().unwrap_or(child_size * 2),
                 count,
                 chunk,
                 owner,
@@ -506,6 +510,63 @@ fn oozing_removal_respects_cramming_and_splits_on_owner() -> io::Result<()> {
             .flat_map(|group| group.iter())
             .all(|mob| attempts.iter().all(|entry| entry.2 != mob.id))
     );
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn odd_sized_cube_children_use_floor_of_half_parent_size() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::new(50.).unwrap())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let (send, events) = mpsc::channel();
+    let mut settings = PlaySettings::default();
+    settings.slime_split_events = Some(Arc::new(move |event| {
+        send.send((event.size, event.count)).unwrap();
+        Some(event.count)
+    }));
+    let roster = Roster::default();
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let (_view, _) = world.watch(CENTER)?;
+    let mobs = world.mobs.clone();
+    world.call(CENTER, move |_| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        for kind in [Kind::Slime(1), Kind::Slime(3), Kind::MagmaCube(7)] {
+            let mut parent = sim.spawn(kind, [40., 64., 40.], true)?;
+            parent.health = 0.;
+            parent.death_ticks = 19;
+            sim.state.lock().unwrap().insert(parent);
+        }
+        Ok(())
+    })??;
+    for _ in 0..2 {
+        let (size, count) = events.recv_timeout(Duration::from_secs(4)).unwrap();
+        assert!((2..=4).contains(&count));
+        let expected = match size {
+            3 => Kind::Slime(1),
+            7 => Kind::MagmaCube(3),
+            _ => panic!("unexpected size {size}"),
+        };
+        world.call(CENTER, |_| ())?;
+        let groups = world.mob_snapshot(CENTER);
+        assert_eq!(
+            groups
+                .iter()
+                .flat_map(|g| g.iter())
+                .filter(|m| m.kind == expected && m.persistent && m.health > 0.)
+                .count(),
+            count as usize
+        );
+    }
+    assert!(events.try_recv().is_err());
     executor.shutdown().unwrap();
     Ok(())
 }

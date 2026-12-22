@@ -333,7 +333,20 @@ impl Mob {
         }
     }
 
+    /// The removal queue also uses this legacy entry point for cubes
+    /// outside the natural size set. Preview on a copy of the mob RNG.
     pub(crate) fn sulfur_split_count(&self) -> i32 {
+        self.cube_split_count(&mut self.brain.rng())
+    }
+
+    pub(crate) fn cube_split_count(&self, random: &mut impl RandomSource) -> i32 {
+        if let Some(size) = self.kind.cube_size() {
+            return if size > 1 && self.health <= 0. {
+                2 + random.next_bounded(3)
+            } else {
+                0
+            };
+        }
         if self
             .sulfur_cube
             .is_some_and(|cube| cube.size == 2 && cube.fuse < 0)

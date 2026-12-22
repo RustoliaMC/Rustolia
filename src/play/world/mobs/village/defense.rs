@@ -19,6 +19,7 @@ pub(super) struct Child {
     pub id: i32,
     pub pos: Point,
     pub eyes: Point,
+    pub chasing: Option<i32>,
 }
 
 const FLOWER_TICKS: u8 = 80;
@@ -57,6 +58,7 @@ impl Defense {
                         id: mob.id,
                         pos: mob.pose.pos,
                         eyes: mob.eyes(),
+                        chasing: mob.villager.ai.current_plan().and_then(|p| p.chasing),
                     });
                     continue;
                 }
@@ -65,8 +67,8 @@ impl Defense {
                     continue;
                 }
                 Kind::Pillager => 15.,
-                Kind::Evoker | Kind::Ravager => 12.,
-                Kind::Vindicator => 10.,
+                Kind::Evoker | Kind::Ravager | Kind::Illusioner => 12.,
+                Kind::Vindicator | Kind::Zoglin => 10.,
                 Kind::Zombie | Kind::Drowned | Kind::Husk | Kind::ZombieVillager | Kind::Vex => 8.,
                 _ => continue,
             };
@@ -312,4 +314,17 @@ mod tests {
         }
         assert_eq!(flower_ticks(0, true, false), 0);
     }
+}
+
+#[test]
+fn villagers_sense_illusioners_and_zoglins_at_distinct_radii() -> io::Result<()> {
+    for (kind, range) in [(Kind::Illusioner, 144.), (Kind::Zoglin, 100.)] {
+        let mob = Mob::new(1, kind, Default::default(), false)?;
+        let defense = Defense::observe(&[(mob.pose.chunk(), Arc::new(vec![mob]))]);
+        assert_eq!(
+            defense.threats.around([0.; 3], 15.).next().unwrap().2,
+            range
+        );
+    }
+    Ok(())
 }

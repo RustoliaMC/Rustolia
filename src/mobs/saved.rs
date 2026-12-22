@@ -24,7 +24,7 @@ pub(super) use overlay::{matches_brain, matches_managed};
 // Preserve explicit slot overrides separately from species-specific gear.
 // An empty compound means the underlying generated slot was cleared.
 const OVERRIDES: &str = "Rustolia.EquipmentOverrides";
-const SLOTS: [&str; 6] = ["mainhand", "offhand", "feet", "legs", "chest", "head"];
+pub(super) const SLOTS: [&str; 6] = ["mainhand", "offhand", "feet", "legs", "chest", "head"];
 
 const LAST_PLAYER: &str = "last_hurt_by_player";
 const MEMORY_TIME: &str = "last_hurt_by_player_memory_time";
@@ -1217,10 +1217,10 @@ impl Mob {
             let item =
                 |name| crate::player_data::Item::new(name, 1).map(|item| hand_equipment(&item));
             mob.brain.piglin.spear = saved == Some(&item("minecraft:golden_spear")?);
-            if !mob.brain.piglin.spear && saved != Some(&item("minecraft:golden_sword")?) {
+            if tag.get("drop_chances").is_some()
+                || !mob.brain.piglin.spear && saved != Some(&item("minecraft:golden_sword")?)
+            {
                 mob.load_nether(tag)?;
-            } else if tag.get("drop_chances").is_some() {
-                return Err(invalid("unsupported zombified piglin equipment"));
             }
         } else if kind.rolls_gear() {
             mob.load_gear(tag)?;
@@ -1654,6 +1654,17 @@ impl Mob {
             tag.insert("PatrolLeader", Tag::Byte(self.captain().into()));
             if let Some(member) = self.brain.raid {
                 tag.insert("RaidId", Tag::Int(member.id));
+            }
+        }
+        if matches!(self.kind, Kind::Piglin | Kind::ZombifiedPiglin) {
+            let mut chances = Compound::new();
+            for (slot, name) in SLOTS.into_iter().enumerate() {
+                if self.gear.preserved(slot) && self.equipped_item(slot).is_some() {
+                    chances.insert(name, Tag::Float(2f32.to_bits()));
+                }
+            }
+            if !chances.is_empty() {
+                tag.insert("drop_chances", Tag::Compound(chances));
             }
         }
         if let Some(chances) = self.gear.shell_chances() {

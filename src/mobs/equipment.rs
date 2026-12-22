@@ -42,6 +42,7 @@ const WEAPONS: [(&str, f64); 5] = [
 pub(crate) struct Gear {
     pieces: [Option<u8>; 4],
     helmet_wear: u16,
+    preserved: u8,
     weapon: Option<u8>,
     trial: Option<trial::TrialGear>,
     pub left: bool,
@@ -231,6 +232,14 @@ impl Mob {
 }
 
 impl Gear {
+    pub(crate) fn preserve(&mut self, slot: usize) {
+        self.preserved |= 1 << slot;
+    }
+
+    pub(super) fn preserved(self, slot: usize) -> bool {
+        self.preserved & (1 << slot) != 0
+    }
+
     pub(crate) fn wear_gold(&mut self, slot: usize) {
         self.pieces[slot] = Some(2);
     }
@@ -332,6 +341,15 @@ impl Mob {
         if self.captain() {
             values.insert("head", Item::ominous_banner().compound(None));
         }
+        for (slot, name) in super::saved::SLOTS.iter().enumerate() {
+            if self.gear.preserved(slot) {
+                if let Some(item) = self.equipped_item(slot) {
+                    values.insert(*name, item.compound(None));
+                } else {
+                    values.remove(*name);
+                }
+            }
+        }
         (!values.is_empty()).then_some(Tag::Compound(values))
     }
 
@@ -410,9 +428,11 @@ impl Mob {
         drops: &mut Vec<Item>,
     ) {
         if let Some(equipment) = self.plugin_equipment.as_deref() {
-            for item in equipment.iter().flatten().flatten() {
-                if item.enchantment("minecraft:vanishing_curse") == 0
-                    && rng.next_float() < credit.equipment_chance()
+            for (slot, entry) in equipment.iter().enumerate() {
+                if let Some(Some(item)) = entry
+                    && item.enchantment("minecraft:vanishing_curse") == 0
+                    && (self.gear.preserved(slot)
+                        || credit.player_kill && rng.next_float() < credit.equipment_chance())
                 {
                     drops.push(item.clone());
                 }
@@ -478,8 +498,14 @@ impl Mob {
     }
 
     pub(super) fn gear_experience(&self, rng: &mut impl RandomSource) -> i32 {
-        let pieces = self.gear.pieces.iter().flatten().count()
-            + usize::from(self.main_hand().is_some())
+        let pieces = self
+            .gear
+            .pieces
+            .iter()
+            .enumerate()
+            .filter(|(i, piece)| piece.is_some() && !self.gear.preserved(i + 2))
+            .count()
+            + usize::from(!self.gear.preserved(0) && self.main_hand().is_some())
             + self
                 .protectors
                 .as_ref()

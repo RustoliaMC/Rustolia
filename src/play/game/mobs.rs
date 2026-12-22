@@ -973,7 +973,8 @@ impl Metadata {
                 0
             },
             charging: mob.charging_crossbow(),
-            drawing_bow: mob.charging_crossbow()
+            drawing_bow: mob.using_spear()
+                || mob.charging_crossbow()
                 || mob.nether.as_ref().is_some_and(|n| n.charging)
                 || (mob.brain.drowned.aiming || mob.brain.bow.drawing != 0) && mob.health > 0.,
             swell_dir: mob.swell_dir,

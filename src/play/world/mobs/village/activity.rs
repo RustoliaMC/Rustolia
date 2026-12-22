@@ -70,14 +70,99 @@ fn trade_display<'a>(offers: &'a [Offer], held: &Item, cycle: usize) -> Option<&
 }
 
 fn tag_target(children: &[defense::Child], id: i32, pos: Point) -> Option<defense::Child> {
-    defense::nearest_child(children, id, pos, 8.)
+    // Prefer the game with the fewest chasers before starting a new one.
+    let count = |child: &defense::Child| {
+        children
+            .iter()
+            .filter(|c| c.chasing == Some(child.id))
+            .count()
+    };
+    children
+        .iter()
+        .filter(|child| child.id != id && (1..=5).contains(&count(child)))
+        .min_by_key(|child| (count(child), child.id))
+        .copied()
+        .or_else(|| defense::nearest_child(children, id, pos, 16.))
 }
 
-fn bounce(grounded: bool, on_bed: bool, tick: i32) -> Option<f64> {
-    (grounded && on_bed && tick.rem_euclid(6) == 0).then_some(f64::from(0.42f32 * 0.7))
+fn bounce(grounded: bool, on_bed: bool, cooldown: &mut u8) -> Option<f64> {
+    if *cooldown > 0 {
+        *cooldown -= 1;
+        return None;
+    }
+    if !grounded || !on_bed {
+        return None;
+    }
+    *cooldown = 5;
+    Some(f64::from(0.42f32 * 0.7))
 }
 
 impl Village {
+    fn play_tag(
+        &self,
+        mob: &mut Mob,
+        children: &[defense::Child],
+        sim: &Simulation,
+        block: &Read<'_>,
+    ) -> Option<(Point, Point)> {
+        let pos = mob.pose.pos;
+        let mut random = mob.brain.rng();
+        let plan = mob.villager.ai.plan();
+        let mut chasing = plan
+            .chasing
+            .and_then(|id| children.iter().find(|c| c.id == id).copied());
+        if mob.brain.path.is_empty() {
+            plan.chasing = None;
+            let start = random.next_bounded(10) == 0;
+            mob.brain.random = random.state().seed;
+            if !start {
+                return None;
+            }
+            if children.iter().any(|c| c.chasing == Some(mob.id)) {
+                for _ in 0..10 {
+                    let [x, y, z] = pos.map(|v| v.floor() as i32);
+                    let x = x + random.next_int_inclusive(-20, 20);
+                    let z = z + random.next_int_inclusive(-20, 20);
+                    mob.brain.random = random.state().seed;
+                    let open = |y| {
+                        block(x, y, z)
+                            .and_then(|id| sim.registry.block_metadata(id))
+                            .map(|m| m.collision.is_empty() && !m.has_fluid)
+                    };
+                    for height in (y - 8..=y + 8).rev() {
+                        let cell = [x, height, z];
+                        if open(height) == Some(true)
+                            && open(height - 1) == Some(false)
+                            && self
+                                .tickets
+                                .iter()
+                                .any(|(&p, &n)| n > 0 && is_village(&[p], cell))
+                        {
+                            let goal = center(cell);
+                            mob.villager.ai.speed = 0.6;
+                            return Some((goal, goal));
+                        }
+                    }
+                }
+                return None;
+            }
+            chasing = tag_target(children, mob.id, pos);
+            plan.chasing = chasing.map(|c| c.id);
+        }
+        let child = chasing?;
+        mob.villager.ai.speed = 0.6;
+        mob.brain.look_target = Some(child.eyes);
+        mob.brain.look_ticks = 2;
+        Some((
+            if distance_sq(pos, child.pos) <= 1. {
+                pos
+            } else {
+                child.pos
+            },
+            child.eyes,
+        ))
+    }
+
     fn show_trades(
         &self,
         sim: &Simulation,
@@ -154,48 +239,73 @@ impl Village {
             return None;
         }
         let origin = mob.pose.chunk();
-        let bed = (-1..=1)
-            .flat_map(|dx| (-1..=1).map(move |dz| ChunkPos::new(origin.x + dx, origin.z + dz)))
-            .filter_map(|key| chunks.get(&key))
-            .filter(|loaded| loaded.editable && !loaded.copied)
-            .flat_map(|loaded| &loaded.village_sites.points)
-            .filter(|site| site.kind.id == HOME && !site.occupied)
-            .map(|site| (distance(mob.pose.pos, site.pos), site.pos))
-            .filter(|(d, [x, y, z])| {
-                *d <= 25.
-                    && block(*x, *y + 1, *z)
-                        .and_then(|id| sim.registry.block_metadata(id))
-                        .is_some_and(|m| m.collision.is_empty())
-            })
-            .min_by(|(a, p), (b, q)| a.total_cmp(b).then(p.cmp(q)))?
-            .1;
-        let [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
-        let on_bed = [y, y - 1].into_iter().any(|y| {
+        let plan = mob.villager.ai.plan();
+        let bed = if let Some(bed) = plan.jump_bed {
+            bed
+        } else {
+            if !mob.brain.path.is_empty() {
+                return None;
+            }
+            let bed = (-3..=3)
+                .flat_map(|dx| (-3..=3).map(move |dz| ChunkPos::new(origin.x + dx, origin.z + dz)))
+                .filter_map(|key| chunks.get(&key))
+                .filter(|loaded| loaded.editable && !loaded.copied)
+                .flat_map(|loaded| &loaded.village_sites.points)
+                .filter(|site| site.kind.id == HOME)
+                .map(|site| (distance(mob.pose.pos, site.pos), site.pos))
+                .filter(|(d, [x, y, z])| {
+                    *d <= 48. * 48.
+                        && block(*x, *y + 1, *z)
+                            .and_then(|id| sim.registry.block_metadata(id))
+                            .is_some_and(|m| m.collision.is_empty())
+                })
+                .min_by(|(a, p), (b, q)| a.total_cmp(b).then(p.cmp(q)))?
+                .1;
+            let mut random = mob.brain.rng();
+            plan.jumps = random.next_int_inclusive(3, 6) as u8;
+            mob.brain.random = random.state().seed;
+            plan.jump_bed = Some(bed);
+            plan.walk_ticks = 100;
+            plan.jump_cooldown = 0;
+            bed
+        };
+        let jumpable = |[x, y, z]: Pos| {
             block(x, y, z)
                 .and_then(|id| sim.registry.block_state(id))
-                .is_some_and(|state| {
-                    state.name.ends_with("_bed")
-                        && state.pairs().any(|pair| pair == ("occupied", "false"))
-                })
-        });
-        let target = center(bed);
-        let dx = target[0] - mob.pose.pos[0];
-        let dz = target[2] - mob.pose.pos[2];
-        if dx.hypot(dz) < 1.45 && (target[1] - mob.pose.pos[1]).abs() < 0.9 {
+                .is_some_and(|state| state.name.ends_with("_bed"))
+        };
+        let [x, y, z] = mob.pose.pos.map(|v| v.floor() as i32);
+        let surface = jumpable([x, y, z]);
+        let over = surface || jumpable([x, y - 1, z]);
+        if !jumpable(bed)
+            || if over {
+                plan.jumps == 0
+            } else {
+                plan.walk_ticks == 0
+            }
+        {
+            plan.jump_bed = None;
             mob.brain.target = None;
             mob.brain.path.clear();
-            if let Some(impulse) = bounce(mob.pose.grounded, on_bed, mob.ticks) {
+            return None;
+        }
+        let target = center(bed);
+        if over {
+            mob.brain.target = None;
+            mob.brain.path.clear();
+            if let Some(impulse) = bounce(mob.pose.grounded, surface, &mut plan.jump_cooldown) {
                 mob.pose.motion[1] = impulse;
-            }
-            if !on_bed && mob.pose.grounded {
-                mob.pose.motion[0] = dx * 0.15;
-                mob.pose.motion[2] = dz * 0.15;
-                mob.pose.motion[1] = 0.3;
+                plan.jumps -= 1;
             }
             return Some((mob.pose.pos, target));
         }
-        let above = [target[0], f64::from(bed[1] + 1), target[2]];
-        Some((above, target))
+        plan.walk_ticks -= 1;
+        let dx = target[0] - mob.pose.pos[0];
+        let dz = target[2] - mob.pose.pos[2];
+        if mob.pose.grounded && dx.hypot(dz) < 1.45 && (target[1] - mob.pose.pos[1]).abs() < 0.9 {
+            mob.pose.motion = [dx * 0.15, 0.3, dz * 0.15];
+        }
+        Some(([target[0], f64::from(bed[1] + 1), target[2]], target))
     }
 
     pub(in crate::play::world::mobs) fn social(mob: &Mob, now: i64) -> bool {
@@ -290,6 +400,15 @@ impl Village {
             plan.activity = scheduled;
         }
         let activity = plan.activity;
+        if activity != PLAY {
+            plan.chasing = None;
+            if mob.villager.ai.speed == 0.6 {
+                mob.villager.ai.speed = 0.;
+            }
+        }
+        if !matches!(activity, PLAY | IDLE) || !mob.baby() {
+            mob.villager.ai.plan().jump_bed = None;
+        }
         if mob.brain.panic > 0
             || mob.villager.trades.customer().is_some()
             || mob.villager.ai.sleeping.is_some()
@@ -331,21 +450,29 @@ impl Village {
                 return Ok(approach(mob, p, 2.));
             }
         }
-        if activity == PLAY && mob.baby() {
-            // Alternate the available games so a nearby bed cannot monopolize play.
-            if (mob.ticks.wrapping_add(mob.id) / 100).rem_euclid(2) == 0
-                && let Some(goal) = self.jump_on_bed(sim, chunks, block, mob)
-            {
-                return Ok(Some(goal));
+        if mob.baby() && matches!(activity, PLAY | IDLE) {
+            if activity == PLAY && mob.villager.ai.plan().jump_bed.is_none() {
+                let visible: Vec<_> = self
+                    .defense
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|child| {
+                        child.id != mob.id
+                            && distance_sq(mob.pose.pos, child.pos) <= 256.
+                            && crate::targeting::clear_path(
+                                &sim.registry,
+                                mob.eyes(),
+                                child.eyes,
+                                |[x, y, z]| block(x, y, z),
+                            ) == Some(true)
+                    })
+                    .collect();
+                if !visible.is_empty() {
+                    return Ok(self.play_tag(mob, &visible, sim, block));
+                }
             }
-            if let Some(child) = tag_target(&self.defense.children, mob.id, mob.pose.pos) {
-                let target = if distance_sq(mob.pose.pos, child.pos) <= 2.25 {
-                    mob.pose.pos
-                } else {
-                    child.pos
-                };
-                return Ok(Some((target, child.eyes)));
-            }
+            mob.villager.ai.plan().chasing = None;
             if let Some(goal) = self.jump_on_bed(sim, chunks, block, mob) {
                 return Ok(Some(goal));
             }
@@ -425,20 +552,28 @@ mod tests {
             id,
             pos: [x, 0., 0.],
             eyes: [x, 0.75, 0.],
+            chasing: None,
         };
-        let children = [child(1, 0.), child(2, 9.), child(3, 3.), child(4, 4.)];
+        let children = [child(1, 0.), child(2, 17.), child(3, 3.), child(4, 4.)];
         assert_eq!(
             tag_target(&children, 1, [0.; 3]).map(|child| child.id),
             Some(3)
         );
         assert!(tag_target(&children[..2], 1, [0.; 3]).is_none());
+        let mut game = children;
+        game[2].chasing = Some(4);
+        assert_eq!(tag_target(&game, 1, [0.; 3]).unwrap().id, 4);
     }
 
     #[test]
     fn jumps_only_when_grounded_on_a_bed_and_ready() {
-        assert!(bounce(true, true, 12).is_some_and(|velocity| velocity > 0.));
-        assert_eq!(bounce(false, true, 12), None);
-        assert_eq!(bounce(true, false, 12), None);
-        assert_eq!(bounce(true, true, 13), None);
+        let mut cooldown = 0;
+        assert!(bounce(true, true, &mut cooldown).unwrap() > 0.);
+        for _ in 0..5 {
+            assert_eq!(bounce(true, true, &mut cooldown), None);
+        }
+        assert_eq!(bounce(false, true, &mut cooldown), None);
+        assert_eq!(bounce(true, false, &mut cooldown), None);
+        assert!(bounce(true, true, &mut cooldown).is_some());
     }
 }

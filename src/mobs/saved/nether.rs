@@ -181,28 +181,55 @@ impl Mob {
         }) {
             return Err(invalid("unsupported piglin memories"));
         }
+        if let Some(chances) = tag.get("drop_chances") {
+            let (Tag::Compound(chances), Some(Tag::Compound(slots))) =
+                (chances, tag.get("equipment"))
+            else {
+                return Err(invalid("invalid piglin drop chances"));
+            };
+            for (name, chance) in chances.iter() {
+                let Some(slot) = SLOTS.iter().position(|&key| *name == key) else {
+                    return Err(invalid("unknown piglin drop slot"));
+                };
+                if !matches!(self.kind, Kind::Piglin | Kind::ZombifiedPiglin)
+                    || *chance != Tag::Float(2f32.to_bits())
+                {
+                    return Err(invalid("unsupported piglin drop chance"));
+                }
+                let stack = item(
+                    slots
+                        .get(SLOTS[slot])
+                        .ok_or_else(|| invalid("missing preserved item"))?,
+                )?;
+                self.gear.preserve(slot);
+                self.plugin_equipment.get_or_insert_with(Default::default)[slot] =
+                    Some(Some(stack));
+            }
+        }
         if let Some(Tag::Compound(slots)) = tag.get("equipment") {
             n.weapon = slots.get("mainhand").map(item).transpose()?;
             n.offhand = slots.get("offhand").map(item).transpose()?;
             if n.weapon.as_ref().is_some_and(|it| {
                 it.count != 1
-                    || !matches!(
-                        it.id.as_str(),
-                        "minecraft:golden_sword"
-                            | "minecraft:golden_axe"
-                            | "minecraft:golden_spear"
-                            | "minecraft:crossbow"
-                    )
+                    || !self.gear.preserved(0)
+                        && !(self.kind == Kind::ZombifiedPiglin && it.id == "minecraft:iron_spear")
+                        && !matches!(
+                            it.id.as_str(),
+                            "minecraft:golden_sword"
+                                | "minecraft:golden_axe"
+                                | "minecraft:golden_spear"
+                                | "minecraft:crossbow"
+                        )
             }) {
                 return Err(invalid("invalid piglin weapon"));
             }
             for (slot, key) in ["feet", "legs", "chest", "head"].into_iter().enumerate() {
-                if slots.get(key).is_some() {
+                if slots.get(key).is_some() && !self.gear.preserved(slot + 2) {
                     self.gear.wear_gold(slot);
                 }
             }
         }
-        if tag.get("equipment") != self.equipment().as_ref() || tag.get("drop_chances").is_some() {
+        if tag.get("equipment") != self.equipment().as_ref() {
             return Err(invalid("unsupported piglin equipment"));
         }
         Ok(())

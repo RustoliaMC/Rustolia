@@ -83,6 +83,7 @@ impl Goal for SpearUseGoal {
         if state.tick_and_check_engagement() {
             cx.effect(Effect::UseMainHand(false));
             let distance = squared.sqrt();
+            state.begin_retreat();
             state.away_pos = land_away(
                 cx,
                 (9.0 + mount_distance - distance).max(0.0),
@@ -90,7 +91,6 @@ impl Goal for SpearUseGoal {
                 7,
                 target.pos,
             );
-            state.fleeing_time = 1;
         }
         if state.tick_and_check_fleeing() {
             return;
@@ -166,6 +166,15 @@ impl SpearUseState {
         self.engage_time -= 1;
         self.engage_time == 0
     }
+    pub fn begin_retreat(&mut self) {
+        self.fleeing_time = 1;
+        self.away_pos = None;
+    }
+
+    pub fn set_away_position(&mut self, pos: Option<Vec3>) {
+        self.away_pos = pos;
+    }
+
     pub fn tick_and_check_fleeing(&mut self) -> bool {
         if self.fleeing_time <= 0 {
             return false;

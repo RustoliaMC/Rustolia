@@ -14,6 +14,11 @@ pub(crate) struct VillagerAi {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
+    pub chasing: Option<i32>,
+    pub jump_bed: Option<[i32; 3]>,
+    pub walk_ticks: u8,
+    pub jumps: u8,
+    pub jump_cooldown: u8,
     pub scan: [i64; 3],
     /// Active BREED_TARGET and birth time, plus the current walk and gaze targets.
     pub pair: Option<(i32, i64)>,

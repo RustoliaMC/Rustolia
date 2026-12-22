@@ -328,7 +328,7 @@ pub(super) fn message(
     strike: Option<Impact<'_>>,
     attacker: Option<(i32, &str)>,
     player: Option<[u8; 16]>,
-    credit: Option<String>,
+    credit: Option<Component>,
 ) -> Component {
     let definition = crate::armor::tags::DamageTags::new(session.registry, cause)
         .id
@@ -386,12 +386,12 @@ pub(super) fn message(
             return translated(
                 format!("{key}.player"),
                 "%s died because of %s",
-                [victim, Component::literal(name)],
+                [victim, name],
             );
         }
         return translated(key, "%s died", [victim]);
     }
-    damage_message(cause, victim, actor, credit.map(Component::literal))
+    damage_message(cause, victim, actor, credit)
 }
 
 pub(super) fn broadcast(
@@ -565,6 +565,7 @@ impl Player {
         lightning: Option<crate::play::LightningSource>,
         bee: Option<(i32, crate::play::HitMob)>,
         command: Option<crate::play::CommandDamageSource>,
+        credit: Option<&credit::Killer>,
         message: Component,
     ) -> io::Result<Option<DeathMessages>> {
         let (mut inventory, mut drops) = self.death_inventory(session.registry)?;
@@ -676,10 +677,10 @@ impl Player {
             } else {
                 self.experience.level.saturating_mul(7).min(100)
             },
-            self.life
-                .last_hurt_by_player
-                .map(|(uuid, _)| uuid)
-                .filter(|uuid| *uuid != session.slot.profile_id),
+            match credit {
+                Some(credit::Killer::Player(uuid, _)) => Some(*uuid),
+                _ => None,
+            },
         )?;
         if !captured && death.drop_experience && death.dropped_exp > 0 && self.pose.pos[1] >= -64. {
             session.world.award_experience(
@@ -700,14 +701,7 @@ impl Player {
                 death.drops,
             )?;
         }
-        if fireball.is_some_and(|hit| {
-            (hit.spawn || hit.wither.is_some())
-                && hit
-                    .shooter_mob
-                    .as_ref()
-                    .is_some_and(|source| source.kind == "minecraft:wither")
-        }) && self.life.kill_credit(session.slot, session.world).is_none()
-        {
+        if matches!(credit, Some(credit::Killer::Mob("minecraft:wither", _))) {
             session.world.player_wither_rose(
                 &session.view,
                 session.slot,

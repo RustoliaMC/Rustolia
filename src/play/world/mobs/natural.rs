@@ -252,11 +252,33 @@ const CATEGORIES: [Category; 7] = [
 
 #[derive(Default)]
 struct SpawnGroup {
+    spider: Option<Option<crate::effects::Kind>>,
     age: Option<u8>,
     leader: Option<i32>,
     tropical: Option<i32>,
     axolotls: Option<[u8; 2]>,
     solitary: bool,
+}
+
+impl SpawnGroup {
+    fn spider_effect(
+        &mut self,
+        roll: impl FnOnce() -> Option<crate::effects::Kind>,
+    ) -> Option<crate::effects::Kind> {
+        *self.spider.get_or_insert_with(roll)
+    }
+}
+
+#[test]
+fn spider_group_shares_the_first_roll_including_no_effect() {
+    for result in [None, Some(crate::effects::Kind::Strength)] {
+        let mut pack = SpawnGroup::default();
+        assert_eq!(pack.spider_effect(|| result), result);
+        assert_eq!(
+            pack.spider_effect(|| panic!("rerolled pack effect")),
+            result
+        );
+    }
 }
 
 // Count NATURAL and CHUNK_GEN within ChunkTickConstants.PLAYER_SPAWN_TRACK_RANGE.
@@ -859,6 +881,19 @@ impl Pass<'_> {
         };
         let mut mob = self.sim.spawn_at(kind, pose, false)?;
         mob.spawn_origin = Some(crate::mobs::SpawnOrigin::Natural);
+        if kind == Kind::Spider {
+            mob.brain.spider_effect = data.spider_effect(|| {
+                let difficulty = self.sim.difficulty();
+                let mut random = mob.brain.rng();
+                let effect = targeting::spider_effect(
+                    difficulty,
+                    self.sim.clock.effective_difficulty(difficulty),
+                    &mut random,
+                );
+                mob.brain.random = random.state().seed;
+                effect
+            });
+        }
         let group = &mut data.age;
         if kind.schooling() {
             mob.fish.leader = data.leader;

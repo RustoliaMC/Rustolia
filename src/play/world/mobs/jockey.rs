@@ -146,10 +146,25 @@ impl Simulation {
     }
 }
 
-fn stab_damage(mob: &Mob, mount: Option<&Mob>, target: [f64; 3]) -> Option<f32> {
+fn stab_damage(
+    mob: &Mob,
+    mount: Option<&Mob>,
+    target: [f64; 3],
+    velocity: [f64; 3],
+) -> Option<f32> {
     let from = mob.eyes();
     let delta: [f64; 3] = std::array::from_fn(|i| target[i] - from[i]);
     let range = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if mount.is_none() {
+        // AttackRange.mobFactor halves the normal reach for a mob. Include
+        // the target half-width and the weapon's hitbox margin.
+        if !(0.875..=2.675).contains(&range) {
+            return None;
+        }
+        let speed = (0..3).map(|i| mob.pose.motion[i] * delta[i]).sum::<f64>() * 20. / range;
+        let target_speed = (0..3).map(|i| velocity[i] * delta[i]).sum::<f64>() * 20. / range;
+        return mob.spear_stab(speed, target_speed);
+    }
     if !(2.0..=4.5).contains(&range) {
         return None;
     }
@@ -174,6 +189,79 @@ fn stab_damage(mob: &Mob, mount: Option<&Mob>, target: [f64; 3]) -> Option<f32> 
 }
 
 impl Simulation {
+    // Player contacts are polled by the player owner. Resolve resident
+    // contacts once, after both parties have completed movement.
+    pub(super) fn resident_spears(
+        &self,
+        chunks: &Chunks,
+        next: &mut HashMap<ChunkPos, Vec<Mob>>,
+        deaths: &mut Vec<Mob>,
+        silverfish: &mut Vec<Mob>,
+    ) -> io::Result<()> {
+        let mut contacts = Vec::new();
+        for (&key, group) in next.iter() {
+            for (index, mob) in group.iter().enumerate() {
+                if !mob.spear_ready() {
+                    continue;
+                }
+                let Some(id) = mob.brain.prey.filter(|id| (FIRST_ID..END_ID).contains(id)) else {
+                    continue;
+                };
+                let Some((cell, j, victim)) = grid(key).find_map(|cell| {
+                    next.get(&cell)?
+                        .iter()
+                        .enumerate()
+                        .find(|(_, m)| m.id == id && m.health > 0. && !m.invulnerable)
+                        .map(|(j, m)| (cell, j, m))
+                }) else {
+                    continue;
+                };
+                let mount = mob
+                    .brain
+                    .mob_mount
+                    .and_then(|id| group.iter().find(|m| m.id == id));
+                if let Some(amount) = stab_damage(mob, mount, victim.eyes(), victim.pose.motion)
+                    && self.spear_visible(chunks, mob, victim.eyes())
+                {
+                    contacts.push((key, index, cell, j, amount));
+                }
+            }
+        }
+        for (key, index, cell, j, amount) in contacts {
+            let source = &mut next.get_mut(&key).unwrap()[index];
+            if source.health <= 0. {
+                continue;
+            }
+            source.brain.attack_delay = 10;
+            let id = source.id;
+            let [x, _, z] = source.pose.pos;
+            let victim = &mut next.get_mut(&cell).unwrap()[j];
+            if victim.health <= 0. {
+                continue;
+            }
+            let push = sweep::push(victim, [victim.pose.pos[0] - x, victim.pose.pos[2] - z]);
+            let sequence = victim.damage_sequence;
+            if victim.hurt_by_mob(&self.registry, amount, push, id) {
+                self.hurt_effects(chunks, victim, sequence, silverfish)?;
+                if victim.health <= 0. {
+                    deaths.push(victim.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn spear_visible(&self, chunks: &Chunks, mob: &Mob, eye: [f64; 3]) -> bool {
+        crate::targeting::clear_path(&self.registry, mob.eyes(), eye, |[x, y, z]| {
+            let data = chunks
+                .get(&ChunkPos::new(x >> 4, z >> 4))?
+                .chunk
+                .read()
+                .unwrap();
+            self.registry.block_id(data.block(x, y, z)?)
+        }) == Some(true)
+    }
+
     pub(super) fn spear_contact(
         &self,
         chunks: &Chunks,
@@ -182,27 +270,22 @@ impl Simulation {
         player: i32,
         eye: [f64; 3],
     ) -> Option<ContactHit> {
-        if mob.no_ai
-            || mob.health <= 0.
-            || mob.brain.prey != Some(player)
-            || mob.brain.attack_delay > 0
-        {
+        if !mob.spear_ready() || mob.brain.prey != Some(player) {
             return None;
         }
         let mount = mob
             .brain
             .mob_mount
             .and_then(|id| group.iter().find(|m| m.id == id));
-        let amount = stab_damage(mob, mount, eye)?;
-        if crate::targeting::clear_path(&self.registry, mob.eyes(), eye, |[x, y, z]| {
-            let data = chunks
-                .get(&ChunkPos::new(x >> 4, z >> 4))?
-                .chunk
-                .read()
-                .unwrap();
-            self.registry.block_id(data.block(x, y, z)?)
-        }) != Some(true)
-        {
+        let amount = stab_damage(
+            mob,
+            mount,
+            eye,
+            self.players
+                .plugin_player_velocity(player)
+                .unwrap_or_default(),
+        )?;
+        if !self.spear_visible(chunks, mob, eye) {
             return None;
         }
         let mut source = None;
@@ -226,10 +309,10 @@ impl Simulation {
             m.id == mob.id
                 && m.uuid == mob.uuid
                 && m.health > 0.
-                && m.brain.attack_delay == 0
+                && m.spear_ready()
                 && m.brain.prey == Some(player)
         })?;
-        current.brain.attack_delay = 20;
+        current.brain.attack_delay = 10;
         Some(ContactHit {
             kind: "minecraft:spear",
             amount,
@@ -249,10 +332,132 @@ fn mounted_spear_only_adds_forward_camel_speed() -> io::Result<()> {
     assert!(camel.mount_jockey(&mut rider));
     let mut eye = rider.eyes();
     eye[2] += 4.;
-    assert_eq!(stab_damage(&rider, Some(&camel), eye), Some(5.));
+    assert_eq!(stab_damage(&rider, Some(&camel), eye, [0.; 3]), Some(5.));
     camel.pose.motion[2] = 0.5;
-    assert_eq!(stab_damage(&rider, Some(&camel), eye), Some(14.));
+    assert_eq!(stab_damage(&rider, Some(&camel), eye, [0.; 3]), Some(14.));
     eye[2] += 1.;
-    assert_eq!(stab_damage(&rider, Some(&camel), eye), None);
+    assert_eq!(stab_damage(&rider, Some(&camel), eye, [0.; 3]), None);
     Ok(())
+}
+
+#[test]
+fn spear_cycle_gates_contact_and_releases_the_hand() -> io::Result<()> {
+    for (kind, weapon) in [
+        (Kind::Zombie, "iron_spear"),
+        (Kind::Husk, "iron_spear"),
+        (Kind::ZombifiedPiglin, "iron_spear"),
+        (Kind::ZombifiedPiglin, "golden_spear"),
+        (Kind::Piglin, "golden_spear"),
+    ] {
+        let mut mob = Mob::new(1, kind, Default::default(), false)?;
+        let item = crate::player_data::Item::new(weapon, 1)?;
+        if kind == Kind::ZombifiedPiglin {
+            mob.nether.get_or_insert_default().weapon = Some(item);
+            mob = Mob::load(1, &mob.save())?;
+        } else {
+            mob.plugin_equipment.get_or_insert_with(Default::default)[0] = Some(Some(item));
+        }
+        let mut target = illagers::target(&Mob::new(2, Kind::Zombie, Default::default(), false)?);
+        mob.brain.prey = Some(target.id);
+        let mut random = mob.brain.rng();
+        target.pos[0] = 11.;
+        assert_eq!(mob.spear_goal(target, &mut random).unwrap().0, target.pos);
+        assert!(!mob.using_spear());
+        target.pos[0] = 2.;
+        mob.pose.motion[0] = 0.2;
+        let mut eye = mob.eyes();
+        eye[0] += 2.;
+        mob.spear_goal(target, &mut random);
+        assert!(mob.using_spear());
+        assert_eq!(stab_damage(&mob, None, eye, [0.; 3]), None);
+        for _ in 0..14 {
+            mob.spear_goal(target, &mut random);
+        }
+        let hit = stab_damage(&mob, None, eye, [0.; 3]).unwrap();
+        assert!(hit > 0.);
+        assert!(stab_damage(&mob, None, eye, [-0.2, 0., 0.]).unwrap() > hit);
+        target.pos[0] = 1.;
+        assert!(mob.spear_goal(target, &mut random).unwrap().0[0] < -4.);
+        for tick in 0..300 {
+            mob.ticks = tick;
+            let point = mob.spear_goal(target, &mut random).unwrap().0;
+            if !mob.using_spear() {
+                assert!(point[0] < -7.);
+                mob.pose.pos = point;
+                mob.spear_goal(target, &mut random);
+                break;
+            }
+        }
+        assert!(mob.brain.spear_goal.is_none());
+        assert_eq!(stab_damage(&mob, None, eye, [0.; 3]), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn jockey_spider_does_not_start_melee_until_passenger_leaves() -> io::Result<()> {
+    alerts::with_owner(|sim, _, _, _| {
+        let mut spider = sim.spawn(Kind::Spider, [40., 64., 40.], false)?;
+        let mut skeleton = sim.spawn(Kind::Skeleton, [40., 64., 40.], false)?;
+        let target = illagers::target(&sim.spawn(Kind::IronGolem, [41., 64., 40.], false)?);
+        spider.pose.grounded = true;
+        spider.brain.spider_dark = true;
+        spider.brain.prey = Some(target.id);
+        assert!(spider.mount_jockey(&mut skeleton));
+        let air = sim.registry.default_block_state("minecraft:air");
+        let stone = sim.registry.default_block_state("minecraft:stone");
+        let flat = |_, y, _| if y < 64 { stone } else { air };
+        assert!(
+            spider
+                .steer(&sim.registry, &flat, &[target], None)
+                .2
+                .is_none()
+        );
+        assert!(!spider.brain.pursuing);
+        spider.set_mob_passenger(None);
+        assert!(
+            spider
+                .steer(&sim.registry, &flat, &[target], None)
+                .2
+                .is_some()
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn zombie_spear_steering_delivers_one_resident_hit_after_windup() -> io::Result<()> {
+    alerts::with_owner(|sim, _, chunks, key| {
+        let mut zombie = sim.spawn(Kind::Zombie, [40., 160., 40.], false)?;
+        let villager = sim.spawn(Kind::Villager, [42., 160., 40.], false)?;
+        let target = illagers::target(&villager);
+        zombie.jockey_spear();
+        zombie.pose.grounded = true;
+        zombie.pose.motion[0] = 0.2;
+        zombie.brain.prey = Some(target.id);
+        let air = sim.registry.default_block_state("minecraft:air");
+        let stone = sim.registry.default_block_state("minecraft:stone");
+        let flat = |_, y, _| if y < 160 { stone } else { air };
+        let health = villager.health;
+        let mut next = HashMap::from([(key, vec![zombie, villager])]);
+        for tick in 1..=16 {
+            let mob = &mut next.get_mut(&key).unwrap()[0];
+            mob.ticks = tick;
+            assert!(mob.steer(&sim.registry, &flat, &[target], None).2.is_none());
+            assert!(mob.using_spear());
+            sim.resident_spears(chunks, &mut next, &mut Vec::new(), &mut Vec::new())?;
+            if tick == 1 {
+                assert_eq!(next[&key][1].health, health);
+            }
+        }
+        let group = &mut next.get_mut(&key).unwrap();
+        assert!(group[1].health < health);
+        assert_eq!(group[1].attacker, Some(group[0].id));
+        assert!(group[0].brain.attack_delay > 0);
+        group[0].brain.prey = None;
+        group[0].steer(&sim.registry, &flat, &[], None);
+        assert!(!group[0].using_spear());
+        assert!(group[0].brain.spear_goal.is_none());
+        Ok(())
+    })
 }

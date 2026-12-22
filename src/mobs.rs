@@ -968,6 +968,8 @@ impl Phantom {
 /// Transient navigation and goals. Rebuild these against the loaded terrain.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Brain {
+    pub spear_goal: Option<Box<behavior::Spear>>,
+    pub spider_effect: Option<crate::effects::Kind>,
     pub shoulder_ticks: u8,
     pub eaten_by_frog: Option<&'static str>,
     pub mc94054: bool,

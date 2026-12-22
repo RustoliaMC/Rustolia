@@ -91,6 +91,7 @@ impl Simulation {
         converted.silent = mob.silent;
         if kind == Kind::ZombifiedPiglin {
             converted.baby_zombie = mob.baby();
+            converted.plugin_equipment = mob.plugin_equipment.clone();
             converted.brain.piglin.spear = mob
                 .main_hand()
                 .is_some_and(|it| it.id == "minecraft:golden_spear");

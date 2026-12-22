@@ -13,7 +13,7 @@ const IDLE: Steering = ([0.; 2], false, None);
 pub(super) struct Noise {
     origin: Point,
     source: Option<i32>,
-    projectile: bool,
+    event: &'static str,
     frequency: u8,
 }
 
@@ -42,6 +42,28 @@ fn in_range(a: Point, b: Point, xz: f64, y: f64) -> bool {
     (a[1] - b[1]).abs() < y && (a[0] - b[0]).hypot(a[2] - b[2]) < xz
 }
 
+fn sniff_target(targets: &[Suspect]) -> Option<&Suspect> {
+    targets
+        .iter()
+        .filter(|t| t.distance < 24. * 24.)
+        .min_by(|a, b| {
+            a.mob
+                .is_some()
+                .cmp(&b.mob.is_some())
+                .then_with(|| a.distance.total_cmp(&b.distance))
+        })
+}
+
+fn active<'a>(w: &Warden, targets: &'a [Suspect]) -> Option<&'a Suspect> {
+    targets
+        .iter()
+        .filter(|t| w.anger_at(t.uuid) > 0)
+        .max_by_key(|t| {
+            let anger = w.anger_at(t.uuid);
+            (anger >= 80, t.mob.is_none(), anger)
+        })
+}
+
 impl Simulation {
     // Block and projectile callbacks can run inside a larger mob operation.
     // Do not acquire the entity state lock here or modify its published groups.
@@ -65,14 +87,13 @@ impl Simulation {
         {
             return;
         }
-        let projectile = event == "minecraft:projectile_land";
         let mut signals = self.warden_signals.lock().unwrap();
         let local = signals.entry(key).or_default();
         if local.len() < 256 {
             local.push(Noise {
                 origin,
                 source: player,
-                projectile,
+                event,
                 frequency,
             });
         }
@@ -230,11 +251,26 @@ impl Simulation {
         noises: &[Noise],
     ) {
         let ear = mob.eyes();
-        if let Some((delay, mut point, source, projectile)) = w.signal.take() {
-            if delay > 1 {
-                w.signal = Some((delay - 1, point, source, projectile));
+        let destination = Some((mob.id, (ear[1] - mob.pose.pos[1]) as f32));
+        if let Some(mut signal) = w.signal.take() {
+            if signal.resume {
+                self.vibration_particle(
+                    signal.point,
+                    signal.distance,
+                    ear,
+                    destination,
+                    signal.delay,
+                );
+                signal.resume = false;
+            }
+            if signal.delay > 1 {
+                signal.delay -= 1;
+                w.signal = Some(signal);
                 return;
             }
+            let mut point = signal.point;
+            let source = signal.source;
+            let projectile = signal.projectile;
             w.event(0);
             w.vibration = 40;
             self.play_sound(
@@ -258,7 +294,12 @@ impl Simulation {
             if projectile {
                 w.projectile = 100;
             }
-            if w.anger < 80 {
+            let suspect = active(w, targets);
+            if w.focus.is_none()
+                && suspect.is_none_or(|t| {
+                    w.anger_at(t.uuid) < 80 && (projectile || Some(t.uuid) == source)
+                })
+            {
                 w.disturbance = Some((point, 100));
                 w.sniff = 100;
                 w.dig = 1200;
@@ -291,7 +332,15 @@ impl Simulation {
                     .then_with(|| b.1.frequency.cmp(&a.1.frequency))
             });
         if let Some((d, n, source)) = selected {
-            w.signal = Some(((d.sqrt() as i32).max(1), n.origin, source, n.projectile));
+            let distance = d.sqrt() as f32;
+            w.listen(n.event, n.origin, distance, source);
+            self.vibration_particle(
+                n.origin,
+                distance,
+                ear,
+                destination,
+                (distance as i32).max(1),
+            );
         }
     }
 
@@ -351,10 +400,7 @@ impl Simulation {
             self.annoy(chunks, mob, &mut w, t, 35, true);
             w.touch = 20;
         }
-        let closest = targets
-            .iter()
-            .filter(|t| t.distance < 24. * 24.)
-            .min_by(|a, b| a.distance.total_cmp(&b.distance));
+        let closest = sniff_target(&targets);
         if w.pose == 12 {
             w.phase -= 1;
             if w.phase <= 0 {
@@ -363,19 +409,20 @@ impl Simulation {
                     if in_range(origin, t.actor.pos, 6., 20.) {
                         self.annoy(chunks, mob, &mut w, t, 35, true);
                     }
-                    w.disturbance = Some((t.actor.pos, 100));
+                    if w.disturbance.is_none()
+                        && w.focus.is_none()
+                        && active(&w, &targets).is_none_or(|t| w.anger_at(t.uuid) < 80)
+                    {
+                        w.disturbance = Some((t.actor.pos, 100));
+                        w.sniff = 100;
+                        w.dig = 1200;
+                    }
                 }
             }
         }
         // AngerManagement ranks angry players before other angry suspects,
         // then compares the amount. Track unloaded suspects by UUID only.
-        let best = targets
-            .iter()
-            .filter(|t| w.anger_at(t.uuid) > 0)
-            .max_by_key(|t| {
-                let anger = w.anger_at(t.uuid);
-                (anger >= 80, t.mob.is_none(), anger)
-            });
+        let best = active(&w, &targets);
         w.anger = best.map_or(0, |t| w.anger_at(t.uuid));
         if w.pose == 11 {
             w.phase -= 1;
@@ -450,4 +497,35 @@ impl Simulation {
         }
         Ok(step)
     }
+}
+
+#[test]
+fn sniff_prefers_a_player_and_unrelated_noise_does_not_replace_a_suspect() -> io::Result<()> {
+    alerts::with_owner(|sim, _, chunks, _| {
+        let mob = sim.spawn(Kind::Warden, [40., 64., 40.], false)?;
+        let cow = sim.spawn(Kind::Cow, [41., 64., 40.], false)?;
+        let targets = [
+            Suspect {
+                actor: illagers::target(&cow),
+                uuid: cow.uuid,
+                mob: Some(hit(&cow)),
+                distance: 1.,
+            },
+            Suspect {
+                actor: illagers::target(&mob),
+                uuid: [5; 16],
+                mob: None,
+                distance: 49.,
+            },
+        ];
+        assert_eq!(sniff_target(&targets).unwrap().uuid, [5; 16]);
+        let mut w = Warden::default();
+        w.set_anger(cow.uuid, 45);
+        w.disturbance = Some((cow.pose.pos, 72));
+        w.listen("minecraft:step", mob.pose.pos, 1., None);
+        sim.hear(chunks, &mob, &mut w, &targets, &[]);
+        assert_eq!(w.disturbance, Some((cow.pose.pos, 72)));
+        assert_eq!(w.vibration, 40);
+        Ok(())
+    })
 }

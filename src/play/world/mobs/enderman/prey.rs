@@ -221,6 +221,8 @@ impl World {
             let mut state = sim.state.lock().unwrap();
             let affected = |mob: &Mob| {
                 ((mob.kind == Kind::Enderman && mob.brain.enderman.angry_at == Some(player))
+                    || (mob.kind == Kind::ZombifiedPiglin
+                        && mob.brain.piglin.angry_at == Some(player))
                     || (mob.kind == Kind::Wolf && mob.wolf.angry_at == Some(player))
                     || (mob.kind == Kind::IronGolem && mob.golem.angry_at == Some(player))
                     || (mob.kind == Kind::Bee && mob.bee.angry_at == Some(player)))
@@ -233,6 +235,8 @@ impl World {
                     for mob in Arc::make_mut(group).iter_mut().filter(|m| affected(m)) {
                         if mob.kind == Kind::Bee {
                             mob.calm_bee();
+                        } else if mob.kind == Kind::ZombifiedPiglin {
+                            piglin::forget(mob);
                         } else if matches!(mob.kind, Kind::Wolf | Kind::IronGolem) {
                             wolf::calm(mob);
                         } else {
@@ -243,4 +247,59 @@ impl World {
             }
         })
     }
+}
+
+#[test]
+fn death_forgives_only_matching_nearby_zombified_piglins() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    let roster = Roster::default();
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let key = ChunkPos::new(2, 2);
+    let (_view, _) = world.watch(key)?;
+    world
+        .live
+        .control(key)
+        .unwrap()
+        .post(crate::tick::Action::Pause)
+        .unwrap();
+    let sim = world.mobs.get().unwrap();
+    let mut ids = Vec::new();
+    for (y, uuid) in [(64., [1; 16]), (64., [2; 16]), (76., [1; 16])] {
+        let mut mob = sim.spawn(Kind::ZombifiedPiglin, [40., y, 40.], false)?;
+        mob.brain.piglin.angry_at = Some(uuid);
+        mob.brain.piglin.anger_end = 500;
+        mob.brain.prey = Some(25);
+        ids.push(mob.id);
+        sim.state.lock().unwrap().insert(mob);
+    }
+    world.forgive_neutral_mobs(key, [40., 64., 40.], [1; 16])?;
+    let groups = sim.mob_snapshot(key);
+    for (i, id) in ids.into_iter().enumerate() {
+        let mob = groups
+            .iter()
+            .flat_map(|g| g.iter())
+            .find(|m| m.id == id)
+            .unwrap();
+        assert_eq!(mob.brain.piglin.angry_at.is_none(), i == 0);
+        assert_eq!(mob.brain.prey.is_none(), i == 0);
+        assert_eq!(mob.brain.piglin.anger_end == -1, i == 0);
+    }
+    executor.shutdown().unwrap();
+    Ok(())
 }
