@@ -4,6 +4,7 @@ mod simulation_bridge;
 pub(crate) use hive::bee_flower;
 mod age;
 mod attributes;
+pub(crate) use attributes::TransientModifiers;
 mod frog;
 mod squid;
 pub(crate) mod sulfur;
@@ -55,7 +56,8 @@ mod pillager;
 pub(crate) use pillager::Pillager;
 mod motion;
 mod push;
-pub(crate) use push::{cramming_candidate, cramming_limit, push_groups};
+pub(crate) use motion::{cramming_candidate, push_groups};
+pub(crate) use push::cramming_limit;
 mod ravager;
 mod warden;
 pub(crate) use ravager::{Ravager, roar_area};
@@ -1289,6 +1291,7 @@ pub(crate) struct Mob {
     pub portal_cooldown: i32,
     pub effects: crate::effects::ActiveEffects,
     pub(crate) attributes: crate::attributes::Attributes,
+    pub(crate) transient_modifiers: crate::mobs::attributes::TransientModifiers,
     pub carried_block: Option<crate::chunk::BlockState>,
     pub air: i16,
     pub frozen: i32,
@@ -1601,6 +1604,7 @@ impl Mob {
             health: kind.max_health(),
             effects: Default::default(),
             attributes: Default::default(),
+            transient_modifiers: Default::default(),
             carried_block: None,
             air: kind.air_supply(),
             frozen: 0,

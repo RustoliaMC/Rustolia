@@ -369,6 +369,9 @@ final class CommandBridge {
                 Entity actor = !typed && call.getArguments().length == 2 ? call.getArgument(1) : null;
                 DamageSource source = typed ? call.getArgument(1) : damageSource(actor);
                 if (EntityAdapterDefaults.invulnerableTo(player, source)) return null;
+                var state = host.api.livingState(RustApiBridge.PLAYER, id);
+                if (state.ticks() > state.maximum() / 2.0F && (float) amount <= state.last()
+                    && !bypassesCooldown(source)) return null;
                 var event = fireDamage(host.manager, player, amount, source, actor);
                 double damage = event.getFinalDamage();
                 if (!event.isCancelled() && Double.isFinite(damage) && damage > 0.0) {
@@ -900,6 +903,11 @@ final class CommandBridge {
         return count == 0 || (int) write.invokeExact(tail, count) == 0 ? 1 : 0;
     }
 
+    private static boolean bypassesCooldown(DamageSource source) {
+        return org.bukkit.craftbukkit.damage.CraftDamageType.bukkitToMinecraftHolder(source.getDamageType())
+            .is(net.minecraft.tags.DamageTypeTags.BYPASSES_COOLDOWN);
+    }
+
     @SuppressWarnings("removal")
     private String nativeDamage(org.bukkit.craftbukkit.entity.CraftPlayer player, byte[] payload, int length) {
         int id = player.getEntityId();
@@ -914,10 +922,12 @@ final class CommandBridge {
             player.setLastDamageCause(previous);
             return "cancel";
         }
-        // LifeEvents serializes the accepted base first. A stronger hit
-        // has a nonzero prior reduction and retains its remaining ticks.
+        // A previously blocked hit can leave a zero base inside a live
+        // immunity window. A stronger hit still keeps that window.
         float base = Float.parseFloat(reply.split(" ", 3)[1]);
-        boolean fresh = ByteBuffer.wrap(payload).getFloat(Float.BYTES) == 0;
+        boolean fresh = ByteBuffer.wrap(payload).getFloat(Float.BYTES) == 0
+            && (state.ticks() <= state.maximum() / 2.0F
+                || event != null && bypassesCooldown(event.getDamageSource()));
         host.api.editAmount(RustApiBridge.PLAYER, id,
             fresh ? RustApiBridge.FRESH_HIT : RustApiBridge.STRONGER_HIT, base);
         return reply;

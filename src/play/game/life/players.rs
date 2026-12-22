@@ -108,12 +108,18 @@ impl Player {
         let hurt = allowed
             && (!request.swept() || !teammate)
             && hit.damage > 0.
-            && self.hurt_from(
+            && match self.damage_result(
                 session,
                 weapon.damage_type(),
                 hit.damage,
                 Some(Impact::Player(request, &weapon)),
-            )?;
+            )? {
+                DamageResult::Hurt { fresh } => {
+                    self.sync_player_hit(session, hit.damage, fresh);
+                    true
+                }
+                _ => false,
+            };
         if hurt {
             if !self.dead() && self.life.effects.level(Kind::FireResistance) == 0 {
                 self.life.exposure.fire = crate::mobs::Mob::fire_aspect_ticks(

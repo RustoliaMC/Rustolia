@@ -559,9 +559,8 @@ final class PluginAdmission {
         var player = online(uuid);
         if (player != null) {
             player.setOp(grant);
-        } else if (operator(uuid, -1) != grant) {
-            if (grant) throw new IllegalStateException("Operator grant requires a current login");
-            operator(uuid, 0);
+        } else {
+            operator(uuid, grant ? 1 : 0);
         }
     }
 

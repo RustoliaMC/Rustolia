@@ -12,6 +12,7 @@ enum Edit {
     Health(f32),
     Damage {
         amount: f32,
+        cooldown: hazards::Cooldown,
         actors: [i32; 2],
         at: Option<[f64; 3]>,
         kind: &'static str,
@@ -32,7 +33,7 @@ struct Living {
     cooldown_changed: bool,
     attributes: Attributes,
     sampled: Vec<(Key, Native)>,
-    transient: Vec<(Key, String)>,
+    transient: crate::mobs::TransientModifiers,
     edits: Vec<Edit>,
 }
 
@@ -50,7 +51,7 @@ impl Living {
             cooldown_changed: false,
             attributes: Attributes::default(),
             sampled: Vec::new(),
-            transient: Vec::new(),
+            transient: Default::default(),
             edits: Vec::new(),
         }
     }
@@ -61,6 +62,26 @@ impl Living {
                 (i64::from(self.ticks) - tick.saturating_sub(self.tick).max(0)).max(0) as i32;
         }
         self.tick = tick;
+    }
+
+    // The native timer tests remaining > 10. Align that boundary with
+    // the configured half-duration, including the last protected tick.
+    fn native_cooldown(&self) -> hazards::Cooldown {
+        let mut cooldown = hazards::Cooldown::default();
+        cooldown.apply_for(self.last, true);
+        let protected = i64::from(self.ticks) - i64::from(self.maximum).div_euclid(2);
+        for _ in (10 + protected).clamp(0, 20)..20 {
+            cooldown.tick();
+        }
+        cooldown
+    }
+
+    fn accepted_hit(&mut self, amount: f32, fresh: bool) {
+        if fresh {
+            self.ticks = self.maximum;
+        }
+        self.last = amount;
+        self.cooldown_changed = true;
     }
 
     fn push(&mut self, edit: Edit) -> Result<(), PluginBlockError> {
@@ -147,12 +168,7 @@ impl PlayerEntities {
                 state.absorption = Some(amount);
             }
             // Accepted native damage arrives after Bukkit adjusted the base.
-            22 | 23 if amount.is_finite() => {
-                state.last = amount;
-                if field == 22 {
-                    state.ticks = state.maximum;
-                }
-            }
+            22 | 23 if amount.is_finite() => state.accepted_hit(amount, field == 22),
             19 => state.push(Edit::Save)?,
             20 => state.push(Edit::Load)?,
             21 if (0.0..=1024.).contains(&amount) => {
@@ -161,7 +177,7 @@ impl PlayerEntities {
             }
             _ => return Err(Unavailable),
         }
-        state.cooldown_changed |= matches!(field, 4 | 11..=13 | 22 | 23);
+        state.cooldown_changed |= matches!(field, 4 | 11..=13);
         Ok(true)
     }
 
@@ -196,25 +212,27 @@ impl PlayerEntities {
         {
             return Ok(false);
         }
-        let partial = state.ticks > state.maximum / 2 && !tags.has("minecraft:bypasses_cooldown");
-        let cost = amount as f32 - if partial { state.last } else { 0. };
+        let cooldown = state.native_cooldown();
+        let mut projected = cooldown;
+        let Some((cost, fresh)) =
+            projected.apply_for(amount as f32, tags.has("minecraft:bypasses_cooldown"))
+        else {
+            return Ok(false);
+        };
         if cost <= 0. || !cost.is_finite() {
             return Ok(false);
         }
         state.push(Edit::Damage {
-            amount: cost,
+            amount: amount as f32,
+            cooldown,
             actors,
             at,
             kind,
         })?;
-        if !partial {
-            state.ticks = state.maximum;
-        }
-        state.last = amount as f32;
+        state.accepted_hit(amount as f32, fresh);
         let absorption = state.absorption.unwrap_or(absorption);
         state.health = Some((health - (cost - absorption).max(0.)).max(0.));
         state.absorption = Some((absorption - cost).max(0.));
-        state.cooldown_changed = true;
         Ok(true)
     }
 
@@ -249,17 +267,56 @@ impl PlayerEntities {
             }
             _ => {}
         }
-        if matches!(key, Key::AttackDamage | Key::AttackSpeed) {
+        if matches!(
+            key,
+            Key::Armor
+                | Key::Toughness
+                | Key::Resistance
+                | Key::AttackDamage
+                | Key::AttackSpeed
+                | Key::Sweep
+                | Key::Submerged
+                | Key::Efficiency
+                | Key::Oxygen
+                | Key::Sneaking
+                | Key::Water
+                | Key::Burning
+                | Key::Explosion
+        ) {
             let details = self.details(id)?;
-            if let Some(item) = &details.inventory[details.selected] {
-                let (damage, speed, wear) = attack::properties(&item.id);
-                if wear != 0 {
-                    if key == Key::AttackDamage {
-                        native.add("minecraft:base_attack_damage", f64::from(damage - 1.), 0);
-                    } else {
-                        native.add("minecraft:base_attack_speed", f64::from(speed), 0);
+            let items = &details.inventory;
+            match key {
+                Key::Armor | Key::Toughness | Key::Resistance => {
+                    for (slot, item) in ["feet", "legs", "chest", "head"]
+                        .into_iter()
+                        .zip(&items[36..40])
+                    {
+                        if let Some(item) = item {
+                            native.equipped_stack(key, slot, item);
+                        }
                     }
                 }
+                Key::AttackDamage | Key::AttackSpeed => {
+                    if let Some(item) = &items[details.selected] {
+                        native.equipped_stack(key, "mainhand", item);
+                    }
+                }
+                Key::Sweep => {
+                    if let Some(item) = &items[details.selected] {
+                        let level = f32::from(item.enchantment("sweeping_edge"));
+                        if level > 0. {
+                            native.add(
+                                "minecraft:enchantment.sweeping_edge/mainhand",
+                                f64::from(level / (level + 1.)),
+                                0,
+                            );
+                        }
+                    }
+                }
+                _ => native.passives(
+                    key,
+                    crate::enchantments::Passives::from_inventory(items, details.selected),
+                ),
             }
         }
         native.effect(key, &self.plugin_effects(id)?);
@@ -275,6 +332,13 @@ impl PlayerEntities {
         self.plugin_player_uuid(id)?;
         let inbox = self.living_inbox(id, true)?;
         let mut state = inbox.lock().ok()?;
+        if matches!(
+            key,
+            Key::Armor | Key::Toughness | Key::Resistance | Key::AttackDamage | Key::AttackSpeed
+        ) {
+            let native = self.plugin_attribute_base(id, key)?;
+            return Some(state.attributes.plugin_view(key, &native));
+        }
         if !state.sampled.iter().any(|(k, _)| *k == key) {
             state
                 .sampled
@@ -343,29 +407,17 @@ impl Player {
                             "[WARN] Player data I/O failed: {error}"
                         ));
                     } else if matches!(edit, Edit::Load) {
-                        inbox.lock().unwrap().transient.clear();
+                        inbox.lock().unwrap().transient = Default::default();
                     }
                 }
                 Edit::Absorption(value) => {
                     self.life.effects.plugin_absorption(value)?;
+                    self.attributes.cap_absorption(&mut self.life.effects);
                 }
                 Edit::Attribute(key, edit) => {
                     let native = self.live_attribute(key, session)?;
                     if self.attributes.plugin_edit(key, &native, &edit) {
-                        let mut parts = edit.split(' ');
-                        if let (Some(action), Some(id)) = (parts.next(), parts.next()) {
-                            match action {
-                                "transient" => {
-                                    inbox.lock().unwrap().transient.push((key, id.to_owned()))
-                                }
-                                "remove" => inbox
-                                    .lock()
-                                    .unwrap()
-                                    .transient
-                                    .retain(|(k, name)| *k != key || name != id),
-                                _ => {}
-                            }
-                        }
+                        inbox.lock().unwrap().transient.record(key, &edit);
                         slot.remember_attributes(&self.attributes);
                         self.attributes.cap_absorption(&mut self.life.effects);
                         self.life.state.health = self.life.state.health.min(self.max_health());
@@ -378,6 +430,7 @@ impl Player {
                 }
                 Edit::Damage {
                     amount,
+                    cooldown,
                     actors,
                     at,
                     kind,
@@ -391,9 +444,9 @@ impl Player {
                         cause,
                         at,
                     };
-                    // The owner already checked the projected cooldown and
-                    // dispatched the Bukkit event. Apply the accepted delta once.
-                    self.life.cooldown = Default::default();
+                    // Replay the pre-hit timer with the original base. Native
+                    // combat computes the delta and suppresses repeat animations.
+                    self.life.cooldown = cooldown;
                     inbox.lock().unwrap().applying_damage = true;
                     let result = self.damage_result_with_kill(
                         session,
@@ -431,32 +484,17 @@ impl Player {
             state.ticks = 0;
             state.last = 0.;
             state.cooldown_changed = false;
+            self.life.cooldown = Default::default();
         } else if state.cooldown_changed
             || state.invulnerable
             || state.ticks > 20
             || (state.maximum != 20 && state.ticks > 0)
         {
             state.cooldown_changed = false;
-            let mut cooldown = hazards::Cooldown::default();
-            cooldown.apply_for(
-                if state.invulnerable && session.controls.is_none() {
-                    f32::MAX
-                } else {
-                    state.last
-                },
-                true,
-            );
-            if !state.invulnerable || session.controls.is_some() {
-                let remaining = if state.ticks > state.maximum / 2 {
-                    state.ticks.clamp(11, 20)
-                } else {
-                    state.ticks.clamp(0, 10)
-                };
-                for _ in remaining..20 {
-                    cooldown.tick();
-                }
+            self.life.cooldown = state.native_cooldown();
+            if state.invulnerable && session.controls.is_none() {
+                self.life.cooldown.apply_for(f32::MAX, true);
             }
-            self.life.cooldown = cooldown;
         }
         if state.edits.is_empty() {
             state.health = None;
@@ -469,11 +507,29 @@ impl Player {
         Ok(())
     }
 
+    // Native player hits can arrive back-to-back before the next inbox
+    // drain. Consume the event's accepted base before checking another hit.
+    pub(super) fn sync_player_hit(&mut self, session: &Session<'_>, amount: f32, fresh: bool) {
+        let slot = session.slot;
+        let Some(inbox) = slot.roster.entities().living_inbox(slot.id, false) else {
+            return;
+        };
+        let mut state = inbox.lock().unwrap();
+        state.advance(slot.tick());
+        if !state.cooldown_changed {
+            state.accepted_hit(amount, fresh);
+        }
+        if !self.dead() {
+            self.life.cooldown = state.native_cooldown();
+            state.cooldown_changed = false;
+        }
+    }
+
     fn plugin_profile(
         &mut self,
         session: &mut Session<'_>,
         save: bool,
-        transient: &[(Key, String)],
+        transient: &crate::mobs::TransientModifiers,
     ) -> io::Result<()> {
         let world = session.world;
         let slot = session.slot;
@@ -488,11 +544,12 @@ impl Player {
             };
             slot.receive_spawnpoint(&mut self.life.respawn, false);
             self.save_vehicle(world, &mut data)?;
-            let live = self.attributes.clone();
-            for (key, name) in transient {
-                self.attributes.remove(*key, name);
-            }
+            let permanent = transient.permanent(&self.attributes);
+            let live = std::mem::replace(&mut self.attributes, permanent);
+            let health = self.life.state.health;
+            self.life.state.health = health.min(self.max_health());
             let saved = self.save_plugin_profile(&world.players, &mut data, session.registry);
+            self.life.state.health = health;
             self.attributes = live;
             saved?;
             slot.notify_saved(false);
@@ -688,6 +745,12 @@ fn owned_living_edits_commit_profile_combat_and_death() -> io::Result<()> {
             .plugin_edit_living_attribute(id, "max_health", "base 32")
             .unwrap();
         owner
+            .plugin_edit_living_attribute(id, "max_health", "transient probe:bonus 5 0")
+            .unwrap();
+        owner
+            .plugin_edit_living(id, 14, 4.5_f32.to_bits() as i32)
+            .unwrap();
+        owner
             .plugin_edit_living(id, 21, 27_f32.to_bits() as i32)
             .unwrap();
         owner.plugin_edit_living(id, 19, 0).unwrap();
@@ -696,8 +759,19 @@ fn owned_living_edits_commit_profile_combat_and_death() -> io::Result<()> {
             .unwrap();
     })?;
     player.tick_player_hits(&mut session)?;
-    assert_eq!(player.max_health(), 32.);
+    assert_eq!(player.max_health(), 37.);
+    assert_eq!(
+        players.plugin_living_attribute(id, "max_health").unwrap().1,
+        37.
+    );
     assert_eq!(player.life.state.health, 8.);
+    let data = world.players.load(slot.profile_id)?.unwrap();
+    assert_eq!(
+        data.attributes()?.max_health(20., &data.active_effects()?),
+        32.
+    );
+    assert_eq!(data.active_effects()?.absorption(), 4.5);
+    player.life.effects.absorb(4.5);
     assert_eq!(
         world
             .players
@@ -713,6 +787,8 @@ fn owned_living_edits_commit_profile_combat_and_death() -> io::Result<()> {
     })?;
     player.tick_player_hits(&mut session)?;
     assert_eq!(player.life.state.health, 27.);
+    assert_eq!(player.max_health(), 32.);
+    assert_eq!(player.life.effects.absorption(), 4.5);
     let owner = players.clone();
     let reg = registry.clone();
     slot.on_owner(&world.live, move || {
@@ -755,5 +831,48 @@ fn owned_living_edits_commit_profile_combat_and_death() -> io::Result<()> {
     drop(session);
     drop(slot);
     executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn configured_cooldown_preserves_native_delta_and_half_window() {
+    for maximum in [0, 1, 5, 12, 20, 41, 300] {
+        let mut state = Living::new(100);
+        state.maximum = maximum;
+        state.accepted_hit(4., true);
+        state.advance(100 + i64::from((maximum - 1).max(0) / 2));
+        let mut native = state.native_cooldown();
+        if maximum > 0 {
+            assert_eq!(native.apply(4.), None);
+            assert_eq!(native.apply(6.), Some((2., false)));
+            let remaining = state.ticks;
+            state.accepted_hit(6., false);
+            assert_eq!(state.ticks, remaining);
+            state.advance(100 + i64::from((maximum + 1) / 2));
+            native.tick();
+        }
+        assert_eq!(native.apply(1.), Some((1., true)));
+        assert_eq!(state.native_cooldown().apply(1.), Some((1., true)));
+        assert_eq!(
+            state.native_cooldown().apply_for(2., true),
+            Some((2., true))
+        );
+    }
+}
+
+#[test]
+fn spent_player_absorption_round_trips_without_refilling() -> io::Result<()> {
+    let mut data = PlayerData::new_creative("Jamie", [7; 16], Default::default())?;
+    let mut effects = ActiveEffects::default();
+    effects.plugin_absorption(7.5)?;
+    assert_eq!(effects.absorb(3.), 3.);
+    data.set_active_effects(&effects)?;
+    let mut restored = PlayerData::from_nbt(data.into_nbt(), [7; 16])?.active_effects()?;
+    for age in 1..=25 {
+        restored.tick(age);
+        assert_eq!(restored.absorption(), 4.5);
+    }
+    assert_eq!(restored.absorb(6.), 4.5);
+    assert_eq!(restored.absorption(), 0.);
     Ok(())
 }

@@ -2,7 +2,101 @@
 //! Gear bonuses are recorded separately from base attack damage so that
 //! setting or resetting the base leaves the currently held weapon intact.
 use super::{Kind, Mob};
-use crate::attributes::{Key, Native};
+use crate::attributes::{Attributes, Key, Native};
+
+// Runtime overrides share the live attribute store with commands. Keep
+// their keys with the entity so clones and transfers retain their lifetime.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TransientModifiers(Vec<(Key, String)>);
+
+impl TransientModifiers {
+    pub(crate) fn record(&mut self, key: Key, edit: &str) {
+        let mut fields = edit.split(' ');
+        let Some(action @ ("transient" | "remove" | "add")) = fields.next() else {
+            return;
+        };
+        let Some(id) = fields.next().and_then(crate::attributes::identifier) else {
+            return;
+        };
+        self.0.retain(|(k, name)| *k != key || *name != id);
+        if action == "transient" {
+            self.0.push((key, id));
+        }
+    }
+
+    pub(crate) fn permanent(&self, live: &Attributes) -> Attributes {
+        let mut saved = live.clone();
+        for (key, name) in &self.0 {
+            saved.remove(*key, name);
+        }
+        saved
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+// Read the native item table once. The IDs and slots are borrowed from
+// the bundled vanilla components, just like the other native modifiers.
+#[derive(serde::Deserialize)]
+struct EquipmentModifier {
+    #[serde(borrow)]
+    id: &'static str,
+    slot: &'static str,
+    #[serde(rename = "type")]
+    attribute: &'static str,
+    amount: f64,
+    operation: &'static str,
+}
+
+impl Native {
+    pub(crate) fn equipped_stack(
+        &mut self,
+        key: Key,
+        slot: &'static str,
+        stack: &crate::player_data::Item,
+    ) {
+        use crate::item_behaviors_inventory::Items;
+        static MODIFIERS: std::sync::LazyLock<
+            std::collections::HashMap<&str, Vec<EquipmentModifier>>,
+        > = std::sync::LazyLock::new(|| {
+            Items::all()
+                .iter()
+                .filter_map(|item| {
+                    let raw = item
+                        .component("attribute_modifiers")
+                        .filter(|s| *s != "[]")?;
+                    Some((
+                        item.name,
+                        serde_json::from_str(raw).expect("vanilla equipment modifiers"),
+                    ))
+                })
+                .collect()
+        });
+        let Some(item) = Items::by_name(&stack.id) else {
+            return;
+        };
+        if item.max_damage > 0
+            && !stack.unbreakable()
+            && stack.damage() >= u32::from(item.max_damage)
+        {
+            return;
+        }
+        if let Some(modifiers) = MODIFIERS.get(item.name) {
+            for modifier in modifiers {
+                if modifier.attribute == key.id()
+                    && modifier.slot == slot
+                    && let Some(op) = crate::attributes::OPERATIONS
+                        .iter()
+                        .position(|&op| op == modifier.operation)
+                {
+                    self.add(modifier.id, modifier.amount, op as u8);
+                }
+            }
+        }
+    }
+}
 
 impl Mob {
     pub(super) fn inherent_armor(&self) -> i32 {
@@ -158,7 +252,11 @@ impl Mob {
                 if self.kind == Kind::Rabbit && self.rabbit.variant == 99 {
                     n.add("minecraft:evil", 5., 0);
                 }
-                if bonus != 0. {
+                if let Some(override_item) = self.plugin_equipment_slot(0) {
+                    if let Some(item) = override_item {
+                        n.equipped_stack(key, "mainhand", item);
+                    }
+                } else if bonus != 0. {
                     n.add("minecraft:base_attack_damage", bonus, 0)
                 }
                 n
@@ -307,7 +405,10 @@ impl crate::attributes::Attributes {
                 true
             }
             ["remove", id] => {
-                self.remove(key, id);
+                let Some(id) = crate::attributes::identifier(id) else {
+                    return false;
+                };
+                self.remove(key, &id);
                 true
             }
             ["add" | "transient", id, amount, op] => {
@@ -375,6 +476,29 @@ impl crate::attributes::Attributes {
                 }
             }
         }
+        // Vanilla equipment modifiers are additive. Permanent modifiers
+        // with the same identifier already shadow the native entry.
+        for id in self.names(key, native) {
+            if modifiers.iter().any(|(name, _, _)| *name == id) {
+                continue;
+            }
+            let op = match id.as_str() {
+                "minecraft:baby" | "minecraft:suffocating" => 1,
+                "minecraft:sprinting"
+                | "minecraft:effect.speed"
+                | "minecraft:effect.slowness"
+                | "minecraft:effect.haste"
+                | "minecraft:effect.mining_fatigue"
+                | "minecraft:effect.waypoint_transmit_range_hide"
+                | "minecraft:waypoint_transmit_range_crouch"
+                | "minecraft:enchantment.aqua_affinity/head" => 2,
+                name if name.starts_with("minecraft:enchantment.fire_protection/") => 1,
+                _ => 0,
+            };
+            if let Some(amount) = self.amount(key, native, &id) {
+                modifiers.push((id, amount, op));
+            }
+        }
         (
             self.base(key, native.base),
             self.value(key, native),
@@ -408,5 +532,65 @@ fn plugin_base_and_modifiers_change_real_mob_attributes() -> std::io::Result<()>
     );
     assert_eq!(mob.max_health(), 22.);
     assert!(!mob.attributes.plugin_edit(key, &native, "base NaN"));
+    Ok(())
+}
+
+#[test]
+fn transient_mob_modifiers_survive_reads_but_not_checkpoint() -> std::io::Result<()> {
+    let mut mob = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    let key = Key::MaxHealth;
+    let native = mob.native_attribute(key).unwrap();
+    for edit in ["add probe:fixed 2 0", "transient probe:temporary 5 0"] {
+        assert!(mob.attributes.plugin_edit(key, &native, edit));
+        mob.transient_modifiers.record(key, edit);
+    }
+    mob.health = mob.max_health();
+    assert_eq!(mob.health, 17.);
+    let loaded = Mob::load(2, &mob.save())?;
+    assert_eq!(loaded.health, 12.);
+    assert_eq!(
+        loaded.attributes.plugin_view(key, &native).2,
+        vec![("probe:fixed".into(), 2., 0)]
+    );
+    assert_eq!(mob.attributes.plugin_view(key, &native).2.len(), 2);
+    assert_eq!(mob.health, 17.);
+    for edit in ["remove probe:temporary", "add probe:temporary 1 0"] {
+        assert!(mob.attributes.plugin_edit(key, &native, edit));
+        mob.transient_modifiers.record(key, edit);
+    }
+    mob.health = mob.max_health();
+    assert_eq!(Mob::load(3, &mob.save())?.max_health(), 13.);
+    Ok(())
+}
+
+#[test]
+fn native_equipment_is_enumerated_once_and_removed_with_the_slot() -> std::io::Result<()> {
+    let mut mob = Mob::new(1, Kind::Zombie, Default::default(), false)?;
+    let slots = mob.plugin_equipment.get_or_insert_with(Default::default);
+    slots[0] = Some(Some(crate::player_data::Item::new("diamond_sword", 1)?));
+    slots[4] = Some(Some(crate::player_data::Item::new(
+        "diamond_chestplate",
+        1,
+    )?));
+    let view = |mob: &Mob, key| {
+        mob.attributes
+            .plugin_view(key, &mob.native_attribute(key).unwrap())
+    };
+    assert_eq!(
+        view(&mob, Key::AttackDamage).2,
+        vec![("minecraft:base_attack_damage".into(), 6., 0)]
+    );
+    assert_eq!(
+        view(&mob, Key::Armor),
+        (2., 10., vec![("minecraft:armor.chestplate".into(), 8., 0)])
+    );
+    let mut player = Native::new(0.);
+    player.equipped_stack(Key::Toughness, "chest", &mob.equipped_item(4).unwrap());
+    assert_eq!(
+        mob.attributes.plugin_view(Key::Toughness, &player).2,
+        vec![("minecraft:armor.chestplate".into(), 2., 0)]
+    );
+    mob.plugin_equipment.as_mut().unwrap()[4] = Some(None);
+    assert!(view(&mob, Key::Armor).2.is_empty());
     Ok(())
 }

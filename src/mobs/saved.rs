@@ -21,6 +21,11 @@ use std::sync::Arc;
 pub(crate) use overlay::ExtraNbt;
 pub(super) use overlay::{matches_brain, matches_managed};
 
+// Preserve explicit slot overrides separately from species-specific gear.
+// An empty compound means the underlying generated slot was cleared.
+const OVERRIDES: &str = "Rustolia.EquipmentOverrides";
+const SLOTS: [&str; 6] = ["mainhand", "offhand", "feet", "legs", "chest", "head"];
+
 const LAST_PLAYER: &str = "last_hurt_by_player";
 const MEMORY_TIME: &str = "last_hurt_by_player_memory_time";
 const PAPER_SPAWNER: &str = "Paper.FromMobSpawner";
@@ -309,7 +314,7 @@ impl Mob {
                 "Paper.ShouldBurnInDay",
             ]
         } else if record.id == "minecraft:dolphin" {
-            &["GotFish", "Moistness", "CanPickUpLoot"]
+            &["GotFish", "Moistness"]
         } else if record.id == "minecraft:glow_squid" {
             &["DarkTicksRemaining"]
         } else if record.id == "minecraft:frog" {
@@ -352,6 +357,8 @@ impl Mob {
             "HurtTime",
             "Spigot.ticksLived",
             "PersistenceRequired",
+            "CanPickUpLoot",
+            OVERRIDES,
             "Tags",
             "Air",
             "TicksFrozen",
@@ -769,12 +776,13 @@ impl Mob {
                 }
             }
         }
+        mob.can_pick_up = match tag.get("CanPickUpLoot") {
+            Some(Tag::Byte(value @ 0..=1)) => *value != 0,
+            None => mob.dolphin.is_some(),
+            _ => return Err(invalid("invalid mob item pickup flag")),
+        };
         if let Some(dolphin) = &mut mob.dolphin {
-            dolphin.can_pick_up = match tag.get("CanPickUpLoot") {
-                Some(Tag::Byte(0)) => false,
-                Some(Tag::Byte(1)) | None => true,
-                _ => return Err(invalid("invalid dolphin item pickup flag")),
-            };
+            dolphin.can_pick_up = mob.can_pick_up;
             dolphin.got_fish = match tag.get("GotFish") {
                 None | Some(Tag::Byte(0)) => false,
                 Some(Tag::Byte(1)) => true,
@@ -1426,6 +1434,25 @@ impl Mob {
             from_spawner,
             ..mob
         };
+        if let Some(value) = tag.get(OVERRIDES) {
+            let Tag::Compound(slots) = value else {
+                return Err(invalid("invalid equipment overrides"));
+            };
+            let equipment = mob.plugin_equipment.get_or_insert_with(Default::default);
+            for (name, stack) in slots.iter() {
+                let Some(slot) = SLOTS.iter().position(|&key| *name == key) else {
+                    return Err(invalid("invalid equipment override slot"));
+                };
+                let Tag::Compound(fields) = stack else {
+                    return Err(invalid("invalid equipment stack"));
+                };
+                equipment[slot] = Some(if fields.is_empty() {
+                    None
+                } else {
+                    Some(crate::player_data::Item::parse(fields)?)
+                });
+            }
+        }
         let is_managed = |key: &crate::nbt::NbtString| {
             if opaque_spawn_origin && *key == SPAWN_REASON {
                 return false;
@@ -1450,7 +1477,14 @@ impl Mob {
 
     /// The world validates the live pose and filters dying mobs before saving.
     pub fn save(&self) -> Compound {
-        let mut tag = self.save_managed();
+        let mut tag = if self.transient_modifiers.is_empty() {
+            self.save_managed()
+        } else {
+            let mut saved = self.clone();
+            saved.attributes = self.transient_modifiers.permanent(&self.attributes);
+            saved.health = saved.health.min(saved.max_health());
+            saved.save_managed()
+        };
         if let Some(extra) = &self.extra_nbt {
             extra.apply(&mut tag);
         }
@@ -1549,6 +1583,24 @@ impl Mob {
         }
         tag.insert("Spigot.ticksLived", Tag::Int(self.ticks));
         tag.insert("PersistenceRequired", Tag::Byte(self.persistent.into()));
+        if self.dolphin.is_none() && self.can_pick_up {
+            tag.insert("CanPickUpLoot", Tag::Byte(1));
+        }
+        if let Some(equipment) = self.plugin_equipment.as_deref() {
+            let mut slots = Compound::new();
+            for (name, slot) in SLOTS.into_iter().zip(equipment) {
+                if let Some(stack) = slot {
+                    slots.insert(
+                        name,
+                        stack.as_ref().map_or_else(
+                            || Tag::Compound(Compound::new()),
+                            |item| item.compound(None),
+                        ),
+                    );
+                }
+            }
+            tag.insert(OVERRIDES, Tag::Compound(slots));
+        }
         if self.brain.piglin.portal {
             tag.insert(SPAWN_REASON, Tag::String("NETHER_PORTAL".into()));
             tag.insert("Paper.FromNetherPortal", Tag::Byte(1));

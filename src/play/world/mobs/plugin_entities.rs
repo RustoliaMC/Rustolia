@@ -1104,6 +1104,7 @@ impl WorldAccess {
             if !mob.attributes.plugin_edit(key, &native, edit) {
                 return Err(Unavailable);
             }
+            mob.transient_modifiers.record(key, edit);
             mob.health = mob.health.min(mob.max_health());
             mob.attributes.cap_absorption(&mut mob.effects);
             Ok(())
@@ -1299,6 +1300,9 @@ impl TransferEntity {
                     let mut restored = Mob::load(id, &mob.save())?;
                     restored.villager.set_dimension(sim.dimension)?;
                     restored.baby_speed = sim.baby_zombie_movement_modifier;
+                    restored.attributes = mob.attributes.clone();
+                    restored.transient_modifiers = mob.transient_modifiers.clone();
+                    restored.health = mob.health;
                     restored.save_entity = mob.save_entity;
                     restored.collidable = mob.collidable;
                     restored.can_pick_up = mob.can_pick_up;
@@ -1843,6 +1847,32 @@ mod tests {
                     assert_eq!(ids(&scoped), BTreeSet::from([cow, item]));
                 }
             }
+            let mut drop = ground.prepare_plugin_drop(
+                [47.8, 64., 40.5],
+                Item::new("diamond_sword", 1)?,
+                false,
+            )?;
+            drop.set_pickup_delay(0);
+            let sword = ground.publish_plugin_drop(drop);
+            piglin::Pickups::default().collect(sim, chunks, ground)?;
+            assert!(!access.plugin_entities(sword).is_empty());
+            {
+                let mut state = sim.state.lock().unwrap();
+                let group = Arc::make_mut(state.by_chunk.get_mut(&chunk).unwrap());
+                group
+                    .iter_mut()
+                    .find(|mob| mob.id == cow)
+                    .unwrap()
+                    .can_pick_up = true;
+            }
+            piglin::Pickups::default().collect(sim, chunks, ground)?;
+            assert!(access.plugin_entities(sword).is_empty());
+            let state = sim.state.lock().unwrap();
+            let cow = state.by_chunk[&chunk]
+                .iter()
+                .find(|mob| mob.id == cow)
+                .unwrap();
+            assert_eq!(cow.equipped_item(0).unwrap().id, "minecraft:diamond_sword");
             Ok(())
         })??;
         executor.shutdown().unwrap();

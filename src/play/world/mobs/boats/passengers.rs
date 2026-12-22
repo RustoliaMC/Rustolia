@@ -146,7 +146,8 @@ impl Riders {
                 if mob.brain.cart.is_none() {
                     // Do not sever a leash or construct a nested player mount
                     // without the corresponding leash/seat transaction.
-                    if mob.leash.is_some()
+                    if !mob.collidable
+                        || mob.leash.is_some()
                         || mob.passenger().is_some()
                         || mob.brain.mob_mount.is_some()
                         || mob.mob_passenger().is_some()

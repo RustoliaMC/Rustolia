@@ -396,9 +396,10 @@ impl Interests {
             return None;
         }
         let quality = |stack: &Item, key: u32| {
-            let preferred = !mob.baby() && self.preferred.contains(&key);
+            let piglin = mob.kind == Kind::Piglin;
+            let preferred = piglin && !mob.baby() && self.preferred.contains(&key);
             (
-                preferred || self.loved.contains(&key),
+                piglin && (preferred || self.loved.contains(&key)),
                 preferred,
                 self.gear.get(&key).map_or([0.; 2], |g| g.value),
                 enchantments(stack),
@@ -432,6 +433,45 @@ fn store(inventory: &mut Vec<Item>, stack: Item, max: u8) {
 }
 
 impl Simulation {
+    // Use the same item snapshot, event and atomic take as the piglin sensor.
+    // Generic Mob.aiStep only considers items already inside pickup reach.
+    fn pickup_action(&self, mob: &Mob, stack: &Item) -> Option<Pickup> {
+        if mob.kind == Kind::Piglin {
+            return self.piglin_pickup(mob, stack);
+        }
+        if !mob.can_pick_up
+            || mob.health <= 0.
+            || stack.count == 0
+            || matches!(
+                mob.kind,
+                Kind::Dolphin
+                    | Kind::Fox
+                    | Kind::Panda
+                    | Kind::Allay
+                    | Kind::Villager
+                    | Kind::SulfurCube
+                    | Kind::Mannequin
+            )
+        {
+            return None;
+        }
+        let id = self.registry.id("minecraft:item", &stack.id)?;
+        if let Some(slot) = self
+            .piglin_interests
+            .upgrade(&self.registry, mob, stack, id)
+        {
+            return Some(Pickup::Equip(slot));
+        }
+        let slot = match stack.metadata(&self.registry)?.equipment_slot {
+            Some(slot @ 1..=5) if mob.equipped_item(slot as usize).is_none() => slot as usize,
+            Some(6..) => return None,
+            _ => 0,
+        };
+        mob.equipped_item(slot)
+            .is_none()
+            .then_some(Pickup::Equip(slot))
+    }
+
     fn piglin_pickup(&self, mob: &Mob, stack: &Item) -> Option<Pickup> {
         let n = mob.nether.as_ref()?;
         if mob.kind != Kind::Piglin
@@ -503,7 +543,7 @@ impl Simulation {
 fn equip(mob: &mut Mob, stack: Item, slot: usize) {
     // Use native slots for the equipment represented by the Nether codec.
     // Keep exact stacks visible to observers via the equipment override.
-    if slot == 0 {
+    if mob.kind == Kind::Piglin && slot == 0 {
         let n = mob.nether.as_mut().unwrap();
         n.weapon = matches!(
             stack.id.as_str(),
@@ -515,7 +555,7 @@ fn equip(mob: &mut Mob, stack: Item, slot: usize) {
         .then(|| stack.clone());
         n.charging = false;
         n.charge = 0;
-    } else if stack.id.starts_with("minecraft:golden_") {
+    } else if mob.kind == Kind::Piglin && slot >= 2 && stack.id.starts_with("minecraft:golden_") {
         mob.gear.wear_gold(slot - 2);
     }
     mob.plugin_equipment.get_or_insert_with(Default::default)[slot] = Some(Some(stack));
@@ -593,12 +633,50 @@ impl Pickups {
         Some((item.pos(), item.pos()))
     }
 
+    fn nearby_equipment(&mut self, sim: &Simulation, chunks: &Chunks, ground: &ground::Ground) {
+        if !sim.clock.rules().mob_griefing {
+            return;
+        }
+        let Some(owner) = sim.owner.upgrade() else {
+            return;
+        };
+        let items = ground.village_items(chunks);
+        if items.is_empty() {
+            return;
+        }
+        let groups = chunks.entity_groups(&owner, &sim.state.lock().unwrap().by_chunk);
+        for (key, group) in groups {
+            for mob in group
+                .iter()
+                .filter(|m| m.can_pick_up && m.kind != Kind::Piglin)
+            {
+                let mut candidates: Vec<_> = grid(key)
+                    .filter(|&cell| chunks.ticks_entities(&owner, cell))
+                    .filter_map(|cell| items.get(&cell))
+                    .flat_map(|drops| drops.iter())
+                    .filter(|drop| {
+                        drop.pickup_delay() == 0
+                            && reach(mob, drop)
+                            && drop
+                                .item()
+                                .is_some_and(|stack| sim.pickup_action(mob, stack).is_some())
+                    })
+                    .cloned()
+                    .collect();
+                candidates.sort_unstable_by_key(ground::pickup::order);
+                self.0
+                    .extend(candidates.into_iter().map(|drop| (mob.id, mob.uuid, drop)));
+            }
+        }
+    }
+
     pub(super) fn collect(
-        self,
+        mut self,
         sim: &Simulation,
         chunks: &Chunks,
         ground: &ground::Ground,
     ) -> io::Result<()> {
+        self.nearby_equipment(sim, chunks, ground);
         for (id, uuid, item) in self.0 {
             let Some(stack) = item.item() else { continue };
             let mob = {
@@ -611,15 +689,22 @@ impl Pickups {
                     .cloned()
             };
             let Some(mob) = mob else { continue };
-            let Some(action) = sim.piglin_pickup(&mob, stack) else {
+            let Some(action) = sim.pickup_action(&mob, stack) else {
                 continue;
             };
-            let count = if stack.id == NUGGET { stack.count } else { 1 };
+            let count = if mob.kind == Kind::Piglin && stack.id == NUGGET
+                || mob.kind != Kind::Piglin && action == Pickup::Equip(0)
+            {
+                stack.count
+            } else {
+                1
+            };
             let mut left = stack.clone();
             left.count -= count;
             let mut taken = stack.clone();
             taken.count = count;
             if !sim.clock.rules().mob_griefing
+                || item.pickup_delay() != 0
                 || !reach(&mob, &item)
                 || !ground.still_present(&item)
                 || !crate::menu::supported_with_registry(&taken, &sim.registry)
@@ -634,7 +719,8 @@ impl Pickups {
                 && let Some(actual) = Arc::make_mut(group)
                     .iter_mut()
                     .find(|m| m.id == id && m.uuid == uuid)
-                && sim.piglin_pickup(actual, &taken) == Some(action)
+                && sim.clock.rules().mob_griefing
+                && sim.pickup_action(actual, &taken) == Some(action)
                 && reach(actual, &item)
                 && ground.villager_take(&item, id, (left.count > 0).then_some(left))?
             {
@@ -721,6 +807,30 @@ fn piglin_ground_loved_items_pay_only_with_ingots_and_upgrade_gear() -> io::Resu
         accept(&mut other, Pickup::Equip(0), item("iron_sword"), 1);
         assert_eq!(pickup(&other, "diamond_sword"), Some(Pickup::Equip(0)));
         assert_eq!(pickup(&other, "diamond_chestplate"), Some(Pickup::Equip(4)));
+        Ok(())
+    })
+}
+
+#[test]
+fn general_pickup_requires_permission_and_equips_the_stack() -> io::Result<()> {
+    super::wool::with_farm_simulation(|sim| {
+        let mut mob = sim.spawn(Kind::Zombie, [8., 64., 8.], false)?;
+        let sword = Item::new("diamond_sword", 1)?;
+        let armor = Item::new("iron_chestplate", 1)?;
+        assert_eq!(sim.pickup_action(&mob, &sword), None);
+        mob.can_pick_up = true;
+        for (slot, stack) in [(0, sword), (4, armor)] {
+            let action = sim.pickup_action(&mob, &stack).unwrap();
+            assert_eq!(action, Pickup::Equip(slot));
+            accept(&mut mob, action, stack.clone(), 1);
+            assert_eq!(mob.equipped_item(slot).as_ref(), Some(&stack));
+        }
+        assert!(mob.persistent);
+        assert_eq!(sim.pickup_action(&mob, &Item::new("stick", 1)?), None);
+        let restored = Mob::load(2, &mob.save())?;
+        assert!(restored.can_pick_up);
+        assert_eq!(restored.equipped_item(0), mob.equipped_item(0));
+        assert_eq!(restored.equipped_item(4), mob.equipped_item(4));
         Ok(())
     })
 }

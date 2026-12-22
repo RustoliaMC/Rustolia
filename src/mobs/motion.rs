@@ -7,17 +7,92 @@ use crate::effects::Kind as Effect;
 use crate::fluids::{FluidKind, Fluids};
 use crate::physics::{EPSILON, move_with_step, sin_cos_degrees};
 use crate::protocol::invalid;
+use crate::region::ChunkPos;
 use crate::registry::{CollisionBox, RegistrySnapshot};
 use rustolia_entity_models::living_locomotion::{
     AIR_DRAG, EffectiveGravity, FluidBuoyancy, LAVA_DRAG, Motion, Travel, VERTICAL_DRAG,
     WATER_DRAG, Water, handle_on_climbable, travel_in_lava, travel_in_water,
 };
+use std::collections::HashMap;
 use std::io;
 
 const GRAVITY: f64 = 0.08;
 const STEP: f32 = 0.6;
 const DRAG: f32 = VERTICAL_DRAG as f32;
 type View<'a> = Blocks<'a, &'a dyn Fn(i32, i32, i32) -> Option<u32>>;
+
+pub(crate) fn cramming_candidate(mob: &Mob) -> bool {
+    mob.collidable && super::push::cramming_candidate(mob)
+}
+
+/// Exclude both sides of disabled pairs before the collision budget is
+/// allocated. Restore the original resident ordering, including on error.
+pub(crate) fn push_groups(
+    registry: &RegistrySnapshot,
+    groups: &mut HashMap<ChunkPos, Vec<Mob>>,
+    mode: crate::config::EntityCollisionMode,
+    no_spawner_collision: bool,
+    max_cramming: i32,
+    ticking: impl Fn(ChunkPos) -> bool,
+    contacts: impl Fn(ChunkPos, CollisionBox, usize) -> usize,
+    crammed: impl FnMut(&mut Mob, u32) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut excluded = Vec::new();
+    for (&key, group) in groups.iter_mut() {
+        for i in (0..group.len()).rev() {
+            if !group[i].collidable {
+                group[i].brain.collisions = 0;
+                excluded.push((key, i, group.swap_remove(i)));
+            }
+        }
+    }
+    let result = super::push::push_groups(
+        registry,
+        groups,
+        mode,
+        no_spawner_collision,
+        max_cramming,
+        ticking,
+        contacts,
+        crammed,
+    );
+    for (key, i, mob) in excluded.into_iter().rev() {
+        let group = groups.get_mut(&key).unwrap();
+        let end = group.len();
+        group.push(mob);
+        group.swap(i, end);
+    }
+    result
+}
+
+#[test]
+fn disabled_collision_excludes_both_directions_and_preserves_order() -> io::Result<()> {
+    let key = ChunkPos::new(0, 0);
+    let mut cow = Mob::new(1, Kind::Cow, Default::default(), false)?;
+    cow.collidable = false;
+    let mut other = Mob::new(2, Kind::Cow, Default::default(), false)?;
+    other.pose.pos[0] = 0.2;
+    let mut groups = HashMap::from([(key, vec![cow, other])]);
+    for enabled in [false, true] {
+        groups.get_mut(&key).unwrap()[0].collidable = enabled;
+        push_groups(
+            &crate::registry::terrain_registry(&[]),
+            &mut groups,
+            crate::config::EntityCollisionMode::Vanilla,
+            false,
+            0,
+            |_| true,
+            |_, _, _| 0,
+            |_, _| Ok(()),
+        )?;
+        for (index, mob) in groups[&key].iter().enumerate() {
+            assert_eq!(mob.id, index as i32 + 1);
+            assert_eq!(mob.pose.motion[0] != 0., enabled);
+            assert_eq!(mob.brain.collisions > 0, enabled);
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn body([width, height]: [f64; 2], [x, y, z]: [f64; 3]) -> CollisionBox {
     CollisionBox {

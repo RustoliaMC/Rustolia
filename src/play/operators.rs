@@ -179,8 +179,8 @@ impl Operators {
             .collect()
     }
 
-    /// A plugin edit targets an exact login. Never resolve a replaced
-    /// connection by display name or derive a verified UUID from text.
+    /// Positive IDs must still identify the exact login. OfflinePlayer uses
+    /// -1 and supplies an explicit UUID, even when no name is known.
     pub fn set_player(
         &self,
         players: &PlayerEntities,
@@ -188,24 +188,12 @@ impl Operators {
         uuid: Uuid,
         grant: bool,
     ) -> io::Result<bool> {
-        let name = if id > 0 {
-            players
+        let name = match id {
+            -1 => String::new(),
+            1.. => players
                 .operator_name(id, uuid)
-                .ok_or_else(|| invalid("operator login unavailable"))?
-        } else if !grant {
-            let Some(name) = self
-                .table
-                .read()
-                .unwrap()
-                .entries
-                .get(&uuid)
-                .map(|op| op.name.clone())
-            else {
-                return Ok(false);
-            };
-            name
-        } else {
-            return Err(invalid("operator grant requires a current login"));
+                .ok_or_else(|| invalid("operator login unavailable"))?,
+            _ => return Err(invalid("invalid operator login")),
         };
         self.update(&name, grant, true, Some(uuid))
             .map(|change| change.is_some())
@@ -323,6 +311,37 @@ impl LocalServer {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn offline_set_op_is_op_and_revoke_survive_reopen() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let players = PlayerEntities::empty();
+        let uuid = [0x23; 16];
+        let ops = Operators::load(dir.path(), 0)?;
+        assert!(ops.level(uuid).is_none());
+        assert!(ops.set_player(&players, -1, uuid, true)?);
+        assert!(!ops.set_player(&players, -1, uuid, true)?);
+        assert_eq!(ops.level(uuid), Some(0));
+        let ops = Operators::load(dir.path(), 4)?;
+        assert_eq!(ops.level(uuid), Some(0));
+        assert!(!ops.can_bypass_player_limit(uuid));
+        assert!(ops.set_player(&players, -1, uuid, false)?);
+        assert!(!ops.set_player(&players, -1, uuid, false)?);
+        assert!(Operators::load(dir.path(), 4)?.level(uuid).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_logins_cannot_fall_back_to_offline_grants() {
+        let ops = Operators::empty(4);
+        for id in [-2, 0, 42] {
+            assert!(
+                ops.set_player(&PlayerEntities::empty(), id, [3; 16], true)
+                    .is_err()
+            );
+        }
+        assert!(ops.profiles().is_empty());
+    }
 
     #[test]
     fn verified_grants_require_an_online_uuid_and_never_hash_the_display_name() {
