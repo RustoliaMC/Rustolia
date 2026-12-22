@@ -99,14 +99,8 @@ impl PlayerStore {
     pub(crate) fn open_java(mount: Arc<MountedJava>) -> io::Result<Self> {
         mount.check()?;
         let root = mount.primary_path().to_owned();
-        let legacy = root.join("playerdata");
-        let current = root.join("players/data");
-        let data = if !legacy.try_exists()? && current.try_exists()? {
-            check_directory(&root.join("players"))?;
-            current
-        } else {
-            legacy
-        };
+        directory(&root.join("players"))?;
+        let data = root.join("players/data");
         directory(&data)?;
         Ok(Self {
             root,
@@ -119,11 +113,9 @@ impl PlayerStore {
     pub(crate) fn flush_directory(&self) -> io::Result<()> {
         check_directory(&self.data)?;
         sync_directory(&self.data)?;
-        if self.data.ends_with("players/data") {
-            let players = self.root.join("players");
-            check_directory(&players)?;
-            sync_directory(&players)?;
-        }
+        let players = self.root.join("players");
+        check_directory(&players)?;
+        sync_directory(&players)?;
         Ok(())
     }
 
@@ -134,9 +126,7 @@ impl PlayerStore {
         } else {
             check_lab(&self.root)?;
         }
-        if self.data.ends_with("players/data") {
-            check_directory(&self.root.join("players"))?;
-        }
+        check_directory(&self.root.join("players"))?;
         check_directory(&self.data)?;
         let path = self.data.join(file_name(uuid));
         let backup = path.with_extension("dat_old");
@@ -151,6 +141,24 @@ impl PlayerStore {
             .lock()
             .map_err(|_| io::Error::other("player store poisoned"))?;
         let (path, backup) = self.paths(uuid)?;
+        if let Some(data) = Self::load_pair(&path, &backup, uuid)? {
+            return Ok(Some(data));
+        }
+        if self.java.is_none() {
+            return Ok(None);
+        }
+        let legacy = self.root.join("playerdata");
+        match check_directory(&legacy) {
+            Ok(()) => {
+                let path = legacy.join(file_name(uuid));
+                Self::load_pair(&path, &path.with_extension("dat_old"), uuid)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn load_pair(path: &Path, backup: &Path, uuid: [u8; 16]) -> io::Result<Option<PlayerData>> {
         match PlayerData::read(path, uuid) {
             Ok(data) => Ok(Some(data)),
             Err(error) if recoverable(&error) => match PlayerData::read(backup, uuid) {
@@ -216,12 +224,14 @@ impl PlayerStore {
         let parent = path.parent().expect("player data directory");
         // Validate both paths before rotating. In particular a foreign UUID
         // or incompatible version must never be replaced by a new login.
+        let primary = PlayerData::read(&path, data.uuid);
         let has_backup = match PlayerData::read(&backup, data.uuid) {
             Ok(_) => true,
             Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) if primary.is_ok() && recoverable(&e) => false,
             Err(e) => return Err(e),
         };
-        let previous = match PlayerData::read(&path, data.uuid) {
+        let previous = match primary {
             Ok(_) => Some(backup),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) if has_backup && recoverable(&e) => {
@@ -285,5 +295,85 @@ impl Temp {
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(path: &Path, data: &PlayerData) -> io::Result<()> {
+        fs::write(path, nbt::encode_gzip_save(data.as_nbt())?)
+    }
+
+    #[test]
+    fn java_current_profiles_precede_legacy_per_uuid() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let legacy = root.path().join("playerdata");
+        fs::create_dir(&legacy)?;
+        fs::create_dir_all(root.path().join("players/data"))?;
+
+        let shared = [1; 16];
+        let current = PlayerData::new_creative("Current", shared, Default::default())?;
+        let old = PlayerData::new_creative("Legacy", shared, Default::default())?;
+        let current_path = player_path(root.path(), shared);
+        let old_path = legacy.join(file_name(shared));
+        write(&current_path, &current)?;
+        write(&old_path, &old)?;
+        let store = PlayerStore::open_java(MountedJava::primary(root.path())?)?;
+        assert_eq!(store.load(shared)?.unwrap().as_nbt(), current.as_nbt());
+        fs::rename(&current_path, current_path.with_extension("dat_old"))?;
+        assert_eq!(store.load(shared)?.unwrap().as_nbt(), current.as_nbt());
+
+        let legacy_only = [2; 16];
+        let path = legacy.join(file_name(legacy_only));
+        let old = PlayerData::new_creative("Legacy", legacy_only, Default::default())?;
+        write(&path.with_extension("dat_old"), &old)?;
+        let mut migrated = store.load(legacy_only)?.unwrap();
+        assert_eq!(migrated.as_nbt(), old.as_nbt());
+        migrated.set_name("Migrated")?;
+        store.save(&migrated)?;
+        assert_eq!(
+            store.load(legacy_only)?.unwrap().as_nbt(),
+            migrated.as_nbt()
+        );
+        assert_eq!(
+            PlayerData::read(path.with_extension("dat_old"), legacy_only)?.as_nbt(),
+            old.as_nbt()
+        );
+
+        fs::write(current_path, [0x1f, 0x8b])?;
+        fs::remove_file(player_path(root.path(), shared).with_extension("dat_old"))?;
+        assert_eq!(
+            store.load(shared).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_backup_is_replaced_when_saving_a_healthy_profile() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join(MARKERS[1].0), MARKERS[1].1)?;
+        let uuid = [3; 16];
+        let mut previous = PlayerData::new_creative("Alex", uuid, Default::default())?;
+        previous.set_stack(0, Some(super::super::Item::new("stone", 1)?))?;
+        let backup = player_path(root.path(), uuid).with_extension("dat_old");
+        {
+            let store = PlayerStore::open_disposable(root.path())?;
+            store.save(&previous)?;
+            fs::write(&backup, [0x1f, 0x8b])?;
+            let mut session = store.load(uuid)?.unwrap();
+            session.set_stack(0, Some(super::super::Item::new("stone", 2)?))?;
+            store.save(&session)?;
+        }
+
+        let store = PlayerStore::open_disposable(root.path())?;
+        assert_eq!(
+            store.load(uuid)?.unwrap().hotbar[0].as_ref().unwrap().count,
+            2
+        );
+        assert_eq!(PlayerData::read(backup, uuid)?.as_nbt(), previous.as_nbt());
+        Ok(())
     }
 }

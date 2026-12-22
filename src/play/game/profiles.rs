@@ -194,16 +194,18 @@ impl Player {
         // at the last confirmed pose.
         let head = self.sleeping_pos();
         let pose = if head.is_some() { self.pose } else { confirmed };
-        self.write_profile(data, pose, self.confirmed_dimension)?;
-        for (i, slot) in self.settled_inventory(registry)?.into_iter().enumerate() {
-            data.set_stack(i, slot)?;
-        }
-        store.save(data)?;
+        let profile = (|| {
+            self.write_profile(data, pose, self.confirmed_dimension)?;
+            for (i, slot) in self.settled_inventory(registry)?.into_iter().enumerate() {
+                data.set_stack(i, slot)?;
+            }
+            store.save(data)
+        })();
         self.stats.save(store, data.uuid);
         if let Some(progress) = &self.advancements {
             progress.save(store, data.uuid);
         }
-        Ok(())
+        profile
     }
 
     fn write_profile(
@@ -497,8 +499,8 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
         .map_err(io::Error::other)?;
     write_new_chunks(&region, key.into(), &[chunk], Compression::Deflate, 0)?;
 
-    let player_dir = world_path.join("playerdata");
-    std::fs::create_dir(&player_dir)?;
+    let player_dir = world_path.join("players/data");
+    std::fs::create_dir_all(&player_dir)?;
     let profile = Profile {
         name: "Traveler".into(),
         id: [5; 16],
@@ -518,7 +520,8 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
         0,
         Some(crate::player_data::Item::new("minecraft:stone", 3)?),
     )?;
-    std::fs::write(&file, crate::nbt::encode_gzip_save(saved.as_nbt())?)?;
+    let original_profile = crate::nbt::encode_gzip_save(saved.as_nbt())?;
+    std::fs::write(&file, &original_profile)?;
     let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
         crate::registry::VANILLA_SNAPSHOT,
     ))?);
@@ -594,7 +597,10 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
         assert!(!SessionLock::is_locked(&world_path)?);
     }
     assert_eq!(std::fs::read(level)?, original_level);
-    assert!(file.with_extension("dat_old").is_file());
+    assert_eq!(
+        std::fs::read(file.with_extension("dat_old"))?,
+        original_profile
+    );
     assert!(!world_path.join("rustolia.copy").exists());
 
     let mut newer = metadata.into_nbt();

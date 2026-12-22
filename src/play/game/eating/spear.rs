@@ -158,20 +158,21 @@ impl Player {
                 .world
                 .mob_snapshot(session.view.center)
                 .iter()
-                .flat_map(|g| g.iter())
-                .find(|m| m.id == ride.vehicle_id())
+                .flat_map(|group| group.iter())
+                .find(|mob| mob.id == ride.vehicle_id())
         {
             movement = mount.pose.motion;
         }
         let mut eye = self.pose.pos;
         eye[1] += self.geometry().eye();
         let slot = self.hand_slot(charge.hand);
-        for mob in self.stab_targets(session) {
-            if !charge.available(mob.id) {
+        for target in self.stab_targets(session) {
+            if !charge.available(target.id) {
                 continue;
             }
+            charge.record_hit(target.id);
             let Some((damage, push, dismount)) =
-                charge.impact(project(movement), project(mob.motion))
+                charge.impact(project(movement), project(target.motion))
             else {
                 continue;
             };
@@ -180,7 +181,7 @@ impl Player {
             };
             let limit = crate::menu::metadata(session.registry, item)?.max_damage;
             let hit = world::Hit {
-                entity: mob.id,
+                entity: target.id,
                 player: session.slot.id,
                 uuid: session.slot.profile_id,
                 eye,
@@ -200,22 +201,12 @@ impl Player {
                 cooled: 1.,
                 disable_shield: false,
             };
-            let Some((outcome, kills)) = session.world.hit_mob_with_weapon(
-                &session.view,
-                hit,
-                "minecraft:spear",
-                item.enchantment("breach"),
-                item.enchantment("fire_aspect"),
-            )?
-            else {
+            let item = item.clone();
+            let Some(outcome) = self.charged_spear_hit(session, &target, hit, &item)? else {
                 continue;
             };
-            charge.record_hit(mob.id);
             if !outcome.hurt {
                 continue;
-            }
-            for _ in 0..kills {
-                session.time.score_mob_kill(&session.slot.name);
             }
             let sound = if charge.id == "minecraft:wooden_spear" {
                 "minecraft:item.spear_wood.hit"
@@ -232,7 +223,7 @@ impl Player {
                     None,
                 );
             }
-            if dismount && let Some(rider) = mob.rider {
+            if dismount && let Some(rider) = target.rider {
                 session.world.command_ride_mob(rider, None)?;
             }
             self.wear_equipment(session, slot, 1, limit)?;
@@ -247,6 +238,136 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spear_jab_and_charge_offer_damage_to_an_eligible_player() -> io::Result<()> {
+        mining::tests::with_event_session(PlaySettings::default(), |player, session, _| {
+            use crate::gamerules::{Rule, Value};
+
+            player.abilities = PlayerAbilities::new(GameMode::Survival);
+            player.pose = Pose {
+                pos: [40.5, 65., 40.5],
+                grounded: true,
+                ..Default::default()
+            };
+            session.refresh(player)?;
+            session.slot.set_mob_active(true);
+            let victim = session
+                .slot
+                .roster
+                .reserve(
+                    session.world,
+                    &Profile {
+                        name: "Target".into(),
+                        id: [8; 16],
+                        properties: Vec::new(),
+                    },
+                )?
+                .unwrap();
+            let target_id = victim.id;
+            let pose = Pose {
+                pos: [40.5, 65., 43.5],
+                ..player.pose
+            };
+            let stage = |victim: &Slot, mode| -> io::Result<()> {
+                victim.stage(pose, Default::default(), mode, Default::default());
+                let (send, receive) = std::sync::mpsc::channel();
+                assert!(victim.entity_handle().execute(
+                    2,
+                    move |_| {
+                        let _ = send.send(());
+                    },
+                    None
+                ));
+                receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)
+            };
+            stage(&victim, GameMode::Spectator)?;
+            victim.set_mob_active(true);
+            assert!(player.stab_targets(session).is_empty());
+            stage(&victim, GameMode::Survival)?;
+            assert_eq!(
+                player
+                    .stab_targets(session)
+                    .iter()
+                    .map(|hit| hit.id)
+                    .collect::<Vec<_>>(),
+                [target_id]
+            );
+
+            let wall = [40, 66, 42];
+            assert!(session.world.set_block(
+                &session.view,
+                wall,
+                BlockState::new("minecraft:stone")
+            )?);
+            assert!(player.stab_targets(session).is_empty());
+            assert!(session.world.set_block(
+                &session.view,
+                wall,
+                BlockState::new("minecraft:air")
+            )?);
+
+            let mut item = Item::new("minecraft:netherite_spear", 1)?;
+            item.remove_use_component("!minecraft:minimum_attack_charge", true);
+            player.inventory[0] = Some(item.clone());
+            let ready_charge = || {
+                let mut charge = Charge::start(Hand::Main, &item).unwrap();
+                charge.charge_ticks = charge.delay - 1;
+                charge
+            };
+            player.attack.moved([0.; 3], [0., 0., 1.]);
+            let pvp = |session: &Session<'_>, enabled| {
+                session.level_time.edit_rules(
+                    session.world,
+                    session.slot.id,
+                    vec![(Rule::Pvp, Value::Bool(enabled))],
+                    false,
+                )
+            };
+            pvp(session, false)?;
+            player.stab_swing(session)?;
+            player.tick_spear(session, &mut ready_charge())?;
+            assert!(victim.incoming_hits.try_recv().is_err());
+            pvp(session, true)?;
+
+            let world = session.world;
+            std::thread::scope(|scope| -> io::Result<()> {
+                let receiver = scope.spawn(move || {
+                    for _ in 0..2 {
+                        let request = victim
+                            .incoming_hits
+                            .recv_timeout(Duration::from_secs(3))
+                            .unwrap();
+                        assert_eq!(request.hit.entity, target_id);
+                        assert!(request.hit.damage > 0.);
+                        assert_eq!(
+                            attack::weapon::received(world, &request).damage_type(),
+                            "spear"
+                        );
+                        assert!(request.valid(&victim));
+                        request.finish(Some(world::HitOutcome {
+                            hurt: true,
+                            lost: 1.,
+                            center: pose.pos,
+                            bounds: crate::play::roster::Metadata::default()
+                                .geometry()
+                                .body(pose.pos),
+                            keep_charge: false,
+                            grounded: true,
+                        }));
+                    }
+                });
+                player.stab_swing(session)?;
+                let mut charge = ready_charge();
+                player.tick_spear(session, &mut charge)?;
+                assert!(!charge.available(target_id));
+                receiver.join().unwrap();
+                Ok(())
+            })
+        })
+    }
 
     #[test]
     fn tier_windows_and_relative_speed() {

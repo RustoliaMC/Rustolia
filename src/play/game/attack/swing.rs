@@ -1,18 +1,24 @@
 use super::*;
 use crate::commands::view::Swing;
+use crate::registry::CollisionBox;
 
 // Spear AttackRange: minimum and maximum reach, hitbox margin.
 const STAB_MIN_REACH: f64 = 2.;
 const STAB_MAX_REACH: f64 = 4.5;
 const STAB_MARGIN: f64 = 0.125;
 
-/// Distance along the ray at which it enters the inflated box, zero when
+/// Distance along the ray at which it enters the box, zero when
 /// the origin is already inside. None when the ray misses it.
-fn ray_entry(origin: [f64; 3], direction: [f64; 3], min: [f64; 3], max: [f64; 3]) -> Option<f64> {
+fn ray_entry(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    body: CollisionBox,
+    margin: f64,
+) -> Option<f64> {
     let (mut near, mut far) = (0f64, f64::INFINITY);
     for axis in 0..3 {
-        let low = min[axis] - STAB_MARGIN;
-        let high = max[axis] + STAB_MARGIN;
+        let low = body.min[axis] - margin;
+        let high = body.max[axis] + margin;
         if direction[axis].abs() < 1.0e-9 {
             if origin[axis] < low || origin[axis] > high {
                 return None;
@@ -35,7 +41,59 @@ fn ray_entry(origin: [f64; 3], direction: [f64; 3], min: [f64; 3], max: [f64; 3]
 pub(in crate::play::game) struct SpearTarget {
     pub id: i32,
     pub motion: [f64; 3],
+    kind: SpearTargetKind,
     pub rider: Option<crate::commands::data::Candidate>,
+}
+
+enum SpearTargetKind {
+    Mob,
+    Player,
+    Interaction,
+}
+
+fn piercing_target(attacker: i32, attacker_root: i32, target: i32, target_root: i32) -> bool {
+    attacker != target && attacker_root != target_root
+}
+
+fn interaction_body(display: &world::Display) -> Option<CollisionBox> {
+    // Interaction's synchronized data carries its exact width and height.
+    let mut data = display.metadata.as_ref();
+    let (mut width, mut height) = (1., 1.);
+    while let [index, rest @ ..] = data {
+        data = rest;
+        if *index == 255 {
+            break;
+        }
+        match varint(&mut data, 5).ok()? {
+            0 | 8 => data = data.get(1..)?,
+            1 => {
+                varint(&mut data, 5).ok()?;
+            }
+            3 => {
+                let value = f64::from(f32::from_be_bytes(read(&mut data).ok()?));
+                match index {
+                    8 => width = value,
+                    9 => height = value,
+                    _ => {}
+                }
+            }
+            6 => {
+                if read::<1>(&mut data).ok()? == [1] {
+                    let (_, consumed) =
+                        crate::nbt::read_network_prefix(data, crate::nbt::Limits::uncompressed())
+                            .ok()?;
+                    data = data.get(consumed..)?;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let [x, y, z] = display.pose.pos;
+    let radius = width / 2.;
+    Some(CollisionBox {
+        min: [x - radius, y, z - radius],
+        max: [x + radius, y + height, z + radius],
+    })
 }
 
 impl Player {
@@ -145,11 +203,11 @@ impl Player {
             let targets = self.stab_targets(session);
             self.swing_animation(session, self.held_swing(false), true, true)?;
             // PiercingWeapon.attack hits every entity along the look ray.
-            for mob in targets {
+            for target in targets {
                 if self.dead() || self.waiting || self.selected_spear().is_none() {
                     break;
                 }
-                self.strike(session, mob.id, true)?;
+                self.strike(session, target.id, true)?;
             }
             if !self.dead() && !self.waiting && self.selected_spear().is_some() {
                 self.spear_lunge(session, lunge)?;
@@ -164,70 +222,235 @@ impl Player {
             .filter(|item| item.id.ends_with("_spear"))
     }
 
-    /// Living mobs whose margin-inflated bodies the look ray enters inside
-    /// the spear's reach window, nearest first.
+    /// Jab and charge share the same look ray and target eligibility.
     pub(in crate::play::game) fn stab_targets(&self, session: &Session<'_>) -> Vec<SpearTarget> {
         let mut eye = self.pose.pos;
         eye[1] += self.geometry().eye();
         let direction = crate::targeting::view_vector(self.pose.rotation);
+        let from = std::array::from_fn(|i| eye[i] + direction[i] * STAB_MIN_REACH);
         let reach = if self.abilities.mode == GameMode::Creative {
             6.5
         } else {
             STAB_MAX_REACH
         };
         let groups = session.world.mob_snapshot(session.view.center);
-        let mut found: Vec<_> = groups
+        let mobs: std::collections::HashMap<_, _> = groups
             .iter()
             .flat_map(|group| group.iter())
-            .filter(|mob| mob.health > 0.)
-            .filter_map(|mob| {
-                let body = mob.body(mob.pose.pos);
-                let distance = ray_entry(eye, direction, body.min, body.max)?;
-                if !(STAB_MIN_REACH..=reach).contains(&distance)
-                    || self
-                        .ride
-                        .as_ref()
-                        .is_some_and(|ride| ride.vehicle_id() == mob.id)
-                {
-                    return None;
-                }
-                let end = std::array::from_fn(|i| eye[i] + direction[i] * distance);
-                if crate::targeting::clear_path(session.registry, eye, end, |p| {
-                    session.registry.block_id(&session.view.block(p)?)
-                }) != Some(true)
-                {
-                    return None;
-                }
-                let mut rider = None;
-                if mob.brain.mob_mount.is_some() || mob.brain.cart.is_some() {
-                    crate::commands::data::Selector::Uuid(mob.uuid).consider(
-                        &mut rider,
-                        eye,
-                        mob.pose.pos,
-                        mob.id,
-                        mob.uuid,
-                        mob.kind.id(),
-                        None,
-                    );
-                }
-                // Jockeys have zero independent velocity during rideTick.
-                let motion = mob
-                    .brain
-                    .mob_mount
-                    .and_then(|id| groups.iter().flat_map(|g| g.iter()).find(|m| m.id == id))
-                    .map_or(mob.pose.motion, |mount| mount.pose.motion);
-                Some((
-                    distance,
-                    SpearTarget {
-                        id: mob.id,
-                        motion,
-                        rider,
-                    },
-                ))
-            })
+            .map(|mob| (mob.id, mob))
             .collect();
+        let boats = session.world.boat_snapshot(session.view.center);
+        let mob_vehicle = |id| {
+            let brain = &mobs.get(&id)?.brain;
+            brain.mob_mount.or(brain.cart)
+        };
+        let root = |mut id| {
+            // The owner rejects riding cycles. Bound the walk in case a
+            // snapshot spans two revisions of the passenger graph.
+            for _ in 0..32 {
+                let Some(parent) = mob_vehicle(id) else { break };
+                id = parent;
+            }
+            id
+        };
+        let attacker = session.slot.id;
+        let attacker_root = root(
+            self.ride
+                .as_ref()
+                .map_or(attacker, |ride| ride.vehicle_id()),
+        );
+        let block = |p| session.registry.block_id(&session.view.block(p)?);
+        let clear = |start, end| {
+            crate::targeting::clear_path(session.registry, start, end, block) == Some(true)
+        };
+        if !clear(eye, from) {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        let mut consider = |body: CollisionBox, target| {
+            let in_range = |margin| {
+                ray_entry(from, direction, body, margin)
+                    .filter(|&distance| distance <= reach - STAB_MIN_REACH)
+            };
+            if let Some(distance) = in_range(0.)
+                && clear(
+                    from,
+                    std::array::from_fn(|i| from[i] + direction[i] * distance),
+                )
+            {
+                found.push((distance, target));
+                return;
+            }
+            if let Some(distance) = in_range(STAB_MARGIN) {
+                let fringe = std::array::from_fn(|i| from[i] + direction[i] * distance);
+                let towards = std::array::from_fn(|i| (body.min[i] + body.max[i]) / 2. - fringe[i]);
+                // Canvas projects a margin-only hit onto the actual body.
+                if let Some(clipped) = ray_entry(fringe, towards, body, 0.) {
+                    let surface = std::array::from_fn(|i| fringe[i] + towards[i] * clipped);
+                    if clear(from, fringe) && clear(fringe, surface) {
+                        let distance = (0..3)
+                            .map(|i| (surface[i] - from[i]).powi(2))
+                            .sum::<f64>()
+                            .sqrt();
+                        found.push((distance, target));
+                    }
+                }
+            }
+        };
+        for mob in groups.iter().flat_map(|group| group.iter()) {
+            let target_root = root(mob.id);
+            if mob.health <= 0.
+                || mob.invulnerable
+                || !piercing_target(attacker, attacker_root, mob.id, target_root)
+            {
+                continue;
+            }
+            let mut rider = None;
+            if target_root != mob.id {
+                crate::commands::data::Selector::Uuid(mob.uuid).consider(
+                    &mut rider,
+                    eye,
+                    mob.pose.pos,
+                    mob.id,
+                    mob.uuid,
+                    mob.kind.id(),
+                    None,
+                );
+            }
+            let motion = mobs
+                .get(&target_root)
+                .map(|mount| mount.pose.motion)
+                .or_else(|| {
+                    boats
+                        .iter()
+                        .find(|b| b.id == target_root)
+                        .map(|mount| mount.pose.motion)
+                })
+                .unwrap_or(mob.pose.motion);
+            consider(
+                mob.body(mob.pose.pos),
+                SpearTarget {
+                    id: mob.id,
+                    motion,
+                    kind: SpearTargetKind::Mob,
+                    rider,
+                },
+            );
+        }
+        let teams = session.time.teams();
+        let team = teams.by_member(&session.slot.name);
+        let bounds = CollisionBox {
+            min: std::array::from_fn(|i| eye[i].min(eye[i] + direction[i] * reach) - STAB_MARGIN),
+            max: std::array::from_fn(|i| eye[i].max(eye[i] + direction[i] * reach) + STAB_MARGIN),
+        };
+        if session.level_time.rules().pvp {
+            let peers = session.slot.others();
+            let world = Arc::downgrade(&session.world.live);
+            for id in session.slot.spin_contacts(bounds) {
+                let Some(peer) = peers.get(&id) else { continue };
+                let Some((pose, _)) = peer.pose else { continue };
+                if !std::sync::Weak::ptr_eq(&peer.live, &world)
+                    || !life::players::allowed_by_team(
+                        true,
+                        team.map(|t| t.friendly_fire),
+                        team.is_some_and(|t| t.players.contains(&peer.profile.name)),
+                    )
+                {
+                    continue;
+                }
+                let mut vehicle = None;
+                if peer.metadata.riding {
+                    vehicle = boats
+                        .iter()
+                        .find(|boat| boat.passengers().contains(&id))
+                        .map(|b| b.id)
+                        .or_else(|| {
+                            mobs.values()
+                                .find(|mob| {
+                                    mob.brain
+                                        .rider
+                                        .upgrade()
+                                        .is_some_and(|seat| seat.player == id)
+                                })
+                                .map(|mob| mob.id)
+                        });
+                }
+                if !piercing_target(attacker, attacker_root, id, root(vehicle.unwrap_or(id))) {
+                    continue;
+                }
+                consider(
+                    peer.metadata.geometry().body(pose.pos),
+                    SpearTarget {
+                        id,
+                        motion: peer.metadata.movement.map(f64::from_bits),
+                        kind: SpearTargetKind::Player,
+                        rider: None,
+                    },
+                );
+            }
+        }
+        for display in session.world.displays(session.view.center.into()) {
+            if display.kind.id() == "minecraft:interaction"
+                && display.id != attacker
+                && let Some(body) = interaction_body(&display)
+            {
+                consider(
+                    body,
+                    SpearTarget {
+                        id: display.id,
+                        motion: display.pose.motion,
+                        kind: SpearTargetKind::Interaction,
+                        rider: None,
+                    },
+                );
+            }
+        }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
         found.into_iter().map(|(_, target)| target).collect()
+    }
+
+    pub(in crate::play::game) fn charged_spear_hit(
+        &mut self,
+        session: &mut Session<'_>,
+        target: &SpearTarget,
+        hit: world::Hit,
+        item: &Item,
+    ) -> io::Result<Option<world::HitOutcome>> {
+        match target.kind {
+            SpearTargetKind::Player => {
+                let weapon = Weapon {
+                    cause: Some("spear"),
+                    breach: item.enchantment("breach"),
+                    fire_aspect: item.enchantment("fire_aspect"),
+                    name: weapon::custom_name(item),
+                };
+                self.attack_peer(session, hit, weapon)
+            }
+            SpearTargetKind::Interaction => {
+                session.world.click_interaction(
+                    target.id,
+                    session.slot.profile_id,
+                    true,
+                    session.level_time.game_time(),
+                );
+                Ok(None)
+            }
+            SpearTargetKind::Mob => Ok(session
+                .world
+                .hit_mob_with_weapon(
+                    &session.view,
+                    hit,
+                    "minecraft:spear",
+                    item.enchantment("breach"),
+                    item.enchantment("fire_aspect"),
+                )?
+                .map(|(outcome, kills)| {
+                    for _ in 0..kills {
+                        session.time.score_mob_kill(&session.slot.name);
+                    }
+                    outcome
+                })),
+        }
     }
 
     pub(in crate::play::game) fn swing_animation(
@@ -358,4 +581,18 @@ fn gameplay_arm_swing_veto_precedes_animation_and_charge() -> io::Result<()> {
         assert!(player.attack.last_swing.is_some() && player.attack.since.is_some());
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod spear_target_tests {
+    use super::*;
+
+    #[test]
+    fn spear_excludes_self_root_vehicle_and_other_passengers() {
+        assert!(!piercing_target(1, 1, 1, 1));
+        assert!(!piercing_target(1, 4, 4, 4));
+        assert!(!piercing_target(1, 4, 2, 4));
+        assert!(piercing_target(1, 4, 2, 5));
+        assert!(piercing_target(1, 1, 2, 2));
+    }
 }

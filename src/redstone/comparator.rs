@@ -65,10 +65,14 @@ fn source(state: &BlockState) -> Option<Source> {
         "minecraft:respawn_anchor" => 15 * level("charges") / 4,
         crate::chunk::LECTERN if prop(state, "has_book") != "true" => 0,
         name if crate::chunk::ChestPair::named_variant(name) => return Some(Source::Inventory),
+        name if Item::shulker_box_id(name) => return Some(Source::Inventory),
         "minecraft:chest"
         | "minecraft:barrel"
         | "minecraft:dispenser"
         | "minecraft:dropper"
+        | "minecraft:command_block"
+        | "minecraft:repeating_command_block"
+        | "minecraft:chain_command_block"
         | crate::chunk::CRAFTER
         | crate::chunk::LECTERN
         | crate::chunk::SHELF
@@ -189,3 +193,106 @@ pub(crate) fn fullness(registry: &RegistrySnapshot, slots: &[Option<Item>]) -> O
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod analog_source_tests {
+    use super::*;
+    use crate::chunk_wire::ChunkIds;
+
+    fn check_readout(registry: &RegistrySnapshot, name: &str, analog_value: u8, expected: u8) {
+        let pos = [0, 64, 0];
+        let comparator = placement::comparator(0.);
+        let comparator = registry.block_id(&comparator).unwrap();
+        let state = registry.block_state(comparator).unwrap();
+        let rear = offset(pos, direction(state));
+        let source_id = registry.default_block_state(name).unwrap();
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let signals = Signals {
+            registry,
+            read: &|p| {
+                Some(if p == rear {
+                    source_id
+                } else if p == pos {
+                    comparator
+                } else {
+                    air
+                })
+            },
+            analog: &|p| match p {
+                p if p == rear => Some(analog_value),
+                p if p == pos => Some(0),
+                _ => None,
+            },
+            disabled: false,
+        };
+        assert!(
+            has_analog(registry.block_state(source_id).unwrap()),
+            "{name}"
+        );
+        assert_eq!(calculate(&signals, pos, state), Some(expected), "{name}");
+        let result = signals.propagate(
+            &[crate::redstone::chain::Action::Tick(pos)],
+            1_000,
+            &mut |_, _, _, new| i32::from(new),
+        );
+        assert_eq!(
+            result.outputs.get(&pos).copied().unwrap_or(0),
+            expected,
+            "{name}"
+        );
+    }
+
+    #[test]
+    fn comparator_reads_each_shulker_box_variant() -> std::io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let names = [
+            "shulker_box",
+            "white_shulker_box",
+            "orange_shulker_box",
+            "magenta_shulker_box",
+            "light_blue_shulker_box",
+            "yellow_shulker_box",
+            "lime_shulker_box",
+            "pink_shulker_box",
+            "gray_shulker_box",
+            "light_gray_shulker_box",
+            "cyan_shulker_box",
+            "purple_shulker_box",
+            "blue_shulker_box",
+            "brown_shulker_box",
+            "green_shulker_box",
+            "red_shulker_box",
+            "black_shulker_box",
+        ];
+        let stack = Some(Item::new("stone", 64)?);
+        for name in names {
+            let mut slots = vec![None; 27];
+            for (filled, expected) in [(0, 0), (14, 8), (27, 15)] {
+                slots[..filled].fill(stack.clone());
+                check_readout(
+                    &registry,
+                    &format!("minecraft:{name}"),
+                    fullness(&registry, &slots).unwrap(),
+                    expected,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn comparator_reads_each_command_block_variant() -> std::io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        for name in [
+            "command_block",
+            "repeating_command_block",
+            "chain_command_block",
+        ] {
+            // Values supplied by the block-entity reader after clamping SuccessCount.
+            for signal in [0, 1, 15] {
+                check_readout(&registry, &format!("minecraft:{name}"), signal, signal);
+            }
+        }
+        Ok(())
+    }
+}
