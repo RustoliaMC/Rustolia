@@ -56,7 +56,21 @@ struct PaperGlobal {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct PaperProxies {
+    #[serde(rename = "bungee-cord")]
+    bungee_cord: PaperBungeeCord,
     velocity: PaperVelocity,
+}
+
+#[derive(Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct PaperBungeeCord {
+    online_mode: bool,
+}
+
+impl Default for PaperBungeeCord {
+    fn default() -> Self {
+        Self { online_mode: true }
+    }
 }
 
 #[derive(Deserialize)]
@@ -140,6 +154,27 @@ impl ProxyForwarding {
         } else {
             Self::None
         })
+    }
+
+    pub(crate) fn online_mode(&self, server_root: &Path) -> io::Result<bool> {
+        if matches!(
+            self,
+            Self::Velocity {
+                online_mode: true,
+                ..
+            }
+        ) {
+            return Ok(true);
+        }
+        let legacy_enabled = matches!(self, Self::BungeeCord)
+            || read_yaml::<SpigotConfig>(&server_root.join("spigot.yml"))?
+                .settings
+                .bungeecord;
+        Ok(legacy_enabled
+            && read_yaml::<PaperGlobal>(&server_root.join("config/paper-global.yml"))?
+                .proxies
+                .bungee_cord
+                .online_mode)
     }
 
     /// Resolve forwarding after Login Hello and before compression or Login Success.
@@ -711,6 +746,38 @@ mod tests {
             "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn effective_proxy_online_mode_uses_enabled_velocity_or_bungee_setting() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let properties = crate::properties::ServerProperties::from_bytes(b"online-mode=false\n")?;
+        let config = crate::config::CanvasConfig::default();
+        for (legacy_enabled, bungee_online, velocity_enabled, velocity_online, expected) in [
+            (false, true, false, true, false),
+            (true, true, false, false, true),
+            (true, false, false, false, false),
+            (false, false, true, true, true),
+            (true, false, true, false, false),
+            (true, true, true, false, true),
+        ] {
+            std::fs::write(
+                root.join("spigot.yml"),
+                format!("settings: {{ bungeecord: {legacy_enabled} }}\n"),
+            )?;
+            write_paper_config(
+                root,
+                &format!(
+                    "proxies:\n  bungee-cord: {{ online-mode: {bungee_online} }}\n  velocity: {{ enabled: {velocity_enabled}, online-mode: {velocity_online}, secret: fixture }}\n"
+                ),
+            );
+            let settings = crate::play::PlaySettings::from_config_at(&properties, &config, root)?;
+            assert_eq!(settings.effective_online_mode, expected);
+            assert!(settings.verifier.is_none());
+            assert!(settings.profile_key_verifier.is_some());
+        }
+        Ok(())
     }
 
     #[test]

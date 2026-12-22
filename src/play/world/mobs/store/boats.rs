@@ -326,6 +326,7 @@ pub(super) fn read(
 }
 
 impl super::super::World {
+    #[cfg(test)]
     pub(in crate::play) fn edit_command_cart(
         &self,
         view: &super::super::View,

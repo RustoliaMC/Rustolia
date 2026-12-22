@@ -307,6 +307,10 @@ impl Item {
         &self.components
     }
 
+    pub(crate) fn insert_patch_component(&mut self, key: &str, value: Tag) {
+        self.components.insert(key, value);
+    }
+
     const DEBUG_STICK_STATE: &str = "minecraft:debug_stick_state";
 
     pub(crate) fn debug_stick_property(&self, block: &str) -> Option<String> {
@@ -363,6 +367,7 @@ impl Item {
     pub(crate) fn durability(&self, default: u32) -> u32 {
         match self.components.get(Self::MAX_DAMAGE) {
             Some(Tag::Int(n)) if *n > 0 => *n as u32,
+            _ if self.components.get("!minecraft:max_damage").is_some() => 0,
             _ => default,
         }
     }
@@ -401,6 +406,7 @@ impl Item {
 
     pub(crate) fn stack_size(&self, default: u8) -> Option<u8> {
         match self.components.get(Self::MAX_STACK_SIZE) {
+            None if self.components.get("!minecraft:max_stack_size").is_some() => Some(1),
             None => Some(default),
             Some(Tag::Int(size)) if (1..=99).contains(size) => Some(*size as u8),
             _ => None,
@@ -413,6 +419,9 @@ impl Item {
     pub(crate) fn metadata(&self, registry: &RegistrySnapshot) -> Option<ItemMetadata> {
         let id = registry.id("minecraft:item", &self.id)?;
         let mut meta = *registry.item_metadata(id)?;
+        if self.components.get("!minecraft:max_damage").is_some() {
+            meta.max_damage = 0;
+        }
         if self.components.get(Self::MAX_DAMAGE).is_some() {
             // On a non-tool, explicit DAMAGE (even zero) is what opts
             // the item into durability. Don't infer a hidden component.
@@ -425,6 +434,7 @@ impl Item {
             }
         }
         if self.components.get(Self::MAX_STACK_SIZE).is_some()
+            || self.components.get("!minecraft:max_stack_size").is_some()
             || self.components.get(Self::MAX_DAMAGE).is_some()
         {
             meta.max_stack_size = self.stack_size(meta.max_stack_size)?;

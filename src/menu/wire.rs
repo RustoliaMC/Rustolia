@@ -3,10 +3,11 @@ use super::{Changes, ContainerInput, Inventory, Menu, metadata};
 use crate::books::{
     MAX_GENERATION, PageBudget, PageComponent, RichWritten, TITLE_MAX_LENGTH, Text, WRITTEN_CONTENT,
 };
+use crate::components::ComponentValueCodec;
 use crate::item_components_crafting::{
     Identifier,
-    component::{GlobalPos, LodestoneTracker},
-    wire::{Reader as ComponentReader, StreamCodec},
+    component::{GlobalPos, ItemAttributeModifiers, LodestoneTracker, TooltipDisplay},
+    wire::{Reader as ComponentReader, StreamCodec, Writer as ComponentWriter},
 };
 use crate::nbt::{self, Compound, Tag};
 use crate::player_data::Item;
@@ -523,12 +524,17 @@ const MODEL_DATA: &str = "minecraft:custom_model_data";
 const GLINT: &str = "minecraft:enchantment_glint_override";
 const PLUGIN_STACK_LIMIT: usize = 256 * 1024;
 
+const ITEM_MODEL: &str = "minecraft:item_model";
+const ATTRIBUTE_MODIFIERS: &str = "minecraft:attribute_modifiers";
+const TOOLTIP_STYLE: &str = "minecraft:tooltip_style";
+const UNIT_COMPONENTS: &[&str] = &[
+    "minecraft:glider",
+    "minecraft:waxed",
+    "minecraft:creative_slot_lock",
+];
+
 fn plugin_field(key: &str) -> bool {
-    matches!(key, CUSTOM_DATA | MODEL_DATA | GLINT | Item::PATROL_NAME)
-        || extended_field(key)
-        || key.strip_prefix('!').is_some_and(|name| {
-            name != Item::INSTRUMENT && crate::consumption::custom::removal::key(name).is_none()
-        })
+    matches!(key, CUSTOM_DATA | MODEL_DATA | GLINT | Item::PATROL_NAME) || extended_field(key)
 }
 
 fn extended_field(key: &str) -> bool {
@@ -540,6 +546,7 @@ pub fn read_patch(data: &[u8], registry: &RegistrySnapshot, item: &mut Item) -> 
     read_delimited_patch(data, registry, item, extended_field)
 }
 
+#[cfg(test)]
 fn with_components(item: &Item, components: Compound) -> io::Result<Item> {
     let fields = [
         ("id", Tag::String(item.id.as_str().into())),
@@ -569,8 +576,9 @@ fn read_delimited_patch(
     item: &mut Item,
     extra: fn(&str) -> bool,
 ) -> io::Result<bool> {
-    let added = bounded(&mut data, 256)?;
-    let removed = bounded(&mut data, 256)?;
+    let types = registry.entries(COMPONENTS).map_or(0, <[String]>::len) as u32;
+    let added = bounded(&mut data, types)?;
+    let removed = bounded(&mut data, types - added)?;
     let mut seen = BTreeSet::new();
     let mut base_added = Vec::new();
     let mut base_removed = Vec::new();
@@ -597,13 +605,8 @@ fn read_delimited_patch(
                 base_added.extend_from_slice(&tail[..tail.len() - data.len()]);
             }
         } else {
-            let key = format!("!{name}");
-            if extra(&key) {
-                fields.insert(key.as_str(), Tag::Compound(Compound::new()));
-            } else {
-                base_removals += 1;
-                base_removed.extend_from_slice(&tail[..tail.len() - data.len()]);
-            }
+            base_removals += 1;
+            base_removed.extend_from_slice(&tail[..tail.len() - data.len()]);
         }
     }
     finish(data)?;
@@ -617,11 +620,10 @@ fn read_delimited_patch(
         return Ok(false);
     }
     if !fields.is_empty() {
-        for (key, value) in proposal.components().iter() {
-            fields.insert(key.clone(), value.clone());
+        for (key, value) in fields.iter() {
+            proposal.insert_patch_component(&key.to_string_lossy(), value.clone());
         }
-        proposal = with_components(&proposal, fields)?;
-        if !valid_plugin_fields(&proposal, Some(registry)) {
+        if !supported_with_registry(&proposal, registry) {
             return Ok(false);
         }
     }
@@ -641,7 +643,13 @@ fn read_plugin_field(key: &str, mut data: &[u8]) -> io::Result<Tag> {
                 .map_err(|_| invalid("invalid plugin component NBT"));
         }
         GLINT => Tag::Byte(read_flag(&mut data)?),
-        LODESTONE_TRACKER => Tag::Compound(read_lodestone_tracker(&mut data)?),
+        LODESTONE_TRACKER => {
+            let mut fields = read_lodestone_tracker(&mut data)?;
+            if fields.get("tracked").is_none() {
+                fields.insert("tracked", Tag::Byte(1));
+            }
+            Tag::Compound(fields)
+        }
         WRITTEN_CONTENT => read_book(&mut data)?,
         MODEL_DATA => {
             let mut fields = Compound::new();
@@ -668,6 +676,106 @@ fn read_plugin_field(key: &str, mut data: &[u8]) -> io::Result<Tag> {
     };
     finish(data)?;
     Ok(tag)
+}
+
+// Preserve the stream value of registered components that have no native Item
+// representation. Bare payloads are framed by their codec, even inside templates.
+fn read_other_component(
+    data: &mut &[u8],
+    registry: &RegistrySnapshot,
+    name: &str,
+    depth: u8,
+) -> io::Result<Tag> {
+    let bytes = crate::protocol_game::read_component_payload(
+        data,
+        name,
+        usize::from(depth),
+        Some(registry),
+    )?;
+    match name {
+        ITEM_MODEL | TOOLTIP_STYLE => Ok(Tag::String(
+            Identifier::decode(bytes, registry)
+                .map_err(io::Error::other)?
+                .as_str()
+                .into(),
+        )),
+        Item::HIDE_PATTERNS => {
+            let tooltip = TooltipDisplay::decode(bytes, registry).map_err(io::Error::other)?;
+            let json = serde_json::to_value(tooltip).map_err(io::Error::other)?;
+            registry.decode_json(name, &json)
+        }
+        ATTRIBUTE_MODIFIERS => {
+            let modifiers =
+                ItemAttributeModifiers::decode(bytes, registry).map_err(io::Error::other)?;
+            let json = serde_json::to_value(modifiers).map_err(io::Error::other)?;
+            registry.decode_json(name, &json)
+        }
+        _ if UNIT_COMPONENTS.contains(&name) => Ok(Tag::Compound(Compound::new())),
+        _ if plugin_field(name) => read_plugin_field(name, bytes),
+        _ => Ok(Tag::ByteArray(bytes.to_vec())),
+    }
+}
+
+fn write_other_component(
+    bytes: &mut Vec<u8>,
+    registry: Option<&RegistrySnapshot>,
+    name: &str,
+    tag: &Tag,
+) -> io::Result<()> {
+    match (name, tag) {
+        (ITEM_MODEL | TOOLTIP_STYLE, Tag::String(model)) => {
+            let mut writer = ComponentWriter::default();
+            Identifier::parse(&model.to_string_lossy())
+                .and_then(|id| id.write(&mut writer, &()))
+                .map_err(io::Error::other)?;
+            bytes.extend(writer.into_bytes());
+        }
+        (Item::HIDE_PATTERNS, Tag::Compound(fields)) => {
+            let mut json = crate::paper_components_moonrise::adventure::tag_as_json(tag);
+            if let Some(Tag::Byte(hide @ (0 | 1))) = fields.get("hide_tooltip") {
+                json["hide_tooltip"] = (*hide != 0).into();
+            }
+            let tooltip: TooltipDisplay = serde_json::from_value(json).map_err(io::Error::other)?;
+            if let Some(registry) = registry {
+                let mut writer = ComponentWriter::default();
+                tooltip
+                    .write(&mut writer, registry)
+                    .map_err(io::Error::other)?;
+                bytes.extend(writer.into_bytes());
+            }
+        }
+        (ATTRIBUTE_MODIFIERS, Tag::List(_)) => {
+            let modifiers: ItemAttributeModifiers = serde_json::from_value(
+                crate::paper_components_moonrise::adventure::tag_as_json(tag),
+            )
+            .map_err(io::Error::other)?;
+            if let Some(registry) = registry {
+                let mut writer = ComponentWriter::default();
+                modifiers
+                    .write(&mut writer, registry)
+                    .map_err(io::Error::other)?;
+                bytes.extend(writer.into_bytes());
+            }
+        }
+        (name, Tag::Compound(fields)) if UNIT_COMPONENTS.contains(&name) && fields.is_empty() => {}
+        (name, Tag::ByteArray(payload))
+            if crate::components::builtin_type(name).is_some()
+                && !matches!(
+                    name,
+                    ITEM_MODEL | ATTRIBUTE_MODIFIERS | TOOLTIP_STYLE | Item::HIDE_PATTERNS
+                )
+                && !UNIT_COMPONENTS.contains(&name)
+                && !plugin_field(name) =>
+        {
+            let mut body = payload.as_slice();
+            crate::protocol_game::read_component_payload(&mut body, name, 0, registry)?;
+            finish(body)?;
+            bytes.extend(payload);
+        }
+        (name, _) if plugin_field(name) => write_plugin_field(bytes, name, tag)?,
+        _ => return Err(invalid("unsupported item component value")),
+    }
+    Ok(())
 }
 
 fn read_flag(data: &mut &[u8]) -> io::Result<i8> {
@@ -731,76 +839,12 @@ fn write_plugin_field(bytes: &mut Vec<u8>, key: &str, tag: &Tag) -> io::Result<(
     Ok(())
 }
 
-fn split_plugin_fields(item: &Item) -> io::Result<Option<(Item, Compound)>> {
-    if !item
-        .components()
-        .iter()
-        .any(|(key, _)| plugin_field(&key.to_string_lossy()))
-    {
-        return Ok(None);
-    }
-    let mut base = Compound::new();
-    let mut extra = Compound::new();
-    for (key, value) in item.components().iter() {
-        let patch = if plugin_field(&key.to_string_lossy()) {
-            &mut extra
-        } else {
-            &mut base
-        };
-        patch.insert(key.clone(), value.clone());
-    }
-    Ok(Some((with_components(item, base)?, extra)))
-}
-
-fn valid_plugin_fields(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
-    let Ok(parts) = split_plugin_fields(item) else {
-        return false;
-    };
-    let (base, fields) = match &parts {
-        Some((base, fields)) => (base, Some(fields)),
-        None => (item, None),
-    };
-    if !registry.map_or_else(
-        || components::supported(base),
-        |registry| components::supported_with_registry(base, registry),
-    ) {
-        return false;
-    }
-    let mut scratch = Vec::new();
-    fields.is_none_or(|fields| {
-        fields.iter().all(|(key, tag)| {
-            let key = key.to_string_lossy();
-            let name = key.strip_prefix('!').unwrap_or(&key);
-            if registry.is_some_and(|registry| registry.id(COMPONENTS, name).is_none()) {
-                return false;
-            }
-            if key.starts_with('!') {
-                return crate::components::builtin_type(name).is_some_and(|kind| kind.persistent)
-                    && matches!(tag, Tag::Compound(fields) if fields.is_empty())
-                    && item.components().get(name).is_none();
-            }
-            if name == WRITTEN_CONTENT && item.id != crate::books::WRITTEN {
-                return false;
-            }
-            if name == Item::PATROL_NAME
-                && !matches!(tag, Tag::String(_))
-                && item.patrol_component(name).as_ref() != Some(tag)
-                && !(item.id == "minecraft:abandoned_camp_map" && Item::camp_name(tag).is_some())
-            {
-                return false;
-            }
-            write_plugin_field(&mut scratch, name, tag).is_ok()
-                && scratch.len() <= PLUGIN_STACK_LIMIT
-        })
-    })
-}
-
 pub fn supported(item: &Item) -> bool {
-    valid_plugin_fields(item, None)
+    components::supported(item)
 }
 
 pub fn supported_with_registry(item: &Item, registry: &RegistrySnapshot) -> bool {
-    valid_plugin_fields(item, Some(registry))
+    components::supported_with_registry(item, registry)
 }
 
 // Stack presentation is a property of a particular packet, never part
@@ -883,48 +927,10 @@ fn write_patch_view(
     item: &Item,
     view: StackView,
 ) -> io::Result<()> {
-    let Some((base, fields)) = split_plugin_fields(item)? else {
-        return components::write_patch_view(bytes, registry, item, view);
-    };
-    let mut patch = Vec::new();
-    components::write_patch_view(&mut patch, registry, &base, view)?;
-    let mut patch = patch.as_slice();
-    let added = varint(&mut patch, 5)? as usize;
-    let removed = varint(&mut patch, 5)? as usize;
-    // The existing codec places bare removal IDs at the end. Keep its
-    // positive payload intact and insert the new values before those IDs.
-    let mut base_removed = Vec::new();
-    for (key, _) in base.components().iter() {
-        if let Some(name) = key.to_string_lossy().strip_prefix('!') {
-            put_varint(&mut base_removed, entry_id(registry, name)? as usize);
-        }
-    }
-    let base_added = patch
-        .strip_suffix(base_removed.as_slice())
-        .ok_or_else(|| invalid("invalid base patch removals"))?;
-    let extra_removed = fields
-        .iter()
-        .filter(|(key, _)| key.to_string_lossy().starts_with('!'))
-        .count();
-    put_varint(bytes, added + fields.len() - extra_removed);
-    put_varint(bytes, removed + extra_removed);
-    bytes.extend(base_added);
-    for (key, value) in fields.iter() {
-        let key = key.to_string_lossy();
-        if !key.starts_with('!') {
-            put_varint(bytes, entry_id(registry, &key)? as usize);
-            write_plugin_field(bytes, &key, value)?;
-        }
-    }
-    bytes.extend(base_removed);
-    for (key, _) in fields.iter() {
-        if let Some(name) = key.to_string_lossy().strip_prefix('!') {
-            put_varint(bytes, entry_id(registry, name)? as usize);
-        }
-    }
-    Ok(())
+    components::write_patch_view(bytes, registry, item, view)
 }
 
+#[cfg(test)]
 fn entry_id(registry: &RegistrySnapshot, key: &str) -> io::Result<u32> {
     registry
         .id(COMPONENTS, key)
@@ -1567,5 +1573,142 @@ fn custom_workbench_keeps_plugin_owned_contents_on_close() -> io::Result<()> {
     assert!(menu.close(&mut inventory, &registry)?.is_empty());
     assert_eq!(menu.container(), backing);
     assert_eq!(inventory.iter().flatten().collect::<Vec<_>>(), vec![&stone]);
+    Ok(())
+}
+
+#[cfg(test)]
+fn append_delimited_component(
+    bytes: &mut Vec<u8>,
+    registry: &RegistrySnapshot,
+    key: &str,
+    value: &[u8],
+) {
+    put_varint(bytes, registry.id(COMPONENTS, key).unwrap() as usize);
+    put_varint(bytes, value.len());
+    bytes.extend(value);
+}
+
+#[test]
+fn full_inventory_bridge_preserves_item_model_and_attribute_modifiers() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let mut model = Vec::new();
+    crate::protocol::put_string(&mut model, "fixture:custom_model");
+    let mut attributes = vec![1, 0]; // one modifier of registry attribute zero
+    crate::protocol::put_string(&mut attributes, "fixture:extra_damage");
+    attributes.extend(2.5f64.to_be_bytes());
+    attributes.extend([0, 1, 1]); // add value, main hand, hidden display
+    let item_id = registry.id("minecraft:item", "minecraft:stone").unwrap();
+    let mut stack = vec![1];
+    put_varint(&mut stack, item_id as usize);
+    stack.extend([2, 0]);
+    append_delimited_component(&mut stack, &registry, ITEM_MODEL, &model);
+    append_delimited_component(&mut stack, &registry, ATTRIBUTE_MODIFIERS, &attributes);
+
+    let mut inventory = vec![1, 0]; // first slot empty
+    put_varint(&mut inventory, stack.len());
+    inventory.extend(stack);
+    let items = read_plugin_stacks(&inventory, 2, &registry)?;
+    assert!(items[0].is_none());
+    let item = items[1].as_ref().unwrap();
+    assert_eq!(
+        item.components().get(ITEM_MODEL),
+        Some(&Tag::String("fixture:custom_model".into()))
+    );
+    let Some(Tag::List(modifiers)) = item.components().get(ATTRIBUTE_MODIFIERS) else {
+        panic!("missing attribute modifiers");
+    };
+    let [Tag::Compound(modifier)] = modifiers.as_slice() else {
+        panic!("expected one attribute modifier");
+    };
+    assert_eq!(
+        modifier.get("type"),
+        Some(&Tag::String("minecraft:attack_damage".into()))
+    );
+    assert_eq!(modifier.get("slot"), Some(&Tag::String("mainhand".into())));
+
+    let saved = Item::parse_template(match &item.compound(None) {
+        Tag::Compound(fields) => fields,
+        _ => unreachable!(),
+    })?;
+    let mut actual = Vec::new();
+    write_stack(&mut actual, &registry, Some(&saved))?;
+    let mut expected = vec![1, item_id as u8, 2, 0];
+    for (key, bytes) in [(ITEM_MODEL, model), (ATTRIBUTE_MODIFIERS, attributes)] {
+        put_varint(
+            &mut expected,
+            registry.id(COMPONENTS, key).unwrap() as usize,
+        );
+        expected.extend(bytes);
+    }
+    assert_eq!(actual, expected);
+    assert!(read_plugin_stacks(&inventory[..inventory.len() - 1], 2, &registry).is_err());
+    Ok(())
+}
+
+#[test]
+fn creative_stack_applies_registered_values_and_more_than_twenty_two_entries() -> io::Result<()> {
+    let registry = crate::registry::component_test_registry();
+    let item = registry.id("minecraft:item", "minecraft:stone").unwrap();
+    let removed: Vec<_> = crate::components::BUILTIN_TYPES
+        .iter()
+        .filter(|kind| {
+            !matches!(
+                kind.id,
+                LODESTONE_TRACKER
+                    | "minecraft:glider"
+                    | CUSTOM_DATA
+                    | "minecraft:instrument"
+                    | "minecraft:damage_type"
+            ) && crate::consumption::custom::removal::key(kind.id).is_none()
+        })
+        .take(25)
+        .collect();
+    let mut patch = vec![4, removed.len() as u8];
+    append_delimited_component(&mut patch, &registry, LODESTONE_TRACKER, &[0, 0]);
+    append_delimited_component(&mut patch, &registry, "minecraft:glider", &[]);
+    append_delimited_component(&mut patch, &registry, CUSTOM_DATA, &[10, 0]);
+    append_delimited_component(&mut patch, &registry, "minecraft:damage_type", &[0]);
+    for kind in &removed {
+        put_varint(
+            &mut patch,
+            registry.id(COMPONENTS, kind.id).unwrap() as usize,
+        );
+    }
+
+    let stack = Menu::creative_stack(&registry, item, 1, &patch).unwrap();
+    assert!(
+        matches!(stack.components().get(LODESTONE_TRACKER), Some(Tag::Compound(fields)) if fields.get("tracked") == Some(&Tag::Byte(0)))
+    );
+    assert_eq!(
+        stack.components().get("minecraft:glider"),
+        Some(&Tag::Compound(Compound::new()))
+    );
+    for kind in &removed {
+        assert_eq!(
+            stack.components().get(format!("!{}", kind.id).as_str()),
+            Some(&Tag::Compound(Compound::new()))
+        );
+    }
+    let mut written = Vec::new();
+    write_stack(&mut written, &registry, Some(&stack))?;
+    assert_eq!(&written[..4], &[1, item as u8, 4, 25]);
+
+    patch[1] += 1;
+    put_varint(
+        &mut patch,
+        registry.id(COMPONENTS, LODESTONE_TRACKER).unwrap() as usize,
+    );
+    assert!(Menu::creative_stack(&registry, item, 1, &patch).is_none());
+    let mut malformed = vec![1, 0];
+    append_delimited_component(&mut malformed, &registry, "minecraft:glider", &[1]);
+    assert!(Menu::creative_stack(&registry, item, 1, &malformed).is_none());
+    let mut unknown_holder = vec![1, 0];
+    append_delimited_component(
+        &mut unknown_holder,
+        &registry,
+        "minecraft:damage_type",
+        &[1],
+    );
+    assert!(Menu::creative_stack(&registry, item, 1, &unknown_holder).is_none());
     Ok(())
 }

@@ -24,6 +24,34 @@ use std::path::Path;
 pub const VANILLA_SNAPSHOT: &str = "target/registry/vanilla.bin";
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
+#[cfg(test)]
+pub(crate) fn component_test_registry() -> RegistrySnapshot {
+    let mut registry = heightmap_registry();
+    let tables = std::sync::Arc::get_mut(&mut registry.tables).unwrap();
+    let components = crate::components::BUILTIN_TYPES.iter().map(|kind| kind.id);
+    for (key, names) in [
+        (
+            "minecraft:data_component_type",
+            components.collect::<Vec<_>>(),
+        ),
+        ("minecraft:attribute", vec!["minecraft:attack_damage"]),
+        ("minecraft:damage_type", vec!["minecraft:generic"]),
+    ] {
+        tables.insert(
+            key.into(),
+            Table {
+                ids: names
+                    .iter()
+                    .enumerate()
+                    .map(|(id, name)| ((*name).into(), id as u32))
+                    .collect(),
+                entries: names.into_iter().map(str::to_owned).collect(),
+            },
+        );
+    }
+    registry
+}
+
 /// A clientbound configuration packet. The payload excludes the packet ID,
 /// length prefix and any compression envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]

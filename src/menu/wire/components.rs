@@ -35,6 +35,7 @@ use crate::smithing::{ArmorTrim, MATERIAL, PATTERN, TRIM};
 use std::io;
 
 const DEBUG_STICK_STATE: &str = "minecraft:debug_stick_state";
+const RARITIES: [&str; 4] = ["common", "uncommon", "rare", "epic"];
 
 impl Item {
     /// ResolvableProfile.STREAM_CODEC is shared by item patches and entity metadata.
@@ -175,8 +176,12 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
     item.components().iter().all(|(name, value)| {
         let name = name.to_string_lossy();
         match (name.as_str(), value) {
-            (key, Tag::Compound(body)) if custom::removal::KEYS.contains(&key) => {
-                body.is_empty() && item.components().get(&key[1..]).is_none()
+            (key, Tag::Compound(body)) if key.starts_with('!') => {
+                let name = &key[1..];
+                body.is_empty()
+                    && crate::components::builtin_type(name).is_some()
+                    && registry.is_none_or(|registry| registry.id(COMPONENTS, name).is_some())
+                    && item.components().get(name).is_none()
             }
             (Item::MAX_DAMAGE, Tag::Int(n)) => {
                 *n > 0
@@ -209,9 +214,6 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::RECIPES, Tag::List(_)) => item.recipe_keys().is_some(),
             (Item::MAP_ID, Tag::Int(_)) => item.map_id().is_some(),
             (Item::INSTRUMENT, tag) => instrument::valid(tag, registry),
-            (Item::NO_INSTRUMENT, Tag::Compound(fields)) => {
-                fields.is_empty() && item.components().get(Item::INSTRUMENT).is_none()
-            }
             (Item::PAINTING_VARIANT, Tag::String(_)) => {
                 item.painting_variant().is_some_and(|key| {
                     registry.is_none_or(|r| r.id(Item::PAINTING_TABLE, &key).is_some())
@@ -235,15 +237,24 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
             (Item::BLOCK_STATE, Tag::Compound(_)) => {
                 item.is_hive() && item.honey_level().is_ok() || item.statue_pose().is_ok()
             }
-            (Item::PATROL_NAME, tag) => lore::valid_name(tag, false),
-            (key @ (Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::RARITY), _) => {
+            (Item::PATROL_NAME, tag) => {
+                lore::valid_name(tag, false)
+                    || item.patrol_component(&name).as_ref() == Some(tag)
+                    || (item.id == "minecraft:abandoned_camp_map" && Item::camp_name(tag).is_some())
+            }
+            (key @ Item::CHARGED_ARROW, Tag::List(_)) => {
                 item.patrol_component(key).as_ref() == Some(value)
             }
             (BANNER_PATTERNS, Tag::List(_)) => banner::valid(item, registry),
             (Item::BUNDLE_CONTENTS, Tag::List(_)) => item.is_bundle(),
             (Item::CONTAINER, Tag::List(_)) => item.container_capacity().is_some(),
             (BASE_COLOR, Tag::String(_)) => matches!(item.base_color(), Ok(Some(_))),
-            (WRITABLE_CONTENT | WRITTEN_CONTENT, tag) => books::valid(item, &name, tag),
+            (WRITABLE_CONTENT, tag) => books::valid(item, &name, tag),
+            (WRITTEN_CONTENT, tag) => {
+                item.id == crate::books::WRITTEN
+                    && super::write_plugin_field(&mut Vec::new(), &name, tag).is_ok()
+            }
+            (Item::RARITY, Tag::String(rarity)) => RARITIES.iter().any(|name| *rarity == *name),
             (EXPLOSION, tag) => item.id == STAR && Explosion::parse(tag).is_some(),
             (FIREWORKS, tag) => item.id == ROCKET && Fireworks::parse(tag).is_some(),
             (CONTENTS, Tag::Compound(fields))
@@ -276,7 +287,10 @@ fn valid_patch(item: &Item, registry: Option<&RegistrySnapshot>) -> bool {
                 (name != STORED || item.id == "minecraft:enchanted_book")
                     && valid_levels(levels, registry)
             }
-            _ => false,
+            _ => {
+                registry.is_none_or(|registry| registry.id(COMPONENTS, &name).is_some())
+                    && super::write_other_component(&mut Vec::new(), registry, &name, value).is_ok()
+            }
         }
     })
 }
@@ -350,7 +364,11 @@ impl crate::menu::Menu {
             return None;
         }
         let mut stack = Item::new(name, count as u8).ok()?;
-        matches!(read_patch(patch, registry, &mut stack), Ok(true)).then_some(stack)
+        matches!(
+            super::read_plugin_patch(patch, registry, &mut stack),
+            Ok(true)
+        )
+        .then_some(stack)
     }
 }
 
@@ -376,79 +394,25 @@ fn read_values(
     let delimited = kind == PatchKind::Delimited;
     let count = varint(data, 5)?;
     let removed = varint(data, 5)?;
-    let mut seen = [None; 22];
-    if count.saturating_add(removed) as usize > seen.len()
+    let types = registry.entries(COMPONENTS).map_or(0, <[String]>::len);
+    if count.saturating_add(removed) as usize > types
+        || count.saturating_add(removed) as usize > data.len()
         || kind == PatchKind::Remainder && count.saturating_add(removed) > 16
     {
         return Ok(false);
     }
-    for index in 0..count as usize {
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..count {
         let id = varint(data, 5)?;
-        let Some(
-            name @ ("minecraft:damage"
-            | Item::MAX_STACK_SIZE
-            | Item::MAX_DAMAGE
-            | Item::UNBREAKABLE
-            | DEATH_PROTECTION
-            | Item::DAMAGE_RESISTANT
-            | FOOD
-            | USE
-            | REMAINDER
-            | COOLDOWN
-            | USE_EFFECTS
-            | drink::SCALE
-            | Item::BUCKET_DATA
-            | Item::SALMON_SIZE
-            | Item::AXOLOTL_VARIANT
-            | Item::TROPICAL_PATTERN
-            | Item::TROPICAL_BASE
-            | Item::TROPICAL_COLOR
-            | Item::OMINOUS_AMPLIFIER
-            | Item::RECIPES
-            | DEBUG_STICK_STATE
-            | Item::PROFILE
-            | Item::NOTE_SOUND
-            | Item::INSTRUMENT
-            | Item::PAINTING_VARIANT
-            | "minecraft:repair_cost"
-            // Only persistent values, never a SCALE or LOCK preview.
-            | Item::MAP_ID
-            | Item::MAP_DECORATIONS
-            | ACTIVE
-            | STORED
-            | CUSTOM_NAME
-            | Item::LORE
-            | TRIM
-            | Item::CHARGED_ARROW
-            | Item::HIDE_PATTERNS
-            | Item::PATROL_NAME
-            | Item::RARITY
-            | BANNER_PATTERNS
-            | Item::ENTITY_DATA
-            | Item::BEES
-            | Item::BLOCK_STATE
-            | Item::BUNDLE_CONTENTS
-            | Item::CONTAINER
-            | BASE_COLOR
-            | WRITABLE_CONTENT
-            | WRITTEN_CONTENT
-            | EXPLOSION
-            | FIREWORKS
-            | dye::COMPONENT
-            | pot::COMPONENT
-            | stew::COMPONENT
-            | CONTENTS),
-        ) = registry.name(COMPONENTS, id)
-        else {
+        let Some(name) = registry.name(COMPONENTS, id) else {
             return Ok(false);
         };
         if kind == PatchKind::Remainder && (count > 16 || !custom::remainder_key(name)) {
             return Ok(false);
         }
-        if seen[..index].contains(&Some(id)) || proposal.components().get(name).is_some() {
+        if !seen.insert(id) || proposal.components().get(name).is_some() {
             return Err(invalid("duplicate item component"));
         }
-        seen[index] = Some(id);
         let mut body = if delimited {
             let size = varint(data, 5)? as usize;
             let (value, rest) = data
@@ -532,10 +496,18 @@ fn read_values(
                     return Ok(false);
                 }
             }
-            Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::RARITY => {
+            Item::CHARGED_ARROW => {
                 if !patrol::read(&mut body, registry, proposal, name)? {
-                    return Ok(false);
+                    let value = super::read_other_component(&mut body, registry, name, depth)?;
+                    proposal.insert_patch_component(name, value);
                 }
+            }
+            Item::RARITY => {
+                let rarity = varint(&mut body, 5)? as usize;
+                let Some(&key) = RARITIES.get(rarity) else {
+                    return Ok(false);
+                };
+                proposal.insert_patch_component(name, Tag::String(key.into()));
             }
             Item::ENTITY_DATA => {
                 if registry.name("minecraft:entity_type", varint(&mut body, 5)?)
@@ -794,11 +766,15 @@ fn read_values(
                     proposal.set_number(name, damage)?;
                 }
             }
-            _ => {
+            "minecraft:repair_cost" => {
                 let cost = varint(&mut body, 5)?;
                 if cost != 0 || !delimited {
                     proposal.set_number(name, cost)?;
                 }
+            }
+            _ => {
+                let value = super::read_other_component(&mut body, registry, name, depth)?;
+                proposal.insert_patch_component(name, value);
             }
         }
         if delimited {
@@ -807,30 +783,26 @@ fn read_values(
             *data = body;
         }
     }
-    for index in count as usize..(count + removed) as usize {
+    for _ in 0..removed {
         let id = varint(data, 5)?;
         let Some(name) = registry.name(COMPONENTS, id) else {
             return Ok(false);
         };
-        let key = if name == Item::INSTRUMENT {
-            Item::NO_INSTRUMENT
-        } else {
-            let Some(key) = custom::removal::key(name) else {
-                return Ok(false);
-            };
-            key
-        };
-        if seen[..index].contains(&Some(id))
+        let key = format!("!{name}");
+        if !seen.insert(id)
             || proposal.components().get(name).is_some()
-            || proposal.components().get(key).is_some()
+            || proposal.components().get(&key).is_some()
         {
             return Err(invalid("duplicate item component removal"));
         }
-        seen[index] = Some(id);
         if name == Item::INSTRUMENT {
             proposal.remove_instrument(kind != PatchKind::Delimited);
-        } else {
+        } else if let Some(key) = custom::removal::key(name) {
             proposal.remove_use_component(key, kind != PatchKind::Delimited);
+        } else if kind != PatchKind::Remainder {
+            proposal.insert_patch_component(&key, Tag::Compound(Compound::new()));
+        } else {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -860,11 +832,14 @@ pub(super) fn write_patch_view(
         .filter(|(name, _)| name.as_utf16().first() == Some(&u16::from(b'!')))
         .count();
     let debug_stick = debug_stick_state(item);
+    let sword_blocking = view == StackView::SwordBlock
+        && item.components().get("minecraft:blocks_attacks").is_none()
+        && item.components().get("!minecraft:blocks_attacks").is_none();
     put_varint(
         bytes,
         item.components().len() - removed - usize::from(omit)
             + usize::from(debug_stick.is_some())
-            + usize::from(view == StackView::SwordBlock),
+            + usize::from(sword_blocking),
     );
     put_varint(bytes, removed);
     for (key, tag) in item.components().iter() {
@@ -879,11 +854,16 @@ pub(super) fn write_patch_view(
             .id(COMPONENTS, &key)
             .ok_or_else(|| invalid("unknown item component"))?;
         put_varint(bytes, id as usize);
-        if matches!(
-            key.as_str(),
-            Item::CHARGED_ARROW | Item::HIDE_PATTERNS | Item::RARITY
-        ) {
+        if key == Item::CHARGED_ARROW && matches!(tag, Tag::List(_)) {
             patrol::write(bytes, registry, &key, tag)?;
+        } else if key == Item::RARITY
+            && let Tag::String(rarity) = tag
+        {
+            let id = RARITIES
+                .iter()
+                .position(|name| *rarity == *name)
+                .ok_or_else(|| invalid("invalid item rarity"))?;
+            put_varint(bytes, id);
         } else if fish::component(&key) {
             fish::write(bytes, &key, tag)?;
         } else if key == BANNER_PATTERNS {
@@ -896,6 +876,16 @@ pub(super) fn write_patch_view(
             container::write(bytes, registry, item)?;
         } else if key == Item::BUNDLE_CONTENTS {
             bundle::write(bytes, registry, item)?;
+        } else if super::plugin_field(&key)
+            || matches!(tag, Tag::ByteArray(_))
+            || matches!(
+                key.as_str(),
+                super::ITEM_MODEL | super::ATTRIBUTE_MODIFIERS | super::TOOLTIP_STYLE
+            )
+            || super::UNIT_COMPONENTS.contains(&key.as_str())
+            || key == Item::HIDE_PATTERNS
+        {
+            super::write_other_component(bytes, Some(registry), &key, tag)?;
         } else {
             write_value(bytes, registry, &key, tag)?;
         }
@@ -907,7 +897,7 @@ pub(super) fn write_patch_view(
         put_varint(bytes, id as usize);
         bytes.extend(nbt::write_network(&state).map_err(|_| invalid("invalid debug stick state"))?);
     }
-    if view == StackView::SwordBlock {
+    if sword_blocking {
         let id = registry
             .id(COMPONENTS, "minecraft:blocks_attacks")
             .ok_or_else(|| invalid("missing sword blocking component"))?;

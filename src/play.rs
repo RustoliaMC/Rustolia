@@ -206,6 +206,8 @@ const SPAWN: [f64; 3] = [40.5, 64., 40.5];
 #[derive(Clone)]
 pub struct PlaySettings {
     pub verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
+    pub profile_key_verifier: Option<Arc<dyn SessionVerifier + Send + Sync>>,
+    pub effective_online_mode: bool,
     pub proxy_forwarding: ProxyForwarding,
     /// None preserves the no-config lab's unrestricted command set.
     pub operators: Option<Arc<Operators>>,
@@ -500,6 +502,8 @@ impl Default for PlaySettings {
     fn default() -> Self {
         Self {
             verifier: None,
+            profile_key_verifier: None,
+            effective_online_mode: false,
             proxy_forwarding: ProxyForwarding::None,
             operators: None,
             threshold: 256,
@@ -842,6 +846,19 @@ impl PlaySettings {
             .or_else(|| self.game_rule_events.clone())
     }
 
+    fn secure_profile_enforcement(&self) -> impl Fn() -> bool + use<> {
+        let authority = self
+            .profile_key_verifier
+            .as_ref()
+            .filter(|_| self.enforce_secure_profile && self.effective_online_mode)
+            .cloned();
+        move || {
+            authority
+                .as_ref()
+                .is_some_and(|verifier| verifier.can_validate_profile_keys())
+        }
+    }
+
     pub fn from_config(
         properties: &ServerProperties,
         config: &crate::config::CanvasConfig,
@@ -855,6 +872,11 @@ impl PlaySettings {
         config: &crate::config::CanvasConfig,
         root: &Path,
     ) -> io::Result<Self> {
+        let proxy_forwarding = ProxyForwarding::load(root)?;
+        let verifier: Arc<dyn SessionVerifier + Send + Sync> =
+            Arc::new(crate::protocol::online::MinecraftSessionVerifier::new(
+                properties.prevent_proxy_connections,
+            ));
         let mut settings = Self {
             configuration_tasks: ConfigurationTasks::load(properties, root)?,
             paper: Some(Arc::new(config.paper.clone())),
@@ -1106,16 +1128,11 @@ impl PlaySettings {
             player_idle_timeout: properties.player_idle_timeout,
             allow_flight: properties.allow_flight,
             moved_too_quickly_multiplier: movement_multiplier(root)?.unwrap_or(10.),
-            proxy_forwarding: ProxyForwarding::load(root)?,
-            verifier: if properties.online_mode {
-                Some(Arc::new(
-                    crate::protocol::online::MinecraftSessionVerifier::new(
-                        properties.prevent_proxy_connections,
-                    ),
-                ))
-            } else {
-                None
-            },
+            effective_online_mode: properties.online_mode || proxy_forwarding.online_mode(root)?,
+            proxy_forwarding,
+            verifier: properties.online_mode.then(|| verifier.clone()),
+            profile_key_verifier: Some(verifier),
+            enforce_secure_profile: properties.enforce_secure_profile,
             ..Default::default()
         };
         settings.drop_settings.mc206922 = config.server.vanilla_fixes.mc206922;
@@ -1648,6 +1665,17 @@ impl LocalServer {
         {
             return Err(invalid("session verifier does not match online-mode"));
         }
+        settings.effective_online_mode = properties.online_mode
+            || settings
+                .proxy_forwarding
+                .online_mode(settings.config_root.as_deref().unwrap_or(root))?;
+        if settings.profile_key_verifier.is_none() {
+            settings.profile_key_verifier = Some(Arc::new(
+                crate::protocol::online::MinecraftSessionVerifier::new(
+                    properties.prevent_proxy_connections,
+                ),
+            ));
+        }
         settings.enforce_secure_profile = properties.enforce_secure_profile;
         settings.allow_flight = properties.allow_flight;
         if let Some(multiplier) =
@@ -1922,6 +1950,7 @@ impl LocalServer {
             })),
             if dedicated { directory.parent() } else { None },
             settings.disable_chat_reporting,
+            settings.secure_profile_enforcement(),
         )?;
         let admission_mount =
             admission::AdmissionMount::new(&service.access().scheduler(), &roster);
@@ -2936,6 +2965,7 @@ entities:
             None,
             None,
             settings.disable_chat_reporting,
+            || false,
         )
         .unwrap();
         let json: serde_json::Value = serde_json::from_str(status.json().unwrap()).unwrap();

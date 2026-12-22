@@ -26,12 +26,18 @@ impl Player {
         if !drop && index.is_none() && !(grid && self.menus.active.id() == 0) {
             return Ok(());
         }
-        let count = varint(&mut data, 5)?;
-        let proposal = if count == 0 {
-            end(data)?;
+        let Ok(count) = varint(&mut data, 5) else {
+            return self.reject_creative(session, raw);
+        };
+        let proposal = if (count as i32) <= 0 {
+            if !data.is_empty() {
+                return self.reject_creative(session, raw);
+            }
             None
         } else {
-            let id = varint(&mut data, 5)?;
+            let Ok(id) = varint(&mut data, 5) else {
+                return self.reject_creative(session, raw);
+            };
             let Some(stack) = Menu::creative_stack(session.registry, id, count, data) else {
                 return self.reject_creative(session, raw);
             };
@@ -253,4 +259,72 @@ mod tests {
             assert!(menu_index(i).is_none());
         }
     }
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn live_creative_packet_accepts_component_removal_and_corrects_invalid_count() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    let roster = Roster::default();
+    let profile = Profile {
+        name: "Builder".into(),
+        id: [6; 16],
+        properties: Vec::new(),
+    };
+    let slot = roster.reserve(&world, &profile)?.unwrap();
+    let (view, _) = world.watch(world.spawn().chunk())?;
+    let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+    let settings = PlaySettings::default();
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    let mut player = Player::default();
+    player.abilities.mode = GameMode::Creative;
+    player.waiting = false;
+
+    let packet = |count| {
+        let mut payload = vec![0, 36, count];
+        put_varint(
+            &mut payload,
+            registry.id("minecraft:item", "minecraft:stone").unwrap() as usize,
+        );
+        payload.extend([1, 1]);
+        put_varint(
+            &mut payload,
+            registry
+                .id("minecraft:data_component_type", "minecraft:glider")
+                .unwrap() as usize,
+        );
+        payload.push(0);
+        put_varint(
+            &mut payload,
+            registry
+                .id("minecraft:data_component_type", Item::MAX_STACK_SIZE)
+                .unwrap() as usize,
+        );
+        Packet { id: 57, payload }
+    };
+    player.handle(packet(1), &mut session)?;
+    let stack = player.inventory[0].clone().unwrap();
+    assert_eq!(stack.count, 1);
+    assert!(stack.components().get("minecraft:glider").is_some());
+    assert!(
+        stack
+            .components()
+            .get("!minecraft:max_stack_size")
+            .is_some()
+    );
+
+    player.handle(packet(2), &mut session)?;
+    assert_eq!(player.inventory[0].as_ref(), Some(&stack));
+    session.conn.flush_packets()?;
+    let transport::Transport::Memory(stream) = session.conn.stream() else {
+        unreachable!()
+    };
+    let mut client = Connection::new(io::Cursor::new(stream.get_ref().clone()));
+    assert_eq!(client.receive()?.id, crate::menu::SET_SLOT);
+    assert_eq!(client.receive()?.id, crate::menu::SET_CURSOR_ITEM);
+    executor.shutdown().unwrap();
+    Ok(())
 }

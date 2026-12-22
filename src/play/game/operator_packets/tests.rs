@@ -83,9 +83,17 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
     let (mut world, executor) = World::configured(dir.path(), &settings)?;
     world.registry = Some(registry.clone());
     let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    world.time = Some(time.clone());
     let mut roster = Roster::default();
     let operators = Arc::new(Operators::empty(2));
     roster.operators = Some(operators.clone());
+    world.install_mobs(
+        dir.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
     let profile = Profile {
         id: crate::protocol::Profile::offline("Editor")?.id,
         name: "Editor".into(),
@@ -143,7 +151,20 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
         assert_ne!(error.kind(), io::ErrorKind::PermissionDenied);
     }
     let command_block = edit_packet(55, COMMAND);
-    let mut minecart = vec![42];
+    let cart_pos = [40.5, 65., 40.5];
+    let summon = crate::commands::CommandSet::all()
+        .parse(
+            r#"summon command_block_minecart ~ ~ ~ {Command:"say old",LastOutput:"previous"}"#,
+            cart_pos,
+            &registry,
+        )
+        .map_err(io::Error::other)?;
+    let crate::commands::Command::Summon { entity, pos } = summon else {
+        panic!("expected summon");
+    };
+    let cart = world.summon_command(&session.view, &entity, pos)?;
+    let mut minecart = Vec::new();
+    crate::protocol::put_varint(&mut minecart, cart as usize);
     put_string(&mut minecart, "say hello");
     minecart.push(1);
     let command_minecart = Packet {
@@ -208,19 +229,23 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
         assert!(fields(&session.view, pos, kind).is_none());
     }
     player.waiting = false;
+    player.pose.pos = cart_pos;
     player.handle(command_block, &mut session)?;
     player.handle(command_minecart, &mut session)?;
-    assert_eq!(
-        fields(&session.view, COMMAND, "minecraft:command_block")
-            .unwrap()
-            .get("Command"),
-        Some(&Tag::String("say hello".into()))
-    );
+    assert!(fields(&session.view, COMMAND, "minecraft:command_block").is_none());
     assert_eq!(
         *session.view.block(COMMAND).unwrap().name(),
-        "minecraft:chain_command_block"
+        "minecraft:command_block"
     );
-    assert_eq!(observer.changes()?.count(), 1);
+    let boats = world.boat_snapshot(ChunkPos::new(2, 2));
+    let cart = boats
+        .iter()
+        .find(|boat| boat.id == cart)
+        .unwrap()
+        .command_metadata();
+    assert_eq!(cart.command.as_deref(), Some("say old"));
+    assert!(cart.output.is_some());
+    assert_eq!(observer.changes()?.count(), 0);
     for (id, pos, kind, key, value) in BLOCKS {
         player.handle(edit_packet(id, pos), &mut session)?;
         assert_eq!(
@@ -423,6 +448,10 @@ fn operator_packet_owner_permissions_and_persistence() -> io::Result<()> {
     let len = data.get_ref().len() as u64;
     let mut receiver = Connection::new(std::io::Cursor::new(data.into_inner()));
     let expected_messages = [
+        "Command blocks are not enabled with region threading",
+        "Command block minecarts are not enabled with region threading",
+        "Command blocks are not enabled with region threading",
+        "Command block minecarts are not enabled with region threading",
         "structure_block.size_success",
         "structure_block.save_success",
         "structure_block.load_prepare",
@@ -888,16 +917,28 @@ fn operator_protocol_generation_and_structure_entity_round_trip() -> io::Result<
 }
 
 #[test]
-fn command_minecart_packet_requires_a_creative_operator() -> io::Result<()> {
+fn command_edit_packets_are_disabled_before_permissions() -> io::Result<()> {
     let mut packet = vec![42];
     put_string(&mut packet, "say hello");
     packet.push(0);
-    let Some(super::Action::Minecart(request)) = super::Action::decode(56, &packet)? else {
-        panic!("missing editor packet")
-    };
-    assert_eq!(request.entity_id, 42);
-    assert_eq!(request.command, "say hello");
-    assert!(!request.track_output);
+    for (id, body, expected) in [
+        (
+            55,
+            edit_packet(55, COMMAND).payload,
+            "Command blocks are not enabled with region threading",
+        ),
+        (
+            56,
+            packet,
+            "Command block minecarts are not enabled with region threading",
+        ),
+    ] {
+        let Some(super::Action::DisabledEditor(message)) = super::Action::decode(id, &body)? else {
+            panic!("expected disabled editor");
+        };
+        assert_eq!(message, expected);
+        assert!(super::Action::decode(id, &body[..body.len() - 1]).is_err());
+    }
     for mode in [GameMode::Survival, GameMode::Adventure, GameMode::Spectator] {
         assert!(!super::can_edit(mode, Some(4)));
     }

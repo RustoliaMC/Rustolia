@@ -38,6 +38,11 @@ pub struct AuthenticatedProfile {
 /// Return a profile only after validating the name and signed server hash.
 /// Both an unavailable service and a missing profile deny authentication.
 pub trait SessionVerifier {
+    /// Whether the services currently provide profile-certificate keys.
+    fn can_validate_profile_keys(&self) -> bool {
+        false
+    }
+
     /// None means the authority has no profile-certificate keys available.
     /// Only a positive decision binds a chat public key to a login.
     fn profile_key(&self, _payload: &[u8], _signature: &[u8]) -> io::Result<Option<bool>> {

@@ -124,51 +124,67 @@ impl MinecraftSessionVerifier {
     }
 }
 
-impl SessionVerifier for MinecraftSessionVerifier {
-    fn profile_key(&self, payload: &[u8], signature: &[u8]) -> io::Result<Option<bool>> {
-        use std::sync::{Arc, Mutex};
-        use std::time::Instant;
-        type Keys = Arc<[VerifyingKey<Sha1>]>;
-        static CERTIFICATES: Mutex<Option<(Instant, Keys)>> = Mutex::new(None);
+type ProfileKeys = std::sync::Arc<[VerifyingKey<Sha1>]>;
 
-        let cached = CERTIFICATES
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|(loaded, _)| loaded.elapsed() < Duration::from_secs(6 * 3600))
-            .map(|(_, keys)| keys.clone());
-        let keys = if let Some(keys) = cached {
-            keys
-        } else {
-            // Use only player-certificate keys. The profile property and
-            // authentication keys in the same document serve other purposes.
-            let response = self
-                .client
-                .get("https://api.minecraftservices.com/publickeys")
-                .call()
-                .map_err(unavailable)?;
-            let doc: serde_json::Value =
-                serde_json::from_slice(&read_body(response, DISCOVERY_LIMIT)?)
-                    .map_err(unavailable)?;
-            let entries = doc["playerCertificateKeys"]
-                .as_array()
-                .ok_or_else(|| invalid("missing player certificate keys"))?;
-            let mut keys = Vec::new();
-            for entry in entries {
-                let encoded = entry["publicKey"]
-                    .as_str()
-                    .ok_or_else(|| invalid("invalid services public key"))?;
-                let der = STANDARD.decode(encoded.trim()).map_err(unavailable)?;
-                let key = PublicKey::from_public_key_der(&der).map_err(unavailable)?;
-                keys.push(VerifyingKey::new(key));
+impl MinecraftSessionVerifier {
+    fn profile_keys(&self) -> io::Result<ProfileKeys> {
+        use std::sync::Mutex;
+        use std::time::Instant;
+        static CERTIFICATES: Mutex<Option<(Instant, ProfileKeys)>> = Mutex::new(None);
+
+        let mut certificates = CERTIFICATES.lock().unwrap();
+        if let Some((loaded, keys)) = certificates.as_ref() {
+            let lifetime = if keys.is_empty() {
+                Duration::from_secs(30)
+            } else {
+                Duration::from_secs(6 * 3600)
+            };
+            if loaded.elapsed() < lifetime {
+                return Ok(keys.clone());
             }
-            if keys.is_empty() {
-                return Ok(None);
-            }
-            let keys: Keys = keys.into();
-            *CERTIFICATES.lock().unwrap() = Some((Instant::now(), keys.clone()));
-            keys
-        };
+        }
+        let keys = self.fetch_profile_keys();
+        let cached = keys.as_ref().cloned().unwrap_or_default();
+        *certificates = Some((Instant::now(), cached));
+        keys
+    }
+
+    fn fetch_profile_keys(&self) -> io::Result<ProfileKeys> {
+        // Use only player-certificate keys. The profile property and
+        // authentication keys in the same document serve other purposes.
+        let response = self
+            .client
+            .get("https://api.minecraftservices.com/publickeys")
+            .call()
+            .map_err(unavailable)?;
+        let doc: serde_json::Value =
+            serde_json::from_slice(&read_body(response, DISCOVERY_LIMIT)?).map_err(unavailable)?;
+        let entries = doc["playerCertificateKeys"]
+            .as_array()
+            .ok_or_else(|| invalid("missing player certificate keys"))?;
+        let mut keys = Vec::new();
+        for entry in entries {
+            let encoded = entry["publicKey"]
+                .as_str()
+                .ok_or_else(|| invalid("invalid services public key"))?;
+            let der = STANDARD.decode(encoded.trim()).map_err(unavailable)?;
+            let key = PublicKey::from_public_key_der(&der).map_err(unavailable)?;
+            keys.push(VerifyingKey::new(key));
+        }
+        Ok(keys.into())
+    }
+}
+
+impl SessionVerifier for MinecraftSessionVerifier {
+    fn can_validate_profile_keys(&self) -> bool {
+        self.profile_keys().is_ok_and(|keys| !keys.is_empty())
+    }
+
+    fn profile_key(&self, payload: &[u8], signature: &[u8]) -> io::Result<Option<bool>> {
+        let keys = self.profile_keys()?;
+        if keys.is_empty() {
+            return Ok(None);
+        }
         let valid = Signature::try_from(signature).is_ok_and(|signature| {
             keys.iter()
                 .any(|key| key.verify(payload, &signature).is_ok())

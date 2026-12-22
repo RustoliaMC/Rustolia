@@ -463,7 +463,9 @@ mod tests {
 
         let mut decoder = Decoder::default();
         assert!(matches!(
-            decoder.initialize(sender, &wire, Some(&authority)).unwrap(),
+            decoder
+                .initialize(sender, &wire, Some(&authority), true)
+                .unwrap(),
             KeyUpdate::Publish(_)
         ));
         let local = LocalChatSession::with_id(

@@ -1220,6 +1220,81 @@ mod handle_tests {
     }
 
     #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn inventory_batch_reads_java_item_model_and_attribute_modifiers() -> std::io::Result<()> {
+        thread_local! {
+            static PAYLOAD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        extern "C" fn read_word(offset: i32) -> i64 {
+            PAYLOAD.with_borrow(|payload| {
+                let tail = &payload[offset as usize..];
+                let mut word = [0; 8];
+                let len = tail.len().min(word.len());
+                word[..len].copy_from_slice(&tail[..len]);
+                i64::from_be_bytes(word)
+            })
+        }
+        fn varint(output: &mut Vec<u8>, mut value: u32) {
+            while value > 127 {
+                output.push(value as u8 | 128);
+                value >>= 7;
+            }
+            output.push(value as u8);
+        }
+
+        let registry = RegistrySnapshot::load(rustolia::assets_path::resolve(
+            rustolia::registry::VANILLA_SNAPSHOT,
+        ))?;
+        let mut model = vec![13];
+        model.extend(b"fixture:model");
+        let mut modifiers = vec![1];
+        varint(
+            &mut modifiers,
+            registry
+                .id("minecraft:attribute", "minecraft:attack_damage")
+                .unwrap(),
+        );
+        modifiers.push(13);
+        modifiers.extend(b"fixture:bonus");
+        modifiers.extend(2.5f64.to_be_bytes());
+        modifiers.extend([0, 1, 0]);
+        let mut stack = vec![1];
+        varint(
+            &mut stack,
+            registry.id("minecraft:item", "minecraft:stone").unwrap(),
+        );
+        stack.extend([2, 0]);
+        for (key, bytes) in [
+            ("minecraft:item_model", model),
+            ("minecraft:attribute_modifiers", modifiers),
+        ] {
+            varint(
+                &mut stack,
+                registry.id("minecraft:data_component_type", key).unwrap(),
+            );
+            varint(&mut stack, bytes.len() as u32);
+            stack.extend(bytes);
+        }
+        let mut payload = vec![1, 0];
+        varint(&mut payload, stack.len() as u32);
+        payload.extend(stack);
+        let len = payload.len() as i32;
+        PAYLOAD.replace(payload);
+
+        let decoded = read_stacks(&registry, 2, len, Some(read_word)).unwrap();
+        assert!(decoded[0].is_none());
+        let item = decoded[1].as_ref().unwrap();
+        assert!(matches!(item.components().get("minecraft:item_model"),
+            Some(rustolia::nbt::Tag::String(model)) if *model == "fixture:model"));
+        assert!(
+            matches!(item.components().get("minecraft:attribute_modifiers"),
+            Some(rustolia::nbt::Tag::List(entries)) if entries.len() == 1)
+        );
+        assert!(read_stacks(&registry, 2, len - 1, Some(read_word)).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn entity_presence_and_names() {
         assert!(valid_entity(1, None));
         assert!(valid_entity(1, Some(1.)));

@@ -17,7 +17,8 @@ const BAD_CHAR: &str = "multiplayer.disconnect.illegal_characters";
 
 pub(super) struct Chat<'a> {
     pub(super) disable_reporting: bool,
-    pub(super) require_signatures: bool,
+    require_signatures: bool,
+    pub(super) login_enforces_secure_chat: bool,
     disable_order: bool,
     authority: Option<&'a (dyn SessionVerifier + Send + Sync)>,
     decoder: Decoder,
@@ -33,22 +34,18 @@ pub(super) struct Chat<'a> {
 
 impl<'a> Chat<'a> {
     pub(super) fn new(settings: &'a PlaySettings) -> Self {
+        let enforce = settings.secure_profile_enforcement()();
         Self {
             disable_reporting: settings.disable_chat_reporting,
             disable_order: settings.disable_chat_verification_order,
-            authority: if settings.disable_chat_reporting {
-                None
-            } else {
-                settings.verifier.as_deref()
-            },
+            authority: settings.profile_key_verifier.as_deref(),
             decoder: Decoder::default(),
             last_seen: LastSeen::default(),
             published: HashMap::new(),
             signed_command: false,
             argument: None,
-            require_signatures: settings.verifier.is_some()
-                && settings.enforce_secure_profile
-                && !settings.disable_chat_reporting,
+            require_signatures: enforce && !settings.disable_chat_reporting,
+            login_enforces_secure_chat: enforce || settings.disable_chat_reporting,
             events: settings.chat_events.as_ref(),
             operators: settings.operators.as_deref(),
             messages: TickThrottler::new(settings.chat_spam_threshold_seconds),
@@ -255,11 +252,12 @@ impl Session<'_> {
 
     pub(super) fn chat_session(&mut self, data: &[u8]) -> io::Result<()> {
         let id = self.slot.profile_id;
-        match self
-            .chat
-            .decoder
-            .initialize(id, data, self.chat.authority)?
-        {
+        match self.chat.decoder.initialize(
+            id,
+            data,
+            self.chat.authority,
+            !self.chat.disable_reporting,
+        )? {
             KeyUpdate::Disconnect(key) => self.chat_disconnect(key),
             KeyUpdate::Ignore => Ok(()),
             KeyUpdate::Publish(key) => {
@@ -496,6 +494,63 @@ mod tests {
         data.extend(bits);
         data.push(checksum);
         data
+    }
+
+    #[test]
+    fn secure_profile_policy_distinguishes_authentication_reporting_and_key_availability()
+    -> io::Result<()> {
+        struct KeyService(bool);
+        impl SessionVerifier for KeyService {
+            fn can_validate_profile_keys(&self) -> bool {
+                self.0
+            }
+
+            fn verify(&self, _: &str, _: &str, _: std::net::IpAddr) -> io::Result<Option<Profile>> {
+                panic!("chat policy must not authenticate the login");
+            }
+        }
+
+        let properties = crate::properties::ServerProperties::from_bytes(b"")?;
+        for (direct_login, effective_online_mode) in [(false, false), (false, true), (true, true)] {
+            for keys_available in [false, true] {
+                for enforce_secure_profile in [false, true] {
+                    for disable_chat_reporting in [false, true] {
+                        let settings = PlaySettings {
+                            verifier: direct_login.then(|| Arc::new(KeyService(false)) as Arc<_>),
+                            profile_key_verifier: Some(Arc::new(KeyService(keys_available))),
+                            effective_online_mode,
+                            enforce_secure_profile,
+                            disable_chat_reporting,
+                            ..Default::default()
+                        };
+                        let enforce =
+                            effective_online_mode && keys_available && enforce_secure_profile;
+                        let chat = Chat::new(&settings);
+                        assert!(chat.authority.is_some());
+                        assert_eq!(chat.require_signatures, enforce && !disable_chat_reporting);
+                        assert_eq!(
+                            chat.login_enforces_secure_chat,
+                            enforce || disable_chat_reporting
+                        );
+                        let status = crate::status::StatusResponse::for_population(
+                            &properties,
+                            0,
+                            None,
+                            None,
+                            disable_chat_reporting,
+                            settings.secure_profile_enforcement(),
+                        )?;
+                        let json: serde_json::Value = serde_json::from_str(status.json().unwrap())?;
+                        assert_eq!(json["enforcesSecureChat"], enforce);
+                        assert_eq!(
+                            json.get("preventsChatReports").is_some(),
+                            disable_chat_reporting
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

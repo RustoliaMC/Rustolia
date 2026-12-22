@@ -5,6 +5,7 @@ use std::io;
 
 use crate::components::BUILTIN_TYPES;
 use crate::nbt::{self, Limits};
+use crate::registry::RegistrySnapshot;
 
 use super::{component_key, skip_template};
 use crate::protocol_game::{
@@ -28,8 +29,9 @@ enum Layout {
     List(usize, &'static Layout),
     Optional(&'static Layout),
     Either(&'static Layout, &'static Layout),
-    Holder(&'static Layout),
-    HolderSet,
+    RegistryId(&'static str),
+    Holder(&'static str, &'static Layout),
+    HolderSet(&'static str),
     Dispatch(&'static [Layout]),
     ItemTemplate,
     TypedComponent,
@@ -45,14 +47,17 @@ const INT: Layout = Fixed(4);
 const UUID: Layout = Fixed(16);
 const STRING: Layout = Text(STRING_LIMIT);
 const DYE: Layout = Enum(16);
-const SOUND: Layout = Holder(&Sequence(&[Resource, Optional(&Float)]));
+const SOUND: Layout = Holder(
+    "minecraft:sound_event",
+    &Sequence(&[Resource, Optional(&Float)]),
+);
 const COMPONENT_ID: Layout = Enum(BUILTIN_TYPES.len() as u32);
 const GLOBAL_POS: Layout = Sequence(&[Resource, Fixed(8)]);
-const TYPED_DATA: Layout = Sequence(&[VarInt, Compound]);
-const EFFECT: Layout = Sequence(&[VarInt, EffectDetails]);
+const ENTITY_DATA: Layout = Sequence(&[RegistryId("minecraft:entity_type"), Compound]);
+const EFFECT: Layout = Sequence(&[RegistryId("minecraft:mob_effect"), EffectDetails]);
 const CONSUME_EFFECT: Layout = Dispatch(&[
     Sequence(&[List(LIST_LIMIT, &EFFECT), Float]),
-    HolderSet,
+    HolderSet("minecraft:mob_effect"),
     UNIT,
     Sequence(&[Float, BOOL]),
     SOUND,
@@ -80,7 +85,7 @@ const RESOLVABLE_INT: Layout = Either(&INT, &Resource);
 const RESOLVABLE_FLOAT: Layout = Either(&Float, &Resource);
 const SIGN_MESSAGES: Layout = Sequence(&[Component, Component, Component, Component]);
 const BLOCK_PREDICATE: Layout = Sequence(&[
-    Optional(&HolderSet),
+    Optional(&HolderSet("minecraft:block")),
     Optional(&List(
         LIST_LIMIT,
         &Sequence(&[
@@ -93,8 +98,20 @@ const BLOCK_PREDICATE: Layout = Sequence(&[
     List(64, &Sequence(&[BOOL, VarInt, Tag])),
 ]);
 
+fn check_registry_id(registry: Option<&RegistrySnapshot>, table: &str, id: u32) -> io::Result<()> {
+    if registry.is_some_and(|registry| registry.name(table, id).is_none()) {
+        return Err(invalid("unknown item component registry entry"));
+    }
+    Ok(())
+}
+
 impl Layout {
-    fn read(self, input: &mut PacketReader<'_, '_>, depth: usize) -> io::Result<()> {
+    fn read(
+        self,
+        input: &mut PacketReader<'_, '_>,
+        depth: usize,
+        registry: Option<&RegistrySnapshot>,
+    ) -> io::Result<()> {
         match self {
             Fixed(count) => {
                 input.take(count)?;
@@ -132,38 +149,38 @@ impl Layout {
             }
             Sequence(fields) => {
                 for field in fields {
-                    field.read(input, depth)?;
+                    field.read(input, depth, registry)?;
                 }
             }
             List(max, element) => {
                 let count = input.length(max, 1)?;
                 for _ in 0..count {
-                    element.read(input, depth)?;
+                    element.read(input, depth, registry)?;
                 }
             }
             Optional(value) => {
                 if bool::read(input)? {
-                    value.read(input, depth)?;
+                    value.read(input, depth, registry)?;
                 }
             }
             Either(left, right) => {
                 let value = if bool::read(input)? { left } else { right };
-                value.read(input, depth)?;
+                value.read(input, depth, registry)?;
             }
-            Holder(direct) => {
-                if read_id(input)? == 0 {
-                    direct.read(input, depth)?;
-                }
-            }
-            HolderSet => match read_id(input)? {
-                0 => Resource.read(input, depth)?,
+            RegistryId(table) => check_registry_id(registry, table, read_id(input)?)?,
+            Holder(table, direct) => match read_id(input)? {
+                0 => direct.read(input, depth, registry)?,
+                reference => check_registry_id(registry, table, reference - 1)?,
+            },
+            HolderSet(table) => match read_id(input)? {
+                0 => Resource.read(input, depth, registry)?,
                 wire_count => {
                     let count = (wire_count - 1) as usize;
                     if count > input.remaining() {
                         return Err(invalid("truncated item component holder set"));
                     }
                     for _ in 0..count {
-                        read_id(input)?;
+                        check_registry_id(registry, table, read_id(input)?)?;
                     }
                 }
             },
@@ -171,12 +188,18 @@ impl Layout {
                 let value = values
                     .get(read_id(input)? as usize)
                     .ok_or_else(|| invalid("invalid item component variant"))?;
-                value.read(input, depth)?;
+                value.read(input, depth, registry)?;
             }
-            ItemTemplate => skip_template(input, depth + 1)?,
+            ItemTemplate => skip_template(input, depth + 1, registry)?,
             TypedComponent => {
-                let key = component_key(read_id(input)?)?;
-                read_value(input, key, depth + 1)?;
+                let id = read_id(input)?;
+                let key = match registry {
+                    Some(registry) => registry
+                        .name("minecraft:data_component_type", id)
+                        .ok_or_else(|| invalid("unknown typed item component"))?,
+                    None => component_key(id)?,
+                };
+                read_registered_value(input, key, depth + 1, registry)?;
             }
             TropicalFishPattern => {
                 let id = read_id(input)?;
@@ -205,6 +228,15 @@ pub(super) fn read_value(
     key: &str,
     depth: usize,
 ) -> io::Result<()> {
+    read_registered_value(input, key, depth, None)
+}
+
+pub(super) fn read_registered_value(
+    input: &mut PacketReader<'_, '_>,
+    key: &str,
+    depth: usize,
+    registry: Option<&RegistrySnapshot>,
+) -> io::Result<()> {
     if depth > 64 {
         return Err(invalid("item component nesting exceeds codec depth limit"));
     }
@@ -232,31 +264,34 @@ pub(super) fn read_value(
         "use_effects" => Sequence(&[BOOL, BOOL, Float]),
         "custom_name" | "item_name" => Component,
         "minimum_attack_charge" | "potion_duration_scale" => Float,
-        "damage_type"
-        | "block_transformer"
-        | "provides_pottery_pattern"
-        | "villager/variant"
-        | "wolf/variant"
-        | "wolf/sound_variant"
-        | "pig/variant"
-        | "pig/sound_variant"
-        | "cow/variant"
-        | "cow/sound_variant"
-        | "chicken/variant"
-        | "chicken/sound_variant"
-        | "zombie_nautilus/variant"
-        | "frog/variant"
-        | "cat/variant"
-        | "cat/sound_variant" => VarInt,
+        "damage_type" => RegistryId("minecraft:damage_type"),
+        "block_transformer" => RegistryId("minecraft:block_transformer"),
+        "provides_pottery_pattern" => RegistryId("minecraft:decorated_pot_pattern"),
+        "villager/variant" => RegistryId("minecraft:villager_type"),
+        "wolf/variant" => RegistryId("minecraft:wolf_variant"),
+        "wolf/sound_variant" => RegistryId("minecraft:wolf_sound_variant"),
+        "pig/variant" => RegistryId("minecraft:pig_variant"),
+        "pig/sound_variant" => RegistryId("minecraft:pig_sound_variant"),
+        "cow/variant" => RegistryId("minecraft:cow_variant"),
+        "cow/sound_variant" => RegistryId("minecraft:cow_sound_variant"),
+        "chicken/variant" => RegistryId("minecraft:chicken_variant"),
+        "chicken/sound_variant" => RegistryId("minecraft:chicken_sound_variant"),
+        "zombie_nautilus/variant" => RegistryId("minecraft:zombie_nautilus_variant"),
+        "frog/variant" => RegistryId("minecraft:frog_variant"),
+        "cat/variant" => RegistryId("minecraft:cat_variant"),
+        "cat/sound_variant" => RegistryId("minecraft:cat_sound_variant"),
         "item_model" | "tooltip_style" | "note_block_sound" => Resource,
         "lore" => List(256, &Component),
         "rarity" => Enum(4),
-        "enchantments" | "stored_enchantments" => List(LIST_LIMIT, &Sequence(&[VarInt, VarInt])),
+        "enchantments" | "stored_enchantments" => List(
+            LIST_LIMIT,
+            &Sequence(&[RegistryId("minecraft:enchantment"), VarInt]),
+        ),
         "can_place_on" | "can_break" => List(LIST_LIMIT, &BLOCK_PREDICATE),
         "attribute_modifiers" => List(
             LIST_LIMIT,
             &Sequence(&[
-                VarInt,
+                RegistryId("minecraft:attribute"),
                 Resource,
                 Double,
                 Enum(3),
@@ -282,11 +317,17 @@ pub(super) fn read_value(
         ]),
         "use_remainder" | "sulfur_cube_content" => ItemTemplate,
         "use_cooldown" => Sequence(&[Float, Optional(&Resource)]),
-        "damage_resistant" | "repairable" | "provides_banner_patterns" => HolderSet,
+        "damage_resistant" => HolderSet("minecraft:damage_type"),
+        "repairable" => HolderSet("minecraft:item"),
+        "provides_banner_patterns" => HolderSet("minecraft:banner_pattern"),
         "tool" => Sequence(&[
             List(
                 LIST_LIMIT,
-                &Sequence(&[HolderSet, Optional(&Float), Optional(&BOOL)]),
+                &Sequence(&[
+                    HolderSet("minecraft:block"),
+                    Optional(&Float),
+                    Optional(&BOOL),
+                ]),
             ),
             Float,
             VarInt,
@@ -299,7 +340,7 @@ pub(super) fn read_value(
             SOUND,
             Optional(&Resource),
             Optional(&Resource),
-            Optional(&HolderSet),
+            Optional(&HolderSet("minecraft:entity_type")),
             BOOL,
             BOOL,
             BOOL,
@@ -313,12 +354,17 @@ pub(super) fn read_value(
             Float,
             List(
                 LIST_LIMIT,
-                &Sequence(&[Float, Optional(&HolderSet), Float, Float]),
+                &Sequence(&[
+                    Float,
+                    Optional(&HolderSet("minecraft:damage_type")),
+                    Float,
+                    Float,
+                ]),
             ),
             Float,
             Float,
             Float,
-            Optional(&HolderSet),
+            Optional(&HolderSet("minecraft:damage_type")),
             Optional(&SOUND),
             Optional(&SOUND),
         ]),
@@ -352,12 +398,15 @@ pub(super) fn read_value(
         "bundle_contents" => List(256, &ItemTemplate),
         "container" => List(256, &Optional(&ItemTemplate)),
         "potion_contents" => Sequence(&[
-            Optional(&VarInt),
+            Optional(&RegistryId("minecraft:potion")),
             Optional(&INT),
             List(LIST_LIMIT, &EFFECT),
             Optional(&STRING),
         ]),
-        "suspicious_stew_effects" => List(LIST_LIMIT, &Sequence(&[VarInt, VarInt])),
+        "suspicious_stew_effects" => List(
+            LIST_LIMIT,
+            &Sequence(&[RegistryId("minecraft:mob_effect"), VarInt]),
+        ),
         "writable_book_content" => List(100, &Sequence(&[Text(1024), Optional(&Text(1024))])),
         "written_book_content" => Sequence(&[
             Text(32),
@@ -368,20 +417,35 @@ pub(super) fn read_value(
             BOOL,
         ]),
         "trim" => Sequence(&[
-            Holder(&Sequence(&[Resource, Component])),
-            Holder(&Sequence(&[Resource, Component, BOOL])),
+            Holder("minecraft:trim_material", &Sequence(&[Resource, Component])),
+            Holder(
+                "minecraft:trim_pattern",
+                &Sequence(&[Resource, Component, BOOL]),
+            ),
         ]),
-        "entity_data" | "block_entity_data" => TYPED_DATA,
-        "instrument" => Holder(&Sequence(&[SOUND, Float, Float, VarInt, Component])),
-        "provides_trim_material" => Holder(&Sequence(&[Resource, Component])),
-        "jukebox_playable" => Holder(&Sequence(&[SOUND, Component, Float, VarInt])),
+        "entity_data" => ENTITY_DATA,
+        "block_entity_data" => Sequence(&[RegistryId("minecraft:block_entity_type"), Compound]),
+        "instrument" => Holder(
+            "minecraft:instrument",
+            &Sequence(&[SOUND, Float, Float, VarInt, Component]),
+        ),
+        "provides_trim_material" => {
+            Holder("minecraft:trim_material", &Sequence(&[Resource, Component]))
+        }
+        "jukebox_playable" => Holder(
+            "minecraft:jukebox_song",
+            &Sequence(&[SOUND, Component, Float, VarInt]),
+        ),
         "lodestone_tracker" => Sequence(&[Optional(&GLOBAL_POS), BOOL]),
         "firework_explosion" => FIREWORK,
         "fireworks" => Sequence(&[VarInt, List(256, &FIREWORK)]),
         "profile" => Sequence(&[Either(&FULL_PROFILE, &PARTIAL_PROFILE), TEXTURE_PATCH]),
         "banner_patterns" => List(
             LIST_LIMIT,
-            &Sequence(&[Holder(&Sequence(&[Resource, STRING])), DYE]),
+            &Sequence(&[
+                Holder("minecraft:banner_pattern", &Sequence(&[Resource, STRING])),
+                DYE,
+            ]),
         ),
         "pot_decorations" => Sequence(&[
             Optional(&ItemTemplate),
@@ -390,28 +454,31 @@ pub(super) fn read_value(
             Optional(&ItemTemplate),
         ]),
         "block_state" => List(LIST_LIMIT, &Sequence(&[STRING, STRING])),
-        "bees" => List(LIST_LIMIT, &Sequence(&[TYPED_DATA, VarInt, VarInt])),
+        "bees" => List(LIST_LIMIT, &Sequence(&[ENTITY_DATA, VarInt, VarInt])),
         "break_sound" => SOUND,
         "compostable" => RESOLVABLE_INT,
         "cooking_fuel" | "brewing_fuel" => Sequence(&[RESOLVABLE_INT, RESOLVABLE_FLOAT]),
-        "mob_visibility" => Sequence(&[HolderSet, Float]),
+        "mob_visibility" => Sequence(&[HolderSet("minecraft:entity_type"), Float]),
         "salmon/size" => Enum(3),
         "parrot/variant" | "axolotl/variant" => Enum(5),
         "tropical_fish/pattern" => TropicalFishPattern,
         "rabbit/variant" => VarInt,
         "horse/variant" => Enum(7),
-        "painting/variant" => Holder(&Sequence(&[
-            VarInt,
-            VarInt,
-            Resource,
-            Optional(&Component),
-            Optional(&Component),
-        ])),
+        "painting/variant" => Holder(
+            "minecraft:painting_variant",
+            &Sequence(&[
+                VarInt,
+                VarInt,
+                Resource,
+                Optional(&Component),
+                Optional(&Component),
+            ]),
+        ),
         "llama/variant" => Enum(4),
         "sign_text_front" | "sign_text_back" => {
             Sequence(&[SIGN_MESSAGES, Optional(&SIGN_MESSAGES), DYE, BOOL])
         }
         _ => return Err(invalid("missing item component stream layout")),
     };
-    layout.read(input, depth)
+    layout.read(input, depth, registry)
 }

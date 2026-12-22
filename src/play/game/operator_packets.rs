@@ -21,7 +21,7 @@ enum Feedback {
 enum Action {
     Debug(ServerboundDebugSubscriptionRequestPacket),
     Edit(Edit),
-    Minecart(ServerboundSetCommandMinecartPacket),
+    DisabledEditor(&'static str),
     Generate(ServerboundJigsawGeneratePacket),
     Pong,
     ConfigurationAcknowledged,
@@ -40,10 +40,16 @@ impl Action {
                 ServerboundPongPacket::decode(body)?;
                 Self::Pong
             }
-            55 => Self::Edit(Edit::CommandBlock(
-                ServerboundSetCommandBlockPacket::decode(body)?,
-            )),
-            56 => Self::Minecart(ServerboundSetCommandMinecartPacket::decode(body)?),
+            55 => {
+                ServerboundSetCommandBlockPacket::decode(body)?;
+                Self::DisabledEditor("Command blocks are not enabled with region threading")
+            }
+            56 => {
+                ServerboundSetCommandMinecartPacket::decode(body)?;
+                Self::DisabledEditor(
+                    "Command block minecarts are not enabled with region threading",
+                )
+            }
             59 => Self::Edit(Edit::Jigsaw(ServerboundSetJigsawBlockPacket::decode(body)?)),
             60 => Self::Edit(Edit::Structure(ServerboundSetStructureBlockPacket::decode(
                 body,
@@ -125,7 +131,8 @@ impl Player {
                 }
                 None
             }
-            Action::Edit(_) | Action::Minecart(_) | Action::Generate(_) => {
+            Action::DisabledEditor(message) => return session.message(message),
+            Action::Edit(_) | Action::Generate(_) => {
                 if self.waiting
                     || !self.client_load.ready()
                     || self.watching_credits()
@@ -136,13 +143,6 @@ impl Player {
                     return Ok(());
                 }
                 let update = match action {
-                    Action::Minecart(packet) => {
-                        let mut eye = self.pose.pos;
-                        eye[1] += self.geometry().eye();
-                        session
-                            .world
-                            .edit_command_cart(&session.view, eye, packet)?
-                    }
                     Action::Edit(edit) => session.world.edit_operator_block(&session.view, edit)?,
                     Action::Generate(packet) => {
                         session.world.generate_jigsaw(&session.view, packet)?;

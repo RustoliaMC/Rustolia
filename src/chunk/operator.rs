@@ -1,10 +1,12 @@
 use super::{BlockState, ChunkData};
 use crate::nbt::{Compound, Tag};
+#[cfg(test)]
+use crate::protocol_game::{CommandBlockMode, ServerboundSetCommandBlockPacket};
 use crate::protocol_game::{
-    CommandBlockMode, JigsawJoint, Mirror, Rotation, ServerboundSetCommandBlockPacket,
-    ServerboundSetJigsawBlockPacket, ServerboundSetStructureBlockPacket,
-    ServerboundSetTestBlockPacket, ServerboundTestInstanceBlockActionPacket, StructureMode,
-    TestBlockMode, TestInstanceAction, TestInstanceStatus,
+    JigsawJoint, Mirror, Rotation, ServerboundSetJigsawBlockPacket,
+    ServerboundSetStructureBlockPacket, ServerboundSetTestBlockPacket,
+    ServerboundTestInstanceBlockActionPacket, StructureMode, TestBlockMode, TestInstanceAction,
+    TestInstanceStatus,
 };
 use std::io;
 use std::sync::Arc;
@@ -19,6 +21,7 @@ pub(crate) const TEST_INSTANCE: &str = "minecraft:test_instance_block";
 
 pub(crate) type StructureArea = ([i32; 3], [i32; 3]);
 
+#[cfg(test)]
 fn is_command_block(name: &str) -> bool {
     matches!(
         name,
@@ -27,6 +30,7 @@ fn is_command_block(name: &str) -> bool {
 }
 
 pub(crate) enum Edit {
+    #[cfg(test)]
     CommandBlock(ServerboundSetCommandBlockPacket),
     Jigsaw(ServerboundSetJigsawBlockPacket),
     Structure(ServerboundSetStructureBlockPacket),
@@ -37,6 +41,7 @@ pub(crate) enum Edit {
 impl Edit {
     pub(crate) fn pos(&self) -> [i32; 3] {
         match self {
+            #[cfg(test)]
             Self::CommandBlock(packet) => packet.pos,
             Self::Jigsaw(packet) => packet.pos,
             Self::Structure(packet) => packet.pos,
@@ -46,11 +51,11 @@ impl Edit {
     }
 
     fn entity(&self, state: &BlockState) -> Option<&'static str> {
-        if let Self::CommandBlock(_) = self {
-            return is_command_block(&state.name().to_string_lossy()).then_some(COMMAND_BLOCK);
-        }
         let kind = match self {
-            Self::CommandBlock(_) => unreachable!(),
+            #[cfg(test)]
+            Self::CommandBlock(_) => {
+                return is_command_block(&state.name().to_string_lossy()).then_some(COMMAND_BLOCK);
+            }
             Self::Jigsaw(_) => JIGSAW,
             Self::Structure(_) => STRUCTURE,
             Self::Test(_) => TEST,
@@ -66,6 +71,7 @@ impl Edit {
         area: Option<StructureArea>,
     ) -> io::Result<BlockState> {
         Ok(match self {
+            #[cfg(test)]
             Self::CommandBlock(packet) => {
                 fields.insert("Command", string(packet.command));
                 fields.insert("TrackOutput", flag(packet.flags.track_output));

@@ -33,6 +33,20 @@ fn component_key(id: u32) -> io::Result<&'static str> {
         .ok_or_else(|| invalid("unknown data component type"))
 }
 
+/// Take one bare Protocol 777 component after checking its stream layout.
+pub(crate) fn read_component_payload<'a>(
+    data: &mut &'a [u8],
+    key: &str,
+    depth: usize,
+    registry: Option<&crate::registry::RegistrySnapshot>,
+) -> io::Result<&'a [u8]> {
+    let mut input = PacketReader::new(data, None)?;
+    component_layout::read_registered_value(&mut input, key, depth, registry)?;
+    let (payload, rest) = data.split_at(data.len() - input.remaining());
+    *data = rest;
+    Ok(payload)
+}
+
 impl ItemComponents {
     fn read(input: &mut PacketReader<'_, '_>, delimited: bool) -> io::Result<Self> {
         let (added_count, removed_count) = read_patch_counts(input)?;
@@ -120,17 +134,41 @@ fn read_component_id(input: &mut PacketReader<'_, '_>, seen: &mut [bool]) -> io:
     Ok(id)
 }
 
-pub(super) fn skip_template(input: &mut PacketReader<'_, '_>, depth: usize) -> io::Result<()> {
+pub(super) fn skip_template(
+    input: &mut PacketReader<'_, '_>,
+    depth: usize,
+    registry: Option<&crate::registry::RegistrySnapshot>,
+) -> io::Result<()> {
     let item_id = read_id(input)?;
-    validate_template(item_id, input.var_int()?)?;
+    let count = input.var_int()?;
+    validate_template(item_id, count)?;
+    if let Some(registry) = registry
+        && (!(1..=99).contains(&count)
+            || !registry
+                .item_metadata(item_id)
+                .is_some_and(|item| item.enabled))
+    {
+        return Err(invalid("unknown, disabled or invalid nested item"));
+    }
     let (added, removed) = read_patch_counts(input)?;
     let mut seen = [false; crate::components::BUILTIN_TYPES.len()];
     for _ in 0..added {
-        let key = component_key(read_component_id(input, &mut seen)?)?;
-        read_value(input, key, depth)?;
+        let id = read_component_id(input, &mut seen)?;
+        let key = match registry {
+            Some(registry) => registry
+                .name("minecraft:data_component_type", id)
+                .ok_or_else(|| invalid("unknown nested item component"))?,
+            None => component_key(id)?,
+        };
+        component_layout::read_registered_value(input, key, depth, registry)?;
     }
     for _ in 0..removed {
-        read_component_id(input, &mut seen)?;
+        let id = read_component_id(input, &mut seen)?;
+        if registry
+            .is_some_and(|registry| registry.name("minecraft:data_component_type", id).is_none())
+        {
+            return Err(invalid("unknown nested item component"));
+        }
     }
     Ok(())
 }

@@ -477,12 +477,7 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     login.extend([world.view_distance(), world.simulation_distance()]);
     login.extend(session.client_rules.login());
     login.extend(spawn_info(player, world, registry)?);
-    // Canvas PlayerList sets the login's enforcesSecureChat bit in no-report
-    // mode even though status does not require a secure profile.
-    login.extend([
-        online as u8,
-        (session.chat.disable_reporting || session.chat.require_signatures) as u8,
-    ]);
+    login.extend([online as u8, session.chat.login_enforces_secure_chat as u8]);
     conn.send(50, &login)?;
 
     conn.send(10, &level_info::difficulty(session.difficulty))?;

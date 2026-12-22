@@ -127,7 +127,7 @@ impl Default for StatusResponse {
 
 impl StatusResponse {
     pub fn from_properties(properties: &ServerProperties) -> io::Result<Self> {
-        Self::for_population(properties, 0, None, None, false)
+        Self::for_population(properties, 0, None, None, false, || false)
     }
 
     pub(crate) fn for_population(
@@ -136,6 +136,7 @@ impl StatusResponse {
         population: Option<Arc<dyn Fn(usize) -> StatusPlayers + Send + Sync>>,
         root: Option<&Path>,
         disable_chat_reporting: bool,
+        enforces_secure_chat: impl Fn() -> bool + Send + Sync + 'static,
     ) -> io::Result<Self> {
         if !properties.enable_status {
             return Ok(Self {
@@ -149,7 +150,8 @@ impl StatusResponse {
                            online: usize,
                            max: i64,
                            sample: &[ListedPlayer],
-                           favicon: Option<&str>| {
+                           favicon: Option<&str>,
+                           enforce: bool| {
             let description = if motd.starts_with('{') || motd.starts_with('[') {
                 serde_json::from_str::<serde_json::Value>(motd)
                     .ok()
@@ -162,8 +164,7 @@ impl StatusResponse {
                 "version": {"name": "Rustolia 26.3", "protocol": VERSION},
                 "players": {"max": max, "online": online},
                 "description": description,
-                // The prototype has no profile key validation service.
-                "enforcesSecureChat": false
+                "enforcesSecureChat": enforce
             });
             // Canvas ByteBufCodecs adds this field only to a server status
             // object. Include it before budgeting icon and player samples.
@@ -179,7 +180,7 @@ impl StatusResponse {
             json.to_string()
         };
         // Validate the longest count without allocating one response per slot.
-        if encode(&motd, slots, i64::from(max), &[], None)
+        if encode(&motd, slots, i64::from(max), &[], None, false)
             .encode_utf16()
             .count()
             > STATUS_LIMIT
@@ -187,7 +188,7 @@ impl StatusResponse {
             return Err(invalid("server list response exceeds the protocol limit"));
         }
         let favicon = root.and_then(icon::load).filter(|uri| {
-            let fits = encode(&motd, slots, i64::from(max), &[], Some(uri))
+            let fits = encode(&motd, slots, i64::from(max), &[], Some(uri), false)
                 .encode_utf16()
                 .count()
                 <= STATUS_LIMIT;
@@ -198,11 +199,17 @@ impl StatusResponse {
             }
             fits
         });
-        let render = move |motd: &str, online, max, sample: &[ListedPlayer]| {
-            encode(motd, online, max, sample, favicon.as_deref())
+        let render = move |motd: &str, online, max, sample: &[ListedPlayer], enforce| {
+            encode(motd, online, max, sample, favicon.as_deref(), enforce)
         };
         let mut snapshot = Self {
-            json: Some(render(&motd, 0, i64::from(max), &[])),
+            json: Some(render(
+                &motd,
+                0,
+                i64::from(max),
+                &[],
+                enforces_secure_chat(),
+            )),
             live: None,
         };
         if let Some(players) = population {
@@ -218,10 +225,11 @@ impl StatusResponse {
                     mut sample,
                 } = players(limit);
                 sample.truncate(limit.min(online));
+                let enforce = enforces_secure_chat();
                 let response = |text: &str, max| {
-                    let json = render(text, online, max, &sample);
+                    let json = render(text, online, max, &sample, enforce);
                     if !sample.is_empty() && json.encode_utf16().count() > STATUS_LIMIT {
-                        return render(text, online, max, &[]);
+                        return render(text, online, max, &[], enforce);
                     }
                     json
                 };
@@ -356,6 +364,7 @@ fn ping_override_uses_live_counts_and_is_request_local() -> io::Result<()> {
         })),
         None,
         false,
+        || false,
     )?;
     let render = status.live.unwrap();
     let hook: ServerListPingEvents = Arc::new(|event| {

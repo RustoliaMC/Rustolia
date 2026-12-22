@@ -82,6 +82,7 @@ struct Chain {
 
 #[derive(Default)]
 pub(crate) struct Decoder {
+    session_key: Option<Arc<SessionKey>>,
     chain: Option<Chain>,
     /// Clock override in epoch milliseconds; zero uses wall-clock `now()`.
     /// Non-zero only in tests so validation is deterministic.
@@ -100,6 +101,7 @@ impl Decoder {
         sender: Uuid,
         wire: &[u8],
         authority: Option<&(dyn SessionVerifier + Send + Sync)>,
+        install_decoder: bool,
     ) -> io::Result<KeyUpdate> {
         let mut data = wire;
         let session: Uuid = array(&mut data)?;
@@ -126,13 +128,13 @@ impl Decoder {
                 "multiplayer.disconnect.invalid_public_key_signature",
             ));
         }
-        if let Some(chain) = &self.chain {
+        if let Some(key) = &self.session_key {
             // RemoteChatSession compares ProfilePublicKey.Data, excluding the
             // session UUID. A repeated certificate cannot reset a broken link.
-            if chain.key.wire[16..] == wire[16..] {
+            if key.wire[16..] == wire[16..] {
                 return Ok(KeyUpdate::Ignore);
             }
-            if expires < chain.key.expires {
+            if expires < key.expires {
                 return Ok(KeyUpdate::Disconnect(
                     "multiplayer.disconnect.expired_public_key",
                 ));
@@ -162,7 +164,8 @@ impl Decoder {
             wire: wire.to_vec(),
             expires,
         });
-        self.chain = Some(Chain {
+        self.session_key = Some(key.clone());
+        self.chain = install_decoder.then(|| Chain {
             session,
             public: VerifyingKey::new(public),
             key: key.clone(),
@@ -501,7 +504,7 @@ mod tests {
         decoder.set_clock(CLOCK);
         assert!(matches!(
             decoder
-                .initialize(SENDER, &fixture.wire, Some(&fixture.authority))
+                .initialize(SENDER, &fixture.wire, Some(&fixture.authority), true)
                 .unwrap(),
             KeyUpdate::Publish(_)
         ));
@@ -522,6 +525,34 @@ mod tests {
             signature: Some(signature),
             seen,
         }
+    }
+
+    #[test]
+    fn validated_remote_session_publishes_without_installing_signed_decoder() -> io::Result<()> {
+        let fixture = make_fixture(CLOCK + 1000);
+        let mut decoder = Decoder::default();
+        decoder.set_clock(CLOCK);
+        assert!(matches!(
+            decoder.initialize(SENDER, &fixture.wire, None, false)?,
+            KeyUpdate::Ignore
+        ));
+        assert!(matches!(
+            decoder.initialize(SENDER, &fixture.wire, Some(&fixture.authority), false)?,
+            KeyUpdate::Publish(_)
+        ));
+        assert!(decoder.chain.is_none());
+        let mut repeated = fixture.wire.clone();
+        repeated[0] ^= 1;
+        assert!(matches!(
+            decoder.initialize(SENDER, &repeated, Some(&fixture.authority), false)?,
+            KeyUpdate::Ignore
+        ));
+        repeated[16..24].copy_from_slice(&CLOCK.to_be_bytes());
+        assert!(matches!(
+            decoder.initialize(SENDER, &repeated, Some(&fixture.authority), false)?,
+            KeyUpdate::Disconnect("multiplayer.disconnect.expired_public_key")
+        ));
+        Ok(())
     }
 
     #[test]
@@ -740,7 +771,7 @@ mod tests {
         decoder.set_clock(CLOCK);
         assert!(matches!(
             decoder
-                .initialize(SENDER, &expired.wire, Some(&expired.authority))
+                .initialize(SENDER, &expired.wire, Some(&expired.authority), true)
                 .unwrap(),
             KeyUpdate::Disconnect("multiplayer.disconnect.expired_public_key")
         ));
