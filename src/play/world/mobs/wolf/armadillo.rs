@@ -3,24 +3,6 @@
 use super::*;
 use crate::drops::GroundItem;
 use crate::mobs::Shell;
-use crate::player_data::Item;
-
-impl Simulation {
-    pub(in crate::play::world::mobs) fn shed_scute(
-        &self,
-        chunks: &Chunks,
-        ground: &ground::Ground,
-        mob: &Mob,
-    ) -> io::Result<Vec<GroundItem>> {
-        let mut drops = ground.prepare(
-            chunks,
-            ground::Source::Mob(mob.pose.pos),
-            vec![Item::new("minecraft:armadillo_scute", 1)?],
-        )?;
-        drops.retain(|d| self.carrier_event(chunks, mob, d, true, 0));
-        Ok(drops)
-    }
-}
 
 impl Pack<'_> {
     fn danger_near(&self, mob: &Mob) -> bool {
@@ -137,13 +119,23 @@ impl Pack<'_> {
         a.elapsed = a.elapsed.saturating_add(1);
         a.scute_time = a.scute_time.saturating_sub(1);
         let shed = a.scute_time <= 0 && adult && self.sim.clock.rules().mob_drops;
-        let pitch = if shed {
-            let pitch = 1. + (random.next_float() - random.next_float()) * 0.2;
-            a.scute_time = 6000 + random.next_bounded(6000);
-            pitch
+        let stacks = if shed {
+            self.sim.reward(
+                self.chunks,
+                "minecraft:gameplay/armadillo_shed",
+                LiveReward::Gift(mob),
+            )?
         } else {
-            1.
+            Vec::new()
         };
+        let pitch = if stacks.is_empty() {
+            1.
+        } else {
+            1. + (random.next_float() - random.next_float()) * 0.2
+        };
+        if shed {
+            mob.armadillo.as_mut().unwrap().scute_time = 6000 + random.next_bounded(6000);
+        }
         mob.brain.random = random.state().seed;
         if mob.in_shell() {
             mob.reset_love();
@@ -173,8 +165,12 @@ impl Pack<'_> {
             }
         }
         if shed {
-            drops.extend(self.sim.shed_scute(self.chunks, ground, mob)?);
-            if !mob.silent {
+            let has_scutes = !stacks.is_empty();
+            let mut scutes =
+                ground.prepare(self.chunks, ground::Source::Mob(mob.pose.pos), stacks)?;
+            scutes.retain(|item| self.sim.carrier_event(self.chunks, mob, item, true, 0));
+            drops.extend(scutes);
+            if has_scutes && !mob.silent {
                 self.sim.play_sound(
                     "minecraft:entity.armadillo.scute_drop",
                     6,
@@ -183,7 +179,9 @@ impl Pack<'_> {
                     pitch,
                 );
             }
-            event("minecraft:entity_place");
+            if has_scutes {
+                event("minecraft:entity_place");
+            }
         }
         Ok(())
     }

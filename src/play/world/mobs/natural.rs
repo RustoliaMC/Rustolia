@@ -19,7 +19,7 @@ mod tables;
 mod thunder;
 mod trader;
 pub(in crate::play::world) use cats::{Claim, claims};
-pub(in crate::play::world) use fortress::{Fortress, fortresses};
+pub(in crate::play::world) use fortress::{SpawnBounds, SpawnStructure, spawn_bounds};
 use habitat::{Charge, Habitat};
 
 type Terrain = HashMap<ChunkPos, Arc<ChunkData>>;
@@ -612,7 +612,7 @@ impl Simulation {
                 let added = pass.spawn_chunk(
                     category,
                     key,
-                    &chunks[&key].fortresses,
+                    &chunks[&key].spawn_bounds,
                     rng,
                     allowance.min(if category == Category::WaterAmbient {
                         8
@@ -672,7 +672,7 @@ impl Pass<'_> {
         &mut self,
         category: Category,
         key: ChunkPos,
-        structures: &[Arc<Fortress>],
+        structures: &[Arc<SpawnBounds>],
         rng: &mut impl RandomSource,
         limit: usize,
     ) -> io::Result<usize> {
@@ -738,7 +738,7 @@ impl Pass<'_> {
                 // CREATURE, and Animal.removeWhenFarAway returns false.
                 let far = if kind.fish() { 64. } else { 128. };
                 if (category == Category::Creature || distance <= far * far)
-                    && self.try_spawn(kind, &chunk, point, pos, rng, &mut data)?
+                    && self.try_spawn(kind, &chunk, point, pos, rng, &mut data, structures)?
                 {
                     added += 1;
                     if added >= limit || kind == Kind::Ghast || (kind == Kind::Salmon && added >= 5)
@@ -762,6 +762,7 @@ impl Pass<'_> {
         pos: [f64; 3],
         rng: &mut impl RandomSource,
         data: &mut SpawnGroup,
+        structures: &[Arc<SpawnBounds>],
     ) -> io::Result<bool> {
         let _trace = crate::scheduler::trace::span("attempt");
         let species = kind.id().trim_start_matches("minecraft:");
@@ -915,8 +916,10 @@ impl Pass<'_> {
             })?;
         } else if kind == Kind::Cat {
             farming::precipitation::with_level_random(|level| {
-                self.sim
-                    .finalize_cat(&mut mob, chunk.hut_contains(point), level);
+                let hut = structures.iter().any(|bounds| {
+                    bounds.kind == SpawnStructure::SwampHut && bounds.contains(point, false)
+                });
+                self.sim.finalize_cat(&mut mob, hut, level);
                 Ok(())
             })?;
         } else if kind == Kind::Wolf {

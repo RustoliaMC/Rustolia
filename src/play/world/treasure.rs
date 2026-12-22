@@ -143,6 +143,26 @@ impl Treasure {
         })
     }
 
+    pub(super) fn live_reward(
+        &self,
+        loot: &crate::loot::LootTables,
+        key: &str,
+        registry: &RegistrySnapshot,
+        reward: crate::loot::LiveReward<'_>,
+        location: crate::loot::LiveLootLocation<'_>,
+    ) -> io::Result<Vec<crate::player_data::Item>> {
+        loot.live_reward(key, registry, reward, location, |sequence, roll| {
+            if let Some(sequence) = sequence {
+                return self.0.by_key(sequence, roll);
+            }
+            let mut stream = self.0.anonymous.lock().unwrap();
+            let mut attempt = stream.clone();
+            let items = roll(&mut attempt)?;
+            *stream = attempt;
+            Ok(items)
+        })
+    }
+
     pub(super) fn archaeology(
         &self,
         table: &'static str,

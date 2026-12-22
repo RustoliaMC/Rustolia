@@ -4,7 +4,6 @@ use std::io;
 
 const PENDING: &str = "rustolia:pending_structure_spawns";
 const HUT: &str = "minecraft:swamp_hut";
-const FORTRESS: &str = "minecraft:fortress";
 const ANCIENT_CITIES: &str = "rustolia:ancient_city_bounds";
 const OUTPOSTS: &str = "rustolia:outpost_bounds";
 const TRIAL: &str = "rustolia:trial_pieces";
@@ -111,16 +110,13 @@ impl ChunkData {
         }
     }
 
-    /// Only generated Nether profiles have trusted structure references.
-    pub(crate) fn fortress_references(&self) -> &[i64] {
-        if self.version == DATA_VERSION
-            && self.min_y == 0
-            && matches!(self.fields.get("rustolia:terrain"),Some(Tag::String(s)) if *s=="fortresses" || *s=="bastions" || *s=="monster_rooms")
-        {
-            self.structure_references(FORTRESS)
-        } else {
-            &[]
-        }
+    pub(crate) fn has_generated_fortress_geometry(&self) -> bool {
+        matches!(self.fields.get("rustolia:terrain"), Some(Tag::String(s))
+            if *s == "fortresses" || *s == "bastions" || *s == "monster_rooms")
+    }
+
+    pub(crate) fn has_generated_monument_geometry(&self) -> bool {
+        matches!(self.fields.get("rustolia:terrain"), Some(Tag::String(s)) if *s == "trial_chambers")
     }
 
     pub(crate) fn structure_references(&self, id: &str) -> &[i64] {
@@ -133,13 +129,6 @@ impl ChunkData {
         } else {
             &[]
         }
-    }
-
-    pub(crate) fn fortress_start_boxes(&self) -> Option<Vec<[i32; 6]>> {
-        if !self.fortress_references().contains(&self.pos.packed()) {
-            return None;
-        }
-        self.structure_start_boxes(FORTRESS)
     }
 
     pub(crate) fn structure_start_boxes(&self, name: &str) -> Option<Vec<[i32; 6]>> {
@@ -462,10 +451,11 @@ impl ChunkData {
         Ok(residents)
     }
 
-    /// The MONSTER piece override survives activation of the two residents.
     pub(crate) fn hut_contains(&self, point: [i32; 3]) -> bool {
-        self.hut().is_some_and(|(_, bounds)| {
-            (0..3).all(|i| (bounds[i]..=bounds[i + 3]).contains(&point[i]))
+        self.structure_start_boxes(HUT).is_some_and(|pieces| {
+            pieces
+                .iter()
+                .any(|bounds| (0..3).all(|i| (bounds[i]..=bounds[i + 3]).contains(&point[i])))
         })
     }
 

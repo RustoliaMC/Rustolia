@@ -5,6 +5,7 @@ use super::*;
 use crate::auxiliary::EntityPose;
 use crate::chunk_wire::ChunkIds;
 use crate::fluids::Fluids;
+use crate::loot::{LiveLootLocation, LiveReward};
 use crate::mobs::{BeforeExtinguish, Kind, Mob};
 use crate::properties::Difficulty;
 use std::collections::HashSet;
@@ -23,6 +24,8 @@ mod command_ride;
 #[cfg(test)]
 mod death_loot;
 mod harm;
+#[cfg(test)]
+mod live_loot_tests;
 mod phantom;
 mod protection;
 mod reinforcement;
@@ -133,7 +136,7 @@ mod mounts;
 pub(in crate::play) use mounts::Parked;
 mod natural;
 mod nearby;
-pub(super) use natural::{Claim, Fortress, claims, fortresses};
+pub(super) use natural::{Claim, SpawnBounds, claims, spawn_bounds};
 mod oozing;
 mod pearl_log;
 mod pearl_save;
@@ -2023,11 +2026,15 @@ impl Simulation {
                             &block,
                             &mut mob,
                             goal.is_some(),
-                            |point, item| {
+                            |mob, point| {
                                 staged_drops.extend(ground.prepare(
                                     chunks,
                                     ground::Source::Mob(point),
-                                    vec![item],
+                                    self.reward(
+                                        chunks,
+                                        "minecraft:gameplay/sniffer_digging",
+                                        LiveReward::Gift(mob),
+                                    )?,
                                 )?);
                                 Ok(())
                             },
@@ -2672,21 +2679,19 @@ impl Simulation {
                             if mob.kind == Kind::Villager {
                                 mob.villager.decay_gossip(self.clock.game_time());
                             }
-                            if mob.kind == Kind::Turtle
-                                && mob.age == -1
-                                && !mob.age_locked
-                                && self.clock.rules().mob_drops
-                            {
+                            let turtle_maturing = mob.kind == Kind::Turtle && mob.age == -1;
+                            mob.age_tick();
+                            if turtle_maturing && mob.age == 0 && self.clock.rules().mob_drops {
                                 staged_drops.extend(ground.prepare(
                                     chunks,
                                     ground::Source::Mob(mob.pose.pos),
-                                    vec![crate::player_data::Item::new(
-                                        "minecraft:turtle_scute",
-                                        1,
-                                    )?],
+                                    self.reward(
+                                        chunks,
+                                        "minecraft:gameplay/turtle_grow",
+                                        LiveReward::Gift(&mob),
+                                    )?,
                                 )?);
                             }
-                            mob.age_tick();
                             if mob.kind == Kind::Tadpole && !mob.age_locked {
                                 mob.age += 1;
                                 if mob.age >= 24_000 {
@@ -3201,6 +3206,45 @@ impl Simulation {
             player.as_ref(),
             attacker,
             rng,
+        )
+    }
+
+    pub(super) fn reward(
+        &self,
+        chunks: &Chunks,
+        key: &str,
+        reward: LiveReward<'_>,
+    ) -> io::Result<Vec<crate::player_data::Item>> {
+        let [x, y, z] = reward.pos().map(|v| v.floor() as i32);
+        let snapshot = |x, z| {
+            chunks
+                .get(&ChunkPos::new(x >> 4, z >> 4))
+                .map(|loaded| loaded.chunk.read().unwrap().clone())
+        };
+        let chunk = snapshot(x, z);
+        let [bx, by, bz] = self.biomes.zoomed_cell([x, y, z]);
+        let biome_chunk = if (x >> 4, z >> 4) == (bx >> 4, bz >> 4) {
+            chunk.clone()
+        } else {
+            snapshot(bx, bz)
+        };
+        let biome = biome_chunk
+            .as_ref()
+            .and_then(|chunk| chunk.biome(bx, by, bz))
+            .map(|name| name.to_string_lossy());
+        let Some(loot) = &self.loot else {
+            return Ok(Vec::new());
+        };
+        self.treasure.live_reward(
+            loot,
+            key,
+            &self.registry,
+            reward,
+            LiveLootLocation {
+                dimension: self.dimension.id(),
+                chunk: chunk.as_deref(),
+                biome: biome.as_deref().unwrap_or_default(),
+            },
         )
     }
 
@@ -3734,7 +3778,12 @@ impl World {
                     .clone()
                     .map(|tables| tables.for_dimension(dimension))
             }),
-            loot: settings.loot.clone(),
+            loot: Some(settings.loot.clone().unwrap_or_else(|| {
+                Arc::new(
+                    crate::loot::LootTables::default()
+                        .with_datapacks(&Default::default(), &registry),
+                )
+            })),
             registry,
             players,
             remove_red_death_animation: settings.combat.remove_red_death_animation,

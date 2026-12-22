@@ -5,6 +5,7 @@
 pub(crate) mod archaeology;
 mod barter;
 mod datapack;
+pub(crate) use datapack::{LiveLootLocation, LiveReward};
 pub(crate) mod fishing;
 pub(crate) mod gift;
 mod read;

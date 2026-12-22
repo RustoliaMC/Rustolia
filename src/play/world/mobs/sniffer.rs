@@ -19,7 +19,7 @@ enum Step {
     Idle,
     Search(Point),
     Hold,
-    Drop(Point, Item),
+    Drop(Point),
 }
 
 fn exposed_diggable(soil: &str, above: &str) -> bool {
@@ -46,10 +46,6 @@ fn head(pos: Point, forward: Point) -> Point {
         pos[1] + f64::from(0.2f32),
         pos[2] + forward[2] * 2.25,
     ]
-}
-
-fn seed(roll: i32) -> &'static str {
-    ["minecraft:torchflower_seeds", "minecraft:pitcher_pod"][roll as usize]
 }
 
 fn eligible(adult: bool, griefing: bool, conditions: Conditions) -> bool {
@@ -240,10 +236,7 @@ fn step(
         }
     }
     if dropped {
-        let mut rng = mob.brain.rng();
-        let item = Item::new(seed(rng.next_bounded(2)), 1)?;
-        mob.brain.random = rng.state().seed;
-        return Ok(Step::Drop(dig_head, item));
+        return Ok(Step::Drop(dig_head));
     }
     Ok(match next {
         State::Searching => target.map_or(Step::Idle, Step::Search),
@@ -258,7 +251,7 @@ pub(super) fn steer(
     block: &dyn Fn(i32, i32, i32) -> Option<u32>,
     mob: &mut Mob,
     interrupted: bool,
-    mut drop_seed: impl FnMut(Point, Item) -> io::Result<()>,
+    mut drop_seed: impl FnMut(&Mob, Point) -> io::Result<()>,
 ) -> io::Result<Option<Steering>> {
     if mob.kind != Kind::Sniffer {
         return Ok(None);
@@ -270,8 +263,8 @@ pub(super) fn steer(
             mob.brain.target = Some(point);
             steering
         }
-        Step::Drop(point, item) => {
-            drop_seed(point, item)?;
+        Step::Drop(point) => {
+            drop_seed(mob, point)?;
             ([0.; 2], false, None)
         }
         Step::Hold => ([0.; 2], false, None),
@@ -310,8 +303,6 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(seed(0), "minecraft:torchflower_seeds");
-        assert_eq!(seed(1), "minecraft:pitcher_pod");
     }
 
     #[test]

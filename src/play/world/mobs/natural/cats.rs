@@ -153,7 +153,10 @@ impl Simulation {
         if !population::valid_ground(&chunk, &self.registry, "cat", point)? {
             return Ok(());
         }
-        let hut = chunk.hut_contains(point);
+        let hut = chunk.hut_contains(point)
+            || loaded.spawn_bounds.iter().any(|bounds| {
+                bounds.kind == SpawnStructure::SwampHut && bounds.contains(point, false)
+            });
         let (close, homes) = village::population(self, chunks, point);
         if close {
             if homes < 5 || self.nearby_cats(chunks, point, 48) >= 5 {

@@ -64,6 +64,24 @@ pub(super) fn read(root: &Path, name: &str) -> io::Result<Option<Compound>> {
     }
 }
 
+/// Current data for decoding, with the original document when conversion was needed.
+pub(super) fn read_upgraded(
+    root: &Path,
+    name: &str,
+) -> io::Result<Option<(Compound, Option<Compound>)>> {
+    let Some(raw) = read(root, name)? else {
+        return Ok(None);
+    };
+    if raw.get("DataVersion") == Some(&crate::nbt::Tag::Int(crate::chunk::DATA_VERSION)) {
+        return Ok(Some((raw, None)));
+    }
+    let current = crate::level::upgrade::upgrade_saved_in_memory(
+        &root.join("data/minecraft/maps").join(name),
+        raw.clone(),
+    )?;
+    Ok(Some((current, Some(raw))))
+}
+
 // The caller serializes all writes and holds the session lock. Verify the
 // live file still matches the last successful save before replacing it.
 pub(super) fn write(

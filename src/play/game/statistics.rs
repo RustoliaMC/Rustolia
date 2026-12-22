@@ -207,8 +207,10 @@ impl Statistics {
         // playerdata from being saved. Keep the dirty state for a later retry.
         let write = || -> io::Result<()> {
             let bytes = serde_json::to_vec(&root)?;
-            store.save_stats(uuid, self.source.get(), &bytes)?;
-            self.source.set(Some(sha256(&bytes)));
+            let mut source = self.source.get();
+            let result = store.save_stats(uuid, &mut source, &bytes);
+            self.source.set(source);
+            result?;
             self.saved.set(Some(revision));
             Ok(())
         };
@@ -315,7 +317,7 @@ fn older_statistics_are_rewritten_on_the_next_save() -> io::Result<()> {
             properties: Vec::new(),
         };
         let bytes = serde_json::to_vec(&old)?;
-        store.save_stats(profile.id, None, &bytes)?;
+        store.save_stats(profile.id, &mut None, &bytes)?;
 
         let stats = Statistics::load(&store, &profile, &settings, &registry);
         assert!(stats.writable);
@@ -361,7 +363,7 @@ fn future_statistics_are_preserved_on_save() -> io::Result<()> {
         "DataVersion": crate::chunk::DATA_VERSION + 1,
         "stats": {"minecraft:custom": {"minecraft:play_time": 24}}
     }))?;
-    store.save_stats(profile.id, None, &bytes)?;
+    store.save_stats(profile.id, &mut None, &bytes)?;
 
     let stats = Statistics::load(&store, &profile, &PlaySettings::default(), &registry);
     assert!(!stats.writable);

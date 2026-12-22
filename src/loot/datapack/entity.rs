@@ -18,6 +18,7 @@ struct Actor<'a> {
     mob: Option<&'a Mob>,
     equipment: [Option<Item>; 7],
     components: DataComponentMap,
+    open_water: Option<bool>,
 }
 
 impl Actor<'_> {
@@ -27,7 +28,54 @@ impl Actor<'_> {
             mob: None,
             equipment: Default::default(),
             components: Default::default(),
+            open_water: None,
         }
+    }
+
+    fn from_mob(mob: &'_ Mob) -> Actor<'_> {
+        let mut actor = Actor::new(DamageActor {
+            id: mob.id,
+            kind: mob.kind.id(),
+            pos: mob.pose.pos,
+        });
+        actor.mob = Some(mob);
+        actor.equipment = std::array::from_fn(|i| {
+            if i == 6 {
+                mob.wolf.armor.clone().or_else(|| mob.horse.armor.clone())
+            } else {
+                mob.equipped_item(i)
+            }
+        });
+        let variant = match mob.kind {
+            Kind::Chicken => Some(("minecraft:chicken/variant", mob.chicken_variant.id())),
+            Kind::Mooshroom => Some((
+                "minecraft:mooshroom/variant",
+                mob.mooshroom_variant.serialized_name(),
+            )),
+            Kind::Sheep => Some((
+                "minecraft:sheep/color",
+                crate::mobs::wool_item(mob.wool_color)
+                    .trim_start_matches("minecraft:")
+                    .trim_end_matches("_wool"),
+            )),
+            _ => None,
+        };
+        if let Some((key, variant)) = variant {
+            let mut components = DataComponentMap::builder();
+            components.set(key, Some(Tag::String(variant.into())));
+            actor.components = components.build().expect("valid mob variant component");
+        }
+        actor
+    }
+
+    fn from_player(player: &LootPlayer) -> Self {
+        let mut actor = Self::new(DamageActor {
+            id: player.id,
+            kind: "minecraft:player",
+            pos: player.pos,
+        });
+        actor.equipment[..6].clone_from_slice(&player.equipment);
+        actor
     }
 }
 
@@ -77,6 +125,9 @@ impl EntityView for Actor<'_> {
     }
     fn selected_item_nbt(&self) -> Option<Tag> {
         Some(self.equipment[0].as_ref()?.compound(None))
+    }
+    fn fishing_hook_open_water(&self) -> Option<bool> {
+        self.open_water
     }
     fn sheep_sheared(&self) -> Option<bool> {
         self.mob
@@ -132,6 +183,115 @@ impl LivingEntityView for Actor<'_> {
     }
 }
 
+pub(crate) enum LiveReward<'a> {
+    Gift(&'a Mob),
+    Shearing(&'a Mob, &'a Item),
+    Brush {
+        mob: &'a Mob,
+        tool: &'a Item,
+        player: Option<&'a LootPlayer>,
+    },
+    Fishing {
+        id: i32,
+        pos: Position,
+        tool: &'a Item,
+        open_water: bool,
+        luck: f32,
+    },
+}
+
+impl LiveReward<'_> {
+    pub(crate) fn pos(&self) -> Position {
+        match self {
+            Self::Gift(mob) | Self::Shearing(mob, _) | Self::Brush { mob, .. } => mob.pose.pos,
+            Self::Fishing { pos, .. } => *pos,
+        }
+    }
+}
+
+impl LootTables {
+    pub(crate) fn live_reward(
+        &self,
+        key: &str,
+        registry: &RegistrySnapshot,
+        reward: LiveReward<'_>,
+        location: LiveLootLocation<'_>,
+        with_random: impl FnOnce(
+            Option<&str>,
+            &mut dyn FnMut(&mut XoroshiroRandomSource) -> io::Result<Vec<Item>>,
+        ) -> io::Result<Vec<Item>>,
+    ) -> io::Result<Vec<Item>> {
+        let active = self.live.as_ref().and_then(|active| active.get());
+        let Some(tables) = active.as_deref().unwrap_or(self).datapacks.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let Some(table) = tables.data.tables.get(key) else {
+            return Ok(Vec::new());
+        };
+        let world = Context {
+            data: tables,
+            registry,
+            state: None,
+            location: Some(location),
+        };
+        let pos = reward.pos();
+        let (set, actor, tool, interacting, luck) = match reward {
+            LiveReward::Gift(mob) => (Sets::GIFT, Actor::from_mob(mob), None, None, 0.),
+            LiveReward::Shearing(mob, tool) => {
+                (Sets::SHEARING, Actor::from_mob(mob), Some(tool), None, 0.)
+            }
+            LiveReward::Brush { mob, tool, player } => (
+                Sets::ENTITY_INTERACT,
+                Actor::from_mob(mob),
+                Some(tool),
+                player.map(Actor::from_player),
+                0.,
+            ),
+            LiveReward::Fishing {
+                id,
+                pos,
+                tool,
+                open_water,
+                luck,
+            } => {
+                let mut bobber = Actor::new(DamageActor {
+                    id,
+                    kind: "minecraft:fishing_bobber",
+                    pos,
+                });
+                bobber.open_water = Some(open_water);
+                (Sets::FISHING, bobber, Some(tool), None, luck)
+            }
+        };
+        let prototype = tool.map(|item| world.item_components(&item.id));
+        let components = tool
+            .zip(prototype.as_ref())
+            .map(|(item, base)| SavedComponents::new(item.components(), base));
+        let mut params = LootParams::builder(&world, &tables.data).with_luck(luck);
+        if set.id == Sets::ENTITY_INTERACT.id {
+            params = params.with(LootParam::Entity(EntityTarget::TargetEntity, &actor));
+            if let Some(player) = &interacting {
+                params = params.with(LootParam::Entity(EntityTarget::InteractingEntity, player));
+            }
+        } else {
+            params = params
+                .with(LootParam::Origin(pos))
+                .with(LootParam::Entity(EntityTarget::This, &actor));
+        }
+        if let Some((tool, components)) = tool.zip(components.as_ref()) {
+            params = params.with(LootParam::Tool(ItemView {
+                id: &tool.id,
+                count: i32::from(tool.count),
+                components,
+            }));
+        }
+        let params = params.build(set)?;
+        with_random(table.random_sequence(), &mut |rng| {
+            generate_items(key, &params, registry, rng)
+        })
+    }
+}
+
 impl LootTables {
     pub(crate) fn mob_drops(
         loot: Option<&Self>,
@@ -144,6 +304,7 @@ impl LootTables {
         static BUILTIN: LazyLock<Tables> = LazyLock::new(|| Tables {
             data: LootRegistry::vanilla().expect("valid bundled loot predicates"),
             suppressed: Default::default(),
+            vanilla_rewards: Default::default(),
             furnaces: None,
         });
         let active = loot.and_then(|loot| loot.live.as_ref()?.get());
@@ -156,29 +317,10 @@ impl LootTables {
             data: tables,
             registry,
             state: None,
+            location: None,
         };
-        let mut victim = Actor::new(DamageActor {
-            id: mob.id,
-            kind: mob.kind.id(),
-            pos: mob.pose.pos,
-        });
-        victim.mob = Some(mob);
-        victim.equipment = std::array::from_fn(|i| {
-            if i == 6 {
-                mob.wolf.armor.clone().or_else(|| mob.horse.armor.clone())
-            } else {
-                mob.equipped_item(i)
-            }
-        });
-        let killer = player.map(|p| {
-            let mut actor = Actor::new(DamageActor {
-                id: p.id,
-                kind: "minecraft:player",
-                pos: p.pos,
-            });
-            actor.equipment[..6].clone_from_slice(&p.equipment);
-            actor
-        });
+        let victim = Actor::from_mob(mob);
+        let killer = player.map(Actor::from_player);
         let other = attacker.map(Actor::new);
         let hit = mob.direct_hit.map(Actor::new);
         let direct = hit.as_ref().or_else(|| {

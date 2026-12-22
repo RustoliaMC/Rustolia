@@ -18,12 +18,14 @@ use crate::predicates::{
     item::ItemView,
     world::{BlockEntityView, BlockPos, Position, PropertyDomain, StateKind, WorldView},
 };
+pub(crate) use entity::LiveReward;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
 pub(super) struct Tables {
     data: LootRegistry,
     suppressed: BTreeSet<String>,
+    vanilla_rewards: BTreeSet<String>,
     furnaces: Option<Arc<crate::furnace::Furnaces>>,
 }
 
@@ -160,6 +162,20 @@ fn normalize(mut value: Value) -> Value {
     value
 }
 
+// Load the parent tables even when a datapack only replaces a nested table.
+const LIVE_LOOT_TABLES: &[&str] = &[
+    "minecraft:brush/armadillo",
+    "minecraft:gameplay/armadillo_shed",
+    "minecraft:gameplay/chicken_lay",
+    "minecraft:gameplay/fishing",
+    "minecraft:gameplay/panda_sneeze",
+    "minecraft:gameplay/sniffer_digging",
+    "minecraft:gameplay/turtle_grow",
+    "minecraft:shearing/mooshroom",
+    "minecraft:shearing/sheep",
+    "minecraft:shearing/snow_golem",
+];
+
 impl LootTables {
     pub fn with_datapacks(&self, overlay: &DataPackOverlay, registry: &RegistrySnapshot) -> Self {
         self.with_datapack_cooking(overlay, registry, None)
@@ -182,9 +198,8 @@ impl LootTables {
         });
         let modifiers = overlay.registry_entries("minecraft:item_modifier", |_| false);
         let mut tags = BTreeSet::new();
-        for value in tables
+        for value in predicates
             .values()
-            .chain(predicates.values())
             .chain(modifiers.values())
             .copied()
             .chain(enchantments.iter().map(|(_, value)| value))
@@ -194,38 +209,6 @@ impl LootTables {
         for key in overlay.tag_keys() {
             if let Some((_, name)) = key.path().split_once('/') {
                 tags.insert(format!("{}:{name}", key.namespace()));
-            }
-        }
-        if let Ok(synced) = registry.selected_tag_ids(|_, tag| tags.contains(tag)) {
-            for ((kind, tag), members) in synced {
-                data.tags.entry(kind.to_owned()).or_default().insert(
-                    tag.to_owned(),
-                    members
-                        .into_iter()
-                        .filter_map(|id| registry.name(kind, id).map(str::to_owned))
-                        .collect(),
-                );
-            }
-        }
-        for table in [
-            "item",
-            "block",
-            "entity_type",
-            "enchantment",
-            "loot_table",
-            "predicate",
-            "item_modifier",
-        ] {
-            for tag in &tags {
-                let entries = data.tags.entry(format!("minecraft:{table}")).or_default();
-                if !entries.contains_key(tag)
-                    && let Ok(Some(elements)) = overlay.resolve_tag(table, tag)
-                {
-                    entries.insert(
-                        tag.clone(),
-                        elements.iter().map(ToString::to_string).collect(),
-                    );
-                }
             }
         }
         for (id, raw) in predicates {
@@ -247,25 +230,39 @@ impl LootTables {
                 Err(error) => eprintln!("Ignoring item modifier {id}: {error}"),
             }
         }
-        let mut pending = tables
-            .into_iter()
-            .map(|(id, raw)| (id.to_string(), raw))
+        let mut pending = LIVE_LOOT_TABLES
+            .iter()
+            .filter_map(|&id| {
+                overlay
+                    .loot_table_json(id)
+                    .map(|raw| (id.to_owned(), raw, true))
+            })
             .collect::<Vec<_>>();
+        pending.extend(
+            tables
+                .into_iter()
+                .map(|(id, raw)| (id.to_string(), raw, false)),
+        );
         let mut seen = BTreeSet::new();
         let mut suppressed = BTreeSet::new();
-        while let Some((id, raw)) = pending.pop() {
+        let mut vanilla_rewards = BTreeSet::new();
+        while let Some((id, raw, vanilla_reward)) = pending.pop() {
             if !seen.insert(id.clone()) {
                 continue;
             }
             let raw = normalize(raw.clone());
+            collect_tags(&raw, &mut tags);
             let mut references = BTreeSet::new();
             collect_table_references(&raw, &mut references);
             for dependency in references {
                 if !seen.contains(&dependency)
                     && let Some(value) = overlay.loot_table_json(&dependency)
                 {
-                    pending.push((dependency, value));
+                    pending.push((dependency, value, vanilla_reward));
                 }
+            }
+            if vanilla_reward {
+                vanilla_rewards.insert(id.clone());
             }
             if supported_rolls(&raw) {
                 match LootTable::from_json(&raw, &codecs) {
@@ -298,6 +295,39 @@ impl LootTables {
             }
         }
 
+        if let Ok(synced) = registry.selected_tag_ids(|_, tag| tags.contains(tag)) {
+            for ((kind, tag), members) in synced {
+                data.tags.entry(kind.to_owned()).or_default().insert(
+                    tag.to_owned(),
+                    members
+                        .into_iter()
+                        .filter_map(|id| registry.name(kind, id).map(str::to_owned))
+                        .collect(),
+                );
+            }
+        }
+        for table in [
+            "item",
+            "block",
+            "entity_type",
+            "enchantment",
+            "loot_table",
+            "predicate",
+            "item_modifier",
+        ] {
+            for tag in &tags {
+                let entries = data.tags.entry(format!("minecraft:{table}")).or_default();
+                if !entries.contains_key(tag)
+                    && let Ok(Some(elements)) = overlay.resolve_tag(table, tag)
+                {
+                    entries.insert(
+                        tag.clone(),
+                        elements.iter().map(ToString::to_string).collect(),
+                    );
+                }
+            }
+        }
+
         for (id, value) in enchantments {
             if let Ok(decoded) = LootEnchantment::from_json(&value, &codecs) {
                 data.enchantment_order.push(id.to_owned());
@@ -307,6 +337,7 @@ impl LootTables {
         next.datapacks = Some(Arc::new(Tables {
             data,
             suppressed,
+            vanilla_rewards,
             furnaces,
         }));
         next
@@ -438,15 +469,23 @@ fn collect_table_references(value: &Value, targets: &mut BTreeSet<String>) {
     }
 }
 
+pub(crate) struct LiveLootLocation<'a> {
+    pub dimension: &'static str,
+    pub chunk: Option<&'a crate::chunk::ChunkData>,
+    pub biome: &'a str,
+}
+
 struct Context<'a> {
     data: &'a Tables,
     registry: &'a RegistrySnapshot,
     state: Option<&'a State>,
+    location: Option<LiveLootLocation<'a>>,
 }
 
 impl Tables {
     pub(super) fn has_table(&self, table: &str) -> bool {
-        self.data.tables.contains_key(table) || self.suppressed.contains(table)
+        !self.vanilla_rewards.contains(table)
+            && (self.data.tables.contains_key(table) || self.suppressed.contains(table))
     }
 
     #[expect(
@@ -470,6 +509,7 @@ impl Tables {
             data: self,
             registry,
             state,
+            location: None,
         };
         let prototype = tool.map_or_else(DataComponentMap::default, |item| {
             world.item_components(&item.id)
@@ -552,6 +592,14 @@ impl LootWorld for Context<'_> {
                 components.set("minecraft:damage", Some(Tag::Int(0)));
             }
         }
+        if let Some(value) = crate::item_behaviors_inventory::Items::by_name(item)
+            .and_then(|item| item.component("enchantable"))
+            .and_then(|json| serde_json::from_str::<Value>(json).ok())
+            .and_then(|value| value["value"].as_i64())
+            .and_then(|value| i32::try_from(value).ok())
+        {
+            components.set("minecraft:enchantable", Some(Tag::Int(value)));
+        }
         components.build().unwrap_or_default()
     }
 
@@ -591,13 +639,28 @@ impl PredicateContext for Context<'_> {
 
 impl WorldView for Context<'_> {
     fn advancement_dimension(&self) -> &str {
-        ""
+        self.location
+            .as_ref()
+            .map_or("", |location| location.dimension)
     }
-    fn is_loaded(&self, _: BlockPos) -> bool {
-        false
+    fn is_loaded(&self, [x, _, z]: BlockPos) -> bool {
+        self.location
+            .as_ref()
+            .and_then(|location| location.chunk)
+            .is_some_and(|chunk| chunk.pos().x == x >> 4 && chunk.pos().z == z >> 4)
     }
-    fn block_state(&self, _: BlockPos) -> &State {
+    fn block_state(&self, pos @ [x, y, z]: BlockPos) -> &State {
+        let state = self
+            .location
+            .as_ref()
+            .and_then(|location| location.chunk)
+            .filter(|_| self.is_loaded(pos))
+            .and_then(|chunk| {
+                self.registry
+                    .block_state(self.registry.block_id(chunk.block(x, y, z)?)?)
+            });
         self.state
+            .or(state)
             .unwrap_or_else(|| self.registry.block_state(0).expect("registry contains air"))
     }
     fn fluid_state(&self, _: BlockPos) -> &State {
@@ -609,7 +672,7 @@ impl WorldView for Context<'_> {
         None
     }
     fn biome(&self, _: BlockPos) -> &str {
-        ""
+        self.location.as_ref().map_or("", |location| location.biome)
     }
     fn has_structure_piece(&self, _: BlockPos, _: &HolderSet) -> bool {
         false

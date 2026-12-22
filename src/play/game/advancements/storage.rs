@@ -144,8 +144,7 @@ impl State {
             }
         }
         let bytes = serde_json::to_vec(&root)?;
-        store.save_advancements(uuid, self.source, &bytes)?;
-        self.source = Some(sha256(&bytes));
+        store.save_advancements(uuid, &mut self.source, &bytes)?;
         self.dirty = false;
         Ok(())
     }
@@ -187,7 +186,7 @@ fn older_advancements_are_rewritten_on_the_next_save() -> io::Result<()> {
         let bytes = serde_json::to_vec(&json!({
             "DataVersion": version, id: row, "test:partial": partial,
         }))?;
-        store.save_advancements(profile.id, None, &bytes)?;
+        store.save_advancements(profile.id, &mut None, &bytes)?;
 
         let progress = Progress::load(&store, &profile, &data, &settings).unwrap();
         assert!(progress.done(current_id));
@@ -236,7 +235,7 @@ fn future_advancements_are_preserved_on_save() -> io::Result<()> {
         "DataVersion": crate::chunk::DATA_VERSION + 1,
         "test:advancement": {"done": false},
     }))?;
-    store.save_advancements(profile.id, None, &bytes)?;
+    store.save_advancements(profile.id, &mut None, &bytes)?;
 
     let progress = Progress::load(&store, &profile, &data, &settings).unwrap();
     {

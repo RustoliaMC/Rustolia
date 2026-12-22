@@ -250,6 +250,17 @@ pub(crate) fn replace_saved_in(
     new: &Compound,
     check: impl FnOnce(Option<&Compound>) -> io::Result<()>,
 ) -> io::Result<()> {
+    replace_saved_in_after_publish(root, namespace, file, new, check, || {})
+}
+
+pub(crate) fn replace_saved_in_after_publish(
+    root: &Path,
+    namespace: &str,
+    file: &str,
+    new: &Compound,
+    check: impl FnOnce(Option<&Compound>) -> io::Result<()>,
+    published: impl FnOnce(),
+) -> io::Result<()> {
     lab_is_copy(root)?;
     let dir = namespace_dir(root, namespace)?;
     for path in [root.join("data"), dir.clone()] {
@@ -271,7 +282,17 @@ pub(crate) fn replace_saved_in(
     } else {
         stage.persist_noclobber(path)?;
     }
+    published();
+    #[cfg(test)]
+    if FAIL_NEXT_DIRECTORY_SYNC.take() {
+        return Err(io::Error::other("injected directory sync failure"));
+    }
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_NEXT_DIRECTORY_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

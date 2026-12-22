@@ -3,7 +3,6 @@
 use super::*;
 use crate::drops::GroundItem;
 use crate::mobs::TargetReason;
-use crate::player_data::Item;
 
 impl Pack<'_> {
     pub(super) fn observed(&self, mob: &Mob, p: Target) -> bool {
@@ -241,6 +240,7 @@ impl Pack<'_> {
                 }
             }
         }
+        let mut sneezed = false;
         if let Some(p) = &mut mob.panda {
             let variant = p.variant();
             let scared = worried && self.sim.clock.climate().1.is_thundering() && !wet;
@@ -346,16 +346,7 @@ impl Pack<'_> {
                         self.sim
                             .play_sound("minecraft:entity.panda.sneeze", 6, pos, 1., 1.);
                     }
-                    if self.sim.clock.rules().mob_drops
-                        && let Some(world) = self.sim.gateway_world.get().and_then(|w| w.upgrade())
-                        && world.treasure.panda_sneeze()?
-                    {
-                        drops.extend(ground.prepare(
-                            self.chunks,
-                            ground::Source::Mob(pos),
-                            vec![Item::new("minecraft:slime_ball", 1)?],
-                        )?);
-                    }
+                    sneezed = true;
                 }
             } else if !baby
                 && !p.blocked()
@@ -394,6 +385,17 @@ impl Pack<'_> {
                     }
                 }
             }
+        }
+        if sneezed && self.sim.clock.rules().mob_drops {
+            drops.extend(ground.prepare(
+                self.chunks,
+                ground::Source::Mob(pos),
+                self.sim.reward(
+                    self.chunks,
+                    "minecraft:gameplay/panda_sneeze",
+                    LiveReward::Gift(mob),
+                )?,
+            )?);
         }
         mob.brain.random = random.state().seed;
         Ok(enemy)

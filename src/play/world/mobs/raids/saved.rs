@@ -16,6 +16,7 @@ pub(super) struct Disk {
     previous: Option<Arc<Compound>>,
     tick: i32,
     written_at: i64,
+    sync_pending: bool,
 }
 
 // Like the native mob checkpoint, reject shadowed keys before any rewrite.
@@ -294,6 +295,7 @@ impl Simulation {
         let due =
             elapsed >= 200 || (1..=elapsed).any(|n| disk.tick.wrapping_add(n as i32) % 200 == 0);
         if !due
+            && !disk.sync_pending
             && let Some(previous) = disk.previous.as_deref()
             && level_data::data(previous)? == &data
         {
@@ -305,14 +307,70 @@ impl Simulation {
         if read(save)?.as_ref() != disk.previous.as_deref() {
             return Err(invalid("saved raids changed outside the server"));
         }
-        level_data::write_saved(save.root(), FILE, &doc)?;
-        // A region may have advanced several waves during the disk write.
-        // Acknowledge only this snapshot, never overwrite live fields.
-        self.raids.lock().unwrap().saved = Disk {
-            previous: Some(Arc::new(doc)),
-            tick,
-            written_at: now,
-        };
+        let doc = Arc::new(doc);
+        level_data::replace_saved_in_after_publish(
+            save.root(),
+            "minecraft",
+            FILE,
+            &doc,
+            |previous| {
+                if previous != disk.previous.as_deref() {
+                    return Err(invalid("saved raids changed outside the server"));
+                }
+                Ok(())
+            },
+            || {
+                // Acknowledge the published snapshot without overwriting live raid fields.
+                self.raids.lock().unwrap().saved = Disk {
+                    previous: Some(doc.clone()),
+                    tick,
+                    written_at: now,
+                    sync_pending: true,
+                };
+            },
+        )?;
+        self.raids.lock().unwrap().saved.sync_pending = false;
         Ok(())
     }
+}
+
+#[test]
+fn raid_checkpoint_retries_changed_data_after_publication_sync_failure() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, _executor) = World::open(dir.path(), TickRate::default())?;
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let roster = Roster::default();
+    world.install_mobs(
+        dir.path(),
+        registry,
+        roster.entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    let sim = world.mobs.get().unwrap();
+
+    let write = |id| {
+        let mut snapshot = sim.raids.lock().unwrap().clone();
+        snapshot.last_id = id;
+        sim.save_raids(&world.save, snapshot)
+    };
+    let on_disk = || int(level_data::data(&read(&world.save)?.unwrap())?, "next_id");
+    level_data::FAIL_NEXT_DIRECTORY_SYNC.set(true);
+    assert_eq!(
+        write(4).unwrap_err().to_string(),
+        "injected directory sync failure"
+    );
+    assert_eq!(on_disk()?, 4);
+    assert!(sim.raids.lock().unwrap().saved.sync_pending);
+    write(5)?;
+    assert_eq!(on_disk()?, 5);
+    assert!(!sim.raids.lock().unwrap().saved.sync_pending);
+
+    let mut foreign = read(&world.save)?.unwrap();
+    foreign.insert("foreign", Tag::Int(1));
+    level_data::write_saved(dir.path(), FILE, &foreign)?;
+    assert!(write(6).is_err());
+    assert_eq!(read(&world.save)?, Some(foreign));
+    Ok(())
 }

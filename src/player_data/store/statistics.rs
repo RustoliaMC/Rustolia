@@ -74,27 +74,28 @@ impl PlayerStore {
     pub(crate) fn save_stats(
         &self,
         uuid: [u8; 16],
-        prior: Option<[u8; 32]>,
+        prior: &mut Option<[u8; 32]>,
         bytes: &[u8],
     ) -> io::Result<()> {
-        self.save_json(uuid, "players/stats", prior, bytes)
+        self.save_json(uuid, "players/stats", prior, bytes, sync_directory)
     }
 
     pub(crate) fn save_advancements(
         &self,
         uuid: [u8; 16],
-        prior: Option<[u8; 32]>,
+        prior: &mut Option<[u8; 32]>,
         bytes: &[u8],
     ) -> io::Result<()> {
-        self.save_json(uuid, "players/advancements", prior, bytes)
+        self.save_json(uuid, "players/advancements", prior, bytes, sync_directory)
     }
 
     fn save_json(
         &self,
         uuid: [u8; 16],
         folder: &str,
-        prior: Option<[u8; 32]>,
+        prior: &mut Option<[u8; 32]>,
         bytes: &[u8],
+        sync: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(invalid("player JSON too large"));
@@ -105,7 +106,7 @@ impl PlayerStore {
             .map_err(|_| invalid("player store poisoned"))?;
         let path = self.json_path(uuid, folder)?;
         let dir = path.parent().unwrap();
-        if read_json(&path)?.as_deref().map(sha256) != prior {
+        if read_json(&path)?.as_deref().map(sha256) != *prior {
             return Err(invalid("player JSON changed while online"));
         }
         let (temp, mut file) = Temp::create(dir)?;
@@ -118,6 +119,44 @@ impl PlayerStore {
             fs::hard_link(&temp.0, &path)?;
         }
         drop(temp);
-        sync_directory(dir)
+        *prior = Some(sha256(bytes));
+        sync(dir)
     }
+}
+
+#[test]
+fn player_json_retries_a_changed_save_after_directory_sync_failure() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("rustolia.copy"), crate::level::COPY_MARKER)?;
+    let store = PlayerStore::open_disposable(root.path())?;
+    for folder in ["players/stats", "players/advancements"] {
+        let uuid = [7; 16];
+        let mut source = None;
+        let failure = |_: &Path| Err(io::Error::other("injected directory sync failure"));
+        assert!(
+            store
+                .save_json(uuid, folder, &mut source, b"{}", failure)
+                .is_err()
+        );
+        assert_eq!(source, Some(sha256(b"{}")));
+        assert!(
+            store
+                .save_json(uuid, folder, &mut source, br#"{"step":1}"#, failure)
+                .is_err()
+        );
+        store.save_json(uuid, folder, &mut source, br#"{"step":2}"#, sync_directory)?;
+
+        let path = store.json_path(uuid, folder)?;
+        assert_eq!(fs::read(&path)?, br#"{"step":2}"#);
+        fs::write(&path, b"{}")?;
+        let before = source;
+        assert!(
+            store
+                .save_json(uuid, folder, &mut source, br#"{"step":3}"#, sync_directory)
+                .is_err()
+        );
+        assert_eq!(source, before);
+        assert_eq!(fs::read(&path)?, b"{}");
+    }
+    Ok(())
 }

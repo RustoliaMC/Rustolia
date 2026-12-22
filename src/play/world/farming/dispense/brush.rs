@@ -1,5 +1,6 @@
 //! A brush acts on the first adult armadillo intersecting the target block.
 use super::*;
+use crate::loot::LiveReward;
 use crate::mobs::Kind;
 use crate::play::{HitMob, PlateEntity};
 use crate::registry::CollisionBox;
@@ -90,7 +91,15 @@ impl Device<'_> {
         let drops = ground.prepare(
             chunks,
             ground::Source::Mob(mob.pose.pos),
-            vec![Item::new("minecraft:armadillo_scute", 1)?],
+            sim.reward(
+                chunks,
+                "minecraft:brush/armadillo",
+                LiveReward::Brush {
+                    mob,
+                    tool: brush,
+                    player: None,
+                },
+            )?,
         )?;
         let key = cell(self.pos);
         let loaded = chunks.get_mut(&key).unwrap();

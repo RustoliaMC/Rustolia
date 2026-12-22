@@ -35,6 +35,7 @@ struct Cached {
     frames: frames::Frames,
     banners: banners::Banners,
     original: Option<Arc<Compound>>,
+    raw_original: Option<Arc<Compound>>,
     dirty: bool,
     used: bool,
 }
@@ -43,6 +44,7 @@ struct Cached {
 struct State {
     last: i32,
     index: Option<Arc<Compound>>,
+    raw_index: Option<Arc<Compound>>,
     index_location: Option<Location>,
     index_dirty: bool,
     discovered: Option<Arc<explorer::Discovered>>,
@@ -74,6 +76,7 @@ impl MapStore {
         let mut files = HashMap::new();
         let mut last = -1;
         let mut index = None;
+        let mut raw_index = None;
         let mut index_location = None;
         // Both the inner and outer trees reserve IDs. A saved outer map
         // shadows the copied file at that ID without modifying the copy.
@@ -82,9 +85,10 @@ impl MapStore {
                 files.insert(id, source);
                 last = last.max(id);
             })?;
-            if let Some(root) = disk::read(root, disk::INDEX)? {
+            if let Some((root, raw)) = disk::read_upgraded(root, disk::INDEX)? {
                 last = last.max(data::last_id(&root)?);
                 index = Some(Arc::new(root));
+                raw_index = raw.map(Arc::new);
                 index_location = Some(source);
             }
             Ok(())
@@ -105,6 +109,7 @@ impl MapStore {
                 last,
                 discovered: explorer::read(index.as_deref()).map(Arc::new),
                 index,
+                raw_index,
                 index_location,
                 index_dirty: false,
                 files,
@@ -149,6 +154,7 @@ impl MapStore {
                 frames: frames::Frames::load(original.as_deref()),
                 banners,
                 original,
+                raw_original: None,
                 dirty: true,
                 used: true,
             },
@@ -248,7 +254,7 @@ impl MapStore {
                 self.directory.join("world")
             }
         };
-        let original = disk::read(&root, &format!("{id}.dat"))?
+        let (original, raw) = disk::read_upgraded(&root, &format!("{id}.dat"))?
             .ok_or_else(|| invalid("saved map disappeared during play"))?;
         let map = Arc::new(MapData::decode(&original)?);
         let banners = banners::Banners::load(&original);
@@ -260,6 +266,7 @@ impl MapStore {
                 frames: frames::Frames::load(Some(&original)),
                 banners,
                 original: Some(Arc::new(original)),
+                raw_original: raw.map(Arc::new),
                 dirty: false,
                 used: true,
             },
@@ -318,6 +325,7 @@ impl MapStore {
                 (
                     state.last,
                     state.index.clone(),
+                    state.raw_index.clone(),
                     state.index_location,
                     state.discovered.clone(),
                 )
@@ -345,7 +353,7 @@ impl MapStore {
             entry.frames.save(&mut root);
             entry.banners.save(&mut root);
             let previous = if location == Some(Location::Outer) {
-                entry.original.as_deref()
+                entry.raw_original.as_deref().or(entry.original.as_deref())
             } else {
                 None
             };
@@ -354,6 +362,7 @@ impl MapStore {
             state.files.insert(id, Location::Outer);
             let current = state.loaded.get_mut(&id).unwrap();
             current.original = Some(Arc::new(root));
+            current.raw_original = None;
             // An edit during the write created a different Arc.
             current.frames.dirty = !Arc::ptr_eq(&current.frames.rows, &entry.frames.rows);
             current.banners.dirty = !Arc::ptr_eq(&current.banners.rows, &entry.banners.rows);
@@ -361,22 +370,63 @@ impl MapStore {
                 || current.banners.dirty
                 || !Arc::ptr_eq(&current.map, &entry.map);
         }
-        if let Some((last, original, location, discovered)) = index {
+        if let Some((last, original, raw, location, discovered)) = index {
             let mut root = data::index(last, original.as_deref());
             if let Some(discovered) = discovered {
                 explorer::write(&mut root, &discovered);
             }
             let previous = if location == Some(Location::Outer) {
-                original.as_deref()
+                raw.as_deref().or(original.as_deref())
             } else {
                 None
             };
             disk::write(&self.directory, disk::INDEX, previous, &root)?;
             let mut state = self.state.lock().unwrap();
             state.index = Some(Arc::new(root));
+            state.raw_index = None;
             state.index_location = Some(Location::Outer);
             state.index_dirty = state.last != last;
         }
         Ok(())
     }
+}
+
+#[test]
+fn older_map_and_index_upgrade_before_decoding_and_keep_the_disk_baseline() -> io::Result<()> {
+    use crate::nbt::Tag;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    std::fs::write(root.join("rustolia.terrain"), crate::generation::MARKER)?;
+    let old_index: Compound = [("DataVersion", Tag::Int(1924)), ("map", Tag::Int(12))]
+        .into_iter()
+        .collect();
+    disk::write(root, disk::INDEX, None, &old_index)?;
+
+    let mut map = MapData::fresh(0, 0, 0, false, false, "minecraft:overworld".into());
+    map.colors[7] = 22;
+    let mut old_map = map.encode(None);
+    old_map.insert("DataVersion", Tag::Int(2536));
+    let Some(Tag::Compound(fields)) = old_map.get_mut("data") else {
+        unreachable!();
+    };
+    fields.insert("dimension", Tag::Int(0));
+    disk::write(root, "7.dat", None, &old_map)?;
+
+    let maps = MapStore::open(root)?;
+    assert_eq!(maps.create(0, 0)?, 13);
+    assert_eq!(maps.get(7)?.as_deref(), Some(&map));
+    assert!(maps.paint(7, &[(8, 40)])?);
+    assert_eq!(disk::read(root, "7.dat")?, Some(old_map));
+    assert_eq!(disk::read(root, disk::INDEX)?, Some(old_index));
+    maps.save()?;
+
+    let reopened = MapStore::open(root)?;
+    map.colors[8] = 40;
+    assert_eq!(reopened.get(7)?.as_deref(), Some(&map));
+    assert_eq!(reopened.create(0, 0)?, 14);
+    assert_eq!(
+        disk::read(root, "7.dat")?.unwrap().get("DataVersion"),
+        Some(&Tag::Int(crate::chunk::DATA_VERSION))
+    );
+    Ok(())
 }

@@ -337,7 +337,12 @@ impl PackTables {
                 cooking: base.cooking.clone(),
                 smithing: base.smithing.clone(),
                 stonecutting: base.stonecutting.clone(),
-                loot: base.loot.clone(),
+                loot: Some(Arc::new(
+                    base.loot
+                        .as_deref()
+                        .unwrap_or(&crate::loot::LootTables::default())
+                        .with_datapack_cooking(overlay, registry, base.cooking.clone()),
+                )),
                 advancements: base.advancements.clone(),
             };
         }
@@ -1599,7 +1604,7 @@ struct Loaded {
     hives: mobs::Hives,
     hearts: mobs::Hearts,
     catalysts: std::sync::OnceLock<farming::Catalysts>,
-    fortresses: Vec<Arc<mobs::Fortress>>,
+    spawn_bounds: Vec<Arc<mobs::SpawnBounds>>,
     village_claims: Vec<mobs::Claim>,
     village_sites: mobs::Sites,
     farm: farming::Local,
@@ -3826,11 +3831,30 @@ impl World {
         } else {
             HashMap::new()
         };
-        let mut fortresses = if self.dimension() == crate::level::BuiltinDimension::Nether
-            && !copied
-            && let Some(seed) = self.seed()
-        {
-            mobs::fortresses(&prepared, seed)
+        let mut spawn_bounds = if !copied && residents.get().is_some() {
+            let columns = prepared
+                .iter()
+                .filter(|entry| entry.editable)
+                .map(|entry| (entry.data.pos(), entry.data.clone()))
+                .collect();
+            mobs::spawn_bounds(columns, self.dimension(), self.seed(), |starts, needed| {
+                let mut missing = Vec::new();
+                for &pos in needed {
+                    let published = self.index.lock().unwrap().get(&pos).and_then(Weak::upgrade);
+                    if let Some(published) = published.or_else(|| self.dirty.pending(pos)) {
+                        starts.insert(pos, published.read().unwrap().clone());
+                    } else {
+                        missing.push(pos);
+                    }
+                }
+                if !missing.is_empty() {
+                    let (stored, _) = self.save.read_columns(missing.into_iter(), None)?;
+                    for entry in stored {
+                        starts.insert(entry.data.pos(), entry.data);
+                    }
+                }
+                Ok(())
+            })?
         } else {
             HashMap::new()
         };
@@ -3882,7 +3906,7 @@ impl World {
                     hives: mobs::Hives::default(),
                     hearts: mobs::Hearts::default(),
                     catalysts: std::sync::OnceLock::new(),
-                    fortresses: fortresses.remove(&pos).unwrap_or_default(),
+                    spawn_bounds: spawn_bounds.remove(&pos).unwrap_or_default(),
                     village_claims: village_claims.remove(&pos).unwrap_or_default(),
                     village_sites: mobs::Sites::default(),
                     farm: farming::Local::new(schedule_blocks),

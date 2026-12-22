@@ -22,21 +22,22 @@ impl Player {
             let stats = [
                 i32::from(rod.enchantment("lure")) * 100,
                 i32::from(rod.enchantment("luck_of_the_sea")),
-                self.command_value(
-                    crate::attributes::Key::Luck,
-                    f64::from(
-                        self.life.effects.level(Kind::Luck) - self.life.effects.level(Kind::Unluck),
-                    )
-                    .clamp(-1024., 1024.),
-                ) as i32,
             ];
+            let luck = self.command_value(
+                crate::attributes::Key::Luck,
+                f64::from(
+                    self.life.effects.level(Kind::Luck) - self.life.effects.level(Kind::Unluck),
+                )
+                .clamp(-1024., 1024.),
+            ) as f32;
             if let Some((cast, wear)) = session.world.fish(
                 &session.view,
                 session.slot,
                 self.pose,
                 self.geometry().eye(),
-                u32::from(slot == 40),
+                (rod, u32::from(slot == 40)),
                 stats,
+                luck,
             )? {
                 let original = rod.clone();
                 if cast {

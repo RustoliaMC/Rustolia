@@ -3,7 +3,7 @@
 //! separating it from its owner. Never retain the index across callbacks.
 use super::*;
 use crate::play::roster::{Pose, Slot};
-use crate::play::world::treasure::Treasure;
+use crate::player_data::Item;
 use crate::random::{RandomSource, XoroshiroRandomSource};
 
 mod bite;
@@ -105,12 +105,13 @@ impl World {
         slot: &Slot,
         pose: Pose,
         eye: f64,
-        hand: u32,
-        [lure, luck, bonus]: [i32; 3],
+        (rod, hand): (&Item, u32),
+        [lure, luck]: [i32; 2],
+        bonus: f32,
     ) -> io::Result<Option<(bool, u32)>> {
         let mobs = self.mobs.clone();
         let ground = self.ground.clone();
-        let treasure = self.treasure.clone();
+        let rod = rod.clone();
         let (id, player) = (slot.id, slot.profile_id);
         self.call(view.center, move |chunks| {
             let (Some(sim), Some(ground)) = (mobs.get(), ground.get()) else {
@@ -138,7 +139,7 @@ impl World {
                         .is_some_and(|loaded| hook.attached(sim, loaded))
                 {
                     let result =
-                        hook.retrieve(sim, chunks, ground, &treasure, pose.pos, hand, bonus)?;
+                        hook.retrieve(sim, chunks, ground, pose.pos, (&rod, hand), bonus)?;
                     if let Some(damage) = result {
                         wear = damage;
                     } else {
@@ -323,10 +324,9 @@ impl Hook {
         sim: &Simulation,
         chunks: &Chunks,
         ground: &ground::Ground,
-        treasure: &Treasure,
         player: Point,
-        hand: u32,
-        bonus: i32,
+        (rod, hand): (&Item, u32),
+        bonus: f32,
     ) -> io::Result<Option<u32>> {
         let mut wear = 0;
         if self.bobber.hooked != 0 {
@@ -336,29 +336,16 @@ impl Hook {
             wear = cost;
         } else if self.nibble > 0 {
             let pos = self.bobber.pose.pos;
-            let [x, y, z] = sim.biomes.zoomed_cell(pos.map(|v| v.floor() as i32));
-            let jungle = chunks
-                .get(&ChunkPos::new(x >> 4, z >> 4))
-                .is_some_and(|loaded| {
-                    loaded
-                        .chunk
-                        .read()
-                        .unwrap()
-                        .biome(x, y, z)
-                        .is_some_and(|name| {
-                            matches!(
-                                name.to_string_lossy().as_str(),
-                                "minecraft:jungle"
-                                    | "minecraft:sparse_jungle"
-                                    | "minecraft:bamboo_jungle"
-                            )
-                        })
-                });
-            let stacks = treasure.fish(
-                &sim.registry,
-                self.open_water,
-                jungle,
-                (self.luck + bonus) as f32,
+            let stacks = sim.reward(
+                chunks,
+                "minecraft:gameplay/fishing",
+                LiveReward::Fishing {
+                    id: self.bobber.id,
+                    pos,
+                    tool: rod,
+                    open_water: self.open_water,
+                    luck: self.luck as f32 + bonus,
+                },
             )?;
             // FishingHook evaluates its generated items before firing the
             // individual CAUGHT_FISH callbacks or creating any dropped stack.
@@ -436,4 +423,94 @@ impl Hook {
         }
         Ok(Some(wear))
     }
+}
+
+#[test]
+fn reeling_uses_live_rod_open_water_and_fractional_luck_for_the_fishing_event() -> io::Result<()> {
+    use super::live_loot_tests::{COLUMN, world};
+    let root = tempfile::tempdir()?;
+    let table = r#"{
+        "type":"minecraft:fishing",
+        "pools":[{
+            "rolls":0,"bonus_rolls":2,
+            "conditions":[
+                {"type":"minecraft:match_tool","predicate":{"items":"minecraft:fishing_rod"}},
+                {"type":"minecraft:entity_properties","entity":"this",
+                 "predicate":{"minecraft:type_specific/fishing_hook":{"in_open_water":true}}}
+            ],
+            "entries":[{"type":"minecraft:item","name":"minecraft:emerald"}]
+        }]
+    }"#;
+    let (send, events) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        fishing_events: Some(Arc::new(move |event| {
+            if let FishingAction::CaughtFish { item, .. } = event.action {
+                send.send(item.item().unwrap().id.clone()).unwrap();
+            }
+            Some(0)
+        })),
+        ..Default::default()
+    };
+    let (world, executor, _roster) = world(
+        root.path(),
+        &[("minecraft/loot_table/gameplay/fishing.json", table)],
+        settings,
+    )?;
+    let (view, _) = world.watch(COLUMN)?;
+    let residents = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(COLUMN, move |chunks| -> io::Result<()> {
+        let sim = residents.get().unwrap();
+        let ground = ground.get().unwrap();
+        let pos = [8.5, 65., 8.5];
+        let rod = Item::new("minecraft:fishing_rod", 1)?;
+        let mut hook = Hook {
+            bobber: Bobber {
+                id: 1,
+                uuid: [1; 16],
+                owner: 0,
+                pose: EntityPose {
+                    pos,
+                    ..Default::default()
+                },
+                ticks: 0,
+                biting: true,
+                hooked: 0,
+                impulse_revision: 0,
+                pulled: Arc::default(),
+            },
+            player: [2; 16],
+            cell: Arc::downgrade(&chunks[&COLUMN].chunk),
+            random: XoroshiroRandomSource::new(1),
+            luck: 0,
+            lure: 0,
+            bobbing: true,
+            left_owner: true,
+            last_deflector: None,
+            attached_to_entity: false,
+            life: 0,
+            open_water: false,
+            dry: 0,
+            wait: 0,
+            approach: 0,
+            angle: 0.,
+            nibble: 1,
+        };
+        assert_eq!(
+            hook.retrieve(sim, chunks, ground, pos, (&rod, 0), 0.5)?,
+            Some(1)
+        );
+        assert!(ground.hook_items(COLUMN).is_empty());
+        hook.open_water = true;
+        assert_eq!(
+            hook.retrieve(sim, chunks, ground, pos, (&rod, 0), 0.5)?,
+            Some(1)
+        );
+        Ok(())
+    })??;
+    assert_eq!(events.try_iter().collect::<Vec<_>>(), ["minecraft:emerald"]);
+    assert_eq!(world.drops(COLUMN, 0).items.len(), 1);
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
 }

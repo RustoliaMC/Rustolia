@@ -1,7 +1,6 @@
 //! Entity interactions are serialized with movement and damage on the target's
 //! owner. A second player never shears the same coat or spends dye on it.
 use super::*;
-use crate::mobs::wool_item;
 use crate::player_data::Item;
 use crate::protocol::{Packet, sound};
 use crate::random::RandomSource;
@@ -131,20 +130,33 @@ impl Simulation {
         } else if mob.kind == Kind::SnowGolem {
             pos[1] = mob.eyes()[1];
             (
-                vec![Item::new("minecraft:carved_pumpkin", 1)?],
+                self.reward(
+                    chunks,
+                    "minecraft:shearing/snow_golem",
+                    LiveReward::Shearing(mob, &tool),
+                )?,
                 "minecraft:entity.snow_golem.shear",
             )
         } else if mob.kind == Kind::Mooshroom {
             pos[1] += mob.dimensions()[1];
             (
-                vec![Item::new(mob.mooshroom_variant.mushroom(), 1)?; 5],
+                self.reward(
+                    chunks,
+                    "minecraft:shearing/mooshroom",
+                    LiveReward::Shearing(mob, &tool),
+                )?,
                 "minecraft:entity.mooshroom.shear",
             )
         } else {
             pos[1] += 1.;
-            let count = reward_random()?.next_bounded(3) + 1;
-            let wool = Item::new(wool_item(mob.wool_color), 1)?;
-            (vec![wool; count as usize], "minecraft:entity.sheep.shear")
+            (
+                self.reward(
+                    chunks,
+                    "minecraft:shearing/sheep",
+                    LiveReward::Shearing(mob, &tool),
+                )?,
+                "minecraft:entity.sheep.shear",
+            )
         };
         let stacks = if let Some(hook) = &self.shear_entity_events {
             let key = mob.pose.chunk();
@@ -409,6 +421,7 @@ impl World {
         {
             return Ok(None);
         }
+        let brush = matches!(request.action, AnimalAction::Brush).then(|| request.stack.clone());
         if request.stack.count == 0 {
             return Ok(None);
         }
@@ -517,7 +530,29 @@ impl World {
                         .ok_or_else(|| invalid("missing ground store"))?;
                     // EntityDropItemEvent may suppress the scute. The brush
                     // use, sound and durability loss still succeed.
-                    let drops = sim.shed_scute(chunks, ground, &mob)?;
+                    let tool = brush.as_ref().expect("brush interaction has a tool");
+                    let player = sim.players.loot_player(uuid).unwrap_or_else(|| {
+                        let mut equipment = std::array::from_fn(|_| None);
+                        equipment[usize::from(request.offhand)] = Some(tool.clone());
+                        crate::mobs::LootPlayer {
+                            id: actor_id,
+                            pos: request.origin,
+                            equipment,
+                            luck: 0.,
+                        }
+                    });
+                    let stacks = sim.reward(
+                        chunks,
+                        "minecraft:brush/armadillo",
+                        LiveReward::Brush {
+                            mob: &mob,
+                            tool,
+                            player: Some(&player),
+                        },
+                    )?;
+                    let mut drops =
+                        ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), stacks)?;
+                    drops.retain(|item| sim.carrier_event(chunks, &mob, item, true, 0));
                     guard = Some(sim.rewards.read().unwrap());
                     ground.publish(drops);
                     if !mob.silent {

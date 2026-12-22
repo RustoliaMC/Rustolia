@@ -1,6 +1,6 @@
 use super::{Chunks, Kind, Mob, Simulation, ground};
 use crate::drops::GroundItem;
-use crate::player_data::Item;
+use crate::loot::LiveReward;
 use crate::random::RandomSource;
 use std::io;
 
@@ -22,13 +22,17 @@ impl Simulation {
         }
 
         // gameplay/chicken_lay is independent of the mob_drops death rule.
-        let drops = ground.prepare(
+        let stacks = self.reward(
             chunks,
-            ground::Source::Mob(mob.pose.pos),
-            vec![Item::new(mob.chicken_variant.egg(), 1)?],
+            "minecraft:gameplay/chicken_lay",
+            LiveReward::Gift(mob),
         )?;
+        let has_eggs = !stacks.is_empty();
+        let drops = ground.prepare(chunks, ground::Source::Mob(mob.pose.pos), stacks)?;
         // Sound pitch consumes two draws before the next laying interval.
-        self.voice(mob, "egg");
+        if has_eggs {
+            self.voice(mob, "egg");
+        }
         let mut random = mob.brain.rng();
         mob.egg_time = random.next_bounded(6000) + 6000;
         mob.brain.random = random.state().seed;

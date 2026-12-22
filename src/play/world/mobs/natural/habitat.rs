@@ -243,63 +243,65 @@ impl Pass<'_> {
         &mut self,
         category: Category,
         chunk: &ChunkData,
-        structures: &[Arc<Fortress>],
+        structures: &[Arc<SpawnBounds>],
         point @ [x, y, z]: [i32; 3],
     ) -> Option<tables::Table> {
+        let contains = |kind| {
+            let mut bounds = structures
+                .iter()
+                .filter(|bounds| bounds.kind == kind)
+                .peekable();
+            if bounds.peek().is_some() {
+                let bricks = kind == SpawnStructure::Fortress
+                    && chunk
+                        .block(x, y - 1, z)
+                        .is_some_and(|state| *state.name() == "minecraft:nether_bricks");
+                return bounds.any(|bounds| bounds.contains(point, bricks));
+            }
+            match kind {
+                SpawnStructure::TrialChambers => chunk.trial_piece_contains(point),
+                SpawnStructure::AncientCity => chunk.ancient_city_contains(point),
+                SpawnStructure::Outpost => chunk.outpost_contains(point),
+                SpawnStructure::SwampHut => chunk.hut_contains(point),
+                _ => false,
+            }
+        };
         let dimension = self.sim.dimension;
         match dimension {
-            BuiltinDimension::Overworld
-                if chunk.trial_piece_contains(point) || chunk.ancient_city_contains(point) =>
-            {
-                return None;
-            }
-            BuiltinDimension::Overworld
-                if category == Category::Monster && chunk.outpost_contains(point) =>
-            {
-                return Some(tables::OUTPOST);
+            BuiltinDimension::Overworld => {
+                if contains(SpawnStructure::TrialChambers) || contains(SpawnStructure::AncientCity)
+                {
+                    return None;
+                }
+                if category == Category::Monster && contains(SpawnStructure::Outpost) {
+                    return Some(tables::OUTPOST);
+                }
+                if matches!(category, Category::Monster | Category::Creature)
+                    && contains(SpawnStructure::SwampHut)
+                {
+                    return Some(if category == Category::Monster {
+                        tables::HUT
+                    } else {
+                        tables::HUT_CAT
+                    });
+                }
+                if contains(SpawnStructure::Monument) {
+                    match category {
+                        Category::Monster => return Some(tables::MONUMENT),
+                        Category::UndergroundWaterCreature | Category::Axolotls => return None,
+                        _ => {}
+                    }
+                }
             }
             BuiltinDimension::End => return Some(tables::END),
-            BuiltinDimension::Nether if category == Category::Creature => {
-                return Some(tables::STRIDER);
-            }
-            BuiltinDimension::Nether if !structures.is_empty() => {
-                let bricks = chunk
-                    .block(x, y - 1, z)
-                    .is_some_and(|s| *s.name() == "minecraft:nether_bricks");
-                if structures.iter().any(|s| s.contains(point, bricks)) {
+            BuiltinDimension::Nether => {
+                if category == Category::Creature {
+                    return Some(tables::STRIDER);
+                }
+                if category == Category::Monster && contains(SpawnStructure::Fortress) {
                     return Some(tables::FORTRESS);
                 }
             }
-            // The full monument box overrides monsters, including water
-            // outside the interior rooms. A neighboring start need not be
-            // loaded: its bounding box is fixed relative to its start chunk.
-            BuiltinDimension::Overworld
-                if category == Category::Monster
-                    && chunk
-                        .structure_references("minecraft:monument")
-                        .iter()
-                        .any(|&key| {
-                            let start = ChunkPos::from_packed(key);
-                            if (x >> 4).abs_diff(start.x) > 8 || (z >> 4).abs_diff(start.z) > 8 {
-                                return false;
-                            }
-                            let bounds = crate::terrain::structure::monument_box(start);
-                            (0..3).all(|i| (bounds[i]..=bounds[i + 3]).contains(&point[i]))
-                        }) =>
-            {
-                return Some(tables::MONUMENT);
-            }
-            BuiltinDimension::Overworld
-                if matches!(category, Category::Monster | Category::Creature)
-                    && chunk.hut_contains(point) =>
-            {
-                return Some(match category {
-                    Category::Creature => tables::HUT_CAT,
-                    Category::Monster => tables::HUT,
-                    _ => unreachable!(),
-                });
-            }
-            _ => {}
         }
         let name = biome(self.sim, &self.terrain, point)?;
         Some(
