@@ -24,6 +24,7 @@ enum Action {
     Minecart(ServerboundSetCommandMinecartPacket),
     Generate(ServerboundJigsawGeneratePacket),
     Pong,
+    ConfigurationAcknowledged,
 }
 
 impl Action {
@@ -31,10 +32,7 @@ impl Action {
         let action = match id {
             16 => {
                 ServerboundConfigurationAcknowledgedPacket::decode(body)?;
-                // The live server enters configuration during login, before play.
-                return Err(invalid(
-                    "Client acknowledged reconfiguration when not reconfiguring",
-                ));
+                Self::ConfigurationAcknowledged
             }
             23 => Self::Debug(ServerboundDebugSubscriptionRequestPacket::decode(body)?),
             27 => Self::Generate(ServerboundJigsawGeneratePacket::decode(body)?),
@@ -58,6 +56,25 @@ impl Action {
         };
         Ok(Some(action))
     }
+}
+
+pub(in crate::play) fn acknowledge_configuration(
+    connection: &mut crate::paper_server_runtime::connection::Connection,
+    packet: &crate::protocol::Packet,
+) -> io::Result<()> {
+    if !matches!(
+        Action::decode(packet.id, &packet.payload)?,
+        Some(Action::ConfigurationAcknowledged)
+    ) {
+        return Err(invalid("expected configuration acknowledgement"));
+    }
+    connection
+        .acknowledge_configuration()
+        .map_err(|_| unexpected_ack())
+}
+
+fn unexpected_ack() -> io::Error {
+    invalid("Client acknowledged reconfiguration when not reconfiguring")
 }
 
 fn can_edit(mode: GameMode, operator_level: Option<u8>) -> bool {
@@ -91,6 +108,7 @@ impl Player {
             return Ok(());
         };
         let feedback = match action {
+            Action::ConfigurationAcknowledged => return Err(unexpected_ack()),
             Action::Pong => None,
             Action::Debug(packet) => {
                 self.debug_subscriptions.clear();

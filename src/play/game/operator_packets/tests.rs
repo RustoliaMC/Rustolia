@@ -1009,3 +1009,38 @@ fn play_custom_click_packet_before_teleport_confirmation() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+fn reconfiguration_acknowledgement_requires_one_pending_switch() -> io::Result<()> {
+    use crate::paper_server_runtime::{connection::*, profile::PaperPlayerProfile};
+    let mut runtime =
+        crate::paper_server_runtime::connection::Connection::new(ConnectionHandle(10), None);
+    let profile = PaperPlayerProfile::new(Some([7; 16]), Some("Alex".into())).unwrap();
+    runtime.begin_configuration(profile, false).unwrap();
+    runtime.enter_play().unwrap();
+    let ack = Packet {
+        id: 16,
+        payload: Vec::new(),
+    };
+    assert!(super::acknowledge_configuration(&mut runtime, &ack).is_err());
+    runtime.reenter_configuration().unwrap();
+    assert_eq!(runtime.phase(), Phase::AwaitingConfigurationAcknowledgement);
+    assert_eq!(runtime.enter_play(), Err(Error::InvalidPhase));
+    assert!(
+        super::acknowledge_configuration(
+            &mut runtime,
+            &Packet {
+                id: 16,
+                payload: vec![0]
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(runtime.phase(), Phase::AwaitingConfigurationAcknowledgement);
+    super::acknowledge_configuration(&mut runtime, &ack)?;
+    assert_eq!(runtime.phase(), Phase::Configuration);
+    assert!(super::acknowledge_configuration(&mut runtime, &ack).is_err());
+    runtime.enter_play().unwrap();
+    assert_eq!(runtime.phase(), Phase::Play);
+    Ok(())
+}

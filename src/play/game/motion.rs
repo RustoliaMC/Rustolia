@@ -8,6 +8,8 @@ mod glide;
 mod riptide;
 mod steps;
 mod teleport;
+mod validation;
+pub(super) use validation::{Floating, no_blocks_around};
 
 pub(super) fn obstacles(
     view: &View,
@@ -167,6 +169,7 @@ impl Player {
         if let Some(velocity) = bounce {
             // Slime changes the tracked velocity. Both logical sides run
             // piston movement, so no forced velocity packet to self.
+            self.set_flight_motion(velocity);
             session.tracked_motion(velocity, false)?;
         }
         if changed {
@@ -191,25 +194,28 @@ impl Player {
         &mut self,
         id: u32,
         data: &[u8],
-        view: &View,
-        registry: &RegistrySnapshot,
-        world: &World,
+        session: &Session<'_>,
     ) -> io::Result<bool> {
+        let (view, registry, world) = (&session.view, session.registry, session.world);
         if id == 0 {
+            self.motion.reset_position(self.pose.pos);
             self.pose.rotation = teleport::confirmed_rotation(data)?;
             self.motion.pending_position = None;
             return Ok(false);
         }
         let old = self.pose;
-        if self.movement(id, data)? {
+        let multiplier =
+            self.speed_multiplier(session.level_time.rules(), session.movement_multiplier);
+        if self.movement(id, data, multiplier)? {
             return Ok(true);
         }
+        self.motion.collision_below = false;
         if self.pose.pos == old.pos || self.abilities.mode == GameMode::Spectator {
             return Ok(false);
         }
-        // Disabling the Elytra speed threshold never exempts movement
+        // Disabling the movement speed threshold never exempts movement
         // from loaded-world boundaries or from the swept shape check.
-        if self.gliding() && view.chunk(self.pose.chunk()).is_none() {
+        if view.chunk(self.pose.chunk()).is_none() {
             self.pose = old;
             self.begin_teleport(old.pos);
             return Ok(true);
@@ -224,6 +230,7 @@ impl Player {
         world.shulker_obstacles(view.center, query, &mut shapes);
         world.border_obstacles(old.pos, query, &mut shapes);
         let moved = move_with_step(body, delta, &shapes, old.grounded, step);
+        self.motion.collision_below = delta[1] < 0. && moved[1] > delta[1] + EPSILON;
         let final_box = body.translated(delta);
         if (0..3).any(|i| (moved[i] - delta[i]).abs() > EPSILON)
             && (shapes
@@ -292,6 +299,9 @@ impl PlayerGeometry {
 
 #[derive(Default)]
 pub(super) struct Movement {
+    speed: validation::Speed,
+    floating: Floating,
+    pub collision_below: bool,
     pub input: u8,
     pub shift: bool,
     pub sprint: bool,

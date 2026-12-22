@@ -96,6 +96,11 @@ pub(crate) struct PreparedConfiguration {
 
 pub(crate) struct ConfiguredClient<'a, S> {
     pub connection: &'a mut Connection<S>,
+    pub state: ClientState,
+}
+
+/// Connection state that outlives the player entity and its region.
+pub(crate) struct ClientState {
     pub info: Option<ClientInformation>,
     pub clicks: custom::ClickHandler,
     pub payloads: Vec<crate::protocol::custom::Payload>,
@@ -151,7 +156,7 @@ impl PreparedConfiguration {
         connection: &mut Connection<impl Read + Write>,
     ) -> io::Result<Option<ClientInformation>> {
         self.configure_client(connection, &ConfigurationTasks::default(), None, false)
-            .map(|client| client.info)
+            .map(|client| client.state.info)
     }
 
     pub(crate) fn configure_client<'a, S: Read + Write>(
@@ -161,7 +166,7 @@ impl PreparedConfiguration {
         socket: Option<fn(&S) -> &TcpStream>,
         alternative: bool,
     ) -> io::Result<ConfiguredClient<'a, S>> {
-        self.configure_with_handler(connection, tasks, socket, alternative, None)
+        self.configure_with_handler(connection, tasks, socket, alternative, None, None)
     }
 
     pub(crate) fn configure_with_handler<'a, S: Read + Write>(
@@ -171,6 +176,7 @@ impl PreparedConfiguration {
         socket: Option<fn(&S) -> &TcpStream>,
         alternative: bool,
         handler: Option<&'a mut ConfigurationHandler<'a>>,
+        previous: Option<ClientState>,
     ) -> io::Result<ConfiguredClient<'a, S>> {
         if self.compression != connection.compression {
             return Err(invalid("configuration compression mismatch"));
@@ -179,6 +185,9 @@ impl PreparedConfiguration {
             .map(|get| get(connection.stream()).read_timeout())
             .transpose()?;
         let mut session = Session::new(connection, tasks, socket, alternative);
+        if let Some(state) = previous {
+            session.resume(state);
+        }
         session.handler = handler;
         let (brand, offer) = self.offer.split_at(self.brand_end);
         if session.handler.is_some() {

@@ -122,6 +122,10 @@ impl ClickHandler {
         }
     }
 
+    pub(crate) fn handle(&self) -> ConnectionHandle {
+        self.connection
+    }
+
     pub(crate) fn dispatch(&self, phase: Phase, data: &[u8]) -> io::Result<Click> {
         let click = decode(self.connection, data)?;
         for listener in &self.callbacks.listeners {

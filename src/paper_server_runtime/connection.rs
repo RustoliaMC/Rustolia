@@ -16,6 +16,7 @@ pub enum Phase {
     Login,
     Configuration,
     Play,
+    AwaitingConfigurationAcknowledgement,
     Closed,
 }
 
@@ -224,6 +225,14 @@ impl Connection {
         if self.is_awaiting_cookies() {
             return Err(Error::PendingTask);
         }
+        self.phase = Phase::AwaitingConfigurationAcknowledgement;
+        Ok(())
+    }
+
+    pub fn acknowledge_configuration(&mut self) -> Result<(), Error> {
+        if self.phase != Phase::AwaitingConfigurationAcknowledgement {
+            return Err(Error::InvalidPhase);
+        }
         self.phase = Phase::Configuration;
         Ok(())
     }
@@ -292,7 +301,10 @@ impl Connection {
         host: &mut impl ConnectionHost,
         packet: Outbound,
     ) -> Result<(), Error> {
-        if !matches!(self.phase, Phase::Configuration | Phase::Play) {
+        if !matches!(
+            self.phase,
+            Phase::Configuration | Phase::Play | Phase::AwaitingConfigurationAcknowledgement
+        ) {
             return Err(Error::InvalidPhase);
         }
         match &packet {

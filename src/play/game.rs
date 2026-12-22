@@ -29,6 +29,7 @@ mod chat;
 mod chorus;
 mod client_load;
 mod operator_packets;
+pub(super) use operator_packets::acknowledge_configuration;
 mod queries;
 mod shoulders;
 pub use chat::ChatEvents;
@@ -559,11 +560,14 @@ struct Session<'a> {
     clicks: crate::protocol::custom::ClickHandler,
     payloads: Vec<crate::protocol::custom::Payload>,
     channels_ready: bool,
+    client_info: Option<ClientInformation>,
     pending_packs: std::collections::VecDeque<([u8; 16], u8)>,
     controls: Option<&'a PlayerControls>,
     permissions: Option<&'a PlayerPermissions>,
     containers: &'a crate::config::PurpurContainers,
     player_details: bool,
+    allow_flight: bool,
+    movement_multiplier: f64,
     transfer_screen: bool,
     appearance: transfer::Appearance,
     filter_text: bool,
@@ -673,11 +677,14 @@ impl<'a> Session<'a> {
             ),
             payloads: Vec::new(),
             channels_ready: false,
+            client_info: None,
             pending_packs: Default::default(),
             controls: settings.controls.as_ref(),
             permissions: settings.player_permissions.as_ref(),
             containers: &settings.purpur_containers,
             player_details: settings.player_details,
+            allow_flight: settings.allow_flight,
+            movement_multiplier: settings.moved_too_quickly_multiplier,
             transfer_screen: settings.display_world_load_screen_for_cross_region_transfers,
             appearance: Default::default(),
             filter_text: false,
@@ -954,7 +961,7 @@ impl Player {
         }
     }
 
-    fn movement(&mut self, id: u32, mut data: &[u8]) -> io::Result<bool> {
+    fn movement(&mut self, id: u32, mut data: &[u8], multiplier: Option<f64>) -> io::Result<bool> {
         let mut pose = self.pose;
         if matches!(id, 0 | 30 | 31) {
             for v in &mut pose.pos {
@@ -985,15 +992,10 @@ impl Player {
         if id != 0 && self.ride.is_some() {
             // A passenger may look around, but cannot independently walk.
             self.pose.rotation = pose.rotation;
+            self.motion.passenger_look();
             return Ok(false);
         }
-        let delta = pose
-            .pos
-            .into_iter()
-            .zip(self.pose.pos)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum::<f64>();
-        if !allowed(pose.pos) || delta > self.movement_limit() {
+        if !allowed(pose.pos) || self.moved_too_quickly(pose, multiplier) {
             self.begin_teleport(self.pose.pos);
             return Ok(true);
         }
@@ -1002,6 +1004,10 @@ impl Player {
     }
 
     fn begin_teleport(&mut self, pos: [f64; 3]) {
+        self.motion.reset_position(pos);
+        if let Some(ride) = &mut self.ride {
+            ride.reset_floating();
+        }
         self.sign_editor = None;
         self.life.state.fall_distance = 0.;
         // internalTeleport wraps before sending Integer.MAX_VALUE.
@@ -1084,8 +1090,6 @@ impl Player {
         packet: Packet,
         session: &mut Session<'_>,
     ) -> Result<(), SessionError> {
-        let conn = &mut *session.conn;
-        let registry = session.registry;
         let mut data = packet.payload.as_slice();
         match packet.id {
             21 | 22 | 50 => return session.handle_channel(packet),
@@ -1107,7 +1111,7 @@ impl Player {
                     self.waiting = false;
                     self.life.changing_dimension = false;
                     let old = self.pose;
-                    if self.checked_movement(0, data, &session.view, registry, session.world)?
+                    if self.checked_movement(0, data, session)?
                         || self.blocked_spectator_move(session, old)?
                     {
                         session
@@ -1221,6 +1225,7 @@ impl Player {
                 session.appearance = (&info).into();
                 session.filter_text = info.filter_text;
                 session.slot.update_client_options(&info);
+                session.client_info = Some(info);
             }
             15 => {
                 let (id, text) = command::suggestion_request(
@@ -1262,7 +1267,7 @@ impl Player {
                 self.pick_item(session, packet.id, data)?
             }
             30..=33 if self.ride.is_some() => {
-                self.movement(packet.id, data)?;
+                self.movement(packet.id, data, None)?;
                 self.update_steering();
             }
             30..=33
@@ -1271,12 +1276,15 @@ impl Player {
                     || !self.client_load.ready() =>
             {
                 // Decode and reject malformed movement even while loading.
-                self.movement(packet.id, data)?;
+                self.movement(packet.id, data, None)?;
             }
             30..=33 => {
                 let old = self.pose;
-                if self.checked_movement(packet.id, data, &session.view, registry, session.world)? {
-                    conn.send(73, &position_packet(self.teleport, self.pose))?;
+                let supported = self.motion.collision_below;
+                if self.checked_movement(packet.id, data, session)? {
+                    session
+                        .conn
+                        .send(73, &position_packet(self.teleport, self.pose))?;
                 } else if self.redirect_move(session, old)? {
                     return Ok(());
                 } else if self.blocked_spectator_move(session, old)? {
@@ -1286,6 +1294,7 @@ impl Player {
                 } else {
                     self.fall(session, old)?;
                     if !self.waiting {
+                        self.accept_movement(session, old, supported);
                         self.attack.moved(old.pos, self.pose.pos);
                     }
                 }
@@ -1482,7 +1491,7 @@ impl Drop for Prewarm {
 }
 
 pub(super) fn run(
-    client: ConfiguredClient<'_, transport::Transport>,
+    client: &mut ConfiguredClient<'_, transport::Transport>,
     profile: &Profile,
     destination: &dimensions::Mounted,
     registry: &RegistrySnapshot,
@@ -1490,7 +1499,8 @@ pub(super) fn run(
     runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
     saved: Option<crate::player_data::PlayerData>,
     prewarm: Option<Prewarm>,
-) -> io::Result<()> {
+    runtime_connection: &Mutex<paper_connection::Connection>,
+) -> io::Result<bool> {
     let result = run_session(
         client,
         profile,
@@ -1500,9 +1510,11 @@ pub(super) fn run(
         runtime,
         saved,
         prewarm,
+        runtime_connection,
     );
     match &result {
-        Ok(()) => {
+        Ok(true) => (),
+        Ok(false) => {
             let message = format!(
                 "[INFO] Player {} disconnected: connection closed",
                 profile.name
@@ -1519,7 +1531,7 @@ pub(super) fn run(
 }
 
 fn run_session(
-    client: ConfiguredClient<'_, transport::Transport>,
+    client: &mut ConfiguredClient<'_, transport::Transport>,
     profile: &Profile,
     destination: &dimensions::Mounted,
     registry: &RegistrySnapshot,
@@ -1527,7 +1539,8 @@ fn run_session(
     runtime: (&dimensions::Worlds, &command::vanilla::Runtime),
     saved: Option<crate::player_data::PlayerData>,
     prewarm: Option<Prewarm>,
-) -> io::Result<()> {
+    runtime_connection: &Mutex<paper_connection::Connection>,
+) -> io::Result<bool> {
     let (worlds, vanilla) = runtime;
     let mut world = destination.world.as_ref();
     let mut settings = &destination.settings;
@@ -1553,9 +1566,9 @@ fn run_session(
     #[cfg(not(test))]
     let conn = &mut play;
     #[cfg(test)]
-    let conn = client.connection;
-    let start = client.start;
-    let mut keepalive = client.keepalive;
+    let conn = &mut *client.connection;
+    let start = client.state.start;
+    let keepalive = &mut client.state.keepalive;
     slot.set_latency(keepalive.latency_ms());
     let mut last_action = Instant::now();
     let (mut player, mut data) = Player::load_from(world, profile, settings, registry, saved)?;
@@ -1610,16 +1623,17 @@ fn run_session(
     session.worlds = Some(worlds);
     session.vanilla = Some(vanilla);
     vanilla.remember(profile);
-    session.clicks = client.clicks;
-    session.payloads = client.payloads;
-    session.pending_packs = client.pending_packs;
-    slot.set_pack_status(client.pack_status);
+    session.clicks = client.state.clicks.clone();
+    session.payloads = std::mem::take(&mut client.state.payloads);
+    session.pending_packs = std::mem::take(&mut client.state.pending_packs);
+    slot.set_pack_status(client.state.pack_status);
     for payload in &session.payloads {
         if let Some(brand) = payload.brand()? {
             slot.set_brand(brand);
         }
     }
-    if let Some(info) = &client.info {
+    session.client_info = client.state.info.take();
+    if let Some(info) = &session.client_info {
         session.appearance = info.into();
         session.filter_text = info.filter_text;
     }
@@ -1671,6 +1685,7 @@ fn run_session(
             (world, world::PearlTickets::default(), log)
         })
         .collect::<Vec<_>>();
+    let mut reconfigure = false;
     let mut result = (|| -> Result<(), SessionError> {
         if player.dead() {
             // The saved death location is already authoritative. An
@@ -1726,7 +1741,15 @@ fn run_session(
         let mut displays = tracking::displays::Tracker::default();
         let mut bullets = tracking::bullets::Tracker::default();
         let mut last_teleport = player.teleport;
+        let requested = || {
+            runtime_connection.lock().unwrap().phase()
+                == paper_connection::Phase::AwaitingConfigurationAcknowledgement
+        };
         loop {
+            if requested() {
+                reconfigure = true;
+                return Ok(());
+            }
             let conn = &mut *session.conn;
             let poll = keepalive.poll(start.elapsed().as_nanos() as i64);
             if let Some(id) = poll.challenge {
@@ -1780,6 +1803,8 @@ fn run_session(
             }
             let live_settings = world.reload.current();
             let settings = live_settings.as_deref().unwrap_or(settings);
+            session.allow_flight = settings.allow_flight;
+            session.movement_multiplier = settings.moved_too_quickly_multiplier;
             if live_settings.is_some() {
                 session.filter_velocity_packet = settings.filter_velocity_packet;
                 session.flush_location_while_knockback = settings.flush_location_while_knockback;
@@ -2126,7 +2151,7 @@ fn run_session(
                     .set_read_timeout(Some(remaining.min(Duration::from_secs(15))))?;
             }
             for index in 0..PLAY_PACKET_BUDGET {
-                if index != 0 && !session.conn.has_buffered_frame() {
+                if requested() || (index != 0 && !session.conn.has_buffered_frame()) {
                     break;
                 }
                 let conn = &mut *session.conn;
@@ -2264,6 +2289,11 @@ fn run_session(
         player.advance_owner_events(&mut session),
     );
     player.stats.custom(&session, "minecraft:leave_game", 1);
+    if reconfigure {
+        let entities = slot.roster.entities();
+        client.state.pack_status = entities.resource_pack_status(slot.id);
+        runtime_connection.lock().unwrap().brand = entities.client_brand(slot.id);
+    }
     slot.notify_quit();
     slot.receive_experience(&mut player.experience, &mut player.xp_delay);
     slot.receive_mending(&mut player.inventory);
@@ -2303,7 +2333,20 @@ fn run_session(
         player.release_ride(world);
     }
     SessionError::cleanup(&mut result, "save chunks", session.world.save_chunks());
-    SessionError::finish(result)
+    SessionError::finish(result)?;
+    if reconfigure {
+        session.conn.flush_packets()?;
+        client.state.info = session.client_info.take();
+        client.state.pending_packs = std::mem::take(&mut session.pending_packs);
+        drop(session);
+        // Restore the actual cipher, compression and unread input, never
+        // the temporary socket clone used to borrow the Play interceptor.
+        #[cfg(not(test))]
+        {
+            *client.connection = play.map_stream(|transport| transport.inner);
+        }
+    }
+    Ok(reconfigure)
 }
 
 impl<'a> Session<'a> {
@@ -2641,21 +2684,21 @@ mod tests {
         let mut player = Player::default();
         let mut moved = coords(42.);
         moved.push(1);
-        assert!(!player.movement(30, &moved).unwrap());
+        assert!(!player.movement(30, &moved, Some(10.)).unwrap());
         assert_eq!(player.pose.pos, SPAWN);
         player.waiting = false;
         player.client_load.confirm();
-        assert!(player.movement(30, &moved[..24]).is_err());
-        assert!(!player.movement(30, &moved).unwrap());
+        assert!(player.movement(30, &moved[..24], Some(10.)).is_err());
+        assert!(!player.movement(30, &moved, Some(10.)).unwrap());
         assert_eq!(player.pose.pos, [42., 64., 40.5]);
         for value in [f64::NAN, f64::INFINITY] {
             let mut invalid = coords(value);
             invalid.push(0);
-            assert!(player.movement(30, &invalid).is_err());
+            assert!(player.movement(30, &invalid, Some(10.)).is_err());
         }
         let mut too_far = coords(1000.);
         too_far.push(0);
-        assert!(player.movement(30, &too_far).unwrap());
+        assert!(player.movement(30, &too_far, Some(10.)).unwrap());
         assert!(player.waiting);
         assert_eq!(player.pose.pos, [42., 64., 40.5]);
         assert_eq!(player.teleport, 2);
@@ -2734,6 +2777,136 @@ mod dense_join {
             }
         }
         Ok((client, ack))
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn live_floating_kick_ignores_claimed_ground() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let settings = PlaySettings {
+            threshold: -1,
+            default_mode: GameMode::Survival,
+            ..Default::default()
+        };
+        let server = LocalServer::with_settings(dir.path(), 0, registry, settings)?;
+        let (mut client, ack) = login(&server)?;
+        client.send(0, &ack)?;
+        client.send(44, &[])?;
+        let mut data = ack.as_slice();
+        varint(&mut data, 5)?;
+        let mut position = data[..24].to_vec();
+        let y = f64::from_be_bytes(position[8..16].try_into().unwrap());
+        position[8..16].copy_from_slice(&(y + 5.).to_be_bytes());
+        position.push(1);
+        client.send(30, &position)?;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            assert!(Instant::now() < deadline, "no floating disconnect");
+            let packet = client.receive()?;
+            match packet.id {
+                45 => client.send(28, &packet.payload)?,
+                32 => {
+                    assert_eq!(
+                        packet.payload,
+                        chat::translated("multiplayer.disconnect.flying", false)?
+                    );
+                    break;
+                }
+                73 => panic!("unexpected correction"),
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn live_reconfiguration_releases_world_and_rejoins_on_same_socket() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (send, events) = mpsc::channel();
+        let settings = PlaySettings {
+            threshold: -1,
+            player_events: Some(Arc::new(move |event| {
+                let _ = send.send((event.kind, event.id));
+            })),
+            ..Default::default()
+        };
+        let server = LocalServer::with_settings(dir.path(), 0, registry, settings)?;
+        let wait = |kind| loop {
+            let (event, id) = events.recv_timeout(Duration::from_secs(15)).unwrap();
+            if event == kind {
+                break id;
+            }
+        };
+        let (mut client, ack) = login(&server)?;
+        client.send(14, b"\x05fr_fr\x08\x00\x01\x7f\x01\x00\x01\x00")?;
+        client.send(0, &ack)?;
+        client.send(44, &[])?;
+        let mut id = wait(roster::PlayerEventKind::Join);
+        for _ in 0..2 {
+            server.reenter_configuration(id).unwrap();
+            assert!(server.reenter_configuration(id).is_err());
+            loop {
+                let packet = client.receive()?;
+                if packet.id == 120 {
+                    assert!(packet.payload.is_empty());
+                    break;
+                }
+            }
+            assert_eq!(wait(roster::PlayerEventKind::Quit), id);
+            assert!(server.players().is_empty());
+            assert!(
+                server
+                    .worlds
+                    .claim(crate::protocol::Profile::offline("Alex")?.id)
+                    .is_none()
+            );
+            client.send(33, &[0])?;
+            client.send(16, &[])?;
+            assert_eq!(client.receive()?.id, 1);
+            loop {
+                let packet = client.receive()?;
+                match packet.id {
+                    15 => client.send(7, &[0])?,
+                    4 => client.send(4, &packet.payload)?,
+                    3 => break,
+                    _ => (),
+                }
+            }
+            client.send(3, &[])?;
+            let login = client.receive()?;
+            assert_eq!(login.id, 50);
+            let next = i32::from_be_bytes(login.payload[..4].try_into().unwrap());
+            assert_ne!(id, next);
+            loop {
+                let packet = client.receive()?;
+                match packet.id {
+                    45 => client.send(28, &packet.payload)?,
+                    73 => {
+                        let mut data = packet.payload.as_slice();
+                        let mut ack = Vec::new();
+                        put_varint(&mut ack, varint(&mut data, 5)? as usize);
+                        ack.extend(&data[..24]);
+                        ack.extend(&data[48..56]);
+                        client.send(0, &ack)?;
+                        client.send(44, &[])?;
+                        break;
+                    }
+                    _ => (),
+                }
+            }
+            id = wait(roster::PlayerEventKind::Join);
+            assert_eq!(id, next);
+            assert_eq!(
+                server.player_entities().connection_info(id).unwrap().locale,
+                "fr_fr"
+            );
+        }
+        client.stream().shutdown(std::net::Shutdown::Write)?;
+        io::copy(&mut client.stream(), &mut io::sink())?;
+        Ok(())
     }
 
     #[test]

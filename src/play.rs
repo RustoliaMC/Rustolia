@@ -172,6 +172,7 @@ pub use roster::{
 };
 
 use crate::paper_server_runtime::antixray::ChunkPacketBlockControllerAntiXray;
+use crate::paper_server_runtime::connection as paper_connection;
 use crate::properties::{GameMode, ServerProperties};
 use crate::protocol::online::{AuthenticatedProfile as Profile, ForwardedSession, SessionVerifier};
 use crate::protocol::proxy::ProxyForwarding;
@@ -236,6 +237,8 @@ pub struct PlaySettings {
     /// Minutes of inactivity allowed by the server. Zero disables timeouts.
     pub max_world_size: i32,
     pub player_idle_timeout: i32,
+    pub allow_flight: bool,
+    pub moved_too_quickly_multiplier: f64,
     pub optimize_suffocation: bool,
     pub combat: crate::config::Combat,
     pub ranged_attack_mob_uncertainty_base_value: i32,
@@ -523,6 +526,8 @@ impl Default for PlaySettings {
             enforce_secure_profile: true,
             max_world_size: 29_999_984,
             player_idle_timeout: 0,
+            allow_flight: false,
+            moved_too_quickly_multiplier: 10.,
             optimize_suffocation: false,
             combat: Default::default(),
             ranged_attack_mob_uncertainty_base_value: 14,
@@ -772,6 +777,31 @@ impl Default for PlaySettings {
             autosave_players: true,
         }
     }
+}
+
+fn movement_multiplier(root: &Path) -> io::Result<Option<f64>> {
+    let source = match std::fs::read_to_string(root.join("spigot.yml")) {
+        Ok(source) => source,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let source = source.trim_start_matches('\u{feff}');
+    if source
+        .lines()
+        .map(str::trim)
+        .all(|line| line.is_empty() || line.starts_with('#'))
+    {
+        return Ok(None);
+    }
+    let options = serde_saphyr::options! {
+        duplicate_keys: serde_saphyr::DuplicateKeyPolicy::LastWins,
+        strict_booleans: true,
+    };
+    let yaml: serde_json::Value =
+        serde_saphyr::from_str_with_options(source, options).map_err(io::Error::other)?;
+    Ok(yaml["settings"]["moved-too-quickly-multiplier"]
+        .as_f64()
+        .filter(|n| n.is_finite()))
 }
 
 impl PlaySettings {
@@ -1074,6 +1104,8 @@ impl PlaySettings {
             disable_chat_verification_order: config.server.chat.disable_chat_verification_order,
             max_world_size: properties.max_world_size,
             player_idle_timeout: properties.player_idle_timeout,
+            allow_flight: properties.allow_flight,
+            moved_too_quickly_multiplier: movement_multiplier(root)?.unwrap_or(10.),
             proxy_forwarding: ProxyForwarding::load(root)?,
             verifier: if properties.online_mode {
                 Some(Arc::new(
@@ -1505,6 +1537,9 @@ pub struct WorldHealthSnapshot {
 
 pub type HealthReporter = Arc<dyn Fn() -> Option<LiveHealthSnapshot> + Send + Sync>;
 
+type GameConnections =
+    Arc<Mutex<std::collections::HashMap<i32, Arc<Mutex<paper_connection::Connection>>>>>;
+
 #[must_use]
 pub struct LocalServer {
     // Fields drop in declaration order. Join before releasing any server resources.
@@ -1519,6 +1554,7 @@ pub struct LocalServer {
     admission: Option<Arc<Admission>>,
     _admission_mount: admission::AdmissionMount,
     network: StatusService,
+    game_connections: GameConnections,
     worlds: Arc<dimensions::Worlds>,
     // Fence asynchronous checkpoints before writing the final shutdown save.
     region_save_io: Arc<Mutex<()>>,
@@ -1613,6 +1649,12 @@ impl LocalServer {
             return Err(invalid("session verifier does not match online-mode"));
         }
         settings.enforce_secure_profile = properties.enforce_secure_profile;
+        settings.allow_flight = properties.allow_flight;
+        if let Some(multiplier) =
+            movement_multiplier(settings.config_root.as_deref().unwrap_or(root))?
+        {
+            settings.moved_too_quickly_multiplier = multiplier;
+        }
         settings.operators = Some(Arc::new(Operators::load(
             root,
             properties.op_permission_level,
@@ -1895,6 +1937,8 @@ impl LocalServer {
                 .join("usercache.json"),
         );
         let command_runtime = commands.clone();
+        let game_connections = GameConnections::default();
+        let active = game_connections.clone();
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
             let mut entered_play = false;
             let result = (|| {
@@ -1936,84 +1980,139 @@ impl LocalServer {
                 let Some(claim) = destinations.claim(profile.id) else {
                     return disconnect(&mut conn, RESERVATION_DENIED);
                 };
-                let saved = destinations.primary().players.load(profile.id)?;
-                let Some(destination) = destinations.for_player(saved.as_ref())? else {
-                    return disconnect(&mut conn, "Saved dimension is not available");
-                };
-                let world = &destination.world;
-                let settings = &destination.settings;
-                let Some((slot, full)) =
-                    players.reserve_from(world, &profile, Some(handshake), events.is_some())?
-                else {
-                    return disconnect(&mut conn, RESERVATION_DENIED);
-                };
-                // Recheck after publishing the reservation. Preserve a pre-login
-                // override for the same denial and surface a new denial to login.
-                let current = denied().or(full);
-                let denial =
-                    if let (Some(events), Some((connection, initial))) = (events, pre_login) {
-                        let denial = current.filter(|denial| Some(denial) != initial.as_ref());
-                        slot.login(
-                            world,
-                            events.clone(),
-                            LoginEvent {
-                                profile: profile.clone(),
-                                connection,
-                                player: None,
-                                denial,
-                            },
-                        )?
-                    } else {
-                        current
+                let mut previous = None;
+                let mut runtime = None;
+                let mut brand = None;
+                loop {
+                    let saved = destinations.primary().players.load(profile.id)?;
+                    let Some(destination) = destinations.for_player(saved.as_ref())? else {
+                        return disconnect(&mut conn, "Saved dimension is not available");
                     };
-                if let Some(denial) = denial {
-                    drop(slot);
-                    drop(claim);
-                    return disconnect_login(&mut conn, denial);
-                }
-                let prewarm = game::Prewarm::start(world, settings, &slot, saved.as_ref());
-                let login = settings
-                    .configure_events
-                    .as_ref()
-                    .map(|events| configure::Login {
+                    let world = &destination.world;
+                    let settings = &destination.settings;
+                    let Some((slot, full)) = players.reserve_from(
                         world,
-                        slot: &slot,
-                        profile: &profile,
-                        events,
-                    });
-                let mut handler = |request| login.as_ref().unwrap().handle(request);
-                let packs = datapacks.datapack_configuration()?;
-                let configuration = &packs.packets;
-                let client = if login.is_some() {
-                    configuration.configure_with_handler(
+                        &profile,
+                        Some(crate::status::Handshake {
+                            host: handshake.host.clone(),
+                            raw_host: handshake.raw_host.clone(),
+                            ..handshake
+                        }),
+                        events.is_some(),
+                    )?
+                    else {
+                        return disconnect(&mut conn, RESERVATION_DENIED);
+                    };
+                    // Recheck after publishing the reservation. Preserve a pre-login
+                    // override for the same denial and surface a new denial to login.
+                    let current = denied().or(full);
+                    if entered_play {
+                        if let Some(denial) = current {
+                            return disconnect_login(&mut conn, denial);
+                        }
+                    } else {
+                        let denial = if let (Some(events), Some((connection, initial))) =
+                            (events, pre_login.take())
+                        {
+                            let denial = current.filter(|denial| Some(denial) != initial.as_ref());
+                            slot.login(
+                                world,
+                                events.clone(),
+                                LoginEvent {
+                                    profile: profile.clone(),
+                                    connection,
+                                    player: None,
+                                    denial,
+                                },
+                            )?
+                        } else {
+                            current
+                        };
+                        if let Some(denial) = denial {
+                            drop(slot);
+                            drop(claim);
+                            return disconnect_login(&mut conn, denial);
+                        }
+                    }
+                    if let Some(brand) = brand.take() {
+                        slot.set_brand(brand);
+                    }
+                    let prewarm = game::Prewarm::start(world, settings, &slot, saved.as_ref());
+                    let login = settings
+                        .configure_events
+                        .as_ref()
+                        .map(|events| configure::Login {
+                            world,
+                            slot: &slot,
+                            profile: &profile,
+                            events,
+                        });
+                    let mut handler = |request| login.as_ref().unwrap().handle(request);
+                    let packs = datapacks.datapack_configuration()?;
+                    let configuration = &packs.packets;
+                    let mut client = configuration.configure_with_handler(
                         &mut conn,
                         &settings.configuration_tasks,
                         Some(transport::Transport::socket),
                         settings.alternative_keepalive,
-                        Some(&mut handler),
-                    )
-                } else {
-                    configuration.configure_client(
-                        &mut conn,
-                        &settings.configuration_tasks,
-                        Some(transport::Transport::socket),
-                        settings.alternative_keepalive,
-                    )
-                }?;
-                if let Some(info) = &client.info {
-                    slot.update_client_options(info);
+                        if login.is_some() {
+                            Some(&mut handler)
+                        } else {
+                            None
+                        },
+                        previous.take(),
+                    )?;
+                    if let Some(info) = &client.state.info {
+                        slot.update_client_options(info);
+                    }
+                    if runtime.is_none() {
+                        let authenticated =
+                            crate::paper_server_runtime::profile::PaperPlayerProfile::new(
+                                Some(profile.id),
+                                Some(profile.name.clone()),
+                            )
+                            .map_err(|_| invalid("invalid game profile"))?;
+                        let mut connection =
+                            paper_connection::Connection::new(client.state.clicks.handle(), None);
+                        connection
+                            .begin_configuration(authenticated, false)
+                            .map_err(|_| invalid("invalid login phase"))?;
+                        runtime = Some(Arc::new(Mutex::new(connection)));
+                    }
+                    let connection = runtime.as_ref().unwrap();
+                    connection
+                        .lock()
+                        .unwrap()
+                        .enter_play()
+                        .map_err(|_| invalid("configuration incomplete"))?;
+                    active.lock().unwrap().insert(slot.id, connection.clone());
+                    entered_play = true;
+                    let result = game::run(
+                        &mut client,
+                        &profile,
+                        destination,
+                        &packs.registry,
+                        &slot,
+                        (&destinations, &command_runtime),
+                        saved,
+                        prewarm,
+                        connection,
+                    );
+                    active.lock().unwrap().remove(&slot.id);
+                    if !result? {
+                        return Ok(());
+                    }
+                    let mut state = client.state;
+                    brand = connection.lock().unwrap().brand.take();
+                    // Retire the world entity before publishing the terminal packet.
+                    // The UUID claim spans the gap and all later configuration rounds.
+                    drop(login);
+                    drop(slot);
+                    let ack =
+                        state.start_reconfiguration(&mut conn, transport::Transport::socket)?;
+                    game::acknowledge_configuration(&mut connection.lock().unwrap(), &ack)?;
+                    previous = Some(state);
                 }
-                entered_play = true;
-                game::run(
-                    client,
-                    &profile,
-                    destination,
-                    &packs.registry,
-                    &slot,
-                    (&destinations, &command_runtime),
-                    saved,
-                    prewarm,
-                )
             })();
             // The play loop handles a clean idle EOF at the socket peek.
             if let Err(error) = &result
@@ -2062,6 +2161,7 @@ impl LocalServer {
             admission,
             _admission_mount: admission_mount,
             network,
+            game_connections,
             worlds,
             region_save_io: Arc::default(),
             functions,
@@ -2363,6 +2463,16 @@ impl LocalServer {
         self.world.reload_datapacks(|_| Ok(None))
     }
 
+    /// Request a switch on the owning connection thread. The old entity ID
+    /// expires when Play is released, even if the same UUID rejoins.
+    pub fn reenter_configuration(&self, player_id: i32) -> Result<(), paper_connection::Error> {
+        let active = self.game_connections.lock().unwrap();
+        let connection = active
+            .get(&player_id)
+            .ok_or(paper_connection::Error::InvalidPhase)?;
+        connection.lock().unwrap().reenter_configuration()
+    }
+
     pub fn player_entities(&self) -> PlayerEntities {
         self.roster.entities()
     }
@@ -2575,6 +2685,23 @@ fn disconnect(conn: &mut Connection<transport::Transport>, reason: &str) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movement_settings_use_properties_and_spigot_multiplier() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = crate::config::CanvasConfig::default();
+        let properties = ServerProperties::from_bytes(b"online-mode=false\nallow-flight=true\n")?;
+        let load = || PlaySettings::from_config_at(&properties, &config, root.path());
+        assert_eq!(load()?.moved_too_quickly_multiplier, 10.);
+        std::fs::write(
+            root.path().join("spigot.yml"),
+            "settings:\n  moved-too-quickly-multiplier: 3.5\n",
+        )?;
+        let settings = load()?;
+        assert!(settings.allow_flight);
+        assert_eq!(settings.moved_too_quickly_multiplier, 3.5);
+        Ok(())
+    }
 
     #[test]
     fn configured_login_selects_rustolia_brand_for_canvas_defaults() {

@@ -22,6 +22,9 @@ pub(super) struct Ride {
     animal_size: [f64; 2],
     animal_anchor: [f64; 2],
     pub(super) submerged: bool,
+    floating: motion::Floating,
+    gravity: f64,
+    last_client_pose: Option<EntityPose>,
 }
 
 enum Vehicle {
@@ -31,6 +34,61 @@ enum Vehicle {
 }
 
 impl Ride {
+    fn controls(&self) -> bool {
+        match &self.vehicle {
+            Vehicle::Boat(boat) => !boat.is_cart() && boat.driver(&self.seat),
+            Vehicle::Cushion => false,
+            Vehicle::Animal(kind) if kind.equine() || kind.nautilus() => self.saddled,
+            Vehicle::Animal(_) => self
+                .seat
+                .steering
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+        }
+    }
+
+    pub(super) fn reset_floating(&mut self) {
+        self.last_client_pose = None;
+        self.floating = Default::default();
+    }
+
+    pub(super) fn tick_floating(&mut self, exempt: bool, elapsed: i64) -> bool {
+        self.last_client_pose = None;
+        let check = !exempt
+            && self.controls()
+            && !self.pose.grounded
+            && !matches!(self.vehicle, Vehicle::Animal(Kind::HappyGhast));
+        self.floating.advance(check, self.gravity, elapsed)
+    }
+
+    fn accept_movement(
+        &mut self,
+        view: &View,
+        registry: &RegistrySnapshot,
+        allow_flight: bool,
+        requested: [f64; 3],
+        grounded: bool,
+    ) {
+        // The owner still simulates the vehicle. Keep accepted client prediction
+        // separate so a claimed ground bit cannot create server-side support.
+        let last = self
+            .last_client_pose
+            .replace(EntityPose {
+                pos: requested,
+                grounded,
+                ..self.pose
+            })
+            .unwrap_or(self.pose);
+        let delta = std::array::from_fn(|i| requested[i] - self.pose.pos[i]);
+        self.floating.active = requested[1] - last.pos[1] >= -0.03125
+            && !self.pose.grounded
+            && !allow_flight
+            && self.gravity != 0.
+            && !matches!(self.vehicle, Vehicle::Animal(Kind::HappyGhast))
+            && motion::no_blocks_around(view, registry, self.body().translated(delta));
+    }
+
     pub(super) fn vehicle_id(&self) -> i32 {
         self.seat.entity
     }
@@ -80,6 +138,13 @@ impl Ride {
                 let mob = &group[index];
                 self.pose = mob.pose;
                 self.animal_scale = f64::from(mob.body_scale());
+                let key = crate::attributes::Key::Gravity;
+                self.gravity = if mob.no_gravity {
+                    0.
+                } else {
+                    mob.native_attribute(key)
+                        .map_or(0.08, |native| mob.attributes.value(key, &native))
+                };
                 self.animal_size = mob.dimensions();
                 self.animal_anchor = mob.passenger_anchor();
                 self.rear = mob.horse.stand_anim[0];
@@ -236,6 +301,9 @@ impl Player {
             camel_attachment: [0., 2., 0.5],
             animal_scale: 1.,
             submerged: false,
+            floating: Default::default(),
+            gravity: 0.04,
+            last_client_pose: None,
         });
         if let Some(ride) = &mut self.ride
             && matches!(ride.vehicle, Vehicle::Animal(_))
@@ -677,7 +745,7 @@ impl Player {
     /// ServerboundMoveVehicle. Keep owner collision and loaded-chunk limits
     /// authoritative. Only orientation arrives through the rider's own look.
     pub(super) fn vehicle_packet(
-        &self,
+        &mut self,
         session: &mut Session<'_>,
         mut data: &[u8],
     ) -> io::Result<()> {
@@ -693,23 +761,15 @@ impl Player {
                 return Err(invalid("invalid vehicle angle"));
             }
         }
-        let [_grounded] = read(&mut data)?;
+        let [grounded] = read(&mut data)?;
         end(data)?;
-        let Some(ride) = &self.ride else {
+        if self.waiting || !self.client_load.ready() || self.dead() {
+            return Ok(());
+        }
+        let Some(ride) = &mut self.ride else {
             return Ok(());
         };
-        let controls = match &ride.vehicle {
-            Vehicle::Boat(boat) => !boat.is_cart() && boat.driver(&ride.seat),
-            Vehicle::Cushion => false,
-            Vehicle::Animal(kind) if kind.equine() || kind.nautilus() => ride.saddled,
-            Vehicle::Animal(_) => ride
-                .seat
-                .steering
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some(),
-        };
-        if !controls {
+        if !ride.controls() {
             return Ok(());
         }
         let distance_squared = ride
@@ -719,6 +779,7 @@ impl Player {
             .zip(requested)
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f64>();
+        self.motion.vehicle_move(distance_squared > 0.);
         // Allow 1.5 blocks of drift while client prediction and owner ticks catch up.
         if distance_squared > 2.25 {
             let mut body = Vec::with_capacity(32);
@@ -729,7 +790,77 @@ impl Player {
                 body.extend(value.to_be_bytes());
             }
             session.conn.send(58, &body)?;
+            return Ok(());
         }
+        ride.accept_movement(
+            &session.view,
+            session.registry,
+            session.allow_flight,
+            requested,
+            grounded != 0,
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod floating_tests {
+    use super::*;
+
+    #[test]
+    fn controlled_mount_floating_uses_server_support_and_resets_on_control_loss() -> io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let registry = crate::registry::terrain_registry(&["minecraft:water"]);
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let (view, _) = world.watch(ChunkPos::new(2, 2))?;
+        let pos = [40.5, 200., 40.5];
+        let mut ride = Ride {
+            seat: Arc::new(Seat::new(1, 2, [0; 16])),
+            vehicle: Vehicle::Animal(Kind::Horse),
+            pose: EntityPose {
+                pos,
+                ..Default::default()
+            },
+            tick: 0,
+            arrival: None,
+            rear: 0.,
+            saddled: true,
+            camel_attachment: [0.; 3],
+            animal_scale: 1.,
+            animal_size: Kind::Horse.dimensions(),
+            animal_anchor: [0.; 2],
+            submerged: false,
+            gravity: 0.08,
+            floating: Default::default(),
+            last_client_pose: None,
+        };
+        ride.accept_movement(&view, &registry, false, pos, true);
+        assert!(ride.last_client_pose.unwrap().grounded);
+        assert!(!ride.tick_floating(false, 80));
+        assert!(ride.tick_floating(false, 1));
+        ride.saddled = false;
+        assert!(!ride.tick_floating(false, 1));
+        ride.saddled = true;
+        ride.accept_movement(&view, &registry, false, pos, false);
+        assert!(!ride.tick_floating(false, 80));
+        ride.accept_movement(&view, &registry, false, [40.5, 199.96, 40.5], false);
+        assert!(!ride.tick_floating(false, 1));
+        ride.accept_movement(&view, &registry, true, pos, false);
+        assert!(!ride.tick_floating(false, 81));
+        ride.gravity = 0.;
+        ride.accept_movement(&view, &registry, false, pos, false);
+        assert!(!ride.floating.active);
+        ride.gravity = 0.08;
+        world.edit(
+            &view,
+            [40, 199, 40],
+            Some(BlockState::new("minecraft:water")),
+        )?;
+        ride.accept_movement(&view, &registry, false, pos, false);
+        assert!(!ride.tick_floating(false, 81));
+        drop(view);
+        executor.shutdown().unwrap();
         Ok(())
     }
 }

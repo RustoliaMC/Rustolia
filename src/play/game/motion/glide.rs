@@ -14,7 +14,6 @@ pub(super) struct Glide {
     pub(super) active: bool,
     ticks: u32,
     velocity: [f64; 3],
-    unchecked_speed: bool,
     pub(super) step: Option<flight::Step>,
 }
 
@@ -93,6 +92,9 @@ impl Player {
     }
 
     pub(in crate::play::game) fn set_flight_motion(&mut self, velocity: [f64; 3]) {
+        if !self.gliding() && !self.spinning() {
+            self.velocity = velocity;
+        }
         if self.gliding() {
             self.motion.glide.velocity = velocity;
         }
@@ -127,24 +129,6 @@ impl Player {
             })
     }
 
-    fn glide_rules(&mut self, session: &Session<'_>) {
-        let rules = session.level_time.rules();
-        self.motion.glide.unchecked_speed =
-            !rules.player_movement_check || !rules.elytra_movement_check;
-    }
-
-    pub(in crate::play::game) fn movement_limit(&self) -> f64 {
-        if !self.gliding() {
-            return 100.;
-        }
-        if self.motion.glide.unchecked_speed {
-            return f64::INFINITY;
-        }
-        let speed = f64::from(self.abilities.walk_speed * 10.);
-        self.glide_motion().into_iter().map(|d| d * d).sum::<f64>()
-            + 300f64.max((10. * speed).powi(2))
-    }
-
     pub(super) fn try_glide(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         let start = !self.dead() && !self.gliding() && self.can_glide() && {
             let contact = hazards::Contact::at(session, self, false)?;
@@ -160,7 +144,6 @@ impl Player {
                 self.attack.known_movement()
             };
             self.restore_glide(velocity);
-            self.glide_rules(session);
         } else if start || !veto {
             // Vanilla dirties the bit even for false -> false to correct
             // the client's predicted START_FALL_FLYING.
@@ -185,7 +168,6 @@ impl Player {
         if !self.gliding() {
             return Ok(());
         }
-        self.glide_rules(session);
         self.motion.glide.step = None;
         let velocity = self.glide_motion();
         if velocity[1] > -0.5 {

@@ -1,5 +1,5 @@
 use super::{
-    ClientInformation, ConfigurationHandler, ConfigurationRequest, ConfigurationTasks,
+    ClientInformation, ClientState, ConfigurationHandler, ConfigurationRequest, ConfigurationTasks,
     ConfiguredClient,
     tasks::{self, PackReply},
 };
@@ -58,17 +58,29 @@ impl<'a, S: Read + Write> Session<'a, S> {
         }
     }
 
+    pub fn resume(&mut self, mut state: ClientState) {
+        state.keepalive.handoff();
+        self.start = state.start;
+        self.keepalive = state.keepalive;
+        self.info = state.info;
+        self.clicks = state.clicks;
+        self.pending_packs = state.pending_packs;
+        self.pack_status = state.pack_status;
+    }
+
     pub fn into_client(mut self) -> ConfiguredClient<'a, S> {
         self.keepalive.handoff();
         ConfiguredClient {
             connection: self.connection,
-            info: self.info,
-            clicks: self.clicks,
-            payloads: self.payloads,
-            pack_status: self.pack_status,
-            pending_packs: self.pending_packs,
-            start: self.start,
-            keepalive: self.keepalive,
+            state: ClientState {
+                info: self.info,
+                clicks: self.clicks,
+                payloads: self.payloads,
+                pack_status: self.pack_status,
+                pending_packs: self.pending_packs,
+                start: self.start,
+                keepalive: self.keepalive,
+            },
         }
     }
 
@@ -157,7 +169,9 @@ impl<'a, S: Read + Write> Session<'a, S> {
         };
         self.connection.flush_packets()?;
         let mut reader = LiveReader {
-            session: self,
+            connection: self.connection,
+            start: self.start,
+            keepalive: &mut self.keepalive,
             socket,
             deadline,
         };
@@ -259,19 +273,71 @@ impl<'a, S: Read + Write> Session<'a, S> {
     }
 }
 
+impl ClientState {
+    /// The world listener has retired. Only the inbound side is still Play.
+    pub(crate) fn start_reconfiguration<S: Read + Write>(
+        &mut self,
+        connection: &mut Connection<S>,
+        socket: fn(&S) -> &TcpStream,
+    ) -> io::Result<Packet> {
+        use crate::protocol_game::{ClientboundGamePacket, ClientboundStartConfigurationPacket};
+        connection.send_game(&ClientboundGamePacket::StartConfiguration(
+            ClientboundStartConfigurationPacket {},
+        ))?;
+        connection.flush_packets()?;
+        connection.batching = false;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut reader = LiveReader {
+                connection,
+                start: self.start,
+                keepalive: &mut self.keepalive,
+                socket,
+                deadline: Some(deadline),
+            };
+            let bytes = frame(&mut reader, FRAME_LIMIT)?;
+            let packet = connection.decode_frame(&bytes)?;
+            match packet.id {
+                16 => return Ok(packet),
+                28 => {
+                    let id = i64::from_be_bytes(
+                        packet
+                            .payload
+                            .try_into()
+                            .map_err(|_| invalid("invalid keepalive response"))?,
+                    );
+                    self.keepalive
+                        .reply(self.start.elapsed().as_nanos() as i64, id);
+                }
+                // Movement and other Play packets already in flight have no
+                // world owner. Never dispatch them to the new listener.
+                _ if crate::protocol_game::SERVERBOUND_TEMPLATE
+                    .by_id(packet.id as i32)
+                    .is_some() =>
+                {
+                    ()
+                }
+                _ => return Err(invalid("invalid packet during reconfiguration")),
+            }
+        }
+    }
+}
+
 /// Keep the current frame and cipher position across polling timeouts. The
 /// listener runs between partial reads, including inside the VarInt prefix.
-struct LiveReader<'a, 'b, S> {
-    session: &'a mut Session<'b, S>,
+struct LiveReader<'a, S> {
+    connection: &'a mut Connection<S>,
+    start: Instant,
+    keepalive: &'a mut KeepAlive,
     socket: fn(&S) -> &TcpStream,
     deadline: Option<Instant>,
 }
 
-impl<S: Read + Write> Read for LiveReader<'_, '_, S> {
+impl<S: Read + Write> Read for LiveReader<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
-            let now = self.session.now();
-            let remaining = self.session.keepalive.remaining(now);
+            let now = self.start.elapsed().as_nanos() as i64;
+            let remaining = self.keepalive.remaining(now);
             if remaining.is_zero() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
@@ -282,13 +348,24 @@ impl<S: Read + Write> Read for LiveReader<'_, '_, S> {
                 }
                 remaining.min(finish_remaining)
             } else {
-                let poll = self.session.keepalive.poll(now);
+                let poll = self.keepalive.poll(now);
                 if let Some(id) = poll.challenge {
-                    self.session.connection.send(4, &id.to_be_bytes())?;
+                    self.connection.send(4, &id.to_be_bytes())?;
                 }
                 remaining.min(Duration::from_secs(1))
             };
-            let stream = &mut self.session.connection.stream;
+            // A Play read may have consumed part or all of the next frame.
+            // These bytes have already passed through the stream cipher.
+            if let Some(input) = &mut self.connection.play_input
+                && !input.unread.is_empty()
+            {
+                let count = buf.len().min(input.unread.len());
+                buf[..count]
+                    .copy_from_slice(&input.bytes[input.unread.start..input.unread.start + count]);
+                input.unread.start += count;
+                return Ok(count);
+            }
+            let stream = &mut self.connection.stream;
             (self.socket)(stream).set_read_timeout(Some(timeout))?;
             match stream.read(buf) {
                 Err(e)
@@ -371,7 +448,7 @@ mod tests {
         session.wait_for(Barrier::KnownPacks)?;
         session.wait_for(Barrier::Finish)?;
         let client = session.into_client();
-        let click = client.clicks.dispatch(Phase::Play, &action)?;
+        let click = client.state.clicks.dispatch(Phase::Play, &action)?;
         let id = click.connection;
         let key = "paper:dialog_click_callback";
         assert_eq!(
@@ -383,6 +460,66 @@ mod tests {
                 (Phase::Play, id, key.to_owned()),
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn reconfiguration_preserves_compression_read_ahead_and_play_identity() -> io::Result<()> {
+        use crate::protocol::configuration::PreparedConfiguration;
+        use crate::registry::ConfigPacket;
+        let tasks = ConfigurationTasks::default();
+        let configuration = PreparedConfiguration::build(
+            &[ConfigPacket {
+                id: 15,
+                payload: vec![0],
+            }],
+            "Test",
+            Some(0),
+        )?;
+        let (mut peer, mut server) = pair();
+        peer.set_compression(0);
+        server.set_compression(0);
+        let mut state = Session::new(&mut server, &tasks, Some(|s| s), false)
+            .into_client()
+            .state;
+        let handle = state.clicks.handle();
+        state.info = Some(ClientInformation::decode(
+            b"\x05de_de\x08\x00\x01\x7f\x01\x00\x01\x00",
+        )?);
+        server.batch_play();
+        // Simulate a read containing an old movement, the acknowledgement,
+        // both Configuration replies and a new Play frame.
+        let mut batch = Connection::new(io::Cursor::new(Vec::new()));
+        batch.set_compression(0);
+        for (id, body) in [(33, &[0][..]), (16, &[]), (7, &[0]), (3, &[]), (44, &[])] {
+            batch.send(id, body)?;
+        }
+        let bytes = batch.into_inner().into_inner();
+        let input = server.play_input.as_mut().unwrap();
+        input.bytes[..bytes.len()].copy_from_slice(&bytes);
+        input.unread = 0..bytes.len();
+        let ack = state.start_reconfiguration(&mut server, |s| s)?;
+        assert_eq!((ack.id, ack.payload), (16, Vec::new()));
+        let start = peer.receive()?;
+        assert_eq!((start.id, start.payload), (120, Vec::new()));
+        let client = configuration.configure_with_handler(
+            &mut server,
+            &tasks,
+            Some(|s| s),
+            false,
+            None,
+            Some(state),
+        )?;
+        for id in [1, 15, 3] {
+            assert_eq!(peer.receive()?.id, id);
+        }
+        assert_eq!(client.state.info.unwrap().language, "de_de");
+        assert_eq!(client.state.clicks.handle(), handle);
+        client.connection.batch_play();
+        assert_eq!(client.connection.receive()?.id, 44);
+        client.connection.send(50, &[1])?;
+        client.connection.flush_packets()?;
+        assert_eq!(peer.receive()?.id, 50);
         Ok(())
     }
 

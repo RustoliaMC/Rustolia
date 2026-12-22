@@ -396,6 +396,9 @@ impl Player {
             .tick
             .replace(tick)
             .map_or(0, |n| tick.wrapping_sub(n));
+        if elapsed > 0 {
+            self.tick_movement(session, elapsed)?;
+        }
         self.attack.impulse.advance(elapsed);
         if elapsed > 0 && !self.life.changing_dimension {
             self.warden.lock().unwrap().advance(elapsed);
@@ -490,6 +493,7 @@ impl Player {
                         break;
                     }
                 }
+                self.tick_impulse_velocity(session, settings.mc136249)?;
                 self.tick_glide(session, settings.mc136249)?;
                 if self.dead() {
                     break;
