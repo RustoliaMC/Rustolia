@@ -81,8 +81,10 @@ impl Simulation {
         let Some(mut impact) = victim else {
             return Ok(());
         };
-        if impact.mob.kind == Kind::Enderman {
-            impact.mob.brain.enderman.escape = Some("INDIRECT");
+        if impact
+            .mob
+            .rejects_projectile(&self.registry, "minecraft:mob_projectile")
+        {
             self.publish_impacts(vec![impact], Vec::new());
             return Ok(());
         }

@@ -17,6 +17,19 @@ final class AttackEvents {
         return attack(host, player, target, strength);
     }
 
+    static String combust(LiveHost host, Player victim, byte[] data) {
+        var input = ByteBuffer.wrap(data);
+        int id = input.getInt();
+        float seconds = input.getFloat();
+        if (id == victim.getEntityId() || !Float.isFinite(seconds) || seconds <= 0) return "cancel";
+        var attacker = host.onlinePlayers().stream().filter(p -> p.getEntityId() == id
+            && p.getWorld() == victim.getWorld() && host.ownsEntity(p)).findFirst().orElse(null);
+        if (attacker == null) return "cancel";
+        var event = new org.bukkit.event.entity.EntityCombustByEntityEvent(attacker, victim, seconds);
+        host.manager.callEvent(event);
+        return event.isCancelled() ? "cancel" : "combust " + event.getDuration();
+    }
+
     @SuppressWarnings("removal")
     static String attack(LiveHost host, Player player, org.bukkit.entity.Entity target, float strength) {
         var pre = new PrePlayerAttackEntityEvent(player, target, true);

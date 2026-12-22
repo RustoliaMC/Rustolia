@@ -79,19 +79,7 @@ impl Player {
             return Ok(());
         }
         let before = self.life.exposure.fire;
-        let mut duration = 5.;
-        if session.controls.is_some() {
-            let reply = self.life_event(session, PlayerControl::FireballCombust(hit.clone()))?;
-            if reply.cancelled {
-                duration = 0.;
-            } else if let Some(LifeChange::FireballCombust(seconds)) = reply.life {
-                duration = seconds;
-            }
-        }
-        if duration.is_finite() && duration > 0. {
-            let ticks = self.ignite_ticks((duration * 20.).floor() as i32);
-            self.life.exposure.fire = before.max(ticks);
-        }
+        self.combat_ignite(session, 5., PlayerControl::FireballCombust(hit.clone()))?;
         let (cause, damage) = if hit.shooter_mob.is_some() {
             ("fireball", strikes::scaled_damage(session.difficulty.0, 5.))
         } else {

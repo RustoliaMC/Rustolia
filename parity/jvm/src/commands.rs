@@ -32,6 +32,7 @@ struct Exchange {
     chat_output: bool,
     command_output: bool,
     packed_limit: usize,
+    explosion_reply_limit: usize,
     menu_reply: Option<Vec<u8>>,
 }
 
@@ -293,6 +294,7 @@ pub(super) fn controls(dispatch: Dispatch) -> PlayerControls {
             | PlayerControl::ArrowCount { .. }
             | PlayerControl::ArrowCombust(_)
             | PlayerControl::FireballCombust(_)
+            | PlayerControl::FireAspectCombust { .. }
             | PlayerControl::LightningCombust(_)
             | PlayerControl::RocketExplode { .. }
             | PlayerControl::ItemCooldown { .. }
@@ -623,17 +625,17 @@ pub(super) fn exchange_bytes(
         | 194..=195
         | 197..=199
         | 202
-        | 204..=207
+        | 205..=207
         | 224..=226
         | 234..=238
         | 229..=230
-        | 231
         | 209..=212
         | 218..=221
         | 223
         | 227
         | 255
         | 258..=265 => 256 * 1024, // Whole inventories, including component-bearing stacks.
+        204 | 231 => crate::live::explosion::MAX_ENTITY_INPUT,
         34 => crate::live::growth::MAX_INPUT,
         78 => crate::live::portal_creation::MAX_INPUT,
         84 => crate::live::explosion::MAX_INPUT,
@@ -654,6 +656,13 @@ pub(super) fn exchange_bytes(
         command_output: kind == 5,
         packed_limit: if kind == 34 {
             crate::live::growth::packed_limit(input.len())
+        } else {
+            0
+        },
+        explosion_reply_limit: if matches!(kind, 204 | 231) && id == -1 {
+            // Edited lists use at most eight bytes per twelve-byte input cell.
+            // The input also includes the actor and explosion fields.
+            input.len()
         } else {
             0
         },
@@ -1523,7 +1532,10 @@ pub extern "C" fn rustolia_command_write(word: i64, length: i32) -> i32 {
             } else if frame.command_output {
                 (COMMAND_BYTES, COMMAND_BYTES + 65536)
             } else {
-                (8192, 65536)
+                (
+                    8192.max(frame.explosion_reply_limit),
+                    65536.max(frame.explosion_reply_limit),
+                )
             };
             // A packed growth decision may exceed the line limit if it is last.
             let size = frame.partial.len() + count;

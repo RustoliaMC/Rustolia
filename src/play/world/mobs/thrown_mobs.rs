@@ -144,8 +144,12 @@ impl Simulation {
             return Ok(());
         }
         let sequence = mob.damage_sequence;
-        if mob.kind == Kind::Enderman {
-            mob.brain.enderman.escape = Some("INDIRECT");
+        let cause = if spit {
+            "minecraft:spit"
+        } else {
+            "minecraft:thrown"
+        };
+        if mob.rejects_projectile(&self.registry, cause) {
             self.publish_impacts(
                 vec![Impact {
                     pos,
@@ -165,14 +169,7 @@ impl Simulation {
             && (spit || mob.kind == Kind::Blaze)
         {
             let accepted = if spit {
-                mob.projectile_contact(
-                    &self.registry,
-                    1.,
-                    shot.id,
-                    attacker,
-                    impulse,
-                    "minecraft:spit",
-                )
+                mob.projectile_contact(&self.registry, 1., shot.id, attacker, impulse, cause)
             } else {
                 mob.thrown_damage(&self.registry, 3., shot.id, attacker, impulse)
             };

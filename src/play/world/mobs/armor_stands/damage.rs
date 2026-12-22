@@ -349,7 +349,13 @@ impl Simulation {
             if all.is_empty() {
                 return Ok(result);
             }
-            grid(ChunkPos::new(center[0] >> 4, center[2] >> 4))
+            let columns = if gust.radius > farming::blast::MAX_RADIUS {
+                gust.loaded_columns()
+            } else {
+                grid(ChunkPos::new(center[0] >> 4, center[2] >> 4)).collect()
+            };
+            columns
+                .into_iter()
                 .filter(|key| gust.loaded(*key))
                 .filter_map(|key| all.get(&key))
                 .flatten()

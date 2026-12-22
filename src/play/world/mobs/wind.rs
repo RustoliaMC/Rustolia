@@ -42,6 +42,12 @@ impl Gust<'_> {
         self.terrain.contains_key(&key)
     }
 
+    pub(in crate::play::world) fn loaded_columns(&self) -> Vec<ChunkPos> {
+        let mut columns: Vec<_> = self.terrain.keys().copied().collect();
+        columns.sort_unstable_by_key(|key| (key.z, key.x));
+        columns
+    }
+
     fn read(&self, pos @ [x, y, z]: Pos) -> Option<u32> {
         let chunk = self.terrain.get(&cell(pos))?;
         if !(-64..320).contains(&y) {
@@ -113,12 +119,12 @@ impl Gust<'_> {
         body: CollisionBox,
         factor: f64,
     ) -> Option<(f32, Point)> {
-        if !(1e-5..=MAX_RADIUS).contains(&self.radius) {
+        if !self.radius.is_finite() || self.radius < 1e-5 {
             return None;
         }
         let delta = |p: Point| std::array::from_fn(|i| p[i] - self.center[i]);
         // Eligibility is measured at the feet. Only direction uses the eyes.
-        let diameter = f64::from(2. * self.radius);
+        let diameter = 2. * f64::from(self.radius);
         let distance = length(delta(pos)) / diameter;
         if !(0.0..=1.).contains(&distance) || !self.loaded(cell(pos.map(|v| v.floor() as i32))) {
             return None;
@@ -131,7 +137,7 @@ impl Gust<'_> {
     }
 
     fn dragon_damage(&self, dragon: &crate::play::world::Dragon) -> Option<[Option<f32>; 8]> {
-        let diameter = f64::from(2. * self.radius);
+        let diameter = 2. * f64::from(self.radius);
         let distance = |point: Point| length(std::array::from_fn(|i| point[i] - self.center[i]));
         if distance(dragon.pose.pos) > diameter {
             return None;
@@ -297,33 +303,59 @@ impl Simulation {
         // A mobile source may be at the owner's edge. Never query a missing
         // or foreign column, or let missing terrain confer clear sight.
         let key = cell(center.map(|v| v.floor() as i32));
-        let reach = if blast.power() > 8. { 2 } else { 1 };
+        let wide = blast.power() > MAX_RADIUS;
+        let diameter = f64::from(blast.power()) * 2.;
+        let reach = if wide {
+            (diameter / 16.).ceil() as u32
+        } else if blast.power() > 8. {
+            2
+        } else {
+            1
+        };
         let dragon_runtime = self.dragon.upgrade();
         let dragons = dragon_runtime.as_ref().map_or_else(Vec::new, |runtime| {
             runtime
                 .local_bodies(live)
                 .into_iter()
                 .filter(|dragon| {
-                    length(std::array::from_fn(|i| dragon.pose.pos[i] - center[i]))
-                        <= f64::from(blast.power() * 2.)
+                    length(std::array::from_fn(|i| dragon.pose.pos[i] - center[i])) <= diameter
                 })
                 .collect()
         });
-        // The dragon's parent exposure box extends eight blocks past its center.
-        let terrain_reach = reach as i32 + i32::from(!dragons.is_empty());
-        let mut terrain = HashMap::new();
-        for dz in -terrain_reach..=terrain_reach {
-            for dx in -terrain_reach..=terrain_reach {
-                let pos = ChunkPos::new(key.x + dx, key.z + dz);
-                if live.owns(pos)
-                    && let Some(loaded) = chunks.get(&pos)
-                    && loaded.editable
-                    && !loaded.copied
-                {
-                    terrain.insert(pos, loaded.chunk.read().unwrap().clone());
+        // Wide blasts walk the resident columns. The event radius never
+        // determines the size of a coordinate loop or causes a chunk load.
+        let terrain = if wide {
+            let terrain_reach = reach.saturating_add(1);
+            chunks
+                .iter()
+                .filter(|&(pos, loaded)| {
+                    pos.x.abs_diff(key.x) <= terrain_reach
+                        && pos.z.abs_diff(key.z) <= terrain_reach
+                        && loaded.editable
+                        && !loaded.copied
+                        && loaded.writing.strong_count() == 0
+                        && live.owns_full_columns(std::iter::once(*pos))
+                })
+                .map(|(&pos, loaded)| (pos, loaded.chunk.read().unwrap().clone()))
+                .collect()
+        } else {
+            // The dragon's parent exposure box extends eight blocks past its center.
+            let terrain_reach = reach as i32 + i32::from(!dragons.is_empty());
+            let mut terrain = HashMap::new();
+            for dz in -terrain_reach..=terrain_reach {
+                for dx in -terrain_reach..=terrain_reach {
+                    let pos = ChunkPos::new(key.x + dx, key.z + dz);
+                    if live.owns(pos)
+                        && let Some(loaded) = chunks.get(&pos)
+                        && loaded.editable
+                        && !loaded.copied
+                    {
+                        terrain.insert(pos, loaded.chunk.read().unwrap().clone());
+                    }
                 }
             }
-        }
+            terrain
+        };
         let gust = Gust {
             center,
             radius: blast.power(),
@@ -332,7 +364,7 @@ impl Simulation {
             legacy_blast: self.combat_settings().use_legacy_blast_protection,
             terrain,
         };
-        if !(1e-5..=MAX_RADIUS).contains(&gust.radius) {
+        if !gust.radius.is_finite() || gust.radius < 1e-5 {
             return Ok(gust);
         }
         // DamageSources.explosion distinguishes an attributed blast by

@@ -522,8 +522,7 @@ impl Simulation {
             return Ok(None);
         }
         let sequence = mob.damage_sequence;
-        if mob.kind == Kind::Enderman {
-            mob.brain.enderman.escape = Some("INDIRECT");
+        if mob.rejects_projectile(&self.registry, cause) {
             self.publish_impacts(
                 vec![Impact {
                     pos,

@@ -38,6 +38,27 @@ pub(in crate::play::game) fn allowed_by_team(
 }
 
 impl Player {
+    pub(super) fn combat_ignite(
+        &mut self,
+        session: &mut Session<'_>,
+        mut seconds: f32,
+        event: PlayerControl,
+    ) -> io::Result<()> {
+        if session.controls.is_some() {
+            let reply = self.life_event(session, event)?;
+            if reply.cancelled {
+                return Ok(());
+            }
+            if let Some(LifeChange::FireballCombust(duration)) = reply.life {
+                seconds = duration;
+            }
+        }
+        if seconds.is_finite() {
+            self.ignite_player((seconds * 20.).floor() as i32);
+        }
+        Ok(())
+    }
+
     pub(in crate::play::game) fn tick_player_hits(
         &mut self,
         session: &mut Session<'_>,
@@ -118,11 +139,16 @@ impl Player {
                 DamageResult::Hurt { .. }
             );
         if hurt {
-            if !self.dead() && self.life.effects.level(Kind::FireResistance) == 0 {
-                self.life.exposure.fire = crate::mobs::Mob::fire_aspect_ticks(
-                    self.life.exposure.fire,
-                    weapon.fire_aspect,
-                );
+            if !self.dead() && weapon.fire_aspect > 0 {
+                let seconds = 4. * f32::from(weapon.fire_aspect);
+                self.combat_ignite(
+                    session,
+                    seconds,
+                    PlayerControl::FireAspectCombust {
+                        attacker: hit.player,
+                        seconds,
+                    },
+                )?;
             }
             let kills = session.world.sweep_mobs(&session.view, hit, body)?;
             for _ in 0..kills {
@@ -139,4 +165,73 @@ impl Player {
             keep_charge,
         }))
     }
+}
+
+#[test]
+fn combat_combustion_scales_duration_and_clears_only_unlocked_freezing() -> io::Result<()> {
+    use crate::play::game::{Connection, transport};
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = world::World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    let roster = Roster::default();
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Burning".into(),
+                id: [8; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    let settings = PlaySettings {
+        controls: Some(Arc::new(|_, event| {
+            let mut reply = ControlReply::default();
+            if let PlayerControl::FireAspectCombust { seconds, .. } = event {
+                reply.cancelled = seconds == 8.;
+                reply.life = Some(LifeChange::FireballCombust(2.55));
+            }
+            reply
+        })),
+        ..Default::default()
+    };
+    let (view, _) = world.watch(CENTER)?;
+    let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+    let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+    let mut player = Player::default();
+    player.waiting = false;
+    player.client_load.confirm();
+    player.pose.pos = [40., 65., 40.];
+    session.refresh(&player)?;
+    player.attributes.set(crate::attributes::Key::Burning, 1.5);
+    player.life.effects.give(
+        Kind::FireResistance,
+        crate::effects::Instance::visible(Kind::FireResistance, 200, 0).current(),
+    )?;
+    let combust = |seconds| PlayerControl::FireAspectCombust {
+        attacker: 7,
+        seconds,
+    };
+    player.life.exposure.frozen = 80;
+    player.combat_ignite(&mut session, 8., combust(8.))?;
+    assert_eq!(player.life.exposure.fire, 0);
+    assert_eq!(player.life.exposure.frozen, 80);
+
+    player.combat_ignite(&mut session, 4., combust(4.))?;
+    assert_eq!(player.life.exposure.fire, 77);
+    assert_eq!(player.life.exposure.frozen, 0);
+    player.life.exposure.fire = 180;
+    player.life.exposure.frozen = 90;
+    player.life.exposure.freeze_locked = true;
+    player.combat_ignite(&mut session, 4., combust(4.))?;
+    assert_eq!(player.life.exposure.fire, 180);
+    assert_eq!(player.life.exposure.frozen, 90);
+    player.life.exposure.freeze_locked = false;
+    player.combat_ignite(&mut session, 4., combust(4.))?;
+    assert_eq!(player.life.exposure.fire, 180);
+    assert_eq!(player.life.exposure.frozen, 0);
+    executor.shutdown().unwrap();
+    Ok(())
 }

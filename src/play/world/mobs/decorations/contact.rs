@@ -24,8 +24,24 @@ impl Simulation {
         let near =
             |key: ChunkPos| center.x.abs_diff(key.x) <= range && center.z.abs_diff(key.z) <= range;
         let mut candidates = Vec::new();
-        let first = ([16 * (center.x - range as i32), i32::MIN, i32::MIN], 0);
-        let end = ([16 * (center.x + range as i32 + 1), i32::MIN, i32::MIN], 0);
+        let range_blocks = i64::from(range) * 16;
+        let x = i64::from(center.x) * 16;
+        let first = (
+            [
+                i32::try_from(x - range_blocks).unwrap_or(i32::MIN),
+                i32::MIN,
+                i32::MIN,
+            ],
+            0,
+        );
+        let end = (
+            [
+                i32::try_from(x + range_blocks + 16).unwrap_or(i32::MAX),
+                i32::MIN,
+                i32::MIN,
+            ],
+            0,
+        );
         {
             let frames = self.frames.lock().unwrap();
             for f in frames.range(first..end).filter_map(|(_, f)| f.as_ref()) {
@@ -217,7 +233,8 @@ impl Simulation {
         {
             return Ok(Broken(losses));
         }
-        for d in self.decorations_near(center, 2) {
+        let reach = (f64::from(gust.radius) / 8.).ceil() as u32;
+        for d in self.decorations_near(center, reach.max(2)) {
             if !d.live(self, chunks, live) {
                 continue;
             }

@@ -423,6 +423,10 @@ pub enum PlayerControl {
     },
     FireballCombust(crate::play::FireballHit),
     ArrowCombust(crate::play::ArrowSource),
+    FireAspectCombust {
+        attacker: i32,
+        seconds: f32,
+    },
     Spectate {
         previous: i32,
         next: Option<i32>,

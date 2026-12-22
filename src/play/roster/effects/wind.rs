@@ -337,14 +337,15 @@ impl PlayerEntities {
                     .zip(gust.center)
                     .map(|(a, b)| (a - b).powi(2))
                     .sum();
-                if distance >= 4096. {
+                let diameter = 2. * f64::from(gust.radius);
+                if distance >= 4096. && (source.is_none() || distance > diameter.powi(2)) {
                     continue;
                 }
                 if at != region
                     || !peer.mob_active
                     || peer.mode == GameMode::Spectator
                     || (peer.mode == GameMode::Creative && peer.metadata.flying)
-                    || distance > f64::from(gust.radius * 2.).powi(2)
+                    || distance > diameter.powi(2)
                 {
                     if send_packet {
                         peer.effects.send(&visual);

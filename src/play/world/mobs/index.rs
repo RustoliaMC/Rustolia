@@ -32,7 +32,12 @@ impl<T> EntityIndex<T> {
 
     pub(super) fn nearby(&self, center: ChunkPos, range: u32) -> impl Iterator<Item = &T> {
         let mut ids = Vec::new();
-        if !self.is_empty() {
+        if range > u32::from(VIEW_RADIUS) {
+            ids.extend(self.by_id.iter().filter_map(|(&id, &(key, _))| {
+                (center.x.abs_diff(key.x) <= range && center.z.abs_diff(key.z) <= range)
+                    .then_some(id)
+            }));
+        } else if !self.is_empty() {
             let r = range as i32;
             for x in center.x - r..=center.x + r {
                 for z in center.z - r..=center.z + r {

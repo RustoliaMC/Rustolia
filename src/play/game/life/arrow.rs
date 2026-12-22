@@ -85,19 +85,7 @@ impl Player {
         let before = self.life.exposure.fire;
         let trident = hit.ammo.id == "minecraft:trident";
         if hit.burning && !trident {
-            let mut seconds = 5.;
-            if session.controls.is_some() {
-                let event = self.life_event(session, PlayerControl::ArrowCombust(hit.clone()))?;
-                if event.cancelled {
-                    seconds = 0.;
-                } else if let Some(LifeChange::FireballCombust(duration)) = event.life {
-                    seconds = duration;
-                }
-            }
-            if seconds.is_finite() && seconds > 0. {
-                let ticks = self.ignite_ticks((seconds * 20.).floor() as i32);
-                self.life.exposure.fire = before.max(ticks);
-            }
+            self.combat_ignite(session, 5., PlayerControl::ArrowCombust(hit.clone()))?;
         }
         let damage = hit.impact_damage(session.registry, "minecraft:player");
         let damage = if hit.shooter_mob.is_some() {

@@ -1040,7 +1040,7 @@ final class CommandBridge {
                 return 1;
             }
             if (action == 231) {
-                if (id != -1 || length < 102 || length > 256 + 2048 * 12) return 0;
+                if (id != -1 || length < 102 || length > 256 + ExplosionEvents.MAX_ENTITY_BLOCKS * 12) return 0;
                 line(host.environment(action, rawInput(length), length));
                 return 1;
             }
@@ -1467,7 +1467,7 @@ final class CommandBridge {
                 return 1;
             }
             if (action == 204) {
-                if (length < 13 || length > TntEvents.BLAST_HEADER + 2048 * 12
+                if (length < 13 || length > TntEvents.BLAST_HEADER + ExplosionEvents.MAX_ENTITY_BLOCKS * 12
                     || id != -1 && (player == null || !host.ownsEntity(player))) return 0;
                 line(TntEvents.dispatch(host, player, rawInput(length), length));
                 return 1;
@@ -1791,6 +1791,11 @@ final class CommandBridge {
             if (action == 129) {
                 if (!host.ownsEntity(player) || length != LightningEvents.LENGTH) return 0;
                 line(LightningEvents.dispatch(host, player, action, rawInput(length), length));
+                return 1;
+            }
+            if (action == 268) {
+                if (!host.ownsEntity(player) || length != 8) return 0;
+                line(AttackEvents.combust(host, player, rawInput(length)));
                 return 1;
             }
             if (action == 116) {

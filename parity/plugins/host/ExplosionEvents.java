@@ -13,6 +13,8 @@ import org.bukkit.event.block.BlockExplodeEvent;
 
 /** Captured block lists for explosions and the dragon wall check. */
 final class ExplosionEvents {
+    static final int MAX_ENTITY_BLOCKS = (Integer.MAX_VALUE - 256 - 7) / 12;
+
     static boolean validLength(int length) {
         return length >= 20 && length <= 20 + 2048 * 12 && (length - 20) % 12 == 0;
     }
@@ -76,6 +78,7 @@ final class ExplosionEvents {
     static String targets(LiveHost host, RustWorld level, ByteBuffer input, boolean decay,
                           org.bukkit.block.Block origin, net.minecraft.world.level.block.state.BlockState state,
                           org.bukkit.entity.Entity source, float chance, org.bukkit.Location center) {
+        if (input.remaining() % 12 != 0) return "cancel";
         int count = input.remaining() / 12;
         var blocks = new ArrayList<org.bukkit.block.Block>(count);
         var indices = new IdentityHashMap<org.bukkit.block.Block, Integer>(count);
@@ -100,17 +103,20 @@ final class ExplosionEvents {
         }
         if (blocks.size() > count || (chance != updated && !(updated >= 0 && updated <= 1))) return "cancel";
 
-        // Three hex digits per original slot fit all 2048 cells under the
-        // shared 8192-byte response limit, even after arbitrary reordering.
-        boolean edited = chance != updated || blocks.size() != count;
+        if (chance == updated && blocks.size() == count) {
+            int i = 0;
+            while (i < count && Integer.valueOf(i).equals(indices.get(blocks.get(i)))) i++;
+            if (i == count) return "allow";
+        }
+
+        int width = count > 2048 ? 8 : 3;
         var hex = HexFormat.of();
         var reply = new StringBuilder("edit ").append(hex.toHexDigits(Float.floatToRawIntBits(updated)));
         for (int i = 0; i < blocks.size(); i++) {
             var index = indices.remove(blocks.get(i));
             if (index == null) return "cancel";
-            edited |= index != i;
-            reply.append(hex.toHexDigits(index.longValue(), 3));
+            reply.append(hex.toHexDigits(index.longValue(), width));
         }
-        return edited ? reply.toString() : "allow";
+        return reply.toString();
     }
 }

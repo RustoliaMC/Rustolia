@@ -82,7 +82,12 @@ pub(super) fn prime(callback: Dispatch) -> CrystalPrimeEvents {
 pub(super) fn explode(callback: Dispatch) -> EntityExplodeEvents {
     Arc::new(move |event| {
         let live = live_access()?;
-        if event.blocks.len() > explosion::MAX_BLOCKS || !event.owner.owns(owner(event.center)) {
+        let limit = if event.fireball.is_some() || event.tnt.is_some() {
+            explosion::MAX_ENTITY_BLOCKS
+        } else {
+            explosion::MAX_BLOCKS
+        };
+        if event.blocks.len() > limit || !event.owner.owns(owner(event.center)) {
             return None;
         }
         let frame = Frame::in_world(
@@ -98,7 +103,8 @@ pub(super) fn explode(callback: Dispatch) -> EntityExplodeEvents {
                 || shot.id != event.entity
                 || shot.uuid != event.uuid
                 || shot.pose.pos != event.center
-                || !(0.0..=16.).contains(&event.radius)
+                || !event.radius.is_finite()
+                || event.radius < 0.
             {
                 return None;
             }

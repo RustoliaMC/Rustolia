@@ -208,12 +208,23 @@ fn equipped_mob_protection_applies_with_a_twenty_point_cap() -> std::io::Result<
 }
 
 impl Mob {
-    pub(crate) fn fire_aspect_ticks(existing: i32, level: u8) -> i32 {
-        if level == 0 {
-            existing
-        } else {
-            existing.max(80 * i32::from(level))
+    /// Enderman.hurtServer tries an indirect escape only for tagged damage
+    /// while dismounted. The region tick handles the escape event and teleport.
+    pub(crate) fn rejects_projectile(&mut self, registry: &RegistrySnapshot, cause: &str) -> bool {
+        if self.kind != Kind::Enderman
+            || self.brain.cart.is_some()
+            || self.brain.mob_mount.is_some()
+        {
+            return false;
         }
+        let tags = DamageTags::new(registry, cause);
+        if !tags.has("minecraft:is_projectile") {
+            return false;
+        }
+        if !self.invulnerable || tags.has("minecraft:bypasses_invulnerability") {
+            self.brain.enderman.escape = Some("INDIRECT");
+        }
+        true
     }
 
     pub(crate) fn damage_after_breach(damage: f32, after_armor: f32, level: u8) -> f32 {
@@ -280,9 +291,8 @@ impl Mob {
         {
             return false;
         }
-        if !self.kind.fire_immune() && self.effects.level(Effect::FireResistance) == 0 {
-            self.fire_ticks =
-                Self::fire_aspect_ticks(i32::from(self.fire_ticks), fire_aspect) as i16;
+        if fire_aspect > 0 && !self.kind.fire_immune() {
+            self.ignite(80 * i32::from(fire_aspect));
         }
         true
     }
@@ -1139,8 +1149,7 @@ fn fire_aspect_ignites_accepted_melee_and_preserves_longer_burns() -> std::io::R
         crate::effects::Instance::visible(Effect::FireResistance, 200, 0).current(),
     )?;
     assert!(hit(&mut protected, 1., 2));
-    assert_eq!(protected.fire_ticks, 0);
-    assert_eq!(Mob::fire_aspect_ticks(-20, 0), -20);
+    assert_eq!(protected.fire_ticks, 160);
     Ok(())
 }
 
@@ -1239,4 +1248,41 @@ mod wither_friend_tests {
         assert!(boss.health < health);
         Ok(())
     }
+}
+
+#[test]
+fn enderman_projectile_rejection_follows_damage_tags_and_mounts() -> std::io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let mut mob = Mob::initialize(1, [1; 16], Kind::Enderman, Default::default(), false);
+    for cause in [
+        "arrow",
+        "trident",
+        "thrown",
+        "mob_projectile",
+        "wind_charge",
+        "wither_skull",
+        "fireball",
+        "unattributed_fireball",
+    ] {
+        assert!(mob.rejects_projectile(&registry, cause), "{cause}");
+        assert_eq!(mob.brain.enderman.escape.take(), Some("INDIRECT"));
+        mob.brain.cart = Some(2);
+        assert!(!mob.rejects_projectile(&registry, cause));
+        mob.brain.cart = None;
+        mob.brain.mob_mount = Some(3);
+        assert!(!mob.rejects_projectile(&registry, cause));
+        mob.brain.mob_mount = None;
+        assert_eq!(mob.brain.enderman.escape, None);
+    }
+    for cause in [
+        "player_explosion",
+        "explosion",
+        "indirect_magic",
+        "magic",
+        "spit",
+    ] {
+        assert!(!mob.rejects_projectile(&registry, cause), "{cause}");
+    }
+    assert_eq!(mob.brain.enderman.escape, None);
+    Ok(())
 }

@@ -30,9 +30,7 @@ pub(super) fn prime(callback: Dispatch) -> rustolia::play::FireballPrimeEvents {
         let reply = frame.event_reply(&live.players, callback, -1, 231, data)?;
         let (radius, fire) = reply.strip_prefix("prime ")?.split_once(' ')?;
         let radius = radius.parse::<f32>().ok()?;
-        (0.0..=16.)
-            .contains(&radius)
-            .then_some((radius, fire.parse().ok()?))
+        (radius.is_finite() && radius >= 0.).then_some((radius, fire.parse().ok()?))
     })
 }
 

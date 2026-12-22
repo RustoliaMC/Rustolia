@@ -228,6 +228,16 @@ impl Simulation {
                 if let Some(mut impact) = victim {
                     let [x, _, z] = hit.pose.motion;
                     let owner = (hit.owner > 0).then_some(hit.owner);
+                    let cause = match (hit.wither.is_some(), owner.is_some()) {
+                        (true, true) => "minecraft:wither_skull",
+                        (true, false) => "minecraft:magic",
+                        (false, true) => "minecraft:fireball",
+                        (false, false) => "minecraft:unattributed_fireball",
+                    };
+                    if impact.mob.rejects_projectile(&self.registry, cause) {
+                        self.publish_impacts(vec![impact], Vec::new());
+                        return Ok(());
+                    }
                     let push = |mob: &mut Mob| sweep::push(mob, [x, z]);
                     let hurt = if hit.wither.is_some() {
                         impact
@@ -334,10 +344,6 @@ impl Simulation {
         } else {
             (f32::from(power), shot.incendiary)
         };
-        // Match the two-column owner limit used for creeper explosions.
-        if !(0.0..=16.).contains(&radius) {
-            return Ok(());
-        }
         shot.explosion = true;
         let source = farming::blast::BlastSource::Fireball {
             shot: &shot,
@@ -478,4 +484,153 @@ fn blaze_player_alert_rejects_creative_spectator_and_scoreboard_teammates() -> i
         assert_eq!(next[&key][1].brain.prey, Some(survival.id));
         Ok(())
     })
+}
+
+#[test]
+fn fireball_contact_only_damages_and_ignites_a_mounted_enderman() -> io::Result<()> {
+    super::thrown::projectile_region(|sim, chunks, live, ground| {
+        for mounted in [false, true] {
+            let pose = EntityPose {
+                pos: [40., 70., 40.],
+                ..Default::default()
+            };
+            let mut mob = sim.spawn(Kind::Enderman, pose.pos, false)?;
+            let id = mob.id;
+            let health = mob.health;
+            mob.brain.cart = mounted.then_some(1);
+            sim.state.lock().unwrap().insert(mob);
+            let shot = FireballHit {
+                id: 7,
+                uuid: [7; 16],
+                owner: 0,
+                shooter: [0; 16],
+                pose,
+                ticks: 1,
+                left_shooter: true,
+                incendiary: true,
+                power: None,
+                wither: None,
+                spawn: false,
+                explosion: false,
+                player_name: None,
+                shooter_mob: None,
+            };
+            sim.finish_fireball(chunks, live, ground, None, Hit::Entity(id), shot)?;
+            let state = sim.state.lock().unwrap();
+            let mob = state.by_chunk[&pose.chunk()]
+                .iter()
+                .find(|m| m.id == id)
+                .unwrap();
+            assert_eq!(mob.health, health - if mounted { 5. } else { 0. });
+            assert_eq!(mob.fire_ticks, if mounted { 100 } else { 0 });
+            assert_eq!(mob.brain.enderman.escape, (!mounted).then_some("INDIRECT"));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn raised_fireball_prime_radius_breaks_blocks_and_hits_mobs_in_distant_owned_columns()
+-> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let time = time::Time::start(dir.path(), &registry, &world, None)?;
+    time.edit_rules(
+        &world,
+        -1,
+        vec![(
+            crate::gamerules::Rule::BlockDrops,
+            crate::gamerules::Value::Bool(false),
+        )],
+        false,
+    )?;
+    world.time = Some(time);
+    let block = [104, 124, 44];
+    let (sent, received) = std::sync::mpsc::channel();
+    let settings = PlaySettings {
+        fireball_prime_events: Some(Arc::new(|event| {
+            assert_eq!(event.projectile.power, Some(24));
+            Some((96., false))
+        })),
+        entity_explode_events: Some(Arc::new(move |event| {
+            sent.send((event.radius, event.blocks.contains(&block)))
+                .unwrap();
+            Some((event.blocks, 1.))
+        })),
+        ..Default::default()
+    };
+    let roster = Roster::default();
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    let origin = ChunkPos::new(2, 2);
+    let far = ChunkPos::new(6, 2);
+    let (_source_view, _) = world.watch(origin)?;
+    let (_middle_view, _) = world.watch(ChunkPos::new(4, 2))?;
+    let (far_view, _) = world.watch(far)?;
+    assert!(world.set_block(&far_view, block, BlockState::new("minecraft:stone"))?);
+    let live = world.live.clone();
+    let simulation = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(origin, move |chunks| -> io::Result<()> {
+        assert!(live.owns_full_columns([origin, far].into_iter()));
+        let sim = simulation.get().unwrap();
+        let victim = sim.spawn(Kind::Cow, [104., 120., 40.], false)?;
+        let id = victim.id;
+        sim.state.lock().unwrap().insert(victim);
+        let shot = FireballHit {
+            id: 7,
+            uuid: [7; 16],
+            owner: 0,
+            shooter: [0; 16],
+            pose: EntityPose {
+                pos: [40.5, 120.5, 40.5],
+                ..Default::default()
+            },
+            ticks: 1,
+            left_shooter: true,
+            incendiary: false,
+            power: Some(24),
+            wither: None,
+            spawn: false,
+            explosion: false,
+            player_name: None,
+            shooter_mob: None,
+        };
+        sim.explode_fireball(chunks, ground.get().unwrap(), None, shot)?;
+        let [x, y, z] = block;
+        assert_eq!(
+            *chunks[&far]
+                .chunk
+                .read()
+                .unwrap()
+                .block(x, y, z)
+                .unwrap()
+                .name(),
+            "minecraft:air"
+        );
+        assert!(
+            sim.state
+                .lock()
+                .unwrap()
+                .by_chunk
+                .get(&far)
+                .is_none_or(|group| {
+                    group
+                        .iter()
+                        .find(|mob| mob.id == id)
+                        .is_none_or(|mob| mob.health <= 0.)
+                })
+        );
+        Ok(())
+    })??;
+    assert_eq!(received.try_recv().unwrap(), (96., true));
+    executor.shutdown().unwrap();
+    Ok(())
 }

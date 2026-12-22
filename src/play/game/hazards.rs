@@ -257,6 +257,15 @@ impl Contact {
 }
 
 impl Player {
+    pub(super) fn ignite_player(&mut self, ticks: i32) {
+        let ticks = self.ignite_ticks(ticks);
+        let exposure = &mut self.life.exposure;
+        exposure.fire = exposure.fire.max(ticks);
+        if !exposure.freeze_locked {
+            exposure.frozen = 0;
+        }
+    }
+
     pub(super) fn tick_hazards(
         &mut self,
         session: &mut Session<'_>,
@@ -504,7 +513,7 @@ impl Player {
                         (*fire + 1 + i32::from(self.random.next_boolean())).min(i16::MAX.into());
                 }
                 if *fire >= 0 {
-                    *fire = (*fire).max(Attributes::ignite_ticks(burning_time, 160));
+                    self.ignite_player(160);
                 }
             }
             self.hurt(session, "in_fire", f32::from(c.fire))?;

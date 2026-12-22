@@ -60,7 +60,7 @@ impl Primed {
             || self.uuid[8] >> 6 != 2
             || !(1..=i32::from(i16::MAX)).contains(&self.fuse)
             || self.ticks < 0
-            || !(0.0..=16.0).contains(&self.radius)
+            || !(0.0..=blast::MAX_TNT_POWER).contains(&self.radius)
             || self.owner == Some(self.uuid)
         {
             return Err(invalid("invalid primed TNT record"));

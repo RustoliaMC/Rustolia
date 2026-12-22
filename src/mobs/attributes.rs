@@ -354,6 +354,9 @@ impl Mob {
         self.fire_ticks = self
             .fire_ticks
             .max(crate::attributes::Attributes::ignite_ticks(multiplier, ticks) as i16);
+        if !self.freeze_locked {
+            self.frozen = 0;
+        }
     }
 
     pub(super) fn custom_melee(&self) -> Option<f32> {

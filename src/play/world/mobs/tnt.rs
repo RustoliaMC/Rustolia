@@ -385,10 +385,7 @@ impl Simulation {
             let Some(data) = terrain.get(&t.pose.chunk()) else {
                 continue;
             };
-            let Some((radius, fire)) = self
-                .tnt_event(data, pos, TntAction::Prime(source))
-                .filter(|(r, _)| (0.0..=farming::blast::MAX_RADIUS).contains(r))
-            else {
+            let Some((radius, fire)) = self.tnt_event(data, pos, TntAction::Prime(source)) else {
                 continue;
             };
             terrain.clear();
@@ -466,4 +463,39 @@ fn primed_tnt_slides_on_honey_after_motion_drag() -> io::Result<()> {
     assert!(motion[2] > 0. && motion[2] < 0.02);
     drop(view);
     host.shutdown()
+}
+
+#[test]
+fn primed_tnt_round_trips_canvas_power_limit() -> io::Result<()> {
+    let mut uuid = [1; 16];
+    uuid[6] = 0x41;
+    uuid[8] = 0x81;
+    let source = Primed {
+        id: 1,
+        uuid,
+        pose: Default::default(),
+        fuse: 40,
+        block: None,
+        radius: 128.,
+        owner: None,
+        portal_cooldown: 0,
+        used_portal: false,
+        ticks: 0,
+        precise: false,
+    };
+    let mut tag = crate::nbt::Compound::new();
+    Primed::write_all(&mut tag, vec![source])?;
+    let loaded = Primed::read_all(tag.get("PrimedTnt"), &mut HashSet::new(), &mut || Ok(2))?;
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].radius, 128.);
+    assert_eq!(loaded[0].source(-1).radius, 128.);
+    assert!(
+        Primed {
+            radius: 129.,
+            ..source
+        }
+        .save()
+        .is_err()
+    );
+    Ok(())
 }

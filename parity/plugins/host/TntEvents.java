@@ -144,7 +144,7 @@ final class TntEvents {
     }
 
     static String dispatch(LiveHost host, Player player, byte[] data, int length) {
-        if (length < 13 || length > BLAST_HEADER + 2048 * 12 || current.get() != null
+        if (length < 13 || length > BLAST_HEADER + ExplosionEvents.MAX_ENTITY_BLOCKS * 12 || current.get() != null
             || MobSnapshot.current.get() != null || CrystalEvents.current.get() != null
             || FireballEvents.current.get() != null) return "cancel";
         var level = LiveHost.captured(host);

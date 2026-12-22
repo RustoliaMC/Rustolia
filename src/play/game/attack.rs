@@ -436,18 +436,20 @@ impl Player {
         } else {
             0.
         };
-        // Smite and Bane of Arthropods depend on the victim's species.
-        let species = if level("smite") + level("bane_of_arthropods") > 0. {
-            session
-                .world
-                .mob_snapshot(session.view.center)
-                .iter()
-                .flat_map(|group| group.iter())
-                .find(|mob| mob.id == entity)
-                .map(|mob| mob.kind)
-        } else {
-            None
-        };
+        let player = session.slot.is_player(entity);
+        // Look up the victim's species only for enchantments that need it.
+        let species =
+            if !player && level("smite") + level("bane_of_arthropods") + level("impaling") > 0. {
+                session
+                    .world
+                    .mob_snapshot(session.view.center)
+                    .iter()
+                    .flat_map(|group| group.iter())
+                    .find(|mob| mob.id == entity)
+                    .map(|mob| mob.kind)
+            } else {
+                None
+            };
         let species_bonus = species.map_or(0., |kind| {
             let mut bonus = 0.;
             if kind.undead() {
@@ -458,7 +460,15 @@ impl Player {
             }
             bonus
         });
-        let magic = charge * (sharp_bonus + species_bonus);
+        let target = if player {
+            Some("minecraft:player")
+        } else {
+            species.map(|kind| kind.id())
+        };
+        let impaling = held.zip(target).map_or(0., |(weapon, target)| {
+            crate::mobs::Mob::impaling_bonus(session.registry, weapon, target)
+        });
+        let magic = charge * (sharp_bonus + species_bonus + impaling);
         let mut base = if spin_slot.is_some() {
             scaled_damage(8., 0., charge)
         } else if self.attributes.has(crate::attributes::Key::AttackDamage) {
@@ -690,7 +700,6 @@ impl Player {
             return Ok(());
         }
         let secondary = hit.sweep.clone();
-        let player = session.slot.is_player(entity);
         let outcome = if let Some(dragon) = dragon {
             dragon.hit(session, &hit)?
         } else if !living {
@@ -908,4 +917,86 @@ mod wind_burst_tests {
         }
         Ok(())
     }
+}
+
+#[test]
+fn melee_trident_impaling_only_adds_damage_to_tagged_victims() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = world::World::open(dir.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let roster = Roster::default();
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    let settings = PlaySettings::default();
+    world.install_mobs(
+        dir.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Trident".into(),
+                id: [9; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let (view, _) = world.watch(CENTER)?;
+    let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+    let mut session = Session::new(
+        &mut conn,
+        &registry,
+        &world,
+        &slot,
+        world.time.as_ref().unwrap(),
+        &settings,
+        view,
+    );
+    let mut player = Player::default();
+    player.waiting = false;
+    player.abilities.change_mode(GameMode::Survival, true);
+    player.client_load.confirm();
+    player.pose.pos = [40., 65., 40.];
+    player.pose.grounded = true;
+    session.refresh(&player)?;
+
+    let mut weapon = Item::new("minecraft:trident", 1)?;
+    weapon.set_levels(
+        "minecraft:enchantments",
+        [("minecraft:impaling", crate::nbt::Tag::Int(2))]
+            .into_iter()
+            .collect(),
+    );
+    let health = |id| {
+        world
+            .mob_snapshot(CENTER)
+            .iter()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == id)
+            .unwrap()
+            .health
+    };
+    for (kind, bonus) in [("minecraft:turtle", 5.), ("minecraft:cow", 0.)] {
+        let id = world.summon(&session.view, kind, [41.5, 65., 40.])?;
+        let before = health(id);
+        player.inventory[0] = Some(weapon.clone());
+        player.tick_attack(&mut session)?;
+        player
+            .attack
+            .on_attack(session.slot.tick().saturating_sub(100));
+        player.strike(&mut session, id, false)?;
+        assert_eq!(before - health(id), 9. + bonus, "{kind}");
+    }
+    executor.shutdown().unwrap();
+    Ok(())
 }

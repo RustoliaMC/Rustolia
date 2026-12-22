@@ -630,6 +630,11 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
             payload.push(u8::from(reset));
             135
         }
+        PlayerControl::FireAspectCombust { attacker, seconds } => {
+            payload.extend(attacker.to_be_bytes());
+            payload.extend(seconds.to_be_bytes());
+            268
+        }
         PlayerControl::ArrowCombust(shot) => {
             payload = crate::live::arrows::actor(&shot)?;
             133
@@ -1015,7 +1020,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
         "allow"
             if !matches!(
                 kind,
-                55 | 58 | 65 | 76 | 102 | 106 | 116 | 129 | 133 | 135 | 136 | 167 | 177
+                55 | 58 | 65 | 76 | 102 | 106 | 116 | 129 | 133 | 135 | 136 | 167 | 177 | 268
             ) =>
         {
             None
@@ -1054,7 +1059,7 @@ fn checked(dispatch: Dispatch, id: i32, event: PlayerControl) -> Option<ControlR
                 }
             }
             135 => LifeChange::ArrowCount(text.strip_prefix("count ")?.parse().ok()?),
-            116 | 129 | 133 => {
+            116 | 129 | 133 | 268 => {
                 let seconds = text.strip_prefix("combust ")?.parse::<f32>().ok()?;
                 if !seconds.is_finite() {
                     return None;

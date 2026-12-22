@@ -25,7 +25,23 @@ impl Simulation {
         reach: u32,
         mut visit: impl FnMut(ChunkPos, usize, &Mob),
     ) {
-        for group in self.mob_snapshot(center) {
+        let groups = if reach > u32::from(VIEW_RADIUS) {
+            let mut keys: Vec<_> = chunks
+                .keys()
+                .copied()
+                .filter(|key| {
+                    center.x.abs_diff(key.x) <= reach && center.z.abs_diff(key.z) <= reach
+                })
+                .collect();
+            keys.sort_unstable_by_key(|key| (key.z, key.x));
+            let state = self.state.lock().unwrap();
+            keys.iter()
+                .filter_map(|key| state.by_chunk.get(key).cloned())
+                .collect()
+        } else {
+            self.mob_snapshot(center)
+        };
+        for group in groups {
             let Some(first) = group.first() else { continue };
             let pos = first.pose.chunk();
             if pos.x.abs_diff(center.x) > reach

@@ -102,8 +102,7 @@ impl Simulation {
             return Ok(());
         }
         let sequence = mob.damage_sequence;
-        if mob.kind == Kind::Enderman {
-            mob.brain.enderman.escape = Some("INDIRECT");
+        if mob.rejects_projectile(&self.registry, "minecraft:wind_charge") {
             self.publish_impacts(
                 vec![Impact {
                     pos,

@@ -9,6 +9,7 @@ use crate::random::RandomSource;
 pub(super) mod containers;
 
 pub(in crate::play::world) const MAX_RADIUS: f32 = 16.;
+pub(in crate::play::world) const MAX_TNT_POWER: f32 = 128.;
 
 /// Respawn blocks and crystals use BLOCK. Creepers instead use MOB,
 /// whose block phase depends on mobGriefing and mobExplosionDropDecay.
@@ -97,6 +98,13 @@ impl BlastSource<'_> {
             | Self::Fireball { radius, .. }
             | Self::Plugin { radius, .. } => radius,
         }
+    }
+
+    fn valid_power(self) -> bool {
+        let power = self.power();
+        power.is_finite()
+            && power >= 0.
+            && (power <= MAX_RADIUS || matches!(self, Self::Tnt { .. } | Self::Fireball { .. }))
     }
 
     fn fire(self) -> bool {
@@ -520,6 +528,22 @@ pub(in crate::play::world) fn explode_plugin(
     )
 }
 
+fn restrict_terrain(patch: &mut Patch<'_>, owner: &TickWorld, source: BlastSource) {
+    if source.power() > MAX_RADIUS
+        || matches!(
+            source,
+            BlastSource::Plugin {
+                sulfur_cube: None,
+                ..
+            }
+        )
+    {
+        patch.terrain.retain(|&key, _| {
+            !patch.writing.contains(&key) && owner.owns_full_columns(std::iter::once(key))
+        });
+    }
+}
+
 fn run_explosion(
     sim: &mobs::Simulation,
     chunks: &mut Chunks,
@@ -528,7 +552,7 @@ fn run_explosion(
     center: [f64; 3],
     source: BlastSource,
 ) -> io::Result<bool> {
-    if !(0.0..=MAX_RADIUS).contains(&source.power())
+    if !source.valid_power()
         || (crate::auxiliary::EntityPose {
             pos: center,
             ..Default::default()
@@ -562,17 +586,7 @@ fn run_explosion(
         power.blast_event(chunks, sim, center, source);
     }
     let mut patch = Patch::new(sim, chunks, ground);
-    if matches!(
-        source,
-        BlastSource::Plugin {
-            sulfur_cube: None,
-            ..
-        }
-    ) {
-        patch.terrain.retain(|&key, _| {
-            !patch.writing.contains(&key) && owner.owns_full_columns(std::iter::once(key))
-        });
-    }
+    restrict_terrain(&mut patch, &owner, source);
     let mut random = reward_random()?;
     // At a water-protected anchor the very first sample exhausts all
     // 1352 rays. The entity hit and BlockExplodeEvent still occur.
@@ -596,6 +610,7 @@ fn run_explosion(
     // walk above, but never publish a pre-rose terrain snapshot over it.
     if source.wither() {
         patch = Patch::new(sim, chunks, ground);
+        restrict_terrain(&mut patch, &owner, source);
     }
     let result = targets(&patch, center, source, positions, &owner);
     let mut delivery = source;

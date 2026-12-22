@@ -45,27 +45,33 @@ impl Ground {
         strength: f64,
     ) {
         let [x, _, z] = gust.center;
-        let range = f64::from(gust.radius * 2.);
+        let range = f64::from(gust.radius) * 2.;
         let cells =
             |c: f64| (((c - range).floor() as i32) >> 4)..=(((c + range).floor() as i32) >> 4);
-        for z in cells(z) {
-            for x in cells(x) {
-                let cell = ChunkPos::new(x, z);
-                if chunks.contains_key(&cell) && live.owns(cell) && gust.loaded(cell) {
-                    if let Some(cause) = cause {
-                        self.impact_cell(
-                            cell,
-                            affect_items,
-                            Some((chunks, cause)),
-                            None,
-                            |pos, eye, bounds| gust.impact(pos, eye, bounds, 1.),
-                        );
-                    } else {
-                        self.push_cell(cell, affect_items, |pos, eye, bounds| {
-                            gust.scaled_impulse(pos, eye, bounds, strength)
-                                .map(|push| (0., push))
-                        });
-                    }
+        let apply = |cell| {
+            if chunks.contains_key(&cell) && live.owns(cell) && gust.loaded(cell) {
+                if let Some(cause) = cause {
+                    self.impact_cell(
+                        cell,
+                        affect_items,
+                        Some((chunks, cause)),
+                        None,
+                        |pos, eye, bounds| gust.impact(pos, eye, bounds, 1.),
+                    );
+                } else {
+                    self.push_cell(cell, affect_items, |pos, eye, bounds| {
+                        gust.scaled_impulse(pos, eye, bounds, strength)
+                            .map(|push| (0., push))
+                    });
+                }
+            }
+        };
+        if gust.radius > crate::play::world::farming::blast::MAX_RADIUS {
+            gust.loaded_columns().into_iter().for_each(apply);
+        } else {
+            for z in cells(z) {
+                for x in cells(x) {
+                    apply(ChunkPos::new(x, z));
                 }
             }
         }

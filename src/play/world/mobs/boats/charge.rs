@@ -5,7 +5,7 @@ use super::*;
 use crate::nbt::{Compound, Tag};
 use crate::play::{TntAction, TntSource};
 use crate::random::RandomSource;
-use farming::blast::BlastSource;
+use farming::blast::{BlastSource, MAX_TNT_POWER};
 
 #[derive(Clone, Debug)]
 pub(super) struct Charge {
@@ -35,6 +35,11 @@ impl Default for Charge {
 }
 
 impl Charge {
+    fn explosion_power(&self, force: f64, roll: f64) -> f32 {
+        let force = crate::drops::motion::finite_or_zero(force).clamp(0., 5.);
+        (f64::from(self.power) + f64::from(self.factor) * roll * 1.5 * force) as f32
+    }
+
     pub(super) fn reset_fall(&mut self) {
         self.fall = 0.;
     }
@@ -69,7 +74,10 @@ impl Boat {
         fields: &mut Compound,
     ) -> io::Result<()> {
         let Some(c) = &self.charge else { return Ok(()) };
-        if c.fuse < -1 || !(0.0..=16.).contains(&c.power) || !(0.0..=128.).contains(&c.factor) {
+        if c.fuse < -1
+            || !(0.0..=MAX_TNT_POWER).contains(&c.power)
+            || !(0.0..=MAX_TNT_POWER).contains(&c.factor)
+        {
             return Err(invalid("invalid TNT minecart"));
         }
         fields.insert("fuse", Tag::Int(c.fuse));
@@ -104,9 +112,11 @@ impl Boat {
         if fuse < -1 {
             return Err(invalid("invalid minecart fuse"));
         }
+        let power = number("explosion_power", 4., MAX_TNT_POWER)?;
+        let factor = number("explosion_speed_factor", 1., MAX_TNT_POWER)?;
         c.fuse = fuse;
-        c.power = number("explosion_power", 4., 16.)?;
-        c.factor = number("explosion_speed_factor", 1., 128.)?;
+        c.power = power;
+        c.factor = factor;
         Ok(())
     }
 
@@ -238,10 +248,7 @@ impl Boat {
         if !sim.clock.rules().tnt_explodes {
             return Ok(c.fuse < 0);
         }
-        let force = crate::drops::motion::finite_or_zero(force).clamp(0., 5.);
-        let power = (f64::from(c.power)
-            + f64::from(c.factor) * reward_random()?.next_double() * 1.5 * force)
-            .min(f64::from(farming::blast::MAX_RADIUS)) as f32;
+        let power = c.explosion_power(force, reward_random()?.next_double());
         let owner = c.owner;
         let fuse = c.fuse;
         let player = owner
@@ -255,7 +262,7 @@ impl Boat {
         let pos = self.pose.pos.map(|v| v.floor() as i32);
         let Some((radius, fire)) = sim
             .tnt_event(data, pos, TntAction::Prime(actor))
-            .filter(|(r, _)| (0.0..=farming::blast::MAX_RADIUS).contains(r))
+            .filter(|(r, _)| r.is_finite() && *r >= 0.)
         else {
             if let Some(charge) = &mut self.charge {
                 charge.fuse = -1;
@@ -352,4 +359,21 @@ impl Simulation {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn tnt_cart_round_trips_full_power_and_adds_speed_before_the_prime_event() -> io::Result<()> {
+    let mut cart = Boat::new(1, [1; 16], Boat::TNT_CART, Default::default());
+    let mut fields = Compound::new();
+    fields.insert("fuse", Tag::Int(0));
+    fields.insert("explosion_power", Tag::Float(128f32.to_bits()));
+    fields.insert("explosion_speed_factor", Tag::Float(128f32.to_bits()));
+    cart.load_charge(&fields)?;
+    let mut saved = Compound::new();
+    cart.save_charge(&mut saved)?;
+    assert_eq!(saved, fields);
+    let charge = cart.charge.as_ref().unwrap();
+    assert_eq!(charge.explosion_power(0., 0.5), 128.);
+    assert_eq!(charge.explosion_power(8., 0.5), 608.);
+    Ok(())
 }

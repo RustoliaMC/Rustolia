@@ -33,7 +33,13 @@ impl Simulation {
             if groups.is_empty() {
                 return Ok(Vec::new());
             }
-            grid(origin)
+            let columns = if gust.radius > farming::blast::MAX_RADIUS {
+                gust.loaded_columns()
+            } else {
+                grid(origin).collect()
+            };
+            columns
+                .into_iter()
                 .filter(|key| {
                     gust.loaded(*key)
                         && live.owns(*key)
