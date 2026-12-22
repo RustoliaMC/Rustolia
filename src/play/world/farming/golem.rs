@@ -322,6 +322,7 @@ impl World {
                     return Ok(Decision::Return(false));
                 }
                 patch.batch.items.extend(items);
+                patch.batch.shearing.push((pos, Some(entity)));
                 patch.batch.notify_neighbors.push(0);
                 if let Some(blocks) = find(patch, pos) {
                     stage(patch, blocks)?;

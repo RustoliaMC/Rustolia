@@ -1,6 +1,6 @@
 //! The initial spawn still comes from the flat, terrain or copied save.
-//! Explicit changes live beside its disposable marker, never in terrain.spawn
-//! or the copied world's level.dat or PaperLevelOverrides.
+//! Disposable saves keep changes beside their marker. Mounted saves write
+//! the canonical Java spawn and update the dimension override.
 use super::*;
 use crate::nbt::{Compound, Tag};
 use level::BuiltinDimension;
@@ -174,12 +174,28 @@ impl Disk {
         save: &Save,
         desired: Pose,
         order: i64,
+        selected: bool,
         publish: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         if self.durable == Some((desired, order)) {
             return publish();
         }
         save.check_writer()?;
+        if let Some(mount) = &save.java {
+            publish()?;
+            self.durable = None;
+            mount.save_spawn(
+                level::Spawn {
+                    dimension: save.dimension().id().into(),
+                    pos: desired.pos.map(|v| v.floor() as i32),
+                    yaw: desired.rotation[0],
+                    pitch: desired.rotation[1],
+                },
+                selected,
+            )?;
+            self.durable = Some((desired, order));
+            return Ok(());
+        }
         let path = spawn_file(save);
         let dir = path.parent().unwrap();
         level::check_directory(dir)?;
@@ -245,8 +261,12 @@ impl Save {
 
 impl WorldSpawn {
     pub(in crate::play::world) fn open(save: &Save) -> io::Result<Self> {
-        let previous = read(&spawn_file(save))?;
-        let order = match previous
+        let previous = if save.java.is_some() {
+            None
+        } else {
+            read(&spawn_file(save))?
+        };
+        let mut order = match previous
             .as_ref()
             .map(level::saved::data)
             .transpose()?
@@ -256,6 +276,10 @@ impl WorldSpawn {
             Some(&Tag::Long(value)) if value > 0 => value,
             _ => return Err(invalid("invalid spawn order")),
         };
+        if let Some(mount) = &save.java {
+            let primary = level::LevelSave::inspect(mount.primary_path())?.metadata;
+            order = i64::from(primary.paper_spawn_dimension == save.dimension().id());
+        }
         let pose = if let Some(root) = &previous {
             let saved = decode(root, save.dimension())?;
             save.check_spawn_chunk(saved)?;
@@ -434,12 +458,14 @@ impl World {
     }
 
     pub(in crate::play) fn save_spawn(&self) -> io::Result<()> {
+        let _writer = self.compass.writer.lock().unwrap();
         let mut disk = self.world_spawn.disk.lock().unwrap();
         let (pose, order) = {
             let local = self.world_spawn.live.lock().unwrap();
             (local.pose, local.order)
         };
-        disk.store(&self.save, pose, order, || Ok(()))
+        let selected = self.compass.selected.lock().unwrap().dimension == self.dimension();
+        disk.store(&self.save, pose, order, selected, || Ok(()))
     }
 
     /// Called by the console or connection thread. File preparation and
@@ -491,7 +517,7 @@ impl World {
             };
             Ok(())
         };
-        disk.store(&self.save, desired, order, || {
+        disk.store(&self.save, desired, order, true, || {
             if let Some(time) = &self.time {
                 time.on_global(self, move |_| apply())
             } else {
@@ -575,6 +601,42 @@ fn world_spawn_keeps_copied_metadata_and_rejects_missing_chunks() -> io::Result<
     assert_eq!(fs::read(source.path().join("level.dat"))?, original);
     assert!(root.join(FILE).is_file());
     assert!(!copied.join(FILE).try_exists()?);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn mounted_world_spawn_persists_in_java_and_paper_metadata() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    crate::play::world::tests::java_world(dir.path());
+    let region = level::dimension_path(dir.path(), BuiltinDimension::Overworld.id())?;
+    fs::create_dir_all(region.join("data/paper"))?;
+    let mut overrides = nbt::snbt::compound(
+        r#"{data:{game_time:9L,game_type:0,initialized:1b,
+            spawn:{pos:[I;-7,64,8],yaw:0f,pitch:0f,custom:4},
+            difficulty_settings:{difficulty:"normal",hardcore:0b,locked:0b}}}"#,
+    )?;
+    overrides.insert("DataVersion", Tag::Int(DATA_VERSION));
+    let paper = region.join("data/paper/level_overrides.dat");
+    fs::write(&paper, nbt::encode_gzip_save(&overrides)?)?;
+    let mount = level::MountedJava::primary(dir.path())?;
+    let (world, executor) = World::open_java(mount, &PlaySettings::default())?;
+    let original = fs::read(dir.path().join("level.dat"))?;
+    world.set_spawn([-6, 65, 8], [45., 10.])?;
+    world.save_spawn()?;
+    let primary = level::LevelSave::inspect(dir.path())?.metadata;
+    assert_eq!(primary.spawn.pos, [-6, 65, 8]);
+    assert_eq!([primary.spawn.yaw, primary.spawn.pitch], [45., 10.]);
+    assert_eq!(fs::read(dir.path().join("level.dat_old"))?, original);
+    let local = level::LevelOverrides::from_nbt(
+        BuiltinDimension::Overworld.id(),
+        level::read_gzip(&paper)?,
+    )?;
+    assert_eq!(local.spawn, primary.spawn);
+    assert_eq!(local.game_time, 9);
+    assert!(matches!(level::saved::data(local.as_nbt())?.get("spawn"),
+        Some(Tag::Compound(fields)) if fields.get("custom") == Some(&Tag::Int(4))));
+    assert!(!dir.path().join(FILE).exists());
     executor.shutdown().unwrap();
     Ok(())
 }

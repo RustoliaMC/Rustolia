@@ -1819,8 +1819,11 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
         &mut self,
         request: rustolia_plugin_api::wire::Request,
     ) -> rustolia_plugin_api::Result<Vec<u8>> {
+        use crate::{region::RegionState, tick::Action};
         use rustolia_plugin_api::{
+            entity::{self, LivingEntityState},
             inventory::EquipmentSlot,
+            region::{self, ChunkRegionState},
             wire::{Request::*, encode},
         };
         let error = |e: Error| format!("{e:?}");
@@ -1837,7 +1840,223 @@ impl rustolia_wasm_host::extension::ExtendedBackend for Backend {
                 .as_ref()
                 .map_err(Clone::clone)
         };
+        let primary = || {
+            self.live
+                .worlds
+                .iter()
+                .find(|world| {
+                    world.access.dimension() == BuiltinDimension::Overworld
+                        && world.access.is_mounted()
+                })
+                .map(|world| world.access.scheduler())
+                .ok_or_else(|| "primary world unavailable".to_owned())
+        };
+        let global_control = || {
+            primary()?
+                .global_control()
+                .ok_or_else(|| "global tick stopped".to_owned())
+        };
+        let tick_controls = || {
+            let mut controls = vec![global_control()?];
+            for world in self
+                .live
+                .worlds
+                .iter()
+                .filter(|world| world.access.is_mounted())
+            {
+                let live = world.access.scheduler();
+                controls.extend(
+                    live.region_ids()
+                        .into_iter()
+                        .filter_map(|id| live.region_control(id)),
+                );
+            }
+            Ok::<_, String>(controls)
+        };
         match request {
+            ChunkGenerated(w, x, z) => {
+                return encode(&world(w)?.access.is_chunk_generated(ChunkPos::new(x, z)));
+            }
+            OwnsRegion(w, x, z, radius) => {
+                let radius = i32::try_from(radius).map_err(|e| e.to_string())?;
+                let bounds = x
+                    .checked_sub(radius)
+                    .zip(z.checked_sub(radius))
+                    .zip(x.checked_add(radius).zip(z.checked_add(radius)));
+                return encode(&bounds.is_some_and(|((min_x, min_z), (max_x, max_z))| {
+                    world(w).is_ok_and(|world| {
+                        world
+                            .access
+                            .scheduler()
+                            .owns_area(ChunkPos::new(min_x, min_z), ChunkPos::new(max_x, max_z))
+                    })
+                }));
+            }
+            OwnsEntity(entity) => {
+                let owned = if let Ok(player) = self.live.player(entity) {
+                    players.owns_entity(player)
+                } else {
+                    match self.mob(entity, true) {
+                        Ok(_) => true,
+                        Err(Error::Retired | Error::WrongRegion) => false,
+                        Err(e) => return Err(error(e)),
+                    }
+                };
+                return encode(&owned);
+            }
+            OwnsGlobal => return encode(&primary()?.owns_global()),
+            CurrentTick => {
+                let live = primary()?;
+                return encode(
+                    &live
+                        .stats()
+                        .global_ticks
+                        .saturating_add(u64::from(live.owns_global())),
+                );
+            }
+            TickRate(None) => return encode(&primary()?.tick_rate().tps()),
+            TickRate(Some(rate)) => {
+                let rate = crate::tick::TickRate::new(rate).map_err(|e| e.to_string())?;
+                for world in self
+                    .live
+                    .worlds
+                    .iter()
+                    .filter(|world| world.access.is_mounted())
+                {
+                    let live = world.access.scheduler();
+                    live.set_rate(rate).map_err(|e| format!("{e:?}"))?;
+                    live.request_tick_update();
+                }
+            }
+            TickFrozen(None) => return encode(&global_control()?.is_frozen()),
+            TickFrozen(Some(frozen)) => {
+                let action = if frozen { Action::Pause } else { Action::Play };
+                for control in tick_controls()? {
+                    control.post(action).map_err(|e| format!("{e:?}"))?;
+                }
+            }
+            TickSprint(ticks) => {
+                if ticks == 0 {
+                    return encode(&false);
+                }
+                for control in tick_controls()? {
+                    control
+                        .post(Action::Sprint(i64::from(ticks)))
+                        .map_err(|e| format!("{e:?}"))?;
+                }
+                return encode(&true);
+            }
+            RegionizerConfig(w) => {
+                let (section_shift, create_radius) =
+                    world(w)?.access.scheduler().section_dimensions();
+                return encode(&region::RegionizerConfig {
+                    section_shift,
+                    region_section_merge_radius: 1,
+                    empty_section_create_radius: create_radius as u32,
+                    max_dead_region_percent: 1. / 6.,
+                });
+            }
+            RegionAt(w, x, z) => {
+                let live = world(w)?.access.scheduler();
+                return encode(&live.owner(ChunkPos::new(x, z)).and_then(|id| {
+                    native::region_snapshot(w, &live, id, &mut live.region_chunks(id))
+                }));
+            }
+            AllRegions(w) => {
+                let live = world(w)?.access.scheduler();
+                let regions: Vec<_> = live
+                    .region_ids()
+                    .into_iter()
+                    .filter_map(|id| {
+                        native::region_snapshot(w, &live, id, &mut live.region_chunks(id))
+                    })
+                    .collect();
+                return encode(&regions);
+            }
+            ChunkRegion(w, id) => {
+                let live = world(w)?.access.scheduler();
+                let state = match live.state(id) {
+                    RegionState::Transient => ChunkRegionState::Transient,
+                    RegionState::Ready => ChunkRegionState::Ready,
+                    RegionState::Ticking => ChunkRegionState::Ticking,
+                    RegionState::Dead => return encode(&None::<region::ChunkRegion>),
+                };
+                let mut chunks = live.region_chunks(id);
+                let Some(tick_data) = native::region_snapshot(w, &live, id, &mut chunks) else {
+                    return encode(&None::<region::ChunkRegion>);
+                };
+                let mut owned_chunks: Vec<_> =
+                    chunks.into_iter().map(|chunk| (chunk.x, chunk.z)).collect();
+                owned_chunks.sort_unstable();
+                return encode(&Some(region::ChunkRegion {
+                    tick_data,
+                    state,
+                    owned_chunks,
+                    dead_section_fraction: live.dead_section_fraction(id).unwrap_or_default(),
+                }));
+            }
+            ChunkCount(w) => {
+                let access = &world(w)?.access;
+                let live = access.scheduler();
+                return encode(
+                    &live
+                        .region_ids()
+                        .into_iter()
+                        .flat_map(|id| live.region_chunks(id))
+                        .filter(|chunk| access.is_chunk_loaded(chunk.x, chunk.z))
+                        .count(),
+                );
+            }
+            EntityCount(w) => {
+                if self.terrain_event {
+                    return Err("entity simulation is inside a gameplay callback".into());
+                }
+                let access = &world(w)?.access;
+                let dimension = access.dimension();
+                let online = (self.live.snapshots)()
+                    .into_iter()
+                    .filter(|player| players.dimension(player.id) == Some(dimension))
+                    .count();
+                return encode(&(access.plugin_entities(0).len() + online));
+            }
+            EntityState(entity) => {
+                if let Ok(id) = self.live.player(entity) {
+                    let details = players.details(id);
+                    return encode(&entity::EntityState {
+                        flags: players.state(id).map(|state| state.flags),
+                        living: Some(LivingEntityState {
+                            health: details.as_ref().map(|details| details.vitals.health),
+                            max_health: details.map(|details| f64::from(details.max_health)),
+                        }),
+                    });
+                }
+                let (access, snapshot) = self.mob(entity, false).map_err(error)?;
+                let view = access
+                    .plugin_entities(0)
+                    .into_iter()
+                    .find(|view| view.id == snapshot.id)
+                    .ok_or_else(|| "entity unavailable".to_owned())?;
+                return encode(&entity::EntityState {
+                    flags: Some(view.flags),
+                    living: view.health.map(|health| LivingEntityState {
+                        health: Some(health),
+                        max_health: view.max_health.map(|(_, max)| max),
+                    }),
+                });
+            }
+            LivingHealth(entity, health) => {
+                if !health.is_finite() || health < 0. {
+                    return Err("invalid health".into());
+                }
+                if self.live.player(entity).is_ok() {
+                    abi::player::Host::set_health(self, entity, health).map_err(error)?;
+                } else {
+                    let (access, view) = self.mob(entity, true).map_err(error)?;
+                    access
+                        .plugin_set_mob_health(view.id, f64::from(health))
+                        .map_err(|error| format!("{error:?}"))?;
+                }
+            }
             Map(id) => {
                 return encode(
                     &settings

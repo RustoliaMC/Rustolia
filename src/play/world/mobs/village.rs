@@ -10,6 +10,7 @@ mod acquire;
 pub(super) use acquire::PoiLoads;
 mod activity;
 mod bell;
+pub(super) use bell::{apply_glow, bell_reveals};
 mod birth;
 mod competition;
 mod defense;
@@ -53,6 +54,7 @@ pub(in crate::play::world) struct Sites {
     revision: Option<u64>,
     points: Vec<Site>,
     rings: Vec<(Pos, i64)>,
+    resonances: Vec<bell::Resonance>,
 }
 
 impl Sites {

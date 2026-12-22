@@ -431,3 +431,90 @@ fn shelf_transfers_recheck_snapshots_and_publish_both_occupied_states() -> io::R
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn hopper_cycles_a_playing_jukebox_without_losing_discs() -> io::Result<()> {
+    use crate::chunk::{JUKEBOX, Jukebox};
+
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let store = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let pos @ [x, y, z] = [40, 66, 40];
+        let input = [x, y + 1, z];
+        let output = [x, y - 1, z];
+        let first = Item::new("music_disc_cat", 1)?;
+        let second = Item::new("music_disc_13", 1)?;
+        let dirty = Dirty::default();
+        let ctx = Context {
+            registry: &registry,
+            barrel_rows: 3,
+            furnaces: None,
+            brewing: None,
+            events: None,
+            pickup_events: None,
+        };
+        let step = |chunks: &mut Chunks, at| {
+            ctx.step(chunks, store.get().unwrap(), &dirty, at, &HashSet::new())
+        };
+        let available = Hopper {
+            cooldown: 0,
+            ..Default::default()
+        };
+        let mut feeder = available.clone();
+        feeder.slots[0] = Some(second.clone());
+        place_hopper(chunks, input, &feeder, &registry)?;
+        place_hopper(chunks, output, &available, &registry)?;
+        {
+            let mut data = chunks[&chunk(pos)].chunk.write().unwrap();
+            let data = Arc::make_mut(&mut data);
+            data.set_block(
+                x,
+                y,
+                z,
+                BlockState::new(JUKEBOX).with_property("has_record", "true"),
+            )
+            .map_err(io::Error::other)?;
+            data.set_jukebox(
+                pos,
+                &Jukebox {
+                    record: Some(first.clone()),
+                    ticks: Some(1),
+                },
+                &registry,
+            )?;
+        }
+        step(chunks, output)?;
+        assert_eq!(
+            chunks[&chunk(pos)]
+                .chunk
+                .read()
+                .unwrap()
+                .jukebox(pos, &registry)?,
+            Jukebox::default()
+        );
+        step(chunks, input)?;
+        let data = chunks[&chunk(pos)].chunk.read().unwrap();
+        assert_eq!(
+            data.jukebox(pos, &registry)?,
+            Jukebox {
+                record: Some(second),
+                ticks: Some(0)
+            }
+        );
+        assert_eq!(data.hopper(x, y - 1, z, &registry)?.slots[0], Some(first));
+        assert!(data.hopper(x, y + 1, z, &registry)?.slots[0].is_none());
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
+    Ok(())
+}

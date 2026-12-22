@@ -1499,6 +1499,7 @@ impl Simulation {
             self.portals.resume(&mut state, chunks, live);
             chunks.entity_groups(live, &state.by_chunk)
         };
+        let bell_reveals = village::bell_reveals(self, chunks, &groups);
         if groups.is_empty() {
             self.push_player_contacts(
                 live,
@@ -1518,6 +1519,7 @@ impl Simulation {
         let mut zombie_doors = egg_goal::Doors::default();
         let mut strikes = Vec::new();
         let mut knockback = HashMap::new();
+        let mut bounces = Vec::new();
         let mut elders = Vec::new();
         let mut wither_actions = Vec::new();
         // Ghast flight can probe destinations more than two columns away.
@@ -1667,6 +1669,7 @@ impl Simulation {
                 // Keep the published Arc immutable for concurrent observers
                 // and this tick's pre-movement AI and collision queries.
                 let mut farmland_landing = None;
+                let mut bounce = None;
                 let mut mob = source.clone();
                 if mob.sulfur_cube.is_some() && mob.health > 0. {
                     sulfur_items
@@ -1810,6 +1813,9 @@ impl Simulation {
                         egg_goal::Doors::prepare(self, &mut mob);
                     }
                     mob.tick_effects(&self.registry);
+                    if bell_reveals.contains(&mob.id) {
+                        village::apply_glow(&mut mob)?;
+                    }
                     if mob.kind == Kind::Bee && mob.health > 0. {
                         let wet = mob.immersion(&self.registry, &block)[0] > 0.;
                         mob.tick_bee(&self.registry, wet);
@@ -2519,18 +2525,14 @@ impl Simulation {
                             if !move_guard::reset(guard_velocity, &mut mob.pose, |min, max| {
                                 live.owns_area(min, max)
                             }) {
-                                if lid_boxes.is_empty() {
-                                    mob.travel(&self.registry, fluids, &block, input, jump)?;
-                                } else {
-                                    mob.travel_among_lids(
-                                        &self.registry,
-                                        fluids,
-                                        &block,
-                                        input,
-                                        jump,
-                                        &lid_boxes,
-                                    )?;
-                                }
+                                bounce = mob.travel_among_lids(
+                                    &self.registry,
+                                    fluids,
+                                    &block,
+                                    input,
+                                    jump,
+                                    &lid_boxes,
+                                )?;
                             }
                         }
                         if mob.kind == Kind::Rabbit
@@ -2553,6 +2555,7 @@ impl Simulation {
                         if !terrain.contains_key(&mob.pose.chunk()) {
                             // No implicit ticket acquisition or cross-owner edit.
                             mob.pose = source.pose;
+                            bounce = None;
                         }
                         if mob.kind.cube_size().is_some() || mob.sulfur_cube.is_some() {
                             if mob.pose.grounded && !mob.brain.was_on_ground {
@@ -2633,7 +2636,7 @@ impl Simulation {
                             if !move_guard::reset(guard_velocity, &mut mob.pose, |min, max| {
                                 live.owns_area(min, max)
                             }) {
-                                mob.travel_among_lids(
+                                bounce = mob.travel_among_lids(
                                     &self.registry,
                                     fluids,
                                     &block,
@@ -2644,8 +2647,12 @@ impl Simulation {
                             }
                             if !terrain.contains_key(&mob.pose.chunk()) {
                                 mob.pose = source.pose;
+                                bounce = None;
                             }
                         }
+                    }
+                    if let Some(surface) = bounce {
+                        bounces.push((surface, mob.pose.pos, mob.contact_entity()));
                     }
                     if living {
                         if mob.kind.camel() && mob.health > 0. {
@@ -2836,6 +2843,9 @@ impl Simulation {
         sentries.push_mobs(&mut next, &self.registry, &block, &lid_boxes, live)?;
         wolves.cat_contacts(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
         let released = wolves.resolve(&mut next, &mut strikes, &mut deaths, &mut silverfish)?;
+        for (surface, origin, actor) in bounces {
+            circuit::bounce(chunks, self, surface, origin, actor);
+        }
         alerts::resolve_melee(
             self,
             chunks,

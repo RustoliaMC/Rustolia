@@ -718,6 +718,82 @@ impl HostBridge for Bridge {
     fn is_chunk_in_use(&self, w: Uuid, x: i32, z: i32) -> Result<bool> {
         request(Request::ChunkInUse(w, x, z))
     }
+    fn is_chunk_loaded(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        abi::services::is_chunk_loaded(world, abi::types::ChunkPos { x: cx, z: cz })
+            .map_err(|error| services::PluginError::from(error).to_string())
+    }
+    fn is_chunk_generated(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        request(Request::ChunkGenerated(world, cx, cz))
+    }
+    fn is_slime_chunk(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        Ok(world::is_slime_chunk(self.world_info(world)?.seed, cx, cz))
+    }
+    fn is_owned_by_current_region(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        self.is_owned_by_current_region_area(world, cx, cz, 0)
+    }
+    fn is_owned_by_current_region_area(
+        &self,
+        world: Uuid,
+        cx: i32,
+        cz: i32,
+        radius: u32,
+    ) -> Result<bool> {
+        request(Request::OwnsRegion(world, cx, cz, radius))
+    }
+    fn is_owned_by_current_entity_region(&self, entity: Uuid) -> Result<bool> {
+        request(Request::OwnsEntity(entity))
+    }
+    fn is_global_tick_thread(&self) -> Result<bool> {
+        request(Request::OwnsGlobal)
+    }
+    fn current_tick(&self) -> Result<u64> {
+        request(Request::CurrentTick)
+    }
+    fn tick_rate(&self) -> Result<f32> {
+        request(Request::TickRate(None))
+    }
+    fn set_tick_rate(&self, rate: f32) -> Result {
+        request(Request::TickRate(Some(rate)))
+    }
+    fn is_frozen(&self) -> Result<bool> {
+        request(Request::TickFrozen(None))
+    }
+    fn set_frozen(&self, frozen: bool) -> Result {
+        request(Request::TickFrozen(Some(frozen)))
+    }
+    fn sprint_ticks(&self, ticks: u32) -> Result<bool> {
+        request(Request::TickSprint(ticks))
+    }
+    fn regionizer_config(&self, world: Uuid) -> Result<RegionizerConfig> {
+        request(Request::RegionizerConfig(world))
+    }
+    fn region_at(&self, world: Uuid, cx: i32, cz: i32) -> Result<Option<RegionTickSnapshot>> {
+        request(Request::RegionAt(world, cx, cz))
+    }
+    fn region_tps(&self, world: Uuid, cx: i32, cz: i32) -> Result<Option<[f64; 5]>> {
+        Ok(self.region_at(world, cx, cz)?.map(|region| region.tps))
+    }
+    fn region_mspt(&self, world: Uuid, cx: i32, cz: i32) -> Result<Option<[f64; 5]>> {
+        Ok(self.region_at(world, cx, cz)?.map(|region| region.mspt))
+    }
+    fn all_regions(&self, world: Uuid) -> Result<Vec<RegionTickSnapshot>> {
+        request(Request::AllRegions(world))
+    }
+    fn chunk_region(&self, world: Uuid, region: u64) -> Result<Option<ChunkRegion>> {
+        request(Request::ChunkRegion(world, region))
+    }
+    fn chunk_count(&self, world: Uuid) -> Result<usize> {
+        request(Request::ChunkCount(world))
+    }
+    fn entity_count(&self, world: Uuid) -> Result<usize> {
+        request(Request::EntityCount(world))
+    }
+    fn entity_state(&self, entity: Uuid) -> Result<EntityState> {
+        request(Request::EntityState(entity))
+    }
+    fn set_living_entity_health(&self, entity: Uuid, health: f32) -> Result {
+        request(Request::LivingHealth(entity, health))
+    }
     fn create_world(&self, name: &str) -> Result<Uuid> {
         request(Request::WorldByName(name.into()))
     }

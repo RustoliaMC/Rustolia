@@ -2021,3 +2021,46 @@ fn typed_player_services_reach_the_live_client() -> io::Result<()> {
     drop(client);
     server.shutdown()
 }
+
+#[test]
+fn component_region_requests_use_live_chunk_ownership_and_state() -> io::Result<()> {
+    use rustolia_plugin_api::{
+        region::RegionTickSnapshot,
+        wire::{Request, decode},
+    };
+    use rustolia_wasm_host::extension::ExtendedBackend;
+
+    let root = tempfile::tempdir()?;
+    let server = LocalServer::start(root.path().join("world"), 0, Arc::new(registry()?))?;
+    let mut backend = backend(&server)?;
+    let access = server.world_access();
+    let world = LiveServer::world_id(&access);
+    let pos = ChunkPos::new(-12, 13);
+    let owns = move || Request::OwnsRegion(world, pos.x, pos.z, 0);
+    let generated = move || Request::ChunkGenerated(world, pos.x, pos.z);
+    let region = move || Request::RegionAt(world, pos.x, pos.z);
+    assert!(!decode::<bool>(&backend.extension(owns()).unwrap()).unwrap());
+    assert!(!decode::<bool>(&backend.extension(generated()).unwrap()).unwrap());
+    assert!(
+        decode::<Option<RegionTickSnapshot>>(&backend.extension(region()).unwrap())
+            .unwrap()
+            .is_none()
+    );
+    let (send, receive) = mpsc::channel();
+    access.load_chunk_async(pos, true, true, move |loaded| {
+        assert!(loaded);
+        let output = |backend: &mut Backend, request| backend.extension(request).unwrap();
+        assert!(decode::<bool>(&output(&mut backend, owns())).unwrap());
+        assert!(decode::<bool>(&output(&mut backend, generated())).unwrap());
+        let region = decode::<Option<RegionTickSnapshot>>(&output(&mut backend, region()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(region.world, world);
+        assert!(region.chunk_count > 0);
+        send.send(()).unwrap();
+    })?;
+    receive
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(io::Error::other)?;
+    server.shutdown()
+}

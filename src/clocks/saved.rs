@@ -1,6 +1,6 @@
 //! SavedDataType world_clocks with the same lowercase data compound as
-//! PackedClockStates.CODEC. The lab's game time and game rule live outside
-//! that compound so a copied level.dat or game_rules.dat never needs a write.
+//! PackedClockStates.CODEC. Disposable saves keep game time in the
+//! overlay. Mounted Java saves use the level metadata.
 
 use super::{ClockState, WorldClocks, invalid};
 use crate::chunk::DATA_VERSION;
@@ -143,9 +143,7 @@ impl WorldClocks {
         } else if let Some(world) = root.imported()? {
             result.seed_copy(&world, id)?;
         }
-        if let Some(mount) = mount
-            && result.root.get(TIME).is_none()
-        {
+        if let Some(mount) = mount {
             let metadata = mount.metadata()?;
             let layout = mount.layout(id)?;
             result.game_time = layout
@@ -227,14 +225,80 @@ impl WorldClocks {
                 "clocks have no disposable target",
             )
         })?;
+        let mount = root.mounted_java()?;
+        let mut clocks = self.to_nbt();
+        if mount.is_some() {
+            clocks.remove(TIME);
+        }
         if let Some(super::SharedClock::Server { inactive, .. }) = &self.shared {
             let mut local = (**inactive).clone();
-            local.insert(TIME, Tag::Long(self.game_time));
+            if mount.is_some() {
+                local.remove(TIME);
+            } else {
+                local.insert(TIME, Tag::Long(self.game_time));
+            }
             local.insert(ADVANCE, Tag::Byte(i8::from(self.advance_time)));
-            root.server().write(FILE, &self.to_nbt())?;
-            root.write(FILE, &local)
+            root.server().write(FILE, &clocks)?;
+            root.write(FILE, &local)?;
         } else {
-            root.write(FILE, &self.to_nbt())
+            root.write(FILE, &clocks)?;
         }
+        if let Some(mount) = mount {
+            mount.save_game_time(self.game_time)?;
+        }
+        Ok(())
     }
+}
+
+#[test]
+fn mount_reads_canonical_time_and_saves_both_java_clocks() -> io::Result<()> {
+    use crate::level::MountedJava;
+    use std::fs;
+
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let level = crate::nbt::snbt::compound(&format!(
+        "{{Data:{{DataVersion:{DATA_VERSION},version:19133,Version:{{Id:{DATA_VERSION},Series:main}},Time:12L,Extra:7}}}}"
+    ))?;
+    fs::write(
+        root.join("level.dat"),
+        crate::nbt::encode_gzip_save(&level)?,
+    )?;
+    let mount = MountedJava::primary(root)?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let old_clock = WorldClocks::from_registry(&registry)?;
+    let mut stale = old_clock.to_nbt();
+    stale.insert(TIME, Tag::Long(9000));
+    let store = SavedLevel::open(root, BuiltinDimension::Overworld)?;
+    store.write(FILE, &stale)?;
+
+    let mut clocks = WorldClocks::open_level(root, &registry, BuiltinDimension::Overworld)?;
+    assert_eq!(clocks.game_time(), 12);
+    clocks.tick();
+    clocks.save()?;
+    assert_eq!(mount.metadata()?.game_time, 13);
+    assert_eq!(mount.metadata()?.fields().get("Extra"), Some(&Tag::Int(7)));
+    assert_eq!(crate::level::read_gzip(&root.join("level.dat_old"))?, level);
+    assert!(store.read(FILE)?.unwrap().get(TIME).is_none());
+
+    fs::create_dir(root.join("DIM-1"))?;
+    let nether = mount.dimension(BuiltinDimension::Nether)?.unwrap();
+    let mut clocks = WorldClocks::open_level(&nether.path, &registry, BuiltinDimension::Nether)?;
+    assert_eq!(clocks.game_time(), 13);
+    clocks.tick();
+    clocks.save()?;
+    assert_eq!(mount.metadata()?.game_time, 13);
+    assert_eq!(
+        nether
+            .layout(BuiltinDimension::Nether)?
+            .level_overrides()?
+            .unwrap()
+            .game_time,
+        14
+    );
+    assert_eq!(
+        WorldClocks::open_level(&nether.path, &registry, BuiltinDimension::Nether)?.game_time(),
+        14
+    );
+    Ok(())
 }

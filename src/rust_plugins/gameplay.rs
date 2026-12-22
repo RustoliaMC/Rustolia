@@ -2011,6 +2011,7 @@ mod tests {
             cause: "fall",
             command: None,
             attacker: None,
+            credited_player: None,
             anchor: None,
             falling: None,
             crystal: None,

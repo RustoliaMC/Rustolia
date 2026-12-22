@@ -179,6 +179,9 @@ pub struct PlayerDeath {
     pub command: Option<CommandDamageSource>,
     /// Login entity ID of the player credited with the fatal attack.
     pub attacker: Option<i32>,
+    /// Player remembered by the native damage tracker, even if the final
+    /// damage source (such as a fall) has no causing entity.
+    pub credited_player: Option<[u8; 16]>,
     /// Charged anchor position and state ID captured before removal.
     pub anchor: Option<([i32; 3], u32)>,
     pub falling: Option<FallingSource>,

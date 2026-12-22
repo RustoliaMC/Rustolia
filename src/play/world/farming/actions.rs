@@ -350,6 +350,9 @@ impl World {
                     return Ok(Decision::Return(FarmResult::Denied));
                 }
             }
+            if result == FarmResult::Trim {
+                patch.batch.shearing.push((pos, Some(actor_id)));
+            }
             Ok(Decision::Publish(result))
         })
     }

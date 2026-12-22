@@ -339,6 +339,13 @@ impl Player {
         )? {
             return Ok(false);
         }
+        if disarm {
+            session.world.player_game_event(
+                session.slot.id,
+                dig.pos.map(|axis| f64::from(axis) + 0.5),
+                "minecraft:shear",
+            )?;
+        }
         if let Some(id) = broken {
             session
                 .world

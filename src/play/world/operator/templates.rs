@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 mod entities;
 mod jigsaw;
@@ -18,6 +19,106 @@ mod jigsaw;
 const VOID: &str = "minecraft:structure_void";
 const MAX_SIZE: i32 = 48;
 type Pos = [i32; 3];
+
+pub(in crate::play::world) type CircuitTemplates = Mutex<BTreeMap<String, Compound>>;
+
+pub(in crate::play::world) fn trigger_structure(
+    chunks: &mut Chunks,
+    live: &TickWorld,
+    range: &Range<i32>,
+    dirty: &Dirty,
+    root: &Path,
+    cache: &CircuitTemplates,
+    pos: Pos,
+    fields: &Compound,
+    mobs: Option<&mobs::Simulation>,
+) -> io::Result<()> {
+    use crate::protocol_game::{
+        Mirror, Rotation, StructureFlags, StructureMode, StructureUpdateType,
+    };
+    let string = |key| match fields.get(key) {
+        Some(Tag::String(value)) => value.to_string_lossy(),
+        _ => String::new(),
+    };
+    let mode = match string("mode").as_str() {
+        "SAVE" => StructureMode::Save,
+        "LOAD" => StructureMode::Load,
+        _ => return Ok(()),
+    };
+    let name = string("name");
+    if name.is_empty() {
+        return Ok(());
+    }
+    let name = name.parse()?;
+    let file = TemplateFile::new(root, name)?;
+    let int = |key, min, max| match fields.get(key) {
+        Some(Tag::Int(value)) => (*value).clamp(min, max) as i8,
+        _ => 0,
+    };
+    let flag = |key| matches!(fields.get(key), Some(Tag::Byte(value)) if *value != 0);
+    let offset = ["posX", "posY", "posZ"].map(|key| int(key, -48, 48));
+    let size = ["sizeX", "sizeY", "sizeZ"].map(|key| int(key, 0, 48));
+    let origin = std::array::from_fn(|axis| pos[axis] + i32::from(offset[axis]));
+    let ignore_entities = flag("ignoreEntities");
+    if mode == StructureMode::Save {
+        let captured = capture(
+            &EditableArea {
+                chunks,
+                live,
+                range,
+            },
+            origin,
+            size.map(i32::from),
+            mobs.filter(|_| !ignore_entities),
+        )?;
+        cache
+            .lock()
+            .unwrap()
+            .insert(file.name.to_string(), captured);
+        return Ok(());
+    }
+    let saved = cache.lock().unwrap().get(file.name.as_str()).cloned();
+    let template = match saved.as_ref().map_or_else(|| file.read(), Template::read) {
+        Ok(template) => template,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let packet = ServerboundSetStructureBlockPacket {
+        pos,
+        update_type: StructureUpdateType::LoadArea,
+        mode,
+        name: file.name.to_string(),
+        offset,
+        size,
+        mirror: match string("mirror").as_str() {
+            "LEFT_RIGHT" => Mirror::LeftRight,
+            "FRONT_BACK" => Mirror::FrontBack,
+            _ => Mirror::None,
+        },
+        rotation: match string("rotation").as_str() {
+            "CLOCKWISE_90" => Rotation::Clockwise90,
+            "CLOCKWISE_180" => Rotation::Clockwise180,
+            "COUNTERCLOCKWISE_90" => Rotation::Counterclockwise90,
+            _ => Rotation::None,
+        },
+        data: String::new(),
+        integrity: match fields.get("integrity") {
+            Some(Tag::Float(value)) => f32::from_bits(*value).clamp(0., 1.),
+            _ => 1.,
+        },
+        seed: match fields.get("seed") {
+            Some(Tag::Long(value)) => *value,
+            _ => 0,
+        },
+        flags: StructureFlags {
+            ignore_entities,
+            strict: flag("strict"),
+            show_air: flag("showair"),
+            show_bounding_box: flag("showboundingbox"),
+        },
+    };
+    template.place(chunks, live, dirty, range, (origin, &packet), mobs)
+}
 
 pub(super) struct TemplateFile {
     pub name: Identifier,
@@ -369,6 +470,15 @@ pub(super) fn save(
     size: Pos,
     mobs: Option<&mobs::Simulation>,
 ) -> io::Result<()> {
+    file.write(&capture(area, origin, size, mobs)?)
+}
+
+fn capture(
+    area: &EditableArea<'_>,
+    origin: Pos,
+    size: Pos,
+    mobs: Option<&mobs::Simulation>,
+) -> io::Result<Compound> {
     let mut residents = Vec::new();
     let mut blocks = Vec::new();
     let mut palette = Vec::new();
@@ -420,7 +530,7 @@ pub(super) fn save(
         }
     }
     residents.sort_unstable_by_key(|(id, _, _)| *id);
-    let fields = [
+    Ok([
         ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
         (
             "size",
@@ -439,8 +549,7 @@ pub(super) fn save(
         ),
     ]
     .into_iter()
-    .collect();
-    file.write(&fields)
+    .collect())
 }
 
 fn block_entities(chunk: &ChunkData) -> io::Result<BTreeMap<Pos, &Compound>> {

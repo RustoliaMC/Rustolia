@@ -159,7 +159,8 @@ impl World {
                 return Ok(Decision::Return(false));
             }
             let mut drops = Vec::new();
-            if tool.id == "minecraft:shears" {
+            let shearing = tool.id == "minecraft:shears";
+            if shearing {
                 // minecraft:harvest/beehive is one unconditional set_count(3).
                 drops.push(Item::new("honeycomb", 3)?);
                 if let Some(callback) = events {
@@ -178,6 +179,9 @@ impl World {
                 }
             }
             Ok(if patch.take_honey(pos, &expected, Some(id), drops)? {
+                if shearing {
+                    patch.batch.shearing.push((pos, Some(id)));
+                }
                 Decision::Publish(true)
             } else {
                 Decision::Return(false)

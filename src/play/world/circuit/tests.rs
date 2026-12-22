@@ -2125,3 +2125,62 @@ fn composter_waits_twenty_ticks_then_yields_one_bone_meal() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn structure_block_redstone_captures_and_places_only_on_rising_edges() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = start(dir.path(), false);
+    let view = manual_view(&world);
+    let save = [40, 65, 40];
+    let load = [44, 65, 40];
+    let source = [40, 66, 40];
+    let destination = [44, 66, 40];
+    let save_power = [39, 65, 40];
+    let load_power = [45, 65, 40];
+    let stone = BlockState::new("minecraft:stone");
+    let gold = BlockState::new("minecraft:gold_block");
+    let power = BlockState::new("minecraft:redstone_block");
+    let air = BlockState::new("minecraft:air");
+    for (pos, mode) in [(save, "SAVE"), (load, "LOAD")] {
+        world.set_block(
+            &view,
+            pos,
+            BlockState::new("minecraft:structure_block")
+                .with_property("mode", mode.to_ascii_lowercase()),
+        )?;
+        world.call(CENTER, move |chunks| -> io::Result<()> {
+            let mut data = chunks[&chunk(pos)].chunk.write().unwrap();
+            Arc::make_mut(&mut data).install_template_record(
+                pos,
+                [
+                    ("id", Tag::String("minecraft:structure_block".into())),
+                    ("name", Tag::String("minecraft:redstone_capture".into())),
+                    ("mode", Tag::String(mode.into())),
+                    ("posY", Tag::Int(1)),
+                    ("sizeX", Tag::Int(1)),
+                    ("sizeY", Tag::Int(1)),
+                    ("sizeZ", Tag::Int(1)),
+                    ("ignoreEntities", Tag::Byte(1)),
+                ]
+                .into_iter()
+                .collect(),
+            )
+        })??;
+    }
+    world.set_block(&view, source, gold.clone())?;
+    world.set_block(&view, save_power, power.clone())?;
+    world.set_block(&view, source, stone.clone())?;
+    world.set_block(&view, load_power, power.clone())?;
+    assert_eq!(view.block(destination), Some(gold));
+    world.set_block(&view, destination, air.clone())?;
+    assert_eq!(view.block(destination), Some(air.clone()));
+    world.set_block(&view, save_power, air.clone())?;
+    world.set_block(&view, save_power, power.clone())?;
+    world.set_block(&view, load_power, air)?;
+    world.set_block(&view, load_power, power)?;
+    assert_eq!(view.block(destination), Some(stone));
+    assert!(!dir.path().join("generated").exists());
+    executor.shutdown().unwrap();
+    Ok(())
+}

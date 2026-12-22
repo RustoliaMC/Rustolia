@@ -16,6 +16,36 @@ pub(super) use listener::Station;
 use listener::Vibration;
 pub(in crate::play::world) use listener::{new_sensor, remove_sensor};
 
+pub(in crate::play::world) fn bounce(
+    chunks: &mut Chunks,
+    sim: &mobs::Simulation,
+    surface @ [x, y, z]: Pos,
+    origin: Point,
+    actor: PlateEntity,
+) {
+    if let Some(loaded) = chunks.get(&chunk(surface))
+        && loaded
+            .chunk
+            .read()
+            .unwrap()
+            .block(x, y, z)
+            .is_some_and(|state| *state.name() == "minecraft:shelf_mushroom")
+    {
+        sim.play_sound(
+            "minecraft:block.shelf_mushroom.bounce",
+            crate::protocol::sound::BLOCKS,
+            center(surface),
+            1.,
+            1.,
+        );
+    }
+    if let Some(circuit) = sim.circuit.upgrade()
+        && let Some(power) = circuit.get()
+    {
+        power.contact_event_at(chunks, sim, origin, "minecraft:bounce", Some(&actor));
+    }
+}
+
 impl World {
     // Emit on the region that owns the player's position. An item use can
     // finish immediately after a teleport, before the view center moves.
@@ -702,4 +732,10 @@ impl Simulation {
             }
         }
     }
+}
+
+#[test]
+fn rebound_and_shearing_keep_their_distinct_sensor_frequencies() {
+    assert_eq!(frequency("minecraft:bounce"), 2);
+    assert_eq!(frequency("minecraft:shear"), 6);
 }

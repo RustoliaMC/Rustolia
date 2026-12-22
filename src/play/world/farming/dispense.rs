@@ -795,6 +795,9 @@ impl Device<'_> {
                     self.effects(chunks, false);
                     return Ok(Outcome::Handled);
                 }
+                if stack.id == SHEARS {
+                    patch.batch.shearing.push((at, None));
+                }
                 batch = patch.finish(chunks)?;
             }
             Use::FillBottle => {

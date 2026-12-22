@@ -730,7 +730,7 @@ final class LiveGame extends LiveHost {
         return true;
     }
 
-    private static void attachLivingMethods(LiveHost host, Player player, PlayPackets packets) {
+    static void attachLivingMethods(LiveHost host, Player player, PlayPackets packets) {
         org.mockito.stubbing.Answer<Object> shared = call ->
             EntityAdapterDefaults.living(player, call.getMethod().getName(), call.getArguments());
         var nativeArrows = previousAnswer(player, "getArrowsInBody", 0);
@@ -741,8 +741,6 @@ final class LiveGame extends LiveHost {
         doAnswer(shared).when(player).setArrowsInBody(anyInt(), anyBoolean());
         doAnswer(call -> player.getArrowsInBody()).when(player).getArrowsStuck();
         doAnswer(call -> { player.setArrowsInBody(call.getArgument(0), false); return null; }).when(player).setArrowsStuck(anyInt());
-        doAnswer(shared).when(player).getKiller();
-        doAnswer(shared).when(player).setKiller(nullable(Player.class));
         doAnswer(shared).when(player).isLeashed();
         doAnswer(shared).when(player).getLeashHolder();
         doAnswer(shared).when(player).setLeashHolder(nullable(Entity.class));

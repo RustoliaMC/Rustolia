@@ -11,6 +11,7 @@ use crate::redstone::{
 use crate::redstone::{comparator, door, fence, gate, repeater, torch, trapdoor};
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicI64;
 
 mod alternate_current;
@@ -33,7 +34,9 @@ pub(super) use doors::DoorEdit;
 pub(super) use pistons::PistonShapes;
 pub(in crate::play) use pistons::PistonSweep;
 pub(super) use plates::PlateScan;
-pub(super) use vibration::{Movement, frequency, new_sensor, occluded, remove_sensor, sensor};
+pub(super) use vibration::{
+    Movement, bounce, frequency, new_sensor, occluded, remove_sensor, sensor,
+};
 #[cfg(test)]
 mod tests;
 mod ticks;
@@ -72,6 +75,8 @@ pub(super) struct Simulation {
     limit: i32,
     next_tick_order: Arc<AtomicI64>,
     commands: Mutex<Vec<command_block::Invocation>>,
+    structure_root: PathBuf,
+    structures: operator::CircuitTemplates,
     entity_events: vibration::EntityEvents,
     events: Option<RedstoneEvents>,
     owner: Weak<TickWorld>,
@@ -221,6 +226,8 @@ impl World {
                 limit,
                 next_tick_order: self.next_tick_order.clone(),
                 commands: Mutex::default(),
+                structure_root: self.save.root().to_owned(),
+                structures: Default::default(),
                 entity_events: vibration::EntityEvents::default(),
                 events,
                 owner: Arc::downgrade(&self.live),
@@ -553,6 +560,69 @@ impl Simulation {
     pub(super) fn supply_at(&self, chunks: &Chunks, pos: Pos) -> Option<bool> {
         self.signals(&|p| self.read(chunks, p), &self.preview(chunks))
             .powered_at(pos)
+    }
+
+    fn sample_structure(&self, chunks: &mut Chunks, pos: Pos) -> io::Result<()> {
+        use crate::chunk::operator::STRUCTURE;
+        use crate::nbt::Tag;
+
+        let Some(live) = self.owner.upgrade() else {
+            return Ok(());
+        };
+        let Some(powered) = self.supply_at(chunks, pos) else {
+            return Ok(());
+        };
+        let key = chunk(pos);
+        let Some(loaded) = chunks
+            .get_mut(&key)
+            .filter(|chunk| live.owns(key) && chunk.editable && self.allows_chunk(chunk))
+        else {
+            return Ok(());
+        };
+        if loaded.writing.strong_count() != 0 {
+            if !loaded.circuit.deferred.contains(&pos) {
+                loaded.circuit.deferred.push(pos);
+            }
+            return Ok(());
+        }
+        let [x, y, z] = pos;
+        let fields = {
+            let mut snapshot = loaded.chunk.write().unwrap();
+            if !snapshot
+                .block(x, y, z)
+                .is_some_and(|state| *state.name() == STRUCTURE)
+            {
+                return Ok(());
+            }
+            let Ok(record) = snapshot.tile_record(pos, STRUCTURE) else {
+                return Ok(());
+            };
+            if matches!(record.get("powered"), Some(Tag::Byte(value)) if *value != 0) == powered {
+                return Ok(());
+            }
+            let mut fields = record.clone();
+            fields.insert("powered", Tag::Byte(i8::from(powered)));
+            Arc::make_mut(&mut snapshot).replace_tile_record(pos, STRUCTURE, fields.clone())?;
+            fields
+        };
+        self.dirty.mark(key, loaded);
+        if powered {
+            let mobs = self.mobs.upgrade();
+            if let Err(error) = operator::trigger_structure(
+                chunks,
+                &live,
+                &self.dimension.build_range(),
+                &self.dirty,
+                &self.structure_root,
+                &self.structures,
+                pos,
+                &fields,
+                mobs.as_ref().and_then(|holder| holder.get()),
+            ) {
+                eprintln!("Structure block at {pos:?} could not activate: {error}");
+            }
+        }
+        Ok(())
     }
 
     fn signals<'a>(
@@ -1051,13 +1121,18 @@ impl Simulation {
         let mut blocked = Vec::new();
         let cache = RefCell::new(HashMap::new());
         let command_inputs = RefCell::new(Vec::new());
+        let structure_inputs = RefCell::new(Vec::new());
         let read = |p: Pos| {
             *cache.borrow_mut().entry(p).or_insert_with(|| {
                 if alternate && !self.dimension.build_range().contains(&p[1]) {
                     self.registry.default_block_state("minecraft:air")
                 } else {
                     let id = self.read(chunks, p)?;
-                    if command_block::named(&self.registry.block_state(id)?.name) {
+                    let state = self.registry.block_state(id)?;
+                    if state.name == crate::chunk::operator::STRUCTURE {
+                        structure_inputs.borrow_mut().push(p);
+                    }
+                    if command_block::named(&state.name) {
                         command_inputs.borrow_mut().push(p);
                         // The signal graph recognizes barrels as solid analog sources.
                         // Project only its read view, keeping the actual state for edits.
@@ -1328,6 +1403,9 @@ impl Simulation {
         // Capture pulses even when the supply drops again before the next tick.
         for pos in command_inputs.into_inner() {
             self.sample_command(chunks, pos)?;
+        }
+        for pos in structure_inputs.into_inner() {
+            self.sample_structure(chunks, pos)?;
         }
         for (pos, event, manual) in batch.events {
             if event == crate::redstone::music::PLAY {

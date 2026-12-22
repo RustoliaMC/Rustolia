@@ -183,6 +183,9 @@ fn invoke(dispatch: Dispatch, id: i32, mut death: Box<PlayerDeath>) -> Option<Co
     for stack in &death.drops {
         rustolia::menu::write_stack(&mut payload, &live.registry, Some(stack)).ok()?;
     }
+    if let Some(player) = death.credited_player {
+        payload.extend(player);
+    }
     let messages = exchange_bytes(dispatch, id, 28, payload)?;
     decision(death, messages, |stack, count| {
         rustolia::menu::read_plugin_stacks(stack, count, &live.registry)
@@ -253,6 +256,7 @@ mod tests {
             cause: "fall",
             command: None,
             attacker: None,
+            credited_player: None,
             anchor: None,
             falling: None,
             crystal: None,

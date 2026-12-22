@@ -16,12 +16,12 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 /** Construct the API event without executing CraftEventFactory's item drops
  * or mutating a mock ServerPlayer. Rust commits the returned decisions. */
 final class DeathEvents {
-    private static final ThreadLocal<PlayerDeathEvent> current = new ThreadLocal<>();
+    private record Attribution(Player victim, Player killer) {}
+    private static final ThreadLocal<Attribution> current = new ThreadLocal<>();
 
     static Player killer(Player victim) {
-        var event = current.get();
-        return event != null && event.getEntity() == victim
-            && event.getDamageSource().getCausingEntity() instanceof Player killer ? killer : null;
+        var attribution = current.get();
+        return attribution != null && attribution.victim() == victim ? attribution.killer() : null;
     }
 
     private static String plain(Component message) {
@@ -102,6 +102,14 @@ final class DeathEvents {
                 var item = ItemStack.OPTIONAL_STREAM_CODEC.decode(input);
                 drops.add(CraftItemStack.asBukkitCopy(item));
             }
+            Player credited = null;
+            if (input.readableBytes() == 16) {
+                var uuid = new java.util.UUID(input.readLong(), input.readLong());
+                credited = host.onlinePlayers().stream()
+                    .filter(actor -> actor != player && uuid.equals(actor.getUniqueId())
+                        && actor.getWorld() == player.getWorld() && host.ownsEntity(actor))
+                    .findFirst().orElse(null);
+            }
             if (input.isReadable()) throw new IllegalStateException("Trailing death proposal data");
             var event = new PlayerDeathEvent(player, new CraftDamageSource(source),
                 drops, reward, 0, message, display);
@@ -137,11 +145,15 @@ final class DeathEvents {
             if (crystal != null) CrystalEvents.current.set(crystal);
             if (tnt != null) TntEvents.current.set(tnt);
             if (falling != null) FallingEvents.current.set(falling);
-            current.set(event);
+            var previousDeath = current.get();
+            var killer = credited != null ? credited
+                : event.getDamageSource().getCausingEntity() instanceof Player actor ? actor : null;
+            current.set(new Attribution(player, killer));
             try {
                 host.manager.callEvent(event);
             } finally {
-                current.remove();
+                if (previousDeath == null) current.remove();
+                else current.set(previousDeath);
                 if (falling != null) FallingEvents.current.remove();
                 if (crystal != null) CrystalEvents.current.remove();
                 if (tnt != null) TntEvents.current.remove();

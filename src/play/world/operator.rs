@@ -7,6 +7,7 @@ use crate::protocol_game::{
 };
 
 mod templates;
+pub(super) use templates::{CircuitTemplates, trigger_structure};
 
 pub(in crate::play) enum OperatorUpdate {
     None,
@@ -16,8 +17,7 @@ pub(in crate::play) enum OperatorUpdate {
 
 fn editable(chunks: &Chunks, live: &TickWorld, key: ChunkPos) -> Option<()> {
     let loaded = chunks.get(&key)?;
-    (live.owns(key) && !loaded.copied && loaded.editable && loaded.writing.strong_count() == 0)
-        .then_some(())
+    (live.owns(key) && loaded.editable && loaded.writing.strong_count() == 0).then_some(())
 }
 
 impl World {

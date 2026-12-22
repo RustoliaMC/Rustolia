@@ -39,11 +39,20 @@ final class LifeEvents {
     @SuppressWarnings("removal")
     static void attach(CraftPlayer player) {
         doReturn(org.bukkit.entity.EntityType.PLAYER).when(player).getType();
-        doAnswer(call -> DeathEvents.killer(player)).when(player).getKiller();
+        doAnswer(call -> {
+            var killer = DeathEvents.killer(player);
+            return killer != null ? killer : call.callRealMethod();
+        }).when(player).getKiller();
+        doCallRealMethod().when(player).setKiller(nullable(Player.class));
         // CraftEventFactory updates this field only for accepted damage.
         doCallRealMethod().when(player).getLastDamageCause();
         doCallRealMethod().when(player).setLastDamageCause(nullable(EntityDamageEvent.class));
         var handle = player.getHandle();
+        doReturn(handle).when(player).getHandleRaw();
+        doCallRealMethod().when(handle).getLastHurtByPlayer();
+        doCallRealMethod().when(handle).setLastHurtByPlayer(
+            any(net.minecraft.world.entity.player.Player.class), anyInt());
+        doCallRealMethod().when(handle).setLastHurtByMob(nullable(net.minecraft.world.entity.LivingEntity.class));
         doAnswer(call -> {
             var pos = player.getLocation();
             return new net.minecraft.world.phys.Vec3(pos.getX(), pos.getY(), pos.getZ());

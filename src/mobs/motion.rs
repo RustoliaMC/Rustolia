@@ -499,6 +499,7 @@ fn block_speed_factor(view: &mut View<'_>, pos: [f64; 3]) -> io::Result<f32> {
         .map_or(1., |(_, meta)| meta.speed_factor))
 }
 
+#[cfg(test)]
 fn move_body(
     view: &mut View<'_>,
     bounds: CollisionBox,
@@ -506,7 +507,7 @@ fn move_body(
     gravity: f64,
     mob: &Mob,
 ) -> io::Result<bool> {
-    move_with_lids(view, bounds, pose, gravity, mob, &[])
+    move_with_lids(view, bounds, pose, gravity, mob, &[]).map(|(horizontal, _)| horizontal)
 }
 
 fn cobweb_drag(weaving: bool) -> [f32; 3] {
@@ -542,7 +543,7 @@ fn move_with_lids(
     gravity: f64,
     mob: &Mob,
     lids: &[CollisionBox],
-) -> io::Result<bool> {
+) -> io::Result<(bool, Option<[i32; 3]>)> {
     const SPAN: f64 = 16.;
     let step_height = mob
         .custom_value(Key::Step)
@@ -682,29 +683,29 @@ fn move_with_lids(
     }
     let vertical = movement[1] != delta[1];
     pose.grounded = vertical && delta[1] < 0.;
+    let contact = cell([x, y - f64::from(0.2f32), z]);
+    let mut bounced = horizontal && bounce > 0.;
     if vertical {
         pose.motion[1] = 0.;
-        if pose.grounded
-            && !mob.brain.powder_drag
-            && -delta[1] > gravity
-            && let Some((state, _)) = view.at(cell([x, y - f64::from(0.2f32), z]))?
-        {
-            let restitution: f64 = match state.name.as_str() {
-                "minecraft:slime_block" => 1.,
-                "minecraft:shelf_mushroom" => 0.75,
-                name if name.ends_with("_bed") && name != "minecraft:straw_bed" => 0.75,
-                _ => 0.,
-            };
+        let restitution = if mob.brain.powder_drag {
+            0.
+        } else if !pose.grounded {
+            bounce
+        } else if -delta[1] > gravity {
+            view.at(contact)?.map_or(0., |(state, _)| {
+                crate::drops::motion::landing_restitution(&state.name, 1., bounce)
+            })
+        } else {
+            0.
+        };
+        if restitution > 0. {
             let portion = movement[1] / delta[1];
             let drag = 1. + portion * (f64::from(mob.travel_friction(Key::Drag, DRAG)) - 1.);
-            pose.motion[1] = (portion * gravity - delta[1]) * drag * restitution.max(bounce);
-        } else if !pose.grounded && bounce > 0. && !mob.brain.powder_drag {
-            let portion = movement[1] / delta[1];
-            let drag = 1. + portion * (f64::from(mob.travel_friction(Key::Drag, DRAG)) - 1.);
-            pose.motion[1] = (portion * gravity - delta[1]) * drag * bounce;
+            pose.motion[1] = (portion * gravity - delta[1]) * drag * restitution;
+            bounced = true;
         }
     }
-    Ok(horizontal)
+    Ok((horizontal, bounced.then_some(contact)))
 }
 
 fn free_exit(
@@ -751,6 +752,7 @@ impl Mob {
         }
     }
 
+    #[cfg(test)]
     pub fn travel(
         &mut self,
         registry: &RegistrySnapshot,
@@ -760,6 +762,7 @@ impl Mob {
         jump: bool,
     ) -> io::Result<()> {
         self.travel_among_lids(registry, fluids, block, input, jump, &[])
+            .map(|_| ())
     }
 
     // Entity.move(SHULKER_BOX) changes position without adding a
@@ -833,12 +836,12 @@ impl Mob {
         input: [f32; 2],
         jump: bool,
         lids: &[CollisionBox],
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<[i32; 3]>> {
         let mut pose = self.pose;
         pose.validate()?;
         let [x, y, z] = cell(pose.pos);
         if block(x, y.clamp(-64, 319), z).is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let mut view = Blocks { registry, block };
         let bounds = self.body(pose.pos);
@@ -1086,11 +1089,8 @@ impl Mob {
         };
         let before_motion = pose.motion;
         let before = gravity.at(before_motion[1]);
-        let horizontal = if lids.is_empty() {
-            move_body(&mut view, bounds, &mut pose, before, self)?
-        } else {
-            move_with_lids(&mut view, bounds, &mut pose, before, self, lids)?
-        };
+        let (horizontal, bounce) =
+            move_with_lids(&mut view, bounds, &mut pose, before, self, lids)?;
         self.brain.powder_drag = false;
         if let Some(phantom) = &mut self.phantom {
             // Phantom.travel uses LivingEntity.travelFlying with no
@@ -1106,7 +1106,7 @@ impl Mob {
             pose.motion = pose.motion.map(|v| v * f64::from(drag));
             pose.validate()?;
             self.pose = pose;
-            return Ok(());
+            return Ok(bounce);
         }
         if self.kind.squid() {
             self.finish_squid(
@@ -1117,7 +1117,7 @@ impl Mob {
             );
             pose.validate()?;
             self.pose = pose;
-            return Ok(());
+            return Ok(bounce);
         }
         if let Some(ravager) = &mut self.ravager {
             ravager.collided = horizontal;
@@ -1294,7 +1294,7 @@ impl Mob {
             self.fall_distance = 0.;
         }
         self.brain.jump_delay = delay;
-        Ok(())
+        Ok(bounce)
     }
 }
 

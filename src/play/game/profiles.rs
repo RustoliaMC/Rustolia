@@ -478,6 +478,7 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
         ("SpawnY", Tag::Int(64)),
         ("SpawnZ", Tag::Int(40)),
         ("Time", Tag::Long(200)),
+        ("CustomMetadata", Tag::String("preserve me".into())),
         ("RandomSeed", Tag::Long(1234)),
         ("Difficulty", Tag::Byte(3)),
         ("DifficultyLocked", Tag::Byte(1)),
@@ -497,9 +498,17 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
     .collect::<Compound>();
     let metadata = LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
     // Exercise recovery from level.dat_old as well as both dimension layouts.
-    let level = world_path.join("level.dat_old");
-    metadata.write_new(&level)?;
-    let original_level = std::fs::read(&level)?;
+    let level = world_path.join("level.dat");
+    let backup = world_path.join("level.dat_old");
+    metadata.write_new(&backup)?;
+    let original_level = std::fs::read(&backup)?;
+    let saved_metadata = || -> io::Result<LevelMetadata> {
+        let saved = LevelMetadata::read(&level)?;
+        let mut expected = metadata.clone();
+        expected.set_game_time(saved.game_time);
+        assert_eq!(saved.as_nbt(), expected.as_nbt());
+        Ok(saved)
+    };
     let nether = root.join("existing_nether/DIM-1");
     let end = world_path.join("DIM1");
     std::fs::create_dir_all(&nether)?;
@@ -607,11 +616,28 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
             player.save(&world.players, &mut data, &registry)?;
         }
         drop(view);
+        let before_save = server.time.on_global(world, |time| Ok(time.game_time()))?;
         server.save_all(true)?;
+        let checkpoint = saved_metadata()?;
+        assert!((before_save..=server.time.game_time()).contains(&checkpoint.game_time));
+        let checkpoint_bytes = std::fs::read(&level)?;
+        let checkpoint_backup = std::fs::read(&backup)?;
+        if !reopen {
+            assert!(checkpoint.game_time > metadata.game_time);
+            assert_eq!(checkpoint_backup, original_level);
+        }
+        let time = server.time.clone();
         server.shutdown()?;
+        let final_time = saved_metadata()?.game_time;
+        assert_eq!(final_time, time.game_time());
+        if final_time == checkpoint.game_time {
+            assert_eq!(std::fs::read(&level)?, checkpoint_bytes);
+            assert_eq!(std::fs::read(&backup)?, checkpoint_backup);
+        } else {
+            assert_eq!(std::fs::read(&backup)?, checkpoint_bytes);
+        }
         assert!(!SessionLock::is_locked(&world_path)?);
     }
-    assert_eq!(std::fs::read(level)?, original_level);
     assert_eq!(
         std::fs::read(file.with_extension("dat_old"))?,
         original_profile
@@ -623,10 +649,7 @@ fn dedicated_java_world_reopens_edits_and_playerdata_in_place() -> io::Result<()
         unreachable!("level metadata has a Data compound");
     };
     fields.insert("DataVersion", Tag::Int(DATA_VERSION + 1));
-    std::fs::write(
-        world_path.join("level.dat"),
-        crate::nbt::encode_gzip_save(&newer)?,
-    )?;
+    std::fs::write(level, crate::nbt::encode_gzip_save(&newer)?)?;
     let error = boot().err().expect("newer primary metadata cannot boot");
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert!(error.to_string().contains("DataVersion"));

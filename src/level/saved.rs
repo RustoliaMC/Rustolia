@@ -108,6 +108,10 @@ impl SavedLevel {
     pub fn imported(&self) -> io::Result<Option<std::path::PathBuf>> {
         Ok(lab_is_copy(&self.root)?.then(|| self.root.join("world")))
     }
+
+    pub fn mounted_java(&self) -> io::Result<Option<std::sync::Arc<super::MountedJava>>> {
+        super::MountedJava::lookup(&self.root)
+    }
 }
 
 /// Only the Overworld falls back to a root-level vanilla SavedData file.

@@ -720,6 +720,7 @@ impl Ground {
         let mut moved = HashSet::new();
         let mut departures = Vec::new();
         let mut changes = Vec::new();
+        let mut bounces = Vec::new();
         let mut contacts = hazard::Contacts::new(self, chunks, climate);
         let mut spills = BTreeMap::new();
         for (_, items) in &entries {
@@ -739,6 +740,12 @@ impl Ground {
                     &mut contacts,
                 )?;
                 let merge = if self.can_store(chunks, item.chunk()) {
+                    if !item.is_removed()
+                        && source.tracking_pose().hints.bounces
+                            != item.tracking_pose().hints.bounces
+                    {
+                        bounces.push(item.clone());
+                    }
                     update.merge_due
                 } else {
                     // Never transfer to a location with no loaded snapshot.
@@ -793,6 +800,18 @@ impl Ground {
         )?;
         if let Some(sim) = climate {
             contacts.cauldrons.publish(sim, chunks)?;
+            for item in bounces {
+                let origin = item.pos();
+                let surface = [origin[0], origin[1] - f64::from(0.2f32), origin[2]]
+                    .map(|component| component.floor() as i32);
+                circuit::bounce(
+                    chunks,
+                    sim,
+                    surface,
+                    origin,
+                    crate::play::PlateEntity::Item(Box::new(item)),
+                );
+            }
         }
         for (item, _) in all {
             let list = changed.entry(item.chunk()).or_default();

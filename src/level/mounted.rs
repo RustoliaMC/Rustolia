@@ -3,9 +3,11 @@ use super::{
 };
 use crate::nbt::{Compound, Tag};
 use std::collections::HashMap;
-use std::io::{self, ErrorKind, Read};
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
+use tempfile::NamedTempFile;
 
 static MOUNTS: LazyLock<Mutex<HashMap<PathBuf, Weak<MountedJava>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -17,6 +19,7 @@ pub(crate) struct MountedJava {
     pub path: PathBuf,
     pub id: BuiltinDimension,
     primary: Arc<SessionLock>,
+    metadata_writer: Arc<Mutex<()>>,
     primary_path: PathBuf,
     local: Option<(PathBuf, SessionLock)>,
 }
@@ -29,6 +32,7 @@ impl MountedJava {
             path: path.clone(),
             id: BuiltinDimension::Overworld,
             primary,
+            metadata_writer: Arc::default(),
             primary_path: path,
             local: None,
         }))
@@ -73,6 +77,7 @@ impl MountedJava {
             path,
             id,
             primary: self.primary.clone(),
+            metadata_writer: self.metadata_writer.clone(),
             primary_path: root.clone(),
             local,
         })))
@@ -106,14 +111,121 @@ impl MountedJava {
         }
     }
 
-    pub fn metadata(&self) -> io::Result<LevelMetadata> {
-        self.check()?;
+    fn metadata_path(&self) -> io::Result<&Path> {
         if let Some((root, _)) = &self.local
             && super::has_level_data(root)?
         {
-            return Ok(super::LevelSave::inspect(root)?.metadata);
+            return Ok(root);
         }
-        Ok(super::LevelSave::inspect(&self.primary_path)?.metadata)
+        Ok(&self.primary_path)
+    }
+
+    pub fn metadata(&self) -> io::Result<LevelMetadata> {
+        self.check()?;
+        Ok(super::LevelSave::inspect(self.metadata_path()?)?.metadata)
+    }
+
+    pub fn save_game_time(&self, time: i64) -> io::Result<()> {
+        self.save_level_fields(None, Some(time), false)
+    }
+
+    pub fn save_spawn(&self, spawn: super::Spawn, selected: bool) -> io::Result<()> {
+        self.save_level_fields(Some(spawn), None, selected)
+    }
+
+    fn save_level_fields(
+        &self,
+        spawn: Option<super::Spawn>,
+        time: Option<i64>,
+        selected: bool,
+    ) -> io::Result<()> {
+        let _writer = self.metadata_writer.lock().unwrap();
+        self.check()?;
+        let dir = self.metadata_path()?;
+        let mut staged = Vec::new();
+        let edit_root = |root: &Path, set_spawn: bool, time: Option<i64>| -> io::Result<_> {
+            let save = super::LevelSave::inspect(root)?;
+            let mut metadata = save.metadata;
+            metadata.require_current()?;
+            let original = metadata.as_nbt().clone();
+            if set_spawn && let Some(spawn) = &spawn {
+                metadata.set_spawn(spawn.clone())?;
+            }
+            if let Some(time) = time {
+                metadata.set_game_time(time);
+            }
+            let mut document = metadata.as_nbt().clone();
+            if let Some(spawn) = &spawn
+                && set_spawn
+                && selected
+                && root == self.primary_path
+                && let Some(Tag::Compound(data)) = document.get_mut("Data")
+            {
+                data.insert(
+                    "paperSpawnDimension",
+                    Tag::String(spawn.dimension.as_str().into()),
+                );
+            }
+            if document == original && save.source == super::LevelSource::Primary {
+                return Ok(Vec::new());
+            }
+            let mut files = Vec::new();
+            if save.source == super::LevelSource::Primary {
+                let mut original_bytes = Vec::new();
+                super::open_regular(&root.join("level.dat"), false)?
+                    .take(crate::nbt::Limits::uncompressed().max_bytes + 1)
+                    .read_to_end(&mut original_bytes)?;
+                files.push(stage(root.join("level.dat_old"), &original_bytes)?);
+            }
+            files.push(stage(
+                root.join("level.dat"),
+                &crate::nbt::encode_gzip_save(&document)?,
+            )?);
+            Ok(files)
+        };
+        let layout = self.layout(self.id)?;
+        let overrides = layout.level_overrides()?;
+        let use_local_time = dir != self.primary_path || self.id == BuiltinDimension::Overworld;
+        let local_spawn = spawn.is_some() && (selected || dir != self.primary_path);
+        if local_spawn || time.is_some() && use_local_time {
+            staged.extend(edit_root(dir, local_spawn, time)?);
+        }
+        if selected && dir != self.primary_path {
+            staged.extend(edit_root(&self.primary_path, true, None)?);
+        }
+        if let Some(overrides) = overrides {
+            let mut root = overrides.as_nbt().clone();
+            edit_overrides(&mut root, spawn.as_ref(), time)?;
+            if &root != overrides.as_nbt() {
+                staged.push(stage(
+                    layout.level_overrides_path(),
+                    &crate::nbt::encode_gzip_save(&root)?,
+                )?);
+            }
+        } else if !use_local_time || spawn.is_some() && !local_spawn {
+            // A vanilla secondary dimension shares Time in level.dat.
+            // Paper can store its separate clock without changing Overworld time.
+            let metadata = self.metadata()?;
+            let mut root = new_overrides(&metadata)?;
+            edit_overrides(&mut root, spawn.as_ref(), time)?;
+            let path = layout.level_overrides_path();
+            for dir in [layout.data_dir(), path.parent().unwrap().to_owned()] {
+                match fs::create_dir(&dir) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                        check_directory(&dir)?
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            staged.push(stage(path, &crate::nbt::encode_gzip_save(&root)?)?);
+        }
+        for (file, path) in staged {
+            file.persist(&path)?;
+            #[cfg(unix)]
+            File::open(path.parent().unwrap())?.sync_all()?;
+        }
+        Ok(())
     }
 
     pub fn generation_options(
@@ -173,6 +285,72 @@ impl MountedJava {
         }
         Ok(mount)
     }
+}
+
+fn stage(path: PathBuf, bytes: &[u8]) -> io::Result<(NamedTempFile, PathBuf)> {
+    let dir = path.parent().unwrap();
+    check_directory(dir)?;
+    match super::open_regular(&path, false) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok((file, path))
+}
+
+fn new_overrides(metadata: &LevelMetadata) -> io::Result<Compound> {
+    let difficulty = [
+        (
+            "difficulty",
+            Tag::String(metadata.difficulty.as_str().into()),
+        ),
+        ("locked", Tag::Byte(i8::from(metadata.difficulty_locked))),
+        ("hardcore", Tag::Byte(i8::from(metadata.hardcore))),
+    ]
+    .into_iter()
+    .collect();
+    let fields = [
+        ("spawn", Tag::Compound(Compound::new())),
+        ("game_type", Tag::Int(metadata.game_type)),
+        ("initialized", Tag::Byte(i8::from(metadata.initialized))),
+        ("difficulty_settings", Tag::Compound(difficulty)),
+        ("Canvas.Distance", Tag::Compound(Compound::new())),
+    ]
+    .into_iter()
+    .collect();
+    let mut root = [
+        ("DataVersion", Tag::Int(crate::chunk::DATA_VERSION)),
+        ("data", Tag::Compound(fields)),
+    ]
+    .into_iter()
+    .collect();
+    edit_overrides(&mut root, Some(&metadata.spawn), Some(metadata.game_time))?;
+    Ok(root)
+}
+
+fn edit_overrides(
+    root: &mut Compound,
+    spawn: Option<&super::Spawn>,
+    time: Option<i64>,
+) -> io::Result<()> {
+    let Some(Tag::Compound(fields)) = root.get_mut("data") else {
+        return Err(super::invalid("missing Paper level overrides"));
+    };
+    if let Some(spawn) = spawn {
+        let Some(Tag::Compound(fields)) = fields.get_mut("spawn") else {
+            return Err(super::invalid("missing Paper spawn"));
+        };
+        fields.insert("pos", Tag::IntArray(spawn.pos.into()));
+        fields.insert("yaw", Tag::Float(spawn.yaw.to_bits()));
+        fields.insert("pitch", Tag::Float(spawn.pitch.to_bits()));
+    }
+    if let Some(time) = time {
+        fields.insert("game_time", Tag::Long(time));
+    }
+    Ok(())
 }
 
 fn overworld_layout(root: &Path) -> io::Result<Dimension> {

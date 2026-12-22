@@ -578,6 +578,10 @@ impl Player {
             command,
             cause,
             attacker: attacker.map(|(id, _)| id),
+            credited_player: match credit {
+                Some(credit::Killer::Player(uuid, _)) => Some(*uuid),
+                _ => None,
+            },
             anchor,
             falling,
             crystal,

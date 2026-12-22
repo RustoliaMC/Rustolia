@@ -290,13 +290,7 @@ impl<'a, F: FnMut(i32, i32, i32) -> Option<u32>> Blocks<'a, F> {
                 && -delta[1] > gravity
                 && let Some((effect, _)) = self.at(cell([x, y - f64::from(0.2f32), z]))?
             {
-                let block: f32 = match effect.name.as_str() {
-                    "minecraft:slime_block" => 1.,
-                    "minecraft:shelf_mushroom" => 0.75,
-                    name if name.ends_with("_bed") => 0.75,
-                    _ => 0.,
-                };
-                restitution = f64::from(block * 0.8);
+                restitution = landing_restitution(&effect.name, 0.8, 0.);
             }
             let portion = if restitution > 0. {
                 movement[1] / delta[1]
@@ -341,6 +335,17 @@ impl<'a, F: FnMut(i32, i32, i32) -> Option<u32>> Blocks<'a, F> {
         pose.validate()?;
         Ok((pose, bounced, horizontal, vertical))
     }
+}
+
+pub(crate) fn landing_restitution(block: &str, surface_scale: f32, bounciness: f64) -> f64 {
+    let surface = match block {
+        "minecraft:honey_block" => return 0.,
+        "minecraft:slime_block" => 1.,
+        "minecraft:shelf_mushroom" => 0.75,
+        name if name.ends_with("_bed") && name != "minecraft:straw_bed" => 0.75,
+        _ => 0.,
+    };
+    f64::from(surface * surface_scale).max(bounciness)
 }
 
 pub(crate) fn finite_or_zero(value: f64) -> f64 {
@@ -587,4 +592,37 @@ fn dropped_item_and_orb_slide_only_in_the_honey_wall_cell() -> io::Result<()> {
     clear.tick(&OrbSettings::default(), &registry, &[], blocks)?;
     assert!(clear.motion()[1] < -0.4);
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn dropped_record_rebounds_from_shelf_but_not_straw_bed() -> io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let air = registry.default_block_state("minecraft:air").unwrap();
+    for (surface, rebounds) in [
+        ("minecraft:shelf_mushroom", true),
+        ("minecraft:straw_bed", false),
+    ] {
+        let block = registry.default_block_state(surface).unwrap();
+        let mut item = GroundItem::new(
+            1,
+            [1; 16],
+            crate::player_data::Item::new("music_disc_cat", 1)?,
+            [0.5, 65., 0.5],
+            [0., -1., 0.],
+            &registry,
+        )?;
+        item.tick(&Default::default(), &registry, |x, y, z| {
+            Some(if [x, y, z] == [0, 64, 0] { block } else { air })
+        })?;
+        assert_eq!(item.tracking_pose().hints.bounces, u32::from(rebounds));
+        assert_eq!(item.motion()[1] > 0., rebounds);
+    }
+    Ok(())
+}
+
+#[test]
+fn honey_absorbs_landing_rebound_from_a_bouncy_entity() {
+    assert_eq!(landing_restitution("minecraft:honey_block", 1., 0.9), 0.);
+    assert_eq!(landing_restitution("minecraft:stone", 1., 0.9), 0.9);
 }

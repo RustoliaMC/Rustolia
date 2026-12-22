@@ -321,6 +321,7 @@ struct Batch {
     items: Vec<GroundItem>,
     experience: Vec<([f64; 3], i32, crate::experience::OrbOrigin)>,
     events: Vec<(Pos, i32, u32)>,
+    shearing: Vec<(Pos, Option<i32>)>,
     blooms: Vec<eyeblossom::Bloom>,
     tilt: Vec<dripleaf::Effect>,
     plant_ticks: Vec<(Pos, &'static str, i32)>,
@@ -380,7 +381,8 @@ impl Batch {
         let mut publication = watchers::Publication::new(regular.len());
         let circuit = (!self.notify_neighbors.is_empty()
             || !self.plant_ticks.is_empty()
-            || !self.tilt.is_empty())
+            || !self.tilt.is_empty()
+            || !self.shearing.is_empty())
         .then(|| sim.circuit.upgrade())
         .flatten();
         let receiver = scheduled.or_else(|| circuit.as_ref().and_then(|c| c.get()));
@@ -465,6 +467,14 @@ impl Batch {
             bloom.send(sim, chunks);
         }
         if let Some(power) = receiver {
+            for (pos, player) in self.shearing {
+                power.game_event(
+                    chunks,
+                    pos.map(|axis| f64::from(axis) + 0.5),
+                    "minecraft:shear",
+                    player,
+                );
+            }
             for effect in self.tilt {
                 effect.publish(chunks, sim, power)?;
             }
@@ -1316,5 +1326,96 @@ fn mounted_farming_ticks_and_preserves_donor_terrain() -> io::Result<()> {
         drop(view);
         executor.shutdown().unwrap();
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Canvas registry snapshot"]
+fn committed_shear_and_rebound_reach_sculk_listeners() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry.clone(),
+        Roster::default().entities(),
+        &PlaySettings::default(),
+        false,
+    )?;
+    world.install_circuit(false, 1_000_000, None);
+    let (_view, _) = world.watch(CENTER)?;
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let sim = mobs.get().unwrap();
+        let a = [38, 66, 40];
+        let b = [44, 66, 50];
+        let sensor = "minecraft:sculk_sensor";
+        for pos @ [x, y, z] in [a, b] {
+            let loaded = chunks.get_mut(&cell(pos)).unwrap();
+            loaded.circuit.invalidate_sensors();
+            let mut data = loaded.chunk.write().unwrap();
+            let data = Arc::make_mut(&mut data);
+            data.set_block(
+                x,
+                y,
+                z,
+                BlockState::new(sensor)
+                    .with_property("sculk_sensor_phase", "inactive")
+                    .with_property("waterlogged", "false")
+                    .with_property("power", "0"),
+            )
+            .map_err(io::Error::other)?;
+            circuit::new_sensor(data, pos, sensor)?;
+        }
+
+        Batch {
+            shearing: vec![([39, 66, 40], None)],
+            ..Default::default()
+        }
+        .publish(sim, chunks, ground.get().unwrap(), None, None)?;
+        let origin = [45.5, 66.5, 50.5];
+        let item = GroundItem::new(
+            1,
+            [1; 16],
+            Item::new("stone", 1)?,
+            origin,
+            [0.; 3],
+            &registry,
+        )?;
+        circuit::bounce(
+            chunks,
+            sim,
+            [45, 65, 50],
+            origin,
+            crate::play::PlateEntity::Item(Box::new(item)),
+        );
+
+        for (pos, name, frequency) in [(a, "minecraft:shear", 6), (b, "minecraft:bounce", 2)] {
+            let data = chunks[&cell(pos)].chunk.read().unwrap();
+            let fields = data.tile_record(pos, sensor)?;
+            let Some(Tag::Compound(listener)) = fields.get("listener") else {
+                panic!("missing listener at {pos:?}");
+            };
+            let Some(Tag::Compound(selector)) = listener.get("selector") else {
+                panic!("no vibration reached the listener at {pos:?}");
+            };
+            let Some(Tag::Compound(event)) = selector.get("event") else {
+                panic!("missing selected vibration at {pos:?}");
+            };
+            assert_eq!(event.get("game_event"), Some(&Tag::String(name.into())));
+            assert_eq!(circuit::frequency(name), frequency);
+        }
+        Ok(())
+    })??;
+    executor.shutdown().unwrap();
     Ok(())
 }

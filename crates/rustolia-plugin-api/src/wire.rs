@@ -31,6 +31,28 @@ macro_rules! number {
     })*};
 }
 number!(u8, i8, i16, u32, i32, i64, u64, f32, f64);
+impl Wire for usize {
+    fn write(&self, out: &mut Vec<u8>) {
+        (*self as u64).write(out);
+    }
+    fn read(input: &mut &[u8]) -> Option<Self> {
+        u64::read(input)?.try_into().ok()
+    }
+}
+impl Wire for [f64; 5] {
+    fn write(&self, out: &mut Vec<u8>) {
+        for value in self {
+            value.write(out);
+        }
+    }
+    fn read(input: &mut &[u8]) -> Option<Self> {
+        let mut sample = [0.; 5];
+        for value in &mut sample {
+            *value = f64::read(input)?;
+        }
+        Some(sample)
+    }
+}
 impl Wire for bool {
     fn write(&self, out: &mut Vec<u8>) {
         out.push(*self as u8);
@@ -146,6 +168,33 @@ record!(server::Recipe, key, ingredients, result);
 record!(server::MapView, id, world);
 record!(server::ResourcePack, id, url, hash, required, prompt);
 record!(server::SchedulerMetrics, active_tasks, pending_tasks);
+record!(
+    RegionizerConfig,
+    section_shift,
+    region_section_merge_radius,
+    empty_section_create_radius,
+    max_dead_region_percent
+);
+record!(
+    RegionTickSnapshot,
+    region_id,
+    world,
+    center_chunk,
+    chunk_count,
+    current_tick,
+    tps,
+    mspt,
+    utilization
+);
+record!(
+    ChunkRegion,
+    tick_data,
+    state,
+    owned_chunks,
+    dead_section_fraction
+);
+record!(EntityState, flags, living);
+record!(entity::LivingEntityState, health, max_health);
 impl Wire for Decorations {
     fn write(&self, out: &mut Vec<u8>) {
         self.bits().write(out)
@@ -200,6 +249,7 @@ variants!(Value,0=>Byte(v),1=>Short(v),2=>Int(v),3=>Long(v),4=>Float(v),5=>Doubl
 variants!(TeleportCause,0=>Command,1=>Plugin,2=>EnderPearl,3=>EndGateway,4=>Api(v));
 variants!(PortalType,0=>Nether,1=>End,2=>EndGateway);
 variants!(GameMode,0=>Survival,1=>Creative,2=>Adventure,3=>Spectator);
+variants!(region::ChunkRegionState,0=>Transient,1=>Ready,2=>Ticking,3=>Dead);
 variants!(SpawnCategory,0=>Monster,1=>Animal,2=>WaterAnimal,3=>WaterAmbient,4=>WaterUndergroundCreature,5=>Ambient,6=>Axolotl);
 variants!(EquipmentSlot,0=>MainHand,1=>OffHand,2=>Boots,3=>Leggings,4=>Chestplate,5=>Helmet);
 variants!(EventPriority,0=>Lowest,1=>Low,2=>Normal,3=>High,4=>Highest,5=>Monitor);
@@ -374,6 +424,22 @@ pub enum Request {
     Commands(Uuid),
     KeepSpawn(Uuid, bool),
     Unload(Uuid, i32, i32),
+    ChunkGenerated(Uuid, i32, i32),
+    OwnsRegion(Uuid, i32, i32, u32),
+    OwnsEntity(Uuid),
+    OwnsGlobal,
+    CurrentTick,
+    TickRate(Option<f32>),
+    TickFrozen(Option<bool>),
+    TickSprint(u32),
+    RegionizerConfig(Uuid),
+    RegionAt(Uuid, i32, i32),
+    AllRegions(Uuid),
+    ChunkRegion(Uuid, u64),
+    ChunkCount(Uuid),
+    EntityCount(Uuid),
+    EntityState(Uuid),
+    LivingHealth(Uuid, f32),
 }
 variants!(Request,0=>SpawnLimit(w,k,v),1=>SpawnInterval(w,k,v),2=>BorderWarning(w,v),
 3=>Swing(p,h),4=>Health(p),5=>OpLevel(p,v),6=>Hurt(p,yaw),7=>Look(p,v),8=>Sign(p,pos,f),
@@ -385,7 +451,36 @@ variants!(Request,0=>SpawnLimit(w,k,v),1=>SpawnInterval(w,k,v),2=>BorderWarning(
 30=>Scale(p,v),31=>Scaled(p,v),32=>IgnoreSleep(p,v),33=>Idle(p,v),34=>FlyingDamage(p,v),
 35=>SeenWin(p,v),36=>Starvation(p,v),37=>DeathLocation(p,v),38=>Bed(p),39=>SentChunks(p),40=>OpenSign(p,pos,front),41=>Poi(w,origin,key,r),42=>Structure(w,origin,key,r,u),43=>Raid(w,origin,r),
 44=>Map(id),45=>CreateMap(w),46=>SendMap(p,id),47=>DefaultGameMode,48=>IdleTimeout,49=>Motd(v),50=>Pack,
-51=>Recipes(k),52=>HasRecipe(k),53=>AddRecipe(r),54=>RemoveRecipe(k),55=>ClearRecipes(reset),56=>Commands(p),57=>KeepSpawn(w,keep),58=>Unload(w,x,z));
+51=>Recipes(k),52=>HasRecipe(k),53=>AddRecipe(r),54=>RemoveRecipe(k),55=>ClearRecipes(reset),56=>Commands(p),57=>KeepSpawn(w,keep),58=>Unload(w,x,z),
+59=>ChunkGenerated(w,x,z),60=>OwnsRegion(w,x,z,r),61=>OwnsEntity(e),62=>OwnsGlobal,63=>CurrentTick,
+64=>TickRate(v),65=>TickFrozen(v),66=>TickSprint(v),67=>RegionizerConfig(w),68=>RegionAt(w,x,z),
+69=>AllRegions(w),70=>ChunkRegion(w,r),71=>ChunkCount(w),72=>EntityCount(w),
+73=>EntityState(e),74=>LivingHealth(e,h));
+
+#[test]
+fn region_request_and_response_keep_signed_coordinates_and_portable_counts() -> Result {
+    let request = Request::ChunkRegion((3, 4), 55);
+    let bytes = encode(&request)?;
+    assert_eq!(&bytes[..2], &[1, 70]);
+    assert!(matches!(decode(&bytes)?, Request::ChunkRegion((3, 4), 55)));
+    let snapshot = ChunkRegion {
+        tick_data: RegionTickSnapshot {
+            region_id: 55,
+            world: (3, 4),
+            center_chunk: (-2, 6),
+            chunk_count: 2,
+            current_tick: 123,
+            tps: [20.; 5],
+            mspt: [1., 2., 3., 4., 5.],
+            utilization: [0.1; 5],
+        },
+        state: region::ChunkRegionState::Ticking,
+        owned_chunks: vec![(-2, 6), (-1, 6)],
+        dead_section_fraction: 0.03,
+    };
+    assert_eq!(decode::<ChunkRegion>(&encode(&snapshot)?)?, snapshot);
+    Ok(())
+}
 impl Wire for () {
     fn write(&self, _: &mut Vec<u8>) {}
     fn read(_: &mut &[u8]) -> Option<Self> {

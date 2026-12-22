@@ -2,6 +2,109 @@
 //! The ring is a transient block event. No brain or bell NBT is written.
 use super::*;
 
+const HEAR_RADIUS: f64 = 32.;
+const REVEAL_RADIUS: f64 = 48.;
+const RESONANCE_DELAY: i64 = 5;
+const RESONANCE_LENGTH: i64 = 40;
+
+pub(super) struct Resonance {
+    pos: Pos,
+    tick: i64,
+    audience: Option<Vec<i32>>,
+    started: Option<i64>,
+}
+
+pub(in crate::play::world::mobs) fn bell_reveals(
+    sim: &Simulation,
+    chunks: &mut Chunks,
+    groups: &[Group],
+) -> HashSet<i32> {
+    let now = sim.clock.game_time();
+    let mut revealed = HashSet::new();
+    for key in chunks.ticking_keys().iter().copied() {
+        let Some(loaded) = chunks.get_mut(&key) else {
+            continue;
+        };
+        let data = loaded.chunk.read().unwrap();
+        loaded.village_sites.resonances.retain_mut(|ring| {
+            let [x, y, z] = ring.pos;
+            let age = now.saturating_sub(ring.tick);
+            if !data
+                .block(x, y, z)
+                .is_some_and(|state| *state.name() == "minecraft:bell")
+            {
+                return false;
+            }
+            let mobs = groups
+                .iter()
+                .filter(|(key, _)| (key.x - (x >> 4)).abs() <= 3 && (key.z - (z >> 4)).abs() <= 3)
+                .flat_map(|(_, group)| group.iter());
+            let audience = ring.audience.get_or_insert_with(|| {
+                mobs.clone()
+                    .filter(|mob| {
+                        mob.health > 0.
+                            && mob
+                                .pose
+                                .pos
+                                .into_iter()
+                                .zip(center(ring.pos))
+                                .all(|(axis, bell)| (axis - bell).abs() <= 48.5)
+                    })
+                    .map(|mob| mob.id)
+                    .collect()
+            });
+            let nearby = || {
+                mobs.clone()
+                    .filter(|mob| mob.health > 0. && audience.contains(&mob.id))
+            };
+            if (RESONANCE_DELAY..50).contains(&age)
+                && ring.started.is_none()
+                && nearby().any(|mob| raider_within(mob, ring.pos, HEAR_RADIUS))
+            {
+                ring.started = Some(now);
+                sim.play_sound(
+                    "minecraft:block.bell.resonate",
+                    crate::protocol::sound::BLOCKS,
+                    center(ring.pos),
+                    1.,
+                    1.,
+                );
+            }
+            if ring
+                .started
+                .is_some_and(|started| now.saturating_sub(started) >= RESONANCE_LENGTH)
+            {
+                for mob in nearby().filter(|mob| raider_within(mob, ring.pos, REVEAL_RADIUS)) {
+                    revealed.insert(mob.id);
+                }
+                // The Java client renders the colored resonance particles
+                // from the bell ring block event already sent to watchers.
+                return false;
+            }
+            age < 50 || ring.started.is_some()
+        });
+    }
+    revealed
+}
+
+fn raider_within(mob: &Mob, pos: Pos, radius: f64) -> bool {
+    mob.health > 0. && mob.kind.raider() && distance(mob.pose.pos, pos) < radius * radius
+}
+
+pub(in crate::play::world::mobs) fn apply_glow(mob: &mut Mob) -> io::Result<()> {
+    mob.effects.give(
+        crate::effects::Kind::Glowing,
+        crate::effects::Details {
+            duration: 60,
+            amplifier: 0,
+            ambient: false,
+            visible: true,
+            icon: true,
+        },
+    )?;
+    Ok(())
+}
+
 fn proper(state: &crate::registry::BlockState, face: usize, y: f64) -> bool {
     if !(2..6).contains(&face) || y > f64::from(0.8124f32) {
         return false;
@@ -120,6 +223,14 @@ impl Simulation {
         if !rings.iter().any(|&(p, _)| p == pos) {
             rings.push((pos, now));
         }
+        let resonances = &mut loaded.village_sites.resonances;
+        resonances.retain(|ring| ring.pos != pos);
+        resonances.push(Resonance {
+            pos,
+            tick: now,
+            audience: None,
+            started: None,
+        });
         chunks.terrain.lock().unwrap().sites.insert(key(pos));
         if let Some(holder) = self.circuit.upgrade()
             && let Some(power) = holder.get()
@@ -217,4 +328,28 @@ impl Village {
         }
         Some(destination.and_then(|p| activity::approach(mob, p, 2.)))
     }
+}
+
+#[test]
+fn bell_reveal_checks_living_raiders_and_applies_temporary_glow() -> io::Result<()> {
+    use crate::effects::Kind::Glowing;
+    let bell = [0; 3];
+    let mut pillager = Mob::new(1, Kind::Pillager, Default::default(), false)?;
+    let villager = Mob::new(2, Kind::Villager, Default::default(), false)?;
+    pillager.pose.pos = [40.5, 0.5, 0.5];
+    assert!(!raider_within(&pillager, bell, HEAR_RADIUS));
+    assert!(raider_within(&pillager, bell, REVEAL_RADIUS));
+    assert!(!raider_within(&villager, bell, REVEAL_RADIUS));
+    apply_glow(&mut pillager)?;
+    assert_eq!(
+        pillager.effects.get(Glowing).unwrap().current().duration,
+        60
+    );
+    for tick in 0..60 {
+        pillager.effects.tick(tick);
+    }
+    assert!(pillager.effects.get(Glowing).is_none());
+    pillager.health = 0.;
+    assert!(!raider_within(&pillager, bell, REVEAL_RADIUS));
+    Ok(())
 }
