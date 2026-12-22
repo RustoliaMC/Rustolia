@@ -45,6 +45,28 @@ impl Parked {
     }
 }
 
+/// Under the rewards guard, take state before boats just as park_mount does.
+/// A summon only needs state for a passenger. Resume already holds it while
+/// removing the parked entry and must keep it until publication completes.
+pub(super) fn publish_vehicle<'a>(
+    vehicles: &Mutex<HashMap<ChunkPos, Vec<Boat>>>,
+    state: impl FnOnce() -> std::sync::MutexGuard<'a, State>,
+    boat: Boat,
+    passenger: Option<Mob>,
+) {
+    let key = boat.pose.chunk();
+    let mut residents = if passenger.is_some() {
+        Some(state())
+    } else {
+        None
+    };
+    let mut boats = vehicles.lock().unwrap();
+    if let (Some(state), Some(rider)) = (&mut residents, passenger) {
+        state.insert(rider);
+    }
+    boats.entry(key).or_default().push(boat);
+}
+
 pub(super) fn mountable(mob: &Mob) -> bool {
     mob.health > 0.
         && mob.brain.cart.is_none()
@@ -385,18 +407,73 @@ impl World {
             match parked {
                 Parked::Animal(mob) => state.insert(Arc::unwrap_or_clone(mob)),
                 Parked::Boat(boat, passenger) => {
-                    if let Some(mob) = passenger {
-                        state.insert(Arc::unwrap_or_clone(mob));
-                    }
-                    sim.boats
-                        .lock()
-                        .unwrap()
-                        .entry(key)
-                        .or_default()
-                        .push(Arc::unwrap_or_clone(boat));
+                    publish_vehicle(
+                        &sim.boats,
+                        || state,
+                        Arc::unwrap_or_clone(boat),
+                        passenger.map(Arc::unwrap_or_clone),
+                    );
                 }
             }
             result
         })
     }
+}
+
+#[test]
+fn passenger_summon_allows_disconnect_owner_to_park_while_holding_state() -> io::Result<()> {
+    use std::sync::{Barrier, RwLock};
+
+    let rewards = RwLock::new(());
+    let state = Mutex::new(State::default());
+    let pose = EntityPose::default();
+    let mut cart = Boat::new(1, [1; 16], Boat::CART, pose);
+    let mut rider = Mob::new(2, Kind::Cow, pose, false)?;
+    cart.seat_mob(&mut rider);
+    let remote = EntityPose {
+        pos: [4096., 64., 0.],
+        ..pose
+    };
+    let mut boat = Boat::new(3, [3; 16], "minecraft:oak_boat", remote);
+    let seat = Arc::new(Seat::new(3, 7, [4; 16]));
+    boat.attach_saved(&seat);
+    let boats = Mutex::new(HashMap::from([(remote.chunk(), vec![boat])]));
+    let entering_state = Barrier::new(2);
+
+    std::thread::scope(|scope| {
+        let _checkpoint = rewards.read().unwrap();
+        let mut parking = state.lock().unwrap();
+        scope.spawn(|| {
+            let _checkpoint = rewards.read().unwrap();
+            publish_vehicle(
+                &boats,
+                || {
+                    entering_state.wait();
+                    state.lock().unwrap()
+                },
+                cart,
+                Some(rider),
+            );
+        });
+        // Try once instead of hanging both owners on a lock-order regression.
+        entering_state.wait();
+        let mut vehicles = boats
+            .try_lock()
+            .expect("summon held boats while awaiting state");
+        let vehicle = vehicles.remove(&remote.chunk()).unwrap().pop().unwrap();
+        assert!(Arc::ptr_eq(&vehicle.sole_rider().unwrap(), &seat));
+        parking
+            .parked
+            .insert(seat.uuid, Parked::boat(&vehicle, None, 4));
+    });
+
+    let state = state.into_inner().unwrap();
+    assert_eq!(state.parked[&seat.uuid].uuid(), [3; 16]);
+    let rider = &state.by_chunk[&pose.chunk()][0];
+    let boats = boats.into_inner().unwrap();
+    let cart = &boats[&pose.chunk()][0];
+    assert_eq!(rider.brain.cart, Some(cart.id));
+    let (id, occupant) = cart.occupant.as_deref().unwrap();
+    assert_eq!((*id, occupant.uuid), (rider.id, rider.uuid));
+    Ok(())
 }

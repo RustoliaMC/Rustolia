@@ -13,6 +13,7 @@ enum Stage {
     Prepare,
     Pillars,
     Dragon,
+    End,
 }
 
 impl Stage {
@@ -22,6 +23,7 @@ impl Stage {
             Self::Prepare => "preparing_to_summon_pillars",
             Self::Pillars => "summoning_pillars",
             Self::Dragon => "summoning_dragon",
+            Self::End => "end",
         }
     }
 }
@@ -63,15 +65,35 @@ pub(super) fn recognized(root: Option<&Compound>, data: &Compound) -> bool {
     if data.get("respawn_stage").is_some() || root.is_some_and(|doc| doc.get(MARKER).is_some()) {
         return matches!(data.get("dragon_killed"), Some(Tag::Byte(1)))
             && matches!(data.get("needs_state_scanning"), Some(Tag::Byte(0)))
-            && data.get("dragon_uuid").is_none()
+            && root.is_some_and(|doc| doc.get(ENTITY).is_none())
             && data.get("exit_portal_location").is_some()
             && matches!(restore(root), Ok(Some(_)));
     }
-    data.get("respawn_stage").is_none()
-        && data
-            .get("respawn_crystals")
-            .is_none_or(|v| matches!(v, Tag::List(ids) if ids.is_empty()))
-        && matches!(data.get("respawn_time"), None | Some(Tag::Int(0)))
+    // Completion and abort clear the stage and timer, not the references.
+    // Validate the saved UUIDs without arming them as participants.
+    matches!(data.get("respawn_time"), None | Some(Tag::Int(0))) && crystal_ids(data).is_ok()
+}
+
+fn crystal_ids(data: &Compound) -> io::Result<Vec<Id>> {
+    let bad = || invalid("invalid dragon respawn crystals");
+    let refs = match data.get("respawn_crystals") {
+        None => return Ok(Vec::new()),
+        Some(Tag::List(refs)) => refs,
+        _ => return Err(bad()),
+    };
+    refs.iter()
+        .map(|tag| {
+            let Tag::IntArray(v) = tag else {
+                return Err(bad());
+            };
+            let ints: [i32; 4] = v.as_slice().try_into().map_err(|_| bad())?;
+            Ok(ints
+                .map(i32::to_be_bytes)
+                .as_flattened()
+                .try_into()
+                .unwrap())
+        })
+        .collect()
 }
 
 pub(super) fn restore(root: Option<&Compound>) -> io::Result<Option<Sequence>> {
@@ -90,41 +112,37 @@ pub(super) fn restore(root: Option<&Compound>) -> io::Result<Option<Sequence>> {
         Tag::Byte(2) => Work::Abort,
         _ => return Err(bad()),
     };
-    let (Some(Tag::String(name)), Some(&Tag::Int(time)), Some(Tag::List(refs))) = (
-        data.get("respawn_stage"),
-        data.get("respawn_time"),
-        data.get("respawn_crystals"),
-    ) else {
+    let Some(Tag::String(name)) = data.get("respawn_stage") else {
         return Err(bad());
     };
-    let stage = [Stage::Start, Stage::Prepare, Stage::Pillars, Stage::Dragon]
-        .into_iter()
-        .find(|s| *name == s.name())
-        .ok_or_else(bad)?;
+    let time = match data.get("respawn_time") {
+        None => 0,
+        Some(&Tag::Int(time)) => time,
+        _ => return Err(bad()),
+    };
+    let stage = [
+        Stage::Start,
+        Stage::Prepare,
+        Stage::Pillars,
+        Stage::Dragon,
+        Stage::End,
+    ]
+    .into_iter()
+    .find(|s| *name == s.name())
+    .ok_or_else(bad)?;
     let last = match stage {
         Stage::Start => 0,
         Stage::Pillars => 400,
+        Stage::End => i32::MAX,
         _ => 100,
     };
-    if !(0..=last).contains(&time) || !(1..=64).contains(&refs.len()) {
+    if !(0..=last).contains(&time) {
         return Err(bad());
     }
-    let mut ids = Vec::with_capacity(refs.len());
-    for tag in refs {
-        let Tag::IntArray(v) = tag else {
-            return Err(bad());
-        };
-        let ints: [i32; 4] = v.as_slice().try_into().map_err(|_| bad())?;
-        let id: Id = ints
-            .map(i32::to_be_bytes)
-            .as_flattened()
-            .try_into()
-            .unwrap();
-        if id == [0; 16] || ids.contains(&id) {
-            return Err(bad());
-        }
-        ids.push(id);
-    }
+    let ids = crystal_ids(data)?;
+    // Paper permits starting with an empty list. Its transient permission is
+    // not saved, so the first tick after reload aborts an empty ritual.
+    let work = if ids.is_empty() { Work::Abort } else { work };
     Ok(Some(Sequence {
         stage,
         time,
@@ -195,7 +213,6 @@ impl Ritual {
                 Tag::Byte(if s.work == Some(Work::Abort) { 2 } else { 1 }),
             );
         } else {
-            data.remove("respawn_crystals");
             data.remove("respawn_stage");
             data.insert("respawn_time", Tag::Int(0));
             root.remove(MARKER);
@@ -233,6 +250,9 @@ impl Ritual {
                 }
                 s.time += 1;
             }
+            // setRespawnStage(END) normally clears the stage immediately.
+            // A literal "end" in the codec has an empty tick method.
+            Stage::End => s.time = time.wrapping_add(1),
             Stage::Dragon if time == 100 => s.work = Some(Work::Finish),
             Stage::Dragon => {
                 if time == 0 {
@@ -363,6 +383,10 @@ impl World {
                 return;
             }
             s.ids.retain(|id| crystals.iter().any(|c| &c.uuid == id));
+            if s.stage == Stage::End {
+                s.work = None;
+                return;
+            }
             let completed = match s.stage {
                 Stage::Pillars => s.time as usize / 40,
                 Stage::Dragon => 10,
@@ -484,5 +508,133 @@ impl World {
             }
         }
         fight.write(self, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn canvas(killed: bool, stage: Option<(&str, i32)>) -> Compound {
+        let mut data: Compound = [
+            ("needs_state_scanning", Tag::Byte(0)),
+            ("dragon_killed", Tag::Byte(killed.into())),
+            ("previously_killed", Tag::Byte(1)),
+            ("dragon_uuid", Tag::IntArray(vec![1, 2, 3, 4])),
+            ("exit_portal_location", Tag::IntArray(vec![0, 64, 0])),
+            ("respawn_time", Tag::Int(0)),
+            (
+                "respawn_crystals",
+                Tag::List((1..=4).map(|i| Tag::IntArray(vec![5, 6, 7, i])).collect()),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        if let Some((name, time)) = stage {
+            data.insert("respawn_stage", Tag::String(name.into()));
+            data.insert("respawn_time", Tag::Int(time));
+        }
+        [
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("data", Tag::Compound(data)),
+        ]
+        .into_iter()
+        .collect()
+    }
+
+    #[test]
+    fn canvas_active_ritual_keeps_previous_dragon_and_stage() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        for (name, time) in [
+            ("start", 0),
+            ("preparing_to_summon_pillars", 100),
+            ("summoning_pillars", 159),
+            ("summoning_pillars", 400),
+            ("summoning_dragon", 100),
+            ("end", 0),
+        ] {
+            let root = canvas(true, Some((name, time)));
+            saved::write_saved(world.save.root(), FILE, &root)?;
+            let mut fight = Fight::open(Some(&root), 9).unwrap();
+            assert!(fight.external_uuid().is_none());
+            let sequence = restore(Some(&root))?.unwrap();
+            assert_eq!(
+                (sequence.stage.name(), sequence.time, sequence.ids.len()),
+                (name, time, 4)
+            );
+            world
+                .dragon
+                .ritual
+                .arm(fight.location.unwrap(), Some(sequence));
+            fight.write(&world, None)?;
+            let next = saved::read_saved(world.save.root(), FILE)?.unwrap();
+            for key in [
+                "dragon_uuid",
+                "respawn_crystals",
+                "respawn_stage",
+                "respawn_time",
+            ] {
+                assert_eq!(saved::data(&next)?.get(key), saved::data(&root)?.get(key));
+            }
+            assert!(Fight::open(Some(&next), 9).is_some());
+        }
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn canvas_completed_and_aborted_ritual_crystals_stay_inactive() -> io::Result<()> {
+        for killed in [false, true] {
+            let root = canvas(killed, None);
+            let fight = Fight::open(Some(&root), 9).unwrap();
+            assert_eq!(fight.killed, killed);
+            assert_eq!(fight.external_uuid().is_some(), !killed);
+            let ritual = Ritual::default();
+            ritual.arm(fight.location.unwrap(), restore(Some(&root))?);
+            assert!(!ritual.active() && !ritual.pending() && !ritual.destroyed(1));
+            let mut next = fight.store(Some(&root));
+            ritual.store(&mut next, killed);
+            assert_eq!(
+                saved::data(&next)?.get("respawn_crystals"),
+                saved::data(&root)?.get("respawn_crystals")
+            );
+            assert!(restore(Some(&next))?.is_none());
+            assert!(Fight::open(Some(&next), 9).is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn canvas_empty_ritual_defaults_to_abort_on_reload() -> io::Result<()> {
+        let mut root = canvas(true, Some(("start", 0)));
+        let Some(Tag::Compound(data)) = root.get_mut("data") else {
+            unreachable!()
+        };
+        data.remove("respawn_time");
+        data.remove("respawn_crystals");
+        data.remove("dragon_uuid");
+        assert!(Fight::open(Some(&root), 9).is_some());
+        let sequence = restore(Some(&root))?.unwrap();
+        assert!(sequence.ids.is_empty() && sequence.work == Some(Work::Abort));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_crystal_references_and_invalid_stages_are_rejected() {
+        for stage in [None, Some(("start", 0))] {
+            let mut root = canvas(true, stage);
+            let Some(Tag::Compound(data)) = root.get_mut("data") else {
+                unreachable!()
+            };
+            data.insert(
+                "respawn_crystals",
+                Tag::List(vec![Tag::IntArray(vec![1, 2, 3])]),
+            );
+            assert!(Fight::open(Some(&root), 9).is_none());
+        }
+        for stage in [("unknown", 0), ("summoning_pillars", 401)] {
+            assert!(Fight::open(Some(&canvas(true, Some(stage))), 9).is_none());
+        }
     }
 }

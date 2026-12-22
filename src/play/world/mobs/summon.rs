@@ -722,14 +722,12 @@ impl Simulation {
                 }
             }
             return self.publish_summon(ground, uuid, explicit, || {
-                let mut boats = self.boats.lock().unwrap();
-                if let Some((rider, _)) = passenger {
-                    let mut state = self.state.lock().unwrap();
-                    state.insert(rider);
-                    boats.entry(key).or_default().push(boat);
-                } else {
-                    boats.entry(key).or_default().push(boat);
-                }
+                mounts::publish_vehicle(
+                    &self.boats,
+                    || self.state.lock().unwrap(),
+                    boat,
+                    passenger.map(|(rider, _)| rider),
+                );
                 Ok(SummonOutcome::Spawned(id))
             });
         }

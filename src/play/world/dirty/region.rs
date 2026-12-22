@@ -36,7 +36,6 @@ impl SaveContext {
         dimension: BuiltinDimension,
         id: RegionId,
         flush: bool,
-        pearls: PearlSave,
     ) -> Option<SaveJob> {
         let world = &self.worlds.get(dimension)?.world;
         let ticket = world.live.save_ticket(id)?;
@@ -55,7 +54,7 @@ impl SaveContext {
             context.checkpoint(&world.live, || {
                 // Ground items and player inventories share a dimension
                 // checkpoint. Keep their mutations and dirty columns together.
-                world.save_ground_and_chunks(pearls)?;
+                world.save_ground_and_chunks(PearlSave::All)?;
                 if flush && cfg!(unix) {
                     context.worlds.flush_directories()?;
                 }
@@ -94,7 +93,7 @@ impl LocalServer {
                 checkpoints: checkpoints.upgrade()?,
                 disk: disk.upgrade()?,
             }
-            .region_job(dimension, id, flush, PearlSave::All)
+            .region_job(dimension, id, flush)
         }
     }
 
@@ -168,10 +167,26 @@ impl LocalServer {
     }
 }
 
+// A detached mob belongs to the source snapshot until try_transfer publishes
+// it at the destination. Keep the same generation across every dimension,
+// including the intervals between their immutable resident snapshots.
+fn checkpoint_dimensions<T>(
+    checkpoints: &Checkpoints,
+    dimensions: impl IntoIterator<Item = T>,
+    mut save: impl FnMut(T) -> io::Result<()>,
+) -> io::Result<()> {
+    let _pause = checkpoints.pause(CHECKPOINT_TIMEOUT)?;
+    for dimension in dimensions {
+        save(dimension)?;
+    }
+    Ok(())
+}
+
 impl SaveContext {
     fn save_regions(&self, flush: bool, sink: &mut impl SaveAllSink) -> io::Result<()> {
         let start = Instant::now();
-        let mut jobs = Vec::new();
+        let mut dimensions = Vec::new();
+        let mut total = 0;
         for level in self.worlds.active_levels() {
             let world = &level.world;
             if world.live.is_stopped() {
@@ -179,42 +194,39 @@ impl SaveContext {
                 sink.failure(FAILED, &error);
                 return Err(error);
             }
-            let regions = world.live.region_ids();
-            if regions.is_empty() && world.in_place_java() {
-                // The last ticket may have gone away with unsaved residents.
-                if let Err(error) = self.checkpoint(&world.live, || {
-                    world.save_ground_and_chunks(PearlSave::KeepPrevious)
-                }) {
-                    sink.failure(FAILED, &error);
-                    return Err(error);
-                }
-            }
-            jobs.extend(regions.into_iter().filter_map(|id| {
-                self.region_job(world.dimension(), id, flush, PearlSave::KeepPrevious)
-            }));
+            let tickets: Vec<_> = world
+                .live
+                .region_ids()
+                .into_iter()
+                .filter_map(|id| world.live.save_ticket(id))
+                .collect();
+            total += tickets.len();
+            dimensions.push((world, tickets));
         }
-        let total = jobs.len();
         if total == 0 {
             sink.message("No regions to save");
-            if flush
-                && cfg!(unix)
-                && let Err(error) = self.checkpoint(&self.worlds.primary().live, || {
-                    self.worlds.flush_directories()
-                })
-            {
-                sink.failure(FAILED, &error);
-                return Err(error);
-            }
         } else {
             sink.message(&format!("Saving {total} regions"));
-            let mut last_progress = start;
-            let mut failure = None;
-            for (index, job) in jobs.into_iter().enumerate() {
-                if let Err(error) = job() {
-                    sink.failure(FAILED, &error);
-                    failure.get_or_insert(error);
+        }
+
+        // Wait without the disk lock or a player pause. Retain tickets through
+        // the write so a concurrent provider cannot propagate them again.
+        let mut last_progress = start;
+        let mut done = 0;
+        let mut failure = None;
+        let mut ready = Vec::new();
+        for (world, tickets) in &dimensions {
+            let mut count = 0;
+            for ticket in tickets {
+                match ticket.wait() {
+                    Ok(true) => count += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        sink.failure(FAILED, &error);
+                        failure.get_or_insert(error);
+                    }
                 }
-                let done = index + 1;
+                done += 1;
                 let now = Instant::now();
                 if done < total && now.duration_since(last_progress) > Duration::from_secs(1) {
                     let pct = 100.0 * done as f64 / total as f64;
@@ -222,9 +234,48 @@ impl SaveContext {
                     last_progress = now;
                 }
             }
-            if let Some(error) = failure {
-                return Err(error);
+            // A dimension can still own suspended or pending residents after
+            // its last live region retires.
+            ready.push((*world, count));
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+
+        // Each save already captures the whole dimension. Report a failed
+        // write to each acknowledged region, outside the checkpoint.
+        let mut errors = Vec::new();
+        {
+            let _disk = self.disk.lock().unwrap_or_else(|e| e.into_inner());
+            let result = checkpoint_dimensions(&self.checkpoints, ready, |(world, count)| {
+                if world.live.is_stopped() {
+                    return Err(io::Error::other("region save after server shutdown"));
+                }
+                if let Err(error) = world.save_ground_and_chunks(PearlSave::KeepPrevious) {
+                    errors.push((count.max(1), error));
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                errors.push((1, error));
+            } else if flush
+                && cfg!(unix)
+                && let Err(error) = self.worlds.flush_directories()
+            {
+                errors.push((1, error));
             }
+        }
+        drop(dimensions);
+        for (count, error) in errors {
+            for _ in 0..count {
+                sink.failure(FAILED, &error);
+            }
+            failure.get_or_insert(error);
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        if total != 0 {
             sink.message(&format!(
                 "Saved {total} regions in {:.2}s",
                 start.elapsed().as_secs_f64()
@@ -262,4 +313,30 @@ fn world_save_events_fire_once_after_each_completed_save_all() -> io::Result<()>
     server.save_all_async(true, false, Sink).wait()?;
     assert_eq!(receive.try_iter().collect::<Vec<_>>(), server.dimensions());
     server.shutdown()
+}
+
+#[test]
+fn async_save_dimension_barrier_prevents_loss_and_duplication() -> io::Result<()> {
+    use std::cell::Cell;
+    let checkpoints = Checkpoints::default();
+    for source in [0, 1] {
+        let owner = Cell::new(source);
+        let mut saved = Vec::new();
+        // Try to retire the pending source and publish at the destination
+        // after the first snapshot returns, before the second starts.
+        let dimensions = (0..2).inspect(|&dimension| {
+            if dimension == 1 {
+                checkpoints.try_transfer(|| owner.set(1 - source));
+            }
+        });
+        checkpoint_dimensions(&checkpoints, dimensions, |dimension| {
+            if dimension == owner.get() {
+                saved.push(dimension);
+            }
+            Ok(())
+        })?;
+        assert_eq!(saved, [source]);
+        assert!(checkpoints.try_transfer(|| owner.set(1 - source)));
+    }
+    Ok(())
 }

@@ -115,7 +115,8 @@ impl Fight {
 
     fn external_uuid(&self) -> Option<[u8; 16]> {
         let root = self.document.as_ref()?;
-        if root.get(ENTITY).is_some() {
+        // A killed fight retains the previous dragon's UUID as history.
+        if self.killed || root.get(ENTITY).is_some() {
             return None;
         }
         let Tag::IntArray(parts) = saved::data(root).ok()?.get("dragon_uuid")? else {
@@ -442,7 +443,9 @@ impl Fight {
                 next.insert(ENTITY, Tag::Compound(entity));
             }
         } else {
-            fields.remove("dragon_uuid");
+            if !self.killed {
+                fields.remove("dragon_uuid");
+            }
             next.remove(ENTITY);
         }
         world.dragon.ritual.store(&mut next, self.killed);
