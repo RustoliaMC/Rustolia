@@ -7,6 +7,13 @@ use crate::player_data::Item;
 
 type Pos = [i32; 3];
 
+pub(in crate::play) enum CampfireUse {
+    Pass,
+    Consumed,
+    Cooked,
+    Doused,
+}
+
 impl World {
     pub(in crate::play) fn use_campfire(
         &self,
@@ -15,11 +22,12 @@ impl World {
         slot: &roster::Slot,
         expected: BlockState,
         stack: Item,
-    ) -> io::Result<bool> {
+    ) -> io::Result<CampfireUse> {
+        use CampfireUse::*;
         let key = ChunkPos::new(x >> 4, z >> 4);
         let center = view.center;
         if !Campfire::block(&expected) || !visible(center, key) || self.ground.get().is_none() {
-            return Ok(false);
+            return Ok(Pass);
         }
         let id = slot.id;
         let uuid = slot.profile_id;
@@ -27,9 +35,16 @@ impl World {
         let actors = self.mobs.clone();
         let circuits = self.circuit.clone();
         let protection = self.spawn_protection.clone();
+        let cooking = self.live_pack_table(|tables| Some(tables.campfire.clone()));
         self.ground_call(view, Some(slot), move |ground, chunks, claim| {
+            let recipe = cooking
+                .get()
+                .and_then(|recipes| recipes.get(&stack.id).cloned());
+            if recipe.is_none() && !(Campfire::lit(&expected) && Campfire::douses(&stack)) {
+                return claim.respond(Pass);
+            }
             let (Some(loaded), Some(sim)) = (chunks.get(&key), actors.get()) else {
-                return claim.respond(false);
+                return claim.respond(Consumed);
             };
             if !loaded.editable
                 || !live.owns(key)
@@ -42,40 +57,40 @@ impl World {
                     .is_none_or(|mode| mode == GameMode::Spectator)
                 || crate::menu::metadata(&ground.registry, &stack).is_err()
             {
-                return claim.respond(false);
+                return claim.respond(Consumed);
             }
             let mut data = loaded.chunk.read().unwrap().clone();
             if data.block(x, y, z) != Some(&expected) {
-                return claim.respond(false);
+                return claim.respond(Consumed);
             }
             let Ok(mut fire) = data.campfire(pos, &ground.registry) else {
-                return claim.respond(false);
+                return claim.respond(Consumed);
             };
             let Some(old_id) = ground.registry.block_id(&expected) else {
-                return claim.respond(false);
+                return claim.respond(Consumed);
             };
             let mut state = expected.clone();
-            let cooking = if let Some((recipe, result)) = Campfire::recipe(&stack) {
+            let cooking = if let Some(recipe) = recipe {
                 let Some(index) = fire.slots.iter().position(Option::is_none) else {
-                    return claim.respond(false);
+                    return claim.respond(Consumed);
                 };
                 let ticks = if let Some(handler) = &sim.campfire_events {
                     let Some(reply) = handler(CampfireEvent {
                         pos,
                         slot: index,
                         source: stack.clone(),
-                        result: Item::new(result, 1)?,
-                        recipe: Some(recipe),
-                        ticks: 600,
+                        result: recipe.output,
+                        recipe: Some(recipe.id),
+                        ticks: recipe.ticks,
                         start: true,
                         owner: live.clone(),
                         chunk: data.clone(),
                     }) else {
-                        return claim.respond(false);
+                        return claim.respond(Consumed);
                     };
                     reply.ticks
                 } else {
-                    600
+                    recipe.ticks
                 };
                 let mut entry = stack;
                 entry.count = 1;
@@ -86,14 +101,14 @@ impl World {
                 true
             } else {
                 if !Campfire::lit(&state) || !Campfire::douses(&stack) {
-                    return claim.respond(false);
+                    return claim.respond(Consumed);
                 }
                 let Some(expanded) = state.expanded_state(&ground.registry) else {
-                    return claim.respond(false);
+                    return claim.respond(Consumed);
                 };
                 state = expanded.with_property("lit", "false");
                 if ground.registry.block_id(&state).is_none() {
-                    return claim.respond(false);
+                    return claim.respond(Consumed);
                 }
                 Arc::make_mut(&mut data)
                     .set_block(x, y, z, state.clone())
@@ -108,7 +123,7 @@ impl World {
                 loaded.replace(data);
                 sim.dirty.mark(key, loaded);
                 loaded.publish(pos, &expected, &state);
-                Ok(true)
+                Ok(if cooking { Cooked } else { Doused })
             })?;
             if let Some(power) = circuits.get() {
                 power.block_event(chunks, pos, "minecraft:block_change", uuid, &expected);
@@ -142,6 +157,7 @@ fn advance(
     chunks: &mut Chunks,
     ground: &ground::Ground,
     power: Option<&circuit::Simulation>,
+    recipes: &HashMap<String, crate::furnace::Recipe>,
     pos @ [x, y, z]: Pos,
 ) -> io::Result<bool> {
     let key = ChunkPos::new(x >> 4, z >> 4);
@@ -173,11 +189,8 @@ fn advance(
         if fire.progress[index] < fire.total[index] {
             continue;
         }
-        let recipe = Campfire::recipe(source);
-        let result = match recipe {
-            Some((_, result)) => Item::new(result, 1)?,
-            None => source.clone(),
-        };
+        let recipe = recipes.get(&source.id);
+        let result = recipe.map_or_else(|| source.clone(), |recipe| recipe.output.clone());
         if crate::menu::metadata(&ground.registry, &result).is_err() {
             continue;
         }
@@ -194,7 +207,7 @@ fn advance(
                 slot: index,
                 source: source.clone(),
                 result,
-                recipe: recipe.map(|(id, _)| id),
+                recipe: recipe.map(|recipe| recipe.id.clone()),
                 ticks: fire.total[index],
                 start: false,
                 owner,
@@ -285,13 +298,213 @@ pub(super) fn tick(
             .get_or_insert_with(|| loaded.chunk.read().unwrap().active_campfires());
         active.extend_from_slice(positions);
     }
+    if active.is_empty() {
+        return Ok(());
+    }
+    let Some(world) = sim.gateway_world.get().and_then(Weak::upgrade) else {
+        return Ok(());
+    };
+    let recipes = world
+        .current_datapacks()
+        .read()
+        .unwrap()
+        .tables
+        .campfire
+        .clone();
     for pos in active {
-        if !advance(sim, chunks, ground, power, pos)? {
+        if !advance(sim, chunks, ground, power, &recipes, pos)? {
             let key = ChunkPos::new(pos[0] >> 4, pos[2] >> 4);
             if let Some(positions) = &mut chunks.get_mut(&key).unwrap().campfires {
                 positions.retain(|&p| p != pos);
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn campfire_registry_tracks_pack_admission_time_and_reload() -> io::Result<()> {
+    use crate::datapack::tests::write_pack;
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (events, received) = mpsc::channel();
+    let mut settings = PlaySettings {
+        campfire_events: Some(Arc::new(move |event| {
+            events
+                .send((
+                    event.start,
+                    event.recipe,
+                    event.ticks,
+                    event.result.id.clone(),
+                ))
+                .unwrap();
+            Some(CampfireReply {
+                ticks: event.ticks,
+                result: Some(event.result),
+            })
+        })),
+        ..Default::default()
+    };
+    let (mut world, executor) = World::configured(dir.path(), &settings)?;
+    world.configure_datapacks(registry.clone(), &mut settings)?;
+    let roster = Roster::default();
+    world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
+    world.install_ground(
+        dir.path(),
+        registry.clone(),
+        Default::default(),
+        Default::default(),
+    )?;
+    world.install_mobs(
+        dir.path(),
+        registry.clone(),
+        roster.entities(),
+        &settings,
+        false,
+    )?;
+    let pos @ [x, y, z] = [40, 64, 40];
+    let state = BlockState::new(Campfire::ID)
+        .with_property("facing", "north")
+        .with_property("lit", "true")
+        .with_property("signal_fire", "false")
+        .with_property("waterlogged", "false");
+    let mut column = crate::storage::flat_chunk(CENTER);
+    column
+        .set_block(x, y, z, state.clone())
+        .map_err(io::Error::other)?;
+    assert!(column.add_campfire(pos)?);
+    world.save.write(&column)?;
+    let (view, _) = world.watch(CENTER)?;
+    let slot = roster
+        .reserve(
+            &world,
+            &Profile {
+                name: "Cook".into(),
+                id: [4; 16],
+                properties: Vec::new(),
+            },
+        )?
+        .unwrap();
+    let pose = roster::Pose {
+        pos: [40.5, 65., 42.],
+        ..Default::default()
+    };
+    slot.move_to(CENTER)?;
+    slot.stage(
+        pose,
+        Default::default(),
+        GameMode::Creative,
+        Default::default(),
+    );
+    slot.set_mob_active(true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !roster
+        .snapshots()
+        .iter()
+        .any(|player| player.id == slot.id && player.pos == pose.pos)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "player did not enter campfire range"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let control = world.live.control(CENTER).unwrap();
+    control.post(crate::tick::Action::Pause).unwrap();
+    world.call(CENTER, |_| ())?;
+    world.call(CENTER, |_| ())?;
+    assert!(control.is_frozen());
+    let use_item = |name| world.use_campfire(&view, pos, &slot, state.clone(), Item::new(name, 1)?);
+    assert!(matches!(use_item("stick")?, CampfireUse::Pass));
+    assert!(matches!(use_item("beef")?, CampfireUse::Cooked));
+    assert_eq!(
+        received.try_recv().unwrap(),
+        (
+            true,
+            Some("minecraft:cooked_beef_from_campfire_cooking".into()),
+            600,
+            "minecraft:cooked_beef".into()
+        )
+    );
+
+    write_pack(
+        dir.path(),
+        "campfire-test",
+        Some(
+            serde_json::json!({"block":[{"namespace":"minecraft","path":"recipe/cooked_beef_from_campfire_cooking.json"}]}),
+        ),
+        &[(
+            "test/recipe/stick.json",
+            r#"{"type":"minecraft:campfire_cooking","ingredient":"minecraft:stick","result":{"id":"minecraft:charcoal"},"cookingtime":9}"#,
+        )],
+    )?;
+    world.reload_datapacks(|_| Ok(None))?;
+    assert!(matches!(use_item("beef")?, CampfireUse::Pass));
+    assert!(matches!(use_item("stick")?, CampfireUse::Cooked));
+    assert_eq!(
+        received.try_recv().unwrap(),
+        (
+            true,
+            Some("test:stick".into()),
+            9,
+            "minecraft:charcoal".into()
+        )
+    );
+
+    write_pack(
+        dir.path(),
+        "campfire-test",
+        Some(
+            serde_json::json!({"block":[{"namespace":"minecraft","path":"recipe/cooked_beef_from_campfire_cooking.json"}]}),
+        ),
+        &[(
+            "test/recipe/stick.json",
+            r#"{"type":"minecraft:campfire_cooking","ingredient":"minecraft:stick","result":{"id":"minecraft:flint"},"cookingtime":30}"#,
+        )],
+    )?;
+    world.reload_datapacks(|_| Ok(None))?;
+    let recipes = world
+        .current_datapacks()
+        .read()
+        .unwrap()
+        .tables
+        .campfire
+        .clone();
+    let mobs = world.mobs.clone();
+    let ground = world.ground.clone();
+    world.call(CENTER, move |chunks| -> io::Result<()> {
+        let loaded = &chunks[&CENTER];
+        let mut column = loaded.chunk.write().unwrap();
+        let ground = ground.get().unwrap();
+        let fire = column.campfire(pos, &ground.registry)?;
+        assert_eq!(fire.total, [600, 9, 0, 0]);
+        Arc::make_mut(&mut column).campfire_progress(pos, [599, 8, 0, 0])?;
+        drop(column);
+        assert!(!advance(
+            mobs.get().unwrap(),
+            chunks,
+            ground,
+            None,
+            &recipes,
+            pos
+        )?);
+        Ok(())
+    })??;
+    assert_eq!(
+        received.try_recv().unwrap(),
+        (false, None, 600, "minecraft:beef".into())
+    );
+    assert_eq!(
+        received.try_recv().unwrap(),
+        (
+            false,
+            Some("test:stick".into()),
+            9,
+            "minecraft:flint".into()
+        )
+    );
+    drop(slot);
+    drop(view);
+    executor.shutdown().unwrap();
     Ok(())
 }

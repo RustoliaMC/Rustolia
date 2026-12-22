@@ -580,17 +580,6 @@ impl Sequence {
         self.with_random(Stream::Gift(gift.0), |random| gift.roll(random, registry))
     }
 
-    pub(super) fn trades(
-        &self,
-        job: &'static str,
-        level: i32,
-    ) -> io::Result<Option<&Mutex<XoroshiroRandomSource>>> {
-        if self.root.is_none() {
-            return Err(invalid("cannot roll copied world trades"));
-        }
-        Ok(self.streams.get(&Stream::Trade(job, level)))
-    }
-
     pub(super) fn trial<T>(
         &self,
         key: &'static str,

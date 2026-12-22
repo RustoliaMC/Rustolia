@@ -48,31 +48,6 @@ impl Campfire {
         )
     }
 
-    // RecipeProvider.cookRecipes(..., 600). The output is a new stack,
-    // independent of the ingredient's name, lore or other components.
-    pub(crate) fn recipe(input: &Item) -> Option<(&'static str, &'static str)> {
-        macro_rules! output {
-            ($item:literal) => {
-                (
-                    concat!("minecraft:", $item, "_from_campfire_cooking"),
-                    concat!("minecraft:", $item),
-                )
-            };
-        }
-        Some(match input.id.as_str() {
-            "minecraft:beef" => output!("cooked_beef"),
-            "minecraft:chicken" => output!("cooked_chicken"),
-            "minecraft:cod" => output!("cooked_cod"),
-            "minecraft:kelp" => output!("dried_kelp"),
-            "minecraft:salmon" => output!("cooked_salmon"),
-            "minecraft:mutton" => output!("cooked_mutton"),
-            "minecraft:porkchop" => output!("cooked_porkchop"),
-            "minecraft:potato" => output!("baked_potato"),
-            "minecraft:rabbit" => output!("cooked_rabbit"),
-            _ => return None,
-        })
-    }
-
     fn read(fields: &Compound, registry: &RegistrySnapshot) -> io::Result<Self> {
         let mut with_items;
         let contents = if fields.get("Items").is_none() {

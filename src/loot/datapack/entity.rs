@@ -13,7 +13,7 @@ use crate::random::XoroshiroRandomSource;
 use crate::triggers::loot::EntityTarget;
 use std::sync::LazyLock;
 
-struct Actor<'a> {
+pub(super) struct Actor<'a> {
     identity: DamageActor,
     mob: Option<&'a Mob>,
     equipment: [Option<Item>; 7],
@@ -32,7 +32,7 @@ impl Actor<'_> {
         }
     }
 
-    fn from_mob(mob: &'_ Mob) -> Actor<'_> {
+    pub(super) fn from_mob(mob: &'_ Mob) -> Actor<'_> {
         let mut actor = Actor::new(DamageActor {
             id: mob.id,
             kind: mob.kind.id(),
@@ -47,6 +47,7 @@ impl Actor<'_> {
             }
         });
         let variant = match mob.kind {
+            Kind::Villager => Some(("minecraft:villager/variant", mob.villager.biome)),
             Kind::Chicken => Some(("minecraft:chicken/variant", mob.chicken_variant.id())),
             Kind::Mooshroom => Some((
                 "minecraft:mooshroom/variant",

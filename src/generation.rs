@@ -1187,37 +1187,48 @@ impl Generator {
 
     /// ChunkGenerator ranks the chunk centres but returns the placement's
     /// locate offset. The search radius only applies to random-spread sets.
-    pub(crate) fn nearest_stronghold(
+    fn nearest_stronghold(
         &self,
         [x, y, z]: [i32; 3],
         border: crate::level::BorderState,
-    ) -> Option<[i32; 3]> {
+        saved: &mut impl FnMut(ChunkPos, &[&'static str]) -> io::Result<Option<Option<&'static str>>>,
+        include: &mut impl FnMut(&'static str, ChunkPos, i32) -> bool,
+    ) -> io::Result<Option<[i32; 3]>> {
+        const ID: &str = "minecraft:stronghold";
+        let Decoration::Structures(_, catalog) = &self.decoration else {
+            return Ok(None);
+        };
+        let plan = self.structure_plan(catalog);
+        let Some(set) = plan.set("minecraft:strongholds") else {
+            return Ok(None);
+        };
         let half = border.size * 0.5;
-        let chosen = self
+        let mut candidates: Vec<_> = self
             .ring_positions()
             .iter()
             .copied()
-            .filter(|&pos| !self.structure_replay.cancelled(pos, "minecraft:stronghold"))
             .filter(|pos| {
-                // Paper WorldBorder.isChunkInBounds tests the far corner.
                 (border.center_x - half..border.center_x + half)
                     .contains(&f64::from(pos.x * 16 + 15))
                     && (border.center_z - half..border.center_z + half)
                         .contains(&f64::from(pos.z * 16 + 15))
             })
-            .min_by_key(|pos| {
-                i64::from(pos.x * 16 + 8 - x).pow(2)
-                    + i64::from(32 - y).pow(2)
-                    + i64::from(pos.z * 16 + 8 - z).pow(2)
-            })?;
-        let Decoration::Structures(_, catalog) = &self.decoration else {
-            return None;
-        };
-        Some(
-            self.structure_plan(catalog)
-                .set("minecraft:strongholds")?
-                .locate_pos(chosen),
-        )
+            .collect();
+        candidates.sort_by_key(|pos| {
+            i64::from(pos.x * 16 + 8 - x).pow(2)
+                + i64::from(32 - y).pow(2)
+                + i64::from(pos.z * 16 + 8 - z).pow(2)
+        });
+        for pos in candidates {
+            let present = match saved(pos, &[ID])? {
+                Some(start) => start.is_some(),
+                None => !self.structure_replay.cancelled(pos, ID),
+            };
+            if present && include(ID, pos, 0) {
+                return Ok(Some(set.locate_pos(pos)));
+            }
+        }
+        Ok(None)
     }
 
     pub(crate) fn has_structures(&self) -> bool {
@@ -1242,11 +1253,32 @@ impl Generator {
         border: crate::level::BorderState,
         optimize: bool,
         radius: i32,
+        include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        self.locate_checked(
+            targets,
+            origin,
+            border,
+            optimize,
+            radius,
+            |_, _| Ok(None),
+            include,
+        )
+    }
+
+    pub(crate) fn locate_checked(
+        &self,
+        targets: &[&'static str],
+        origin: [i32; 3],
+        border: crate::level::BorderState,
+        optimize: bool,
+        radius: i32,
+        mut saved: impl FnMut(ChunkPos, &[&'static str]) -> io::Result<Option<Option<&'static str>>>,
         mut include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
     ) -> io::Result<Option<(&'static str, [i32; 3])>> {
         const STRONGHOLD: &str = "minecraft:stronghold";
         let ring = if targets.contains(&STRONGHOLD) {
-            self.nearest_stronghold(origin, border)
+            self.nearest_stronghold(origin, border, &mut saved, &mut include)?
                 .map(|pos| (STRONGHOLD, pos))
         } else {
             None
@@ -1263,9 +1295,9 @@ impl Generator {
             origin,
             Stage::HUT_STAGES.contains(&self.stage),
             (if optimize { radius } else { 0 })..=radius,
-            |name, pos, ring| {
-                !self.structure_replay.cancelled(pos, name) && include(name, pos, ring)
-            },
+            |pos, names| saved(pos, names),
+            |name, pos| !self.structure_replay.cancelled(pos, name),
+            include,
         )?;
         // A listener can mix concentric rings with random-spread sets.
         // Java keeps the ring when both locate offsets are equally far.

@@ -49,7 +49,7 @@ pub struct Furnaces {
 #[derive(Clone, Debug, Default)]
 struct KindData {
     fuels: HashMap<String, Fuel>,
-    campfire: HashMap<String, Recipe>,
+    campfire: std::sync::Arc<HashMap<String, Recipe>>,
     live: Option<crate::play::ActivePackTable<Furnaces>>,
     recipes: HashMap<String, Recipe>,
     experience: HashMap<String, f32>,
@@ -125,15 +125,72 @@ impl Furnaces {
         self.kinds[0].live = Some(active);
     }
 
+    pub(crate) fn campfire_table(&self) -> std::sync::Arc<HashMap<String, Recipe>> {
+        self.kinds[0].campfire.clone()
+    }
+
+    pub(crate) fn campfire_recipes(
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> HashMap<String, Recipe> {
+        let mut recipes = HashMap::new();
+        for (id, raw) in overlay.campfire_recipes() {
+            match Self::parse_cooking(id, raw, 600, overlay, registry) {
+                Ok((names, recipe)) => {
+                    for name in names {
+                        recipes.entry(name).or_insert_with(|| recipe.clone());
+                    }
+                }
+                Err(error) => eprintln!("Ignoring cooking recipe {id}: {error}"),
+            }
+        }
+        recipes
+    }
+
+    fn parse_cooking(
+        id: &crate::data_core::Identifier,
+        raw: &serde_json::Value,
+        default_ticks: i64,
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<(Vec<String>, Recipe)> {
+        use crate::crafting::{ingredient_names, recipe_result};
+        let inputs = ingredient_names(&raw["ingredient"], overlay, registry)?;
+        let output = recipe_result(&raw["result"], registry)?;
+        let ticks = raw
+            .get("cookingtime")
+            .map_or(Some(default_ticks), serde_json::Value::as_i64)
+            .and_then(|ticks| i32::try_from(ticks).ok())
+            .filter(|ticks| *ticks > 0)
+            .ok_or_else(|| invalid("invalid cooking time"))?;
+        let experience = raw
+            .get("experience")
+            .map_or(Some(0.0), serde_json::Value::as_f64)
+            .map(|xp| xp as f32)
+            .filter(|xp| xp.is_finite() && *xp >= 0.0)
+            .ok_or_else(|| invalid("invalid cooking experience"))?;
+        let limit = stack_limit(&output, registry)?;
+        Ok((
+            inputs,
+            Recipe {
+                id: id.to_string(),
+                output,
+                ticks,
+                experience,
+                limit,
+            },
+        ))
+    }
+
     pub fn with_datapacks(
         &self,
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
     ) -> Self {
-        use crate::crafting::{ingredient_names, recipe_result, recipe_retained};
+        use crate::crafting::recipe_retained;
         let mut next = self.clone();
         next.kinds[0].live = None;
-        next.kinds[0].campfire.clear();
+        next.kinds[0].campfire = Self::campfire_recipes(overlay, registry).into();
         let definitions = overlay.custom_recipes();
         let keep = |name: &str| {
             let replaced = crate::data_core::Identifier::parse(name)
@@ -152,49 +209,20 @@ impl Furnaces {
             kind.recipes.retain(|_, recipe| keep(&recipe.id));
             kind.experience.retain(|id, _| keep(id));
         }
-        let mut custom: [Vec<_>; 4] = Default::default();
+        let mut custom: [Vec<_>; 3] = Default::default();
         for (id, raw) in definitions {
             let (index, default_ticks) = match raw["type"].as_str() {
                 Some("minecraft:smelting") => (0, 200),
                 Some("minecraft:blasting") => (1, 100),
                 Some("minecraft:smoking") => (2, 100),
-                Some("minecraft:campfire_cooking") => (3, 600),
                 _ => continue,
             };
-            let parsed = (|| {
-                let inputs = ingredient_names(&raw["ingredient"], overlay, registry)?;
-                let output = recipe_result(&raw["result"], registry)?;
-                let ticks = raw
-                    .get("cookingtime")
-                    .map_or(Some(default_ticks), serde_json::Value::as_i64)
-                    .and_then(|ticks| i32::try_from(ticks).ok())
-                    .filter(|ticks| *ticks > 0)
-                    .ok_or_else(|| invalid("invalid cooking time"))?;
-                let experience = raw
-                    .get("experience")
-                    .map_or(Some(0.0), serde_json::Value::as_f64)
-                    .map(|xp| xp as f32)
-                    .filter(|xp| xp.is_finite() && *xp >= 0.0)
-                    .ok_or_else(|| invalid("invalid cooking experience"))?;
-                let limit = stack_limit(&output, registry)?;
-                Ok::<_, io::Error>((
-                    inputs,
-                    Recipe {
-                        id: id.to_string(),
-                        output,
-                        ticks,
-                        experience,
-                        limit,
-                    },
-                ))
-            })();
-            match parsed {
+            match Self::parse_cooking(id, raw, default_ticks, overlay, registry) {
                 Ok(recipe) => custom[index].push(recipe),
                 Err(error) => eprintln!("Ignoring cooking recipe {id}: {error}"),
             }
         }
-        let [furnace, blast, smoker, campfire] = custom;
-        for (table, custom) in next.kinds.iter_mut().zip([furnace, blast, smoker]) {
+        for (table, custom) in next.kinds.iter_mut().zip(custom) {
             let mut overridden = HashMap::new();
             for (names, recipe) in custom {
                 table
@@ -205,14 +233,6 @@ impl Furnaces {
                 }
             }
             table.recipes.extend(overridden);
-        }
-        for (names, recipe) in campfire {
-            for name in names {
-                next.kinds[0]
-                    .campfire
-                    .entry(name)
-                    .or_insert_with(|| recipe.clone());
-            }
         }
         next
     }

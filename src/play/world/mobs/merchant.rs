@@ -69,27 +69,30 @@ impl Simulation {
         let Some(world) = self.gateway_world.get().and_then(|world| world.upgrade()) else {
             return Ok(());
         };
-        let Some(tables) = world.trading.as_deref() else {
+        let Some(tables) = world.active_trading() else {
             return Ok(());
         };
         if world.copied() && !world.in_place_java()
-            || (mob.villager.profession == "minecraft:cartographer"
-                && !tables
-                    .destinations(mob.villager.level, mob.villager.biome)
-                    .is_empty())
+            || !tables
+                .destinations(mob.villager.profession, mob.villager.level)
+                .is_empty()
         {
             return Ok(());
         }
-        let offers = world.treasure.trades(
-            tables,
-            mob.villager.profession,
+        let chunk = chunks
+            .get(&mob.pose.chunk())
+            .map(|loaded| loaded.chunk.read().unwrap().clone());
+        let offers = tables.roll(
+            mob,
             mob.villager.level,
-            mob.villager.biome,
-            crate::trading::Context {
-                registry: &self.registry,
-                enchanting: world.enchanting.as_deref(),
-                explorer: None,
+            world.treasure.as_ref(),
+            &self.registry,
+            crate::loot::LiveLootLocation {
+                dimension: world.dimension().id(),
+                chunk: chunk.as_deref(),
+                biome: mob.villager.biome,
             },
+            None,
         )?;
         self.add_trades(mob, chunks, -1, offers);
         Ok(())
@@ -170,13 +173,13 @@ impl World {
         {
             return Ok(Rejected);
         }
-        let Some(tables) = self.trading.clone() else {
+        let Some(tables) = self.active_trading() else {
             return Ok(Rejected);
         };
         let (id, next_level) = action.request();
-        let explorer = self.explorer(view.center, id, next_level)?;
+        let explorer = self.explorer(&tables, view.center, id, next_level)?;
         let treasure = self.treasure.clone();
-        let enchanting = self.enchanting.clone();
+        let dimension = self.dimension().id();
         let simulation = self.mobs.clone();
         let live = self.live.clone();
         let center = view.center;
@@ -209,21 +212,19 @@ impl World {
             let mut rng = mob.brain.rng();
             // Only the TradeSet selection and item functions consume its
             // named RNG. Callback dispatch runs after the stream lock drops.
+            let column = chunks[&key].chunk.read().unwrap().clone();
             let roll = |mob: &Mob, group: i32| {
-                treasure.trades(
-                    &tables,
-                    if wandering {
-                        crate::trading::WANDERER
-                    } else {
-                        mob.villager.profession
-                    },
+                tables.roll(
+                    mob,
                     group,
-                    mob.villager.biome,
-                    crate::trading::Context {
-                        registry: &sim.registry,
-                        enchanting: enchanting.as_deref(),
-                        explorer: explorer.as_deref(),
+                    treasure.as_ref(),
+                    &sim.registry,
+                    crate::loot::LiveLootLocation {
+                        dimension,
+                        chunk: Some(&column),
+                        biome: mob.villager.biome,
                     },
+                    explorer.as_deref(),
                 )
             };
             let outcome = match action {
@@ -234,11 +235,6 @@ impl World {
                         return claim.respond(Rejected);
                     }
                     if !mob.baby() && mob.villager.trades.offers.is_none() {
-                        // Older exports have no wandering tables. Do not
-                        // permanently save empty stock from missing data.
-                        if wandering && !tables.has_wandering_trades() {
-                            return claim.respond(Rejected);
-                        }
                         // WanderingTrader.updateTrades runs each table in
                         // buying, uncommon, common order, within one lease.
                         let groups = if wandering { 1..=3 } else { level..=level };
@@ -465,4 +461,89 @@ impl World {
             Ok(())
         })
     }
+}
+
+#[test]
+fn merchant_roll_uses_reloaded_trade_sets_holders_providers_and_sequences() -> io::Result<()> {
+    use crate::datapack::tests::write_pack;
+    use crate::loot::LiveLootLocation;
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut settings = PlaySettings::default();
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    world.configure_datapacks(registry.clone(), &mut settings)?;
+    let mut mob = Mob::new(
+        1,
+        Kind::Villager,
+        crate::auxiliary::EntityPose::default(),
+        true,
+    )?;
+    mob.villager.profession = "minecraft:farmer";
+    mob.villager.biome = "minecraft:plains";
+    let roll = |mob: &Mob| -> io::Result<Vec<Offer>> {
+        world.active_trading().unwrap().roll(
+            mob,
+            1,
+            world.treasure.as_ref(),
+            &registry,
+            LiveLootLocation {
+                dimension: world.dimension().id(),
+                chunk: None,
+                biome: "minecraft:plains",
+            },
+            None,
+        )
+    };
+    assert_eq!(roll(&mob)?.len(), 2);
+    write_pack(
+        dir.path(),
+        "trades-test",
+        None,
+        &[
+            (
+                "minecraft/trade_set/farmer/level_1.json",
+                r##"{"trades":"#test:stock","amount":"test:offer_count","allow_duplicates":true,"random_sequence":"test:merchant"}"##,
+            ),
+            (
+                "minecraft/trade_set/wandering_trader/buying.json",
+                r#"{"trades":["test:excluded","test:supply"],"amount":4,"random_sequence":"test:merchant"}"#,
+            ),
+            (
+                "test/context_int_provider/offer_count.json",
+                r#"{"type":"minecraft:uniform","min":4,"max":4}"#,
+            ),
+            (
+                "test/tags/villager_trade/stock.json",
+                r#"{"values":["test:excluded","test:supply"]}"#,
+            ),
+            (
+                "test/villager_trade/excluded.json",
+                r#"{"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:diamond"},"merchant_predicate":{"type":"minecraft:random_chance","chance":0.0}}"#,
+            ),
+            (
+                "test/villager_trade/supply.json",
+                r#"{"wants":{"id":"minecraft:emerald","count":2},"gives":{"id":"minecraft:apple"},"given_item_modifier":{"type":"minecraft:set_count","count":3}}"#,
+            ),
+        ],
+    )?;
+    world.reload_datapacks(|_| Ok(None))?;
+    let offers = roll(&mob)?;
+    assert_eq!(offers.len(), 4);
+    assert!(offers.iter().all(|offer| offer.buy.count == 2
+        && offer.sell.id == "minecraft:apple"
+        && offer.sell.count == 3));
+    assert!(
+        world
+            .sequence_names()
+            .iter()
+            .any(|name| name == "test:merchant")
+    );
+
+    mob.kind = Kind::WanderingTrader;
+    let offers = roll(&mob)?;
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].sell.id, "minecraft:apple");
+    world.save_chunks()?;
+    executor.shutdown().unwrap();
+    Ok(())
 }

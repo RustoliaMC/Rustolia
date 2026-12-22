@@ -1,5 +1,5 @@
 use super::*;
-use crate::chunk::Campfire;
+use crate::play::world::CampfireUse;
 
 impl Player {
     pub(super) fn interact_campfire(
@@ -13,28 +13,27 @@ impl Player {
         let Some(stack) = self.inventory[index].as_ref() else {
             return Ok(false);
         };
-        let cooking = Campfire::recipe(stack).is_some();
-        if !cooking && !(Campfire::douses(stack) && Campfire::lit(state)) {
-            return Ok(false);
-        }
         let Some(meta) = stack.metadata(session.registry) else {
             return Ok(false);
         };
-        if self.dead()
-            || self.has_transient_items()
-            || !session.world.use_campfire(
-                &session.view,
-                pos,
-                session.slot,
-                state.clone(),
-                stack.clone(),
-            )?
-        {
-            // A valid ingredient on a full campfire returns CONSUME. It
-            // never becomes food use or a placement in the adjacent cell.
-            self.force_held_slot(session, index)?;
-            return Ok(true);
+        if self.dead() || self.has_transient_items() {
+            return Ok(false);
         }
+        let cooking = match session.world.use_campfire(
+            &session.view,
+            pos,
+            session.slot,
+            state.clone(),
+            stack.clone(),
+        )? {
+            CampfireUse::Pass => return Ok(false),
+            CampfireUse::Consumed => {
+                self.force_held_slot(session, index)?;
+                return Ok(true);
+            }
+            CampfireUse::Cooked => true,
+            CampfireUse::Doused => false,
+        };
         let changed = if cooking {
             self.stats
                 .custom(session, "minecraft:interact_with_campfire", 1);

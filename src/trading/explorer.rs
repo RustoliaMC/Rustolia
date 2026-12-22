@@ -10,8 +10,8 @@ const RADIUS: i32 = 100;
 
 impl Definition {
     pub(super) fn map_destination(&self) -> Option<&'static str> {
-        let icon = self.offer.sell.map_icon()?;
-        let modifier = &self.modifier.as_ref()?["given_item_modifier"];
+        let icon = self.sell.map_icon()?;
+        let modifier = self.modifier.as_ref()?.to_json();
         let [map, guard] = modifier.as_array()?.as_slice() else {
             return None;
         };
@@ -38,14 +38,11 @@ impl Definition {
 }
 
 impl Trading {
-    pub(crate) fn destinations(&self, level: i32, biome: &str) -> Vec<&'static str> {
-        self.professions
-            .get("minecraft:cartographer")
-            .and_then(|levels| levels.get(level.wrapping_sub(1) as usize))
+    pub(crate) fn destinations(&self, job: &str, level: i32) -> Vec<&'static str> {
+        self.trade_set(job, level)
             .into_iter()
-            .flatten()
-            .filter(|row| row.variants.is_empty() || row.variants.iter().any(|key| key == biome))
-            .filter_map(Definition::map_destination)
+            .flat_map(|set| &set.trades)
+            .filter_map(|trade| trade.map_destination())
             .collect()
     }
 }

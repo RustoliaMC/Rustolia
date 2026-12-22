@@ -75,11 +75,12 @@ impl World {
     /// owner call, using only the pinned seed and immutable snapshots.
     pub(super) fn explorer(
         &self,
+        tables: &crate::trading::Trading,
         center: ChunkPos,
         id: i32,
         next_level: Option<i32>,
     ) -> io::Result<Option<Arc<crate::trading::Explorer>>> {
-        let Some(level @ (2 | 3 | 5)) = next_level else {
+        let Some(level) = next_level else {
             return Ok(None);
         };
         if !self.map_settings.treasure_maps
@@ -88,15 +89,14 @@ impl World {
         {
             return Ok(None);
         }
-        let (Some(tables), Some(maps), Some(generator), Some(registry)) = (
-            &self.trading,
+        let (Some(maps), Some(generator), Some(registry)) = (
             &self.maps,
             self.save.generator().filter(|g| g.has_structures()),
             &self.registry,
         ) else {
             return Ok(None);
         };
-        let (origin, biome) = {
+        let (origin, job) = {
             let groups = self.mob_snapshot(center);
             let Some(mob) = groups
                 .iter()
@@ -106,14 +106,12 @@ impl World {
                 return Ok(None);
             };
             let v = &mob.villager;
-            if v.profession != "minecraft:cartographer"
-                || !(level == v.level + 1 || level == v.level && v.trades.offers.is_none())
-            {
+            if !(level == v.level + 1 || level == v.level && v.trades.offers.is_none()) {
                 return Ok(None);
             }
-            (mob.pose.pos.map(|n| n.floor() as i32), v.biome)
+            (mob.pose.pos.map(|n| n.floor() as i32), v.profession)
         };
-        let targets = tables.destinations(level, biome);
+        let targets = tables.destinations(job, level);
         if targets.is_empty() {
             return Ok(None);
         }
@@ -127,7 +125,8 @@ impl World {
         let mut candidates = HashMap::new();
         for target in targets {
             let mut found = None;
-            let result = generator.locate_available(
+            let result = self.locate_starts(
+                generator,
                 &[target],
                 origin,
                 border,
@@ -165,6 +164,64 @@ impl World {
         })))
     }
 
+    fn structure_snapshot(&self, pos: ChunkPos) -> io::Result<Option<Arc<ChunkData>>> {
+        let loaded = self.index.lock().unwrap().get(&pos).and_then(Weak::upgrade);
+        if let Some(chunk) = loaded.or_else(|| self.dirty.pending(pos)) {
+            return Ok(Some(chunk.read().unwrap().clone()));
+        }
+        self.save
+            .read_disk_chunk(pos)
+            .map(|chunk| chunk.map(Arc::new))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Structure searches share the placement and inclusion rules"
+    )]
+    fn locate_starts(
+        &self,
+        generator: &crate::generation::Generator,
+        keys: &[&'static str],
+        origin: [i32; 3],
+        border: crate::level::BorderState,
+        optimize: bool,
+        radius: i32,
+        include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
+    ) -> io::Result<Option<(&'static str, [i32; 3])>> {
+        // Confirm each candidate once during this search. A later command
+        // can observe a newly generated or replaced column.
+        let mut checked = HashMap::new();
+        generator.locate_checked(
+            keys,
+            origin,
+            border,
+            optimize,
+            radius,
+            |pos, names| {
+                let entries = match checked.entry(pos) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let starts = self.structure_snapshot(pos)?.map(|chunk| {
+                            keys.iter()
+                                .copied()
+                                .filter(|name| {
+                                    chunk
+                                        .structure_start_boxes(name)
+                                        .is_some_and(|boxes| !boxes.is_empty())
+                                })
+                                .collect::<Vec<_>>()
+                        });
+                        entry.insert(starts)
+                    }
+                };
+                Ok(entries
+                    .as_ref()
+                    .map(|starts| names.iter().copied().find(|name| starts.contains(name))))
+            },
+            include,
+        )
+    }
+
     pub(super) fn find_structure(
         &self,
         targets: &[&'static str],
@@ -188,12 +245,14 @@ impl World {
             return Ok(None);
         }
         let search = |keys: &[&'static str], radius| {
-            generator.locate_structure(
+            self.locate_starts(
+                generator,
                 keys,
                 origin,
                 self.border_at(time),
                 self.optimize_treasure_map_locating,
                 radius,
+                |_, _, _| true,
             )
         };
         let Some(hook) = self.structures_locate_events.clone() else {
@@ -250,4 +309,69 @@ impl World {
             _ => Ok(None),
         }
     }
+}
+
+#[test]
+fn locate_structure_checks_persisted_start_before_predicting() -> io::Result<()> {
+    const ID: &str = "minecraft:buried_treasure";
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let generator =
+        crate::generation::Generator::load(registry, crate::climate::BiomePreset::Overworld, 0)?
+            .with_treasure()?;
+    let (world, executor) = World::terrain(dir.path(), &PlaySettings::default(), generator)?;
+    let generator = world.save.generator().unwrap();
+    let (origin, located) = (-30..=30)
+        .flat_map(|z| (-30..=30).map(move |x| [x * 16, 64, z * 16]))
+        .find_map(|origin| {
+            generator
+                .locate_structure(&[ID], origin, world.border_at(0), false, 0)
+                .unwrap()
+                .map(|located| (origin, located))
+        })
+        .expect("buried treasure placement");
+    assert_eq!(
+        world.find_structure_with_radius(&[ID], origin, 0, 0)?,
+        Some(located)
+    );
+    let [x, _, z] = located.1;
+    let key = ChunkPos::new(x >> 4, z >> 4);
+    let chunk = crate::storage::flat_chunk(key);
+    world.save.write(&chunk)?;
+    assert_eq!(world.find_structure_with_radius(&[ID], origin, 0, 0)?, None);
+
+    let imported = (-30..=30)
+        .flat_map(|z| (-30..=30).map(move |x| [x * 16, 64, z * 16]))
+        .find(|&origin| {
+            generator
+                .locate_structure(&[ID], origin, world.border_at(0), false, 0)
+                .unwrap()
+                .is_none()
+        })
+        .expect("chunk without a predicted buried treasure");
+    for (key, origin) in [
+        (key, origin),
+        (ChunkPos::new(imported[0] >> 4, imported[2] >> 4), imported),
+    ] {
+        let mut fields = crate::storage::flat_chunk(key).to_nbt();
+        fields.insert(
+            "structures",
+            Tag::Compound(
+                crate::nbt::snbt::compound(&format!(
+                    r#"{{starts:{{"{ID}":{{id:"{ID}",ChunkX:{},ChunkZ:{},Children:[{{BB:[I;{},60,{},{},60,{}]}}]}}}}}}"#,
+                    key.x, key.z, origin[0], origin[2], origin[0], origin[2],
+                ))
+                .map_err(io::Error::other)?,
+            ),
+        );
+        world
+            .save
+            .write(&ChunkData::from_nbt(fields).map_err(io::Error::other)?)?;
+        let (_, hit) = world
+            .find_structure_with_radius(&[ID], origin, 0, 0)?
+            .expect("persisted buried treasure");
+        assert_eq!(ChunkPos::new(hit[0] >> 4, hit[2] >> 4), key);
+    }
+    executor.shutdown().unwrap();
+    Ok(())
 }

@@ -6,11 +6,16 @@ mod modifier;
 mod read;
 mod saved;
 
+use crate::components::predicates::HolderSet;
+use crate::loot_providers::Evaluation;
+use crate::loot_tables::functions::LootItemFunction;
+use crate::loot_tables::predicates::Condition;
+use crate::loot_tables::{FloatProvider, IntProvider, LootParams};
 use crate::menu;
 use crate::nbt::{Compound, Tag};
 use crate::player_data::Item;
 use crate::protocol::invalid;
-use crate::random::RandomSource;
+use crate::random::{RandomSource, XoroshiroRandomSource};
 use crate::registry::RegistrySnapshot;
 use std::collections::HashMap;
 use std::io;
@@ -18,13 +23,14 @@ use std::sync::{Arc, Weak};
 
 pub(crate) use explorer::Explorer;
 
-pub(crate) struct Context<'a> {
-    pub registry: &'a RegistrySnapshot,
-    pub enchanting: Option<&'a crate::enchanting::Enchanting>,
-    pub explorer: Option<&'a Explorer>,
+pub(crate) trait TradeRandom {
+    fn draw<T>(
+        &self,
+        sequence: Option<&str>,
+        roll: impl FnOnce(&mut XoroshiroRandomSource) -> io::Result<T>,
+    ) -> io::Result<T>;
 }
 
-pub const VANILLA_TRADES: &str = "target/registry/villager-trades.tsv";
 pub(crate) const WANDERER: &str = "minecraft:wandering_trader";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,96 +172,219 @@ impl Trades {
 
 #[derive(Debug)]
 pub struct Trading {
-    modifiers: modifier::Modifiers,
-    professions: HashMap<String, [Vec<Definition>; 5]>,
+    sets: HashMap<String, TradeSet>,
+    loot: Arc<crate::loot::LootTables>,
+}
+
+#[derive(Debug)]
+struct TradeSet {
+    trades: Vec<Arc<Definition>>,
+    amount: IntProvider,
+    allow_duplicates: bool,
+    sequence: Option<String>,
+}
+
+#[derive(Debug)]
+struct Payment {
+    item: Item,
+    count: IntProvider,
+    limit: u8,
+}
+
+impl Payment {
+    fn roll(
+        &self,
+        extra: i32,
+        evaluation: &mut Evaluation<'_, XoroshiroRandomSource, LootParams<'_>>,
+    ) -> io::Result<Option<Item>> {
+        let count = self
+            .count
+            .get(evaluation)
+            .map_err(io::Error::other)?
+            .wrapping_add(extra)
+            .clamp(0, i32::from(self.limit));
+        let mut item = self.item.clone();
+        item.count = count as u8;
+        Ok((count > 0).then_some(item))
+    }
 }
 
 #[derive(Debug)]
 struct Definition {
-    offer: Offer,
-    variants: Vec<String>,
-    base_count: u8,
-    modifier: Option<serde_json::Value>,
+    buy: Payment,
+    buy_b: Option<Payment>,
+    sell: Item,
+    max_uses: IntProvider,
+    xp: IntProvider,
+    multiplier: FloatProvider,
+    predicate: Option<Condition>,
+    modifier: Option<LootItemFunction>,
+    double: Option<HolderSet>,
+}
+
+impl Definition {
+    fn offer(
+        &self,
+        registry: &RegistrySnapshot,
+        sell: Item,
+        extra: i32,
+        evaluation: &mut Evaluation<'_, XoroshiroRandomSource, LootParams<'_>>,
+    ) -> io::Result<Option<Offer>> {
+        let Some(buy) = self.buy.roll(extra, evaluation)? else {
+            return Ok(None);
+        };
+        let buy_b = if let Some(cost) = &self.buy_b {
+            let Some(stack) = cost.roll(0, evaluation)? else {
+                return Ok(None);
+            };
+            Some(stack)
+        } else {
+            None
+        };
+        let offer = Offer {
+            buy,
+            buy_b,
+            sell,
+            uses: 0,
+            max_uses: self
+                .max_uses
+                .get(evaluation)
+                .map_err(io::Error::other)?
+                .max(1),
+            xp: self.xp.get(evaluation).map_err(io::Error::other)?.max(0),
+            multiplier: self
+                .multiplier
+                .get(evaluation)
+                .map_err(io::Error::other)?
+                .max(0.),
+            demand: 0,
+            special: 0,
+            reward_exp: true,
+            ignore_discounts: false,
+        };
+        offer.validate(registry)?;
+        Ok(Some(offer))
+    }
+}
+
+enum RolledTrade {
+    ExplorationMap(&'static str),
+    Offer(Offer),
 }
 
 impl Trading {
-    pub(crate) fn has_wandering_trades(&self) -> bool {
-        self.professions.contains_key(WANDERER)
+    fn trade_set(&self, job: &str, level: i32) -> Option<&TradeSet> {
+        let id = if job == WANDERER {
+            match level {
+                1 => "minecraft:wandering_trader/buying",
+                2 => "minecraft:wandering_trader/uncommon",
+                3 => "minecraft:wandering_trader/common",
+                _ => return None,
+            }
+            .to_owned()
+        } else {
+            format!("{job}/level_{level}")
+        };
+        self.sets.get(&id)
     }
 
-    /// AbstractVillager.addOffersFromItemListingsWithoutDuplicates removes
-    /// the rolled index, keeping the remaining holder order. Merchant
-    /// predicates run after selection. Unavailable result functions do not
-    /// yield an unmodified fallback item.
     pub(crate) fn roll(
         &self,
-        profession: &str,
+        mob: &crate::mobs::Mob,
         level: i32,
-        biome: &str,
-        random: &std::sync::Mutex<impl RandomSource>,
-        context: Context<'_>,
+        random: &impl TradeRandom,
+        registry: &RegistrySnapshot,
+        location: crate::loot::LiveLootLocation<'_>,
+        explorer: Option<&Explorer>,
     ) -> io::Result<Vec<Offer>> {
-        let Context {
-            registry,
-            enchanting,
-            explorer,
-        } = context;
-        let Some(definitions) = self
-            .professions
-            .get(profession)
-            .and_then(|sets| sets.get(level.wrapping_sub(1) as usize))
-        else {
+        let job = if mob.kind == crate::mobs::Kind::WanderingTrader {
+            WANDERER
+        } else {
+            mob.villager.profession
+        };
+        let Some(set) = self.trade_set(job, level) else {
             return Ok(Vec::new());
         };
-        let count = match (profession, level) {
-            ("minecraft:librarian", 5) => 3,
-            (WANDERER, 3) => 5, // TradeSets.WANDERING_TRADER_COMMON
-            _ => 2,
-        };
-        let mut left = definitions.iter().collect::<Vec<_>>();
-        let mut selected = Vec::with_capacity(count);
+        self.loot
+            .with_merchant_params(registry, mob, location, |params| {
+                self.roll_set(set, random, registry, params, explorer)
+            })
+    }
+
+    fn roll_set(
+        &self,
+        set: &TradeSet,
+        random: &impl TradeRandom,
+        registry: &RegistrySnapshot,
+        params: &LootParams<'_>,
+        explorer: Option<&Explorer>,
+    ) -> io::Result<Vec<Offer>> {
+        let sequence = set.sequence.as_deref();
+        let providers = &params.registry.providers;
+        let count = random
+            .draw(sequence, |rng| {
+                set.amount
+                    .get(&mut Evaluation::new(rng, params, providers))
+                    .map_err(io::Error::other)
+            })?
+            .max(0) as usize;
+        let mut left = set.trades.iter().collect::<Vec<_>>();
+        let mut selected = Vec::new();
         while selected.len() < count && !left.is_empty() {
-            // As in RandomSequences.DirtyMarkingRandomSource, serialize a
-            // draw, releasing the stream before invoking a locate callback.
-            let index = random.lock().unwrap().next_bounded(left.len() as i32) as usize;
-            let recipe = left.remove(index);
-            if !recipe.variants.is_empty() && !recipe.variants.iter().any(|id| id == biome) {
-                continue;
-            }
-            let mut offer = recipe.offer.clone();
-            if let Some(data) = &recipe.modifier {
-                let extra = if let Some(target) = recipe.map_destination() {
-                    let Some(maps) = explorer else {
-                        continue;
-                    };
-                    if !maps.apply(target, &mut offer.sell)? {
-                        continue;
-                    }
-                    0
-                } else {
-                    let Some(extra) = self.modifiers.apply(
-                        &mut *random.lock().unwrap(),
-                        registry,
-                        enchanting,
-                        data,
-                        &mut offer.sell,
-                    )?
-                    else {
-                        continue;
-                    };
-                    extra
-                };
-                let max = menu::metadata(registry, &offer.buy)?.max_stack_size;
-                let amount = i32::from(recipe.base_count)
-                    .wrapping_add(extra)
-                    .clamp(0, i32::from(max));
-                if amount == 0 {
-                    continue;
+            let (index, result) = random.draw(sequence, |rng| {
+                let index = rng.next_bounded(left.len() as i32) as usize;
+                let trade = left[index];
+                let mut evaluation = Evaluation::new(rng, params, providers);
+                if trade
+                    .predicate
+                    .as_ref()
+                    .is_some_and(|condition| !condition.matches(&mut evaluation))
+                {
+                    return Ok((index, None));
                 }
-                offer.buy.count = amount as u8;
-                offer.validate(registry)?;
+                if let Some(target) = trade.map_destination() {
+                    return Ok((index, Some(RolledTrade::ExplorationMap(target))));
+                }
+                let offer = trade
+                    .result(registry, params, rng)?
+                    .map(|(sell, extra)| {
+                        trade.offer(
+                            registry,
+                            sell,
+                            extra,
+                            &mut Evaluation::new(rng, params, providers),
+                        )
+                    })
+                    .transpose()?
+                    .flatten();
+                Ok((index, offer.map(RolledTrade::Offer)))
+            })?;
+            let offer = match result {
+                Some(RolledTrade::ExplorationMap(target)) => {
+                    let trade = left[index];
+                    let mut sell = trade.sell.clone();
+                    if let Some(maps) = explorer
+                        && maps.apply(target, &mut sell)?
+                    {
+                        random.draw(sequence, |rng| {
+                            trade.offer(
+                                registry,
+                                sell,
+                                0,
+                                &mut Evaluation::new(rng, params, providers),
+                            )
+                        })?
+                    } else {
+                        None
+                    }
+                }
+                Some(RolledTrade::Offer(offer)) => Some(offer),
+                None => None,
+            };
+            if !set.allow_duplicates || offer.is_none() {
+                left.remove(index);
             }
-            selected.push(offer);
+            selected.extend(offer);
         }
         Ok(selected)
     }

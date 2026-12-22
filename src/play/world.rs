@@ -37,6 +37,7 @@ pub(in crate::play) use circuit::PistonSweep;
 pub(super) use circuit::SwitchUse;
 mod archaeology;
 mod campfire;
+pub(in crate::play) use campfire::CampfireUse;
 mod composter;
 mod cooking;
 mod copied_storage;
@@ -318,6 +319,8 @@ impl<T> ActivePackTable<T> {
 struct PackTables {
     crafting: Option<Arc<crate::crafting::RecipeBook>>,
     cooking: Option<Arc<crate::furnace::Furnaces>>,
+    campfire: Arc<HashMap<String, crate::furnace::Recipe>>,
+    trading: Option<Arc<crate::trading::Trading>>,
     smithing: Option<Arc<crate::smithing::Smithing>>,
     stonecutting: Option<Arc<crate::stonecutter::Stonecutters>>,
     loot: Option<Arc<crate::loot::LootTables>>,
@@ -330,39 +333,49 @@ impl PackTables {
         overlay: &DataPackOverlay,
         registry: &RegistrySnapshot,
         custom: bool,
-    ) -> Self {
-        if !custom {
-            return Self {
-                crafting: base.crafting.clone(),
-                cooking: base.cooking.clone(),
-                smithing: base.smithing.clone(),
-                stonecutting: base.stonecutting.clone(),
-                loot: Some(Arc::new(
-                    base.loot
-                        .as_deref()
-                        .unwrap_or(&crate::loot::LootTables::default())
-                        .with_datapack_cooking(overlay, registry, base.cooking.clone()),
-                )),
-                advancements: base.advancements.clone(),
-            };
-        }
+    ) -> io::Result<Self> {
         let cooking = base
             .cooking
             .as_ref()
             .map(|table| Arc::new(table.with_datapacks(overlay, registry)));
+        let campfire = cooking.as_ref().map_or_else(
+            || {
+                Arc::new(crate::furnace::Furnaces::campfire_recipes(
+                    overlay, registry,
+                ))
+            },
+            |table| table.campfire_table(),
+        );
         let loot = Arc::new(
             base.loot
                 .as_deref()
                 .unwrap_or(&crate::loot::LootTables::default())
                 .with_datapack_cooking(overlay, registry, cooking.clone()),
         );
+        let trading = Some(Arc::new(crate::trading::Trading::with_datapacks(
+            overlay,
+            registry,
+            loot.clone(),
+        )?));
+        if !custom {
+            return Ok(Self {
+                campfire,
+                trading,
+                crafting: base.crafting.clone(),
+                cooking,
+                smithing: base.smithing.clone(),
+                stonecutting: base.stonecutting.clone(),
+                loot: Some(loot),
+                advancements: base.advancements.clone(),
+            });
+        }
         let advancements = Arc::new(
             base.advancements
                 .as_deref()
                 .unwrap_or(&crate::advancements::Advancements::default())
                 .with_datapacks(overlay, registry),
         );
-        Self {
+        Ok(Self {
             crafting: Some(Arc::new(
                 base.crafting
                     .as_deref()
@@ -370,6 +383,8 @@ impl PackTables {
                     .with_datapacks(overlay, registry),
             )),
             cooking,
+            campfire,
+            trading,
             smithing: base
                 .smithing
                 .as_ref()
@@ -380,7 +395,7 @@ impl PackTables {
                 .map(|table| Arc::new(table.with_datapacks(overlay, registry))),
             loot: Some(loot),
             advancements: Some(advancements),
-        }
+        })
     }
 }
 
@@ -420,14 +435,14 @@ impl PackRuntime {
         overlay: &DataPackOverlay,
         registry: &RegistrySnapshot,
         custom: bool,
-    ) -> PackTables {
-        let mut tables = PackTables::build(&self.tables, overlay, registry, custom);
+    ) -> io::Result<PackTables> {
+        let mut tables = PackTables::build(&self.tables, overlay, registry, custom)?;
         if !self.disabled_advancements.is_empty()
             && let Some(advancements) = &mut tables.advancements
         {
             Arc::make_mut(advancements).disable(&self.disabled_advancements);
         }
-        tables
+        Ok(tables)
     }
 
     fn configuration(
@@ -1055,7 +1070,11 @@ impl WorldAccess {
                 Some("false") => false,
                 _ => return Err(Unavailable),
             };
-            (randomize, Some(args.next().ok_or(Unavailable)?), args.next().ok_or(Unavailable)?)
+            (
+                randomize,
+                Some(args.next().ok_or(Unavailable)?),
+                args.next().ok_or(Unavailable)?,
+            )
         } else {
             (false, None, entity_id)
         };
@@ -2921,7 +2940,7 @@ impl World {
                 mobs,
                 cooking,
                 brewing,
-                dirty,
+                dirty: dirty.clone(),
                 autosave_running: AtomicBool::new(false),
                 sign_seams,
                 next_tick_order: Default::default(),
@@ -3015,7 +3034,7 @@ impl World {
                 reload: Arc::default(),
                 distances: None,
                 spawn_limits: None,
-                save: dirty::Terrain::new(save, ground),
+                save: dirty::Terrain::new(save, ground, dirty),
                 live,
                 files: Default::default(),
                 barrel_rows: 3,
@@ -3116,6 +3135,16 @@ impl World {
         ActivePackTable(Arc::new(move || {
             select(&packs.upgrade()?.read().unwrap().tables)
         }))
+    }
+
+    fn active_trading(&self) -> Option<Arc<crate::trading::Trading>> {
+        self.current_datapacks()
+            .read()
+            .unwrap()
+            .tables
+            .trading
+            .clone()
+            .or_else(|| self.trading.clone())
     }
 
     pub(super) fn active_advancements(&self) -> Option<Arc<crate::advancements::Advancements>> {
@@ -3224,6 +3253,7 @@ impl World {
                 stonecutting: settings.stonecutters.clone(),
                 loot: settings.loot.clone(),
                 advancements: settings.advancements.clone(),
+                ..PackTables::default()
             },
             disabled_advancements: settings.statistics.disabled_advancements.clone(),
             base,
@@ -3235,7 +3265,7 @@ impl World {
             runtime.configuration(packs.selection.enabled.len() > 1, &packs.overlay)?;
         let registry = configuration.registry.clone();
         packs.tables =
-            runtime.gameplay(&packs.overlay, &registry, packs.selection.enabled.len() > 1);
+            runtime.gameplay(&packs.overlay, &registry, packs.selection.enabled.len() > 1)?;
         settings.recipes = packs.tables.crafting.clone().map(|mut book| {
             Arc::make_mut(&mut book)
                 .attach_datapacks(self.live_pack_table(|tables| tables.crafting.clone()));
@@ -3251,25 +3281,6 @@ impl World {
                 .attach_datapacks(self.live_pack_table(|tables| tables.loot.clone()));
             table
         });
-        let live_cooking = self.live_pack_table(|tables| tables.cooking.clone());
-        let campfire_events = settings.campfire_events.take();
-        settings.campfire_events = Some(Arc::new(move |mut event| {
-            if let Some(tables) = live_cooking.get()
-                && let Some(recipe) = tables.campfire_recipe(&event.source)
-            {
-                event.result = recipe.output;
-                if event.start {
-                    event.ticks = recipe.ticks;
-                }
-            }
-            match &campfire_events {
-                Some(handler) => handler(event),
-                None => Some(CampfireReply {
-                    ticks: event.ticks,
-                    result: Some(event.result),
-                }),
-            }
-        }));
         settings.smithing = packs.tables.smithing.clone();
         settings.stonecutters = packs.tables.stonecutting.clone();
         settings.advancements = packs.tables.advancements.clone();
@@ -3326,7 +3337,7 @@ impl World {
             &load.overlay,
             &configuration.registry,
             load.enabled.len() > 1,
-        );
+        )?;
         let mut packs = DataPacks::new(load, disabled, Some(configuration));
         packs.tables = tables;
         let summary = packs.summary.clone();
@@ -5837,7 +5848,10 @@ impl World {
             let mut records = vec![&value];
             records.extend(signs.extra());
             records.extend(partner.as_ref().and_then(Partner::extra));
-            let receipt = self.save.stage_edit(&records)?;
+            let receipt = match self.save.stage_edit(&records) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok((None, None)),
+                result => result?,
+            };
             let state = block.unwrap();
             let seams = self.sign_seams.clone();
             seams.configure(self, &signs);

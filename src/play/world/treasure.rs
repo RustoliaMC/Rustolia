@@ -192,20 +192,6 @@ impl Treasure {
         )
     }
 
-    pub(super) fn trades(
-        &self,
-        tables: &crate::trading::Trading,
-        job: &'static str,
-        level: i32,
-        biome: &str,
-        context: crate::trading::Context<'_>,
-    ) -> io::Result<Vec<crate::trading::Offer>> {
-        let Some(random) = self.0.trades(job, level)? else {
-            return Ok(Vec::new());
-        };
-        tables.roll(job, level, biome, random, context)
-    }
-
     pub(super) fn roll(
         &self,
         roll: ChestRoll,
@@ -297,6 +283,19 @@ impl Treasure {
 
 /// The published revision and the table consumed by this opener. A
 /// competing player can receive the same contents without generating loot.
+impl crate::trading::TradeRandom for Treasure {
+    fn draw<T>(
+        &self,
+        sequence: Option<&str>,
+        roll: impl FnOnce(&mut crate::random::XoroshiroRandomSource) -> io::Result<T>,
+    ) -> io::Result<T> {
+        match sequence {
+            Some(id) => self.0.by_key(id, roll),
+            None => roll(&mut self.0.anonymous.lock().unwrap()),
+        }
+    }
+}
+
 pub(in crate::play) struct OpenedChest {
     pub snapshot: Arc<ChunkData>,
     pub generated: Option<ChestTable>,

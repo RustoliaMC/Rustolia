@@ -462,13 +462,7 @@ fn publish(
 ) {
     // No fallible steps beyond here. The same exclusive owner
     // still holds all loaded endpoints. Never wait for file I/O.
-    for (target, data) in staged {
-        let loaded = chunks.get_mut(&target).unwrap();
-        *loaded.chunk.write().unwrap() = Arc::new(data);
-        loaded.stands.current = false;
-        loaded.furnaces = None;
-        dirty.mark(target, loaded);
-    }
+    dirty.publish_hopper(chunks, staged);
     // A push and a pull may share one chunk. Broadcast each
     // revision after both neighboring inventories and the hopper are live.
     for change in changes {
@@ -638,6 +632,111 @@ fn pickup_receipts_follow_the_durable_hopper_across_interrupted_saves() -> io::R
             world.save_ground_and_chunks(PearlSave::All)?;
             executor.shutdown().unwrap();
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn cross_region_hopper_transfer_survives_failed_checkpoint_and_retry() -> io::Result<()> {
+    use crate::player_data::Item;
+    use std::fs;
+
+    for incremental in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        world.install_ground(
+            dir.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        let source = [512, 64, 0];
+        let destination = [511, 64, 0];
+        assert_ne!(stripe(chunk(source)), stripe(chunk(destination)));
+        for (pos @ [x, y, z], facing, count) in [(source, "west", 1), (destination, "down", 0)] {
+            let mut data = crate::storage::flat_chunk(chunk(pos));
+            data.set_block(
+                x,
+                y,
+                z,
+                BlockState::new(HOPPER)
+                    .with_property("facing", facing)
+                    .with_property("enabled", "true"),
+            )
+            .map_err(io::Error::other)?;
+            let mut hopper = Hopper::default();
+            if count > 0 {
+                hopper.slots[0] = Some(Item::new("stone", count)?);
+            }
+            data.set_hopper(x, y, z, &hopper, &registry)?;
+            world.save.write(&data)?;
+        }
+
+        let (view, _) = world.watch(chunk(source))?;
+        let control = world.live.control(chunk(source)).unwrap();
+        control.post(crate::tick::Action::Pause).unwrap();
+        world.call(chunk(source), |_| ())?;
+        world.call(chunk(source), |_| ())?;
+        assert!(control.is_frozen());
+        let dirty = world.dirty.clone();
+        let ground = world.ground.clone();
+        world.call(chunk(source), move |chunks| -> io::Result<()> {
+            let ground = ground.get().unwrap();
+            Context {
+                registry: &ground.registry,
+                barrel_rows: 3,
+                furnaces: None,
+                brewing: None,
+                events: None,
+                pickup_events: None,
+            }
+            .step(chunks, ground, &dirty, source, &HashSet::new())?;
+            Ok(())
+        })??;
+        assert!(world.dirty.pending(chunk(source)).is_some());
+        assert!(world.dirty.pending(chunk(destination)).is_some());
+
+        let source_file = dir
+            .path()
+            .join(crate::storage::RegionPos::from(chunk(source)).name());
+        let destination_file = dir
+            .path()
+            .join(crate::storage::RegionPos::from(chunk(destination)).name());
+        let source_bytes = fs::read(&source_file)?;
+        let destination_bytes = fs::read(&destination_file)?;
+        let backup = dir.path().join("source-backup");
+        fs::rename(&source_file, &backup)?;
+        fs::create_dir(&source_file)?;
+        let checkpoint = || {
+            if incremental {
+                world.save_chunks_incremental()
+            } else {
+                world.save_chunks()
+            }
+        };
+        assert!(checkpoint().is_err());
+        assert_eq!(fs::read(&destination_file)?, destination_bytes);
+        assert_eq!(fs::read(&backup)?, source_bytes);
+        assert!(world.dirty.pending(chunk(source)).is_some());
+        assert!(world.dirty.pending(chunk(destination)).is_some());
+        fs::remove_dir(&source_file)?;
+        fs::rename(&backup, &source_file)?;
+        checkpoint()?;
+
+        for (pos @ [x, y, z], expected) in [(source, None), (destination, Some(1))] {
+            let data = world.save.read_disk_chunk(chunk(pos))?.unwrap();
+            assert_eq!(
+                data.hopper(x, y, z, &registry)?.slots[0]
+                    .as_ref()
+                    .map(|i| i.count),
+                expected
+            );
+        }
+        assert!(world.dirty.pending(chunk(source)).is_none());
+        assert!(world.dirty.pending(chunk(destination)).is_none());
+        drop(view);
+        executor.shutdown().unwrap();
     }
     Ok(())
 }

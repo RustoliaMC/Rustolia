@@ -13,9 +13,11 @@ impl StructurePlan<'_> {
         origin: [i32; 3],
         huts: bool,
         rings: std::ops::RangeInclusive<i32>,
+        mut saved: impl FnMut(ChunkPos, &[&'static str]) -> io::Result<Option<Option<&'static str>>>,
+        mut predicted: impl FnMut(&'static str, ChunkPos) -> bool,
         mut include: impl FnMut(&'static str, ChunkPos, i32) -> bool,
     ) -> io::Result<Option<(&'static str, [i32; 3])>> {
-        let mut scans: Vec<(&StructureSet, i32, &'static str)> = Vec::new();
+        let mut scans: Vec<(&StructureSet, i32, Option<&'static str>)> = Vec::new();
         for &id in targets {
             let supported = match id {
                 "minecraft:buried_treasure" => true,
@@ -41,9 +43,6 @@ impl StructurePlan<'_> {
                 "minecraft:bastion_remnant" => self.bastions.is_some(),
                 _ => false,
             };
-            if !supported {
-                continue;
-            }
             let Some(set) = self
                 .sets()
                 .iter()
@@ -56,8 +55,15 @@ impl StructurePlan<'_> {
             };
             // Both shipwreck variants and both ocean ruin variants share
             // their respective set. Their start check chooses the variant.
-            if !scans.iter().any(|&(other, _, _)| other.name == set.name) {
-                scans.push((set, spread.spacing, id));
+            if let Some((_, _, prediction)) = scans
+                .iter_mut()
+                .find(|(other, _, _)| other.name == set.name)
+            {
+                if supported && prediction.is_none() {
+                    *prediction = Some(id);
+                }
+            } else {
+                scans.push((set, spread.spacing, supported.then_some(id)));
             }
         }
 
@@ -67,6 +73,11 @@ impl StructurePlan<'_> {
             let mut nearest = None;
             let mut best = f64::INFINITY;
             for &(set, spacing, id) in &scans {
+                let names: Vec<_> = targets
+                    .iter()
+                    .copied()
+                    .filter(|id| set.entries.iter().any(|entry| entry.name == *id))
+                    .collect();
                 'scan: for dx in -radius..=radius {
                     let step = if dx.abs() == radius {
                         1
@@ -86,7 +97,16 @@ impl StructurePlan<'_> {
                         {
                             continue;
                         }
-                        let Some(actual) = self.located_start(terrain, id, chunk)? else {
+                        let actual = match saved(chunk, &names)? {
+                            Some(start) => start,
+                            None => match id {
+                                Some(id) => self
+                                    .located_start(terrain, id, chunk)?
+                                    .filter(|name| predicted(name, chunk)),
+                                None => None,
+                            },
+                        };
+                        let Some(actual) = actual else {
                             continue;
                         };
                         if !targets.contains(&actual) || !include(actual, chunk, radius) {

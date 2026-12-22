@@ -57,16 +57,6 @@ impl Mix {
     }
 }
 
-/// SetRandomDyesFunction uses the same texture colors and brightness
-/// correction as DyeRecipe. Repeated colors contribute repeatedly.
-pub(crate) fn mixed_dyes(colors: impl IntoIterator<Item = &'static str>) -> Option<i32> {
-    let mut mix = Mix::default();
-    for color in colors {
-        mix.add(texture_color(&format!("minecraft:{color}_dye"))?);
-    }
-    (mix.count > 0).then(|| mix.rgb())
-}
-
 pub(super) fn assemble(
     input: &Input<'_>,
     target: &Ingredient,

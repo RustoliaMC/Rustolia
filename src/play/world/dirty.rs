@@ -2,7 +2,7 @@
 //! Never snapshot a scheduled tick between dequeue and its effects, or part
 //! of an owner's multi-chunk edit. Owners never wait for another owner or I/O.
 use super::*;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::thread::{self, ThreadId, current};
 
 mod region;
@@ -13,6 +13,7 @@ mod region;
 pub(super) struct Terrain {
     store: Save,
     ground: Arc<OnceLock<ground::Ground>>,
+    dirty: Arc<Dirty>,
 }
 
 impl std::ops::Deref for Terrain {
@@ -23,8 +24,16 @@ impl std::ops::Deref for Terrain {
 }
 
 impl Terrain {
-    pub(super) fn new(store: Save, ground: Arc<OnceLock<ground::Ground>>) -> Self {
-        Self { store, ground }
+    pub(super) fn new(
+        store: Save,
+        ground: Arc<OnceLock<ground::Ground>>,
+        dirty: Arc<Dirty>,
+    ) -> Self {
+        Self {
+            store,
+            ground,
+            dirty,
+        }
     }
 
     fn prepare(&self, chunks: &[&ChunkData]) -> io::Result<()> {
@@ -34,26 +43,54 @@ impl Terrain {
         Ok(())
     }
 
+    fn check_transaction_members(&self, chunks: &[&ChunkData]) -> io::Result<()> {
+        let pending = self.dirty.pending.lock().unwrap();
+        if chunks
+            .iter()
+            .filter_map(|chunk| pending.groups.get(&chunk.pos()))
+            .any(|group| {
+                group
+                    .iter()
+                    .any(|pos| !chunks.iter().any(|chunk| chunk.pos() == *pos))
+            })
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "chunk has a pending hopper transfer",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn stage(
         &self,
         chunks: &[&ChunkData],
         menu: &[ChunkPos],
     ) -> io::Result<Option<save::Receipt>> {
+        if let Err(error) = self.check_transaction_members(chunks) {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                return Ok(None);
+            }
+            return Err(error);
+        }
         self.prepare(chunks)?;
         self.store.stage(chunks, menu)
     }
 
     pub(super) fn stage_edit(&self, chunks: &[&ChunkData]) -> io::Result<save::Receipt> {
+        self.check_transaction_members(chunks)?;
         self.prepare(chunks)?;
         self.store.stage_edit(chunks)
     }
 
     pub(super) fn write_group(&self, chunks: &[&ChunkData]) -> io::Result<()> {
+        self.check_transaction_members(chunks)?;
         self.prepare(chunks)?;
         self.store.write_group(chunks)
     }
 
     pub(super) fn write(&self, chunk: &ChunkData) -> io::Result<()> {
+        self.check_transaction_members(&[chunk])?;
         self.prepare(&[chunk])?;
         self.store.write(chunk)
     }
@@ -75,6 +112,7 @@ struct Capture {
 #[derive(Default)]
 struct Pending {
     chunks: HashMap<ChunkPos, Published>,
+    groups: HashMap<ChunkPos, Arc<HashSet<ChunkPos>>>,
     // Suppressing a normal unload write must not discard the only
     // inventory credit for a ground debit that is still pending.
     pickups: HashSet<ChunkPos>,
@@ -102,6 +140,7 @@ pub(super) fn discard(pos: ChunkPos, unloading: &Published) {
     if let Some(pending) = pending {
         let mut state = pending.lock().unwrap();
         if !state.pickups.contains(&pos)
+            && !state.groups.contains_key(&pos)
             && state
                 .chunks
                 .get(&pos)
@@ -157,6 +196,36 @@ impl Dirty {
 
     pub(super) fn mark(&self, pos: ChunkPos, loaded: &Loaded) {
         self.pending.lock().unwrap().mark(pos, &loaded.chunk);
+    }
+
+    pub(super) fn publish_hopper(
+        &self,
+        chunks: &mut Chunks,
+        staged: BTreeMap<ChunkPos, ChunkData>,
+    ) {
+        let mut pending = self.pending.lock().unwrap();
+        // Overlapping unsaved transfers share the same inventory snapshot.
+        // Merge their membership before exposing any of the replacements.
+        if staged.len() > 1 {
+            let mut group = HashSet::new();
+            for &pos in staged.keys() {
+                group.insert(pos);
+                if let Some(previous) = pending.groups.get(&pos) {
+                    group.extend(previous.iter().copied());
+                }
+            }
+            let group = Arc::new(group);
+            for &pos in group.iter() {
+                pending.groups.insert(pos, group.clone());
+            }
+        }
+        for (pos, data) in staged {
+            let loaded = chunks.get_mut(&pos).unwrap();
+            *loaded.chunk.write().unwrap() = Arc::new(data);
+            loaded.stands.current = false;
+            loaded.furnaces = None;
+            pending.mark(pos, &loaded.chunk);
+        }
     }
 
     pub(super) fn stream_light_backpressured(&self) -> bool {
@@ -219,6 +288,15 @@ impl Dirty {
     fn capture(&self, selected: Option<Arc<HashSet<ChunkPos>>>) -> io::Result<Snapshots> {
         let (send, recv) = mpsc::channel();
         let mut state = self.pending.lock().unwrap();
+        let selected = selected.map(|mut positions| {
+            let neighbors: Vec<_> = positions
+                .iter()
+                .filter_map(|pos| state.groups.get(pos))
+                .flat_map(|group| group.iter().copied())
+                .collect();
+            Arc::make_mut(&mut positions).extend(neighbors);
+            positions
+        });
         let mut snapshots: Snapshots = match &selected {
             Some(positions) => positions
                 .iter()
@@ -363,7 +441,7 @@ impl World {
             // Once reserved, discard anything a newer publication replaced.
             let selected = std::mem::take(batch).into_iter().collect();
             let snapshots = self.dirty.capture(Some(Arc::new(selected)))?;
-            self.write_current_chunk_batch(i, snapshots.into_values().collect(), written)?;
+            self.write_current_chunk_batch(snapshots.into_values().collect(), written)?;
             if remaining == 0 {
                 break;
             }
@@ -378,17 +456,25 @@ impl World {
         // Finish a single world-wide capture before issuing any writes.
         // Recheck each snapshot under its stripe so a player commit that
         // overtook the capture cannot be overwritten by it.
+        let mut snapshots = self.dirty.capture(None)?;
         let mut batches: [Vec<_>; 32] = std::array::from_fn(|_| Vec::new());
-        for snapshot in self.dirty.capture(None)?.into_values() {
+        let mut transactions = Vec::new();
+        {
+            let pending = self.dirty.pending.lock().unwrap();
+            for (&pos, group) in &pending.groups {
+                if let Some(snapshot) = snapshots.remove(&pos) {
+                    let mut batch = vec![snapshot];
+                    batch.extend(group.iter().filter_map(|pos| snapshots.remove(pos)));
+                    transactions.push(batch);
+                }
+            }
+        }
+        for snapshot in snapshots.into_values() {
             batches[stripe(snapshot.pos())].push(snapshot);
         }
         let mut complete = true;
-        for (i, batch) in batches
-            .into_iter()
-            .enumerate()
-            .filter(|(_, b)| !b.is_empty())
-        {
-            complete &= self.write_current_chunk_batch(i, batch, written)?;
+        for batch in transactions.into_iter().chain(batches) {
+            complete &= self.write_current_chunk_batch(batch, written)?;
         }
         if !complete {
             // An explicit checkpoint must also drain the work that lost
@@ -401,21 +487,85 @@ impl World {
 
     fn write_current_chunk_batch(
         &self,
-        stripe: usize,
         mut batch: Vec<Arc<ChunkData>>,
         written: &mut usize,
     ) -> io::Result<bool> {
         if batch.is_empty() {
             return Ok(true);
         }
-        let _guard = self.files[stripe].lock().unwrap();
+        let mut stripes: Vec<_> = batch
+            .iter()
+            .map(|snapshot| stripe(snapshot.pos()))
+            .collect();
+        stripes.sort_unstable();
+        stripes.dedup();
+        let _guards: Vec<_> = stripes
+            .into_iter()
+            .map(|i| self.files[i].lock().unwrap())
+            .collect();
+        self.write_checked_chunk_batch(&mut batch, written)
+    }
+
+    fn write_checked_chunk_batch(
+        &self,
+        batch: &mut Vec<Arc<ChunkData>>,
+        written: &mut usize,
+    ) -> io::Result<bool> {
         let captured = batch.len();
-        {
+        let groups = {
             let pending = self.dirty.pending.lock().unwrap();
-            batch.retain(|snapshot| pending.contains_snapshot(snapshot));
-        }
+            let current: HashSet<_> = batch
+                .iter()
+                .filter(|snapshot| pending.contains_snapshot(snapshot))
+                .map(|snapshot| snapshot.pos())
+                .collect();
+            batch.retain(|snapshot| {
+                let pos = snapshot.pos();
+                current.contains(&pos)
+                    && pending
+                        .groups
+                        .get(&pos)
+                        .is_none_or(|group| group.is_subset(&current))
+            });
+            batch
+                .iter()
+                .filter_map(|snapshot| {
+                    let pos = snapshot.pos();
+                    Some((pos, pending.groups.get(&pos)?.clone()))
+                })
+                .collect::<HashMap<_, _>>()
+        };
         let complete = captured == batch.len();
-        self.write_chunk_batch(batch, written)?;
+        if batch.is_empty() {
+            return Ok(complete);
+        }
+        let refs: Vec<_> = batch.iter().map(Arc::as_ref).collect();
+        self.save.prepare(&refs)?;
+        self.save.store.write_group(&refs)?;
+        *written += batch.len();
+        let mut pending = self.dirty.pending.lock().unwrap();
+        // A transfer published during I/O can join this group to other
+        // chunks. Keep every member dirty until that newer group commits.
+        let clean: HashSet<_> = batch
+            .iter()
+            .filter(|snapshot| {
+                let pos = snapshot.pos();
+                pending.contains_snapshot(snapshot)
+                    && match (groups.get(&pos), pending.groups.get(&pos)) {
+                        (Some(saved), Some(current)) => Arc::ptr_eq(saved, current),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            })
+            .map(|snapshot| snapshot.pos())
+            .collect();
+        for pos in clean.iter().copied() {
+            if groups.get(&pos).is_none_or(|group| group.is_subset(&clean)) {
+                pending.chunks.remove(&pos);
+                pending.pickups.remove(&pos);
+                pending.groups.remove(&pos);
+            }
+        }
         Ok(complete)
     }
 
@@ -446,33 +596,11 @@ impl World {
             if expanded {
                 continue;
             }
-            let mut snapshots = snapshots.into_values().collect::<Vec<_>>();
-            snapshots.sort_unstable_by_key(|s| stripe(s.pos()));
-            let mut iter = snapshots.into_iter().peekable();
-            for (i, _guard) in guards {
-                let mut batch = Vec::new();
-                while let Some(snapshot) = iter.next_if(|s| stripe(s.pos()) == i) {
-                    batch.push(snapshot);
-                }
-                self.write_chunk_batch(batch, written)?;
-            }
-            break;
-        }
-        Ok(())
-    }
-
-    fn write_chunk_batch(&self, batch: Vec<Arc<ChunkData>>, written: &mut usize) -> io::Result<()> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        let refs: Vec<_> = batch.iter().map(Arc::as_ref).collect();
-        self.save.write_group(&refs)?;
-        *written += batch.len();
-        let mut pending = self.dirty.pending.lock().unwrap();
-        for snapshot in batch {
-            if pending.contains_snapshot(&snapshot) {
-                pending.chunks.remove(&snapshot.pos());
-                pending.pickups.remove(&snapshot.pos());
+            let mut batch = snapshots.into_values().collect();
+            let complete = self.write_checked_chunk_batch(&mut batch, written)?;
+            drop(guards);
+            if complete {
+                break;
             }
         }
         Ok(())
@@ -775,11 +903,9 @@ mod tests {
         let gold = BlockState::new("minecraft:gold_block");
         assert!(world.set_block(&view, [0, 100, 0], gold.clone())?);
         let mut written = 0;
-        assert!(!world.write_current_chunk_batch(
-            stripe(pos),
-            snapshots.into_values().collect(),
-            &mut written,
-        )?);
+        assert!(
+            !world.write_current_chunk_batch(snapshots.into_values().collect(), &mut written,)?
+        );
         assert_eq!(written, 0);
         let (saved, missing) = world.save.read_columns(std::iter::once(pos), None)?;
         assert!(missing.is_empty());

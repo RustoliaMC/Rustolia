@@ -36,7 +36,7 @@ pub(super) fn provider(callback: Dispatch) -> CampfireEvents {
             data.push(event.slot as u8);
             data.push(u8::from(event.start));
             let recipe = match event.recipe {
-                Some(key) => live.registry.id("minecraft:recipe", key)?,
+                Some(key) => live.registry.id("minecraft:recipe", &key)?,
                 None if !event.start => u32::MAX,
                 None => return None,
             };

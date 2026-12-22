@@ -2693,7 +2693,7 @@ pub struct CampfireEvent {
     pub slot: usize,
     pub source: Item,
     pub result: Item,
-    pub recipe: Option<&'static str>,
+    pub recipe: Option<String>,
     pub ticks: i32,
     pub start: bool,
     pub owner: Arc<TickWorld>,

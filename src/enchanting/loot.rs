@@ -49,54 +49,6 @@ const EXTRAS: [Extra; 4] = [
 ];
 
 impl Enchanting {
-    pub(crate) fn trade_book_limit(&self, registry: &RegistrySnapshot, id: u32) -> Option<i32> {
-        let name = registry.name(REGISTRY, id)?;
-        self.rules
-            .iter()
-            .find(|r| r.id == id)
-            .map(|r| r.costs.len() as i32)
-            .or_else(|| {
-                EXTRAS
-                    .iter()
-                    .find(|r| r.0 == name)
-                    .map(|r| r.3.len() as i32)
-            })
-    }
-
-    /// Vanilla on_traded_equipment and in_enchanting_table are both ordered
-    /// as non_treasure. Preserve the primary and conflict masks by checking
-    /// this before reusing select without the enchanting-table clue draw.
-    pub(crate) fn traded_equipment(
-        &self,
-        item: &Item,
-        random: &mut impl RandomSource,
-        cost: i32,
-        order: &[u32],
-        registry: &RegistrySnapshot,
-    ) -> io::Result<Option<Item>> {
-        if !self.rules.iter().map(|r| r.id).eq(order.iter().copied()) {
-            return Err(invalid("unexpected trade enchantment order"));
-        }
-        let Some(&input) = registry
-            .id("minecraft:item", &item.id)
-            .and_then(|id| self.inputs.get(id as usize))
-            .filter(|i| i.value != 0)
-        else {
-            return Ok(None);
-        };
-        let enchantments = Self::select(&self.rules, random, input, cost);
-        if enchantments.is_empty() {
-            return Ok(None);
-        }
-        Offer {
-            cost,
-            clue: None,
-            enchantments,
-        }
-        .apply(item, registry)
-        .map(Some)
-    }
-
     pub(crate) fn loot_rules(&self, registry: &RegistrySnapshot) -> io::Result<LootEnchanting> {
         let item = "minecraft:item";
         let loot = "minecraft:on_random_loot";

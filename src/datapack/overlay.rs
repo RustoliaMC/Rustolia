@@ -44,6 +44,26 @@ static VANILLA: LazyLock<Layer> = LazyLock::new(|| {
         let id = Identifier::parse(&entry.key.id.to_string()).expect("valid bundled identifier");
         layer.loot.insert(id, entry.value);
     }
+    let mut registries: BTreeMap<String, BTreeMap<String, String>> =
+        serde_json::from_reader(GzDecoder::new(
+            include_bytes!(
+                "../../crates/rustolia-world-models/src/data_core/data/registries.json.gz"
+            )
+            .as_slice(),
+        ))
+        .expect("valid bundled registries");
+    for (path, json) in registries
+        .remove("vanilla/Registries for world")
+        .unwrap_or_default()
+    {
+        if let Some((namespace, path)) = path.strip_prefix("data/").and_then(|p| p.split_once('/'))
+            && (path.starts_with("trade_set/") || path.starts_with("villager_trade/"))
+        {
+            layer
+                .insert(namespace, path, json.as_bytes())
+                .expect("valid bundled trade");
+        }
+    }
     let tags: BTreeMap<String, BTreeMap<String, String>> = serde_json::from_reader(GzDecoder::new(
         include_bytes!("../../crates/rustolia-world-models/src/data_core/data/tags.json.gz")
             .as_slice(),
@@ -259,6 +279,18 @@ impl DataPackOverlay {
             .collect()
     }
 
+    pub(crate) fn campfire_recipes(&self) -> BTreeMap<&Identifier, &Value> {
+        let mut recipes = self.custom_recipes();
+        for (id, recipe) in &VANILLA.recipes {
+            if recipe["type"] == "minecraft:campfire_cooking" && !self.filters_vanilla("recipe", id)
+            {
+                recipes.entry(id).or_insert(recipe);
+            }
+        }
+        recipes.retain(|_, recipe| recipe["type"] == "minecraft:campfire_cooking");
+        recipes
+    }
+
     pub(crate) fn custom_loot_tables(&self) -> BTreeMap<&Identifier, &Value> {
         self.below_vanilla
             .loot
@@ -349,6 +381,25 @@ impl DataPackOverlay {
             .get(&registry)
             .and_then(|entries| entries.get(&id))
             .or_else(|| self.below_vanilla.json.get(&registry)?.get(&id))
+    }
+
+    pub(crate) fn trade_entries(&self, directory: &str) -> BTreeMap<&Identifier, &Value> {
+        let kind = format!("minecraft:{directory}");
+        self.below_vanilla
+            .json
+            .get(&kind)
+            .into_iter()
+            .flatten()
+            .chain(
+                VANILLA
+                    .json
+                    .get(&kind)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(id, _)| !self.filters_vanilla(directory, id)),
+            )
+            .chain(self.custom.json.get(&kind).into_iter().flatten())
+            .collect()
     }
 
     pub(crate) fn registry_entries<'a>(

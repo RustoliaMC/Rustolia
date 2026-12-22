@@ -18,6 +18,7 @@ use crate::predicates::{
     item::ItemView,
     world::{BlockEntityView, BlockPos, Position, PropertyDomain, StateKind, WorldView},
 };
+use crate::protocol::invalid;
 pub(crate) use entity::LiveReward;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt, sync::Arc};
@@ -189,8 +190,36 @@ impl LootTables {
     ) -> Self {
         let codecs = Codecs { overlay, registry };
         let mut data = LootRegistry::vanilla().expect("valid bundled loot predicates");
+        use crate::loot_providers::{
+            ContextFloatProvider, ContextIntProvider, DecodeContext, NumberProvider,
+        };
+        let providers = DecodeContext::new(&codecs);
+        for (id, raw) in overlay.registry_entries(ContextIntProvider::REGISTRY, |id| {
+            data.providers.ints.contains_key(&id.to_string())
+        }) {
+            match ContextIntProvider::decode(raw, &providers) {
+                Ok(value) => {
+                    data.providers.ints.insert(id.to_string(), value);
+                }
+                Err(error) => eprintln!("Ignoring integer provider {id}: {error}"),
+            }
+        }
+        for (id, raw) in overlay.registry_entries(ContextFloatProvider::REGISTRY, |id| {
+            data.providers.floats.contains_key(&id.to_string())
+        }) {
+            match ContextFloatProvider::decode(raw, &providers) {
+                Ok(value) => {
+                    data.providers.floats.insert(id.to_string(), value);
+                }
+                Err(error) => eprintln!("Ignoring float provider {id}: {error}"),
+            }
+        }
         let tables = overlay.custom_loot_tables();
         let enchantments = registry.enchantment_json().unwrap_or_default();
+        data.potions = registry
+            .entries("minecraft:potion")
+            .unwrap_or_default()
+            .to_vec();
         let predicates =
             overlay.custom_predicates(|id| data.predicates.contains_key(&id.to_string()));
         data.predicates.retain(|id, _| {
@@ -205,6 +234,12 @@ impl LootTables {
             .chain(enchantments.iter().map(|(_, value)| value))
         {
             collect_tags(value, &mut tags);
+        }
+        for raw in overlay.trade_entries("villager_trade").values() {
+            collect_tags(raw, &mut tags);
+        }
+        for raw in overlay.trade_entries("trade_set").values() {
+            collect_tags(raw, &mut tags);
         }
         for key in overlay.tag_keys() {
             if let Some((_, name)) = key.path().split_once('/') {
@@ -314,6 +349,7 @@ impl LootTables {
             "loot_table",
             "predicate",
             "item_modifier",
+            "potion",
         ] {
             for tag in &tags {
                 let entries = data.tags.entry(format!("minecraft:{table}")).or_default();
@@ -321,6 +357,20 @@ impl LootTables {
                     && let Ok(Some(elements)) = overlay.resolve_tag(table, tag)
                 {
                     entries.insert(
+                        tag.clone(),
+                        elements.iter().map(ToString::to_string).collect(),
+                    );
+                }
+            }
+        }
+
+        for (kind, output) in [
+            ("context_int_provider", &mut data.providers.int_tags),
+            ("context_float_provider", &mut data.providers.float_tags),
+        ] {
+            for tag in &tags {
+                if let Ok(Some(elements)) = overlay.resolve_tag(kind, tag) {
+                    output.insert(
                         tag.clone(),
                         elements.iter().map(ToString::to_string).collect(),
                     );
@@ -388,6 +438,35 @@ impl LootTables {
         let mut evaluation =
             crate::loot_providers::Evaluation::new(random, &params, &data.providers);
         Ok(Some(Condition::reference(id, &mut evaluation)))
+    }
+
+    pub(crate) fn with_merchant_params<T>(
+        &self,
+        registry: &RegistrySnapshot,
+        mob: &crate::mobs::Mob,
+        location: LiveLootLocation<'_>,
+        run: impl FnOnce(&LootParams<'_>) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let data = self
+            .datapacks
+            .as_ref()
+            .ok_or_else(|| invalid("missing trade loot registry"))?;
+        let world = Context {
+            data,
+            registry,
+            state: None,
+            location: Some(location),
+        };
+        let actor = entity::Actor::from_mob(mob);
+        let params = LootParams::builder(&world, &data.data)
+            .with(LootParam::Origin(mob.pose.pos))
+            .with(LootParam::Entity(
+                crate::triggers::loot::EntityTarget::This,
+                &actor,
+            ))
+            .with(LootParam::AdditionalCostComponentAllowed)
+            .build(Sets::VILLAGER_TRADE)?;
+        run(&params)
     }
 
     pub(crate) fn item_components(registry: &RegistrySnapshot, item: &str) -> DataComponentMap {

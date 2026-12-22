@@ -91,11 +91,6 @@ pub fn load(
             "Armor mitigation is disabled.", "rustoliaArmorDump to enable it";
     }
 
-    let trades = resolve(crate::trading::VANILLA_TRADES);
-    if required || trades.try_exists()? {
-        settings.trading = Some(Arc::new(crate::trading::Trading::read(&trades, registry)?));
-    }
-
     // Caches exported before the map palette was introduced can still
     // serve existing colors without sampling live blocks.
     use crate::maps::colors::{Colors, VANILLA_MAP_COLORS};
