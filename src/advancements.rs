@@ -1,10 +1,15 @@
 //! Vanilla advancement trees. Java supplies positioned display bytes and
-//! expands registry tags. Criteria unsupported by the runtime remain inert.
+//! expands registry tags. Typed criteria retain their original predicates.
 use crate::nbt::{self, Tag};
 use crate::protocol::{invalid, read_string};
 use crate::registry::RegistrySnapshot;
+use crate::triggers::{
+    CriteriaTriggers, Criterion as TypedCriterion, TriggerContext, TriggerEvent, TriggerId,
+};
 use serde::Deserialize;
 use std::{collections::HashMap, fs, io, path::Path};
+
+mod criteria;
 
 pub const VANILLA_ADVANCEMENTS: &str = "target/registry/advancements.json";
 
@@ -103,6 +108,7 @@ pub struct Advancements {
     pub(crate) travel: Vec<(Target, f64)>,
     pub(crate) tick: Vec<Target>,
     pub(crate) water: Vec<Target>,
+    typed: HashMap<TriggerId, Vec<(Target, TypedCriterion)>>,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +255,7 @@ impl Advancements {
             return Err(invalid("incompatible advancement snapshot"));
         }
         let mut tree = Self::default();
+        let mut vanilla = None;
         for row in file.definitions {
             let node = tree.nodes.len();
             let parent_index = row
@@ -370,7 +377,12 @@ impl Advancements {
                             tree.inventory.push((target, occupied, items));
                         }
                     }
-                    None => {}
+                    None => tree.restore_snapshot_criterion(
+                        target,
+                        &row.id,
+                        criteria.last().unwrap(),
+                        &mut vanilla,
+                    )?,
                 }
             }
             let mut requirements = Vec::new();
@@ -427,6 +439,7 @@ impl Advancements {
         let custom = overlay.registry_entries("minecraft:advancement", |id| {
             self.index.contains_key(&id.to_string()) && !overlay.filters_vanilla("advancement", id)
         });
+        let codecs = criteria::PackCodecs { overlay, registry };
         let mut pending = BTreeMap::new();
         let mut roots = VecDeque::new();
         let mut children = HashMap::<String, Vec<String>>::new();
@@ -449,8 +462,12 @@ impl Advancements {
             }
         }
         for (id, raw) in custom {
-            match pack_definition(id, raw, registry) {
-                Ok(node) => register(node, None, Some(raw)),
+            let definition = pack_definition(id, raw, registry).and_then(|node| {
+                let criteria = Self::add_datapack_triggers(&node.criteria, raw, &codecs)?;
+                Ok((node, criteria))
+            });
+            match definition {
+                Ok((node, criteria)) => register(node, None, Some(criteria)),
                 Err(error) => eprintln!("Ignoring advancement {id}: {error}"),
             }
         }
@@ -460,7 +477,7 @@ impl Advancements {
         let mut rows = HashMap::<(usize, u32), f32>::new();
         let mut root_indices = Vec::new();
         while let Some(id) = roots.pop_front() {
-            let Some((mut node, old, raw)) = pending.remove(&id) else {
+            let Some((mut node, old, criteria)) = pending.remove(&id) else {
                 continue;
             };
             node.parent_index = node
@@ -497,11 +514,15 @@ impl Advancements {
             if let Some(old) = old {
                 remap.insert(old, index);
             }
-            if let Some(raw) = raw {
+            if let Some(criteria) = criteria {
                 let size = node.wire.len();
                 node.wire[size - 8..size - 4].copy_from_slice(&position.0.to_be_bytes());
                 node.wire[size - 4..].copy_from_slice(&position.1.to_be_bytes());
-                tree.add_datapack_triggers(index, &node, raw, overlay, registry);
+                for (criterion, decoded) in criteria.into_iter().enumerate() {
+                    let target = (index, criterion);
+                    tree.index_datapack_criterion(target, &decoded, overlay, registry);
+                    tree.register_criterion(target, decoded);
+                }
             }
             tree.index.insert(id.clone(), index);
             tree.nodes.push(node);
@@ -557,131 +578,38 @@ impl Advancements {
                 .iter()
                 .filter_map(|(id, n, v)| Some((target(*id)?, *n, v.clone()))),
         );
+        for (id, criteria) in &self.typed {
+            tree.typed.entry(*id).or_default().extend(
+                criteria
+                    .iter()
+                    .filter_map(|(slot, criterion)| Some((target(*slot)?, criterion.clone()))),
+            );
+        }
         tree
     }
 
-    fn add_datapack_triggers(
-        &mut self,
-        index: usize,
-        node: &Definition,
-        raw: &serde_json::Value,
-        overlay: &crate::datapack::DataPackOverlay,
-        registry: &RegistrySnapshot,
-    ) {
-        use crate::data_core::Identifier;
-        for (criterion, key) in node.criteria.iter().enumerate() {
-            let raw = &raw["criteria"][key];
-            let conditions = &raw["conditions"];
-            let target = (index, criterion);
-            let keys_match = |allowed: &[&str]| {
-                conditions.is_null()
-                    || conditions.as_object().is_some_and(|fields| {
-                        fields.keys().all(|key| allowed.contains(&key.as_str()))
-                    })
-            };
-            let id = |field: &str| {
-                Identifier::parse(conditions[field].as_str()?)
-                    .ok()
-                    .map(|id| id.to_string())
-            };
-            match raw["trigger"]
-                .as_str()
-                .map(|v| v.strip_prefix("minecraft:").unwrap_or(v))
-            {
-                Some("tick") if keys_match(&[]) => self.tick.push(target),
-                Some("recipe_unlocked") if keys_match(&["recipe"]) => {
-                    if let Some(id) = id("recipe") {
-                        self.recipes.entry(id).or_default().push(target);
-                    }
-                }
-                Some("recipe_crafted" | "crafter_recipe_crafted") if keys_match(&["recipe_id"]) => {
-                    if let Some(id) = id("recipe_id") {
-                        let event = if raw["trigger"]
-                            .as_str()
-                            .is_some_and(|kind| kind.ends_with("crafter_recipe_crafted"))
-                        {
-                            Event::Crafter
-                        } else {
-                            Event::Craft
-                        };
-                        self.events
-                            .entry(event)
-                            .or_default()
-                            .entry(id)
-                            .or_default()
-                            .push(target);
-                    }
-                }
-                Some("player_generates_container_loot") if keys_match(&["loot_table"]) => {
-                    if let Some(id) = id("loot_table") {
-                        self.events
-                            .entry(Event::Loot)
-                            .or_default()
-                            .entry(id)
-                            .or_default()
-                            .push(target);
-                    }
-                }
-                Some("changed_dimension") if keys_match(&["from", "to"]) => {
-                    let optional_id = |key| {
-                        conditions
-                            .get(key)
-                            .map_or(Some(None), |_| id(key).map(Some))
-                    };
-                    if let (Some(from), Some(to)) = (optional_id("from"), optional_id("to")) {
-                        self.dimensions.push((target, Transition { from, to }));
-                    }
-                }
-                Some("inventory_changed") if keys_match(&["items"]) => {
-                    let Some(items) = conditions["items"].as_array() else {
-                        continue;
-                    };
-                    let matches = items
-                        .iter()
-                        .map(|entry| {
-                            let fields = entry.as_object()?;
-                            if fields.len() != 1 {
-                                return None;
-                            }
-                            crate::crafting::ingredient_names(
-                                fields.get("items")?,
-                                overlay,
-                                registry,
-                            )
-                            .ok()
-                        })
-                        .collect::<Option<Vec<_>>>();
-                    match matches.as_deref() {
-                        Some([names]) => {
-                            for id in names {
-                                self.items.entry(id.clone()).or_default().push((target, 0));
-                            }
-                        }
-                        Some(names) if !names.is_empty() => {
-                            self.inventory.push((target, 0, names.to_vec()))
-                        }
-                        _ => {}
-                    }
-                }
-                Some("sleep_in_bed" | "used_totem") if keys_match(&[]) => {
-                    let event = if raw["trigger"]
-                        .as_str()
-                        .is_some_and(|kind| kind.ends_with("sleep_in_bed"))
-                    {
-                        Event::Sleep
-                    } else {
-                        Event::Totem
-                    };
-                    self.events
-                        .entry(event)
-                        .or_default()
-                        .entry(String::new())
-                        .or_default()
-                        .push(target);
-                }
-                _ => {}
-            }
-        }
+    /// Returns advancement and criterion indices for an event on the owning player tick.
+    pub fn matching_criteria<'a>(
+        &'a self,
+        context: &'a TriggerContext<'_>,
+        event: &'a TriggerEvent<'_>,
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
+        self.typed
+            .get(&event.id())
+            .into_iter()
+            .flatten()
+            .filter_map(move |&(target, ref criterion)| {
+                (self.nodes[target.0].enabled
+                    && CriteriaTriggers::matches(criterion, context, event))
+                .then_some(target)
+            })
+    }
+
+    fn register_criterion(&mut self, target: Target, criterion: TypedCriterion) {
+        self.typed
+            .entry(criterion.id())
+            .or_default()
+            .push((target, criterion));
     }
 }
 
