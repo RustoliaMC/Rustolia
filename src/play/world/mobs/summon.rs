@@ -595,12 +595,61 @@ impl Simulation {
             return self.summon_record(chunks, ground, name, pose, fields);
         };
         let uuid = identity::take(&mut fields)?;
+        let key = pose.chunk();
+        let chunk = || chunks[&key].chunk.read().unwrap().clone();
+        let mut mob = self.finalize_plugin_mob(chunks, kind, pose)?;
+        if let Some(uuid) = uuid {
+            mob.uuid = uuid;
+        }
+        mob.pose.rotation = pose.rotation;
+        [mob.brain.head_yaw, mob.brain.body_yaw] = [pose.rotation[0]; 2];
+        let id = mob.id;
+        if !self.approve_slime(&mob, SlimeSpawnReason::Command, chunk) {
+            return Ok(SummonOutcome::Cancelled(id));
+        }
+        self.publish_summon(ground, uuid, None, || {
+            farming::precipitation::with_level_random(|random| {
+                self.insert_spawn(mob, chunk, random)
+            })?;
+            Ok(SummonOutcome::Spawned(id))
+        })
+    }
+
+    fn finalize_plugin_mob(
+        &self,
+        chunks: &Chunks,
+        kind: Kind,
+        pose: EntityPose,
+    ) -> io::Result<Mob> {
         if !self.allowed(kind) {
             return Err(invalid("hostile mob unavailable on peaceful difficulty"));
         }
-        let key = pose.chunk();
-        let chunk = || chunks[&key].chunk.read().unwrap().clone();
-        let mob = if kind.cube_size().is_some() {
+        use crate::random::RandomSource;
+        let base_rolls_already_drawn = kind.cube_size().is_some() || kind.finalize_equipment();
+        let (follow_bonus, left_handed) = farming::precipitation::with_level_random(|random| {
+            fn roll(random: &mut impl RandomSource, kind: Kind) -> (f64, bool) {
+                if kind == Kind::Pillager {
+                    random.next_float(); // Captain roll precedes Mob.finalizeSpawn.
+                }
+                (
+                    random.triangle(0., 0.11485000000000001),
+                    random.next_float() < 0.05,
+                )
+            }
+            Ok(if base_rolls_already_drawn {
+                // Equipment and cube sizing already consume these draws.
+                roll(
+                    &mut crate::play::world::farming::precipitation::WorkerRandom::from_state(
+                        random.state(),
+                    )
+                    .expect("valid worker random state"),
+                    kind,
+                )
+            } else {
+                roll(random, kind)
+            })
+        })?;
+        let mut mob = if kind.cube_size().is_some() {
             self.summon_cube(kind, pose.pos, false)?
         } else {
             let [x, y, z] = self.biome_cell(pose.pos.map(|value| value.floor() as i32));
@@ -638,22 +687,23 @@ impl Simulation {
             }
             mob
         };
-        let mut mob = mob;
-        if let Some(uuid) = uuid {
-            mob.uuid = uuid;
+
+        let follow = crate::attributes::Key::Follow;
+        if let Some(attribute) = mob.native_attribute(follow) {
+            mob.attributes.add(
+                follow,
+                attribute.base,
+                crate::attributes::Modifier {
+                    id: "minecraft:random_spawn_bonus".into(),
+                    amount: follow_bonus,
+                    op: 1,
+                },
+            );
         }
+        mob.gear.left = left_handed;
         mob.pose.rotation = pose.rotation;
         [mob.brain.head_yaw, mob.brain.body_yaw] = [pose.rotation[0]; 2];
-        let id = mob.id;
-        if !self.approve_slime(&mob, SlimeSpawnReason::Command, chunk) {
-            return Ok(SummonOutcome::Cancelled(id));
-        }
-        self.publish_summon(ground, uuid, None, || {
-            farming::precipitation::with_level_random(|random| {
-                self.insert_spawn(mob, chunk, random)
-            })?;
-            Ok(SummonOutcome::Spawned(id))
-        })
+        Ok(mob)
     }
 
     pub(in crate::play) fn summon_record(
@@ -835,6 +885,438 @@ impl Simulation {
     }
 }
 
+enum PluginActor {
+    Mob(Box<Mob>),
+    Stand(ArmorStand),
+    Boat(Boat),
+    Shot(Thrown),
+    Display(Display),
+    Dragon(Box<crate::play::world::dragon::Actor>),
+    Tree {
+        tree: JavaTree,
+        id: i32,
+        uuid: [u8; 16],
+        pose: EntityPose,
+        approved: bool,
+    },
+}
+
+impl PluginActor {
+    fn view(&self) -> PluginEntityView {
+        match self {
+            Self::Mob(mob) => mob.plugin_spawn_view(),
+            Self::Stand(stand) => {
+                let mut view = PluginEntityView::new(
+                    stand.id,
+                    stand.uuid,
+                    armor_stands::ID,
+                    stand.pose,
+                    [0.5, 1.975],
+                );
+                view.health = Some(stand.health);
+                view.max_health = Some((20., 20.));
+                view
+            }
+            Self::Boat(boat) => {
+                PluginEntityView::new(boat.id, boat.uuid, boat.kind, boat.pose, [1.375, 0.5625])
+            }
+            Self::Shot(shot) => {
+                PluginEntityView::new(shot.id, shot.uuid, shot.kind.id(), shot.pose, [0.25; 2])
+            }
+            Self::Display(display) => PluginEntityView::new(
+                display.id,
+                display.uuid,
+                display.kind.id(),
+                display.pose,
+                [0.; 2],
+            ),
+            Self::Dragon(actor) => {
+                let dragon = &actor.body;
+                let mut view = PluginEntityView::new(
+                    dragon.id,
+                    dragon.uuid,
+                    "minecraft:ender_dragon",
+                    dragon.pose,
+                    [16., 8.],
+                );
+                view.health = Some(dragon.health);
+                view.max_health = Some((200., 200.));
+                view
+            }
+            Self::Tree { id, uuid, pose, .. } => {
+                PluginEntityView::new(*id, *uuid, "minecraft:marker", *pose, [0.; 2])
+            }
+        }
+    }
+
+    fn equipment(&self) -> Vec<Option<Item>> {
+        match self {
+            Self::Mob(mob) => (0..6).map(|index| mob.equipped_item(index)).collect(),
+            Self::Stand(stand) => stand.equipment.to_vec(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn apply(&mut self, mut edits: Compound, sim: &Simulation) -> io::Result<()> {
+        if let Self::Mob(mob) = self {
+            return mob.apply_plugin_spawn(edits, &sim.registry);
+        }
+        let rotation = edits
+            .get("Rotation")
+            .is_some()
+            .then(|| {
+                vector::<2>(&mut edits, "Rotation").map(|values| values.map(|value| value as f32))
+            })
+            .transpose()?;
+        let data = match edits.remove("BukkitValues") {
+            Some(Tag::Compound(data)) => Some(data),
+            _ => None,
+        };
+        match self {
+            Self::Stand(stand) => {
+                if let Some(rotation) = rotation {
+                    stand.pose.rotation = rotation;
+                    stand.pose.validate()?;
+                }
+                // Preserve the constructor defaults when the consumer left a
+                // property untouched. The armor-stand codec validates all edits.
+                let saved = stand.save()?;
+                for (name, value) in saved.iter() {
+                    if !matches!(
+                        name.to_string_lossy().as_str(),
+                        "id" | "UUID" | "Pos" | "Rotation" | "Motion" | "OnGround"
+                    ) && edits.get(&name.to_string_lossy()).is_none()
+                    {
+                        edits.insert(name.clone(), value.clone());
+                    }
+                }
+                if let Some(data) = data {
+                    stand.persistent_data.replace(data);
+                }
+                gear(&mut edits, &sim.registry)?;
+                sim.load_stand(stand, edits)?;
+            }
+            Self::Boat(boat) => {
+                if let Some(rotation) = rotation {
+                    boat.pose.rotation = rotation;
+                    boat.pose.validate()?;
+                }
+                if let Some(Tag::String(name)) = edits.remove("CustomName") {
+                    if !crate::anvil::valid_name(&name) {
+                        return Err(invalid("invalid spawn name"));
+                    }
+                    boat.name = Some(name.to_string_lossy().into());
+                }
+                if edits.get("CustomNameVisible").is_some() {
+                    boat.name_visible = flag(&mut edits, "CustomNameVisible")?;
+                }
+                if let Some(data) = data {
+                    boat.persistent_data.replace(data);
+                }
+            }
+            Self::Shot(shot) => {
+                if let Some(rotation) = rotation {
+                    shot.pose.rotation = rotation;
+                    shot.pose.validate()?;
+                }
+            }
+            Self::Display(display) => {
+                if let Some(rotation) = rotation {
+                    display.pose.rotation = rotation;
+                    display.pose.validate()?;
+                }
+            }
+            Self::Dragon(actor) => {
+                if let Some(Tag::Float(health)) = edits.remove("Health") {
+                    let health = f32::from_bits(health);
+                    if !health.is_finite() || !(0. ..=200.).contains(&health) || health == 0. {
+                        return Err(invalid("invalid dragon spawn health"));
+                    }
+                    actor.body.health = health;
+                }
+                if let Some(rotation) = rotation {
+                    actor.body.pose.rotation = rotation;
+                    actor.body.pose.validate()?;
+                }
+            }
+            Self::Tree { .. } if rotation.is_some() => {
+                return Err(invalid("unsupported rotation for this entity"));
+            }
+            Self::Tree { .. } | Self::Mob(_) => {}
+        }
+        Ok(())
+    }
+
+    fn publish(self, sim: &Simulation, chunks: &Chunks, randomize: bool) -> io::Result<()> {
+        match self {
+            Self::Mob(mob) if randomize => {
+                let key = mob.pose.chunk();
+                let chunk = || chunks[&key].chunk.read().unwrap().clone();
+                farming::precipitation::with_level_random(|random| {
+                    sim.insert_spawn(*mob, chunk, random)
+                })?;
+            }
+            Self::Mob(mob) => sim.state.lock().unwrap().insert(*mob),
+            Self::Stand(stand) => sim
+                .stands
+                .lock()
+                .unwrap()
+                .entry(stand.pose.chunk())
+                .or_default()
+                .push(stand),
+            Self::Boat(boat) => {
+                mounts::publish_vehicle(&sim.boats, || sim.state.lock().unwrap(), boat, None)
+            }
+            Self::Shot(shot) => {
+                let mut flights = sim.shots.lock().unwrap();
+                Arc::make_mut(flights.entry(shot.pose.chunk()).or_default())
+                    .push(thrown::Flight::new(shot, [0; 16]));
+            }
+            Self::Display(display) => sim.insert_display(display),
+            Self::Dragon(actor) => sim
+                .dragon
+                .upgrade()
+                .ok_or_else(|| invalid("missing dragon runtime"))?
+                .insert(*actor),
+            Self::Tree { tree, .. } => {
+                if tree.frame_slot().is_some_and(|slot| {
+                    sim.frames
+                        .lock()
+                        .unwrap()
+                        .get(&slot)
+                        .is_some_and(Option::is_some)
+                }) {
+                    return Err(invalid("duplicate item frame"));
+                }
+                tree.publish_assigned(sim);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Simulation {
+    fn prepare_plugin_actor(
+        &self,
+        chunks: &Chunks,
+        ground: Option<&ground::Ground>,
+        name: &str,
+        pose: EntityPose,
+        randomize: bool,
+    ) -> io::Result<PluginActor> {
+        if let Some(kind) = Kind::from_id(name) {
+            let mob = if randomize {
+                self.finalize_plugin_mob(chunks, kind, pose)?
+            } else {
+                let mut mob = self.summon_mob(kind, pose, &Compound::new(), None)?;
+                if matches!(
+                    kind,
+                    Kind::Skeleton
+                        | Kind::Stray
+                        | Kind::Bogged
+                        | Kind::Parched
+                        | Kind::WitherSkeleton
+                        | Kind::Pillager
+                        | Kind::Vindicator
+                        | Kind::Vex
+                        | Kind::ZombifiedPiglin
+                        | Kind::Piglin
+                ) {
+                    mob.plugin_equipment.get_or_insert_with(Default::default)[0] = Some(None);
+                }
+                mob
+            };
+            return Ok(PluginActor::Mob(Box::new(mob)));
+        }
+        let fields = Compound::new();
+        if name == armor_stands::ID {
+            return self.summon_stand(pose, fields).map(PluginActor::Stand);
+        }
+        let uuid = identity::fresh()?;
+        if let Some(vehicle) = objects::vehicle(name) {
+            return objects::boat(self, vehicle, pose, uuid, fields).map(PluginActor::Boat);
+        }
+        if let Some(mut kind) = Projectile::command(name) {
+            if let Projectile::LargeFireball { incendiary, .. } = &mut kind {
+                *incendiary = self.clock.rules().mob_griefing;
+            }
+            return Thrown::summon(
+                self.allocate()?,
+                uuid,
+                kind,
+                pose,
+                fields,
+                self.potions.as_deref(),
+                &self.registry,
+            )
+            .map(PluginActor::Shot);
+        }
+        if displays::DisplayKind::from_id(name).is_some() {
+            return objects::display(self, name, pose, uuid, fields).map(PluginActor::Display);
+        }
+        if name == "minecraft:ender_dragon" {
+            let record = EntityRecord::create(name, uuid, pose)?;
+            let actor = crate::play::world::dragon::Actor::independent(
+                self.dragon_id()?,
+                &record,
+                &self.registry,
+                false,
+            )?;
+            return Ok(PluginActor::Dragon(Box::new(actor)));
+        }
+        if JavaTree::supports(name) {
+            if self.in_place_java {
+                ground
+                    .ok_or_else(|| invalid("missing Java entity store"))?
+                    .activate_java_entities(self)?;
+            }
+            let mut fields = fields;
+            fields.insert(
+                "UUID",
+                Tag::IntArray(
+                    uuid.chunks_exact(4)
+                        .map(|chunk| i32::from_be_bytes(chunk.try_into().unwrap()))
+                        .collect(),
+                ),
+            );
+            let record = self.java_summon_record(name, pose, fields, 0, &mut HashSet::new())?;
+            let mut tree = JavaTree::load(
+                &record,
+                &self.registry,
+                self.painting_variants.dimensions(),
+                self.dimension,
+            )?;
+            let (id, approved) =
+                tree.prepare_summon(self, || chunks[&pose.chunk()].chunk.read().unwrap().clone())?;
+            return Ok(PluginActor::Tree {
+                tree,
+                id,
+                uuid,
+                pose,
+                approved,
+            });
+        }
+        Err(invalid("unsupported plugin entity"))
+    }
+}
+
+impl WorldAccess {
+    /// Run both Java callbacks with a detached native candidate. Nothing
+    /// enters an entity store until all edits and owner checks have passed.
+    pub fn plugin_spawn_initialized(
+        &self,
+        name: &str,
+        pose: EntityPose,
+        randomize: bool,
+        initialize: impl FnOnce(&PluginEntityView, &[Option<Item>]) -> io::Result<Option<Compound>>,
+    ) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let store = self.plugin_spawn_store(pose)?;
+        let simulation = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = simulation.get().ok_or(Unavailable)?;
+        let ground = self.ground.upgrade();
+        let ground = ground.as_ref().and_then(|ground| ground.get());
+        let mut actor = {
+            let chunks = store.try_lock().map_err(|_| Unavailable)?;
+            Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
+            sim.prepare_plugin_actor(&chunks, ground, name, pose, randomize)
+                .map_err(|_| Unavailable)?
+        };
+        let draft = actor.view();
+        let Some(edits) = initialize(&draft, &actor.equipment()).map_err(|_| Unavailable)? else {
+            return Ok(0);
+        };
+        if matches!(
+            &actor,
+            PluginActor::Tree {
+                approved: false,
+                ..
+            }
+        ) {
+            return Ok(0);
+        }
+        actor.apply(edits, sim).map_err(|_| Unavailable)?;
+        let store = self.plugin_spawn_store(draft.pose)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        Self::validate_plugin_spawn_column(&chunks, draft.pose.chunk())?;
+        sim.publish_summon(ground, Some(draft.uuid), None, || {
+            actor.publish(sim, &chunks, randomize)
+        })
+        .map_err(|_| Unavailable)?;
+        Ok(draft.id)
+    }
+}
+
+impl Mob {
+    pub(in crate::play::world) fn plugin_spawn_view(&self) -> PluginEntityView {
+        let mut view = PluginEntityView::new(
+            self.id,
+            self.uuid,
+            self.kind.id(),
+            self.pose,
+            self.dimensions(),
+        );
+        view.name.clone_from(&self.custom_name);
+        view.health = Some(self.health);
+        view.max_health = Some((self.max_health(), f64::from(self.base_health())));
+        view
+    }
+
+    pub(in crate::play::world) fn apply_plugin_spawn(
+        &mut self,
+        mut edits: Compound,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if let Some(Tag::Float(bits)) = edits.remove("Health") {
+            let health = f32::from_bits(bits);
+            if !health.is_finite() || health <= 0. || health > self.max_health() {
+                return Err(invalid("invalid spawn health"));
+            }
+            self.health = health;
+        }
+        if edits.get("Rotation").is_some() {
+            self.pose.rotation = vector::<2>(&mut edits, "Rotation")?.map(|value| value as f32);
+            self.pose.validate()?;
+            [self.brain.head_yaw, self.brain.body_yaw] = [self.pose.rotation[0]; 2];
+        }
+        if let Some(Tag::String(name)) = edits.remove("CustomName") {
+            if !crate::anvil::valid_name(&name) {
+                return Err(invalid("invalid spawn name"));
+            }
+            self.apply_custom_name(Some(name.to_string_lossy()));
+        }
+        for (key, value) in [
+            ("CustomNameVisible", &mut self.name_visible),
+            ("Glowing", &mut self.glowing_tag),
+            ("Silent", &mut self.silent),
+            ("Invulnerable", &mut self.invulnerable),
+            ("NoGravity", &mut self.no_gravity),
+            ("NoAI", &mut self.no_ai),
+            ("PersistenceRequired", &mut self.persistent),
+        ] {
+            if edits.get(key).is_some() {
+                *value = flag(&mut edits, key)?;
+            }
+        }
+        if let Some(Tag::Compound(equipment)) = edits.remove("equipment") {
+            let slots = self.plugin_equipment.get_or_insert_with(Default::default);
+            for (index, key) in armor_stands::SLOTS.iter().enumerate() {
+                if let Some(Tag::Compound(item)) = equipment.get(*key) {
+                    let item = (!item.is_empty()).then(|| Item::parse(item)).transpose()?;
+                    if let Some(item) = &item {
+                        crate::menu::metadata(registry, item)?;
+                    }
+                    slots[index] = Some(item);
+                }
+            }
+        }
+        if let Some(Tag::Compound(data)) = edits.remove("BukkitValues") {
+            self.persistent_data.replace(data);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn can_summon(name: &str) -> bool {
     matches!(
         name,
@@ -991,4 +1473,98 @@ fn plugin_summon_finalizes_cube_before_insertion_only_when_requested() -> io::Re
     })?;
     executor.shutdown().unwrap();
     result
+}
+
+#[test]
+fn summon_initializer_and_spawn_veto_leave_only_the_approved_identity() -> io::Result<()> {
+    use crate::play::{CENTER, Roster, time};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings::default();
+    let (mut world, executor) = World::configured(root.path(), &settings)?;
+    world.registry = Some(registry.clone());
+    world.time = Some(time::Time::start(root.path(), &registry, &world, None)?);
+    world.install_mobs(
+        root.path(),
+        registry,
+        Roster::default().entities(),
+        &settings,
+        false,
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let access = world.access();
+
+    roster::Slot::on_region(&world.live, CENTER, move || {
+        let pose = EntityPose {
+            pos: [40.5, 94., 40.5],
+            ..Default::default()
+        };
+        let mut identities = Vec::new();
+        for (randomize, verdict) in [(false, -1), (true, 0), (false, 1), (true, 1)] {
+            let result = access.plugin_spawn_initialized(
+                "minecraft:skeleton",
+                pose,
+                randomize,
+                |draft, equipment| {
+                    assert!(draft.id > 0);
+                    assert_eq!(access.plugin_entities(draft.id).len(), 0);
+                    assert!(
+                        !access
+                            .plugin_entities_in_chunk(CENTER.x, CENTER.z)
+                            .iter()
+                            .any(|view| view.uuid == draft.uuid)
+                    );
+                    assert_eq!(
+                        equipment[0].as_ref().map(|item| item.id.as_str()),
+                        randomize.then_some("minecraft:bow")
+                    );
+                    identities.push((draft.id, draft.uuid));
+                    match verdict {
+                        -1 => Err(io::Error::other("initializer failed")),
+                        0 => Ok(None),
+                        _ => {
+                            let mut edits = Compound::new();
+                            edits.insert("Health", Tag::Float(6f32.to_bits()));
+                            edits.insert("CustomName", Tag::String("configured".into()));
+                            Ok(Some(edits))
+                        }
+                    }
+                },
+            );
+            let (id, uuid) = *identities.last().unwrap();
+            match verdict {
+                -1 => assert_eq!(result, Err(PluginBlockError::Unavailable)),
+                0 => assert_eq!(result, Ok(0)),
+                _ => assert_eq!(result, Ok(id)),
+            }
+            let views = access.plugin_entities(id);
+            if verdict == 1 {
+                assert_eq!(views.len(), 1);
+                assert_eq!(views[0].uuid, uuid);
+                assert_eq!(views[0].health, Some(6.));
+                assert!(
+                    access
+                        .plugin_entities_in_chunk(CENTER.x, CENTER.z)
+                        .iter()
+                        .any(|view| view.uuid == uuid && view.id == id)
+                );
+            } else {
+                assert!(views.is_empty());
+                assert!(
+                    !access
+                        .plugin_entities_in_chunk(CENTER.x, CENTER.z)
+                        .iter()
+                        .any(|view| view.uuid == uuid)
+                );
+            }
+        }
+        assert!(
+            identities
+                .windows(2)
+                .all(|pair| pair[0].0 != pair[1].0 && pair[0].1 != pair[1].1)
+        );
+    })?;
+    executor.shutdown().unwrap();
+    Ok(())
 }

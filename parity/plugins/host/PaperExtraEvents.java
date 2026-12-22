@@ -195,16 +195,23 @@ final class PaperExtraEvents {
      * carries server or connection lifecycle notifications.
      */
     static String dispatch(LiveHost host, RustWorld level, int id, int action, int subtype, ByteBuffer input) {
-        if (action == 262 && subtype == 0 && input.remaining() == Integer.BYTES + 1
-                && level.liveEntity(input.getInt(input.position())) instanceof SulfurCube cube
-                && level.liveEntity(id) instanceof Player player) {
-            int hand = Byte.toUnsignedInt(input.get(input.position() + Integer.BYTES));
+        if (action == 262 && subtype == 0 && input.remaining() > Integer.BYTES + 1) {
+            int target = input.getInt();
+            int hand = Byte.toUnsignedInt(input.get());
+            if (hand > 1 || input.remaining() < Integer.BYTES
+                    || !(level.liveEntity(target) instanceof SulfurCube cube)
+                    || !(level.liveEntity(id) instanceof Player player)) return "cancel";
             var at = cube.getLocation();
-            if (hand > 1 || !host.ownsEntity(player)
+            if (!host.ownsEntity(player)
                     || !host.owns(level.world, at.getBlockX() >> 4, at.getBlockZ() >> 4)) return "cancel";
-            var held = player.getInventory().getItem(hand == 0 ? EquipmentSlot.HAND : EquipmentSlot.OFF_HAND);
-            var event = sulfurCubeSwallowItem(host.manager, cube, player, level.sulfurBodyItem(cube),
-                held == null ? ItemStack.empty() : held.clone());
+            int length = input.getInt();
+            if (length <= 0 || length >= input.remaining()) return "cancel";
+            byte[] previous = new byte[length];
+            input.get(previous);
+            byte[] offered = new byte[input.remaining()];
+            input.get(offered);
+            var event = sulfurCubeSwallowItem(host.manager, cube, player,
+                RustWorld.decodeStack(previous), RustWorld.decodeStack(offered));
             return event == null ? "allow" : decision(event);
         }
         return switch (action) {

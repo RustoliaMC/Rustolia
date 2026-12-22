@@ -158,6 +158,18 @@ impl Drop for SpawnScope {
     }
 }
 
+pub(super) fn plugin_drop_view(item: &GroundItem) -> PluginEntityView {
+    let mut view = PluginEntityView::new(
+        item.id(),
+        item.uuid(),
+        "minecraft:item",
+        item.tracking_pose().pose,
+        [0.25; 2],
+    );
+    view.item = item.item().cloned();
+    view
+}
+
 pub(super) fn spawning(world: crate::level::BuiltinDimension, id: i32) -> Option<PluginEntityView> {
     SPAWNING.with_borrow(|current| {
         let SpawnPreview {
@@ -168,15 +180,7 @@ pub(super) fn spawning(world: crate::level::BuiltinDimension, id: i32) -> Option
         if *dimension != world || item.id() != id {
             return None;
         }
-        let mut view = PluginEntityView::new(
-            id,
-            item.uuid(),
-            "minecraft:item",
-            item.tracking_pose().pose,
-            [0.25; 2],
-        );
-        view.item = item.item().cloned();
-        Some(view)
+        Some(plugin_drop_view(item))
     })
 }
 
@@ -721,6 +725,20 @@ impl Ground {
         natural: bool,
     ) -> io::Result<GroundItem> {
         self.spawn(Source::Plugin(pos, natural), item)
+    }
+
+    pub(super) fn apply_plugin_drop(
+        &self,
+        drop: &mut GroundItem,
+        edits: &crate::nbt::Compound,
+    ) -> io::Result<()> {
+        if let Some(crate::nbt::Tag::Compound(stack)) = edits.get("Item") {
+            drop.replace_stack(Some(Item::parse(stack)?), &self.registry)?;
+        }
+        if let Some(crate::nbt::Tag::Short(delay)) = edits.get("PickupDelay") {
+            drop.set_pickup_delay(*delay);
+        }
+        Ok(())
     }
 
     pub(super) fn publish_plugin_drop(&self, drop: GroundItem) -> i32 {
@@ -1281,5 +1299,62 @@ fn gameplay_item_merge_veto_leaves_both_candidates() -> io::Result<()> {
     }
     assert_eq!(removed, [source]);
     assert_eq!(items[1].0.item().unwrap().count, 4);
+    Ok(())
+}
+
+#[test]
+fn ground_initialized_drop_publishes_only_approved_stack_and_identity() -> io::Result<()> {
+    use crate::play::CENTER;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (mut world, executor) = World::open(root.path(), TickRate::default())?;
+    world.registry = Some(registry.clone());
+    world.install_ground(
+        root.path(),
+        registry,
+        Default::default(),
+        Default::default(),
+    )?;
+    let (_view, _) = world.watch(CENTER)?;
+    let access = world.access();
+    roster::Slot::on_region(&world.live, CENTER, move || {
+        let pose = EntityPose {
+            pos: [40.5, 94., 40.5],
+            ..Default::default()
+        };
+        for verdict in [-1, 0, 1] {
+            let mut identity = None;
+            let result =
+                access.plugin_drop_initialized(pose, Item::new("stone", 3).unwrap(), |draft, _| {
+                    assert!(draft.id > 0);
+                    assert!(access.plugin_entities(draft.id).is_empty());
+                    assert_eq!(draft.item.as_ref().unwrap().count, 3);
+                    identity = Some((draft.id, draft.uuid));
+                    match verdict {
+                        -1 => Err(invalid("initializer failed")),
+                        0 => Ok(None),
+                        _ => {
+                            let mut edits = crate::nbt::Compound::new();
+                            edits.insert("Item", Item::new("dirt", 2)?.compound(None));
+                            Ok(Some(edits))
+                        }
+                    }
+                });
+            let (id, uuid) = identity.unwrap();
+            let views = access.plugin_entities(id);
+            match verdict {
+                -1 => assert_eq!(result, Err(PluginBlockError::Unavailable)),
+                0 => assert_eq!(result, Ok(0)),
+                _ => {
+                    assert_eq!(result, Ok(id));
+                    assert_eq!(views[0].uuid, uuid);
+                    assert_eq!(views[0].item, Some(Item::new("dirt", 2).unwrap()));
+                }
+            }
+            assert_eq!(views.len(), usize::from(verdict == 1));
+        }
+    })?;
+    executor.shutdown().unwrap();
     Ok(())
 }

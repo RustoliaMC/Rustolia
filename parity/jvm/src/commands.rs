@@ -859,6 +859,20 @@ pub(super) mod gameplay {
         reply(dispatch, item.id, 261, data).is_some()
     }
 
+    pub(super) fn sulfur_swallow_payload(
+        mut data: Vec<u8>,
+        registry: &rustolia::registry::RegistrySnapshot,
+        old: Option<&rustolia::player_data::Item>,
+        held: &rustolia::player_data::Item,
+    ) -> std::io::Result<Vec<u8>> {
+        let mut old_bytes = Vec::new();
+        rustolia::menu::write_stack(&mut old_bytes, registry, old)?;
+        ints(&mut data, [old_bytes.len() as i32]);
+        data.extend(old_bytes);
+        rustolia::menu::write_stack(&mut data, registry, Some(held))?;
+        Ok(data)
+    }
+
     pub(crate) fn player_action(
         dispatch: Dispatch,
         player: GameplayActor,
@@ -876,6 +890,19 @@ pub(super) mod gameplay {
             PlayerAction::InteractEntity { target, offhand } => {
                 ints(&mut data, [target]);
                 data.push(offhand.into());
+                if let Some((old, held)) =
+                    rustolia::play::WorldAccess::sulfur_swallow_items(player, target)
+                {
+                    let Some(live) = crate::plugins::live_access() else {
+                        return false;
+                    };
+                    let Ok(payload) =
+                        sulfur_swallow_payload(data, &live.registry, old.as_ref(), &held)
+                    else {
+                        return false;
+                    };
+                    data = payload;
+                }
             }
             PlayerAction::InteractAtEntity {
                 target,
@@ -1886,6 +1913,39 @@ mod gameplay_tests {
         assert_eq!(block_damage(dispatch, damage), None);
         block_damage_abort(dispatch, ACTOR, POS);
         expect(42, 260, 1, &be(&POS));
+    }
+
+    #[test]
+    fn sulfur_swallow_payload_keeps_offhand_and_exact_offered_stack() -> std::io::Result<()> {
+        use rustolia::{menu, player_data::Item, registry::RegistrySnapshot};
+
+        let registry = RegistrySnapshot::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(rustolia::registry::VANILLA_SNAPSHOT),
+        )?;
+        let old = Item::new("minecraft:stone", 1)?;
+        // The two hands may hold identical stacks. The packet hand remains
+        // authoritative and the offered stack does not depend on either slot.
+        let held = Item::new("minecraft:magma_block", 11)?;
+        let header = [vec![0, 2], be(&[99]), vec![1]].concat();
+        let payload =
+            gameplay::sulfur_swallow_payload(header.clone(), &registry, Some(&old), &held)?;
+        let mut expected_old = Vec::new();
+        let mut expected_held = Vec::new();
+        menu::write_stack(&mut expected_old, &registry, Some(&old))?;
+        menu::write_stack(&mut expected_held, &registry, Some(&held))?;
+        assert_eq!(
+            payload,
+            [
+                header,
+                be(&[expected_old.len() as i32]),
+                expected_old,
+                expected_held
+            ]
+            .concat()
+        );
+        Ok(())
     }
 
     #[test]

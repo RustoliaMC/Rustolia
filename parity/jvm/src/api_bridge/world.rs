@@ -714,3 +714,107 @@ mod tests {
         }
     }
 }
+
+/// The initializer consumes one detached preview and returns a network NBT
+/// compound. Both callback stubs are scoped to the enclosing downcall.
+pub(crate) fn spawn_initialized(
+    dimension: i32,
+    pose: EntityPose,
+    mode: i32,
+    length: i32,
+    read: super::menus::ReadWord,
+    visit: super::containers::VisitWord,
+    initialize: extern "C" fn() -> i32,
+    edits: super::menus::ReadWord,
+) -> Option<i32> {
+    use rustolia::{menu, nbt, player_data::Item};
+
+    let length = usize::try_from(length).ok()?;
+    if !(1..=super::menus::LIMIT).contains(&length) || crate::live::in_event_frame() {
+        return None;
+    }
+    let live = crate::plugins::live_access()?;
+    let world = live.dimension(dimension)?;
+    let payload = super::menus::read_payload(length, read);
+    let initialize = |id: i32,
+                      uuid: [u8; 16],
+                      pose: EntityPose,
+                      health: Option<f32>,
+                      max: Option<(f32, f64)>,
+                      item: Option<&Item>,
+                      equipment: &[Option<Item>]| {
+        let mut bytes = id.to_be_bytes().to_vec();
+        bytes.extend(uuid);
+        for value in pose.pos {
+            bytes.extend(value.to_be_bytes());
+        }
+        for value in pose.rotation {
+            bytes.extend(value.to_be_bytes());
+        }
+        bytes.extend(health.unwrap_or(f32::NAN).to_be_bytes());
+        bytes.extend(max.map_or(f32::NAN, |(value, _)| value).to_be_bytes());
+        bytes.push(equipment.len() as u8);
+        for stack in std::iter::once(item).chain(equipment.iter().map(Option::as_ref)) {
+            let mut data = Vec::new();
+            menu::write_stack(&mut data, &live.registry, stack)?;
+            bytes.extend((data.len() as i32).to_be_bytes());
+            bytes.extend(data);
+        }
+        super::visit_bytes(&bytes, visit)
+            .ok_or_else(|| std::io::Error::other("spawn preview too large"))?;
+        let length = initialize();
+        if length == 0 {
+            return Ok(None);
+        }
+        let length = usize::try_from(length)
+            .ok()
+            .filter(|length| *length <= super::menus::LIMIT)
+            .ok_or_else(|| std::io::Error::other("invalid spawn initializer result"))?;
+        let data = super::menus::read_payload(length, edits);
+        match nbt::read_network(&data, nbt::Limits::default()) {
+            Ok(nbt::Tag::Compound(fields)) => Ok(Some(fields)),
+            _ => Err(std::io::Error::other("invalid spawn initializer data")),
+        }
+    };
+    let result = match mode {
+        0 | 1 => world.plugin_spawn_initialized(
+            std::str::from_utf8(&payload).ok()?,
+            pose,
+            mode == 1,
+            |view, equipment| {
+                initialize(
+                    view.id,
+                    view.uuid,
+                    view.pose,
+                    view.health,
+                    view.max_health,
+                    view.item.as_ref(),
+                    equipment,
+                )
+            },
+        ),
+        2 => world.plugin_drop_initialized(
+            pose,
+            menu::read_plugin_stacks(&payload, 1, &live.registry)
+                .ok()?
+                .pop()??,
+            |view, equipment| {
+                initialize(
+                    view.id,
+                    view.uuid,
+                    view.pose,
+                    view.health,
+                    view.max_health,
+                    view.item.as_ref(),
+                    equipment,
+                )
+            },
+        ),
+        _ => return None,
+    };
+    match result {
+        Ok(id) => Some(id),
+        Err(WrongOwner) => Some(-2),
+        Err(Unavailable) => None,
+    }
+}

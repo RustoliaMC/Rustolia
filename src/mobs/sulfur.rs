@@ -10,11 +10,28 @@ pub(crate) fn archetypes() -> &'static [(SulfurCubeArchetypes, SulfurCubeArchety
 }
 
 #[derive(Clone, Copy)]
-struct SulfurHitSource {
+pub(crate) struct SulfurHitSource {
     pub feet: [f64; 3],
     pub eye: [f64; 3],
     pub look: [f64; 3],
     pub effect_power: Option<f64>,
+}
+
+impl SulfurHitSource {
+    pub(crate) fn new(feet: [f64; 3], eye: [f64; 3], [yaw, pitch]: [f32; 2]) -> Self {
+        let [yaw, pitch] = [f64::from(yaw).to_radians(), f64::from(pitch).to_radians()];
+        let look = [
+            -yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        ];
+        Self {
+            feet,
+            eye,
+            look,
+            effect_power: None,
+        }
+    }
 }
 
 fn norm(vector: [f64; 3]) -> [f64; 3] {
@@ -205,7 +222,11 @@ impl Mob {
                 target_z - eye_z,
             ])[1];
             let bottom = norm([target_x - eye_x, target_y - eye_y, target_z - eye_z])[1];
-            let factor = (-1. + 2. * ((aim[1] - top) / (bottom - top)).clamp(0., 1.)) as f32;
+            let factor = if bottom == top {
+                0.
+            } else {
+                (-1. + 2. * ((aim[1] - top) / (bottom - top)).clamp(0., 1.)) as f32
+            };
             let transfer = factor * 0.5;
             let [dx, dy, dz] = std::array::from_fn(|axis| self.pose.pos[axis] - source.feet[axis]);
             let elevation = (-dy).atan2((dx * dx + dz * dz).sqrt()) as f32;
@@ -228,11 +249,16 @@ impl Mob {
         [dx * horizontal, vertical * 1.2, dz * horizontal]
     }
 
-    pub(crate) fn sulfur_hit_impulse(&mut self, direction: [f64; 2], damage: f32) {
+    pub(crate) fn sulfur_hit_impulse(
+        &mut self,
+        direction: [f64; 2],
+        damage: f32,
+        source: Option<SulfurHitSource>,
+    ) {
         if direction[0].hypot(direction[1]) < 1e-5 {
             return;
         }
-        let impulse = self.sulfur_hit_vector(direction, damage, None);
+        let impulse = self.sulfur_hit_vector(direction, damage, source);
         if !impulse.into_iter().all(f64::is_finite) {
             return;
         }

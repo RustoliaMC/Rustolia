@@ -535,6 +535,7 @@ impl Player {
                 entity,
                 eye,
                 reach,
+                offhand,
                 held,
             )?
         {

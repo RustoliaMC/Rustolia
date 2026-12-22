@@ -30,6 +30,30 @@ impl CubeVehicle {
 }
 
 impl Simulation {
+    pub(in crate::play::world) fn sulfur_hit_source(
+        &self,
+        attacker: i32,
+    ) -> Option<crate::mobs::sulfur::SulfurHitSource> {
+        use crate::mobs::sulfur::SulfurHitSource;
+
+        if let Some(player) = self.players.state(attacker) {
+            let feet = player.location.pos;
+            let eye = [feet[0], feet[1] + player.eye_height, feet[2]];
+            return Some(SulfurHitSource::new(feet, eye, player.location.rotation));
+        }
+        let state = self.state.try_lock().ok()?;
+        let mob = state
+            .by_chunk
+            .values()
+            .flat_map(|group| group.iter())
+            .find(|mob| mob.id == attacker && mob.health > 0.)?;
+        Some(SulfurHitSource::new(
+            mob.pose.pos,
+            mob.eyes(),
+            [mob.brain.head_yaw, mob.pose.rotation[1]],
+        ))
+    }
+
     pub(in crate::play::world) fn plugin_sulfur_body_item(
         &self,
         view: &PluginEntityView,
@@ -256,6 +280,7 @@ impl World {
         entity: i32,
         eye: [f64; 3],
         reach: f64,
+        offhand: bool,
         held: Item,
     ) -> io::Result<Option<super::husbandry::AnimalAction>> {
         if self.ground.get().is_none() || self.staged_copy() {
@@ -291,21 +316,21 @@ impl World {
             let Some((action, dropped, sound)) = rules.use_item(&mut mob, id, &held) else {
                 return claim.respond(None);
             };
-            let offhand = || {
-                sim.players
-                    .plugin_inventory_snapshot(player)
-                    .is_some_and(|(items, _)| {
-                        items.inventory[items.selected].as_ref() != Some(&held)
-                            && items.inventory[40].as_ref() == Some(&held)
-                    })
-            };
             if sound == "minecraft:entity.sulfur_cube.absorb"
                 && let Some(hook) = &interactions
-                && !hook(
+                && !super::super::with_sulfur_swallow(
                     actor,
-                    events::PlayerAction::InteractEntity {
-                        target: entity,
-                        offhand: offhand(),
+                    entity,
+                    old_item.as_deref(),
+                    &held,
+                    || {
+                        hook(
+                            actor,
+                            events::PlayerAction::InteractEntity {
+                                target: entity,
+                                offhand,
+                            },
+                        )
                     },
                 )
             {
@@ -315,10 +340,9 @@ impl World {
             if matches!(action, super::husbandry::AnimalAction::Shear(_))
                 && let Some(hook) = &sim.shear_entity_events
             {
-                let hand = offhand();
                 let Some(approved) = hook(events::ShearEntityEvent {
                     player,
-                    hand: hand.into(),
+                    hand: offhand.into(),
                     tool: held,
                     entity,
                     mob: HitMob {
@@ -1231,8 +1255,16 @@ mod tests {
             })),
             player_action_events: Some(Arc::new({
                 let swallowed = swallowed.clone();
-                move |_, event| {
-                    assert!(matches!(event, events::PlayerAction::InteractEntity { .. }));
+                move |actor, event| {
+                    let events::PlayerAction::InteractEntity { target, offhand } = event else {
+                        panic!("expected Sulfur Cube interaction");
+                    };
+                    assert!(offhand);
+                    let (old, held) =
+                        super::super::super::WorldAccess::sulfur_swallow_items(actor, target)
+                            .unwrap();
+                    assert_eq!(old.unwrap(), Item::new("minecraft:stone", 1).unwrap());
+                    assert_eq!(held, Item::new("minecraft:magma_block", 3).unwrap());
                     swallowed.store(true, Ordering::Relaxed);
                     false
                 }
@@ -1299,7 +1331,8 @@ mod tests {
                         id,
                         [40.5, 65.6, 40.5],
                         6.,
-                        Item::new(item, 1)?
+                        true,
+                        Item::new(item, 3)?
                     )?
                     .is_none()
             );
@@ -1314,6 +1347,118 @@ mod tests {
             .unwrap();
         assert_eq!(cube.sulfur_body_item().unwrap().id, "minecraft:stone");
         assert_eq!(cube.sulfur_cube.unwrap().pickup_timer, 0);
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn sulfur_live_weapon_damage_uses_player_look_for_impulse() -> io::Result<()> {
+        use crate::play::{CENTER, Roster, time};
+
+        let directory = tempfile::tempdir()?;
+        let registry = registry()?;
+        let settings = PlaySettings::default();
+        let (mut world, executor) = World::configured(directory.path(), &settings)?;
+        let roster = Roster::default();
+        world.registry = Some(registry.clone());
+        world.install_ground(
+            directory.path(),
+            registry.clone(),
+            Default::default(),
+            Default::default(),
+        )?;
+        world.time = Some(time::Time::start(
+            directory.path(),
+            &registry,
+            &world,
+            None,
+        )?);
+        world.install_mobs(
+            directory.path(),
+            registry,
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let slot = roster
+            .reserve(
+                &world,
+                &crate::protocol::online::AuthenticatedProfile {
+                    name: "Alex".into(),
+                    id: [3; 16],
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        world
+            .live
+            .control(CENTER)
+            .unwrap()
+            .post(crate::tick::Action::Pause)
+            .unwrap();
+        let mobs = world.mobs.clone();
+        let targets = world.call(CENTER, move |_| -> io::Result<_> {
+            let sim = mobs.get().unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..2 {
+                let mut cube = sim.spawn(Kind::SulfurCube, [42.5, 64., 40.5], true)?;
+                cube.mouth = Some(Box::new(Item::new("minecraft:stone", 1)?));
+                ids.push(cube.id);
+                sim.state.lock().unwrap().insert(cube);
+            }
+            Ok(ids)
+        })??;
+        let mut impulses = Vec::new();
+        for (entity, yaw) in targets.into_iter().zip([-90., 0.]) {
+            slot.stage(
+                roster::Pose {
+                    pos: [40.5, 64., 40.5],
+                    rotation: [yaw, 20.],
+                    grounded: true,
+                },
+                Default::default(),
+                crate::properties::GameMode::Survival,
+                Default::default(),
+            );
+            let attacker = roster.entities().state(slot.id).unwrap();
+            let mut eye = attacker.location.pos;
+            eye[1] += attacker.eye_height;
+            world.hit_mob_with_weapon(
+                &view,
+                Hit {
+                    entity,
+                    player: slot.id,
+                    uuid: slot.profile_id,
+                    eye,
+                    reach: 5.,
+                    damage: 4.,
+                    critical: false,
+                    cooled: 1.,
+                    disable_shield: false,
+                    knockback: [0.; 2],
+                    sweep: None,
+                },
+                "minecraft:player_attack",
+                0,
+                0,
+            )?;
+            let groups = world.mob_snapshot(CENTER);
+            impulses.push(
+                groups
+                    .iter()
+                    .flat_map(|group| group.iter())
+                    .find(|mob| mob.id == entity)
+                    .unwrap()
+                    .pose
+                    .motion,
+            );
+        }
+        assert!(
+            impulses[0][0] > 0. && impulses[0][2].abs() < 1e-5,
+            "{impulses:?}"
+        );
+        assert!(impulses[1][2].abs() > 0.05, "{impulses:?}");
         executor.shutdown().unwrap();
         Ok(())
     }

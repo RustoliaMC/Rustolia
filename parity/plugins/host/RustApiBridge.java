@@ -61,7 +61,7 @@ final class RustApiBridge {
     private final MethodHandle admissionControl, admissionEdit, admissionEntries, receiveAdmission;
 
     private final Linker linker = Linker.nativeLinker();
-    private final MethodHandle preflight, blockState, blockAt, blockSet, spawnEntity, registry, health;
+    private final MethodHandle preflight, blockState, blockAt, blockSet, spawnInitialized, registry, health;
     private final MethodHandle advancementDefinition, advancementProgress, advancementChange;
     private final MethodHandle playerRecipe, playerRecipeKeys, playerRespawn, playerSetRespawn;
     private final MethodHandle worldChunkGenerated, worldChunkAsync;
@@ -215,9 +215,9 @@ final class RustApiBridge {
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT));
         editEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_edit_entity"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS));
-        spawnEntity = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_entity"),
+        spawnInitialized = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_spawn_initialized"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_FLOAT, JAVA_FLOAT,
-                JAVA_INT, ADDRESS));
+                JAVA_INT, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         dropItem = linker.downcallHandle(symbols.findOrThrow("rustolia_plugin_api_drop_item"),
             FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_DOUBLE, JAVA_INT, JAVA_INT,
                 JAVA_INT, ADDRESS));
@@ -1199,16 +1199,88 @@ final class RustApiBridge {
         }
     }
 
-    int spawnEntity(int dimension, String entityId, double x, double y, double z, float yaw, float pitch) {
-        var reader = new TextReader(entityId, null);
+    record SpawnPreview(int id, UUID uuid, double x, double y, double z, float yaw, float pitch,
+                        float health, float maxHealth, byte[] item, List<byte[]> equipment) {
+        static SpawnPreview read(ByteBuffer input) {
+            int id = input.getInt();
+            var uuid = new UUID(input.getLong(), input.getLong());
+            double x = input.getDouble(), y = input.getDouble(), z = input.getDouble();
+            float yaw = input.getFloat(), pitch = input.getFloat();
+            float health = input.getFloat(), maxHealth = input.getFloat();
+            int slots = Byte.toUnsignedInt(input.get());
+            byte[] item = stack(input);
+            var equipment = new ArrayList<byte[]>(slots);
+            for (int i = 0; i < slots; i++) equipment.add(stack(input));
+            if (input.hasRemaining()) throw new IllegalStateException("Extra spawn preview bytes");
+            return new SpawnPreview(id, uuid, x, y, z, yaw, pitch, health, maxHealth, item, equipment);
+        }
+
+        private static byte[] stack(ByteBuffer input) {
+            byte[] value = new byte[input.getInt()];
+            input.get(value);
+            return value;
+        }
+    }
+
+    private static final class SpawnExchange {
+        final ContainerBytes preview = new ContainerBytes();
+        final java.util.function.Function<SpawnPreview, byte[]> initializer;
+        byte[] edits;
+        Throwable failure;
+
+        SpawnExchange(java.util.function.Function<SpawnPreview, byte[]> initializer) {
+            this.initializer = initializer;
+        }
+
+        void receive(int length, int offset, long word) {
+            try {
+                preview.receive(length, offset, word);
+                if (offset + Long.BYTES >= length) preview.bytes.limit(length);
+            } catch (Throwable error) {
+                failure = error;
+            }
+        }
+
+        int initialize() {
+            if (failure != null) return -1;
+            try {
+                edits = initializer.apply(SpawnPreview.read(preview.bytes));
+                return edits == null ? 0 : edits.length;
+            } catch (Throwable error) {
+                failure = error;
+                return -1;
+            }
+        }
+
+        long edits(int offset) {
+            return menuWord(edits, offset);
+        }
+    }
+
+    int spawnInitialized(int dimension, org.bukkit.Location at, int mode, byte[] request,
+                         java.util.function.Function<SpawnPreview, byte[]> initializer) {
+        var exchange = new SpawnExchange(initializer);
+        var visitSignature = FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, JAVA_LONG);
+        var initSignature = FunctionDescriptor.of(JAVA_INT);
+        int result;
         try (var arena = Arena.ofConfined()) {
-            var read = linker.upcallStub(MethodHandles.insertArguments(readKey.bindTo(reader), 0, 0), READ_BYTE, arena);
-            int id = (int) spawnEntity.invokeExact(dimension, x, y, z, yaw, pitch, reader.first.length, read);
-            if (reader.failure != null) throw reader.failure;
-            return id;
+            var lookup = MethodHandles.lookup();
+            var input = linker.upcallStub(menuWord.bindTo(request), MENU_WORD, arena);
+            var visit = linker.upcallStub(lookup.findVirtual(SpawnExchange.class, "receive",
+                visitSignature.toMethodType()).bindTo(exchange), visitSignature, arena);
+            var init = linker.upcallStub(lookup.findVirtual(SpawnExchange.class, "initialize",
+                initSignature.toMethodType()).bindTo(exchange), initSignature, arena);
+            var edits = linker.upcallStub(lookup.findVirtual(SpawnExchange.class, "edits",
+                MENU_WORD.toMethodType()).bindTo(exchange), MENU_WORD, arena);
+            result = (int) spawnInitialized.invokeExact(dimension, at.getX(), at.getY(), at.getZ(),
+                at.getYaw(), at.getPitch(), mode, request.length, input, visit, init, edits);
         } catch (Throwable error) {
             throw new IllegalStateException("Rust entity spawn failed", error);
         }
+        if (exchange.failure instanceof RuntimeException error) throw error;
+        if (exchange.failure instanceof Error error) throw error;
+        if (exchange.failure != null) throw new IllegalStateException("Entity initializer failed", exchange.failure);
+        return result;
     }
 
     int dropItem(int dimension, String itemId, double x, double y, double z, boolean natural, int count) {

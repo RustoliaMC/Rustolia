@@ -13,7 +13,7 @@ pub(crate) fn decode_kind(kind: i32, size: usize) -> Option<menu::PluginMenuKind
     menu::PluginMenuKind::from_wire(kind, size)
 }
 
-fn read_payload(length: usize, read: ReadWord) -> Vec<u8> {
+pub(super) fn read_payload(length: usize, read: ReadWord) -> Vec<u8> {
     let mut payload = Vec::with_capacity(length);
     for offset in (0..length).step_by(8) {
         let word = read(offset as i32).to_be_bytes();

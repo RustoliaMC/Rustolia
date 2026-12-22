@@ -174,6 +174,9 @@ final class RustWorld {
         final Location at;
         final boolean effect;
         UUID uuid;
+        PendingSpawn spawn;
+        Consumer<Entity> initialize;
+        Throwable failure;
 
         PluginLightning(Location at, boolean effect) {
             this.at = at;
@@ -192,6 +195,28 @@ final class RustWorld {
         var bolt = event.getLightning();
         pending.uuid = bolt.getUniqueId();
         org.mockito.Mockito.doReturn(pending.effect).when(bolt).isEffect();
+        if (pending.spawn != null) {
+            var spark = pending.spawn;
+            spark.id = bolt.getEntityId();
+            spark.uuid = pending.uuid;
+            try {
+                if (pending.initialize != null) pending.initialize.accept(spark.entity);
+            } catch (RuntimeException | Error failure) {
+                spark.removed = true;
+                pending.failure = failure;
+                throw failure;
+            }
+            if (spark.removed) {
+                // Abort the native event exchange before dispatching Bukkit listeners.
+                throw new IllegalStateException("Lightning discarded by initializer");
+            }
+            return new LightningStrikeEvent(event.getWorld(), (LightningStrike) spark.entity,
+                    LightningStrikeEvent.Cause.CUSTOM) {
+                @Override public boolean isCancelled() {
+                    return spark.removed || super.isCancelled();
+                }
+            };
+        }
         return new LightningStrikeEvent(event.getWorld(), bolt, LightningStrikeEvent.Cause.CUSTOM);
     }
 
@@ -1214,12 +1239,6 @@ final class RustWorld {
         var views = api.entityViews(dimension, id);
         if (views.isEmpty()) return null;
         var view = views.getFirst();
-        var drop = pendingDrop.get();
-        if (drop != null && drop.preview == null && view.type().equals("minecraft:item")
-                && view.x() == drop.at.getX() && view.y() == drop.at.getY() && view.z() == drop.at.getZ()) {
-            drop.preview = view;
-            return drop.entity;
-        }
         return entityHandle(view);
     }
 
@@ -1276,42 +1295,36 @@ final class RustWorld {
         if (type == EntityType.ITEM) return dropItem(at, ItemStack.of(Material.STONE), false, initialize, reason);
         checkSpawnOwner(at);
         var spawn = new PendingSpawn(type, at, reason);
-        var entity = spawn.entity;
-        if (entity instanceof LivingEntity living) {
-            // The summon path supplies default weapons for these mobs. An
-            // unrandomized spawn skips that part of finalizeSpawn.
-            var weapon = switch (type) {
-                case SKELETON, STRAY, BOGGED, ILLUSIONER -> Material.BOW;
-                case WITHER_SKELETON -> Material.STONE_SWORD;
-                case PILLAGER -> Material.CROSSBOW;
-                case VINDICATOR -> Material.IRON_AXE;
-                case ZOMBIFIED_PIGLIN -> Material.GOLDEN_SWORD;
-                default -> null;
-            };
-            if (weapon != null) {
-                living.getEquipment().setItemInMainHand(randomize ? ItemStack.of(weapon) : null);
-                if (randomize) spawn.editedEquipment.remove(EquipmentSlot.HAND);
-            }
+        if (type == EntityType.LIGHTNING_BOLT) return spawnLightning(spawn, initialize);
+        return spawn.initializeNative(randomize ? 1 : 0,
+            type.getKey().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8), initialize);
+    }
+
+    private Entity spawnLightning(PendingSpawn spawn, Consumer<Entity> initialize) {
+        var at = spawn.at;
+        at.setYaw(0);
+        at.setPitch(0);
+        var previous = pluginLightning.get();
+        var pending = new PluginLightning(at, false);
+        pending.spawn = spawn;
+        pending.initialize = initialize;
+        pluginLightning.set(pending);
+        int id;
+        try {
+            id = api.strikeLightning(dimension, at.getX(), at.getY(), at.getZ(), false);
+        } finally {
+            if (previous == null) pluginLightning.remove();
+            else pluginLightning.set(previous);
         }
-        if (initialize != null) initialize.accept(entity);
-        // Slimes and lightning already have cancellable native spawn hooks.
-        if (!spawn.removed && type != EntityType.SLIME && type != EntityType.MAGMA_CUBE
-                && type != EntityType.LIGHTNING_BOLT) {
-            org.bukkit.event.Event event = switch (entity) {
-                case LivingEntity living -> new CreatureSpawnEvent(living, reason);
-                case org.bukkit.entity.Projectile shot -> new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
-                case org.bukkit.entity.Vehicle vehicle -> new org.bukkit.event.vehicle.VehicleCreateEvent(vehicle);
-                default -> new org.bukkit.event.entity.EntitySpawnEvent(entity);
-            };
-            Bukkit.getPluginManager().callEvent(event);
-            if (((org.bukkit.event.Cancellable) event).isCancelled()) spawn.removed = true;
+        if (pending.failure instanceof RuntimeException error) throw error;
+        if (pending.failure instanceof Error error) throw error;
+        if (id == -2) throw new IllegalStateException("Lightning requires the destination region owner");
+        if (id <= 0 || spawn.id != id) throw new UnsupportedOperationException("Lightning strike is unavailable");
+        if (api.entityViews(dimension, id).isEmpty()) {
+            spawn.removed = true;
+            return spawn.entity;
         }
-        if (spawn.removed) return entity;
-        String request = type == EntityType.LIGHTNING_BOLT ? type.getKey().toString()
-            : "spawn " + randomize + " " + spawn.uuid + " " + type.getKey();
-        int id = api.spawnEntity(dimension, request,
-            at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch());
-        return spawn.publish(id);
+        return spawn.attach(id);
     }
 
     private void checkSpawnOwner(Location at) {
@@ -1322,8 +1335,6 @@ final class RustWorld {
                 || !api.worldChunkLoaded(dimension, at.getBlockX() >> 4, at.getBlockZ() >> 4))
             throw new UnsupportedOperationException("Entity spawn is unavailable");
     }
-
-    private final ThreadLocal<PendingSpawn> pendingDrop = new ThreadLocal<>();
 
     private Item dropItem(Location at, ItemStack stack, boolean natural, Consumer<Entity> initialize, SpawnReason reason) {
         Preconditions.checkArgument(stack != null && !stack.isEmpty() && !stack.getType().isAir() && stack.getAmount() > 0,
@@ -1339,27 +1350,10 @@ final class RustWorld {
         at.setPitch(0);
         var spawn = new PendingSpawn(EntityType.ITEM, at, reason);
         spawn.stack = stack.clone();
-        if (initialize != null) initialize.accept(spawn.entity);
-        if (spawn.removed) return (Item) spawn.entity;
-        Preconditions.checkArgument(!spawn.stack.isEmpty() && spawn.stack.getAmount() > 0, "A non-empty item stack is required");
-        var payload = PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(spawn.stack));
-        // The native ItemSpawnEvent resolves its actor through liveEntity(id).
-        // Scope this join to the downcall, including nested drops.
-        var previous = pendingDrop.get();
-        int id;
-        pendingDrop.set(spawn);
-        try {
-            id = api.dropItem(dimension, at.getX(), at.getY(), at.getZ(), false, payload);
-        } finally {
-            if (previous == null) pendingDrop.remove();
-            else pendingDrop.set(previous);
-        }
-        if (id <= 0 && spawn.preview != null) {
-            spawn.removed = true;
-            return (Item) spawn.entity;
-        }
-        return (Item) spawn.publish(id);
+        return (Item) spawn.initializeNative(2,
+            PlayerInventoryView.stackPayload(CraftItemStack.asNMSCopy(stack)), initialize);
     }
+
 
     // The consumer and spawn event see an unpublished proxy. Switch that
     // same proxy to native reads and writes before EntityAddToWorldEvent.
@@ -1368,19 +1362,25 @@ final class RustWorld {
         final Location at;
         final SpawnReason reason;
         final Entity entity;
-        final UUID uuid = UUID.randomUUID();
-        RustApiBridge.EntityView preview;
+        UUID uuid;
+        RustApiBridge.SpawnPreview preview;
+        int id = -1;
         volatile InvocationHandler liveHandler;
         boolean removed;
         ItemStack stack;
         String name;
         final boolean[] flags = new boolean[5];
+        final boolean[] editedFlags = new boolean[5];
+        boolean rotated, nameEdited, healthEdited;
+        Boolean gravity, ai, removeWhenFarAway;
+        Integer pickupDelay;
         boolean visible = true;
         Double health;
         EntityEquipment equipment;
         EntityEquipment equipmentHandle;
         final java.util.EnumSet<EquipmentSlot> editedEquipment = java.util.EnumSet.noneOf(EquipmentSlot.class);
         org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer data;
+        LivePersistentData dataHandle;
 
         PendingSpawn(EntityType type, Location at, SpawnReason reason) {
             this.type = type;
@@ -1420,40 +1420,71 @@ final class RustWorld {
         @Override public Object invoke(Object proxy, java.lang.reflect.Method method, Object[] args) throws Throwable {
             if (method.getName().equals("getEntitySpawnReason")) return reason;
             var handler = liveHandler;
-            if (handler != null) return handler.invoke(proxy, method, args);
-            if (type == EntityType.ITEM && (method.getName().startsWith("set") && !method.getName().equals("setItemStack")
-                    || method.getName().equals("customName") && args != null)) {
-                throw new UnsupportedOperationException("Unsupported ground item edit: " + method.getName());
+            if (handler != null && !((method.getName().equals("getPersistentDataContainer")
+                    || method.getName().equals("getPersistentDataView"))
+                    && !EntityAdapterDefaults.hasNativePersistentData(entity))) {
+                return handler.invoke(proxy, method, args);
             }
             return switch (method.getName()) {
                 case "getWorld" -> world;
                 case "getLocation" -> entityLocation(at, args);
                 case "getType" -> type;
-                case "getEntityId" -> preview == null ? -1 : preview.id();
-                case "getUniqueId" -> preview == null ? uuid : preview.uuid();
+                case "getEntityId" -> id;
+                case "getUniqueId" -> uuid;
                 case "isValid", "isInWorld", "isTicking" -> false;
                 case "isDead" -> removed;
+                case "isEffect" -> false;
                 case "remove" -> { removed = true; yield null; }
-                case "getItemStack" -> preview == null ? stack : stack.clone();
+                case "getItemStack" -> stack;
+                case "getPickupDelay" -> pickupDelay == null ? 10 : pickupDelay;
+                case "setPickupDelay" -> {
+                    pickupDelay = Math.max(0, Math.min(Short.MAX_VALUE, (int) args[0]));
+                    yield null;
+                }
                 case "setItemStack" -> {
-                    if (preview != null) throw new UnsupportedOperationException("Item already submitted");
                     stack = ((ItemStack) Objects.requireNonNull(args[0])).clone();
                     yield null;
                 }
                 case "getPersistentDataContainer", "getPersistentDataView" -> {
-                    if (data == null) data = EntityAdapterDefaults.persistentData(entity);
-                    yield data;
+                    if (dataHandle == null) {
+                        data = new org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer(
+                            new org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry());
+                        dataHandle = new LivePersistentData(
+                            () -> stagedDataIsLive()
+                                ? LivePersistentData.decode(api.persistentData(RustApiBridge.PersistentHolder.ENTITY,
+                                    dimension, id, 0))
+                                : data.toTagCompound(),
+                            value -> {
+                                if (stagedDataIsLive()) {
+                                    api.setPersistentData(RustApiBridge.PersistentHolder.ENTITY, dimension, id, 0,
+                                        LivePersistentData.encode(value));
+                                } else {
+                                    data.clear();
+                                    data.putAll(value);
+                                }
+                            });
+                    }
+                    yield dataHandle;
                 }
                 case "getEquipment" -> equipmentHandle(proxy, method, args);
+                case "getMaxHealth" -> preview == null ? EntityAdapterDefaults.read(proxy, method, args)
+                    : (double) preview.maxHealth();
                 case "getHealth" -> health == null ? ((LivingEntity) entity).getMaxHealth() : health;
                 case "setHealth" -> {
                     double value = (double) args[0];
                     Preconditions.checkArgument(value >= 0 && value <= ((LivingEntity) entity).getMaxHealth(), "Invalid health");
                     health = value;
+                    healthEdited = true;
                     removed |= value == 0;
                     yield null;
                 }
-                case "setRotation" -> { rotate(at, args); yield null; }
+                case "setRotation" -> { rotate(at, args); rotated = true; yield null; }
+                case "hasGravity" -> gravity == null || gravity;
+                case "setGravity" -> { gravity = (boolean) args[0]; yield null; }
+                case "hasAI" -> ai == null || ai;
+                case "setAI" -> { ai = (boolean) args[0]; yield null; }
+                case "getRemoveWhenFarAway" -> removeWhenFarAway == null || removeWhenFarAway;
+                case "setRemoveWhenFarAway" -> { removeWhenFarAway = (boolean) args[0]; yield null; }
                 case "isVisibleByDefault" -> visible;
                 case "setVisibleByDefault" -> {
                     if (!(entity instanceof Mob)) throw new UnsupportedOperationException(method.toString());
@@ -1464,6 +1495,7 @@ final class RustWorld {
                 case "customName", "setCustomName" -> {
                     if (args == null) yield name == null ? null : Component.text(name);
                     name = plainName(args[0]);
+                    nameEdited = true;
                     yield null;
                 }
                 case "isCustomNameVisible" -> flags[1];
@@ -1471,52 +1503,120 @@ final class RustWorld {
                 case "isSilent" -> flags[3];
                 case "isMarkedInvulnerable", "isInvulnerable" -> flags[4];
                 case "setCustomNameVisible", "setGlowing", "setSilent", "setInvulnerable" -> {
-                    flags[flagField(method.getName())] = (boolean) args[0];
+                    int field = flagField(method.getName());
+                    flags[field] = (boolean) args[0];
+                    editedFlags[field] = true;
                     yield null;
                 }
                 default -> EntityAdapterDefaults.read(proxy, method, args);
             };
         }
 
-        Entity publish(int id) {
-            if (id == -2) throw new IllegalStateException("Entity spawn requires the destination region owner");
-            if (id <= 0) throw new UnsupportedOperationException("Entity spawn is unavailable");
+        private boolean stagedDataIsLive() {
+            return liveHandler != null && EntityAdapterDefaults.hasNativePersistentData(entity);
+        }
+
+        Entity initializeNative(int mode, byte[] request, Consumer<Entity> initialize) {
+            int result;
             try {
-                var view = api.entityViews(dimension, id).getFirst();
-                if (preview != null && !preview.uuid().equals(view.uuid())) throw new IllegalStateException("Item identity changed");
-                if (name != null) checkEntityWrite(api.editEntity(dimension, id, 0, -1, name));
-                for (int field = 1; field <= 4; field++)
-                    if (flags[field]) checkEntityWrite(api.editEntity(dimension, id, field, 1, null));
-                if (health != null) checkEntityWrite(api.setMobHealth(dimension, id, health));
-                if (equipment != null) {
-                    for (var slot : editedEquipment) {
-                        int index = equipmentSlot(slot);
-                        if (index >= 0) writeEquipment(id, index, equipment.getItem(slot));
+                result = api.spawnInitialized(dimension, at, mode, request, draft -> {
+                    preview = draft;
+                    id = draft.id();
+                    uuid = draft.uuid();
+                    at.setX(draft.x());
+                    at.setY(draft.y());
+                    at.setZ(draft.z());
+                    at.setYaw(draft.yaw());
+                    at.setPitch(draft.pitch());
+                    if (Float.isFinite(draft.health())) health = (double) draft.health();
+                    if (type == EntityType.ITEM) stack = decodeStack(draft.item());
+                    if (!draft.equipment().isEmpty() && entity instanceof LivingEntity living) {
+                        var initial = living.getEquipment();
+                        int index = 0;
+                        for (var slot : List.of(EquipmentSlot.HAND, EquipmentSlot.OFF_HAND, EquipmentSlot.FEET,
+                                EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD)) {
+                            initial.setItem(slot, decodeStack(draft.equipment().get(index++)));
+                        }
+                        editedEquipment.clear();
                     }
-                }
-                liveHandler = entityHandler(view, type);
-                if (data != null && !data.isEmpty()) {
-                    if (EntityAdapterDefaults.hasNativePersistentData(entity)) {
-                        api.setPersistentData(RustApiBridge.PersistentHolder.ENTITY, dimension, id, 0,
-                            LivePersistentData.encode(data.toTagCompound()));
-                    } else {
-                        data.copyTo(EntityAdapterDefaults.persistentData(entity), true);
-                    }
-                }
-                cacheEntity(view.uuid(), entity);
-                if (!visible) entity.setVisibleByDefault(false);
-                equipment = null;
-                data = null;
-                preview = null;
-                stack = null;
+                    if (initialize != null) initialize.accept(entity);
+                    if (removed) return null;
+                    org.bukkit.event.Event event = switch (entity) {
+                        case Item item -> new org.bukkit.event.entity.ItemSpawnEvent(item);
+                        case LivingEntity living -> new CreatureSpawnEvent(living, reason);
+                        case org.bukkit.entity.Projectile shot -> new org.bukkit.event.entity.ProjectileLaunchEvent(shot);
+                        case org.bukkit.entity.Vehicle vehicle -> new org.bukkit.event.vehicle.VehicleCreateEvent(vehicle);
+                        default -> new org.bukkit.event.entity.EntitySpawnEvent(entity);
+                    };
+                    Bukkit.getPluginManager().callEvent(event);
+                    return ((org.bukkit.event.Cancellable) event).isCancelled() || removed ? null : spawnEdits();
+                });
             } catch (RuntimeException | Error failure) {
-                api.removeEntity(dimension, id);
                 removed = true;
                 throw failure;
             }
+            if (result <= 0) {
+                removed = true;
+                if (result == 0) return entity;
+                if (result == -2) throw new IllegalStateException("Entity spawn requires the destination region owner");
+                throw new UnsupportedOperationException("Entity spawn is unavailable");
+            }
+            return attach(result);
+        }
+
+        Entity attach(int result) {
+            var view = api.entityViews(dimension, result).getFirst();
+            if (result != id || !uuid.equals(view.uuid())) throw new IllegalStateException("Entity identity changed");
+            liveHandler = entityHandler(view, type);
+            cacheEntity(uuid, entity);
+            if (!visible) entity.setVisibleByDefault(false);
             PlayerEntityExtraEvents.addedToWorld(Bukkit.getPluginManager(), entity, world);
             return entity;
         }
+
+        private byte[] spawnEdits() {
+            var edits = new net.minecraft.nbt.CompoundTag();
+            if (type == EntityType.ITEM) {
+                Preconditions.checkArgument(!stack.isEmpty() && stack.getAmount() > 0, "A non-empty item stack is required");
+                edits.put("Item", savedStack(stack));
+                if (pickupDelay != null) edits.putShort("PickupDelay", pickupDelay.shortValue());
+                return LivePersistentData.encode(edits);
+            }
+            if (healthEdited) edits.putFloat("Health", health.floatValue());
+            if (nameEdited && name != null) edits.putString("CustomName", name);
+            var keys = List.of("", "CustomNameVisible", "Glowing", "Silent", "Invulnerable");
+            for (int field = 1; field < keys.size(); field++) {
+                if (editedFlags[field]) edits.putBoolean(keys.get(field), flags[field]);
+            }
+            if (gravity != null) edits.putBoolean("NoGravity", !gravity);
+            if (ai != null) edits.putBoolean("NoAI", !ai);
+            if (removeWhenFarAway != null) edits.putBoolean("PersistenceRequired", !removeWhenFarAway);
+            if (rotated) {
+                var rotation = new net.minecraft.nbt.ListTag();
+                rotation.add(net.minecraft.nbt.FloatTag.valueOf(at.getYaw()));
+                rotation.add(net.minecraft.nbt.FloatTag.valueOf(at.getPitch()));
+                edits.put("Rotation", rotation);
+            }
+            if (!editedEquipment.isEmpty()) {
+                var slots = new net.minecraft.nbt.CompoundTag();
+                var names = List.of("mainhand", "offhand", "feet", "legs", "chest", "head");
+                for (var slot : editedEquipment) {
+                    int index = equipmentSlot(slot);
+                    if (index >= 0) slots.put(names.get(index), savedStack(equipment.getItem(slot)));
+                }
+                edits.put("equipment", slots);
+            }
+            if (data != null && !data.isEmpty() && EntityAdapterDefaults.hasNativePersistentData(entity))
+                edits.put("BukkitValues", data.toTagCompound());
+            return LivePersistentData.encode(edits);
+        }
+
+        private net.minecraft.nbt.Tag savedStack(ItemStack item) {
+            var ops = CraftRegistry.getMinecraftRegistry().createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+            return net.minecraft.world.item.ItemStack.OPTIONAL_CODEC.encodeStart(ops,
+                CraftItemStack.asNMSCopy(item)).getOrThrow();
+        }
+
     }
 
     private static RustApiBridge.EntityView detachedLightning(int id, PluginLightning pending) {
@@ -1868,7 +1968,7 @@ final class RustWorld {
         });
     }
 
-    private static ItemStack decodeStack(byte[] bytes) {
+    static ItemStack decodeStack(byte[] bytes) {
         var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(
             io.netty.buffer.Unpooled.wrappedBuffer(bytes), CraftRegistry.getMinecraftRegistry());
         try {

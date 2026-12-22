@@ -923,3 +923,37 @@ pub extern "C" fn rustolia_plugin_api_world_chunk_async(
 ) -> i32 {
     plugins::ffi(|| api_bridge::world::world_chunk_async(dimension, x, z, flags, token, complete?))
 }
+
+/// Spawn through a synchronous initializer and event callback before publication.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustolia_plugin_api_spawn_initialized(
+    dimension: i32,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    mode: i32,
+    length: i32,
+    read: Option<api_bridge::menus::ReadWord>,
+    visit: Option<api_bridge::containers::VisitWord>,
+    initialize: Option<extern "C" fn() -> i32>,
+    edits: Option<api_bridge::menus::ReadWord>,
+) -> i32 {
+    plugins::ffi(|| {
+        api_bridge::world::spawn_initialized(
+            dimension,
+            rustolia::auxiliary::EntityPose {
+                pos: [x, y, z],
+                rotation: [yaw, pitch],
+                ..Default::default()
+            },
+            mode,
+            length,
+            read?,
+            visit?,
+            initialize?,
+            edits?,
+        )
+    })
+}

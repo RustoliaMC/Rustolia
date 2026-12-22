@@ -834,7 +834,8 @@ impl Mob {
             }
             if tags.has("minecraft:sulfur_cube_with_block_immune_to") {
                 if !tags.has("minecraft:no_knockback") && x.hypot(z) > 0. && damage.is_finite() {
-                    self.sulfur_hit_impulse([x, z], damage);
+                    let source = attacker.and_then(crate::play::WorldAccess::sulfur_hit_source);
+                    self.sulfur_hit_impulse([x, z], damage, source);
                 }
                 return true;
             }

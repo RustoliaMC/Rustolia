@@ -975,6 +975,22 @@ impl WorldAccess {
         Ok(())
     }
 
+    pub(crate) fn sulfur_hit_source(attacker: i32) -> Option<crate::mobs::sulfur::SulfurHitSource> {
+        SULFUR_ATTACKERS
+            .with_borrow(|residents| residents.as_ref()?.get()?.sulfur_hit_source(attacker))
+    }
+
+    /// The item snapshots for the current Sulfur Cube interaction callback.
+    pub fn sulfur_swallow_items(
+        actor: GameplayActor,
+        target: i32,
+    ) -> Option<(Option<crate::player_data::Item>, crate::player_data::Item)> {
+        SULFUR_SWALLOW.with_borrow(|current| {
+            let (source, entity, old, held) = current.as_ref()?;
+            (*source == actor && *entity == target).then(|| (old.clone(), held.clone()))
+        })
+    }
+
     /// Publish an entity synchronously in a resident column on its tick owner.
     /// Each connection's tracker pairs it with viewers of the column.
     pub fn plugin_spawn_entity(
@@ -1226,6 +1242,90 @@ impl WorldAccess {
             .get(&drop.chunk())
             .filter(|c| c.editable && !c.copied && c.writing.strong_count() == 0)
             .ok_or(Unavailable)?;
+        Ok(ground.publish_plugin_drop(drop))
+    }
+
+    fn plugin_spawn_store(&self, pose: EntityPose) -> Result<Arc<Mutex<Chunks>>, PluginBlockError> {
+        use PluginBlockError::{Unavailable, WrongOwner};
+        if pose.validate().is_err()
+            || !game::allowed(pose.pos)
+            || !self
+                .dimension
+                .build_range()
+                .contains(&(pose.pos[1].floor() as i32))
+        {
+            return Err(Unavailable);
+        }
+        let key = pose.chunk();
+        self.guard_chunk(key, "Cannot spawn plugin entity async")
+            .map_err(|_| WrongOwner)?;
+        if !TickWorld::is_worker() || !self.live.owns(key) {
+            return Err(WrongOwner);
+        }
+        if !self.live.owns_full_columns(std::iter::once(key)) {
+            return Err(Unavailable);
+        }
+        let owner = self.live.local_data_owner().ok_or(Unavailable)?;
+        self.chunk_stores
+            .lock()
+            .unwrap()
+            .get(&owner)
+            .and_then(Weak::upgrade)
+            .ok_or(Unavailable)
+    }
+
+    fn validate_plugin_spawn_column(
+        chunks: &Chunks,
+        key: ChunkPos,
+    ) -> Result<(), PluginBlockError> {
+        chunks
+            .get(&key)
+            .filter(|column| {
+                column.editable && !column.copied && column.writing.strong_count() == 0
+            })
+            .map(|_| ())
+            .ok_or(PluginBlockError::Unavailable)
+    }
+
+    /// Prepare an item on its destination owner and publish only after the
+    /// initializer and spawn event approve the replacement stack.
+    pub fn plugin_drop_initialized(
+        &self,
+        pose: EntityPose,
+        item: crate::player_data::Item,
+        initialize: impl FnOnce(
+            &PluginEntityView,
+            &[Option<crate::player_data::Item>],
+        ) -> io::Result<Option<crate::nbt::Compound>>,
+    ) -> Result<i32, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let store = self.plugin_spawn_store(pose)?;
+        {
+            let chunks = store.try_lock().map_err(|_| Unavailable)?;
+            Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
+        }
+        let ground = self.ground.upgrade().ok_or(Unavailable)?;
+        let ground = ground.get().ok_or(Unavailable)?;
+        if !ground.writable_entities(pose.chunk()) {
+            return Err(Unavailable);
+        }
+        let mut drop = ground
+            .prepare_plugin_drop(pose.pos, item, false)
+            .map_err(|_| Unavailable)?;
+        let Some(edits) =
+            initialize(&ground::plugin_drop_view(&drop), &[]).map_err(|_| Unavailable)?
+        else {
+            return Ok(0);
+        };
+        ground
+            .apply_plugin_drop(&mut drop, &edits)
+            .map_err(|_| Unavailable)?;
+        let store = self.plugin_spawn_store(pose)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        Self::validate_plugin_spawn_column(&chunks, drop.chunk())?;
+        if !ground.writable_entities(drop.chunk()) {
+            return Err(Unavailable);
+        }
         Ok(ground.publish_plugin_drop(drop))
     }
 
@@ -1955,6 +2055,54 @@ fn dispatch_backlog_ignores_bursts_and_reports_stalls() {
     }
 }
 
+type SulfurSwallow = (
+    GameplayActor,
+    i32,
+    Option<crate::player_data::Item>,
+    crate::player_data::Item,
+);
+
+thread_local! {
+    static SULFUR_ATTACKERS: std::cell::RefCell<Option<Arc<OnceLock<mobs::Simulation>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct SulfurAttackers(Option<Arc<OnceLock<mobs::Simulation>>>);
+
+impl SulfurAttackers {
+    fn enter(residents: &Arc<OnceLock<mobs::Simulation>>) -> Self {
+        Self(SULFUR_ATTACKERS.replace(Some(residents.clone())))
+    }
+}
+
+impl Drop for SulfurAttackers {
+    fn drop(&mut self) {
+        SULFUR_ATTACKERS.set(self.0.take());
+    }
+}
+
+thread_local! {
+    static SULFUR_SWALLOW: std::cell::RefCell<Option<SulfurSwallow>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_sulfur_swallow<T>(
+    actor: GameplayActor,
+    target: i32,
+    old: Option<&crate::player_data::Item>,
+    held: &crate::player_data::Item,
+    callback: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<SulfurSwallow>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SULFUR_SWALLOW.set(self.0.take());
+        }
+    }
+    let _restore =
+        Restore(SULFUR_SWALLOW.replace(Some((actor, target, old.cloned(), held.clone()))));
+    callback()
+}
+
 pub(super) struct World {
     pub lights: super::game::ViewLights,
     pub anti_xray: Option<Arc<super::ChunkPacketBlockControllerAntiXray>>,
@@ -2512,6 +2660,7 @@ impl World {
                     return;
                 }
                 crate::scheduler::trace::mark("ground_tick");
+                let _attackers = SulfurAttackers::enter(&residents);
                 if tick.runs_game_elements
                     && let (Some(mobs), Some(ground)) = (residents.get(), items.get())
                     && let Err(error) = mobs
@@ -3377,7 +3526,11 @@ impl World {
     ) -> io::Result<T> {
         // These callers observe the owner after the tick has retired old views
         // and processed scheduled state. View activation can run between ticks.
-        self.dispatch(center, RequestMode::TickView, action)
+        let simulation = self.mobs.clone();
+        self.dispatch(center, RequestMode::TickView, move |chunks| {
+            let _attackers = SulfurAttackers::enter(&simulation);
+            action(chunks)
+        })
     }
 
     /// The owner has validated the transaction, and the caller still holds
