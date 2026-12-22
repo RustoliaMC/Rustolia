@@ -1049,6 +1049,7 @@ fn stored_light(chunk: &ChunkData, sections: u16, skylight: bool) -> Option<Ligh
 }
 
 fn ready_lights(
+    save: &Save,
     tile: &simulation::Tile,
     wanted: &[ChunkPos],
     chunks: &[Arc<ChunkData>],
@@ -1057,7 +1058,7 @@ fn ready_lights(
     let inputs: HashMap<_, _> = chunks.iter().map(|chunk| (chunk.pos(), chunk)).collect();
     wanted
         .iter()
-        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, dim, |_| false))
+        .map(|&pos| reusable_light(pos, &inputs, &tile.visible, dim, save, |_| false))
         .collect()
 }
 
@@ -1066,6 +1067,7 @@ fn reusable_light(
     inputs: &HashMap<ChunkPos, &Arc<ChunkData>>,
     holders: &HashMap<ChunkPos, Published>,
     dim: crate::level::BuiltinDimension,
+    save: &Save,
     unloaded: impl Fn(ChunkPos) -> bool,
 ) -> Option<LightPacket> {
     let source = inputs.get(&pos)?;
@@ -1077,6 +1079,9 @@ fn reusable_light(
         .as_ref()
         .and_then(|light| light.packet(pos, inputs));
     cached.or_else(|| {
+        if save.saved_light_invalidated(pos) {
+            return None;
+        }
         // An optical edit in any adjacent live column invalidates stored
         // layers, which include incoming light from the whole halo.
         let pristine = (-1..=1).all(|dz| {
@@ -1117,9 +1122,10 @@ impl World {
                 let pos = chunk.pos();
                 // A missing fringe snapshot is safe only if neither the live
                 // index nor a pending save has a publication for this column.
-                let packet = reusable_light(pos, &inputs, &holders, self.dimension(), |p| {
-                    self.current_column(p).is_none()
-                })?;
+                let packet =
+                    reusable_light(pos, &inputs, &holders, self.dimension(), &self.save, |p| {
+                        self.current_column(p).is_none()
+                    })?;
                 Some((pos, packet))
             })
             .collect()
@@ -1341,7 +1347,7 @@ impl World {
             .map(|pos| tile.visible[&pos].read().unwrap().clone())
             .collect();
         let dim = self.dimension();
-        let mut packets_light = ready_lights(&tile, &request.wanted, &chunks, dim);
+        let mut packets_light = ready_lights(&self.save, &tile, &request.wanted, &chunks, dim);
         if packets_light.iter().any(Option::is_none) {
             #[cfg(test)]
             LIGHT_COMPUTATIONS.set(LIGHT_COMPUTATIONS.get() + 1);

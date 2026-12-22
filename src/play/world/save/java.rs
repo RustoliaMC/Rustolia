@@ -164,6 +164,8 @@ impl Save {
                     .map_or(metadata.hardcore, |local| local.hardcore),
             ),
             copies: Default::default(),
+            terrain_write: Mutex::new(()),
+            invalidated_light: Mutex::new(HashMap::new()),
             difficulty: Some((difficulty, locked)),
             view_distance: overrides.as_ref().and_then(|local| local.view_distance),
             simulation_distance: overrides

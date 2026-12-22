@@ -724,3 +724,85 @@ fn java_residents_remain_protected_in_donor_copies() -> io::Result<()> {
     assert_eq!(fs::read(fixture.path(WEST))?, copy);
     Ok(())
 }
+
+#[test]
+fn mounted_external_terrain_and_entity_chunks_activate_and_checkpoint() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    let terrain = path.join("region");
+    fs::rename(crate::play::world::tests::java_world(path), &terrain)?;
+    let external = ChunkPos::new(0, 0);
+    let mut terrain_fields = storage::flat_chunk(external).into_nbt();
+    terrain_fields.insert("fixture:large", Tag::ByteArray(vec![42; 1024 * 1024]));
+    write(&terrain, external, &terrain_fields);
+    let entities = terrain.with_file_name("entities");
+    let mut entity_fields = chunk(external, [item(19, 6.5, 0.).to_nbt().unwrap()]);
+    entity_fields.insert("fixture:large", Tag::ByteArray(vec![59; 1024 * 1024]));
+    write(&entities, external, &entity_fields);
+    assert!(
+        RegionFile::open(&terrain, external.into())?
+            .entry(external)?
+            .unwrap()
+            .external
+    );
+    assert!(
+        RegionFile::open(&entities, external.into())?
+            .entry(external)?
+            .unwrap()
+            .external
+    );
+
+    let settings = crate::play::PlaySettings::default();
+    let boot = || -> io::Result<_> {
+        let mount = level::MountedJava::primary(path)?;
+        let (mut world, executor) = World::open_java(mount, &settings)?;
+        world.registry = Some(registry());
+        world.install_ground(path, registry(), Default::default(), Default::default())?;
+        Ok((world, executor))
+    };
+    let (world, executor) = boot()?;
+    let (view, _) = world.watch(external)?;
+    let mut active = world.drops(external, 0).items.into_values().next().unwrap();
+    assert_eq!(active.uuid(), [19; 16]);
+    active.set_pickup_delay(i16::MAX);
+    world
+        .ground
+        .get()
+        .unwrap()
+        .state
+        .lock()
+        .unwrap()
+        .items
+        .insert(external, Arc::new(vec![active]));
+    let portal =
+        crate::chunk::BlockState::new("minecraft:nether_portal").with_property("axis", "x");
+    assert!(world.set_block(&view, [1, 65, 0], portal.clone())?);
+    world.save_ground_and_chunks(crate::play::PearlSave::All)?;
+    assert!(!terrain.join("c.0.0.mcc").exists());
+    assert!(entities.join("c.0.0.mcc").exists());
+    drop(view);
+    executor.shutdown().unwrap();
+    drop(world);
+
+    let (world, executor) = boot()?;
+    let (view, _) = world.watch(external)?;
+    assert_eq!(view.block([1, 65, 0]), Some(portal));
+    let active = world.drops(external, 0).items.into_values().next().unwrap();
+    assert_eq!(active.uuid(), [19; 16]);
+    let bytes = RegionFile::open(&entities, external.into())?
+        .read(external)?
+        .unwrap();
+    let root = decode(&bytes)?;
+    assert_eq!(
+        root.get("fixture:large"),
+        entity_fields.get("fixture:large")
+    );
+    let saved = EntityChunk::from_nbt(external, root)?;
+    assert_eq!(
+        saved.record_nbt([19; 16]).unwrap().get("PickupDelay"),
+        Some(&Tag::Short(i16::MAX))
+    );
+    drop(view);
+    executor.shutdown().unwrap();
+    Ok(())
+}

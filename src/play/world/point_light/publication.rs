@@ -107,7 +107,8 @@ impl World {
             }
             let source = inputs[&pos];
             let bottom = source.min_section_y() - 1;
-            if source.is_lit()
+            if self.save.saved_light_invalidated(pos)
+                || source.is_lit()
                 || light.layers().enumerate().all(|(i, (sky, _))| {
                     source.section(bottom + i as i32).is_some_and(|section| {
                         section.block_light_bytes().is_some()

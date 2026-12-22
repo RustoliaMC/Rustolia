@@ -1,7 +1,7 @@
 //! PistonBaseBlock and PistonStructureResolver. The move order is part
 //! of both the block event and the reverse publication of affected cells.
 use super::*;
-use crate::level::{BorderState, WorldBorder};
+use crate::level::BorderState;
 use std::ops::Range;
 
 mod reaction;
@@ -74,6 +74,7 @@ pub(crate) struct Resolver<'a> {
     pub registry: &'a RegistrySnapshot,
     pub read: &'a dyn Fn(Pos) -> Option<u32>,
     pub border: BorderState,
+    pub border_limit: i32,
     pub height: Range<i32>,
     pub base: Pos,
     pub facing: usize,
@@ -102,14 +103,11 @@ impl Resolver<'_> {
     }
 
     pub(crate) fn inside(&self, [x, y, z]: Pos) -> bool {
-        let half = self.border.size * 0.5;
-        let limit = WorldBorder::MAX_CENTER_COORDINATE;
-        let within = |center: f64, coord: i32| {
-            ((center - half).max(-limit)..(center + half).min(limit)).contains(&f64::from(coord))
-        };
         self.height.contains(&y)
-            && within(self.border.center_x, x)
-            && within(self.border.center_z, z)
+            && [x, z]
+                .into_iter()
+                .zip(self.border.edges(self.border_limit))
+                .all(|(coord, [min, max])| (min..max).contains(&f64::from(coord)))
     }
 
     fn cell(&self, p: Pos) -> Result<Cell, Obstacle> {
@@ -270,6 +268,7 @@ impl Resolver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::level::WorldBorder;
 
     fn resolve(
         registry: &RegistrySnapshot,
@@ -280,12 +279,34 @@ mod tests {
             registry,
             read: &|p| Some(read(p)),
             border: WorldBorder::default().at(0),
+            border_limit: WorldBorder::MAX_CENTER_COORDINATE as i32,
             height: -64..320,
             base: [0; 3],
             facing: 5,
             extending,
         }
         .resolve()
+    }
+
+    #[test]
+    fn configured_border_blocks_push_and_pull_across_the_absolute_edge() {
+        let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+        let read = |[x, _, _]: Pos| Some(u32::from(x == 7 || x == 8));
+        let mut piston = Resolver {
+            registry: &registry,
+            read: &read,
+            border: WorldBorder::default().at(0),
+            border_limit: 8,
+            height: -64..320,
+            base: [6, 0, 0],
+            facing: 5,
+            extending: true,
+        };
+        assert!(matches!(piston.resolve(), Err(Blocked)));
+        piston.extending = false;
+        assert!(matches!(piston.resolve(), Err(Blocked)));
+        piston.border_limit = 9;
+        assert_eq!(piston.resolve().unwrap().moved, [[8, 0, 0]]);
     }
 
     #[test]

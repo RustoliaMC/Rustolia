@@ -14,7 +14,7 @@ pub(crate) struct SaveAllTicket {
 }
 
 impl SaveAllTicket {
-    /// A retired region completes its pending ticket without writing.
+    /// Retirement ends the tick wait. The caller still checkpoints the dimension.
     pub(crate) fn wait(&self) -> std::io::Result<bool> {
         loop {
             let ready = self.ready.recv_timeout(Duration::from_millis(250));
@@ -304,4 +304,27 @@ mod tests {
         assert_eq!(live.region_queue_depths(id), None);
         assert_eq!(live.region_tick_report(id), None);
     }
+}
+
+#[test]
+fn splitting_a_region_releases_its_unacknowledged_save_ticket() {
+    let live = Arc::new(TickWorld::new(Scheduler::default(), None));
+    let left = ChunkPos::new(0, 0);
+    let right = ChunkPos::new(96, 0);
+    let bridge = ChunkPos::new(48, 0);
+    let id = live.load(left).unwrap();
+    live.load(right).unwrap();
+    assert_eq!(live.load(bridge).unwrap(), id);
+    let ticket = live.save_ticket(id).unwrap();
+    live.unload(bridge).unwrap();
+    live.edit(|scheduler| {
+        let changes = scheduler.regions.end_tick(id)?;
+        scheduler.apply(changes);
+        Ok(())
+    })
+    .unwrap();
+    let children = live.region_ids();
+    assert_eq!(children.len(), 2);
+    assert!(!children.contains(&id));
+    assert!(!ticket.wait().unwrap());
 }

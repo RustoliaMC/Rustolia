@@ -10,6 +10,7 @@ pub(crate) use writer::{PairJournal, replace_inline};
 pub use writer::{RegionChunk, write_new_region};
 
 use crate::region::ChunkPos;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -83,6 +84,7 @@ pub struct RegionFile {
     directory: PathBuf,
     region: RegionPos,
     entries: Vec<Option<ChunkRecord>>,
+    pinned: HashMap<ChunkPos, File>,
 }
 
 fn read_word(header: &[u8], offset: usize) -> u32 {
@@ -150,6 +152,7 @@ impl RegionFile {
             directory,
             region,
             entries,
+            pinned: HashMap::new(),
         })
     }
 
@@ -159,6 +162,17 @@ impl RegionFile {
 
     pub fn entry(&self, chunk: ChunkPos) -> io::Result<Option<&ChunkRecord>> {
         Ok(self.entries[self.region.index(chunk)?].as_ref())
+    }
+
+    // Portal searches release their file stripes before decoding. Keep
+    // the sidecar inode paired with the already-open region inode.
+    pub(crate) fn pin_external(&mut self, chunk: ChunkPos) -> io::Result<()> {
+        if self.entry(chunk)?.is_some_and(|record| record.external) {
+            let path = external_path(&self.directory, chunk);
+            self.pinned
+                .insert(chunk, crate::level::open_regular(&path, false)?);
+        }
+        Ok(())
     }
 
     /// The compressed and decoded budgets are independent. The reader never
@@ -174,12 +188,16 @@ impl RegionFile {
         };
         let mut external;
         let (file, size) = if record.external {
-            external = File::open(external_path(&self.directory, chunk))?;
-            let meta = external.metadata()?;
-            if !meta.is_file() {
-                return Err(invalid("external chunk is not a regular file"));
-            }
-            (&mut external, meta.len())
+            let file = if let Some(pinned) = self.pinned.get_mut(&chunk) {
+                pinned.rewind()?;
+                pinned
+            } else {
+                external =
+                    crate::level::open_regular(&external_path(&self.directory, chunk), false)?;
+                &mut external
+            };
+            let size = file.metadata()?.len();
+            (file, size)
         } else {
             self.file.seek(SeekFrom::Start(record.offset))?;
             (&mut self.file, u64::from(record.length))

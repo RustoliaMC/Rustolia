@@ -393,7 +393,7 @@ impl World {
 mod tests {
     use super::*;
 
-    fn mark_flat(world: &World, pos: ChunkPos) {
+    pub(super) fn mark_flat(world: &World, pos: ChunkPos) {
         let chunk = Arc::new(Snapshot::new(
             Arc::new(crate::storage::flat_chunk(pos)),
             false,
@@ -483,6 +483,59 @@ mod tests {
         assert_eq!(world.dirty.pending_count(), 1);
         world.save_chunks_incremental()?;
         assert!(!world.dirty.has_pending());
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn removed_light_source_invalidates_saved_neighbor_across_restart() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source_pos = ChunkPos::new(31, 0);
+        let neighbor_pos = ChunkPos::new(32, 0);
+        let source_block = [511, 70, 0];
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let mut source = crate::storage::flat_chunk(source_pos);
+        source
+            .set_block(511, 70, 0, BlockState::new("minecraft:torch"))
+            .unwrap();
+        source.mark_lit();
+        let source = ChunkData::from_nbt(source.into_nbt()).unwrap();
+        let mut neighbor = crate::storage::flat_chunk(neighbor_pos);
+        neighbor
+            .set_section_light(4, Some(vec![0xee; 2048]), Some(vec![0x99; 2048]))
+            .unwrap();
+        neighbor.mark_lit();
+        world.save.write_group(&[&source, &neighbor])?;
+        let (view, _) = world.watch(source_pos)?;
+        assert!(world.set_block(&view, source_block, BlockState::new("minecraft:air"))?);
+
+        // An older publication may still carry light while saving its own
+        // terrain. Make sure it cannot restore the invalidated arrays.
+        world.save.write(&neighbor)?;
+        world.save_chunks()?;
+        drop(view);
+        executor.shutdown().unwrap();
+        drop(world);
+
+        let (world, executor) = World::open(dir.path(), TickRate::default())?;
+        let (view, chunks) = world.watch(source_pos)?;
+        assert_eq!(
+            view.block(source_block),
+            Some(BlockState::new("minecraft:air"))
+        );
+        let neighbor = chunks
+            .iter()
+            .find(|chunk| chunk.pos() == neighbor_pos)
+            .unwrap();
+        assert!(!neighbor.is_lit());
+        assert!(neighbor.section(4).unwrap().block_light_bytes().is_none());
+        assert!(neighbor.section(4).unwrap().sky_light_bytes().is_none());
+        assert!(
+            !world
+                .reusable_view_lights(&chunks, &chunks)
+                .contains_key(&neighbor_pos)
+        );
+        drop(view);
         executor.shutdown().unwrap();
         Ok(())
     }

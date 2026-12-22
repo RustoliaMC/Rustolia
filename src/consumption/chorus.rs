@@ -30,18 +30,13 @@ pub(crate) struct Search<'a> {
     pub registry: &'a RegistrySnapshot,
     pub dimension: BuiltinDimension,
     pub border: BorderState,
+    pub border_limit: i32,
     pub diameter: f32,
 }
 
-impl Search<'_> {
-    fn horizontal(&self, value: f64, center: f64) -> f64 {
-        let half = self.border.size * 0.5;
-        let limit = WorldBorder::MAX_CENTER_COORDINATE;
-        let min = (center - half).max(-limit);
-        let max = (center + half).min(limit) - f64::from(1e-5f32);
-        // The saved diameter may be smaller than the edge inset.
-        value.max(min).min(max.max(min))
-    }
+fn horizontal(value: f64, [min, max]: [f64; 2]) -> f64 {
+    // The saved diameter may be smaller than the edge inset.
+    value.clamp(min, (max - f64::from(1e-5f32)).max(min))
 }
 
 impl Chorus {
@@ -94,6 +89,7 @@ impl Chorus {
                 registry,
                 dimension: BuiltinDimension::Overworld,
                 border: WorldBorder::default().at(0),
+                border_limit: WorldBorder::MAX_CENTER_COORDINATE as i32,
                 diameter: 16.,
             },
             std::iter::repeat_n(origin, 16),
@@ -124,6 +120,10 @@ impl Chorus {
                 Some(air)
             }
         };
+        let [x_bounds, z_bounds] = search.border.edges(search.border_limit);
+        if [x_bounds, z_bounds].iter().any(|[min, max]| min >= max) {
+            return None;
+        }
         'attempt: for origin in origins {
             if origin.iter().any(|v| !v.is_finite()) {
                 return None;
@@ -131,8 +131,8 @@ impl Chorus {
             let [x, y, z] =
                 origin.map(|n| n + (random.next_double() - 0.5) * f64::from(search.diameter));
             let mut y = y.clamp(f64::from(height.start), f64::from(ceiling));
-            let x = search.horizontal(x, search.border.center_x);
-            let z = search.horizontal(z, search.border.center_z);
+            let x = horizontal(x, x_bounds);
+            let z = horizontal(z, z_bounds);
             let bx = x.floor() as i32;
             let bz = z.floor() as i32;
             if !owned(bx >> 4, bz >> 4) {
@@ -218,4 +218,38 @@ pub fn particles_packet(from: [i32; 3], to: [i32; 3]) -> Vec<u8> {
     }
     result.push(0);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chorus_clamps_candidates_to_both_configured_edges() {
+        let registry = crate::registry::terrain_registry(&["minecraft:stone"]);
+        let mut border = WorldBorder::default().at(0);
+        border.center_x = 3.;
+        border.center_z = -3.;
+        border.size = 20.;
+        let rules = Chorus {
+            tags: vec![0, SUPPORT],
+            sound: 0,
+        };
+        let mut random = crate::random::LegacyRandomSource::new(0);
+        let result = rules.find(
+            Search {
+                registry: &registry,
+                dimension: BuiltinDimension::Overworld,
+                border,
+                border_limit: 8,
+                diameter: 0.,
+            },
+            [[100., 1., -100.]],
+            &mut random,
+            |pos| CollisionBox { min: pos, max: pos },
+            |x, z| x == 0 && z == -1,
+            |[_, y, _]| Some(u32::from(y == 0)),
+        );
+        assert_eq!(result, Some([8. - f64::from(1e-5f32), 1., -8.]));
+    }
 }

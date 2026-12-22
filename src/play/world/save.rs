@@ -7,7 +7,7 @@ use crate::level::{self, LevelSave, LevelSource, MarkerLock, SessionLock};
 use crate::nbt;
 use crate::storage::{self, Compression, RegionChunk, RegionFile, RegionPos};
 use crate::weather::SavedWeather;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -424,6 +424,13 @@ type RegionReader = Arc<Mutex<RegionFile>>;
 type RegionReaders = Mutex<Lru<(i32, i32), (fs::Metadata, RegionReader)>>;
 type LoadRegions = HashMap<(i32, i32), Option<RegionReader>>;
 
+// If a disk-only light edit advances a copied baseline, accept the old
+// digest only while the exact replacement bytes remain on disk.
+struct InvalidatedLight {
+    before: [u8; 32],
+    after: [u8; 32],
+}
+
 pub(super) struct Save {
     directory: PathBuf,
     marker: PathBuf,
@@ -433,6 +440,8 @@ pub(super) struct Save {
     pub(super) java: Option<Arc<level::MountedJava>>,
     java_hardcore: Option<bool>,
     copies: Copies,
+    terrain_write: Mutex<()>,
+    invalidated_light: Mutex<HashMap<ChunkPos, Option<InvalidatedLight>>>,
     generator: Option<Arc<Generator>>,
     poi: poi::Index,
     // Bounded load caches for pristine generated columns and Anvil readers.
@@ -565,6 +574,8 @@ impl Save {
             java: None,
             java_hardcore: None,
             copies: Default::default(),
+            terrain_write: Mutex::new(()),
+            invalidated_light: Mutex::new(HashMap::new()),
             difficulty: None,
             view_distance: None,
             simulation_distance: None,
@@ -598,7 +609,7 @@ impl Save {
             return Err(invalid("expected a regular test region"));
         }
         let mut file = RegionFile::open(directory, REGION)?;
-        if file.entries().count() < 25 || file.entries().any(|e| e.external) {
+        if file.entries().count() < 25 {
             return Err(invalid("unexpected play-world region layout"));
         }
         for pos in positions {
@@ -676,6 +687,8 @@ impl Save {
             java: None,
             java_hardcore: None,
             copies: Default::default(),
+            terrain_write: Mutex::new(()),
+            invalidated_light: Mutex::new(HashMap::new()),
             difficulty: None,
             view_distance: None,
             simulation_distance: None,
@@ -814,6 +827,8 @@ impl Save {
             java: None,
             java_hardcore: None,
             copies: Default::default(),
+            terrain_write: Mutex::new(()),
+            invalidated_light: Mutex::new(HashMap::new()),
             difficulty: Some((difficulty, locked)),
             view_distance: overrides.as_ref().and_then(|level| level.view_distance),
             simulation_distance: overrides
@@ -993,6 +1008,14 @@ impl Save {
         self.read_for_load(columns, portal, true)
     }
 
+    pub(super) fn read_disk_chunk(&self, pos: ChunkPos) -> io::Result<Option<ChunkData>> {
+        let _publication = self.journal.read()?;
+        let Some(mut file) = self.open_region(pos.into())? else {
+            return Ok(None);
+        };
+        file.read_chunk(pos)
+    }
+
     fn region_reader(&self, region: RegionPos) -> io::Result<Option<RegionReader>> {
         const CAPACITY: usize = 32;
         let key = (region.x, region.z);
@@ -1084,21 +1107,24 @@ impl Save {
         let mut loaded = 0;
         for pos in columns {
             let mut copy = None;
-            let (external, bytes) = if let Some(file) = self.load_region(regions, pos)? {
-                let mut file = file.lock().unwrap();
-                let external = file.entry(pos)?.is_some_and(|e| e.external);
+            let bytes = {
+                let _publication = self.journal.read()?;
+                let region = RegionPos::from(pos);
+                let file = self.load_region(regions, pos)?;
+                let external = match file {
+                    Some(file) => file.lock().unwrap().entry(pos)?.is_some_and(|r| r.external),
+                    None => false,
+                };
                 if external {
-                    if !copied {
-                        return Err(invalid("external stream in play world"));
-                    }
-                    let sidecar = self.directory.join(format!("c.{}.{}.mcc", pos.x, pos.z));
-                    if !sidecar.symlink_metadata()?.is_file() {
-                        return Err(invalid("invalid external play stream"));
-                    }
+                    self.region_reader(region)?
+                        .map(|file| file.lock().unwrap().read(pos))
+                        .transpose()?
+                        .flatten()
+                } else if let Some(file) = file {
+                    file.lock().unwrap().read(pos)?
+                } else {
+                    None
                 }
-                (external, file.read(pos)?)
-            } else {
-                (false, None)
             };
             // Only the seek-based file read needs the reader mutex. Parse
             // and validate the terrain while other reservations read Anvil.
@@ -1117,7 +1143,7 @@ impl Save {
                     if chunk.pos() != pos {
                         return Err(invalid("chunk coordinates disagree with the region index"));
                     }
-                    if copied && !external {
+                    if copied {
                         // Hash the exact bytes decoded above, including unknown tags.
                         copy = Some((self.copies.clone(), Some(sha256(&bytes))));
                     }
@@ -1131,7 +1157,7 @@ impl Save {
                             .map_err(io::Error::other)?;
                     }
                     Self::validate_dimension(&data, copied, self.dimension())?;
-                    let mut prepared = Prepared::stored(data, !external);
+                    let mut prepared = Prepared::stored(data, true);
                     prepared.copy = copy;
                     chunks.push(prepared);
                     loaded += 1;
@@ -1285,9 +1311,17 @@ impl Save {
         };
         match (file.entry(pos)?, saved) {
             (None, None) => Ok(true),
-            (Some(entry), Some(digest)) if !entry.external => Ok(file
-                .read(pos)?
-                .is_some_and(|bytes| sha256(&bytes) == digest)),
+            (Some(_), Some(digest)) => Ok(file.read(pos)?.is_some_and(|bytes| {
+                let current = sha256(&bytes);
+                current == digest
+                    || self
+                        .invalidated_light
+                        .lock()
+                        .unwrap()
+                        .get(&pos)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|light| light.before == digest && light.after == current)
+            })),
             _ => Ok(false),
         }
     }
@@ -1300,8 +1334,12 @@ impl Save {
         }
     }
 
+    pub(super) fn saved_light_invalidated(&self, pos: ChunkPos) -> bool {
+        self.invalidated_light.lock().unwrap().contains_key(&pos)
+    }
+
     fn encode(&self, chunk: &ChunkData) -> io::Result<Vec<u8>> {
-        let fields = if let Some(generator) = self.preview_generator() {
+        let mut fields = if let Some(generator) = self.preview_generator() {
             let fields = chunk.preview_nbt();
             if self.dimension() != level::BuiltinDimension::Overworld {
                 Self::validate_dimension(chunk, false, self.dimension())?;
@@ -1317,7 +1355,80 @@ impl Save {
             }
             chunk.to_nbt()
         };
+        if self.saved_light_invalidated(chunk.pos()) {
+            ChunkData::discard_saved_light(&mut fields);
+        }
         nbt::write_file(&fields).map_err(io::Error::other)
+    }
+
+    /// Collect saved columns whose light depended on changed blocks. The
+    /// region journal publishes these light-only edits with the source.
+    fn invalidate_neighbor_light(
+        &self,
+        chunks: &[&ChunkData],
+        records: &mut Vec<(ChunkPos, u32, Compression, Vec<u8>)>,
+    ) -> io::Result<Vec<(ChunkPos, Option<InvalidatedLight>)>> {
+        let included: HashSet<_> = chunks.iter().map(|chunk| chunk.pos()).collect();
+        let invalidated = self.invalidated_light.lock().unwrap();
+        let affected: HashSet<_> = chunks
+            .iter()
+            .filter(|chunk| chunk.block_revision() != 0)
+            .flat_map(|chunk| {
+                let pos = chunk.pos();
+                (-1..=1).flat_map(move |dz| {
+                    (-1..=1).map(move |dx| ChunkPos::new(pos.x + dx, pos.z + dz))
+                })
+            })
+            .filter(|pos| !invalidated.contains_key(pos))
+            .collect();
+        drop(invalidated);
+        if affected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut changes: HashMap<_, _> = affected.iter().copied().map(|pos| (pos, None)).collect();
+        for (pos, _, _, bytes) in records.iter_mut() {
+            if affected.contains(pos) {
+                let mut fields =
+                    nbt::read_file(bytes, nbt::Limits::uncompressed()).map_err(io::Error::other)?;
+                if ChunkData::discard_saved_light(&mut fields) {
+                    *bytes = nbt::write_file(&fields).map_err(io::Error::other)?;
+                }
+            }
+        }
+        let mut files = HashMap::new();
+        for pos in affected {
+            if included.contains(&pos) {
+                continue;
+            }
+            let region = RegionPos::from(pos);
+            let file = match files.entry((region.x, region.z)) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(self.open_region(region)?)
+                }
+            };
+            let Some(file) = file else { continue };
+            let Some(&entry) = file.entry(pos)? else {
+                continue;
+            };
+            let bytes = file
+                .read(pos)?
+                .ok_or_else(|| invalid("missing neighbor terrain"))?;
+            let mut fields =
+                nbt::read_file(&bytes, nbt::Limits::uncompressed()).map_err(io::Error::other)?;
+            if ChunkData::discard_saved_light(&mut fields) {
+                let unlit = nbt::write_file(&fields).map_err(io::Error::other)?;
+                changes.insert(
+                    pos,
+                    Some(InvalidatedLight {
+                        before: sha256(&bytes),
+                        after: sha256(&unlit),
+                    }),
+                );
+                records.push((pos, entry.timestamp, entry.compression, unlit));
+            }
+        }
+        Ok(changes.into_iter().collect())
     }
 
     /// Revalidate each distinct copied chunk once, including an untouched
@@ -1328,6 +1439,7 @@ impl Save {
         chunks: &[&ChunkData],
         menu: &[ChunkPos],
     ) -> io::Result<Option<Receipt>> {
+        let _write = self.terrain_write.lock().unwrap();
         if let [first, second] = chunks
             && first.pos() == second.pos()
         {
@@ -1351,48 +1463,41 @@ impl Save {
                 }
             }
         }
-        let mut receipt = Receipt {
+        let time = timestamp();
+        let mut records = chunks
+            .iter()
+            .map(|chunk| {
+                if chunks.len() > 1 {
+                    Self::validate_dimension(chunk, self.is_copy(), self.dimension())?;
+                }
+                Ok((chunk.pos(), time, Compression::Deflate, self.encode(chunk)?))
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let changed_light = self.invalidate_neighbor_light(chunks, &mut records)?;
+        let receipt = Receipt {
             copies: self.copies.clone(),
-            digests: Vec::new(),
-        };
-        let mut encode = |chunk: &ChunkData| -> io::Result<_> {
-            let bytes = self.encode(chunk)?;
-            if self.is_copy() {
-                receipt.digests.push((chunk.pos(), sha256(&bytes)));
-            }
-            Ok(bytes)
-        };
-        match chunks {
-            [] => {}
-            [single] => storage::replace_inline(
-                &self.directory,
-                RegionChunk {
-                    chunk: single.pos(),
-                    timestamp: timestamp(),
-                    compression: Compression::Deflate,
-                    bytes: &encode(single)?,
-                },
-            )?,
-            _ => {
-                // A crown can span four Anvil files. Publish the complete
-                // edit in one journal before any new digest can be accepted.
-                let bytes = chunks
+            digests: if self.is_copy() {
+                records
                     .iter()
-                    .map(|chunk| {
-                        Self::validate_dimension(chunk, self.is_copy(), self.dimension())?;
-                        encode(chunk)
-                    })
-                    .collect::<io::Result<Vec<_>>>()?;
-                let timestamp = timestamp();
-                let records = chunks.iter().zip(&bytes).map(|(chunk, bytes)| RegionChunk {
-                    chunk: chunk.pos(),
+                    .take(chunks.len())
+                    .map(|(pos, _, _, bytes)| (*pos, sha256(bytes)))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        };
+        self.journal.replace_many(
+            &self.directory,
+            records
+                .iter()
+                .map(|&(chunk, timestamp, compression, ref bytes)| RegionChunk {
+                    chunk,
                     timestamp,
-                    compression: Compression::Deflate,
+                    compression,
                     bytes,
-                });
-                self.journal.replace_many(&self.directory, records)?;
-            }
-        }
+                }),
+        )?;
+        self.invalidated_light.lock().unwrap().extend(changed_light);
         for chunk in chunks {
             self.track_poi(chunk, false);
         }

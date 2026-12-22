@@ -38,6 +38,7 @@ impl Player {
             let access = session.world.access();
             let registry = registry.clone();
             let border = session.world.border_at(session.level_time.game_time());
+            let border_limit = session.world.border.limit;
             let mut random = self.random.clone();
             // LivingEntity.checkPositionAndTeleport suppresses teleport events.
             // The owner's section claim must cover radius 8.
@@ -51,6 +52,7 @@ impl Player {
                         registry: &registry,
                         dimension,
                         border,
+                        border_limit,
                         diameter,
                     },
                     std::iter::once(first).chain(std::iter::repeat_n(origin, tries - 1)),

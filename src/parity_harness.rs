@@ -382,6 +382,7 @@ mod blocks {
                     })
                 },
                 border,
+                border_limit: crate::level::WorldBorder::MAX_CENTER_COORDINATE as i32,
                 height: -64..320,
                 base: [0, 64, 0],
                 facing: 5,

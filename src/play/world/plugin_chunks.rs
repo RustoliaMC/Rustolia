@@ -2,7 +2,6 @@
 //! then publishes and completes on the owning region.
 use super::*;
 use crate::queue::{Priority, QueueKind};
-use crate::storage::RegionPos;
 use crate::ticket::FULL_CHUNK_LEVEL;
 
 struct ChunkTicket {
@@ -94,11 +93,9 @@ impl World {
         {
             return Ok(true);
         }
-        let Some(mut file) = self.save.open_region(RegionPos::from(pos))? else {
-            return Ok(false);
-        };
-        Ok(file
-            .read_chunk(pos)?
+        Ok(self
+            .save
+            .read_disk_chunk(pos)?
             .is_some_and(|chunk| chunk.pos() == pos && *chunk.status() == "minecraft:full"))
     }
 

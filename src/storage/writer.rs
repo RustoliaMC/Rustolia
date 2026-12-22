@@ -145,31 +145,35 @@ pub(crate) fn replace_inline(directory: &Path, record: RegionChunk<'_>) -> io::R
     let Some(old) = open_old(directory, region)? else {
         return write_new_region(directory, region, [record]);
     };
-    let output = stage_inline(directory, region, Some(old), &[record])?;
+    let mut sidecars = Vec::new();
+    let output = stage_region(directory, region, Some(old), &[record], &mut sidecars)?;
+    if !sidecars.is_empty() {
+        return Err(invalid(
+            "external chunk replacement requires a region journal",
+        ));
+    }
     fs::rename(&output.temp, &output.destination)?;
     sync_directory(directory)
 }
 
-/// Compact a group of replacements in a sibling file. All other records,
-/// including external markers, retain their exact stream and timestamp.
-fn stage_inline(
+struct Sidecar {
+    chunk: ChunkPos,
+    output: Option<Staged>,
+}
+
+/// Compact replacements while preserving the exact streams of other records.
+fn stage_region(
     directory: &Path,
     region: RegionPos,
     mut old: Option<RegionFile>,
     records: &[RegionChunk<'_>],
+    sidecars: &mut Vec<Sidecar>,
 ) -> io::Result<Staged> {
     let mut replacements = [None; SLOTS];
     for record in records {
         let index = region.index(record.chunk)?;
         if replacements[index].replace(record).is_some() {
             return Err(invalid("duplicate play-world chunk"));
-        }
-        if old
-            .as_ref()
-            .and_then(|file| file.entries[index])
-            .is_some_and(|entry| entry.external)
-        {
-            return Err(invalid("external stream in disposable play world"));
         }
         if record.bytes.len() > DEFAULT_MAX {
             return Err(invalid("chunk exceeds decoded size limit"));
@@ -180,39 +184,68 @@ fn stage_inline(
     let mut first = 2u32;
     for (slot, record) in replacements.into_iter().enumerate() {
         // Encode a single replacement at a time even for dense checkpoints.
-        let replacement = record
-            .map(|r| {
-                r.compression
-                    .encode(r.bytes)
-                    .map(|data| (r.timestamp, r.compression, data))
-            })
-            .transpose()?;
         let existing = old.as_ref().and_then(|file| file.entries[slot]);
-        let (size, timestamp) = match (&replacement, existing) {
-            (Some((timestamp, _, data)), _) => (data.len() + 5, *timestamp),
-            (None, Some(entry)) => (entry.length as usize + 5, entry.timestamp),
+        if record.is_none() && existing.is_none() {
+            continue;
+        }
+        file.seek(SeekFrom::Start(u64::from(first) * SECTOR as u64))?;
+        let (size, timestamp) = match (record, existing) {
+            (Some(record), existing) => {
+                let data = record.compression.encode(record.bytes)?;
+                if data.len() > DEFAULT_MAX {
+                    return Err(invalid("chunk exceeds encoded size limit"));
+                }
+                let was_external = existing.is_some_and(|entry| entry.external);
+                if was_external {
+                    crate::level::open_regular(&external_path(directory, record.chunk), false)?;
+                }
+                let size = if (data.len() + 5).div_ceil(SECTOR) > 255 {
+                    let path = external_path(directory, record.chunk);
+                    if !was_external && path.try_exists()? {
+                        return Err(invalid("unreferenced external chunk already exists"));
+                    }
+                    let (output, mut stream) = Staged::create(path)?;
+                    stream.write_all(&data)?;
+                    stream.sync_all()?;
+                    sidecars.push(Sidecar {
+                        chunk: record.chunk,
+                        output: Some(output),
+                    });
+                    file.write_all(&[0, 0, 0, 1, EXTERNAL | record.compression as u8])?;
+                    5
+                } else {
+                    if was_external {
+                        sidecars.push(Sidecar {
+                            chunk: record.chunk,
+                            output: None,
+                        });
+                    }
+                    file.write_all(&((data.len() + 1) as u32).to_be_bytes())?;
+                    file.write_all(&[record.compression as u8])?;
+                    file.write_all(&data)?;
+                    data.len() + 5
+                };
+                (size, record.timestamp)
+            }
+            (None, Some(entry)) => {
+                let size = entry.length as usize + 5;
+                let input = &mut old.as_mut().unwrap().file;
+                input.seek(SeekFrom::Start(entry.offset - 5))?;
+                if io::copy(&mut input.take(size as u64), &mut file)? != size as u64 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                (size, entry.timestamp)
+            }
             (None, None) => continue,
         };
         let sectors = size.div_ceil(SECTOR);
-        if sectors > 255 {
-            return Err(invalid("play-world chunk no longer fits inline"));
+        if first > 0x00ff_ffff {
+            return Err(invalid("region exceeds sector address space"));
         }
         let index = slot * 4;
-        let location = first << 8 | sectors as u32;
+        let location = first << 8 | sectors.min(255) as u32;
         header[index..index + 4].copy_from_slice(&location.to_be_bytes());
         header[SECTOR + index..SECTOR + index + 4].copy_from_slice(&timestamp.to_be_bytes());
-        file.seek(SeekFrom::Start(u64::from(first) * SECTOR as u64))?;
-        if let Some((_, compression, data)) = &replacement {
-            file.write_all(&((data.len() + 1) as u32).to_be_bytes())?;
-            file.write_all(&[*compression as u8])?;
-            file.write_all(data)?;
-        } else {
-            let input = &mut old.as_mut().unwrap().file;
-            input.seek(SeekFrom::Start(existing.unwrap().offset - 5))?;
-            if io::copy(&mut input.take(size as u64), &mut file)? != size as u64 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-        }
         first += sectors as u32;
     }
     file.set_len(u64::from(first) * SECTOR as u64)?;

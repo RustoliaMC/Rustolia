@@ -106,7 +106,7 @@ fn writable_terrain(
     dimension: level::BuiltinDimension,
 ) -> io::Result<bool> {
     let Some(file) = file else { return Ok(false) };
-    if file.entry(pos)?.is_none_or(|e| e.external) {
+    if file.entry(pos)?.is_none() {
         return Ok(false);
     }
     let raw = file
@@ -118,7 +118,9 @@ fn writable_terrain(
         level::upgrade::upgrade_nbt_in_memory(fields, crate::filefix::access::DataType::Chunk)?;
     let chunk = crate::chunk::ChunkData::from_nbt(fields)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(Save::validate_dimension(&chunk, true, dimension).is_ok())
+    Ok(chunk.pos() == pos
+        && *chunk.status() == "minecraft:full"
+        && Save::validate_dimension(&chunk, true, dimension).is_ok())
 }
 
 fn decode(bytes: &[u8]) -> io::Result<Compound> {
@@ -272,13 +274,6 @@ impl Copied {
             }
             for entry in entries {
                 let pos = entry.chunk;
-                if entry.external {
-                    level::open_regular(&dir.join(format!("c.{}.{}.mcc", pos.x, pos.z)), false)?;
-                    if !store.in_place_java {
-                        blocked.insert(pos);
-                        continue;
-                    }
-                }
                 let raw = file
                     .read_limited(pos, MAX_CHUNK_BYTES, MAX_CHUNK_BYTES)?
                     .unwrap();
@@ -302,9 +297,11 @@ impl Copied {
                         return Err(invalid("duplicate entity UUID across copied chunks"));
                     }
                 }
-                // Keep external chunks and encodings the NBT reader cannot
-                // reproduce intact. The UUIDs still reserve their identities.
-                if entry.external || !reproducible {
+                // Preserve encodings the NBT reader cannot reproduce.
+                // The UUIDs still reserve their identities.
+                if !reproducible
+                    || entry.external && !writable_terrain(blocks.as_mut(), pos, save.dimension())?
+                {
                     blocked.insert(pos);
                     blocked_bytes += raw.len();
                     continue;

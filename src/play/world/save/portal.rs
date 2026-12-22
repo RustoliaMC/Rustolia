@@ -1,5 +1,4 @@
-//! Search reads immutable region files, never empty view placeholders or
-//! external streams. An absent record cannot contain a saved portal.
+//! Search reads saved Anvil records alongside live portal publications.
 use super::*;
 use crate::ticket::FULL_CHUNK_LEVEL;
 use std::collections::HashSet;
@@ -26,7 +25,7 @@ impl Save {
         &self,
         columns: &[(ChunkPos, u8)],
     ) -> io::Result<PortalFiles> {
-        self.journal.check()?;
+        let _publication = self.journal.read()?;
         self.check_dimension()?;
         let mut files = HashMap::new();
         for &(pos, _) in columns {
@@ -35,6 +34,12 @@ impl Save {
                 files.entry((region.x, region.z))
             {
                 slot.insert(self.open_region(region)?);
+            }
+            if let Some(file) = files
+                .get_mut(&(region.x, region.z))
+                .and_then(Option::as_mut)
+            {
+                file.pin_external(pos)?;
             }
         }
         Ok(files)
@@ -61,7 +66,6 @@ impl Save {
                 .get_mut(&(region.x, region.z))
                 .and_then(Option::as_mut);
             let bytes = match file {
-                Some(file) if file.entry(pos)?.is_some_and(|entry| entry.external) => continue,
                 Some(file) => file.read_limited(pos, budget, budget)?,
                 None => None,
             };
@@ -77,8 +81,14 @@ impl Save {
                 continue;
             };
             budget -= bytes.len();
-            let nbt =
+            let mut nbt =
                 nbt::read_file(&bytes, nbt::Limits::uncompressed()).map_err(io::Error::other)?;
+            if self.is_copy() {
+                nbt = level::upgrade::upgrade_nbt_in_memory(
+                    nbt,
+                    crate::filefix::access::DataType::Chunk,
+                )?;
+            }
             let mut chunk = ChunkData::from_nbt(nbt).map_err(io::Error::other)?;
             if chunk.pos() != pos {
                 return Err(invalid("chunk coordinates disagree with the region index"));
@@ -104,4 +114,44 @@ impl Save {
         }
         Ok(empty)
     }
+}
+
+#[test]
+fn portal_scan_reads_pinned_external_terrain_after_checkpoint() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let save = Save::open(dir.path())?;
+    let pos = ChunkPos::new(33, 0);
+    let x = pos.x * 16;
+    let portal =
+        crate::chunk::BlockState::new("minecraft:nether_portal").with_property("axis", "x");
+    let mut chunk = storage::flat_chunk(pos);
+    chunk
+        .set_block(x, 65, 0, portal.clone())
+        .map_err(io::Error::other)?;
+    let mut fields = chunk.into_nbt();
+    fields.insert("fixture:large", nbt::Tag::ByteArray(vec![42; 1024 * 1024]));
+    storage::write_new_region(
+        dir.path(),
+        pos.into(),
+        [RegionChunk {
+            chunk: pos,
+            timestamp: 1,
+            compression: Compression::None,
+            bytes: &nbt::write_file(&fields).map_err(io::Error::other)?,
+        }],
+    )?;
+    let columns = [(pos, FULL_CHUNK_LEVEL)];
+    let files = save.portal_files(&columns)?;
+    save.write(&storage::flat_chunk(pos))?;
+    assert!(!dir.path().join("c.33.0.mcc").exists());
+
+    let mut loaded = HashMap::new();
+    let mut fresh = HashSet::new();
+    assert!(
+        save.load_portal(files, &columns, &mut loaded, &mut fresh)?
+            .is_empty()
+    );
+    assert_eq!(loaded[&pos].block(x, 65, 0), Some(&portal));
+    assert!(fresh.is_empty());
+    Ok(())
 }

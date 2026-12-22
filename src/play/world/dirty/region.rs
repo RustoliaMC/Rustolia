@@ -48,9 +48,7 @@ impl SaveContext {
                     "region save on tick worker",
                 ));
             }
-            if !ticket.wait()? {
-                return Ok(());
-            }
+            ticket.wait()?;
             context.checkpoint(&world.live, || {
                 // Ground items and player inventories share a dimension
                 // checkpoint. Keep their mutations and dirty columns together.
@@ -339,4 +337,82 @@ fn async_save_dimension_barrier_prevents_loss_and_duplication() -> io::Result<()
         assert!(checkpoints.try_transfer(|| owner.set(1 - source)));
     }
     Ok(())
+}
+
+#[test]
+fn async_save_checkpoints_dirty_native_dimension_with_no_live_regions() -> io::Result<()> {
+    struct Sink;
+    impl SaveAllSink for Sink {
+        fn message(&mut self, _: &str) {}
+        fn failure(&mut self, _: &str, error: &io::Error) {
+            panic!("{error}");
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(crate::registry::RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?);
+    let server = LocalServer::start(root.path(), 0, registry)?;
+    let world = server.worlds.primary();
+    let pos = crate::region::ChunkPos::new(81, 81);
+    super::tests::mark_flat(world, pos);
+    assert!(world.live.region_ids().is_empty());
+    assert!(
+        world
+            .save
+            .open_region(pos.into())?
+            .is_none_or(|file| file.entry(pos).unwrap().is_none())
+    );
+    server.save_all_async(true, false, Sink).wait()?;
+    let mut region = world.save.open_region(pos.into())?.unwrap();
+    assert!(region.read(pos)?.is_some());
+    assert!(!world.dirty.has_pending());
+    server.shutdown()
+}
+
+#[test]
+fn region_provider_checkpoints_dirty_data_after_parent_splits() -> io::Result<()> {
+    use crate::region::{ChunkPos, RegionState};
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(crate::registry::RegistrySnapshot::load(
+        crate::registry::VANILLA_SNAPSHOT,
+    )?);
+    let server = LocalServer::start(root.path(), 0, registry)?;
+    let world = server.worlds.primary();
+    let left = ChunkPos::new(0, 0);
+    let right = ChunkPos::new(96, 0);
+    let bridge = ChunkPos::new(48, 0);
+    let dirty = ChunkPos::new(81, 81);
+    super::tests::mark_flat(world, dirty);
+
+    let parent = world.live.load(left).map_err(io::Error::other)?;
+    world.live.load(right).map_err(io::Error::other)?;
+    assert_eq!(world.live.load(bridge).map_err(io::Error::other)?, parent);
+    let (entered, running) = mpsc::channel();
+    let (release, finish) = mpsc::channel();
+    world
+        .live
+        .schedule(left, 1, None, move |_, _| {
+            entered.send(()).unwrap();
+            let _ = finish.recv_timeout(CHECKPOINT_TIMEOUT);
+        })
+        .map_err(io::Error::other)?;
+    running
+        .recv_timeout(CHECKPOINT_TIMEOUT)
+        .map_err(io::Error::other)?;
+
+    // The region has already claimed its tick. The pending ticket can
+    // only be acknowledged by another parent tick if the split fails.
+    let job = server.region_save_provider()(BuiltinDimension::Overworld, parent, true)
+        .expect("save ticket registered during the parent tick");
+    world.live.unload(bridge).map_err(io::Error::other)?;
+    release.send(()).map_err(io::Error::other)?;
+    job()?;
+    assert_eq!(world.live.state(parent), RegionState::Dead);
+    assert_ne!(world.live.owner(left), world.live.owner(right));
+    let mut region = world.save.open_region(dirty.into())?.unwrap();
+    assert!(region.read(dirty)?.is_some());
+    assert!(!world.dirty.has_pending());
+    server.shutdown()
 }

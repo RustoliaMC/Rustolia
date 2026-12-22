@@ -489,6 +489,34 @@ impl ChunkData {
         Ok(changed)
     }
 
+    /// Remove saved light without re-encoding the terrain or its sections.
+    pub(crate) fn discard_saved_light(fields: &mut Compound) -> bool {
+        let mut changed = false;
+        for key in ["isLightOn", "starlight.light_version"] {
+            changed |= fields.remove(key).is_some();
+        }
+        for key in ["sections", "Sections"] {
+            if let Some(Tag::List(sections)) = fields.get_mut(key) {
+                for section in sections {
+                    if let Tag::Compound(section) = section {
+                        for key in [
+                            "BlockLight",
+                            "SkyLight",
+                            "starlight.blocklight_state",
+                            "starlight.skylight_state",
+                        ] {
+                            changed |= section.remove(key).is_some();
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(Tag::Compound(level)) = fields.get_mut("Level") {
+            changed |= Self::discard_saved_light(level);
+        }
+        changed
+    }
+
     pub(crate) fn is_lit(&self) -> bool {
         !self.invalidated
             && (self.fields.get("isLightOn") == Some(&Tag::Byte(1))

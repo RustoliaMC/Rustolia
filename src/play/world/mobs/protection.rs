@@ -130,6 +130,7 @@ impl Simulation {
                 registry: &self.registry,
                 dimension: self.dimension,
                 border: self.border.at(self.clock.game_time()),
+                border_limit: self.border.limit,
                 diameter,
             },
             std::iter::repeat_n(origin, 16),

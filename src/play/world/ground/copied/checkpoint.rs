@@ -183,9 +183,6 @@ fn update(
     if let Some(file) = file
         && let Some(entry) = file.entry(pos)?
     {
-        if entry.external {
-            return Err(invalid("copied entity chunk became external"));
-        }
         compression = entry.compression;
         raw = file.read_limited(pos, MAX_CHUNK_BYTES, MAX_CHUNK_BYTES)?;
     }

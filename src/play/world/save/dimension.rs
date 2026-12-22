@@ -75,6 +75,8 @@ impl Save {
             java: None,
             java_hardcore: None,
             copies: Default::default(),
+            terrain_write: Mutex::new(()),
+            invalidated_light: Mutex::new(HashMap::new()),
             poi: Default::default(),
             pristine: Default::default(),
             foreground: Default::default(),

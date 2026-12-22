@@ -146,17 +146,16 @@ fn same_region_keeps_unrelated_external_and_compressed_records() {
     assert!(file.entry(d).unwrap().unwrap().external);
     assert_eq!(file.read(d).unwrap().unwrap(), large);
     let before = fs::read(dir.path().join(region.name())).unwrap();
-    for invalid_pair in [
-        [record(a, b"duplicate"), record(a, b"duplicate")],
-        [record(a, b"overflow"), record(b, &large)],
-        [record(a, b"external"), record(d, b"invalid")],
-        [record(a, b"cross-region"), record(PAIR[1], &large)],
-        [record(PAIR[1], b"cross-region"), record(d, b"external")],
-    ] {
-        assert!(journal.replace(dir.path(), invalid_pair).is_err());
-        assert_eq!(fs::read(dir.path().join(region.name())).unwrap(), before);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-    }
+    assert!(
+        journal
+            .replace(
+                dir.path(),
+                [record(a, b"duplicate"), record(a, b"duplicate")]
+            )
+            .is_err()
+    );
+    assert_eq!(fs::read(dir.path().join(region.name())).unwrap(), before);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[test]
@@ -243,6 +242,54 @@ fn grouped_checkpoint_rolls_back_all_regions_and_commits_all_local_slots() {
                     .unwrap(),
                 b"later"
             );
+        }
+    }
+}
+
+#[test]
+fn external_transitions_are_atomic_and_recover_at_each_publication_boundary() {
+    let pos = PAIR[0];
+    let region = pos.into();
+    let large_before = vec![42; 255 * SECTOR - 4];
+    let large_after = vec![88; 255 * SECTOR - 3];
+    for (before, after) in [
+        (b"inline".as_slice(), large_after.as_slice()),
+        (large_before.as_slice(), large_after.as_slice()),
+        (large_before.as_slice(), b"inline".as_slice()),
+    ] {
+        for published in 0..=2 {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            write_new_region(root, region, [record(pos, before)]).unwrap();
+            let sidecar = external_path(root, pos);
+            let original_sidecar = fs::read(&sidecar).ok();
+            let original_region = fs::read(root.join(region.name())).unwrap();
+            let groups = grouped([record(pos, after)]).unwrap();
+            let scratch = prepare(root, &groups).unwrap();
+            let journal = root.join(ACTIVE);
+            fs::rename(scratch.path(), &journal).unwrap();
+
+            let changes = read_manifest(&journal).unwrap();
+            assert_eq!(changes.len(), 2);
+            for (i, change) in changes.into_iter().enumerate().take(published) {
+                let dest = root.join(change.target.name());
+                if change.after.is_some() {
+                    fs::rename(journal.join(pending(i)), dest).unwrap();
+                } else {
+                    fs::remove_file(dest).unwrap();
+                }
+            }
+
+            let resumed = PairJournal::open(root).unwrap();
+            assert_eq!(fs::read(root.join(region.name())).unwrap(), original_region);
+            assert_eq!(fs::read(&sidecar).ok(), original_sidecar);
+            let mut pinned = RegionFile::open(root, region).unwrap();
+            pinned.pin_external(pos).unwrap();
+            resumed.replace_many(root, [record(pos, after)]).unwrap();
+            assert_eq!(pinned.read(pos).unwrap().unwrap(), before);
+            let mut reopened = RegionFile::open(root, region).unwrap();
+            assert_eq!(reopened.read(pos).unwrap().unwrap(), after);
+            assert_eq!(sidecar.exists(), after.len() + 5 > 255 * SECTOR);
         }
     }
 }
