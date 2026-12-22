@@ -617,6 +617,7 @@ pub struct Generator {
     structure_spawn_events: OnceLock<StructureSpawnEvents>,
     strongholds: OnceLock<Vec<ChunkPos>>,
     stronghold_searches: OnceLock<Vec<RingSearch>>,
+    registries: Option<Arc<DataPackWorldgen>>,
     custom: Option<Box<CustomGenerator>>,
     custom_staged: bool,
     flat: Option<flat::Flat>,
@@ -683,6 +684,7 @@ impl Generator {
             structure_spawn_events: OnceLock::new(),
             strongholds: OnceLock::new(),
             stronghold_searches: OnceLock::new(),
+            registries: None,
             custom: None,
             custom_staged: false,
             flat: None,
@@ -897,12 +899,15 @@ impl Generator {
                 seed,
             )?),
         };
-        if self.custom_staged
-            && let Some(custom) = &self.custom
-            && let Decoration::Features(decorator) | Decoration::Structures(decorator, _) =
+        if let Some(pack) = &self.registries {
+            if let Decoration::Structures(_, catalog) = &mut self.decoration {
+                catalog.apply_structure_sets(&pack.structure_sets, registry)?;
+            }
+            if let Decoration::Features(decorator) | Decoration::Structures(decorator, _) =
                 &mut self.decoration
-        {
-            custom.configure_decoration(decorator);
+            {
+                pack.configure_decoration(registry, decorator);
+            }
         }
         // Stages can change the structure catalog and the terrain it shapes.
         self.cache = Cache::default();
@@ -1084,7 +1089,11 @@ impl Generator {
         } else {
             // The terrain launcher supplies no alternate preset. Rebuild all
             // preset-specific samplers before generating any more chunks.
-            Self::load(self.registry, preset, self.seed)?.with_stage(stage)
+            let mut generator = Self::load(self.registry, preset, self.seed)?;
+            if let Some(pack) = self.registries {
+                generator.bind_registries(&pack)?;
+            }
+            generator.with_stage(stage)
         }
     }
 
@@ -1836,11 +1845,10 @@ impl Generator {
         nests: Vec<GeneratedNest>,
         generated: Option<&GeneratedStructures>,
     ) -> io::Result<ChunkData> {
-        if self.custom_staged
-            && !matches!(self.stage, Stage::Carved)
-            && let Some(custom) = &self.custom
+        if !matches!(self.stage, Stage::Carved)
+            && let Some(pack) = &self.registries
         {
-            custom.decorate_staged(pos, &mut decorated.volume, |name| match &self.decoration {
+            pack.decorate_staged(self, pos, &mut decorated.volume, |name| match &self.decoration {
                 Decoration::Features(decorator) | Decoration::Structures(decorator, _) => {
                     decorator.has_feature(name)
                 }
@@ -1915,16 +1923,115 @@ impl Generator {
         self.cache.get_or_init(pos, || self.carve(pos, None))
     }
 
+    /// Reuse the saved target privately. A pristine cache entry for this
+    /// position cannot stand in for its persisted biomes or terrain.
+    pub(crate) fn resume_terrain(
+        &self,
+        chunk: &ChunkData,
+        status: crate::chunk::ChunkStatus,
+        blender: Option<&Blender>,
+    ) -> io::Result<ChunkData> {
+        use crate::chunk::ChunkStatus;
+        use crate::chunk_wire::ChunkIds;
+        let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+        let pos = chunk.pos();
+        Self::validate(pos)?;
+        let mut biomes = self.biomes(pos).2;
+        if status >= ChunkStatus::Biomes {
+            for (i, section) in biomes.iter_mut().enumerate() {
+                let y = chunk.min_section_y() + i as i32;
+                let Some(saved) = chunk.section(y).filter(|s| s.biome_palette().is_some()) else {
+                    continue;
+                };
+                for (index, id) in section.iter_mut().enumerate() {
+                    *id = saved.biome_at(index)
+                        .and_then(|name| self.registry.id("minecraft:worldgen/biome", &name.to_string_lossy()))
+                        .ok_or_else(|| invalid("unknown protochunk biome"))?;
+                }
+            }
+        }
+        let height = self.sampler.settings().height;
+        let mut target = if status == ChunkStatus::Carvers {
+            CarvedVolume {
+                cells: crate::terrain::SurfaceChunk {
+                    states: vec![self.materials[BaseBlock::Air as usize]; height * 256],
+                    updates: vec![false; height * 256],
+                },
+                biomes,
+            }
+        } else {
+            self.carve_biomes(pos, blender, (status >= ChunkStatus::Biomes).then_some(biomes))?
+        };
+        for section in chunk.sections() {
+            let Some(palette) = section.block_palette() else { continue };
+            // ChunkIds normally substitutes air for unknown names on the wire.
+            // Refuse to persist a lossy conversion during generation.
+            for block in palette {
+                let id = self.registry.block_id(block)
+                    .ok_or_else(|| invalid("unknown protochunk block"))?;
+                if self.registry.block_state(id).is_none_or(|s| s.name != block.name().to_string_lossy()) {
+                    return Err(invalid("unresolved protochunk block state"));
+                }
+            }
+            let base = (i32::from(section.y()) - chunk.min_section_y()) as usize * 16;
+            for index in 0..4096 {
+                let id = section.block_at(index)
+                    .and_then(|block| self.registry.block_id(block))
+                    .ok_or_else(|| invalid("unknown protochunk block"))?;
+                let y = base + (index >> 8);
+                if self.registry.block_metadata(id).is_some_and(|m| m.is_air)
+                    && (status < ChunkStatus::Carvers || y >= height)
+                {
+                    continue;
+                }
+                if y >= height {
+                    return Err(invalid("protochunk exceeds terrain height"));
+                }
+                let slot = (index & 255) * height + y;
+                target.cells.states[slot] = id;
+                target.cells.updates[slot] = false;
+            }
+        }
+        let target = Arc::new(target);
+        let plan = self.decoration_plan();
+        self.generate_decorated(
+            pos,
+            |x, z| {
+                if ChunkPos::new(x, z) == pos {
+                    Ok(target.clone())
+                } else {
+                    self.load_carved(x, z)
+                }
+            },
+            || Ok((*target).clone()),
+            plan.as_ref(),
+        )
+    }
+
     fn carve(&self, pos: ChunkPos, blender: Option<&Blender>) -> io::Result<CarvedVolume> {
+        self.carve_biomes(pos, blender, None)
+    }
+
+    fn carve_biomes(
+        &self,
+        pos: ChunkPos,
+        blender: Option<&Blender>,
+        saved: Option<Vec<[u32; 64]>>,
+    ) -> io::Result<CarvedVolume> {
         if let Some(flat) = &self.flat {
-            return Ok(flat.carve());
+            let mut volume = flat.carve();
+            if let Some(biomes) = saved {
+                volume.biomes = biomes;
+            }
+            return Ok(volume);
         }
         let climate = self.biome_sampler();
         let sample = |x, z| {
             self.quart_biomes
                 .get_or_insert(ChunkPos::new(x, z), || self.biomes(ChunkPos::new(x, z)).2)
         };
-        let mut biomes = sample(pos.x, pos.z).as_ref().clone();
+        let retained = saved.is_some();
+        let mut biomes = saved.unwrap_or_else(|| sample(pos.x, pos.z).as_ref().clone());
         let beard = if matches!(self.stage, Stage::Villages | Stage::TrialChambers)
             && let Decoration::Structures(_, catalog) = &self.decoration
         {
@@ -1946,12 +2053,14 @@ impl Generator {
             None
         };
         let cells = if let Some(blender) = blender {
-            blender.blend_quart_biomes(
-                [pos.x, pos.z],
-                self.dimension().min_section(),
-                &mut biomes,
-                &self.registry,
-            );
+            if !retained {
+                blender.blend_quart_biomes(
+                    [pos.x, pos.z],
+                    self.dimension().min_section(),
+                    &mut biomes,
+                    &self.registry,
+                );
+            }
             let mut cells = self.sampler.shaped_chunk_with_blending(
                 [pos.x, pos.z],
                 &climate,

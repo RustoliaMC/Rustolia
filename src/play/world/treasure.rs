@@ -48,22 +48,61 @@ impl Treasure {
         })
     }
 
-    /// VaultBlockEntity.getRandomDisplayItemFromLootTable passes the
-    /// level random explicitly. Previews never advance the reward stream.
+    pub(super) fn configured_rewards(
+        &self,
+        registry: &RegistrySnapshot,
+        table: &str,
+        pos: [i32; 3],
+    ) -> io::Result<Vec<crate::player_data::Item>> {
+        use crate::loot::trial::vault;
+        if let Some(loot) = self.0.loot.get()
+            && loot.contains_datapack_table(table)
+        {
+            return self.0.by_key(table, |rng| {
+                loot.roll_datapack(table, registry, rng).unwrap_or_else(|| Ok(Vec::new()))
+            });
+        }
+        if matches!(table, vault::NORMAL | vault::OMINOUS) {
+            return self.vault_rewards(registry, table == vault::OMINOUS);
+        }
+        if crate::loot::trial::SPAWNER_TABLES.contains(&table) {
+            return self.trial_spawner(table, registry);
+        }
+        match ChestTable::all().find(|entry| entry.key() == table) {
+            Some(entry) => self.0.command_items(entry, pos, registry),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Previews use the level random and never advance the reward stream.
     pub(super) fn vault_display(
         &self,
         registry: &RegistrySnapshot,
-        ominous: bool,
+        table: &str,
+        pos: [i32; 3],
         random: &mut impl crate::random::RandomSource,
-    ) -> io::Result<crate::player_data::Item> {
-        let enchant = self
-            .0
-            .enchantments
-            .get()
-            .ok_or_else(|| invalid("missing vault enchantments"))?;
-        let mut choices = crate::loot::trial::vault::rewards(random, registry, enchant, ominous)?;
+    ) -> io::Result<Option<crate::player_data::Item>> {
+        use crate::loot::trial::vault;
+        let mut choices = if let Some(items) = self.0.loot.get()
+            .and_then(|loot| loot.roll_datapack(table, registry, random))
+        {
+            items?
+        } else if matches!(table, vault::NORMAL | vault::OMINOUS) {
+            let enchant = self.0.enchantments.get()
+                .ok_or_else(|| invalid("missing vault enchantments"))?;
+            vault::rewards(random, registry, enchant, table == vault::OMINOUS)?
+        } else if crate::loot::trial::SPAWNER_TABLES.contains(&table) {
+            crate::loot::trial::spawner(table, random, registry)?
+        } else if let Some(entry) = ChestTable::all().find(|entry| entry.key() == table) {
+            self.0.items(entry, pos, registry, random)?
+        } else {
+            return Ok(None);
+        };
+        if choices.is_empty() {
+            return Ok(None);
+        }
         let index = random.next_bounded(choices.len() as i32) as usize;
-        Ok(choices.swap_remove(index))
+        Ok(Some(choices.swap_remove(index)))
     }
 
     pub(super) fn ominous_items(
@@ -520,6 +559,28 @@ impl World {
             generated,
         }))
     }
+}
+
+#[test]
+fn configured_vault_displays_and_ejects_datapack_rewards() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let save = Save::open(root.path())?;
+    let treasure = Treasure::open(root.path(), &save)?;
+    let registry = crate::registry::heightmap_registry();
+    crate::datapack::tests::write_pack(root.path(), "prizes", None, &[(
+        "demo/loot_table/prize.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+    )])?;
+    let pack = DataPackOverlay::discover(root.path(), &[], &[])?;
+    let loot = crate::loot::LootTables::default().with_datapacks(&pack.overlay, &registry);
+    assert!(treasure.0.loot.set(Arc::new(loot)).is_ok());
+    let pos = [42, 64, 40];
+    let mut random = crate::random::LegacyRandomSource::new(0);
+    let item = crate::player_data::Item::new("stone", 1)?;
+    assert_eq!(treasure.vault_display(&registry, "demo:prize", pos, &mut random)?, Some(item.clone()));
+    assert_eq!(treasure.configured_rewards(&registry, "demo:prize", pos)?, [item]);
+    assert!(treasure.configured_rewards(&registry, "demo:missing", pos)?.is_empty());
+    Ok(())
 }
 
 #[test]

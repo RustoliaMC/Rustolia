@@ -200,13 +200,22 @@ fn feature_steps<'a>(pack: &'a DataPackWorldgen, biome: &str) -> Option<&'a [Vec
         })
 }
 
-struct Volume<'a> {
-    generator: &'a CustomGenerator,
+struct Placement<'a> {
+    pack: &'a DataPackWorldgen,
+    registry: &'a RegistrySnapshot,
+    seed: i64,
+    bounds: GenerationHeight,
+    air: u32,
+    biome: &'a dyn Fn(BlockPos) -> &'a str,
+}
+
+struct Volume<'a, 'g> {
+    generator: &'a Placement<'g>,
     origin: BlockPos,
     states: &'a mut [u32],
     biomes: &'a [[u32; 64]],
 }
-impl<'a> Volume<'a> {
+impl<'g> Volume<'_, 'g> {
     fn index(&self, [x, y, z]: BlockPos) -> Option<usize> {
         let [a, b, c] = self.origin;
         let (dx, dy, dz) = (
@@ -218,26 +227,26 @@ impl<'a> Volume<'a> {
         (dx < 16 && dz < 16 && dy < h).then(|| (dz * 16 + dx) * h + dy)
     }
 
-    fn placement_biome(&self, p: BlockPos) -> &'a str {
+    fn placement_biome(&self, p: BlockPos) -> &'g str {
         let q = p.map(|axis| axis >> 2);
         let section = ((p[1] - self.origin[1]) >> 4) as usize;
         let slot = ((q[1] & 3) * 16 + (q[2] & 3) * 4 + (q[0] & 3)) as usize;
-        let registry = &self.generator.registry;
+        let registry = self.generator.registry;
         let kind = "minecraft:worldgen/biome";
         if p[0] >> 4 == self.origin[0] >> 4
             && p[2] >> 4 == self.origin[2] >> 4
             && let Some(id) = self.biomes.get(section).map(|section| section[slot])
             && let Some(name) = registry.name(kind, id)
-            && (id != 0 || registry.id(kind, self.generator.biome(p)).is_some())
+            && (id != 0 || registry.id(kind, (self.generator.biome)(p)).is_some())
         {
             return name;
         }
-        self.generator.biome(p)
+        (self.generator.biome)(p)
     }
 }
-impl RuleWorld for Volume<'_> {
+impl RuleWorld for Volume<'_, '_> {
     fn registry(&self) -> &RegistrySnapshot {
-        &self.generator.registry
+        self.generator.registry
     }
     fn block_state(&self, p: BlockPos) -> u32 {
         self.index(p).map_or(self.generator.air, |i| self.states[i])
@@ -246,7 +255,7 @@ impl RuleWorld for Volume<'_> {
         self.in_tag("minecraft:block", &tag.to_string(), block)
     }
 }
-impl PredicateWorld for Volume<'_> {
+impl PredicateWorld for Volume<'_, '_> {
     fn bounds(&self) -> GenerationHeight {
         self.generator.bounds
     }
@@ -289,7 +298,7 @@ impl PredicateWorld for Volume<'_> {
         self.index(p).is_some()
     }
 }
-impl PlacementWorld for Volume<'_> {
+impl PlacementWorld for Volume<'_, '_> {
     fn heightmap(&self, map: Heightmap, x: i32, z: i32) -> i32 {
         let b = self.bounds();
         for y in (b.min_y..b.min_y + b.height).rev() {
@@ -309,7 +318,7 @@ impl PlacementWorld for Volume<'_> {
         b.min_y
     }
 }
-impl ProviderWorld for Volume<'_> {
+impl ProviderWorld for Volume<'_, '_> {
     fn current_state(&self, p: BlockPos) -> BlockState {
         self.registry()
             .block_state(self.block_state(p))
@@ -320,32 +329,42 @@ impl ProviderWorld for Volume<'_> {
         Some(self.registry())
     }
 }
+fn biome_has_feature(pack: &DataPackWorldgen, biome: &str, f: &PlacedFeature) -> bool {
+    feature_steps(pack, biome).is_some_and(|steps| {
+        steps.iter().flatten().any(|k| placed(pack, k).is_ok_and(|p| std::ptr::eq(p, f)))
+    })
+}
+
 impl PlacementGenerator for CustomGenerator {
     fn generation_bounds(&self) -> GenerationHeight {
         self.bounds
     }
     fn biome_has_feature(&self, biome: &str, f: &PlacedFeature) -> bool {
-        feature_steps(&self.pack, biome).is_some_and(|steps| {
-            steps
-                .iter()
-                .flatten()
-                .any(|k| placed(&self.pack, k).is_ok_and(|p| std::ptr::eq(p, f)))
-        })
+        biome_has_feature(&self.pack, biome, f)
     }
 }
 
-struct Executor<'a>(&'a CustomGenerator);
+impl PlacementGenerator for Placement<'_> {
+    fn generation_bounds(&self) -> GenerationHeight {
+        self.bounds
+    }
+    fn biome_has_feature(&self, biome: &str, f: &PlacedFeature) -> bool {
+        biome_has_feature(self.pack, biome, f)
+    }
+}
+
+struct Executor<'a, 'g>(&'a Placement<'g>);
 type Random = WorldgenRandom<XoroshiroRandomSource>;
-impl FeatureExecutor<Volume<'_>, CustomGenerator, Random> for Executor<'_> {
+impl FeatureExecutor<Volume<'_, '_>, Placement<'_>, Random> for Executor<'_, '_> {
     type Feature = Action;
     fn resolve(&self, holder: &FeatureHolder) -> io::Result<Action> {
-        resolve(&self.0.pack, holder, &self.0.registry)
+        resolve(self.0.pack, holder, self.0.registry)
     }
     fn place(
         &mut self,
         f: &Action,
-        w: &mut Volume<'_>,
-        g: &CustomGenerator,
+        w: &mut Volume<'_, '_>,
+        g: &Placement<'_>,
         r: &mut Random,
         p: BlockPos,
     ) -> io::Result<bool> {
@@ -359,7 +378,7 @@ impl FeatureExecutor<Volume<'_>, CustomGenerator, Random> for Executor<'_> {
                 let b = provider
                     .state(w, &HashMap::new(), r, p)
                     .map_err(|e| invalid(format!("{e:?}")))?;
-                state(&g.registry, &b)?
+                state(g.registry, &b)?
             }
             Action::Ore(shape, discard, targets) => {
                 return Ok(shape.visit(
@@ -411,6 +430,55 @@ pub(super) fn place(
     biomes: &[[u32; 64]],
     native: impl Fn(&str) -> bool,
 ) -> io::Result<()> {
+    place_features(
+        &Placement {
+            pack: &g.pack,
+            registry: &g.registry,
+            bounds: g.bounds,
+            air: g.air,
+            seed: g.seed,
+            biome: &|p| g.biome(p),
+        },
+        origin, states, biomes, native,
+    )
+}
+
+pub(super) fn decorate(
+    generator: &Generator,
+    pack: &DataPackWorldgen,
+    pos: ChunkPos,
+    volume: &mut crate::terrain::CarvedVolume,
+    native: impl Fn(&str) -> bool,
+) -> io::Result<()> {
+    let settings = generator.sampler.settings();
+    let bounds = GenerationHeight {
+        min_y: settings.min_y,
+        height: (volume.cells.states.len() / 256) as i32,
+        sea_level: settings.sea_level,
+    };
+    place_features(
+        &Placement {
+            pack,
+            registry: &generator.registry,
+            seed: generator.seed,
+            air: block(&generator.registry, "minecraft:air")?,
+            bounds,
+            biome: &|p| generator.generated_biome(p).unwrap_or(""),
+        },
+        [pos.x * 16, bounds.min_y, pos.z * 16],
+        &mut volume.cells.states,
+        &volume.biomes,
+        native,
+    )
+}
+
+fn place_features(
+    g: &Placement<'_>,
+    origin: BlockPos,
+    states: &mut [u32],
+    biomes: &[[u32; 64]],
+    native: impl Fn(&str) -> bool,
+) -> io::Result<()> {
     if g.pack.biomes.is_empty() && g.pack.inherited_feature_overrides.is_empty() {
         return Ok(());
     }
@@ -434,7 +502,7 @@ pub(super) fn place(
     for step in 0..11 {
         let mut seen = std::collections::HashSet::new();
         for name in &selected {
-            let Some(steps) = feature_steps(&g.pack, name) else {
+            let Some(steps) = feature_steps(g.pack, name) else {
                 continue;
             };
             for k in &steps[step] {
@@ -443,7 +511,7 @@ pub(super) fn place(
                 }
                 random.set_feature_seed(seed, seen.len() as i32 - 1, step as i32);
                 FeaturePlacer::new(&mut world, g, &mut Executor(g)).place_with_biome_check(
-                    placed(&g.pack, k)?,
+                    placed(g.pack, k)?,
                     &mut random,
                     origin,
                 )?;

@@ -45,7 +45,7 @@ impl Step<'_> {
                 action,
                 from: self.vault.phase as u8,
                 to: to as u8,
-                loot_table: crate::loot::trial::vault::table(self.vault.ominous),
+                loot_table: self.vault.loot_table.clone(),
                 items,
                 owner: self.sim.owner.upgrade()?,
                 chunk: self.base.clone(),
@@ -96,10 +96,14 @@ impl Step<'_> {
 
     fn cycle(&mut self) -> io::Result<()> {
         let stack = with_level_random(|rng| {
-            self.treasure
-                .vault_display(&self.sim.registry, self.vault.ominous, rng)
+            self.treasure.vault_display(
+                &self.sim.registry,
+                self.vault.display_table.as_deref().unwrap_or(&self.vault.loot_table),
+                self.vault.pos,
+                rng,
+            )
         })?;
-        if let Some(mut items) = self.event(2, None, self.vault.phase, vec![stack]) {
+        if let Some(mut items) = self.event(2, None, self.vault.phase, stack.into_iter().collect()) {
             self.vault.shared.display = items.pop();
         }
         Ok(())
@@ -156,7 +160,7 @@ impl Step<'_> {
     fn unlock(&mut self, player: i32, uuid: [u8; 16]) -> io::Result<bool> {
         let rewards = self
             .treasure
-            .vault_rewards(&self.sim.registry, self.vault.ominous)?;
+            .configured_rewards(&self.sim.registry, &self.vault.loot_table, self.vault.pos)?;
         if rewards.is_empty() {
             return Ok(false);
         }
@@ -409,7 +413,7 @@ impl World {
         pos: Pos,
         expected: &BlockState,
         item: &Item,
-    ) -> io::Result<Option<bool>> {
+    ) -> io::Result<Option<u8>> {
         let center = view.center;
         let key = cell(pos);
         if self.copied() && !self.in_place_java()
@@ -456,7 +460,7 @@ impl World {
             }
             let now = sim.clock.game_time();
             let failure =
-                if item.id != old.key() || item.count == 0 || !item.components().is_empty() {
+                if !old.accepts(&item) {
                     Some("minecraft:block.vault.insert_item_fail")
                 } else if old.rewarded.contains(&uuid) {
                     Some("minecraft:block.vault.reject_rewarded_player")
@@ -465,7 +469,7 @@ impl World {
                 };
             if let Some(name) = failure {
                 let last = loaded.vault_failures.get(&pos).copied().unwrap_or(0);
-                claim.respond(Some(false))?;
+                claim.respond(Some(0))?;
                 if now >= last.saturating_add(15) {
                     loaded.vault_failures.insert(pos, now);
                     sound(sim, pos, name, 1.);
@@ -490,7 +494,7 @@ impl World {
                 if let Some(update) = &update {
                     step.commit(loaded, update);
                 }
-                Ok(Some(used))
+                Ok(Some(if used { old.required.count } else { 0 }))
             })?;
             if let Some(update) = update {
                 step.feedback(loaded, &old, update);

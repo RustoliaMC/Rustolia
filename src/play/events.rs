@@ -1671,7 +1671,7 @@ pub struct VaultEvent {
     /// State codes: inactive, active, unlocking, ejecting.
     pub from: u8,
     pub to: u8,
-    pub loot_table: &'static str,
+    pub loot_table: String,
     pub items: Vec<Item>,
     pub chunk: Arc<ChunkData>,
     pub owner: Arc<TickWorld>,

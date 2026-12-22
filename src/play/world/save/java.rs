@@ -2,7 +2,7 @@ use super::*;
 use crate::level::{BuiltinDimension, MountedJava};
 use crate::registry::VANILLA_SNAPSHOT;
 
-mod generator;
+pub(super) mod generator;
 
 impl World {
     #[cfg(test)]
@@ -99,7 +99,8 @@ impl Save {
         let mut terrain = None;
         if let Some(options) = &options {
             match generator::build(
-                &mount,
+                mount.primary_path(),
+                id,
                 registry,
                 options.seed,
                 options.structures,
@@ -1067,8 +1068,7 @@ mod tests {
         let mut partial = storage::flat_chunk(proto).into_nbt();
         partial.insert("Status", Tag::String("minecraft:biomes".into()));
         write_record(&region, proto, &partial)?;
-        let existing_file = region.join(RegionPos::from(existing).name());
-        let existing_bytes = fs::read(&existing_file)?;
+        let existing_bytes = RegionFile::open(&region, existing.into())?.read(existing)?;
 
         let settings = PlaySettings::default();
         let boot = || World::open_java(MountedJava::primary(&root)?, &settings);
@@ -1101,8 +1101,15 @@ mod tests {
             .to_nbt();
         assert_eq!(loaded.get("foreign_chunk"), fields.get("foreign_chunk"));
         assert_eq!(loaded.get("block_entities"), fields.get("block_entities"));
-        assert!(!world.set_block(&view, [16, 64, 0], original.clone())?);
-        assert!(!world.save.read_columns(std::iter::once(proto), None)?.0[0].generated);
+        let resumed = columns.iter().find(|c| c.pos() == proto).unwrap();
+        assert!(*resumed.status() == "minecraft:full");
+        assert!(*resumed.biome(16, 64, 0).unwrap() == "minecraft:plains");
+        assert!(*resumed.block(16, -64, 0).unwrap().name() != "minecraft:air");
+        assert!(world.set_block(&view, [16, 64, 0], original.clone())?);
+        world.save_chunks()?;
+        let completed = world.save.read_disk_chunk(proto)?.unwrap();
+        assert!(*completed.status() == "minecraft:full");
+        assert_eq!(completed.block(16, 64, 0), Some(&original));
         drop(view);
 
         let fresh = ChunkPos::new(42, 10);
@@ -1193,7 +1200,7 @@ mod tests {
                 )
                 .is_err()
         );
-        assert_eq!(fs::read(&existing_file)?, existing_bytes);
+        assert_eq!(RegionFile::open(&region, existing.into())?.read(existing)?, existing_bytes);
         drop(view);
         drop(streamed);
         world.stop_streaming()?;

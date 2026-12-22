@@ -356,6 +356,12 @@ impl Signals<'_> {
                 .is_some_and(|s| s.name == "minecraft:hopper")
     }
 
+    fn supports_top(&self, id: u32, center: bool) -> Option<bool> {
+        let meta = self.registry.block_metadata(id)?;
+        let name = &self.registry.block_state(id)?.name;
+        Some(top_support(name, meta.rigid_support_faces, meta.center_support_faces, center))
+    }
+
     pub fn supported(&self, pos: Pos, state: &BlockState) -> Option<bool> {
         let face = match kind(&state.name) {
             Kind::Wire | Kind::Repeater | Kind::Comparator | Kind::Plate(_) | Kind::Rail => 1,
@@ -376,10 +382,9 @@ impl Signals<'_> {
             kind(&state.name),
             Kind::Repeater | Kind::Comparator | Kind::Rail
         ) {
-            self.registry.block_metadata(id)?.rigid_support_faces & (1 << 1) != 0
+            self.supports_top(id, false)?
         } else if matches!(kind(&state.name), Kind::Plate(_)) {
-            let meta = self.registry.block_metadata(id)?;
-            (meta.rigid_support_faces | meta.center_support_faces) & (1 << 1) != 0
+            self.supports_top(id, true)?
         } else if state.name == DUST {
             self.supports_wire(base)
         } else {
@@ -589,4 +594,50 @@ impl Signals<'_> {
         }
         power.max(incoming.saturating_sub(1))
     }
+}
+
+// The cauldron collision rim does not provide a placement face.
+fn top_support(name: &str, rigid: u8, center: u8, allow_center: bool) -> bool {
+    !matches!(
+        name,
+        "minecraft:cauldron" | "minecraft:water_cauldron"
+            | "minecraft:powder_snow_cauldron" | "minecraft:lava_cauldron"
+    ) && (rigid & 2 != 0 || allow_center && center & 2 != 0)
+}
+
+#[test]
+fn cauldron_rims_reject_both_rigid_and_pressure_plate_support() {
+    for name in [
+        "minecraft:cauldron", "minecraft:water_cauldron",
+        "minecraft:powder_snow_cauldron", "minecraft:lava_cauldron",
+    ] {
+        assert!(!top_support(name, 2, 2, false));
+        assert!(!top_support(name, 2, 2, true));
+    }
+    assert!(top_support("minecraft:stone", 2, 2, false));
+    assert!(top_support("minecraft:oak_fence", 0, 2, true));
+    assert!(!top_support("minecraft:oak_fence", 0, 2, false));
+}
+
+#[test]
+fn cauldron_placement_checks_cover_diodes_rails_and_plates() -> std::io::Result<()> {
+    let registry = RegistrySnapshot::load(crate::assets_path::resolve(crate::registry::VANILLA_SNAPSHOT))?;
+    for (base, expected) in [("minecraft:stone", true), ("minecraft:water_cauldron", false)] {
+        let id = registry.default_block_state(base).unwrap();
+        let signals = Signals {
+            registry: &registry,
+            read: &|p| (p == [0, 63, 0]).then_some(id),
+            analog: &|_: Pos| Some(0u8),
+            disabled: false,
+        };
+        for name in [
+            "minecraft:repeater", "minecraft:comparator", "minecraft:rail",
+            "minecraft:powered_rail", "minecraft:stone_pressure_plate",
+            "minecraft:light_weighted_pressure_plate",
+        ] {
+            let state = registry.block_state(registry.default_block_state(name).unwrap()).unwrap();
+            assert_eq!(signals.supported([0, 64, 0], state), Some(expected), "{name}");
+        }
+    }
+    Ok(())
 }

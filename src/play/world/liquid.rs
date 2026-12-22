@@ -92,96 +92,38 @@ impl FlowTables {
         block: impl FnMut(i32, i32, i32) -> Option<u32>,
         form: &impl Fn(crate::fluids::FluidChange, &[crate::fluids::FluidChange]) -> Option<u32>,
     ) -> io::Result<FluidUpdate> {
-        let mut update = self
-            .tables
-            .tick_with_form(registry, settings, tick, random, block, form)?;
-        // FlowingFluid updates its own level before spreading. A veto also
-        // cancels every dependent placement, wash, sound and scheduled tick.
-        if let Some(handler) = &self.level_events
-            && let Some(change) = update.changes.first_mut()
-            && change.pos == tick.pos
-        {
-            let proposed = change.new;
-            let Some(next) = handler(BlockLevelChange {
-                world: self.world,
-                pos: tick.pos,
-                state: proposed,
-            })
-            .filter(|&id| {
-                registry
-                    .block_metadata(id)
-                    .is_some_and(|m| !m.has_block_entity)
-            }) else {
-                return Ok(FluidUpdate::default());
-            };
-            if next != proposed {
-                // Discard downstream calculations based on the superseded
-                // level. The replacement gets its own fresh flow evaluation.
-                change.new = next;
-                let mut edited = FluidUpdate::default();
-                if next != change.old {
-                    edited.changes.push(*change);
-                }
-                if let Some(fluid) = self.tables.state(next) {
-                    edited.ticks.push(FluidTick::new(
-                        tick.pos,
-                        fluid.kind,
-                        fluid.kind.delay(settings),
-                    ));
-                }
-                return Ok(edited);
-            }
-        }
-        if let Some(handler) = &self.events {
-            filter_spread(&mut update, self.world, tick.pos, handler, |id| {
-                let Some(fluid) = self.tables.state(id) else {
-                    return Ok(None);
+        self.tables.tick_with_form(
+            registry,
+            settings,
+            tick,
+            random,
+            block,
+            form,
+            &|proposed| {
+                let Some(handler) = &self.level_events else {
+                    return Some(proposed);
                 };
-                state(registry, self.tables.block(fluid)?).map(Some)
-            })?;
-        }
-        Ok(update)
+                handler(BlockLevelChange {
+                    world: self.world,
+                    pos: tick.pos,
+                    state: proposed,
+                })
+                .filter(|&id| registry.block_metadata(id).is_some_and(|m| !m.has_block_entity))
+            },
+            &|to, id| {
+                self.events.as_ref().is_none_or(|handler| {
+                    state(registry, id).is_ok_and(|block| {
+                        handler(BlockFromToEvent {
+                            world: self.world,
+                            from: tick.pos,
+                            to,
+                            block,
+                        })
+                    })
+                })
+            },
+        )
     }
-}
-
-fn filter_spread(
-    update: &mut FluidUpdate,
-    world: crate::level::BuiltinDimension,
-    from: [i32; 3],
-    handler: &BlockFromToEvents,
-    fluid: impl Fn(u32) -> io::Result<Option<BlockState>>,
-) -> io::Result<()> {
-    let mut blocked = Vec::new();
-    // The evaluator appends immediate hardening reactions after each placement,
-    // before evaluating the next direction. A veto also suppresses those edits.
-    let mut cancelled = false;
-    for change in &update.changes {
-        let to = change.pos;
-        if let Some(block) = fluid(change.new)? {
-            cancelled = to != from
-                && !handler(BlockFromToEvent {
-                    world,
-                    from,
-                    to,
-                    block,
-                });
-        }
-        if cancelled {
-            blocked.push(to);
-        }
-    }
-    // Remove dependent hardening, drops and ticks before any are published.
-    if !blocked.is_empty() {
-        update.changes.retain(|c| !blocked.contains(&c.pos));
-        update.washed.retain(|c| !blocked.contains(&c.pos));
-        if update.changes.is_empty() {
-            update.ticks.clear();
-        } else {
-            update.ticks.retain(|t| !blocked.contains(&t.pos));
-        }
-        update.fizz.retain(|p| !blocked.contains(p));
-    }
-    Ok(())
 }
 
 pub(super) struct Simulation {
@@ -745,45 +687,87 @@ mod tests {
 
     #[test]
     fn cancelled_spread_preserves_the_target_and_allows_other_neighbors() -> io::Result<()> {
-        use crate::fluids::{FluidChange, FluidKind};
+        use crate::fluids::FluidKind;
+        let (registry, tables) = Fluids::spread_fixture();
         let from = [47, 64, 40];
         let blocked = [48, 64, 40];
         let allowed = [46, 64, 40];
-        let change = |pos| FluidChange {
-            pos,
-            old: 1,
-            new: 2,
+        let source = tables.source_block(FluidKind::Water);
+        let flow = FlowTables {
+            tables: Arc::new(tables),
+            world: crate::level::BuiltinDimension::Overworld,
+            level_events: None,
+            events: Some(Arc::new(move |event| {
+                assert_eq!(event.from, from);
+                assert_eq!(*event.block.name(), "minecraft:water");
+                event.to != blocked
+            })),
         };
-        let mut update = FluidUpdate {
-            changes: vec![
-                change(from),
-                change(blocked),
-                FluidChange {
-                    pos: [49, 64, 40],
-                    old: 3,
-                    new: 4,
-                },
-                change(allowed),
-            ],
-            washed: vec![change(blocked)],
-            ticks: vec![FluidTick::new(blocked, FluidKind::FlowingWater, 5)],
-            fizz: vec![blocked],
-        };
-        let handler: BlockFromToEvents = Arc::new(move |event| {
-            assert_eq!(event.from, from);
-            assert_ne!(event.to, from);
-            assert_eq!(*event.block.name(), "minecraft:water");
-            event.to != blocked
-        });
-        filter_spread(
-            &mut update,
-            crate::level::BuiltinDimension::Overworld,
-            from,
-            &handler,
-            |id| Ok((id == 2).then(|| BlockState::new("minecraft:water"))),
+        let update = flow.tick_with_form(
+            &registry,
+            &FluidSettings::default(),
+            FluidTick::new(from, FluidKind::Water, 0),
+            &mut crate::random::LegacyRandomSource::new(0),
+            |x, y, z| match [x, y, z] {
+                p if p == from => Some(source),
+                p if p == blocked || p == allowed => Some(0),
+                _ => None,
+            },
+            &|change, _| Some(change.new),
         )?;
-        assert_eq!(update.changes, [change(from), change(allowed)]);
-        assert!(update.washed.is_empty() && update.ticks.is_empty() && update.fizz.is_empty());
+        assert_eq!(update.changes.len(), 1);
+        assert_eq!(update.changes[0].pos, allowed);
+        assert!(update.ticks.iter().all(|tick| tick.pos != blocked));
+        Ok(())
+    }
+
+    #[test]
+    fn downward_lava_approval_precedes_stone_and_gates_side_flow() -> io::Result<()> {
+        use crate::fluids::FluidKind;
+        let (registry, tables) = Fluids::spread_fixture();
+        let lava = tables.source_block(FluidKind::Lava);
+        let water = tables.source_block(FluidKind::Water);
+        let tables = Arc::new(tables);
+        for allow in [false, true] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let log = events.clone();
+            let flow = FlowTables {
+                tables: tables.clone(),
+                world: crate::level::BuiltinDimension::Overworld,
+                level_events: None,
+                events: Some(Arc::new(move |event| {
+                    assert_eq!(*event.block.name(), "minecraft:lava");
+                    log.lock().unwrap().push(event.to);
+                    allow
+                })),
+            };
+            let update = flow.tick_with_form(
+                &registry,
+                &FluidSettings::default(),
+                FluidTick::new([0, 64, 0], FluidKind::Lava, 0),
+                &mut crate::random::LegacyRandomSource::new(0),
+                |x, y, z| match [x, y, z] {
+                    [0, 63, 0] => Some(water),
+                    [1, 64, 0] => Some(0),
+                    [0, 64, -1..=1] | [-1, 64, 0] => Some(lava),
+                    _ => None,
+                },
+                &|change, _| {
+                    assert_eq!(events.lock().unwrap().as_slice(), &[[0, 63, 0]]);
+                    assert_eq!(change.old, water);
+                    assert_eq!(*state(&registry, change.new).unwrap().name(), "minecraft:stone");
+                    Some(change.new)
+                },
+            )?;
+            if allow {
+                assert_eq!(update.fizz, [[0, 63, 0]]);
+                assert_eq!(update.changes.len(), 2);
+                assert_eq!(events.lock().unwrap().as_slice(), &[[0, 63, 0], [1, 64, 0]]);
+            } else {
+                assert!(update.is_empty());
+                assert_eq!(events.lock().unwrap().as_slice(), &[[0, 63, 0]]);
+            }
+        }
         Ok(())
     }
 

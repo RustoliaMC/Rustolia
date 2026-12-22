@@ -48,6 +48,7 @@ pub(super) struct Prepared {
     pub data: Arc<ChunkData>,
     pub editable: bool,
     pub generated: bool,
+    pub resumed: bool,
     copy: Option<(Copies, Option<[u8; 32]>)>,
 }
 
@@ -132,6 +133,7 @@ impl Prepared {
             data: Arc::new(data),
             editable,
             generated: false,
+            resumed: false,
             copy: None,
         }
     }
@@ -269,6 +271,7 @@ impl GenerationBudget {
                         data: build(pos)?,
                         editable: true,
                         generated: true,
+                        resumed: false,
                         copy: None,
                     })
                 })
@@ -1095,18 +1098,25 @@ impl Save {
 
     // Both streaming and cold portal scans decode pinned bytes here. An
     // unfinished copied record is distinct from an absent region entry.
-    fn decode_column(&self, pos: ChunkPos, bytes: &[u8]) -> io::Result<Option<ChunkData>> {
+    fn decode_column(&self, pos: ChunkPos, bytes: &[u8]) -> io::Result<Prepared> {
         let fields = nbt::read_file(bytes, nbt::Limits::uncompressed())
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let fields =
             level::upgrade::upgrade_nbt_in_memory(fields, crate::filefix::access::DataType::Chunk)?;
+        let retrogen = fields.get("below_zero_retrogen").is_some();
         let mut chunk = ChunkData::from_nbt(fields)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         if chunk.pos() != pos {
             return Err(invalid("chunk coordinates disagree with the region index"));
         }
         if self.is_copy() && *chunk.status() != "minecraft:full" {
-            return Ok(None);
+            if retrogen {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "cannot resume Java below-zero retrogen",
+                ));
+            }
+            return self.resume_copy_chunk(chunk);
         }
         if let Some(generator) = self.preview_generator() {
             chunk
@@ -1114,7 +1124,7 @@ impl Save {
                 .map_err(io::Error::other)?;
         }
         Self::validate_dimension(&chunk, self.is_copy(), self.dimension())?;
-        Ok(Some(chunk))
+        Ok(Prepared::stored(chunk, true))
     }
 
     fn read_load_regions(
@@ -1154,15 +1164,15 @@ impl Save {
             // Only the seek-based file read needs the reader mutex. Parse
             // and validate the terrain while other reservations read Anvil.
             let value = match &bytes {
-                Some(bytes) => self.decode_column(pos, bytes)?,
+                Some(bytes) => Some(self.decode_column(pos, bytes)?),
                 None => None,
             };
             match value {
-                Some(data) => {
+                Some(mut prepared) => {
                     // Staged copies expose external terrain for viewing only.
                     // Native and in-place worlds can journal sidecar replacements.
                     let editable = !external || !copied || self.in_place_java();
-                    let mut prepared = Prepared::stored(data, editable);
+                    prepared.editable = editable;
                     if copied
                         && editable
                         && let Some(bytes) = &bytes
@@ -1173,8 +1183,8 @@ impl Save {
                     chunks.push(prepared);
                     loaded += 1;
                 }
-                None if copied && (bytes.is_some() || self.generator.is_none()) => {
-                    // Keep unfinished Anvil records and staged-copy holes read-only.
+                None if copied && self.generator.is_none() => {
+                    // Only genuinely absent entries can be read-only holes.
                     chunks.push(Prepared::stored(
                         self.empty_copy_chunk(pos).map_err(io::Error::other)?,
                         false,
@@ -1189,6 +1199,7 @@ impl Save {
                         data: snapshot.data[&pos].clone(),
                         editable: true,
                         generated: self.generator.is_some(),
+                        resumed: false,
                         copy: None,
                     });
                 }
@@ -1200,6 +1211,7 @@ impl Save {
                             data,
                             generated: true,
                             editable: true,
+                            resumed: false,
                             copy: None,
                         });
                     } else {
@@ -1335,6 +1347,7 @@ impl Save {
                             data,
                             generated: true,
                             editable: true,
+                            resumed: false,
                             copy: None,
                         });
                         return false;
@@ -1412,7 +1425,7 @@ impl Save {
 
     pub(super) fn track_new_java_columns(&self, columns: &mut [Prepared]) {
         if self.java.is_some() {
-            for column in columns.iter_mut().filter(|column| column.generated) {
+            for column in columns.iter_mut().filter(|column| column.generated && !column.resumed) {
                 column.copy = Some((self.copies.clone(), None));
             }
         }

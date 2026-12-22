@@ -293,15 +293,6 @@ impl CustomGenerator {
         matches!(self.engine, Engine::Noise { .. } | Engine::Vanilla(_))
     }
 
-    pub(super) fn configure_surface(&self, sampler: &mut SurfaceSampler) -> io::Result<()> {
-        for (name, biome) in &self.pack.biomes {
-            if let Some(id) = self.registry.id(BIOME, name) {
-                sampler.set_biome_carvers(id, &biome.carvers)?;
-            }
-        }
-        Ok(())
-    }
-
     fn staged_generator(&self) -> io::Result<Option<&Generator>> {
         let Some(preset) = self.staged_preset() else {
             return Ok(None);
@@ -346,38 +337,6 @@ impl CustomGenerator {
                 fallback
             }
         }
-    }
-
-    pub(in crate::generation) fn decorate_staged(
-        &self,
-        pos: ChunkPos,
-        volume: &mut crate::terrain::CarvedVolume,
-        native: impl Fn(&str) -> bool,
-    ) -> io::Result<()> {
-        features::place(
-            self,
-            [pos.x * 16, self.bounds.min_y, pos.z * 16],
-            &mut volume.cells.states,
-            &volume.biomes,
-            native,
-        )
-    }
-
-    pub(in crate::generation) fn configure_decoration(
-        &self,
-        decorator: &mut crate::terrain::TerrainDecorator,
-    ) {
-        decorator.update_feature_biomes(|feature, biome, inherited| {
-            if self.pack.replaced_placed_features.contains(feature) {
-                return false;
-            }
-            let Some(biome) = self.registry.name(BIOME, biome as u32) else {
-                return inherited;
-            };
-            self.pack.biomes.get(biome).map_or(inherited, |biome| {
-                biome.features.iter().flatten().any(|name| name == feature)
-            })
-        });
     }
 
     pub fn biome(&self, [x, y, z]: [i32; 3]) -> &str {

@@ -59,6 +59,9 @@ pub(crate) struct Vault {
     pub pos: [i32; 3],
     pub phase: Phase,
     pub ominous: bool,
+    pub required: Item,
+    pub loot_table: String,
+    pub display_table: Option<String>,
     pub shared: Shared,
     pub rewarded: Vec<[u8; 16]>,
     pub resumes: i64,
@@ -154,13 +157,15 @@ impl Shared {
 }
 
 impl Vault {
-    pub(crate) fn key(&self) -> &'static str {
-        if self.ominous {
-            "minecraft:ominous_trial_key"
-        } else {
-            "minecraft:trial_key"
+    pub(crate) fn accepts(&self, held: &Item) -> bool {
+        if held.count < self.required.count {
+            return false;
         }
+        let mut required = self.required.clone();
+        required.count = held.count;
+        required == *held
     }
+
     fn parse(pos: [i32; 3], state: &BlockState, fields: &Compound) -> io::Result<Self> {
         let (Some(Tag::Compound(config)), Some(Tag::Compound(shared)), Some(Tag::Compound(data))) = (
             fields.get("config"),
@@ -186,10 +191,28 @@ impl Vault {
             Some(&Tag::Int(n)) => n,
             _ => return Err(invalid("invalid vault ejection count")),
         };
+        let Some(Tag::Compound(key)) = config.get("key_item") else {
+            return Err(invalid("missing vault key"));
+        };
+        let table = |name| -> io::Result<Option<String>> {
+            match config.get(name) {
+                None => Ok(None),
+                Some(Tag::String(value)) => crate::data_worldgen_loot::Identifier::parse(
+                    &value.to_string_lossy(),
+                )
+                .map(|id| Some(id.to_string()))
+                .map_err(|_| invalid("invalid vault loot table")),
+                _ => Err(invalid("invalid vault loot table")),
+            }
+        };
         let vault = Self {
             pos,
             phase: Phase::parse(state)?,
             ominous,
+            required: Item::parse(key)?,
+            loot_table: table("loot_table")?
+                .unwrap_or_else(|| crate::loot::trial::vault::NORMAL.to_owned()),
+            display_table: table("override_loot_table_to_display")?,
             shared: Shared::parse(shared)?,
             rewarded: uuids(data, "rewarded_players")?,
             resumes: match data.get("state_updating_resumes_at") {
@@ -200,11 +223,8 @@ impl Vault {
             pending,
             total,
         };
-        // The templates have exactly one ordinary or ominous key. Do not
-        // infer a key type from the visual flag on a custom configuration.
-        if config.len() != 1 + usize::from(ominous)
-            || config.get("key_item") != Some(&Item::new(vault.key(), 1)?.compound(None))
-            || (ominous && !matches!(config.get("loot_table"),Some(Tag::String(s)) if *s==OMINOUS))
+        if config.len() != 1 + usize::from(config.get("loot_table").is_some())
+            + usize::from(vault.display_table.is_some())
             || vault.rewarded.len() > MAX_REWARDED
             || !(vault.pending.len() as i32..=MAX_ITEMS as i32).contains(&total)
             || vault.server_data() != *data
@@ -389,7 +409,7 @@ mod tests {
         let mut chunk = ChunkData::from_nbt(chunk.into_nbt()).unwrap();
         let vault = chunk.vault(POS).unwrap();
         assert_eq!(vault.phase, Phase::Inactive);
-        assert_eq!(vault.key(), "minecraft:trial_key");
+        assert_eq!(vault.required.id, "minecraft:trial_key");
         assert!(vault.pending.is_empty() && vault.rewarded.is_empty());
         chunk.remove_vault(POS).unwrap();
         assert!(chunk.block_entities().unwrap().is_empty());
@@ -402,6 +422,32 @@ mod tests {
         chunk.place_vault(POS).unwrap();
         let vault = chunk.vault(POS).unwrap();
         assert!(vault.ominous);
-        assert_eq!(vault.key(), "minecraft:ominous_trial_key");
+        assert_eq!(vault.required.id, "minecraft:ominous_trial_key");
+    }
+
+    #[test]
+    fn configured_vault_preserves_loot_and_requires_matching_key_components() {
+        let mut chunk = fixture(false);
+        chunk.place_vault(POS).unwrap();
+        let mut key = Item::new("minecraft:emerald", 2).unwrap();
+        key.set_custom_name(Some("Gate")).unwrap();
+        let Some(Tag::List(entries)) = Arc::make_mut(&mut chunk.fields).get_mut("block_entities")
+        else { unreachable!() };
+        let Tag::Compound(fields) = entries.last_mut().unwrap() else { unreachable!() };
+        let Some(Tag::Compound(config)) = fields.get_mut("config") else { unreachable!() };
+        config.insert("key_item", key.compound(None));
+        config.insert("loot_table", Tag::String("demo:prize".into()));
+        let mut vault = chunk.vault(POS).unwrap();
+        assert_eq!(vault.loot_table, "demo:prize");
+        assert!(!vault.accepts(&Item::new("minecraft:emerald", 2).unwrap()));
+        key.count = 1;
+        assert!(!vault.accepts(&key));
+        key.count = 3;
+        assert!(vault.accepts(&key));
+        key.id = "minecraft:diamond".into();
+        assert!(!vault.accepts(&key));
+        vault.resumes = 45;
+        chunk.set_vault(&vault).unwrap();
+        assert_eq!(ChunkData::from_nbt(chunk.into_nbt()).unwrap().vault(POS).unwrap(), vault);
     }
 }

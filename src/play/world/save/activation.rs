@@ -120,6 +120,7 @@ impl World {
                     data: Arc::clone(&cell.read().unwrap()),
                     editable: true,
                     generated: false,
+                    resumed: false,
                     copy: None,
                 });
             } else {
@@ -250,7 +251,7 @@ impl World {
                         .iter_mut()
                         .find(|old| old.data.pos() == entry.data.pos())
                         .ok_or_else(|| invalid("unexpected column during terrain revalidation"))?;
-                    if !entry.generated || !previous.generated {
+                    if entry.resumed || !entry.generated || !previous.generated {
                         *previous = entry;
                     }
                 }

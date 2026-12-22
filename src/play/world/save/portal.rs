@@ -81,9 +81,7 @@ impl Save {
                 continue;
             };
             budget -= bytes.len();
-            if let Some(chunk) = self.decode_column(pos, &bytes)? {
-                loaded.insert(pos, Arc::new(chunk));
-            }
+            loaded.insert(pos, self.decode_column(pos, &bytes)?.data);
         }
         let mut generated = Vec::new();
         // Share the bounded generator and pristine output with streaming

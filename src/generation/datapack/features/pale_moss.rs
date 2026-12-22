@@ -93,7 +93,12 @@ impl Oak {
         })
     }
 
-    pub(super) fn place(&self, volume: &mut Volume<'_>, random: &mut Random, p: BlockPos) -> bool {
+    pub(super) fn place(
+        &self,
+        volume: &mut Volume<'_, '_>,
+        random: &mut Random,
+        p: BlockPos,
+    ) -> bool {
         let mut tree = Tree { volume, oak: self };
         let [x, y, z] = p;
         if !tree.ground([x, y - 1, z]) {
@@ -112,8 +117,8 @@ impl Oak {
     }
 }
 
-struct Tree<'a, 'b> {
-    volume: &'a mut Volume<'b>,
+struct Tree<'a, 'b, 'g> {
+    volume: &'a mut Volume<'b, 'g>,
     oak: &'a Oak,
 }
 
@@ -123,7 +128,7 @@ trait Surface {
     fn set(&mut self, p: BlockPos, id: u32);
 }
 
-impl Surface for Tree<'_, '_> {
+impl Surface for Tree<'_, '_, '_> {
     fn air(&self, p: BlockPos) -> bool {
         self.volume.index(p).is_some() && self.volume.block_at(p).air
     }
@@ -142,7 +147,7 @@ impl Surface for Tree<'_, '_> {
         }
     }
 }
-impl TreeWorld for Tree<'_, '_> {
+impl TreeWorld for Tree<'_, '_, '_> {
     fn min_y(&self) -> i32 {
         self.volume.bounds().min_y
     }
@@ -170,12 +175,12 @@ impl TreeWorld for Tree<'_, '_> {
         true
     }
 }
-impl dark_oak::World for Tree<'_, '_> {
+impl dark_oak::World for Tree<'_, '_, '_> {
     fn air_or_leaves(&self, p: BlockPos) -> bool {
         self.air(p) || self.volume.block_at(p).block.ends_with("_leaves")
     }
 }
-impl trees::LeafWorld for Tree<'_, '_> {
+impl trees::LeafWorld for Tree<'_, '_, '_> {
     fn distance(&self, p: BlockPos) -> Option<u8> {
         let n = self.volume.block_state(p);
         if n == self.oak.log {

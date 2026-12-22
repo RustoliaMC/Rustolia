@@ -44,6 +44,7 @@ fn approve(change: FluidChange, _: &[FluidChange]) -> Option<u32> {
 
 struct Context<'a, F> {
     form: &'a Form<'a>,
+    flow: &'a dyn Fn(Pos, u32) -> bool,
     table: &'a Fluids,
     registry: &'a RegistrySnapshot,
     settings: &'a FluidSettings,
@@ -70,6 +71,7 @@ impl Fluids {
         }
         Ok(Context {
             form: &approve,
+            flow: &|_, _| true,
             table: self,
             registry,
             settings,
@@ -89,7 +91,9 @@ impl Fluids {
         random: &mut impl RandomSource,
         block: impl FnMut(i32, i32, i32) -> Option<u32>,
     ) -> io::Result<FluidUpdate> {
-        self.tick_with_form(registry, settings, tick, random, block, &approve)
+        self.tick_with_form(
+            registry, settings, tick, random, block, &approve, &Some, &|_, _| true,
+        )
     }
     pub(crate) fn tick_with_form(
         &self,
@@ -99,6 +103,8 @@ impl Fluids {
         random: &mut impl RandomSource,
         block: impl FnMut(i32, i32, i32) -> Option<u32>,
         form: &Form<'_>,
+        level: &dyn Fn(u32) -> Option<u32>,
+        flow: &dyn Fn(Pos, u32) -> bool,
     ) -> io::Result<FluidUpdate> {
         // SavedTick filters by horizontal chunk only. Discard stale requests
         // outside the loaded dimension when due, even at extreme saved Y.
@@ -107,11 +113,12 @@ impl Fluids {
         }
         let mut view = self.context(registry, settings, tick.pos, block)?;
         view.form = form;
+        view.flow = flow;
         if let Some(cell) = view.get(tick.pos)
             && let Some(fluid) = cell.state.fluid
             && fluid.kind == tick.kind
         {
-            view.tick(cell, fluid, random);
+            view.tick(cell, fluid, random, level);
         }
         view.finish()
     }
@@ -351,7 +358,9 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
             if let Some(f) = f
                 && let Some(b) = self.adjacent(cell, face)
             {
-                self.spread_to(b, face, f);
+                if (self.flow)(b.pos, self.table.block(f).unwrap()) {
+                    self.spread_to(b, face, f);
+                }
             }
         }
     }
@@ -363,6 +372,11 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
             && self.replaceable(b, f.kind, DOWN)
             && b.state.holds(f.kind)
         {
+            // A veto precedes LavaFluid's stone formation and also skips
+            // the three-neighbour exception for lateral flow.
+            if !(self.flow)(b.pos, self.table.block(f).unwrap()) {
+                return;
+            }
             self.spread_to(b, DOWN, f);
             let sources = HORIZONTAL
                 .into_iter()
@@ -374,6 +388,11 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
             if sources >= 3 {
                 self.side_spread(cell, fluid);
             }
+            return;
+        }
+        if kind.source() && self.adjacent(cell, DOWN).is_some_and(|below| {
+            below.state.source(kind) && self.pass(cell, below, DOWN)
+        }) {
             return;
         }
         if kind.source() || !self.hole(cell, kind) {
@@ -425,10 +444,34 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
         }
         self.write(cell, new);
     }
-    fn tick(&mut self, mut cell: Cell, mut fluid: FluidState, random: &mut impl RandomSource) {
+    // A level edit invalidates all flow decisions based on the proposed state.
+    fn change_level(&mut self, cell: Cell, proposed: u32, level: &dyn Fn(u32) -> Option<u32>) -> bool {
+        let Some(id) = level(proposed) else {
+            return false;
+        };
+        if id == proposed {
+            self.write(cell, id);
+            return true;
+        }
+        if id != cell.id {
+            self.change(cell, id);
+        }
+        if let Some(fluid) = self.table.state(id) {
+            self.schedule(cell.pos, fluid.kind, fluid.kind.delay(self.settings));
+        }
+        false
+    }
+
+    fn tick(
+        &mut self,
+        mut cell: Cell,
+        mut fluid: FluidState,
+        random: &mut impl RandomSource,
+        level: &dyn Fn(u32) -> Option<u32>,
+    ) {
         if !fluid.kind.source() {
             let Some(next) = self.liquid(cell, fluid.kind) else {
-                self.write(cell, self.table.air);
+                self.change_level(cell, self.table.air, level);
                 return;
             };
             if next != fluid {
@@ -442,7 +485,9 @@ impl<F: FnMut(i32, i32, i32) -> Option<u32>> Context<'_, F> {
                     delay *= 4;
                 }
                 let id = self.table.block(next).unwrap();
-                self.write(cell, id);
+                if !self.change_level(cell, id, level) {
+                    return;
+                }
                 self.schedule(cell.pos, next.kind, delay);
                 cell = Cell {
                     pos: cell.pos,
@@ -641,4 +686,77 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
     } else {
         v.map(|n| n / length)
     }
+}
+
+#[cfg(test)]
+impl Fluids {
+    pub(crate) fn spread_fixture() -> (RegistrySnapshot, Self) {
+        let registry = crate::registry::terrain_registry(&[
+            "minecraft:water", "minecraft:lava", "minecraft:stone",
+        ]);
+        let open = State {
+            fluid: None,
+            flags: 1 | 0x1e0,
+            wet: None,
+            faces: [0; 6],
+            liquid: false,
+        };
+        let source = |kind| State {
+            fluid: Some(FluidState { kind, amount: 8, falling: false }),
+            liquid: true,
+            ..open
+        };
+        let states = [
+            open,
+            source(FluidKind::Water),
+            source(FluidKind::Lava),
+            State { flags: 2, ..open },
+        ];
+        let tags = crate::canvas_runtime::world::block::BlockTagCache::from_fluid_holding(
+            &registry, |id| Some(id != 3),
+        );
+        let tables = Self {
+            block_tags: tags.into(),
+            states: states.into(),
+            face_count: 1,
+            pass: [1].into(),
+            dimension: None,
+            void_air: 0,
+            water: [1; 16],
+            lava: [2; 16],
+            air: 0,
+            stone: 3,
+            obsidian: 3,
+            basalt: 3,
+            cobblestone: 3,
+            soul_soil: 3,
+            blue_ice: 3,
+        };
+        (registry, tables)
+    }
+}
+
+#[test]
+fn upper_water_source_does_not_feed_lateral_outlet() -> io::Result<()> {
+    let (registry, tables) = Fluids::spread_fixture();
+    for below in [tables.water[0], tables.stone] {
+        let update = tables.tick(
+            &registry,
+            &FluidSettings::default(),
+            FluidTick::new([0, 64, 0], FluidKind::Water, 0),
+            &mut crate::random::LegacyRandomSource::new(0),
+            |x, y, z| match [x, y, z] {
+                [0, 64, 0] => Some(tables.water[0]),
+                [0, 63, 0] => Some(below),
+                [1, 64, 0] => Some(tables.air),
+                _ => None,
+            },
+        )?;
+        if below == tables.stone {
+            assert_eq!(update.changes[0].pos, [1, 64, 0]);
+        } else {
+            assert!(update.is_empty());
+        }
+    }
+    Ok(())
 }

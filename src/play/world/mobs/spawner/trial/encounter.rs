@@ -116,22 +116,22 @@ impl Tick<'_> {
     }
 
     pub(super) fn spawn(&self, chunks: &Chunks, trial: &Trial) -> io::Result<Option<Mob>> {
-        let Some(mut kind) = Kind::from_id(trial.profile.id) else {
+        let Some(variant) = trial.spawn else { return Ok(None) };
+        let (id, baby, size, equipment) = trial.profile.selected(variant, trial.ominous);
+        let Some(mut kind) = Kind::from_id(id) else {
             return Ok(None);
         };
         if matches!(kind, Kind::Slime(_)) {
             // The serialized Size is actual size minus one.
-            let Some(size) = trial.spawn else {
-                return Ok(None);
-            };
             kind = Kind::Slime(size + 1);
         }
         let [x, y, z] = trial.pos.map(f64::from);
+        let range = trial.profile.spawn_range(trial.ominous);
         let pos = with_level_random(|rng| {
             Ok([
-                x + (rng.next_double() - rng.next_double()) * 4. + 0.5,
+                x + (rng.next_double() - rng.next_double()) * range + 0.5,
                 y + f64::from(rng.next_bounded(3)) - 1.,
-                z + (rng.next_double() - rng.next_double()) * 4. + 0.5,
+                z + (rng.next_double() - rng.next_double()) * range + 0.5,
             ])
         })?;
         let at = cell(floor(pos));
@@ -143,8 +143,7 @@ impl Tick<'_> {
         {
             return Ok(None);
         }
-        // The spawn range is four blocks. Neither obstruction checks nor
-        // callbacks should require snapshots of the entire owner region.
+        // Limit obstruction checks to the chunks surrounding the spawn.
         let mut terrain = HashMap::new();
         for x in at.x - 1..=at.x + 1 {
             for z in at.z - 1..=at.z + 1 {
@@ -174,7 +173,7 @@ impl Tick<'_> {
         let mut mob = self.sim.spawn_at(kind, pose, true)?;
         mob.from_spawner = true;
         mob.trial_spawned = true;
-        mob.baby_zombie = trial.profile.baby();
+        mob.baby_zombie = baby;
         let body = mob.body(pos);
         if self.players.iter().any(|p| p.body.intersects_entity(&body)) {
             return Ok(None);
@@ -199,7 +198,7 @@ impl Tick<'_> {
                 Ok(())
             })?;
         }
-        if trial.ominous && kind.rolls_gear() {
+        if equipment && kind.rolls_gear() {
             let Some(world) = self.sim.gateway_world.get().and_then(Weak::upgrade) else {
                 return Ok(None);
             };
@@ -210,6 +209,11 @@ impl Tick<'_> {
                 return Ok(None);
             };
             let source = cell(trial.pos);
+            // Inline spawn ranges can reach beyond the collision window.
+            if !terrain.contains_key(&source) {
+                let Some(chunk) = chunks.get(&source) else { return Ok(None) };
+                terrain.insert(source, chunk.chunk.read().unwrap().clone());
+            }
             let snapshots = [source, at]
                 .into_iter()
                 .map(|key| (key, terrain[&key].clone()))

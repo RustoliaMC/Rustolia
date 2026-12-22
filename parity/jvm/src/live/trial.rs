@@ -60,7 +60,7 @@ pub(super) fn vault(callback: Dispatch) -> VaultEvents {
             }
             1 | 2 => {
                 if event.action == 1 {
-                    if !event.loot_table.is_ascii() || !event.loot_table.starts_with("minecraft:") {
+                    if !event.loot_table.is_ascii() {
                         return None;
                     }
                     data.push(event.loot_table.len().try_into().ok()?);

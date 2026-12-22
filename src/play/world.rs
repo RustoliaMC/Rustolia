@@ -3852,7 +3852,7 @@ impl World {
         // anything. A post-processing tick may immediately schedule in a
         // neighboring column, before its first ordinary fluid tick.
         if self.fluid_post_processing.is_some() && self.liquid.get().is_some() {
-            for entry in prepared.iter().filter(|c| !c.generated) {
+            for entry in prepared.iter().filter(|c| !c.generated || c.resumed) {
                 if !entry
                     .data
                     .fluid_ticks()
@@ -3869,6 +3869,7 @@ impl World {
         let copied = self.staged_copy();
         self.save.track_new_java_columns(&mut prepared);
         if let Some(registry) = registry.as_ref() {
+            self.save.light_resumed(&mut prepared, registry)?;
             let dimension = self.dimension();
             for entry in prepared.iter_mut().filter(|entry| entry.editable) {
                 let data = Arc::make_mut(&mut entry.data);
@@ -3956,6 +3957,7 @@ impl World {
                 let (circuit, liquid, gateways, lightning_tick) = chunks.resume(pos);
                 let entry = chunks.entry(pos);
                 let fresh = matches!(&entry, std::collections::hash_map::Entry::Vacant(_));
+                let resumed = prepared.resumed && prepared.editable;
                 if fresh && events.as_ref().is_some_and(|e| e.lifecycle.is_some()) {
                     activated.push((pos, prepared.generated && dirty.pending(pos).is_none()));
                 }
@@ -3992,7 +3994,7 @@ impl World {
                     liquid,
                     watchers: Vec::new(),
                 });
-                if (fresh && first_poi.contains(&pos))
+                if (fresh && (resumed || first_poi.contains(&pos)))
                     || matches!(activation, Activation::Plugin { fresh: true, .. })
                 {
                     dirty.mark(pos, loaded);

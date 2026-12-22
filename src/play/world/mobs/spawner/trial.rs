@@ -1,7 +1,7 @@
 //! TrialSpawner.tickServer and TrialSpawnerState. Only the owner of the
 //! loaded room edits its block entity. Keep absolute deadlines across unloads.
 use super::*;
-use crate::chunk::trial::{Phase, Trial, reward};
+use crate::chunk::trial::{Phase, Trial};
 use crate::play::roster::TrialPlayer;
 use crate::play::world::farming::precipitation::with_level_random;
 use crate::protocol::{Packet, pack_position, put_varint};
@@ -153,7 +153,7 @@ impl Simulation {
 
 impl Tick<'_> {
     fn choose(&self, trial: &mut Trial) -> io::Result<()> {
-        trial.spawn = Some(with_level_random(|rng| Ok(trial.profile.choose(rng)))?);
+        trial.spawn = Some(with_level_random(|rng| Ok(trial.profile.choose(trial.ominous, rng)))?);
         Ok(())
     }
 
@@ -281,27 +281,17 @@ impl Tick<'_> {
     fn eject(&self, chunks: &Chunks, trial: &mut Trial, effects: &mut Effects) -> io::Result<()> {
         // Draw once per group but roll the chosen table once per registered
         // player, including absent players and canceled dispense attempts.
-        let table = if let Some(table) = trial.loot {
-            table
-        } else {
-            let key = with_level_random(|rng| {
-                Ok(if trial.ominous {
-                    rng.next_bounded(10) < 3
-                } else {
-                    rng.next_bounded(2) == 1
-                })
-            })?;
-            let table = reward(trial.ominous, key);
-            trial.loot = Some(table);
-            table
-        };
+        if trial.loot.is_none() {
+            trial.loot = with_level_random(|rng| Ok(trial.profile.reward(trial.ominous, rng)))?;
+        }
+        let Some(table) = trial.loot.as_deref() else { return Ok(()) };
         let world = self
             .sim
             .gateway_world
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| invalid("trial spawner world unavailable"))?;
-        let mut items = world.treasure.trial_spawner(table, &self.sim.registry)?;
+        let mut items = world.treasure.configured_rewards(&self.sim.registry, table, trial.pos)?;
         if items.is_empty() {
             return Ok(());
         }
@@ -317,7 +307,7 @@ impl Tick<'_> {
                 action: 1,
                 from: 0,
                 to: 0,
-                loot_table: table,
+                loot_table: table.to_owned(),
                 items,
                 chunk,
                 owner,

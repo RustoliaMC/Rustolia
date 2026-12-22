@@ -18,7 +18,7 @@ impl Player {
             self.force_held_slot(session, index)?;
             return Ok(true);
         }
-        let Some(used) = session
+        let Some(cost) = session
             .world
             .vault_key(&session.view, session.slot, pos, state, &item)?
         else {
@@ -26,16 +26,16 @@ impl Player {
             self.force_held_slot(session, index)?;
             return Ok(true);
         };
-        let consume = used && self.abilities.mode != GameMode::Creative;
+        let consume = cost != 0 && self.abilities.mode != GameMode::Creative;
         if consume {
             let stack = self.inventory[index].as_mut().unwrap();
-            stack.count -= 1;
+            stack.count -= cost;
             if stack.count == 0 {
                 self.inventory[index] = None;
             }
             session.publish(self);
         }
-        if used {
+        if cost != 0 {
             self.stats.increment(session, statistics::USED, &item.id, 1);
         }
         // ServerPlayerGameMode tests the original item when the block

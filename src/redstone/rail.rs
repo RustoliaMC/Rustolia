@@ -249,5 +249,5 @@ pub(super) fn supported(v: &Signals<'_>, pos: Pos, state: &BlockState) -> Option
         return Some(true);
     };
     let base = (v.read)(offset(pos, dir))?;
-    Some(v.registry.block_metadata(base)?.rigid_support_faces & 2 != 0)
+    v.supports_top(base, false)
 }

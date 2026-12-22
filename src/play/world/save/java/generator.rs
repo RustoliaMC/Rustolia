@@ -2,6 +2,7 @@
 use super::*;
 use crate::climate::BiomePreset;
 use crate::datapack::DataPackOverlay;
+use crate::generation::DataPackWorldgen;
 use crate::nbt::{Compound, Tag};
 use serde_json::{Map, Value, json};
 
@@ -131,10 +132,10 @@ fn profile(id: BuiltinDimension, stem: Option<&Compound>) -> io::Result<Profile>
 }
 
 fn registry_for_mount(
-    mount: &MountedJava,
+    root: &Path,
+    id: BuiltinDimension,
     base: Arc<RegistrySnapshot>,
-) -> io::Result<Arc<RegistrySnapshot>> {
-    let root = mount.primary_path();
+) -> io::Result<(Arc<RegistrySnapshot>, Option<Arc<DataPackWorldgen>>)> {
     let summary = level::saved::LevelSummary::read(root)?;
     let (enabled, disabled) = summary.datapacks();
     let packs = DataPackOverlay::discover(root, enabled, disabled)?;
@@ -142,32 +143,27 @@ fn registry_for_mount(
         .ensure_atomic()
         .map_err(|e| io::Error::new(io::ErrorKind::Unsupported, e))?;
     if packs.enabled.len() == 1 {
-        return Ok(base);
+        return Ok((base, None));
     }
     // Vanilla terrain tables are baked. Applying a synchronized registry
     // overlay alone cannot reproduce changes to those tables.
     let overlay = &packs.overlay;
-    if overlay.resource_json("dimension", mount.id.id()).is_some()
+    if overlay.resource_json("dimension", id.id()).is_some()
         || overlay
-            .resource_json("dimension_type", mount.id.id())
+            .resource_json("dimension_type", id.id())
             .is_some()
         || overlay.has_tag_changes()
         || [
-            "biome",
             "noise_settings",
             "noise",
             "density_function",
             "multi_noise_biome_source_parameter_list",
             "block_state_provider",
             "carver",
-            "feature",
             "material_condition",
             "material_rule",
             "configured_carver",
-            "configured_feature",
-            "placed_feature",
             "structure",
-            "structure_set",
             "processor_list",
             "template_pool",
         ]
@@ -184,21 +180,24 @@ fn registry_for_mount(
         ));
     }
     // Child mounts inherit the primary's already resolved snapshot.
-    if mount.id == BuiltinDimension::Overworld {
-        Ok(Arc::new(base.with_datapacks(overlay)?))
+    let registry = if id == BuiltinDimension::Overworld {
+        Arc::new(base.with_datapacks(overlay)?)
     } else {
-        Ok(base)
-    }
+        base
+    };
+    let pack = DataPackWorldgen::from_overlay(overlay, &registry)?;
+    Ok((registry, Some(Arc::new(pack))))
 }
 
-pub(super) fn build(
-    mount: &MountedJava,
+pub(in crate::play::world::save) fn build(
+    root: &Path,
+    id: BuiltinDimension,
     registry: Option<&Arc<RegistrySnapshot>>,
     seed: i64,
     structures: bool,
     stem: Option<&Compound>,
 ) -> io::Result<(Arc<Generator>, Arc<RegistrySnapshot>)> {
-    let profile = profile(mount.id, stem)?;
+    let profile = profile(id, stem)?;
     let registry = match registry {
         Some(registry) => registry.clone(),
         None => Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
@@ -208,9 +207,13 @@ pub(super) fn build(
     if registry.data_version() != DATA_VERSION as u32 {
         return Err(invalid("registry version does not match the Java world"));
     }
-    let registry = registry_for_mount(mount, registry)?;
+    let (registry, pack) = registry_for_mount(root, id, registry)?;
     let generator = load_generator(&registry, profile, seed)?;
-    let configure = match mount.id {
+    let generator = match pack {
+        Some(pack) => Box::new((*generator).with_datapack_overrides(&pack)?),
+        None => generator,
+    };
+    let configure = match id {
         BuiltinDimension::Overworld => Generator::fresh_preview,
         BuiltinDimension::Nether | BuiltinDimension::End => Generator::dimension_profile,
     };
@@ -282,7 +285,7 @@ mod tests {
         let mount = MountedJava::primary(root.path())?;
         let base = Arc::new(crate::registry::terrain_registry(&[]));
         assert!(
-            matches!(registry_for_mount(&mount, base), Err(error) if error.kind() == io::ErrorKind::Unsupported)
+            matches!(registry_for_mount(mount.primary_path(), mount.id, base), Err(error) if error.kind() == io::ErrorKind::Unsupported)
         );
         Ok(())
     }

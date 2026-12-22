@@ -11,6 +11,73 @@ impl StructureCatalog {
         Self::from_bytes(&read_snapshot(path)?, registry)
     }
 
+    // Keep the compiled biome masks and decoration indices of referenced
+    // structures, but take membership, order and placement from the winning set.
+    pub(crate) fn apply_structure_sets(
+        &mut self,
+        overrides: &BTreeMap<String, crate::generation::datapack::StructureSet>,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if overrides.is_empty() {
+            return Ok(());
+        }
+        for preset in &mut self.presets {
+            for set in &mut preset.sets {
+                let Some(def) = overrides.get(&set.name) else { continue };
+                let mut entries = Vec::with_capacity(def.structures.len());
+                let mut total = 0i32;
+                for weighted in &def.structures {
+                    let original = set.entries.iter().find(|e| e.name == weighted.structure)
+                        .ok_or_else(|| invalid(format!(
+                            "unsupported structure {} in {}", weighted.structure, set.name
+                        )))?;
+                    let weight = i32::try_from(weighted.weight)
+                        .map_err(|_| invalid("structure weight overflow"))?;
+                    total = total.checked_add(weight)
+                        .ok_or_else(|| invalid("structure weight overflow"))?;
+                    entries.push(StructureEntry {
+                        name: original.name.clone(),
+                        weight,
+                        step: original.step,
+                        index: original.index,
+                        biomes: original.biomes.clone(),
+                    });
+                }
+                let p = &def.placement;
+                set.offset = locate_offset(p)?;
+                set.placement = match text(&p["type"])? {
+                    "minecraft:random_spread" => Placement::Spread(spread(p, int(&p["salt"])?)?),
+                    "minecraft:concentric_rings" if set.name == "minecraft:strongholds" => {
+                        let Placement::Rings(original) = &set.placement else {
+                            return Err(invalid("missing stronghold placement"));
+                        };
+                        let preferred = match p.get("preferred_biomes") {
+                            None => original.preferred.clone(),
+                            Some(Value::String(tag)) if tag.starts_with('#') => {
+                                let mut ids = registry.tag_ids("minecraft:worldgen/biome", &tag[1..])?
+                                    .ok_or_else(|| invalid("unknown preferred biome tag"))?;
+                                ids.sort_unstable();
+                                ids
+                            }
+                            Some(id @ Value::String(_)) => biomes(&serde_json::json!([id]), registry)?,
+                            Some(ids) => biomes(ids, registry)?,
+                        };
+                        Placement::Rings(Rings {
+                            distance: bounded(&p["distance"], 0, 1023)?,
+                            spread: bounded(&p["spread"], 1, 1023)?,
+                            count: bounded(&p["count"], 1, 4095)?,
+                            preferred,
+                        })
+                    }
+                    _ => return Err(invalid("unsupported structure set placement")),
+                };
+                set.entries = entries;
+            }
+            validate_exclusions(&preset.sets)?;
+        }
+        Ok(())
+    }
+
     pub fn from_bytes(bytes: &[u8], registry: &RegistrySnapshot) -> io::Result<Self> {
         let root = decode_snapshot_version(bytes, b"RSTR", 2)?;
         let compile = |key: &str| preset(&root[key], registry);
@@ -73,19 +140,7 @@ fn preset(v: &Value, registry: &RegistrySnapshot) -> io::Result<Preset> {
             return Err(invalid("empty structure set"));
         }
         let p = &row["placement"];
-        let offset = match p.get("locate_offset") {
-            None => [0; 3],
-            Some(v) => {
-                let [x, y, z] = list(v)? else {
-                    return Err(invalid("invalid structure offset"));
-                };
-                [
-                    bounded(x, -16, 16)?,
-                    bounded(y, -16, 16)?,
-                    bounded(z, -16, 16)?,
-                ]
-            }
-        };
+        let offset = locate_offset(p)?;
         let placement = match text(&p["type"])? {
             "minecraft:random_spread" => Placement::Spread(spread(p, int(&row["original_salt"])?)?),
             "minecraft:concentric_rings"
@@ -113,7 +168,17 @@ fn preset(v: &Value, registry: &RegistrySnapshot) -> io::Result<Preset> {
     if sets.is_empty() {
         return Err(invalid("missing structure sets"));
     }
-    for set in &sets {
+    validate_exclusions(&sets)?;
+    Ok(Preset {
+        sets,
+        spawn,
+        excluded: vec![],
+        fixed_biome: None,
+    })
+}
+
+fn validate_exclusions(sets: &[StructureSet]) -> io::Result<()> {
+    for set in sets {
         if let Placement::Spread(Spread {
             exclusion: Some((other, _)),
             ..
@@ -132,11 +197,22 @@ fn preset(v: &Value, registry: &RegistrySnapshot) -> io::Result<Preset> {
             return Err(invalid("missing or nested structure exclusion"));
         }
     }
-    Ok(Preset {
-        sets,
-        spawn,
-        excluded: vec![],
-        fixed_biome: None,
+    Ok(())
+}
+
+fn locate_offset(p: &Value) -> io::Result<[i32; 3]> {
+    Ok(match p.get("locate_offset") {
+        None => [0; 3],
+        Some(v) => {
+            let [x, y, z] = list(v)? else {
+                return Err(invalid("invalid structure offset"));
+            };
+            [
+                bounded(x, -16, 16)?,
+                bounded(y, -16, 16)?,
+                bounded(z, -16, 16)?,
+            ]
+        }
     })
 }
 

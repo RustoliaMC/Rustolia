@@ -1,11 +1,9 @@
-//! TrialSpawner.FullConfig and TrialSpawnerStateData.Packed. Only the
-//! default configuration and named chamber pairs are editable. Inline,
-//! unknown or conflicting spawners stay opaque and never have arbitrary
-//! nested entity fields sent to clients.
+//! TrialSpawner.FullConfig and TrialSpawnerStateData.Packed. Keep opaque
+//! entity fields off the wire and preserve holder definitions across edits.
 use super::*;
 use std::io;
 mod config;
-pub(crate) use config::{Profile, reward};
+pub(crate) use config::Profile;
 
 type Id = [u8; 16];
 type Pos = [i32; 3];
@@ -48,7 +46,7 @@ pub(crate) struct Trial {
     pub next: i64,
     pub end: i64,
     pub spawn: Option<u8>,
-    pub loot: Option<&'static str>,
+    pub loot: Option<String>,
 }
 
 fn pos(fields: &Compound) -> Option<Pos> {
@@ -126,33 +124,21 @@ impl Trial {
         let (profile, spawn) = match fields.get("spawn_data") {
             None => (profile, None),
             Some(data) => {
-                let find = |profile: Profile| {
-                    let mut choices = if profile.id == "minecraft:slime" {
-                        1..=2
-                    } else {
-                        0..=0
-                    };
-                    choices.find(|&v| *data == profile.data(v, ominous))
-                };
-                match find(profile) {
+                match profile.find(data, ominous) {
                     Some(v) => (profile, Some(v)),
                     None => {
                         // A spawn egg replaces only the entity; the
                         // configuration holders keep their counts.
                         let profile = profile.retarget(egg_kind(data)?);
-                        (profile, Some(find(profile)?))
+                        let variant = profile.find(data, ominous)?;
+                        (profile, Some(variant))
                     }
                 }
             }
         };
         let loot = match fields.get("ejecting_loot_table") {
             None => None,
-            Some(Tag::String(name)) => Some(
-                [reward(ominous, false), reward(ominous, true)]
-                    .into_iter()
-                    .find(|&v| *name == v)?,
-            ),
-            _ => return None,
+            Some(tag) => Some(profile.saved_reward(ominous, tag)?),
         };
         let number = |key, default| match fields.get(key) {
             None => Some(default),
@@ -241,7 +227,7 @@ impl Trial {
             ),
             (
                 "ejecting_loot_table",
-                self.loot.map(|k| Tag::String(k.into())),
+                self.loot.as_deref().map(|k| Tag::String(k.into())),
             ),
         ] {
             if let Some(value) = value {
@@ -343,8 +329,17 @@ impl ChunkData {
     ) -> Option<(Trial, Trial)> {
         let before = self.trial(pos)?;
         let mut after = before.clone();
-        after.profile = before.profile.retarget(kind);
-        after.spawn = Some(u8::from(kind.id() == "minecraft:slime"));
+        let retargeted = before.profile.retarget(kind);
+        let variant = u8::from(kind.id() == "minecraft:slime");
+        let data = retargeted.data(variant, before.ominous);
+        // A matching configured potential is indistinguishable from a
+        // natural draw when the saved spawner is read again.
+        if let Some(index) = before.profile.find(&data, before.ominous) {
+            after.spawn = Some(index);
+        } else {
+            after.profile = retargeted;
+            after.spawn = Some(variant);
+        }
         if !self.save_trial(&before, &after) {
             return None;
         }
