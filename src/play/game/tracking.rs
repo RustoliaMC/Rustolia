@@ -641,6 +641,9 @@ impl Tracker {
                 }
             } else {
                 if previous.is_none() {
+                    if !slot.visibility.track(id, tracked.profile) {
+                        continue;
+                    }
                     spawn(
                         conn,
                         registry,
@@ -649,7 +652,6 @@ impl Tracker {
                         pose,
                         peer.metadata.flight_motion.map(f64::from_bits),
                     )?;
-                    slot.visibility.track(id, tracked.profile);
                 }
                 previous
                     .get_or_insert_with(|| movement::Movement::new(pose, peer.pose_tick))
@@ -1074,6 +1076,77 @@ fn player_score_reaches_paired_observers_without_plugin_details() -> io::Result<
         }
     }
     assert_eq!(seen, [32, 49, 55, 0]);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the vanilla registry snapshot"]
+fn tracking_veto_suppresses_player_spawn_until_allowed() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+    let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+    let veto = Arc::new(AtomicBool::new(true));
+    let mut roster = Roster::default();
+    roster.player_notice_events = Some(Arc::new({
+        let veto = veto.clone();
+        move |_, notice| {
+            if veto.load(Ordering::Relaxed) {
+                notice.cancel_tracking();
+            }
+        }
+    }));
+    let login = |name, uuid| {
+        roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: String::from(name),
+                    id: [uuid; 16],
+                    properties: vec![],
+                },
+            )
+            .map(Option::unwrap)
+    };
+    let actor = login("Actor", 1)?;
+    let viewer = login("Viewer", 2)?;
+    actor.stage(
+        world.spawn(),
+        Default::default(),
+        GameMode::Survival,
+        Default::default(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while viewer.tracked_pose(actor.id).is_none() {
+        assert!(Instant::now() < deadline, "actor did not publish its pose");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let mut tracker = Tracker::default();
+    let settings = PlaySettings::default();
+    let mut chat = chat::Chat::new(&settings);
+    let entities = roster.entities();
+    let header = crate::drops::wire::header(actor.id);
+    for allowed in [false, true] {
+        veto.store(!allowed, Ordering::Relaxed);
+        let mut conn = Connection::new(transport::Transport::Memory(io::Cursor::default()));
+        tracker.sync(&mut conn, &registry, &viewer, &mut chat, |_| true, None)?;
+        let transport::Transport::Memory(bytes) = conn.stream() else {
+            unreachable!()
+        };
+        let mut input = Connection::new(io::Cursor::new(bytes.get_ref().clone()));
+        let mut spawned = false;
+        while let Ok(packet) = input.receive() {
+            spawned |=
+                packet.id == crate::drops::wire::ADD_ENTITY && packet.payload.starts_with(&header);
+        }
+        assert_eq!(spawned, allowed);
+        assert_eq!(
+            entities.tracks(viewer.id, actor.id, actor.profile_id),
+            allowed
+        );
+    }
+    drop((viewer, actor));
     executor.shutdown().unwrap();
     Ok(())
 }

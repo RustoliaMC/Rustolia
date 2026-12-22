@@ -169,9 +169,14 @@ final class InteractEvents {
             host.manager.callEvent(event);
             // Abort when a listener edits the detached held stack.
             if (!stack.isEmpty() && ItemChanges.encode(stack, event.getItem()) != 0) return "cancel";
-            boolean denyItem = event.useItemInHand() == Result.DENY;
-            if (event.useInteractedBlock() == Result.DENY) return denyItem ? "cancel" : "block";
-            return denyItem ? "item" : "allow";
+            var itemUse = event.useItemInHand();
+            if (event.useInteractedBlock() == Result.DENY) {
+                // Placement after a block veto requires explicit item use.
+                return itemUse == Result.DENY
+                    || (itemUse == Result.DEFAULT && stack.getItem() instanceof BlockItem)
+                    ? "cancel" : "block";
+            }
+            return itemUse == Result.DENY ? "item" : "allow";
         } catch (IndexOutOfBoundsException | IllegalArgumentException | DecoderException malformed) {
             return "cancel";
         } finally {

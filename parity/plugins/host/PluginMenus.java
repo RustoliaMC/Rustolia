@@ -55,7 +55,7 @@ final class PluginMenus {
     static final int LIMIT = 256 * 1024;
     private static final int PULL = 3000, CLICK = 3001, COMMIT = 3002, CLOSE = 3003, DRAG = 3004;
     private static final int NATIVE_CLICK = 3005, NATIVE_DRAG = 3006, CREATIVE_SLOT = 3007;
-    private static final int PLUGIN_CLOSED = 1, EXTERNAL_ON_QUIT = 2;
+    private static final int PLUGIN_CLOSED = 1;
     private static final byte[] EMPTY = {}, ALLOW = {1}, DENY = {0};
     private final LiveHost host;
     private final MemorySegment callback;
@@ -216,6 +216,10 @@ final class PluginMenus {
             };
         }
         @Override public String getTitle() { return window == 0 ? "Crafting" : super.getTitle(); }
+        @Override public void setTitle(String title) {
+            Preconditions.checkArgument(window != 0, "Only creatable inventories can have their title changed");
+            super.setTitle(title);
+        }
         @Override public int countSlots() {
             return switch (top.getType()) {
                 case CRAFTING, CRAFTER -> 46;
@@ -329,6 +333,12 @@ final class PluginMenus {
             return null;
         }).when(player).setItemOnCursor(nullable(org.bukkit.inventory.ItemStack.class));
         doAnswer(call -> open(player, call.getArgument(0))).when(player).openInventory(nullable(Inventory.class));
+        doAnswer(call -> {
+            if (call.getArgument(0) instanceof NativeView view && view.window == 0) {
+                throw new IllegalArgumentException("Can not open player's InventoryView");
+            }
+            return null;
+        }).when(player).openInventory(nullable(InventoryView.class));
         doAnswer(call -> { close(player, Reason.PLUGIN); return null; }).when(player).closeInventory();
         doAnswer(call -> { close(player, call.getArgument(0)); return null; })
             .when(player).closeInventory(nullable(Reason.class));
@@ -591,8 +601,7 @@ final class PluginMenus {
         var state = snapshot(player, false);
         var view = active.get(player.getEntityId());
         if (view != null) fireClose(view, Reason.DISCONNECT);
-        return view == null && state != null && state.window == 0 && (state.flags & EXTERNAL_ON_QUIT) == 0
-            ? nativeView(player, state) : null;
+        return state != null && state.window == 0 ? nativeView(player, state) : null;
     }
 
     void detach(Player player) {

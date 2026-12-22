@@ -431,19 +431,26 @@ impl Player {
             if self.dead() {
                 CloseReason::Death
             } else {
-                CloseReason::Unloaded
+                CloseReason::CantUse
             },
         );
         self.release_menu_viewers(session)?;
         // Disconnect saves can only store personal slots. Normal death
         // already includes the transient stacks in its resolved drops.
-        if !self.dead() && self.has_transient_items() {
+        let external = self.menus.active.id() != 0;
+        if !self.dead() && (external || self.has_transient_items()) {
             let (inventory, drops) = self.death_inventory(session.registry)?;
-            if !drops.is_empty() {
+            let overflow = !drops.is_empty();
+            if overflow {
                 self.throw_items(session, drops)?;
+            }
+            if external || overflow {
                 self.inventory = inventory;
                 self.menus.close_overflow.clear();
                 self.menus.return_to_inventory();
+                if session.player_details {
+                    self.menus.publish(session.slot, &self.inventory);
+                }
             }
         }
         Ok(())
@@ -2666,7 +2673,7 @@ fn native_personal_hotbar_pre_click_cancel_split_deposit_and_cursor_write() -> i
 
 #[test]
 #[ignore = "requires the vanilla registry snapshot"]
-fn native_chest_close_payload_distinguishes_client_plugin_and_unload() -> io::Result<()> {
+fn native_chest_close_payload_distinguishes_client_plugin_and_disconnect() -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let settings = PlaySettings {
         player_details: true,
@@ -2682,7 +2689,7 @@ fn native_chest_close_payload_distinguishes_client_plugin_and_unload() -> io::Re
         for reason in [
             CloseReason::Player,
             CloseReason::Plugin,
-            CloseReason::Unloaded,
+            CloseReason::CantUse,
         ] {
             let id = player.menus.next_id;
             let menu = Menu::chest(id, 3, vec![])?;
@@ -2704,6 +2711,12 @@ fn native_chest_close_payload_distinguishes_client_plugin_and_unload() -> io::Re
             }
             assert_eq!(rx.try_recv().unwrap(), (i32::from(id), reason as i32));
             assert!(rx.try_recv().is_err());
+            let view = session
+                .slot
+                .roster
+                .entities()
+                .plugin_menu_snapshot(session.slot.id, false);
+            assert_eq!(view.unwrap().window, 0);
         }
         Ok(())
     })

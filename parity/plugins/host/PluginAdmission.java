@@ -3,13 +3,21 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.MapMaker;
 import com.google.common.net.InetAddresses;
 import io.papermc.paper.ban.BanListType;
+import io.papermc.paper.persistence.PaperPersistentDataContainerView;
+import io.papermc.paper.persistence.PersistentDataContainerView;
 import java.io.IOException;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.invoke.MethodHandle;
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
@@ -26,16 +34,29 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.UUIDUtil;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.stats.ServerStatsCounter;
+import net.minecraft.util.FileUtil;
+import net.minecraft.util.datafix.DataFixers;
 import org.bukkit.BanEntry;
 import org.bukkit.BanList;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Server;
+import org.bukkit.Statistic;
 import org.bukkit.ban.IpBanList;
 import org.bukkit.ban.ProfileBanList;
+import org.bukkit.craftbukkit.CraftStatistic;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataTypeRegistry;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 
+import static java.lang.foreign.ValueLayout.JAVA_INT;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.mockito.Mockito.*;
 
 /** Bukkit views over the login server's admission lists. */
@@ -44,7 +65,9 @@ final class PluginAdmission {
     private static final String DEFAULT_SOURCE = "(Unknown)";
     private static final long FOREVER_DATE = Instant.parse("1899-12-31T04:00:00Z").toEpochMilli();
     private static final List<String> PLAYER_DATA_FOLDERS = List.of("playerdata", "players/data");
+    private static final CraftPersistentDataTypeRegistry PERSISTENT_TYPES = new CraftPersistentDataTypeRegistry();
     private final LiveHost host;
+    private final MethodHandle operator;
     private final java.util.concurrent.ConcurrentHashMap<Integer, org.bukkit.craftbukkit.entity.CraftPlayer> loginPlayers =
         new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Player, Boolean> boundPlayers = new MapMaker().weakKeys().makeMap();
@@ -56,6 +79,8 @@ final class PluginAdmission {
     PluginAdmission(LiveHost host) {
         this.host = host;
         playerWorld = playerWorld();
+        operator = Linker.nativeLinker().downcallHandle(host.symbols.findOrThrow("rustolia_live_operator"),
+            FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT));
     }
 
     static Path playerWorld() {
@@ -478,6 +503,7 @@ final class PluginAdmission {
     private OfflinePlayer offline(Identity target, boolean preferOnline) {
         Player player = online(target.uuid());
         if (preferOnline && player != null) return player;
+        var persistentData = offlinePersistentData(target.uuid());
         return (OfflinePlayer) Proxy.newProxyInstance(OfflinePlayer.class.getClassLoader(),
             new Class<?>[] { OfflinePlayer.class }, (proxy, method, args) -> switch (method.getName()) {
                 case "getUniqueId" -> target.uuid();
@@ -501,6 +527,14 @@ final class PluginAdmission {
                     yield null;
                 }
                 case "isBanned" -> banned(RustApiBridge.AdmissionList.PROFILE, target);
+                case "isOp" -> operator(target.uuid(), -1);
+                case "setOp" -> {
+                    setOperator(target.uuid(), (boolean) args[0]);
+                    yield null;
+                }
+                case "getStatistic", "setStatistic", "incrementStatistic", "decrementStatistic" ->
+                    statistic(target, method, args);
+                case "getPersistentDataContainer" -> persistentData;
                 case "getPlayerProfile" -> profile(current(target));
                 case "applySkinToPlayerHeadContents" -> InvocationHandler.invokeDefault(proxy, method, args);
                 case "serialize" -> Map.of("UUID", target.uuid().toString());
@@ -512,6 +546,136 @@ final class PluginAdmission {
                     throw new UnsupportedOperationException(method.getName());
                 }
             });
+    }
+
+    private boolean operator(UUID uuid, int action) throws Throwable {
+        int status = (int) operator.invokeExact(-1, uuid.getMostSignificantBits(),
+            uuid.getLeastSignificantBits(), action);
+        if (status < 0) throw new IllegalStateException("Operator operation unavailable for " + uuid);
+        return status == 1;
+    }
+
+    private void setOperator(UUID uuid, boolean grant) throws Throwable {
+        var player = online(uuid);
+        if (player != null) {
+            player.setOp(grant);
+        } else if (operator(uuid, -1) != grant) {
+            if (grant) throw new IllegalStateException("Operator grant requires a current login");
+            operator(uuid, 0);
+        }
+    }
+
+    private PersistentDataContainerView offlinePersistentData(UUID uuid) {
+        return new PaperPersistentDataContainerView(PERSISTENT_TYPES) {
+            @Override public CompoundTag toTagCompound() {
+                return savedData(uuid).getCompoundOrEmpty("BukkitValues");
+            }
+
+            @Override public Tag getTag(String key) { return toTagCompound().get(key); }
+            @Override public int getSize() { return toTagCompound().size(); }
+        };
+    }
+
+    // Keep offline read/modify/write and StatType interning under the same guard
+    // as the live adapter. An online proxy uses the player's normal API.
+    private Object statistic(Identity target, Method method, Object[] args) throws Throwable {
+        var player = online(target.uuid());
+        if (player != null) {
+            try {
+                return method.invoke(player, args);
+            } catch (InvocationTargetException failure) {
+                throw failure.getCause();
+            }
+        }
+        synchronized (StatisticEvents.class) {
+            Path path = statisticPath(target);
+            var stats = new OfflineStatistics(path);
+            String operation = method.getName();
+            var parameters = method.getParameterTypes();
+            int last = parameters.length - 1;
+            int amount = parameters[last] == int.class ? (int) args[last] : 1;
+            Statistic statistic = (Statistic) args[0];
+            if (last > 0 && parameters[1] == Material.class) {
+                Material material = (Material) args[1];
+                switch (operation) {
+                    case "getStatistic" -> { return CraftStatistic.getStatistic(stats, statistic, material); }
+                    case "setStatistic" -> CraftStatistic.setStatistic(stats, statistic, material, amount, null);
+                    case "incrementStatistic" -> CraftStatistic.incrementStatistic(stats, statistic, material, amount, null);
+                    case "decrementStatistic" -> CraftStatistic.decrementStatistic(stats, statistic, material, amount, null);
+                    default -> throw new AssertionError(operation);
+                }
+            } else if (last > 0 && parameters[1] == EntityType.class) {
+                EntityType entity = (EntityType) args[1];
+                switch (operation) {
+                    case "getStatistic" -> { return CraftStatistic.getStatistic(stats, statistic, entity); }
+                    case "setStatistic" -> CraftStatistic.setStatistic(stats, statistic, entity, amount, null);
+                    case "incrementStatistic" -> CraftStatistic.incrementStatistic(stats, statistic, entity, amount, null);
+                    case "decrementStatistic" -> CraftStatistic.decrementStatistic(stats, statistic, entity, amount, null);
+                    default -> throw new AssertionError(operation);
+                }
+            } else {
+                switch (operation) {
+                    case "getStatistic" -> { return CraftStatistic.getStatistic(stats, statistic); }
+                    case "setStatistic" -> CraftStatistic.setStatistic(stats, statistic, amount, null);
+                    case "incrementStatistic" -> CraftStatistic.incrementStatistic(stats, statistic, amount, null);
+                    case "decrementStatistic" -> CraftStatistic.decrementStatistic(stats, statistic, amount, null);
+                    default -> throw new AssertionError(operation);
+                }
+            }
+            stats.saveTo(path);
+            return null;
+        }
+    }
+
+    private Path statisticPath(Identity target) {
+        if (playerWorld == null) throw new IllegalStateException("Player statistics storage unavailable");
+        Path folder = playerWorld.resolve("players/stats");
+        Path legacy = playerWorld.resolve("stats");
+        if (!Files.isDirectory(folder) && Files.isDirectory(legacy)) folder = legacy;
+        Path path = folder.resolve(target.uuid() + ".json");
+        if (Files.exists(path)) return path;
+
+        String name = current(target).name();
+        if (name.isEmpty() || !FileUtil.isValidPathSegment(name + ".json")) return path;
+        Path named = folder.resolve(name + ".json");
+        if (!Files.isRegularFile(named) || named.equals(path)) return path;
+        try {
+            return Files.move(named, path);
+        } catch (IOException ignored) {
+            // A login may already have migrated the same file.
+            return Files.exists(path) ? path : named;
+        }
+    }
+
+    private static final class OfflineStatistics extends ServerStatsCounter {
+        private static final MinecraftServer SERVER = dataFixingServer();
+
+        private static MinecraftServer dataFixingServer() {
+            var server = mock(MinecraftServer.class, withSettings().stubOnly());
+            doAnswer(call -> DataFixers.getDataFixer()).when(server).getFixerUpper();
+            return server;
+        }
+
+        OfflineStatistics(Path path) {
+            super(SERVER, path);
+        }
+
+        void saveTo(Path path) {
+            if (org.spigotmc.SpigotConfig.disableStatSaving) return;
+            var folder = path.getParent();
+            try {
+                Files.createDirectories(folder);
+                var temporary = Files.createTempFile(folder, "stats-", ".json");
+                try {
+                    Files.writeString(temporary, toJson().toString());
+                    Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temporary);
+                }
+            } catch (IOException failure) {
+                throw new IllegalStateException("Unable to save player statistics", failure);
+            }
+        }
     }
 
     private Set<OfflinePlayer> offlineEntries(RustApiBridge.AdmissionList kind) {

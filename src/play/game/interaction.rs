@@ -1758,9 +1758,17 @@ mod tests {
                 );
                 send.send("interact").unwrap();
                 let attempt = attempt.fetch_add(1, Ordering::Relaxed);
-                events::BlockUse {
-                    deny_item: attempt == 0,
-                    deny_block: attempt == 2,
+                match attempt {
+                    0 => events::BlockUse {
+                        deny_block: false,
+                        deny_item: true,
+                    },
+                    1 => events::BlockUse::DENY,
+                    2 => events::BlockUse::default(),
+                    _ => events::BlockUse {
+                        deny_block: true,
+                        deny_item: false,
+                    },
                 }
             }
         }));
@@ -1799,8 +1807,9 @@ mod tests {
 
         for (sequence, expected, events) in [
             (1, "minecraft:air", &["interact"][..]),
-            (2, "minecraft:air", &["interact", "place"]),
-            (3, "minecraft:dirt", &["interact", "place"]),
+            (2, "minecraft:air", &["interact"]),
+            (3, "minecraft:air", &["interact", "place"]),
+            (4, "minecraft:dirt", &["interact", "place"]),
         ] {
             let mut packet = vec![0];
             packet.extend(pack(support).to_be_bytes());

@@ -339,8 +339,10 @@ impl Tracker {
         pending.sort_unstable_by_key(|m| m.id);
         self.known.reserve(pending.len());
         for mob in pending {
+            if !session.slot.visibility.track(mob.id, mob.uuid) {
+                continue;
+            }
             self.known.insert(mob.id, Observed::pair(session, mob)?);
-            session.slot.visibility.track(mob.id, mob.uuid);
             if mob.wither.is_some() {
                 bars.push(mob);
             }
@@ -1504,7 +1506,9 @@ fn equipment_slots(mob: &Mob) -> [Option<&crate::player_data::Item>; 2] {
         return [None, None];
     }
     [
-        mob.horse.armor.as_ref().or(mob.wolf.armor.as_ref()),
+        mob.sulfur_body_item()
+            .or(mob.horse.armor.as_ref())
+            .or(mob.wolf.armor.as_ref()),
         mob.saddle.as_ref(),
     ]
 }
@@ -2050,6 +2054,16 @@ impl Observed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sulfur_cube_swallowed_item_uses_body_equipment_slot() -> io::Result<()> {
+        let mut cube = Mob::new(3, Kind::SulfurCube, EntityPose::default(), false)?;
+        assert_eq!(equipment_slots(&cube), [None, None]);
+        let swallowed = Item::new("minecraft:stone", 1)?;
+        cube.mouth = Some(Box::new(swallowed.clone()));
+        assert_eq!(equipment_slots(&cube), [Some(&swallowed), None]);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the vanilla registry snapshot"]
