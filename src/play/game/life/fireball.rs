@@ -8,6 +8,16 @@ impl Player {
         session: &mut Session<'_>,
         hit: world::FireballHit,
     ) -> io::Result<()> {
+        if let Some(name) = hit
+            .player_name
+            .as_deref()
+            .filter(|_| hit.owner != session.slot.id)
+        {
+            let (friendly, teammate) = players::team_relation(session, hit.owner, Some(name));
+            if !players::allowed_by_team(session.level_time.rules().pvp, friendly, teammate) {
+                return Ok(());
+            }
+        }
         if hit.wither.is_some() {
             let (cause, damage) = if hit.owner > 0 {
                 (
@@ -53,21 +63,6 @@ impl Player {
             return Ok(());
         }
         if hit.power.is_some() {
-            if let Some(name) = hit
-                .player_name
-                .as_deref()
-                .filter(|_| hit.owner != session.slot.id)
-            {
-                let teams = session.time.teams();
-                let team = teams.by_member(name);
-                if !players::allowed_by_team(
-                    session.level_time.rules().pvp,
-                    team.map(|t| t.friendly_fire),
-                    team.is_some_and(|t| t.players.contains(&session.slot.name)),
-                ) {
-                    return Ok(());
-                }
-            }
             let damage = if hit.shooter_mob.is_some() {
                 strikes::scaled_damage(session.difficulty.0, 6.)
             } else {

@@ -1,14 +1,17 @@
 //! Client-only changes never enter a chunk, player inventory or tracker baseline.
-use super::{BuiltinDimension, PlayerEntities};
+use super::{BuiltinDimension, PlayerEntities, channels::Channels};
 use crate::nbt::{Tag, read_network, read_network_prefix};
 use crate::protocol::boss::{BOSS_EVENT, Color, Overlay, is_region_bar_id};
 use crate::protocol::{Packet, pack_position, put_varint, read_string, unpack_position, varint};
 use crate::protocol_game::{CLIENTBOUND_TEMPLATE, game_packet_types};
 use crate::registry::RegistrySnapshot;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak};
 
 pub enum ViewerChange {
     BossEvent(BossEventPayload),
     Scoreboard(ScoreboardPayload),
+    CombatTeam(CombatTeam),
     Block {
         pos: [i32; 3],
         state: u32,
@@ -79,6 +82,44 @@ pub enum ViewerChange {
 
 pub struct BossEventPayload(Vec<u8>);
 pub struct ScoreboardPayload(Packet);
+
+pub struct CombatTeam {
+    custom_board: bool,
+    team: Option<(bool, HashSet<String>)>,
+}
+
+// Channel identity binds state to the original login across region transfers.
+static COMBAT_TEAMS: Mutex<Option<HashMap<usize, (Weak<Mutex<Channels>>, CombatTeam)>>> =
+    Mutex::new(None);
+
+impl CombatTeam {
+    fn decode(mut input: &[u8]) -> Option<Self> {
+        let custom_board = ordinal_value(&mut input, 1)? != 0;
+        let team = match ordinal_value(&mut input, 2)? {
+            0 => None,
+            flag => {
+                let mut members = HashSet::new();
+                while !input.is_empty() {
+                    members.insert(read_string(&mut input, 32767).ok()?.to_owned());
+                }
+                Some((flag == 2, members))
+            }
+        };
+        input.is_empty().then_some(Self { custom_board, team })
+    }
+
+    fn relation(&self, target: &str) -> Option<(Option<bool>, bool)> {
+        if let Some((friendly, members)) = &self.team {
+            return Some((Some(*friendly), members.contains(target)));
+        }
+        self.custom_board.then_some((None, false))
+    }
+}
+
+fn ordinal_value(input: &mut &[u8], max: u8) -> Option<u8> {
+    let value = byte(input)?;
+    (value <= max).then_some(value)
+}
 
 fn boss_progress(bytes: &[u8]) -> bool {
     <[u8; 4]>::try_from(bytes).is_ok_and(|value| (0.0..=1.0).contains(&f32::from_be_bytes(value)))
@@ -197,6 +238,10 @@ impl ViewerChange {
             return None;
         }
         let mut input = bytes;
+        // Reserved bridge operation within the scoreboard request family.
+        if mode == 28 && input.first() == Some(&0) && input.get(1) == Some(&5) {
+            return CombatTeam::decode(&input[2..]).map(Self::CombatTeam);
+        }
         let packet_type = match mode {
             24 => {
                 score_name(&mut input)?;
@@ -255,6 +300,7 @@ impl ViewerChange {
                 });
             }
             Self::Scoreboard(ScoreboardPayload(packet)) => return Some(packet),
+            Self::CombatTeam(_) => return None,
             Self::Message {
                 component: bytes,
                 overlay,
@@ -448,12 +494,38 @@ impl ViewerChange {
 }
 
 impl PlayerEntities {
+    pub(in crate::play) fn plugin_team_relation(
+        &self,
+        id: i32,
+        target: &str,
+    ) -> Option<(Option<bool>, bool)> {
+        let channels = self.channels(id)?;
+        let state = COMBAT_TEAMS.lock().unwrap();
+        let (login, team) = state.as_ref()?.get(&(Arc::as_ptr(&channels) as usize))?;
+        login
+            .ptr_eq(&Arc::downgrade(&channels))
+            .then(|| team.relation(target))?
+    }
+
     pub fn send_view_change(
         &self,
         id: i32,
         registry: &RegistrySnapshot,
         change: ViewerChange,
     ) -> bool {
+        if let ViewerChange::CombatTeam(team) = change {
+            let Some(channels) = self.channels(id) else {
+                return false;
+            };
+            let mut state = COMBAT_TEAMS.lock().unwrap();
+            let logins = state.get_or_insert_with(HashMap::new);
+            logins.retain(|_, (login, _)| login.strong_count() != 0);
+            logins.insert(
+                Arc::as_ptr(&channels) as usize,
+                (Arc::downgrade(&channels), team),
+            );
+            return true;
+        }
         if let ViewerChange::Blocks { dimension, changes } = change {
             if changes.is_empty() || changes.len() > 4096 || self.dimension(id) != Some(dimension) {
                 return false;
@@ -473,5 +545,29 @@ impl PlayerEntities {
             return false;
         };
         channels.lock().unwrap().enqueue(packet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_scoreboard_projects_attacker_membership_and_empty_custom_boards() {
+        fn decode(bytes: &[u8]) -> CombatTeam {
+            let Some(ViewerChange::CombatTeam(team)) = ViewerChange::scoreboard(28, bytes) else {
+                panic!("missing combat team update");
+            };
+            team
+        }
+        let team = decode(b"\x00\x05\x01\x01\x03Bob");
+        assert_eq!(team.relation("Bob"), Some((Some(false), true)));
+        assert_eq!(team.relation("Other"), Some((Some(false), false)));
+        assert_eq!(
+            decode(b"\x00\x05\x01\x00").relation("Bob"),
+            Some((None, false))
+        );
+        assert_eq!(decode(b"\x00\x05\x00\x00").relation("Bob"), None);
+        assert!(ViewerChange::scoreboard(28, b"\x00\x05\x01\x01\x03Bo").is_none());
     }
 }

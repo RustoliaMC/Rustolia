@@ -146,6 +146,17 @@ fn burn_out<const LIVE: bool>(
         write::<LIVE>(patch, pos, BlockState::new("minecraft:air"))?;
     }
     if tnt {
+        if super::super::super::with_legacy_fire_prime(|| {
+            patch.sim.tnt_event(
+                &patch.terrain[&cell(pos)],
+                pos,
+                crate::play::TntAction::Fire(source),
+            )
+        })
+        .is_none()
+        {
+            return Ok(());
+        }
         // FireBlock removes even a newly spread flame here. The game rule
         // controls whether the removed block also produces a primed entity.
         let index = patch.batch.edits.len();
@@ -185,4 +196,119 @@ fn ignite_odds(patch: &Patch<'_>, pos: Pos) -> u32 {
 // Borrow the staged palette entries for the 53 possible spread locations.
 fn read<'a>(patch: &'a Patch<'_>, pos @ [x, y, z]: Pos) -> Option<&'a BlockState> {
     patch.terrain.get(&cell(pos))?.block(x, y, z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::play::{FireAction, FireReply, PlaySettings, TntAction};
+    use crate::random::LegacyRandomSource;
+    use std::sync::Mutex;
+
+    #[test]
+    fn legacy_fire_prime_can_veto_after_bukkit_allows() -> io::Result<()> {
+        const FIRE: Pos = [40, 70, 40];
+        const TNT: Pos = [41, 70, 40];
+        for veto in [Some(false), Some(true), None] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let seen = calls.clone();
+            let settings = PlaySettings {
+                tnt_events: Some(Arc::new(move |event| {
+                    let legacy = event.legacy_fire_prime();
+                    assert!(matches!(event.action, TntAction::Fire(FIRE)));
+                    assert_eq!(event.pos, TNT);
+                    seen.lock().unwrap().push(legacy);
+                    (veto != Some(legacy)).then_some((0., false))
+                })),
+                ..Default::default()
+            };
+            crops::with_owner(settings, move |patch| {
+                patch.set(
+                    TNT,
+                    BlockState::new("minecraft:tnt").with_property("unstable", "false"),
+                )?;
+                let mut random = LegacyRandomSource::new(0);
+                burn_out::<true>(patch, FIRE, TNT, 1, 0, &mut random, &|_, _| true)?;
+                let phases: &[bool] = if veto == Some(false) {
+                    &[false]
+                } else {
+                    &[false, true]
+                };
+                assert_eq!(*calls.lock().unwrap(), phases);
+                let primed = veto.is_none();
+                assert_eq!(patch.batch.tnt.len(), usize::from(primed));
+                let block = patch.block(TNT).unwrap();
+                assert_eq!(
+                    *block.name(),
+                    if primed {
+                        "minecraft:air"
+                    } else {
+                        "minecraft:tnt"
+                    }
+                );
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_fire_prime_observes_the_completed_spread_event() -> io::Result<()> {
+        const FIRE: Pos = [40, 70, 40];
+        const TNT: Pos = [41, 70, 40];
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let fire = calls.clone();
+        let prime = calls.clone();
+        let settings = PlaySettings {
+            fire_events: Some(Arc::new(move |event| match event.action {
+                FireAction::Burn => FireReply::Allow,
+                FireAction::Spread(_) => {
+                    fire.lock().unwrap().push("spread");
+                    FireReply::Replace(BlockState::new("minecraft:stone"))
+                }
+                _ => panic!("unexpected fire event"),
+            })),
+            tnt_events: Some(Arc::new(move |event| {
+                if event.legacy_fire_prime() {
+                    assert_eq!(
+                        *event.chunk.block(TNT[0], TNT[1], TNT[2]).unwrap().name(),
+                        "minecraft:stone"
+                    );
+                    prime.lock().unwrap().push("paper");
+                    None
+                } else {
+                    prime.lock().unwrap().push("bukkit");
+                    Some((0., false))
+                }
+            })),
+            ..Default::default()
+        };
+        crops::with_owner(settings, move |patch| {
+            patch.set(
+                TNT,
+                BlockState::new("minecraft:tnt").with_property("unstable", "false"),
+            )?;
+            // Choose a seed that takes the spread branch after the guaranteed burn.
+            let seed = (0..100)
+                .find(|seed| {
+                    let mut random = LegacyRandomSource::new(*seed);
+                    random.next_bounded(1);
+                    random.next_bounded(10) < 5
+                })
+                .unwrap();
+            burn_out::<true>(
+                patch,
+                FIRE,
+                TNT,
+                1,
+                0,
+                &mut LegacyRandomSource::new(seed),
+                &|_, _| false,
+            )?;
+            assert_eq!(*calls.lock().unwrap(), ["bukkit", "spread", "paper"]);
+            assert!(patch.batch.tnt.is_empty());
+            assert_eq!(patch.block(TNT), Some(BlockState::new("minecraft:stone")));
+            Ok(())
+        })
+    }
 }

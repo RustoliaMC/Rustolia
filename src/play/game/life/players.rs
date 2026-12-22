@@ -3,8 +3,31 @@
 use super::*;
 use crate::play::roster::combat::{CAPACITY, Request};
 
-// CraftBukkit checks the attacker's scoreboard and team. The local
-// world has one scoreboard shared between both connections.
+pub(super) fn team_relation(
+    session: &Session<'_>,
+    attacker: i32,
+    name: Option<&str>,
+) -> (Option<bool>, bool) {
+    let Some(name) = name else {
+        return (None, false);
+    };
+    let target = &session.slot.name;
+    if let Some(relation) = session
+        .slot
+        .roster
+        .entities()
+        .plugin_team_relation(attacker, target)
+    {
+        return relation;
+    }
+    let teams = session.time.teams();
+    let team = teams.by_member(name);
+    (
+        team.map(|t| t.friendly_fire),
+        team.is_some_and(|t| t.players.contains(target)),
+    )
+}
+
 pub(in crate::play::game) fn allowed_by_team(
     pvp: bool,
     friendly: Option<bool>,
@@ -75,14 +98,8 @@ impl Player {
             }
             keep_charge = reply.keep_attack_charge;
         }
-        let teams = session.time.teams();
-        let team = teams.by_member(&request.attacker);
-        let teammate = team.is_some_and(|t| t.players.contains(&session.slot.name));
-        let allowed = allowed_by_team(
-            session.level_time.rules().pvp,
-            team.map(|t| t.friendly_fire),
-            teammate,
-        );
+        let (friendly, teammate) = team_relation(session, hit.player, Some(&request.attacker));
+        let allowed = allowed_by_team(session.level_time.rules().pvp, friendly, teammate);
         let before = self.life.state.health;
         let [x, _, z] = self.pose.pos;
         let grounded = self.pose.grounded;

@@ -75,13 +75,9 @@ impl Player {
             })
             .flatten();
         if hit.player {
-            let teams = session.time.teams();
-            let team = attacker.as_deref().and_then(|name| teams.by_member(name));
-            if !players::allowed_by_team(
-                session.level_time.rules().pvp,
-                team.map(|t| t.friendly_fire),
-                team.is_some_and(|t| t.players.contains(&session.slot.name)),
-            ) {
+            let (friendly, teammate) =
+                players::team_relation(session, hit.owner, attacker.as_deref());
+            if !players::allowed_by_team(session.level_time.rules().pvp, friendly, teammate) {
                 reply.finish(false);
                 return Ok(());
             }

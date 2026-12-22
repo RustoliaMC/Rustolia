@@ -6128,3 +6128,41 @@ fn dispatch_resident_runs_between_ticks_on_a_full_column() -> io::Result<()> {
     executor.shutdown().unwrap();
     Ok(())
 }
+
+// The TNT callback is synchronous. Keep the two FireBlock prime sites
+// distinct within the callback without changing other TNT producers.
+thread_local! {
+    static LEGACY_FIRE_PRIME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl crate::play::TntEvent {
+    /// Whether this fire proposal is the legacy Paper event after block spread.
+    pub fn legacy_fire_prime(&self) -> bool {
+        matches!(self.action, crate::play::TntAction::Fire(_))
+            && LEGACY_FIRE_PRIME.with(std::cell::Cell::get)
+    }
+}
+
+fn with_legacy_fire_prime<T>(callback: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LEGACY_FIRE_PRIME.with(|phase| phase.set(self.0));
+        }
+    }
+    let _restore = Restore(LEGACY_FIRE_PRIME.with(|phase| phase.replace(true)));
+    callback()
+}
+
+#[test]
+fn legacy_tnt_fire_phase_is_scoped_to_the_second_callback() {
+    assert!(!LEGACY_FIRE_PRIME.with(std::cell::Cell::get));
+    assert_eq!(
+        with_legacy_fire_prime(|| {
+            assert!(LEGACY_FIRE_PRIME.with(std::cell::Cell::get));
+            None::<()>
+        }),
+        None
+    );
+    assert!(!LEGACY_FIRE_PRIME.with(std::cell::Cell::get));
+}

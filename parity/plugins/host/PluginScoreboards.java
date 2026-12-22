@@ -112,6 +112,7 @@ final class PluginScoreboards {
         }).when(player).setScoreboard(nullable(Scoreboard.class));
         viewers.put(player, new Viewer(connection, main));
         playerList.updateEntireScoreboard((Board) main.getHandle(), connection);
+        viewers.forEach((viewer, assigned) -> updateCombatTeam(viewer, (Board) assigned.board().getHandle()));
     }
 
     synchronized void detach(Player player) {
@@ -152,6 +153,33 @@ final class PluginScoreboards {
         }
         viewers.put(player, new Viewer(viewer.handle(), craft));
         playerList.updateEntireScoreboard(next, viewer.handle());
+        updateCombatTeam(player, next);
+    }
+
+    private void updateCombatTeam(Player player, Board board) {
+        var team = board.getPlayersTeam(player.getName());
+        var out = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(),
+            org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            out.writeUtf("");
+            out.writeByte(5);
+            out.writeBoolean(board != main.getHandle());
+            out.writeByte(team == null ? 0 : team.isAllowFriendlyFire() ? 2 : 1);
+            if (team != null) {
+                for (var member : viewers.keySet()) {
+                    if (team == board.getPlayersTeam(member.getName())) out.writeUtf(member.getName());
+                }
+            }
+            changes.submit(player.getEntityId(), 28, out);
+        } finally {
+            out.release();
+        }
+    }
+
+    private void updateCombatTeams(Board board) {
+        viewers.forEach((player, viewer) -> {
+            if (viewer.board().getHandle() == board) updateCombatTeam(player, board);
+        });
     }
 
     // Keep Canvas's packet-producing operations ordered with viewer switches and snapshots.
@@ -209,36 +237,44 @@ final class PluginScoreboards {
         @Override public void removePlayerTeam(PlayerTeam team) {
             synchronized (PluginScoreboards.this) {
                 super.removePlayerTeam(team);
+                updateCombatTeams(this);
             }
         }
 
         @Override public void onTeamChanged(PlayerTeam team) {
             synchronized (PluginScoreboards.this) {
                 super.onTeamChanged(team);
+                updateCombatTeams(this);
             }
         }
 
         @Override public boolean addPlayerToTeam(String entry, PlayerTeam team) {
             synchronized (PluginScoreboards.this) {
-                return super.addPlayerToTeam(entry, team);
+                boolean changed = super.addPlayerToTeam(entry, team);
+                if (changed) updateCombatTeams(this);
+                return changed;
             }
         }
 
         @Override public boolean addPlayersToTeam(Collection<String> entries, PlayerTeam team) {
             synchronized (PluginScoreboards.this) {
-                return super.addPlayersToTeam(entries, team);
+                boolean changed = super.addPlayersToTeam(entries, team);
+                if (changed) updateCombatTeams(this);
+                return changed;
             }
         }
 
         @Override public void removePlayerFromTeam(String entry, PlayerTeam team) {
             synchronized (PluginScoreboards.this) {
                 super.removePlayerFromTeam(entry, team);
+                updateCombatTeams(this);
             }
         }
 
         @Override public void removePlayersFromTeam(Collection<String> entries, PlayerTeam team) {
             synchronized (PluginScoreboards.this) {
                 super.removePlayersFromTeam(entries, team);
+                updateCombatTeams(this);
             }
         }
     }

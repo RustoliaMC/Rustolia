@@ -166,6 +166,13 @@ final class TntEvents {
             }
             var target = ExplosionEvents.cell(host, world, input);
             if (target == null) return "cancel";
+            if (action == 13) {
+                if (input.hasRemaining()) return "cancel";
+                var event = new com.destroystokyo.paper.event.block.TNTPrimeEvent(target,
+                    com.destroystokyo.paper.event.block.TNTPrimeEvent.PrimeReason.FIRE, null);
+                host.manager.callEvent(event);
+                return event.isCancelled() ? "cancel" : "allow";
+            }
             PrimeCause reason = PrimeCause.EXPLOSION;
             Entity actor = null;
             Block source = null;

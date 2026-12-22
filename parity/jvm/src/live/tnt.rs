@@ -57,6 +57,7 @@ pub(crate) fn damage(
 
 pub(super) fn provider(callback: Dispatch) -> TntEvents {
     Arc::new(move |event| {
+        let legacy_fire = event.legacy_fire_prime();
         let live = live_access()?;
         let frame = Frame::local(&live, &event.owner, event.chunk)?;
         if !frame.captures(event.pos) {
@@ -89,6 +90,7 @@ pub(super) fn provider(callback: Dispatch) -> TntEvents {
                     data.extend(axis.to_be_bytes());
                 }
             }
+            TntAction::Fire(_) if legacy_fire => data[0] = 13,
             TntAction::Fire(pos) | TntAction::Explosion(TntCause::Block(pos)) => {
                 data[0] = if fire { 3 } else { 4 };
                 for axis in pos {
