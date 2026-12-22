@@ -6,7 +6,7 @@ mod place;
 use super::*;
 use crate::chunk_wire::ChunkIds;
 use crate::commands::{Fill, FillMode};
-use crate::nbt::Tag;
+use crate::nbt::{Compound, Tag};
 pub(super) use biome::BiomeUpdates;
 use clone::Updates;
 use std::collections::HashSet;
@@ -69,19 +69,247 @@ fn ordinary(registry: &RegistrySnapshot, id: u32) -> bool {
 }
 
 fn protected(data: &ChunkData, positions: &mut HashSet<Pos>) -> Result<(), FillError> {
-    // Reject orphaned records as well as blocks whose metadata requires one.
+    // Structure placement still protects existing block-entity records.
     for entry in data.block_entities().map_err(|_| FillError::Protected)? {
-        let Tag::Compound(fields) = entry else {
-            return Err(FillError::Protected);
-        };
-        let [Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))] =
-            ["x", "y", "z"].map(|key| fields.get(key))
-        else {
-            return Err(FillError::Protected);
-        };
-        positions.insert([*x, *y, *z]);
+        positions.insert(record_position(entry)?.0);
     }
     Ok(())
+}
+
+fn record_position(tag: &Tag) -> Result<(Pos, &Compound), FillError> {
+    let Tag::Compound(fields) = tag else {
+        return Err(FillError::Protected);
+    };
+    let [Some(Tag::Int(x)), Some(Tag::Int(y)), Some(Tag::Int(z))] =
+        ["x", "y", "z"].map(|key| fields.get(key))
+    else {
+        return Err(FillError::Protected);
+    };
+    Ok(([*x, *y, *z], fields))
+}
+
+#[derive(Default)]
+struct Records {
+    before: HashMap<Pos, Compound>,
+    changes: HashMap<ChunkPos, HashMap<Pos, Option<Compound>>>,
+}
+
+impl Records {
+    fn capture(columns: &HashMap<ChunkPos, Column>) -> Result<Self, FillError> {
+        let mut records = Self::default();
+        for (&key, column) in columns {
+            records.capture_column(key, column)?;
+        }
+        Ok(records)
+    }
+
+    fn capture_column(&mut self, key: ChunkPos, column: &Column) -> Result<(), FillError> {
+        for entry in column.base.block_entities().map_err(io::Error::other)? {
+            let (pos, data) = record_position(entry)?;
+            if chunk(pos) != key || self.before.insert(pos, data.clone()).is_some() {
+                return Err(FillError::Protected);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(mut self, columns: &mut HashMap<ChunkPos, Column>) -> Result<(), FillError> {
+        for (key, mut changes) in self.changes.drain() {
+            let column = columns.get_mut(&key).ok_or(FillError::Unloaded)?;
+            let mut records = Vec::new();
+            for entry in column.base.block_entities().map_err(io::Error::other)? {
+                let (pos, _) = record_position(entry)?;
+                if let Some(change) = changes.remove(&pos) {
+                    records.extend(change.map(Tag::Compound));
+                } else {
+                    records.push(entry.clone());
+                }
+            }
+            let mut additions: Vec<_> = changes.into_iter().collect();
+            additions.sort_unstable_by_key(|(pos, _)| *pos);
+            records.extend(
+                additions
+                    .into_iter()
+                    .filter_map(|(_, data)| data.map(Tag::Compound)),
+            );
+            Arc::make_mut(&mut column.after).set_command_entities(records);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EntityInput<'a> {
+    Place {
+        data: Option<&'a Compound>,
+        reset: bool,
+    },
+    Clone(Option<&'a Compound>),
+}
+
+fn block_record(
+    registry: &RegistrySnapshot,
+    pos: Pos,
+    state: &BlockState,
+    same_block: bool,
+    previous: Option<&Compound>,
+    input: EntityInput<'_>,
+) -> Result<Option<Compound>, FillError> {
+    if !registry
+        .chunk_metadata(state)
+        .ok_or(FillError::Protected)?
+        .has_block_entity
+    {
+        return Ok(None);
+    }
+    let kind = crate::chunk::command_entity_type(state);
+    if registry.block_entity_id(&kind).is_none() {
+        return Err(FillError::Protected);
+    }
+    let same_type = |record: &&Compound| {
+        matches!(record.get("id"), Some(Tag::String(id)) if *id == kind.as_str())
+    };
+    let (original, data) = match input {
+        EntityInput::Clone(record) if record.is_some_and(|record| !same_type(&record)) => {
+            return Err(FillError::Protected);
+        }
+        EntityInput::Clone(record) => (record, None),
+        EntityInput::Place { data, reset } => (
+            previous.filter(|record| !reset && same_block && same_type(record)),
+            data,
+        ),
+    };
+    if let (Some(original), None) = (original, data)
+        && same_block
+        && previous == Some(original)
+        && ["x", "y", "z"]
+            .into_iter()
+            .zip(pos)
+            .all(|(key, value)| original.get(key) == Some(&Tag::Int(value)))
+    {
+        return Ok(Some(original.clone()));
+    }
+    let mut record = if let Some(original) = original {
+        original.clone()
+    } else if crate::chunk::Sign::entity_id(&state.name().to_string_lossy()).is_some() {
+        crate::chunk::Sign::default().to_nbt_for(pos, &kind)?
+    } else if kind == crate::brewing::STAND {
+        crate::brewing::BrewingStand::default().to_nbt(pos, registry)?
+    } else if let Some(furnace) = crate::furnace::FurnaceKind::from_block(&kind) {
+        crate::furnace::Furnace::new(furnace).to_nbt(pos, registry)?
+    } else {
+        let mut fields: Compound = [("components", Tag::Compound(Compound::new()))]
+            .into_iter()
+            .collect();
+        if matches!(
+            kind.as_str(),
+            "minecraft:chest"
+                | "minecraft:trapped_chest"
+                | "minecraft:barrel"
+                | "minecraft:dispenser"
+                | "minecraft:dropper"
+                | "minecraft:hopper"
+                | "minecraft:crafter"
+                | "minecraft:shelf"
+                | "minecraft:chiseled_bookshelf"
+        ) {
+            fields.insert("Items", Tag::List(Vec::new()));
+        }
+        fields
+    };
+    if let Some(data) = data {
+        crate::commands::data::Selector::merge_compound(&mut record, data);
+    }
+    for (key, value) in ["x", "y", "z"].into_iter().zip(pos) {
+        record.insert(key, Tag::Int(value));
+    }
+    record.insert("id", Tag::String(kind.into()));
+    record.insert("keepPacked", Tag::Byte(0));
+    Ok(Some(record))
+}
+
+fn validate_record(
+    registry: &RegistrySnapshot,
+    state: &BlockState,
+    record: &Compound,
+) -> io::Result<()> {
+    let name = state.name().to_string_lossy();
+    let brewing = name == crate::brewing::STAND;
+    if brewing || crate::furnace::FurnaceKind::from_block(&name).is_some() {
+        // The live codecs accept an omitted empty inventory in Java saves.
+        // Validate the view used by the tick without changing the clone.
+        let inventory = if record.get("Items").is_none() {
+            let mut fields = record.clone();
+            fields.insert("Items", Tag::List(Vec::new()));
+            std::borrow::Cow::Owned(fields)
+        } else {
+            std::borrow::Cow::Borrowed(record)
+        };
+        if brewing {
+            crate::brewing::BrewingStand::from_nbt(&inventory, registry)?;
+        } else {
+            crate::furnace::Furnace::from_nbt(&inventory, registry)?;
+        }
+    }
+    crate::nbt::write_network(&Tag::Compound(record.clone())).map_err(io::Error::other)?;
+    Ok(())
+}
+
+/// Locate the other half of an existing multipart block. The caller
+/// verifies the reciprocal link against both the original and final states.
+fn partner(registry: &RegistrySnapshot, pos: Pos, state: &BlockState) -> Option<Pos> {
+    if let Some(bed) = crate::chunk::Bed::from_half(pos, state) {
+        return bed.partner(pos);
+    }
+    if let Some(half) = state.property("half") {
+        if *half == "lower" {
+            return Some([pos[0], pos[1] + 1, pos[2]]);
+        }
+        if *half == "upper" {
+            return Some([pos[0], pos[1] - 1, pos[2]]);
+        }
+    }
+    use crate::redstone::{direction, offset, piston};
+    let block = registry.block_state(registry.block_id(state)?)?;
+    let head = block.name == piston::HEAD;
+    (head || piston::base(&block.name) && piston::extended(block))
+        .then(|| offset(pos, direction(block) ^ usize::from(head)))
+}
+
+fn linked(
+    registry: &RegistrySnapshot,
+    pos: Pos,
+    first: &BlockState,
+    other: Pos,
+    second: &BlockState,
+) -> bool {
+    if partner(registry, pos, first) != Some(other) || partner(registry, other, second) != Some(pos)
+    {
+        return false;
+    }
+    use crate::redstone::{direction, piston};
+    let Some(a) = registry
+        .block_id(first)
+        .and_then(|id| registry.block_state(id))
+    else {
+        return false;
+    };
+    let Some(b) = registry
+        .block_id(second)
+        .and_then(|id| registry.block_state(id))
+    else {
+        return false;
+    };
+    if a.name == piston::HEAD || b.name == piston::HEAD {
+        let (base, head) = if a.name == piston::HEAD {
+            (b, a)
+        } else {
+            (a, b)
+        };
+        return piston::base(&base.name)
+            && piston::matches_head(head, base.name == piston::STICKY, direction(base));
+    }
+    first.name() == second.name()
 }
 
 impl Batch {
@@ -135,22 +363,21 @@ impl Batch {
         Ok(())
     }
 
-    fn stage(world: &World, request: &Fill, min: Pos, max: Pos) -> Result<Self, FillError> {
+    fn stage(
+        world: &World,
+        request: &Fill,
+        min: Pos,
+        max: Pos,
+        destroy: Option<&BlockState>,
+    ) -> Result<(Self, usize), FillError> {
         let registry = world.registry.as_deref().ok_or(FillError::Unloaded)?;
-        let target = registry
-            .block_id(&request.state)
-            .ok_or(FillError::Protected)?;
-        if !ordinary(registry, target) {
-            return Err(FillError::Protected);
-        }
         let air = BlockState::new("minecraft:air");
-        let air_id = registry.block_id(&air).ok_or(FillError::Protected)?;
-        let mut columns = Self::capture(world, min, max)?;
-        let mut records = HashSet::new();
-        for column in columns.values() {
-            protected(&column.base, &mut records)?;
-        }
-        let mut edits = Vec::new();
+        let mut batch = Self {
+            columns: Self::capture(world, min, max)?,
+            edits: Vec::new(),
+            strict: request.mode == FillMode::Strict,
+        };
+        let mut records = Records::capture(&batch.columns)?;
         // BlockPos.betweenClosed visits X, then Y, then Z. The original
         // predicate applies even to the air in a hollow selection.
         for z in min[2]..=max[2] {
@@ -161,44 +388,148 @@ impl Batch {
                     if inside && request.mode == FillMode::Outline {
                         continue;
                     }
-                    let column = columns.get_mut(&chunk(pos)).unwrap();
-                    let before = column
+                    let old = batch.columns[&chunk(pos)]
                         .base
                         .block(x, y, z)
-                        .and_then(|s| registry.block_id(s))
                         .ok_or(FillError::Unloaded)?;
-                    let (state, id) = if inside && request.mode == FillMode::Hollow {
-                        (&air, air_id)
-                    } else {
-                        (&request.state, target)
-                    };
-                    if before == id
-                        || !request.matches(registry, before)
+                    if destroy.is_some_and(|expected| expected != old) {
+                        return Err(FillError::Busy);
+                    }
+                    let before = registry.block_id(old).ok_or(FillError::Unloaded)?;
+                    if !request.matches(registry, before)
                         || (request.mode == FillMode::Keep
                             && !registry.block_metadata(before).is_some_and(|m| m.is_air))
                     {
                         continue;
                     }
-                    if !ordinary(registry, before) || records.contains(&pos) {
-                        return Err(FillError::Protected);
-                    }
-                    let updated = Arc::make_mut(&mut column.after);
-                    updated
-                        .set_block(x, y, z, state.clone())
-                        .map_err(io::Error::other)?;
-                    edits.push(Edit {
+                    let (state, data) = if inside && request.mode == FillMode::Hollow {
+                        (&air, None)
+                    } else {
+                        (&request.state, request.data.as_deref())
+                    };
+                    batch.edit_cell(
+                        registry,
+                        &mut records,
                         pos,
-                        before,
-                        revision: updated.block_revision(),
-                    });
+                        state,
+                        EntityInput::Place {
+                            data,
+                            reset: destroy.is_some(),
+                        },
+                    )?;
                 }
             }
         }
-        Ok(Self {
-            columns,
-            edits,
-            strict: request.mode == FillMode::Strict,
-        })
+        let count = batch.edits.len();
+        batch.finish_staging(world, registry, records)?;
+        Ok((batch, count))
+    }
+
+    fn edit_cell(
+        &mut self,
+        registry: &RegistrySnapshot,
+        records: &mut Records,
+        pos @ [x, y, z]: Pos,
+        state: &BlockState,
+        input: EntityInput<'_>,
+    ) -> Result<(), FillError> {
+        let key = chunk(pos);
+        let column = self.columns.get_mut(&key).ok_or(FillError::Unloaded)?;
+        let old = column.base.block(x, y, z).ok_or(FillError::Unloaded)?;
+        let before = registry.block_id(old).ok_or(FillError::Protected)?;
+        let previous = records.before.get(&pos);
+        let reset = matches!(input, EntityInput::Place { reset: true, .. });
+        let record = block_record(
+            registry,
+            pos,
+            state,
+            old.name() == state.name(),
+            previous,
+            input,
+        )?;
+        if previous != record.as_ref() {
+            if let Some(record) = &record {
+                validate_record(registry, state, record)?;
+            }
+            records.changes.entry(key).or_default().insert(pos, record);
+        } else if old == state && !reset {
+            return Ok(());
+        }
+        let updated = Arc::make_mut(&mut column.after);
+        updated
+            .set_block(x, y, z, state.clone())
+            .map_err(io::Error::other)?;
+        if old == state {
+            updated.mark_command_entity_change();
+        }
+        self.edits.push(Edit {
+            pos,
+            before,
+            revision: updated.block_revision(),
+        });
+        Ok(())
+    }
+
+    fn finish_staging(
+        &mut self,
+        world: &World,
+        registry: &RegistrySnapshot,
+        mut records: Records,
+    ) -> Result<(), FillError> {
+        if !self.strict {
+            let edited: HashSet<_> = self.edits.iter().map(|edit| edit.pos).collect();
+            let mut removed = HashSet::new();
+            let mut partners = Vec::new();
+            let range = world.dimension().build_range();
+            for &pos @ [x, y, z] in &edited {
+                let column = &self.columns[&chunk(pos)];
+                let old = column.base.block(x, y, z).ok_or(FillError::Unloaded)?;
+                let new = column.after.block(x, y, z).ok_or(FillError::Unloaded)?;
+                if old == new {
+                    continue;
+                }
+                let Some(other @ [ox, oy, oz]) = partner(registry, pos, old) else {
+                    continue;
+                };
+                if !range.contains(&oy) || edited.contains(&other) {
+                    continue;
+                }
+                let (old, new) = (old.clone(), new.clone());
+                let key = chunk(other);
+                if let std::collections::hash_map::Entry::Vacant(entry) = self.columns.entry(key) {
+                    let Ok(mut captured) = Self::capture(world, other, other) else {
+                        continue;
+                    };
+                    let column = captured.remove(&key).ok_or(FillError::Unloaded)?;
+                    records.capture_column(key, &column)?;
+                    entry.insert(column);
+                }
+                let Some(second) = self.columns[&key].base.block(ox, oy, oz) else {
+                    continue;
+                };
+                if linked(registry, pos, &old, other, second)
+                    && !linked(registry, pos, &new, other, second)
+                    && removed.insert(other)
+                {
+                    partners.push(other);
+                }
+            }
+            partners.sort_unstable();
+            let air = BlockState::new("minecraft:air");
+            for pos in partners {
+                self.edit_cell(
+                    registry,
+                    &mut records,
+                    pos,
+                    &air,
+                    EntityInput::Place {
+                        data: None,
+                        reset: false,
+                    },
+                )?;
+            }
+        }
+        records.apply(&mut self.columns)
     }
 
     fn publish(
@@ -221,14 +552,24 @@ impl Batch {
             let [x, y, z] = edit.pos;
             let key = chunk(edit.pos);
             let column = &self.columns[&key];
-            changes.push(
-                chunks.get_mut(&key).unwrap(),
-                edit.pos,
-                column.base.block(x, y, z).unwrap(),
-                column.after.block(x, y, z).unwrap(),
-                false,
-                edit.revision,
-            );
+            let loaded = chunks.get_mut(&key).unwrap();
+            let old = column.base.block(x, y, z).unwrap();
+            let new = column.after.block(x, y, z).unwrap();
+            if !self.strict
+                && loaded.registry.as_ref().is_some_and(|registry| {
+                    [old, new].into_iter().any(|state| {
+                        registry
+                            .chunk_metadata(state)
+                            .is_some_and(|meta| meta.has_block_entity)
+                    })
+                })
+            {
+                loaded.container_changed(edit.pos);
+                if old != new {
+                    loaded.container_shape_changed(edit.pos);
+                }
+            }
+            changes.push(loaded, edit.pos, old, new, false, edit.revision);
         }
         changes.finish();
         Ok(())
@@ -260,13 +601,27 @@ impl World {
     }
 
     pub(in crate::play) fn fill(&self, request: Fill) -> Result<usize, FillError> {
+        self.fill_inner(request, None)
+    }
+
+    pub(in crate::play) fn destroy_and_set_block(
+        &self,
+        request: Fill,
+        old: &BlockState,
+    ) -> Result<usize, FillError> {
+        debug_assert_eq!(request.from, request.to);
+        self.fill_inner(request, Some(old))
+    }
+
+    fn fill_inner(&self, request: Fill, destroy: Option<&BlockState>) -> Result<usize, FillError> {
         self.edit_bounds(request.from, request.to)?;
         let min: Pos = std::array::from_fn(|i| request.from[i].min(request.to[i]));
         let max: Pos = std::array::from_fn(|i| request.from[i].max(request.to[i]));
         self.edit_volume(min, max)?;
         let center = self.edit_center(min)?;
-        let batch = Batch::stage(self, &request, min, max)?;
-        self.commit_batch(center, batch, Updates::default())
+        let (batch, count) = Batch::stage(self, &request, min, max, destroy)?;
+        self.commit_batch(center, batch, Updates::default())?;
+        Ok(count)
     }
 
     fn edit_volume(&self, min: Pos, max: Pos) -> Result<(), FillError> {
@@ -349,4 +704,72 @@ impl World {
             Ok(batch.edits.len())
         })?
     }
+}
+
+#[test]
+fn bulk_commands_create_copy_move_and_remove_block_entity_records() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::start(root.path(), 0, registry.clone())?;
+    let world = &server.world;
+    let (view, _) = world.watch(crate::play::CENTER)?;
+    let run = |input| server.world_command(input);
+    assert!(
+        run(r#"fill 40 100 40 41 100 40 brewing_stand{Items:"invalid"}"#).is_err()
+    );
+    assert_eq!(*view.block([40, 100, 40]).unwrap().name(), "minecraft:air");
+    run(
+        r#"fill 40 100 40 41 100 40 minecraft:chest{Items:[{Slot:0b,id:"minecraft:stone",count:2}],components:{"minecraft:custom_data":{copied:1}}}"#,
+    )?;
+    run("setblock 42 100 40 minecraft:chest strict")?;
+
+    let fields = |pos| world.block_data(pos, |data| Ok(data.clone()));
+    let source = fields([40, 100, 40])?;
+    assert!(matches!(source.get("Items"), Some(Tag::List(items)) if items.len() == 1));
+    assert!(
+        matches!(fields([42, 100, 40])?.get("Items"), Some(Tag::List(items)) if items.is_empty())
+    );
+    run("clone 40 100 40 41 100 40 42 100 40 strict")?;
+    let destination = fields([42, 100, 40])?;
+    assert_eq!(destination.get("x"), Some(&Tag::Int(42)));
+    assert_eq!(destination.get("Items"), source.get("Items"));
+    assert_eq!(destination.get("components"), source.get("components"));
+    run(r#"setblock 42 100 40 chest{components:{"minecraft:custom_data":{copied:2}}} strict"#)?;
+    let changed = fields([42, 100, 40])?;
+    assert_ne!(changed.get("components"), destination.get("components"));
+    assert_eq!(changed.get("Items"), destination.get("Items"));
+
+    run("clone 40 100 40 41 100 40 41 100 40 replace move")?;
+    assert!(fields([40, 100, 40]).is_err());
+    assert_eq!(fields([41, 100, 40])?.get("Items"), source.get("Items"));
+    run("fill 41 100 40 42 100 40 stone")?;
+    let chunk = view.chunk(crate::play::CENTER).unwrap();
+    for pos in [[40, 100, 40], [41, 100, 40], [42, 100, 40]] {
+        assert!(
+            chunk
+                .find_block_entity_id(pos, "minecraft:chest")?
+                .is_none()
+        );
+    }
+    server.shutdown()
+}
+
+#[test]
+fn strict_bulk_edits_preserve_neighboring_halves() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let server = crate::play::LocalServer::start(root.path(), 0, registry)?;
+    let (view, _) = server.world.watch(crate::play::CENTER)?;
+    let run = |input| server.world_command(input);
+    run("setblock 40 100 40 oak_door[half=lower] strict")?;
+    run("setblock 40 101 40 oak_door[half=upper] strict")?;
+    run("clone 40 100 40 40 101 40 41 100 40 strict")?;
+    run("fill 40 100 40 40 100 40 air strict")?;
+    assert_eq!(
+        *view.block([40, 101, 40]).unwrap().name(),
+        "minecraft:oak_door"
+    );
+    run("fill 41 100 40 41 100 40 air")?;
+    assert_eq!(*view.block([41, 101, 40]).unwrap().name(), "minecraft:air");
+    server.shutdown()
 }

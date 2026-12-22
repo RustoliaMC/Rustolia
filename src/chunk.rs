@@ -7,7 +7,7 @@ pub use banner::{BANNER, Banner};
 mod bed;
 pub(crate) use bed::Bed;
 mod block_entity;
-pub(crate) use block_entity::{PUBLIC_BUKKIT_VALUES, tile_data};
+pub(crate) use block_entity::{PUBLIC_BUKKIT_VALUES, command_entity_type, tile_data};
 mod bookshelf;
 mod command;
 mod wooden_shelf;

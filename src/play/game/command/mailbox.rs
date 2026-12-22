@@ -461,7 +461,8 @@ pub(in crate::play) fn console_selected(
     worlds: &crate::play::dimensions::Worlds,
     world: &World,
     roster: &Roster,
-    origin: [f64; 3],
+    source: &super::execute::Source,
+    environment: super::execute::Environment<'_>,
     raw: &str,
     action: Action,
 ) -> io::Result<String> {
@@ -473,7 +474,7 @@ pub(in crate::play) fn console_selected(
     if matches!(action, Action::Enchant(..)) && world.anvils.is_none() {
         return Err(io::Error::other("Enchantment tables are unavailable"));
     }
-    let targets = super::targets::console(worlds, world, roster, origin, raw, !living(&action));
+    let targets = source.select_in(environment, raw, !living(&action));
     let (mut batch, _) = match selected(Some(worlds), world, roster, targets, &action, None) {
         Ok(batch) => batch,
         Err(reply) => return reply.console(),

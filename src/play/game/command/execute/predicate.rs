@@ -21,24 +21,28 @@ use crate::{
 use std::sync::Arc;
 
 impl Source {
-    pub(super) fn predicate(&self, session: &Session<'_>, id: &str) -> Result<bool, Reply> {
+    pub(super) fn predicate(
+        &self,
+        environment: super::Environment<'_>,
+        id: &str,
+    ) -> Result<bool, Reply> {
         let world = self
-            .world(session)
+            .world_in(environment)
             .ok_or_else(|| super::invalid_dimension(self.level.id()))?;
-        let active = session
+        let active = environment
             .worlds
             .and_then(|worlds| worlds.get(crate::level::BuiltinDimension::Overworld))
-            .map_or(session.world, |mounted| mounted.world.as_ref())
+            .map_or(environment.world, |mounted| mounted.world.as_ref())
             .datapack_configuration()
             .ok();
         let registry = active
             .as_ref()
-            .map_or(session.registry, |pack| pack.registry.as_ref());
-        let mut runtime = CommandWorld::new(world, registry, session.time);
+            .map_or(environment.registry, |pack| pack.registry.as_ref());
+        let mut runtime = CommandWorld::new(world, registry, environment.time);
         let actor = self
             .actor
             .as_ref()
-            .map(|target| Actor::new(target, &session.slot.roster, &runtime));
+            .map(|target| Actor::new(target, environment.roster, &runtime));
         runtime.actor_name = actor.as_ref().map(Actor::score_name);
         runtime.test(id, self.pos, actor.as_ref())
     }
@@ -819,28 +823,22 @@ fn execute_predicates_follow_live_datapack_reload() -> std::io::Result<()> {
             };
             let mut run = functions::Run::default();
             run.initialize(session.level_time.rules());
-            !sources(&session, source.clone(), &command.contexts, &mut run, true)
-                .unwrap_or_else(|reply| panic!("{:?}", reply.console()))
-                .is_empty()
+            !sources(
+                (&session).into(),
+                source.clone(),
+                &command.contexts,
+                &mut run,
+                true,
+            )
+            .unwrap_or_else(|reply| panic!("{:?}", reply.console()))
+            .is_empty()
         };
         assert!(test("execute if predicate example:check"));
         assert!(!test("execute unless predicate example:check"));
         assert!(!test("execute if predicate example:a"));
         assert!(test("execute unless predicate example:a"));
-        let console = |input| {
-            let Command::Execute(command) = CommandSet::all()
-                .parse(input, source.pos, registry)
-                .unwrap()
-            else {
-                panic!("expected an execute command");
-            };
-            match super::resolve_rotated(world, &server.roster, [0.; 2], command) {
-                Err(reply) => reply.console(),
-                Ok(_) => panic!("expected a predicate result"),
-            }
-        };
         assert_eq!(
-            console("execute unless predicate example:check")?,
+            server.world_command("execute unless predicate example:check")?,
             "Test passed"
         );
         assert!(
@@ -870,10 +868,12 @@ fn execute_predicates_follow_live_datapack_reload() -> std::io::Result<()> {
         world.reload_datapacks(|_| Ok(None))?;
         assert!(test("execute if predicate example:check"));
         assert_eq!(
-            console("execute if predicate example:check")?,
+            server.world_command("execute if predicate example:check")?,
             "Test passed"
         );
-        assert!(console("execute unless predicate example:check").is_err());
+        assert!(server
+            .world_command("execute unless predicate example:check")
+            .is_err());
         assert_eq!(
             world.roll_datapack_loot("example:check").unwrap()?[0].id,
             "minecraft:stone"

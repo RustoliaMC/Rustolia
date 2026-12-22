@@ -115,7 +115,7 @@ pub(in crate::play) fn clone_blocks(
     feedback(world.clone_blocks(source, target, request), true)
 }
 
-fn feedback(result: Result<usize, FillError>, clone: bool) -> Reply {
+pub(super) fn feedback(result: Result<usize, FillError>, clone: bool) -> Reply {
     match result {
         Ok(0) if clone => argument_error(
             "commands.clone.failed",
@@ -163,9 +163,7 @@ fn feedback(result: Result<usize, FillError>, clone: bool) -> Reply {
                 "Too many blocks in the specified area (maximum {limit}, but specified {volume})"
             ),
         ),
-        Err(FillError::Protected) => failure(
-            "This operation requires writable terrain without block entities or paired blocks",
-        ),
+        Err(FillError::Protected) => failure("This operation requires writable terrain"),
         Err(FillError::Busy) => {
             failure("The selected terrain changed during the command. Try again")
         }

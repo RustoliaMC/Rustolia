@@ -11,7 +11,7 @@ use crate::commands::execute::{
     TeleportDestination,
 };
 use crate::commands::execute::{Context, Destination, Execute, Run};
-use crate::commands::{Command, CommandSet, data::Selector};
+use crate::commands::{Command, data::Selector};
 use crate::level::BuiltinDimension;
 use crate::nbt::Tag;
 use mailbox::Action;
@@ -26,11 +26,6 @@ struct Entity {
 }
 
 pub(in crate::play) enum Resolved {
-    Redirect(
-        BuiltinDimension,
-        crate::command_args::coordinates::CoordinateSource,
-        String,
-    ),
     Teleport(String, Action),
     Spawn(BuiltinDimension, super::spawnpoint::Change),
     Clone(BuiltinDimension, Box<crate::commands::CloneBlocks>),
@@ -48,38 +43,6 @@ pub(super) fn resolve(
 ) -> Result<Resolved, Reply> {
     let rotation = sender.map_or([0.; 2], |(_, pose)| pose.rotation);
     resolve_source(world, roster, sender, rotation, command)
-}
-
-pub(in crate::play) fn resolve_rotated(
-    world: &World,
-    roster: &Roster,
-    rotation: [f32; 2],
-    command: Execute,
-) -> Result<Resolved, Reply> {
-    let mut command = command;
-    if let Run::Command { input, parsed } = &command.run
-        && !matches!(
-            parsed.as_ref(),
-            Command::SetBlock { .. }
-                | Command::SetBlockWith { .. }
-                | Command::LocatePoi { .. }
-                | Command::TeleportTargets(_)
-                | Command::Item(_)
-                | Command::Loot(_)
-                | Command::Function(_)
-                | Command::Return(_)
-                | Command::Execute(_)
-                | Command::Schedule(_)
-        )
-    {
-        let registry = world
-            .registry
-            .as_deref()
-            .ok_or_else(|| team::failure("Missing registry"))?;
-        command.run = crate::commands::execute::legacy_run(CommandSet::all(), input, registry)
-            .map_err(|error| team::failure(error.to_string()))?;
-    }
-    resolve_source(world, roster, None, rotation, command)
 }
 
 fn resolve_source(
@@ -277,7 +240,7 @@ fn resolve_source(
                 [],
             ));
         }
-        Run::Command { input, .. } => return Ok(Resolved::Redirect(level, coordinates, input)),
+        Run::Command { .. } => unreachable!("native redirects use the execution queue"),
         Run::SetWorldSpawn(location) => {
             let (pos, angles) = location
                 .resolve(coordinates)
@@ -347,8 +310,55 @@ fn resolve_source(
 
 use std::io;
 
+#[derive(Clone, Copy)]
+pub(in crate::play) struct Environment<'a> {
+    pub world: &'a World,
+    pub worlds: Option<&'a crate::play::dimensions::Worlds>,
+    pub roster: &'a Roster,
+    pub registry: &'a crate::registry::RegistrySnapshot,
+    pub time: &'a crate::play::time::Time,
+    pub view: Option<&'a crate::play::world::View>,
+}
+
+impl<'a> From<&'a Session<'_>> for Environment<'a> {
+    fn from(session: &'a Session<'_>) -> Self {
+        Self {
+            world: session.world,
+            worlds: session.worlds,
+            roster: &session.slot.roster,
+            registry: session.registry,
+            time: session.time,
+            view: Some(&session.view),
+        }
+    }
+}
+
+impl<'a> Environment<'a> {
+    fn resolve_world(self, name: &str) -> Option<&'a World> {
+        let matches = |id: BuiltinDimension| {
+            id.id() == name || id.id().strip_prefix("minecraft:") == Some(name)
+        };
+        if matches(self.world.dimension()) {
+            return Some(self.world);
+        }
+        self.worlds?
+            .levels
+            .iter()
+            .find(|mounted| matches(mounted.world.dimension()))
+            .map(|mounted| mounted.world.as_ref())
+    }
+
+    fn eye_height(self, target: &targets::Target) -> f64 {
+        target_eye_height(
+            self.roster,
+            self.resolve_world(target.dimension.id()),
+            target,
+        )
+    }
+}
+
 #[derive(Clone)]
-pub(super) struct Source {
+pub(in crate::play) struct Source {
     pub level: BuiltinDimension,
     pub pos: [f64; 3],
     pub rotation: [f32; 2],
@@ -357,6 +367,20 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(in crate::play) fn console(
+        level: BuiltinDimension,
+        pos: [f64; 3],
+        rotation: [f32; 2],
+    ) -> Self {
+        Self {
+            level,
+            pos,
+            rotation,
+            actor: None,
+            anchor: Anchor::Feet,
+        }
+    }
+
     pub(super) fn player(player: &Player, session: &Session<'_>) -> Self {
         let mut source = Self {
             level: session.world.dimension(),
@@ -387,6 +411,10 @@ impl Source {
         self.actor.as_ref().map(|e| e.actor.id)
     }
 
+    pub(in crate::play) fn label(&self) -> Option<String> {
+        self.actor.as_ref().map(|actor| actor.label().1)
+    }
+
     pub(super) fn name(&self) -> Option<&str> {
         self.actor.as_ref()?.player.as_deref()
     }
@@ -399,31 +427,64 @@ impl Source {
         &self,
         session: &Session<'_>,
     ) -> crate::command_args::coordinates::CoordinateSource {
-        crate::command_args::coordinates::CoordinateSource::command(
-            self.pos,
-            self.rotation,
-            self.eye_offset(session),
-        )
-    }
-
-    fn eye_offset(&self, session: &Session<'_>) -> f64 {
-        if self.anchor == Anchor::Feet {
-            return 0.;
-        }
-        self.actor
-            .as_ref()
-            .map_or(0., |actor| eye_height(session, actor))
+        self.coordinates_in(session.into())
     }
 
     pub(super) fn anchored(&self, session: &Session<'_>) -> [f64; 3] {
-        let mut pos = self.pos;
-        pos[1] += self.eye_offset(session);
-        pos
+        self.anchored_in(session.into())
     }
 
     pub(super) fn select(
         &self,
         session: &Session<'_>,
+        raw: &str,
+        players: bool,
+    ) -> Vec<targets::Target> {
+        self.select_in(session.into(), raw, players)
+    }
+
+    pub(super) fn select_arg(
+        &self,
+        session: &Session<'_>,
+        selector: &Selector,
+        players: bool,
+    ) -> Vec<targets::Target> {
+        self.select_arg_in(session.into(), selector, players)
+    }
+
+    fn world_in<'a>(&self, environment: Environment<'a>) -> Option<&'a World> {
+        environment.resolve_world(self.level.id())
+    }
+
+    pub(in crate::play) fn coordinates_in(
+        &self,
+        environment: Environment<'_>,
+    ) -> crate::command_args::coordinates::CoordinateSource {
+        crate::command_args::coordinates::CoordinateSource::command(
+            self.pos,
+            self.rotation,
+            self.eye_offset(environment),
+        )
+    }
+
+    fn eye_offset(&self, environment: Environment<'_>) -> f64 {
+        if self.anchor == Anchor::Feet {
+            return 0.;
+        }
+        self.actor
+            .as_ref()
+            .map_or(0., |actor| environment.eye_height(actor))
+    }
+
+    fn anchored_in(&self, environment: Environment<'_>) -> [f64; 3] {
+        let mut pos = self.pos;
+        pos[1] += self.eye_offset(environment);
+        pos
+    }
+
+    pub(in crate::play) fn select_in(
+        &self,
+        environment: Environment<'_>,
         raw: &str,
         players: bool,
     ) -> Vec<targets::Target> {
@@ -434,16 +495,16 @@ impl Source {
         if !tail.is_empty() {
             return Vec::new();
         }
-        self.select_arg(session, &selector, players)
+        self.select_arg_in(environment, &selector, players)
     }
 
-    pub(super) fn select_arg(
+    pub(in crate::play) fn select_arg_in(
         &self,
-        session: &Session<'_>,
+        environment: Environment<'_>,
         selector: &Selector,
         players: bool,
     ) -> Vec<targets::Target> {
-        let Some(world) = self.world(session) else {
+        let Some(world) = self.world_in(environment) else {
             return Vec::new();
         };
         if matches!(selector, Selector::SelfPlayer) {
@@ -459,7 +520,7 @@ impl Source {
             let Some(actor) = &self.actor else {
                 return Vec::new();
             };
-            let Some(world) = session.resolve_world(actor.dimension.id()) else {
+            let Some(world) = environment.resolve_world(actor.dimension.id()) else {
                 return Vec::new();
             };
             world
@@ -467,9 +528,9 @@ impl Source {
             world
         };
         targets::select_in(
-            session.worlds,
+            environment.worlds,
             world,
-            &session.slot.roster,
+            environment.roster,
             self.id(),
             self.pos,
             selector,
@@ -477,45 +538,45 @@ impl Source {
         )
     }
 
-    fn one(&self, session: &Session<'_>, raw: &str) -> Option<targets::Target> {
-        self.select(session, raw, false).into_iter().next()
+    fn one(&self, environment: Environment<'_>, raw: &str) -> Option<targets::Target> {
+        self.select_in(environment, raw, false).into_iter().next()
     }
 
-    fn rotation_of(&self, session: &Session<'_>, actor: &targets::Target) -> [f32; 2] {
+    fn rotation_of(&self, environment: Environment<'_>, actor: &targets::Target) -> [f32; 2] {
         actor
-            .world(session.worlds, session.world)
-            .and_then(|world| actor.rotation(world, &session.slot.roster))
+            .world(environment.worlds, environment.world)
+            .and_then(|world| actor.rotation(world, environment.roster))
             .unwrap_or_default()
     }
 
-    fn point(&self, session: &Session<'_>, facing: &Facing) -> Option<[f64; 3]> {
+    fn point(&self, environment: Environment<'_>, facing: &Facing) -> Option<[f64; 3]> {
         match facing {
             Facing::Position(position) => {
-                Some(position.resolve(self.pos, self.rotation, self.eye_offset(session)))
+                Some(position.resolve(self.pos, self.rotation, self.eye_offset(environment)))
             }
             Facing::Entity(raw, anchor) => self
-                .one(session, raw)
-                .map(|target| anchor_pos(session, &target, *anchor)),
+                .one(environment, raw)
+                .map(|target| anchor_pos(environment, &target, *anchor)),
         }
     }
 
-    fn check(&self, session: &Session<'_>, condition: &Condition) -> Result<bool, Reply> {
+    fn check(&self, environment: Environment<'_>, condition: &Condition) -> Result<bool, Reply> {
         Ok(match condition {
-            Condition::Entity(raw) => self.one(session, raw).is_some(),
+            Condition::Entity(raw) => self.one(environment, raw).is_some(),
             Condition::Dimension(id) => {
-                if session.resolve_world(id).is_none() {
+                if environment.resolve_world(id).is_none() {
                     return Err(invalid_dimension(id));
                 }
                 self.level.id() == id
             }
             Condition::Score(left, right) => {
-                let Some(left) = self.score(session, left) else {
+                let Some(left) = self.score(environment, left) else {
                     return Ok(false);
                 };
                 match right {
                     ScoreCheck::Matches(lo, hi) => (*lo..=*hi).contains(&left),
                     ScoreCheck::Compare(op, right) => {
-                        self.score(session, right)
+                        self.score(environment, right)
                             .is_some_and(|right| match op.as_str() {
                                 "<" => left < right,
                                 "<=" => left <= right,
@@ -528,11 +589,11 @@ impl Source {
                 }
             }
             Condition::Loaded(position) => {
-                let (world, pos) = self.located(session, position)?;
+                let (world, pos) = self.located(environment, position)?;
                 world.access().is_chunk_loaded(pos[0] >> 4, pos[2] >> 4)
             }
             Condition::Biome(position, test) => {
-                let (world, pos) = self.located(session, position)?;
+                let (world, pos) = self.located(environment, position)?;
                 let chunk = loaded_chunk(world, pos)?;
                 let Some(biome) = chunk.biome(pos[0], pos[1], pos[2]) else {
                     return Ok(false);
@@ -540,7 +601,7 @@ impl Source {
                 let name = biome.to_string_lossy();
                 test.name.as_ref().map_or_else(
                     || {
-                        session
+                        environment
                             .registry
                             .id(crate::commands::locate::BIOME, &name)
                             .is_some_and(|id| test.ids.contains(&id))
@@ -548,17 +609,17 @@ impl Source {
                     |expected| expected == &name,
                 )
             }
-            Condition::Predicate(id) => self.predicate(session, id)?,
-            Condition::Items(test) => self.items(session, test)?,
+            Condition::Predicate(id) => self.predicate(environment, id)?,
+            Condition::Items(test) => self.items(environment, test)?,
             Condition::Block(position, test) => {
                 let world = self
-                    .world(session)
+                    .world_in(environment)
                     .ok_or_else(|| invalid_dimension(self.level.id()))?;
                 let pos = position
                     .clone()
-                    .resolve(self.coordinates(session))
+                    .resolve(self.coordinates_in(environment))
                     .map_err(|error| team::failure(error.to_string()))?;
-                let state = loaded_block(session, world, pos).ok_or_else(|| {
+                let state = loaded_block(environment, world, pos).ok_or_else(|| {
                     argument_error(
                         "argument.pos.unloaded",
                         vec![],
@@ -568,7 +629,7 @@ impl Source {
                 let name = state.name().to_string_lossy();
                 test.name.as_ref().map_or_else(
                     || {
-                        session
+                        environment
                             .registry
                             .id("minecraft:block", &name)
                             .is_some_and(|id| test.ids.contains(&id))
@@ -593,26 +654,26 @@ impl Source {
     /// The world of this source and the block position it addresses.
     fn located<'a>(
         &self,
-        session: &Session<'a>,
+        environment: Environment<'a>,
         position: &crate::commands::execute::BlockPosition,
     ) -> Result<(&'a World, [i32; 3]), Reply> {
         let world = self
-            .world(session)
+            .world_in(environment)
             .ok_or_else(|| invalid_dimension(self.level.id()))?;
         let pos = position
             .clone()
-            .resolve(self.coordinates(session))
+            .resolve(self.coordinates_in(environment))
             .map_err(|error| team::failure(error.to_string()))?;
         Ok((world, pos))
     }
 
-    fn items(&self, session: &Session<'_>, test: &ItemsTest) -> Result<bool, Reply> {
+    fn items(&self, environment: Environment<'_>, test: &ItemsTest) -> Result<bool, Reply> {
         let ItemsTarget::Block(position) = &test.target else {
             return Err(team::failure(
                 "Item slot checks on entities are unavailable for this source",
             ));
         };
-        let (world, pos) = self.located(session, position)?;
+        let (world, pos) = self.located(environment, position)?;
         let stacks = world
             .block_data(pos, |data| Ok(data.get("Items").cloned()))
             .map_err(|error| team::failure(error.to_string()))?;
@@ -621,7 +682,7 @@ impl Source {
         };
         let allowed = match test.item.as_deref() {
             Some(tag) if tag.starts_with('#') => Some(
-                session
+                environment
                     .registry
                     .tag_ids(ITEM_REGISTRY, &tag[1..])
                     .ok()
@@ -646,7 +707,7 @@ impl Source {
             test.slots.ids.contains(&slot)
                 && match (&test.item, &allowed) {
                     (None, _) => true,
-                    (Some(_), Some(ids)) => session
+                    (Some(_), Some(ids)) => environment
                         .registry
                         .id(ITEM_REGISTRY, &id)
                         .is_some_and(|id| ids.contains(&id)),
@@ -655,10 +716,10 @@ impl Source {
         }))
     }
 
-    fn score(&self, session: &Session<'_>, score: &Score) -> Option<i32> {
-        let board = session.time.objectives();
+    fn score(&self, environment: Environment<'_>, score: &Score) -> Option<i32> {
+        let board = environment.time.objectives();
         if score.holder.starts_with('@') {
-            let actor = self.one(session, &score.holder)?;
+            let actor = self.one(environment, &score.holder)?;
             let holder = actor
                 .player
                 .unwrap_or_else(|| crate::play::operators::format_uuid(actor.actor.uuid));
@@ -696,13 +757,13 @@ fn invalid_dimension(id: &str) -> Reply {
 }
 
 fn loaded_block(
-    session: &Session<'_>,
+    environment: Environment<'_>,
     world: &World,
     [x, y, z]: [i32; 3],
 ) -> Option<crate::chunk::BlockState> {
     let key = crate::region::ChunkPos::new(x >> 4, z >> 4);
-    if std::ptr::eq(world, session.world)
-        && let Some(state) = session.view.block([x, y, z])
+    if std::ptr::eq(world, environment.world)
+        && let Some(state) = environment.view.and_then(|view| view.block([x, y, z]))
     {
         return Some(state);
     }
@@ -750,10 +811,10 @@ fn target_eye_height(roster: &Roster, world: Option<&World>, target: &targets::T
         .unwrap_or(0.)
 }
 
-fn anchor_pos(session: &Session<'_>, target: &targets::Target, anchor: Anchor) -> [f64; 3] {
+fn anchor_pos(environment: Environment<'_>, target: &targets::Target, anchor: Anchor) -> [f64; 3] {
     let mut pos = target.actor.pos;
     if anchor == Anchor::Eyes {
-        pos[1] += eye_height(session, target);
+        pos[1] += environment.eye_height(target);
     }
     pos
 }
@@ -779,11 +840,11 @@ fn normalize([yaw, pitch]: [f32; 2]) -> [f32; 2] {
 }
 
 fn related(
-    session: &Session<'_>,
+    environment: Environment<'_>,
     actor: &targets::Target,
     relation: Relation,
 ) -> Vec<targets::Target> {
-    let Some(world) = session.resolve_world(actor.dimension.id()) else {
+    let Some(world) = environment.resolve_world(actor.dimension.id()) else {
         return Vec::new();
     };
     let [x, _, z] = actor.actor.pos.map(|p| p.floor() as i32);
@@ -816,8 +877,7 @@ fn related(
             .collect(),
         Relation::Attacker => {
             if actor.player.is_some() {
-                uuid = session
-                    .slot
+                uuid = environment
                     .roster
                     .entities_for(actor.dimension)
                     .owner_threat(id, world.time.as_ref().map_or(0, |time| time.game_time()))
@@ -861,9 +921,9 @@ fn related(
         return Vec::new();
     }
     let mut candidates = targets::select_in(
-        session.worlds,
+        environment.worlds,
         world,
-        &session.slot.roster,
+        environment.roster,
         None,
         actor.actor.pos,
         &Selector::all_entities(),
@@ -886,8 +946,73 @@ fn related(
     selected
 }
 
-pub(super) fn sources(
-    session: &Session<'_>,
+pub(in crate::play) fn redirect<S: Clone>(
+    environment: Environment<'_>,
+    source: &Source,
+    contexts: &[Context],
+    input: Option<String>,
+    run: &mut super::functions::Run,
+    queue: &mut super::functions::Queue<S>,
+    bind: impl FnMut(Source) -> S,
+) -> Result<Option<Reply>, Reply> {
+    let sources = sources(environment, source.clone(), contexts, run, input.is_none())?;
+    if let Some(input) = input {
+        queue.branches(
+            input,
+            sources.into_iter().map(bind).collect(),
+            contexts.iter().any(is_fork),
+        );
+        return Ok(None);
+    }
+    if sources.is_empty() {
+        return Err(team::argument_error(
+            "commands.execute.conditional.fail",
+            vec![],
+            "Test failed".into(),
+        ));
+    }
+    let counted = matches!(
+        contexts.last(),
+        Some(Context::Check {
+            unless: false,
+            condition: Condition::Entity(_) | Condition::Items(_),
+        })
+    );
+    let reply = if counted {
+        let mut reply = team::translated(
+            "commands.execute.conditional.pass_count",
+            "Test passed, count: %s",
+            [team::count(sources.len())],
+        );
+        reply.value = sources.len() as i32;
+        reply
+    } else {
+        team::translated("commands.execute.conditional.pass", "Test passed", [])
+    };
+    run.result = Some(reply.value);
+    Ok(Some(reply))
+}
+
+pub(in crate::play) fn legacy_teleport(
+    target: Option<String>,
+    destination: Destination,
+) -> Teleport {
+    let destination = match destination {
+        Destination::Entity(name) => TeleportDestination::Entity(name),
+        Destination::Position { values, relative } => TeleportDestination::Position(
+            crate::commands::execute::Position::World { values, relative },
+            None,
+            None,
+        ),
+    };
+    Teleport {
+        target,
+        destination,
+    }
+}
+
+fn sources(
+    environment: Environment<'_>,
     source: Source,
     contexts: &[Context],
     run: &mut super::functions::Run,
@@ -913,13 +1038,13 @@ pub(super) fn sources(
                 | Context::PositionedAs(raw)
                 | Context::RotatedAs(raw)
                 | Context::Facing(Facing::Entity(raw, _)) => {
-                    Some(source.select(session, raw, false))
+                    Some(source.select_in(environment, raw, false))
                 }
                 Context::On(relation) => Some(
                     source
                         .actor
                         .as_ref()
-                        .map_or_else(Vec::new, |actor| related(session, actor, *relation)),
+                        .map_or_else(Vec::new, |actor| related(environment, actor, *relation)),
                 ),
                 _ => None,
             };
@@ -933,17 +1058,17 @@ pub(super) fn sources(
                         Context::As(_) | Context::On(_) => branch.actor = Some(target),
                         Context::At(_) => {
                             branch.pos = target.actor.pos;
-                            branch.rotation = source.rotation_of(session, &target);
+                            branch.rotation = source.rotation_of(environment, &target);
                             branch.level = target.dimension;
                         }
                         Context::PositionedAs(_) => branch.pos = target.actor.pos,
                         Context::RotatedAs(_) => {
-                            branch.rotation = source.rotation_of(session, &target)
+                            branch.rotation = source.rotation_of(environment, &target)
                         }
                         Context::Facing(Facing::Entity(_, anchor)) => {
                             branch.rotation = look_at(
-                                source.anchored(session),
-                                anchor_pos(session, &target, *anchor),
+                                source.anchored_in(environment),
+                                anchor_pos(environment, &target, *anchor),
                             );
                         }
                         _ => unreachable!(),
@@ -954,7 +1079,7 @@ pub(super) fn sources(
             }
             match context {
                 Context::In(id) => {
-                    let Some(world) = session.resolve_world(id) else {
+                    let Some(world) = environment.resolve_world(id) else {
                         return Err(invalid_dimension(id));
                     };
                     let level = world.dimension();
@@ -964,8 +1089,11 @@ pub(super) fn sources(
                     source.level = level;
                 }
                 Context::Positioned(position) => {
-                    source.pos =
-                        position.resolve(source.pos, source.rotation, source.eye_offset(session));
+                    source.pos = position.resolve(
+                        source.pos,
+                        source.rotation,
+                        source.eye_offset(environment),
+                    );
                     source.anchor = Anchor::Feet;
                 }
                 Context::Rotated(rotation) => source.rotation = rotation.resolve(source.rotation),
@@ -979,7 +1107,7 @@ pub(super) fn sources(
                 Context::Anchored(anchor) => source.anchor = *anchor,
                 Context::PositionedOver(map) => {
                     let world = source
-                        .world(session)
+                        .world_in(environment)
                         .ok_or_else(|| invalid_dimension(source.level.id()))?;
                     let [x, z] = [source.pos[0], source.pos[2]].map(|value| value.floor() as i32);
                     let chunk = loaded_chunk(world, [x, 0, z])?;
@@ -998,12 +1126,15 @@ pub(super) fn sources(
                     ));
                 }
                 Context::Facing(Facing::Position(position)) => {
-                    let point =
-                        position.resolve(source.pos, source.rotation, source.eye_offset(session));
-                    source.rotation = look_at(source.anchored(session), point);
+                    let point = position.resolve(
+                        source.pos,
+                        source.rotation,
+                        source.eye_offset(environment),
+                    );
+                    source.rotation = look_at(source.anchored_in(environment), point);
                 }
                 Context::Check { unless, condition } => {
-                    if source.check(session, condition)? == *unless {
+                    if source.check(environment, condition)? == *unless {
                         if !predicate && next.len() >= run.fork_limit() {
                             return Err(limit());
                         }
@@ -1023,61 +1154,55 @@ pub(super) fn sources(
 }
 
 pub(in crate::play) fn console_teleport(
-    worlds: &crate::play::dimensions::Worlds,
-    world: &World,
-    roster: &Roster,
-    origin: [f64; 3],
-    rotation: [f32; 2],
+    environment: Environment<'_>,
+    source: &Source,
     request: Teleport,
 ) -> io::Result<String> {
-    let Some(raw) = request.target else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "An entity is required to run this command here",
-        ));
+    let world = source
+        .world_in(environment)
+        .ok_or_else(|| io::Error::other("Command dimension is not mounted"))?;
+    let roster = environment.roster;
+    let recipients = match request.target {
+        Some(raw) => source.select_in(environment, &raw, false),
+        None if source.actor.is_some() => source.actor.iter().cloned().collect(),
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "An entity is required to run this command here",
+            ));
+        }
     };
-    let select = |raw: &str| targets::console(worlds, world, roster, origin, raw, false);
-    let recipients = select(&raw);
     if recipients.is_empty() {
         return mailbox::missing_entity().console();
     }
     let (label, level, pos, angles, focus) = match request.destination {
         TeleportDestination::Entity(raw) => {
-            let Some(target) = select(&raw).into_iter().next() else {
+            let Some(target) = source.one(environment, &raw) else {
                 return mailbox::missing_entity().console();
             };
-            let angles = target
-                .world(Some(worlds), world)
-                .and_then(|w| target.rotation(w, roster));
+            let angles = source.rotation_of(environment, &target);
             (
                 target.player,
                 target.dimension,
                 target.actor.pos,
-                angles,
+                Some(angles),
                 None,
             )
         }
         TeleportDestination::Position(pos, angles, facing) => {
-            let focus = match facing {
-                None => None,
-                Some(Facing::Position(pos)) => Some(pos.resolve(origin, rotation, 0.)),
-                Some(Facing::Entity(raw, anchor)) => {
-                    let Some(target) = select(&raw).into_iter().next() else {
-                        return mailbox::missing_entity().console();
-                    };
-                    let mut point = target.actor.pos;
-                    if anchor == Anchor::Eyes {
-                        point[1] +=
-                            target_eye_height(roster, target.world(Some(worlds), world), &target);
-                    }
-                    Some(point)
-                }
+            let focus = if let Some(facing) = facing {
+                let Some(point) = source.point(environment, &facing) else {
+                    return mailbox::missing_entity().console();
+                };
+                Some(point)
+            } else {
+                None
             };
             (
                 None,
-                world.dimension(),
-                pos.resolve(origin, rotation, 0.),
-                angles.map(|a| a.resolve(rotation)),
+                source.level,
+                pos.resolve(source.pos, source.rotation, source.eye_offset(environment)),
+                angles.map(|a| a.resolve(source.rotation)),
                 focus,
             )
         }
@@ -1094,14 +1219,22 @@ pub(in crate::play) fn console_teleport(
     let mut pending = Vec::new();
     let mut failure = None;
     for target in recipients {
-        let Some(owner) = target.world(Some(worlds), world) else {
+        let Some(owner) = target.world(environment.worlds, world) else {
             continue;
         };
         let Some(current) = target.rotation(owner, roster) else {
             continue;
         };
-        let rotation =
-            normalize(focus.map_or_else(|| angles.unwrap_or(current), |point| look_at(pos, point)));
+        let rotation = normalize(focus.map_or_else(
+            || angles.unwrap_or(current),
+            |point| {
+                let mut from = pos;
+                if source.anchor == Anchor::Eyes {
+                    from[1] += environment.eye_height(&target);
+                }
+                look_at(from, point)
+            },
+        ));
         if let Some(name) = target.player {
             pending.push(mailbox::target(
                 roster,
@@ -1159,21 +1292,25 @@ pub(super) fn teleport(
     }
     let destination = match &request.destination {
         TeleportDestination::Entity(raw) => {
-            let Some(target) = source.one(session, raw) else {
+            let Some(target) = source.one((&*session).into(), raw) else {
                 return session.command_reply(mailbox::missing_entity());
             };
             (
                 target.player.clone(),
                 target.dimension,
                 target.actor.pos,
-                Some(source.rotation_of(session, &target)),
+                Some(source.rotation_of((&*session).into(), &target)),
                 None,
             )
         }
         TeleportDestination::Position(pos, rotation, facing) => {
-            let point = pos.resolve(source.pos, source.rotation, source.eye_offset(session));
+            let point = pos.resolve(
+                source.pos,
+                source.rotation,
+                source.eye_offset((&*session).into()),
+            );
             let focus = if let Some(facing) = facing {
-                let Some(focus) = source.point(session, facing) else {
+                let Some(focus) = source.point((&*session).into(), facing) else {
                     return session.command_reply(mailbox::missing_entity());
                 };
                 Some(focus)
@@ -1208,7 +1345,7 @@ pub(super) fn teleport(
                 }
                 look_at(from, focus)
             } else {
-                rotation.unwrap_or_else(|| source.rotation_of(session, &target))
+                rotation.unwrap_or_else(|| source.rotation_of((&*session).into(), &target))
             }),
         };
         if let Some(name) = target.player {
@@ -1259,18 +1396,19 @@ pub(super) fn is_fork(context: &Context) -> bool {
 }
 
 /// Resolve self references in the commands that take a legacy player name.
-pub(super) fn bind_actor(
+pub(in crate::play) fn bind_actor(
     mut command: Command,
     source: &Source,
-    session: &Session<'_>,
+    environment: Environment<'_>,
+    connection: Option<i32>,
 ) -> Result<Command, Reply> {
     use crate::commands::{ScoreboardCommand, TeamCommand, item};
-    if source.id() == Some(session.slot.id) {
+    if source.id() == connection {
         return Ok(command);
     }
     let entity = |selector: &mut Selector| -> Result<(), Reply> {
         if matches!(selector, Selector::SelfPlayer) || selector.current_only() {
-            let selected = source.select_arg(session, selector, false);
+            let selected = source.select_arg_in(environment, selector, false);
             let target = selected.first().ok_or_else(mailbox::missing_entity)?;
             *selector = Selector::Uuid(target.actor.uuid);
         }
@@ -1306,6 +1444,7 @@ pub(super) fn bind_actor(
     };
     match &mut command {
         Command::EntityTag(request) => entity(&mut request.targets)?,
+        Command::Attribute(request) => entity(&mut request.target)?,
         Command::Item(request) => {
             block_or_entity(&mut request.target)?;
             if let item::Source::From(target, ..) = &mut request.source {

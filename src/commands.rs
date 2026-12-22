@@ -470,7 +470,9 @@ impl Default for CommandSet {
 impl CommandSet {
     pub const fn all() -> Self {
         // The regular dispatcher excludes development-only commands.
-        Self((1 << (CommandKind::Help as u32 + 1)) - 1).without(CommandKind::Raid)
+        Self((1 << (CommandKind::Help as u32 + 1)) - 1)
+            .without(CommandKind::Raid)
+            .without(CommandKind::Reload)
     }
 
     pub(crate) const fn intersection(self, other: Self) -> Self {
@@ -537,7 +539,11 @@ impl CommandSet {
             (Clear, "/clear [@s|player] [item|#tag|*] [maxCount]"),
             (Clone, "/clone [from <dimension>] <begin> <end> [to <dimension>] <destination> [strict] [replace|masked|filtered <filter>] [force|move|normal]"),
             (Data, "/data <get|merge|modify|remove> <entity|block|storage> <target> ..."),
-            (DataPack, "/datapack <list [enabled|available]|enable <name> [first|last|before <pack>|after <pack>]|disable <name>>"),
+            (DataPack, if self.contains(Reload) {
+                "/datapack <list [enabled|available]|enable <name> [first|last|before <pack>|after <pack>]|disable <name>>"
+            } else {
+                "/datapack list [enabled]"
+            }),
             (Difficulty, "/difficulty [peaceful|easy|normal|hard]"),
             (
                 Effect,
@@ -770,7 +776,9 @@ impl CommandSet {
                     spawnpoint::destination((!args.is_empty()).then_some(args), source)?;
                 Ok(Command::SetWorldSpawn { pos, rotation })
             }
-            CommandKind::DataPack => parse_datapack(args).map(Command::DataPack),
+            CommandKind::DataPack => {
+                parse_datapack(args, self.contains(CommandKind::Reload)).map(Command::DataPack)
+            }
             CommandKind::Function => FunctionCall::parse(args).map(Command::Function),
             CommandKind::Reload if args.is_empty() => Ok(Command::Reload),
             CommandKind::Data => data::parse(args)
@@ -1130,8 +1138,14 @@ pub(crate) fn function_command_root(input: &str) -> bool {
         .is_some()
 }
 
-fn parse_datapack(args: &str) -> Result<DataPackCommand, CommandError> {
+fn parse_datapack(args: &str, management: bool) -> Result<DataPackCommand, CommandError> {
     use DataPackCommand::*;
+    if !management {
+        return match args {
+            "list" | "list enabled" => Ok(ListEnabled),
+            _ => Err(UNKNOWN),
+        };
+    }
     let (action, rest) = args.split_once(' ').unwrap_or((args, ""));
     let rest = rest.trim_start();
     match (action, rest) {
@@ -1387,7 +1401,7 @@ mod tests {
     fn datapack_and_reload_subcommands() {
         use DataPackCommand::*;
         let registry = crate::registry::terrain_registry(&[]);
-        let commands = CommandSet::all();
+        let commands = CommandSet::all().with(CommandKind::Reload);
         let enable = |position| Enable {
             name: "file/demo".into(),
             position,

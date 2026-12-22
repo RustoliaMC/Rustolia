@@ -93,13 +93,6 @@ pub(super) fn live_command(
             Ok(report) => output.config_reloaded(report),
             Err(error) => output.error("Configuration reload failed: ", format_args!("{error}")),
         },
-        ["datapack", "list"] | ["datapack", "list", "enabled"] => {
-            output.line("", format_args!("{}", server.datapack_list()));
-        }
-        ["datapack", "reload"] => match server.reload_datapacks() {
-            Ok(summary) => output.line("Reloaded data packs. ", format_args!("{summary}")),
-            Err(error) => output.error("Data pack reload failed: ", format_args!("{error}")),
-        },
         ["workers" | "profiler" | "spark", ..] => {
             return scheduler_command(&server.world_access().scheduler(), command, *output);
         }

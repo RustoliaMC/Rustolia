@@ -1,7 +1,4 @@
-use super::super::{
-    execute::Source,
-    targets::{Target, select},
-};
+use super::super::{execute::Source, targets::Target};
 use super::*;
 use crate::commands::{Harm, data::Selector};
 use crate::nbt::Tag;
@@ -227,7 +224,8 @@ pub(in crate::play) fn console(
     worlds: &Worlds,
     world: &World,
     roster: &Roster,
-    origin: [f64; 3],
+    source: &Source,
+    environment: super::super::execute::Environment<'_>,
     request: Harm,
 ) -> io::Result<String> {
     if world.live.on_tick_owner() {
@@ -236,8 +234,8 @@ pub(in crate::play) fn console(
             "cannot wait for a player command on a tick owner",
         ));
     }
-    let mut batch = match dispatch(worlds, roster, None, [0.; 2], request, |selector| {
-        select(worlds, world, roster, None, origin, selector)
+    let mut batch = match dispatch(worlds, roster, None, source.rotation, request, |selector| {
+        source.select_arg_in(environment, selector, false)
     }) {
         Ok(batch) => batch,
         Err(reply) => return reply.console(),

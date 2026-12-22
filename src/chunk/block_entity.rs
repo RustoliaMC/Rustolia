@@ -26,7 +26,50 @@ pub(crate) fn tile_data(record: &Compound) -> io::Result<Compound> {
     }
 }
 
+/// Java block entity types shared by several block names.
+pub(crate) fn command_entity_type(state: &super::BlockState) -> String {
+    let name = state.name().to_string_lossy();
+    let kind = if let Some(kind) = super::Sign::entity_id(&name) {
+        kind
+    } else if super::Banner::dye(state).is_some() {
+        "minecraft:banner"
+    } else if super::skull(state) {
+        "minecraft:skull"
+    } else if super::WoodenShelf::named(&name) {
+        "minecraft:shelf"
+    } else if super::statue::named(&name) {
+        "minecraft:copper_golem_statue"
+    } else if let Some(grid) = super::StorageGrid::for_block(state, 3) {
+        grid.entity_id()
+    } else {
+        match name.as_str() {
+            "minecraft:spawner" => "minecraft:mob_spawner",
+            "minecraft:moving_piston" => "minecraft:piston",
+            "minecraft:chain_command_block" | "minecraft:repeating_command_block" => {
+                "minecraft:command_block"
+            }
+            "minecraft:soul_campfire" => "minecraft:campfire",
+            "minecraft:bee_nest" => "minecraft:beehive",
+            "minecraft:suspicious_gravel" | "minecraft:suspicious_sand" => {
+                "minecraft:brushable_block"
+            }
+            _ => return name,
+        }
+    };
+    kind.into()
+}
+
 impl ChunkData {
+    /// Replace the records gathered by a staged command edit. The caller
+    /// publishes this snapshot with its corresponding block and revision.
+    pub(crate) fn set_command_entities(&mut self, entries: Vec<Tag>) {
+        Arc::make_mut(&mut self.fields).insert("block_entities", Tag::List(entries));
+    }
+
+    pub(crate) fn mark_command_entity_change(&mut self) {
+        self.block_revision = self.block_revision.wrapping_add(1);
+    }
+
     /// The template plan has already verified the block state against the
     /// registry. Never replace an inventory or orphaned saved record here.
     pub(crate) fn install_template_record(

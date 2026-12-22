@@ -450,6 +450,12 @@ impl<S: Clone> Queue<S> {
         self.returning
     }
 
+    pub(in crate::play) fn in_fork(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step, Step::Branch(frame) if frame.forked))
+    }
+
     pub(crate) fn command(&mut self, input: Arc<str>, source: S) {
         self.steps.push(Step::Command(input, source));
     }

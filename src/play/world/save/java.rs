@@ -673,12 +673,16 @@ mod tests {
         crate::level::copy_world(&source, &staged)?;
         let (copy, copy_executor) = World::open(&staged, PlaySettings::default().rate)?;
         fs::rename(region, source.join("region"))?;
-        let (java, java_executor) =
-            World::open_java(MountedJava::primary(&source)?, &PlaySettings::default())?;
+        let settings = PlaySettings {
+            datapack_management: false,
+            ..PlaySettings::default()
+        };
+        let (java, java_executor) = World::open_java(MountedJava::primary(&source)?, &settings)?;
         assert!(copy.copied() && copy.staged_copy());
         assert!(java.copied() && java.in_place_java());
         let staged_commands = available(&copy, Some(4), true);
         let java_commands = available(&java, Some(4), true);
+        assert!(!java_commands.contains(Reload));
         for kind in [Summon, ForceLoad, Fill, FillBiome, Place, Clone] {
             assert!(java_commands.contains(kind));
             assert!(!staged_commands.contains(kind));
@@ -687,7 +691,6 @@ mod tests {
             SaveAll,
             Advancement,
             DataPack,
-            Reload,
             Data,
             Attribute,
             Ride,
@@ -702,6 +705,15 @@ mod tests {
             assert!(java_commands.contains(kind));
         }
         copy_executor.shutdown().unwrap();
+        java_executor.shutdown().unwrap();
+        drop(java);
+
+        let settings = PlaySettings {
+            datapack_management: true,
+            ..settings
+        };
+        let (java, java_executor) = World::open_java(MountedJava::primary(&source)?, &settings)?;
+        assert!(available(&java, Some(4), true).contains(Reload));
         java_executor.shutdown().unwrap();
         Ok(())
     }

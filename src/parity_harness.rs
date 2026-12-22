@@ -924,7 +924,7 @@ mod redstone {
 
 mod commands {
     use crate::commands::{
-        Command, CommandSet, DataPackCommand, PackPosition,
+        Command, CommandKind, CommandSet, DataPackCommand, PackPosition,
         execute::{Condition, Context, Heightmap, ItemsTarget, Run},
         item::{self, Modifier, Source},
     };
@@ -1069,8 +1069,10 @@ mod commands {
             ),
         ] {
             let input = format!("/datapack enable file/new {arguments}");
-            let Command::DataPack(DataPackCommand::Enable { name, position }) =
-                CommandSet::all().parse(&input, [0.; 3], &registry).unwrap()
+            let Command::DataPack(DataPackCommand::Enable { name, position }) = CommandSet::all()
+                .with(CommandKind::Reload)
+                .parse(&input, [0.; 3], &registry)
+                .unwrap()
             else {
                 panic!("expected datapack enable");
             };
@@ -1151,7 +1153,9 @@ mod commands {
         );
 
         assert!(matches!(
-            commands.parse("/reload", [0.; 3], &registry),
+            commands
+                .with(CommandKind::Reload)
+                .parse("/reload", [0.; 3], &registry),
             Ok(Command::Reload)
         ));
         // Change a valid resource and add a malformed pack to the same reload.

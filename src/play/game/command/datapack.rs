@@ -13,18 +13,25 @@ use std::io;
 pub(in crate::play) fn run(world: &World, command: DataPackCommand) -> Reply {
     use DataPackCommand::*;
     match command {
-        List | ListEnabled | ListAvailable => {
+        ListEnabled => {
+            let enabled = world.enabled_datapacks();
+            if enabled == ["vanilla"] {
+                vanilla_list()
+            } else {
+                Reply::plain(pack_list("Enabled", &enabled))
+            }
+        }
+        List | ListAvailable => {
             let packs = match world.pack_selection() {
                 Ok(packs) => packs,
                 Err(error) => return failure(error.to_string()),
             };
-            let enabled = pack_list("Enabled", &packs.enabled);
             let available = pack_list("Available", &packs.available);
-            match command {
-                List => Reply::plain(format!("{enabled}\n{available}")),
-                ListEnabled if packs.enabled == ["vanilla"] => vanilla_list(),
-                ListEnabled => Reply::plain(enabled),
-                _ => Reply::plain(available),
+            if matches!(command, List) {
+                let enabled = pack_list("Enabled", &packs.enabled);
+                Reply::plain(format!("{enabled}\n{available}"))
+            } else {
+                Reply::plain(available)
             }
         }
         Enable { name, position } => {
@@ -124,4 +131,99 @@ fn vanilla_list() -> Reply {
             Arg(Tag::Compound(link), "[vanilla (built-in)]".into()),
         ],
     )
+}
+
+pub(in crate::play) fn commands(
+    world: &World,
+    commands: crate::commands::CommandSet,
+) -> crate::commands::CommandSet {
+    use crate::commands::CommandKind::{DataPack, Reload};
+    if world.datapack_management && commands.contains(DataPack) {
+        commands.with(Reload)
+    } else {
+        commands
+    }
+}
+
+#[test]
+fn compatibility_registers_only_enabled_pack_listing() {
+    use crate::commands::{Command, CommandKind, CommandSet};
+
+    let commands = CommandSet::all();
+    let registry = crate::registry::terrain_registry(&[]);
+    for input in ["datapack list", "datapack list enabled"] {
+        assert_eq!(
+            commands.parse(input, [0.; 3], &registry),
+            Ok(Command::DataPack(DataPackCommand::ListEnabled))
+        );
+    }
+    for input in [
+        "datapack list available",
+        "datapack enable demo",
+        "datapack disable demo",
+        "datapack create demo",
+        "reload",
+        "execute run reload",
+        "execute run datapack enable demo",
+    ] {
+        assert!(
+            commands.parse(input, [0.; 3], &registry).is_err(),
+            "{input}"
+        );
+    }
+    let tree = commands.tree();
+    let has = |bytes: &[u8], node: &str| {
+        bytes
+            .windows(node.len() + 1)
+            .any(|part| part[0] as usize == node.len() && &part[1..] == node.as_bytes())
+    };
+    assert!(has(&tree, "datapack"));
+    assert!(has(&tree, "enabled"));
+    assert!(!has(&tree, "available"));
+    assert!(!has(
+        &CommandSet::only(&[CommandKind::DataPack]).tree(),
+        "reload"
+    ));
+    assert!(!has(
+        &commands.suggestions(1, "/datapack en", &registry),
+        "enable"
+    ));
+    let extension = commands.with(CommandKind::Reload);
+    assert_eq!(
+        extension.parse("reload", [0.; 3], &registry),
+        Ok(Command::Reload)
+    );
+    assert!(has(&extension.tree(), "available"));
+    assert!(has(
+        &extension.suggestions(1, "/datapack en", &registry),
+        "enable"
+    ));
+}
+
+#[test]
+fn console_pack_commands_require_opt_in_for_mutation() -> io::Result<()> {
+    use crate::play::{LocalServer, PlaySettings};
+    use crate::registry::{RegistrySnapshot, VANILLA_SNAPSHOT};
+    use std::sync::Arc;
+
+    let root = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?);
+    let settings = PlaySettings {
+        datapack_management: false,
+        ..PlaySettings::default()
+    };
+    let server = LocalServer::with_settings(root.path(), 0, registry, settings)?;
+    let list = server.world_command("datapack list")?;
+    assert_eq!(list, server.world_command("datapack list enabled")?);
+    assert!(list.contains("vanilla"));
+    for input in [
+        "datapack list available",
+        "datapack reload",
+        "datapack disable vanilla",
+        "reload",
+        "execute run reload",
+    ] {
+        assert!(server.world_command(input).is_err(), "{input}");
+    }
+    server.shutdown()
 }

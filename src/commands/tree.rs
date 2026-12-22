@@ -1096,6 +1096,10 @@ impl CommandSet {
                 "datapack" if nodes[index].parent == 0 => {
                     let list = add(&mut nodes, index, "list", EXEC, None);
                     add(&mut nodes, list, "enabled", EXEC, None);
+                    if !self.contains(CommandKind::Reload) {
+                        index += 1;
+                        continue;
+                    }
                     add(&mut nodes, list, "available", EXEC, None);
                     let enable = add(&mut nodes, index, "enable", 0, None);
                     let pack = add(&mut nodes, enable, "pack", EXEC | CUSTOM, Some(5));
@@ -2224,13 +2228,17 @@ mod tests {
 #[test]
 fn expanded_command_branches_keep_the_existing_default_roots() {
     let commands = CommandSet::default();
-    assert_eq!(
+    let root_count = |commands: CommandSet| {
         ROOTS
             .iter()
             .filter(|name| commands.root_kind(name).is_some())
-            .count(),
-        101
-    );
+            .count()
+    };
+    assert_eq!(root_count(commands), 100);
+    assert_eq!(commands.root_kind("reload"), None);
+    let management = commands.with(CommandKind::Reload);
+    assert_eq!(root_count(management), 101);
+    assert_eq!(management.root_kind("reload"), Some(CommandKind::Reload));
     let commands = CommandSet::only(&[
         CommandKind::Execute,
         CommandKind::SetBlock,

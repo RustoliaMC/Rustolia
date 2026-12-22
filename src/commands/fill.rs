@@ -21,6 +21,7 @@ pub struct Fill<P = [i32; 3]> {
     pub to: P,
     pub state: BlockState,
     pub mode: FillMode,
+    pub(crate) data: Option<Box<crate::nbt::Compound>>,
     filter: Option<Predicate>,
 }
 
@@ -137,6 +138,7 @@ impl Fill<BlockPosition> {
             to: self.to.resolve(origin)?,
             state: self.state,
             mode: self.mode,
+            data: self.data,
             filter: self.filter,
         })
     }
@@ -159,7 +161,7 @@ pub(super) fn parse(
 ) -> Result<Fill<BlockPosition>, CommandError> {
     let (from, tail) = BlockPosition::parse(args)?;
     let (to, tail) = BlockPosition::parse(tail)?;
-    let (state, tail) = split_state(tail).unwrap_or((tail, ""));
+    let (state, data, tail) = block::input(tail)?;
     let state = block::parse(state, registry)?;
     let (filter, mode) = if let Some(rest) = tail.strip_prefix("replace ") {
         let (filter, mode) = split_state(rest).unwrap_or((rest, ""));
@@ -181,6 +183,24 @@ pub(super) fn parse(
         to,
         state,
         mode,
+        data: data.map(Box::new),
         filter,
     })
+}
+
+#[test]
+fn fill_reads_block_entity_data_before_the_mode() {
+    let registry = crate::registry::terrain_registry(&["minecraft:chest"]);
+    let fill = parse(
+        r#"0 64 0 1 64 0 chest{CustomName:"Supply Chest"} strict"#,
+        &registry,
+    )
+    .unwrap()
+    .resolve([0.; 3])
+    .unwrap();
+    assert_eq!(fill.mode, FillMode::Strict);
+    assert_eq!(
+        fill.data.unwrap().get("CustomName"),
+        Some(&crate::nbt::Tag::String("Supply Chest".into()))
+    );
 }

@@ -793,9 +793,7 @@ fn dispatch(
         return Ok(false);
     }
     let command: Vec<_> = line.split_whitespace().collect();
-    if !matches!(command.as_slice(), ["datapack", "list", ..])
-        && host::live_command(server, &command, output)
-    {
+    if host::live_command(server, &command, output) {
         return Ok(false);
     }
     match command.as_slice() {

@@ -216,7 +216,6 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
         Attribute,
         Data,
         DataPack,
-        Reload,
         Function,
         Schedule,
         Return,
@@ -299,7 +298,7 @@ pub(in crate::play) fn available(world: &World, level: Option<u8>, regionbar: bo
             .without(Place)
             .without(Clone);
     }
-    commands
+    datapack::commands(world, commands)
 }
 
 pub(super) fn send_level(conn: &mut Socket, id: i32, level: u8) -> io::Result<()> {
@@ -507,6 +506,7 @@ impl Session<'_> {
                 commands.entity_tag_suggestions(id, input, prefix, &names)
             }
             None if commands.contains(CommandKind::DataPack)
+                && commands.contains(CommandKind::Reload)
                 && let Some((action, prefix)) = body
                     .strip_prefix("datapack ")
                     .and_then(|args| args.split_once(' '))
@@ -746,9 +746,7 @@ impl Session<'_> {
 }
 
 fn function_commands(world: &World, session: &Session<'_>) -> CommandSet {
-    for_mounts(available(world, Some(2), false), session.worlds)
-        .without(CommandKind::DataPack)
-        .without(CommandKind::Reload)
+    for_mounts(available(world, Some(2), false), session.worlds).without(CommandKind::Reload)
 }
 
 impl Player {
@@ -1077,10 +1075,11 @@ impl Player {
         let Some(world) = source.world(session) else {
             return session.command_reply(team::failure("Command dimension is not mounted"));
         };
-        let command = match execute::bind_actor(command, source, session) {
-            Ok(command) => command,
-            Err(reply) => return session.command_reply(reply),
-        };
+        let command =
+            match execute::bind_actor(command, source, (&*session).into(), Some(session.slot.id)) {
+                Ok(command) => command,
+                Err(reply) => return session.command_reply(reply),
+            };
         if !matches!(
             command,
             Command::Return(_) | Command::Function(_) | Command::Execute(_)
@@ -1152,51 +1151,26 @@ impl Player {
             Command::Execute(command) => {
                 use crate::commands::execute::Run;
                 match command.run {
-                    Run::Command { input, .. } => {
-                        let sources = match execute::sources(
-                            session,
-                            source.clone(),
+                    run_command @ (Run::Command { .. } | Run::Test) => {
+                        let input = match run_command {
+                            Run::Command { input, .. } => Some(input),
+                            _ => None,
+                        };
+                        match execute::redirect(
+                            (&*session).into(),
+                            source,
                             &command.contexts,
+                            input,
                             run,
-                            false,
+                            queue,
+                            |source| (source, commands),
                         ) {
-                            Ok(sources) => sources,
+                            Ok(None) => Ok(()),
+                            Ok(Some(reply)) => session.command_reply(reply),
                             Err(reply) => {
                                 run.result = None;
-                                return session.command_reply(reply);
-                            }
-                        };
-                        let forked = command.contexts.iter().any(execute::is_fork);
-                        let sources = sources
-                            .into_iter()
-                            .map(|source| (source, commands))
-                            .collect();
-                        queue.branches(input, sources, forked);
-                        Ok(())
-                    }
-                    Run::Test => {
-                        match execute::sources(
-                            session,
-                            source.clone(),
-                            &command.contexts,
-                            run,
-                            true,
-                        ) {
-                            Ok(sources) if !sources.is_empty() => {
-                                let mut reply = team::translated(
-                                    "commands.execute.conditional.pass_count",
-                                    "Test passed, count: %s",
-                                    [team::count(sources.len())],
-                                );
-                                reply.value = sources.len() as i32;
                                 session.command_reply(reply)
                             }
-                            Ok(_) => session.command_reply(team::argument_error(
-                                "commands.execute.conditional.fail",
-                                vec![],
-                                "Test failed".into(),
-                            )),
-                            Err(reply) => session.command_reply(reply),
                         }
                     }
                     Run::Teleport {
@@ -1204,27 +1178,11 @@ impl Player {
                         destination,
                     } => {
                         run.cost()?;
-                        use crate::commands::execute::{
-                            Destination, Position, Teleport, TeleportDestination,
-                        };
-                        let destination = match destination {
-                            Destination::Entity(name) => TeleportDestination::Entity(name),
-                            Destination::Position { values, relative } => {
-                                TeleportDestination::Position(
-                                    Position::World { values, relative },
-                                    None,
-                                    None,
-                                )
-                            }
-                        };
                         execute::teleport(
                             self,
                             session,
                             source,
-                            Teleport {
-                                target,
-                                destination,
-                            },
+                            execute::legacy_teleport(target, destination),
                         )
                     }
                     legacy => {
@@ -1246,9 +1204,6 @@ impl Player {
                                 ..command
                             },
                         ) {
-                            Ok(execute::Resolved::Redirect(..)) => {
-                                unreachable!("nested commands use the player source")
-                            }
                             Ok(execute::Resolved::Teleport(target, action)) => {
                                 self.target_command(session, &target, action)
                             }
@@ -1808,9 +1763,6 @@ pub(in crate::play) fn change_block(
     let Some(metadata) = registry.chunk_metadata(&state) else {
         return Err(io::Error::other("Unknown block state"));
     };
-    if metadata.has_block_entity && !world.supports_container(&state) {
-        return Err(io::Error::other("Block entity placement is unavailable"));
-    }
     if !world.dimension().build_range().contains(&pos[1])
         || [pos[0], pos[2]]
             .iter()
@@ -1818,23 +1770,30 @@ pub(in crate::play) fn change_block(
     {
         return Err(io::Error::other("That position is out of this world"));
     }
-    if mode == SetBlockMode::Strict {
-        let request =
+    let apply_batch = |state,
+                       data: Option<crate::nbt::Compound>,
+                       mode,
+                       destroy: Option<&crate::chunk::BlockState>|
+     -> io::Result<bool> {
+        let mut request =
             crate::commands::strict_fill(pos, state, registry).map_err(io::Error::other)?;
-        match world.fill(request) {
-            Ok(1) => {
-                if metadata.has_block_entity
-                    && let Some(data) = data
-                {
-                    world.block_data(pos, move |fields| {
-                        Ok(Selector::merge_compound(fields, &data))
-                    })?;
-                }
-            }
-            Ok(_) => return Err(io::Error::other("Could not set the block")),
-            Err(_) => {
-                return Err(io::Error::other("Could not set the block in strict mode"));
-            }
+        request.data = data.map(Box::new);
+        request.mode = mode;
+        let result = if let Some(old) = destroy {
+            world.destroy_and_set_block(request, old)
+        } else {
+            world.fill(request)
+        };
+        result
+            .map(|count| count != 0)
+            .map_err(|error| {
+                let reply = fill::feedback(Err(error), false);
+                reply.console().unwrap_err()
+            })
+    };
+    if mode == SetBlockMode::Strict {
+        if !apply_batch(state, data, crate::commands::FillMode::Strict, None)? {
+            return Err(io::Error::other("Could not set the block"));
         }
     } else {
         let key = crate::region::ChunkPos::new(pos[0] >> 4, pos[2] >> 4);
@@ -1858,6 +1817,42 @@ pub(in crate::play) fn change_block(
             .is_some_and(|meta| meta.is_air);
         if mode == SetBlockMode::Keep && !old_air {
             return Err(io::Error::other("Could not set the block"));
+        }
+        let needs_batch = |state: &crate::chunk::BlockState| {
+            registry
+                .chunk_metadata(state)
+                .is_some_and(|meta| meta.has_block_entity)
+                && !world.supports_container(state)
+        };
+        if needs_batch(&old)
+            || needs_batch(&state)
+            || (mode != SetBlockMode::Destroy && metadata.has_block_entity && data.is_some())
+        {
+            let destroy = (mode == SetBlockMode::Destroy && !old_air).then_some(&old);
+            let drops = destroy.map(|_| {
+                world
+                    .roll_block_loot(pos, None, false)
+                    .map(|(_, items)| items)
+                    .unwrap_or_default()
+            });
+            let fill_mode = if mode == SetBlockMode::Keep {
+                crate::commands::FillMode::Keep
+            } else {
+                crate::commands::FillMode::Replace
+            };
+            if !apply_batch(state, data, fill_mode, destroy)? {
+                return Err(io::Error::other("Could not set the block"));
+            }
+            if let Some(drops) = drops {
+                world.drop_stacks(
+                    view,
+                    None,
+                    crate::play::world::ground::Source::Block(pos),
+                    drops,
+                )?;
+            }
+            let [x, y, z] = pos;
+            return Ok(format!("Changed the block at {x}, {y}, {z}"));
         }
         let changed = match mode {
             SetBlockMode::Keep => {
@@ -2288,6 +2283,41 @@ fn live_commands_share_level_rules_across_execute_and_function_calls() -> io::Re
             dispatch_test_command(player, session, "scoreboard players add Sender visits 1")?;
             assert_eq!(visits(), 2);
             Ok(())
+        },
+    )
+}
+
+#[test]
+fn console_execute_as_delivers_give_to_the_selected_player() -> io::Result<()> {
+    with_command_players(
+        |_| Ok(()),
+        |server, _, _, alex, session| {
+            std::thread::scope(|scope| {
+                let worlds = &server.worlds;
+                let roster = &server.roster;
+                let time = &server.time;
+                let job = scope.spawn(move || {
+                    crate::play::LocalServer::execute_console_command(
+                        worlds,
+                        roster,
+                        time,
+                        "execute as Alex run give @s minecraft:stone 2",
+                    )
+                });
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while !job.is_finished() && std::time::Instant::now() < deadline {
+                    alex.poll_commands(session)?;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert!(job.join().unwrap()?.contains("Alex"));
+                assert!(
+                    alex.inventory
+                        .iter()
+                        .flatten()
+                        .any(|item| item.id == "minecraft:stone" && item.count == 2)
+                );
+                Ok(())
+            })
         },
     )
 }

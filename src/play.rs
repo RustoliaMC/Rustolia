@@ -279,6 +279,8 @@ pub struct PlaySettings {
     pub log_ender_pearl_rewrite_actions: bool,
     /// Mirrors the pinned DEBUG_DEV_COMMANDS or IS_RUNNING_IN_IDE registration gate.
     pub dev_commands: bool,
+    /// Enable Rustolia's runtime datapack management commands.
+    pub datapack_management: bool,
     pub default_mode: GameMode,
     pub difficulty: crate::properties::Difficulty,
     pub force_mode: bool,
@@ -569,6 +571,8 @@ impl Default for PlaySettings {
             blacklist_non_player_entities_from_entering_gateway_portals: false,
             log_ender_pearl_rewrite_actions: true,
             dev_commands: crate::commands::debug_commands(),
+            datapack_management: std::env::var("RUSTOLIA_DATAPACK_MANAGEMENT")
+                .is_ok_and(|value| value.eq_ignore_ascii_case("true")),
             default_mode: GameMode::Creative,
             difficulty: crate::properties::Difficulty::Easy,
             force_mode: false,
@@ -3075,7 +3079,10 @@ fn datapack_milestone_c_live_reload() -> io::Result<()> {
         ),
     ];
     write_pack(root, "milestone", None, &files)?;
-    let mut settings = PlaySettings::default();
+    let mut settings = PlaySettings {
+        datapack_management: true,
+        ..PlaySettings::default()
+    };
     assets::load(&mut settings, &registry, true)?;
     let server = LocalServer::with_settings(root, 0, registry.clone(), settings)?;
     let state = || server.storage_command("data get storage demo:state");

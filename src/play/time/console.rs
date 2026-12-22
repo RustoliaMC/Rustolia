@@ -3,7 +3,7 @@ use crate::commands::{Command, CommandKind, CommandSet};
 use crate::play::LocalServer;
 use crate::play::game::command::{
     advancement, data, datapack, execute, fill, forceload, functions, give_limit_error, mailbox,
-    message, sounds, spawnpoint::Change, targets,
+    message, sounds, spawnpoint::Change,
 };
 use crate::weather::Weather;
 use std::io;
@@ -136,12 +136,23 @@ impl LocalServer {
             .worlds
             .get(dimension)
             .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
+        let origin = source.pos.map(f64::floor);
         data::console(
             &self.worlds,
             &world.world,
             &self.roster,
-            source.pos.map(f64::floor),
+            origin.into(),
             request,
+            |selector| {
+                crate::play::game::command::targets::select(
+                    &self.worlds,
+                    &world.world,
+                    &self.roster,
+                    None,
+                    origin,
+                    selector,
+                )
+            },
         )
     }
 
@@ -275,10 +286,7 @@ pub(in crate::play) fn run_cart_commands(
     }
 }
 
-type CommandPosition = Option<(
-    crate::level::BuiltinDimension,
-    crate::command_args::coordinates::CoordinateSource,
-)>;
+type CommandPosition = Option<execute::Source>;
 
 impl ConsoleSource<'_> {
     fn run_function(
@@ -321,6 +329,7 @@ impl ConsoleSource<'_> {
                     match self.command_at(&input, run, redirected, queue) {
                         Ok(output) if !output.is_empty() && !run.is_nested() => feedback = output,
                         Ok(_) => {}
+                        Err(_) if queue.in_fork() => run.result = None,
                         Err(error) if run.is_nested() => {
                             run.result = None;
                             first_error.get_or_insert(error);
@@ -356,7 +365,6 @@ impl ConsoleSource<'_> {
             CommandKind::Loot,
             CommandKind::Attribute,
             CommandKind::DataPack,
-            CommandKind::Reload,
             CommandKind::Function,
             CommandKind::Say,
             CommandKind::SetBlock,
@@ -451,45 +459,29 @@ impl ConsoleSource<'_> {
                     Some(2),
                     false,
                 ))
-                .without(CommandKind::DataPack)
                 .without(CommandKind::Reload)
         } else {
-            commands
+            datapack::commands(self.world, commands)
         };
         // MinecraftServer.createCommandSourceStack resolves the selected
         // level and the lower corner of its default spawn, with zero angles.
-        let (dimension, world, origin, rotation) = if let Some((dimension, source)) = redirected {
-            let world = self
-                .worlds
-                .get(dimension)
-                .ok_or_else(|| io::Error::other("Command dimension is not mounted"))?;
-            let [pitch, yaw] = source.rotation;
-            (
-                dimension,
-                world.world.as_ref(),
-                source.position,
-                [yaw, pitch],
-            )
-        } else if let Some(cart) = &self.cart {
-            (
-                self.world.dimension(),
-                self.world.as_ref(),
-                cart.position,
-                cart.rotation,
-            )
-        } else {
-            let (dimension, source) = self.world.spawn_source();
-            let world = self
-                .worlds
-                .get(dimension)
-                .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
-            (
-                dimension,
-                world.world.as_ref(),
-                source.pos.map(f64::floor),
-                [0.; 2],
-            )
-        };
+        let source = redirected.clone().unwrap_or_else(|| {
+            if let Some(cart) = &self.cart {
+                execute::Source::console(self.world.dimension(), cart.position, cart.rotation)
+            } else {
+                let (dimension, spawn) = self.world.spawn_source();
+                execute::Source::console(dimension, spawn.pos.map(f64::floor), [0.; 2])
+            }
+        });
+        let dimension = source.level;
+        let world = self
+            .worlds
+            .get(dimension)
+            .ok_or_else(|| io::Error::other("Command dimension is not mounted"))?
+            .world
+            .as_ref();
+        let origin = source.pos;
+        let rotation = source.rotation;
         let commands = if world.dev_commands {
             commands
         } else {
@@ -502,27 +494,42 @@ impl ConsoleSource<'_> {
             .as_deref()
             .ok_or_else(|| io::Error::other("world has no registry"))?;
         let body = input.strip_prefix('/').unwrap_or(input);
-        let source = redirected.map_or_else(
-            || crate::command_args::coordinates::CoordinateSource::command(origin, rotation, 0.),
-            |(_, source)| source,
-        );
-        let command = match commands.parse_for_dispatch(input, source, registry) {
+        let environment = execute::Environment {
+            world: self.world,
+            worlds: Some(self.worlds),
+            roster: self.roster,
+            registry,
+            time: self.time,
+            view: None,
+        };
+        let coordinates = source.coordinates_in(environment);
+        let players = |raw: &str| source.select_in(environment, raw, true);
+        let command = match commands.parse_for_dispatch(input, coordinates, registry) {
             Ok(command) => command,
             Err(error) => {
-                if let Some(reply) = give_limit_error(error, registry, |target| {
-                    !targets::console(self.worlds, world, self.roster, origin, target, true)
-                        .is_empty()
-                }) {
+                if let Some(reply) =
+                    give_limit_error(error, registry, |target| !players(target).is_empty())
+                {
                     return reply.console();
                 }
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, error.plain()));
             }
         };
-        let send = |target: &str, action| {
-            mailbox::console_selected(self.worlds, world, self.roster, origin, target, action)
+        let command = match execute::bind_actor(command, &source, environment, None) {
+            Ok(command) => command,
+            Err(reply) => return reply.console(),
         };
-        let players =
-            |raw: &str| targets::console(self.worlds, world, self.roster, origin, raw, true);
+        let send = |target: &str, action| {
+            mailbox::console_selected(
+                self.worlds,
+                world,
+                self.roster,
+                &source,
+                environment,
+                target,
+                action,
+            )
+        };
         run.result = Some(1);
         if !matches!(
             command,
@@ -624,7 +631,8 @@ impl ConsoleSource<'_> {
                 self.worlds,
                 world,
                 self.roster,
-                origin,
+                &source,
+                environment,
                 *request,
             ),
             Command::View(request) => crate::play::game::command::mailbox::view::console(
@@ -700,7 +708,10 @@ impl ConsoleSource<'_> {
                 Ok(String::new())
             }
             Command::Say(text) => {
-                let name = self.cart.as_ref().map_or("Server", |cart| cart.name);
+                let label = source.label();
+                let name = label
+                    .as_deref()
+                    .unwrap_or_else(|| self.cart.as_ref().map_or("Server", |cart| cart.name));
                 let message = crate::nbt::Tag::String(format!("[{name}] {text}").into());
                 self.roster.announce_component(
                     crate::nbt::write_network(&message).map_err(io::Error::other)?,
@@ -732,14 +743,19 @@ impl ConsoleSource<'_> {
             ),
             Command::DataPack(request) => datapack::run(self.world, request).console(),
             Command::Reload => datapack::reload(self.world).console(),
-            Command::Data(request) => {
-                data::console(self.worlds, world, self.roster, origin, *request)
-            }
+            Command::Data(request) => data::console(
+                self.worlds,
+                world,
+                self.roster,
+                coordinates,
+                *request,
+                |selector| source.select_arg_in(environment, selector, false),
+            ),
             Command::Loot(request) => crate::play::game::command::item::loot::console(
                 self.worlds,
                 world,
                 self.roster,
-                source,
+                coordinates,
                 *request,
             ),
             Command::Item(request) => crate::play::game::command::item::console(
@@ -779,110 +795,83 @@ impl ConsoleSource<'_> {
             }
             Command::Execute(command) => {
                 use crate::commands::execute::Run;
-                for (index, _) in command.contexts.iter().enumerate() {
-                    run.cost()?;
-                    let terminal =
-                        matches!(command.run, Run::Test) && index + 1 == command.contexts.len();
-                    if !terminal && run.fork_limit() <= 1 {
-                        return Err(io::Error::other("Execute fork limit exceeded"));
+                let input = match command.run {
+                    Run::Command { input, .. } => Some(input),
+                    Run::Test => None,
+                    Run::Teleport {
+                        target,
+                        destination,
+                    } => {
+                        run.cost()?;
+                        return execute::console_teleport(
+                            environment,
+                            &source,
+                            execute::legacy_teleport(target, destination),
+                        );
                     }
-                }
-                let test = matches!(command.run, Run::Test);
-                let resolved = execute::resolve_rotated(world, self.roster, rotation, command);
-                if !test
-                    && resolved
-                        .as_ref()
-                        .is_ok_and(|result| !matches!(result, execute::Resolved::Redirect(..)))
-                {
-                    run.cost()?;
-                }
-                match resolved {
-                    Ok(execute::Resolved::Redirect(level, source, input)) => {
-                        queue.command(input.into(), Some((level, source)));
-                        Ok(String::new())
-                    }
-                    Ok(execute::Resolved::Teleport(target, action)) => send(&target, action),
-                    Ok(execute::Resolved::Clone(level, request)) => {
-                        let mounted = self
-                            .worlds
-                            .get(level)
-                            .ok_or_else(|| io::Error::other("clone dimension is not mounted"))?;
-                        fill::clone_blocks(&mounted.world, Some(self.worlds), *request).console()
-                    }
-                    Ok(execute::Resolved::Fill(level, request)) => {
-                        let mounted = self
-                            .worlds
-                            .get(level)
-                            .ok_or_else(|| io::Error::other("fill dimension is not mounted"))?;
-                        fill::run(&mounted.world, request).console()
-                    }
-                    Ok(execute::Resolved::Place(level, request)) => {
-                        let mounted = self
-                            .worlds
-                            .get(level)
-                            .ok_or_else(|| io::Error::other("place dimension is not mounted"))?;
-                        fill::place(&mounted.world, request).console()
-                    }
-                    Ok(execute::Resolved::FillBiome(level, request)) => {
-                        let mounted = self.worlds.get(level).ok_or_else(|| {
-                            io::Error::other("fillbiome dimension is not mounted")
-                        })?;
-                        fill::biome(&mounted.world, request).console()
-                    }
-                    Ok(execute::Resolved::ForceLoad(level, origin, request)) => {
-                        forceload::run(self.worlds, level, origin, request).console()
-                    }
-                    Ok(execute::Resolved::Spawn(level, change)) => {
-                        let mounted = self
-                            .worlds
-                            .get(level)
-                            .ok_or_else(|| io::Error::other("spawn dimension is not mounted"))?;
-                        change.console(self.time, &mounted.world, self.roster)
-                    }
+                    _ => return Err(io::Error::other("Invalid execute redirect")),
+                };
+                run.result = None;
+                match execute::redirect(
+                    environment,
+                    &source,
+                    &command.contexts,
+                    input,
+                    run,
+                    queue,
+                    Some,
+                ) {
+                    Ok(None) => Ok(String::new()),
+                    Ok(Some(reply)) => reply.console(),
                     Err(reply) => reply.console(),
                 }
             }
-            Command::TeleportTargets(request) => execute::console_teleport(
-                self.worlds,
-                world,
-                self.roster,
-                origin,
-                rotation,
-                request,
-            ),
-            Command::TeleportTo {
-                target: Some(target),
-                destination,
-            } => {
-                let Some(action) = self.roster.teleport_destination(&destination) else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "No entity was found",
-                    ));
-                };
-                send(&target, action)
+            Command::TeleportTargets(request) => {
+                execute::console_teleport(environment, &source, request)
             }
-            Command::TeleportTo { .. } | Command::Teleport(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "An entity is required to run this command here",
-            )),
+            Command::TeleportTo {
+                target,
+                destination,
+            } => execute::console_teleport(
+                environment,
+                &source,
+                crate::commands::execute::Teleport {
+                    target,
+                    destination: crate::commands::execute::TeleportDestination::Entity(destination),
+                },
+            ),
+            Command::Teleport(pos) => execute::console_teleport(
+                environment,
+                &source,
+                execute::legacy_teleport(
+                    None,
+                    crate::commands::execute::Destination::Position {
+                        values: pos,
+                        relative: [false; 3],
+                    },
+                ),
+            ),
             Command::Trigger { .. } => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "A player is required to run this command here",
             )),
-            Command::Clear { .. } if body == "clear" => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "A player is required to run this command here",
-            )),
+            Command::Clear { .. } if body == "clear" && source.actor.is_none() => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "A player is required to run this command here",
+                ))
+            }
             Command::Clear {
                 target,
                 item,
                 max_count,
             } => send(&target, mailbox::Action::Clear(item, max_count)),
-            Command::Effect { .. } if body == "effect clear" => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "An entity is required to run this command here",
-            )),
+            Command::Effect { .. } if body == "effect clear" && source.actor.is_none() => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "An entity is required to run this command here",
+                ))
+            }
             Command::Effect { target, action } => {
                 send(&target, mailbox::Action::Effect(action, None))
             }
@@ -896,19 +885,21 @@ impl ConsoleSource<'_> {
                 action,
                 unit,
             } => send(&target, mailbox::Action::Experience(action, unit)),
-            Command::SetWorldSpawn { pos, rotation } => {
-                Change::World(pos, rotation.resolve([0.; 2])).console(self.time, world, self.roster)
-            }
+            Command::SetWorldSpawn {
+                pos,
+                rotation: angle,
+            } => Change::World(pos, angle.resolve(rotation)).console(self.time, world, self.roster),
             Command::SpawnPoint {
                 target,
                 pos,
-                rotation,
-            } => Change::Personal(
-                target.as_deref().map(players),
-                pos,
-                rotation.resolve([0.; 2]),
-            )
-            .console(self.time, world, self.roster),
+                rotation: angle,
+            } => {
+                let targets = target.as_deref().map(players).or_else(|| {
+                    source.actor.as_ref().map(|_| players("@s"))
+                });
+                Change::Personal(targets, pos, angle.resolve(rotation))
+                    .console(self.time, world, self.roster)
+            }
             Command::RegionBar {
                 bar,
                 target,
@@ -1024,7 +1015,7 @@ impl ConsoleSource<'_> {
                 }
             }
             Command::Weather(target, duration) => {
-                local.set_weather(self.world, target, duration)?;
+                local.set_weather(world, target, duration)?;
                 Ok(match target {
                     Weather::Clear => "Set the weather to clear",
                     Weather::Rain => "Set the weather to rain",
@@ -1175,6 +1166,33 @@ mod dispatch_regressions {
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn console_execute_redirects_to_native_commands_with_context() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let server = LocalServer::start(
+            root.path(),
+            0,
+            Arc::new(RegistrySnapshot::load(VANILLA_SNAPSHOT)?),
+        )?;
+        let (_view, _) = server.world.watch(crate::play::CENTER)?;
+        let run = |input| server.world_command(input);
+        assert_eq!(run("execute run say Hello")?, "Hello");
+        run("summon pig 41 102 40 {NoAI:1b}")?;
+        run("summon pig 50 102 40 {NoAI:1b}")?;
+        assert!(
+            run("execute as @n[type=pig] run data get entity @s Health")?.contains("Pig")
+        );
+        assert!(run("execute as @e[type=pig] run give @s stone")?.is_empty());
+        assert_eq!(
+            run("execute positioned 40 102 40 run kill @e[type=minecraft:pig,distance=..3]")?,
+            "Killed Pig"
+        );
+        assert!(run("execute positioned 40 102 40 if entity @e[type=pig,distance=..3]").is_err());
+        assert!(run("execute if entity @e[type=pig]").is_ok());
+        assert!(run("execute as @s run say Unreachable")?.is_empty());
+        server.shutdown()
     }
 
     #[test]

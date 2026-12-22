@@ -90,16 +90,39 @@ pub(super) fn parse<'a>(
 }
 
 #[test]
-fn give_consumes_a_complete_selector_before_the_item() {
-    assert_eq!(
-        super::execute::target_prefix(r#"@e[type=player,name="Alex Example"] diamond 1"#, true),
-        Ok((r#"@e[type=player,name="Alex Example"]"#, "diamond 1"))
-    );
-    for selector in ["@a", "@p", "@r", "@s", "Alex"] {
-        let input = format!("{selector} diamond 1");
-        assert_eq!(
-            super::execute::target_prefix(&input, true),
-            Ok((selector, "diamond 1"))
+fn give_requires_a_player_selector_before_reading_the_item() {
+    let registry = crate::registry::heightmap_registry();
+    for target in [
+        "@e",
+        "@n",
+        "@e[type=!minecraft:pig]",
+        "@e[type=minecraft:pig]",
+    ] {
+        assert!(
+            matches!(
+                parse(&format!("{target} stone 1"), &registry),
+                Err(DispatchError::Syntax(CommandError(
+                    "Only players may be affected by this command"
+                )))
+            ),
+            "{target}"
+        );
+    }
+    for target in [
+        "@a",
+        "@p",
+        "@r",
+        "@s",
+        "Alex",
+        r#"@e[type=minecraft:player,name="Alex Example"]"#,
+    ] {
+        assert!(
+            matches!(
+                parse(&format!("{target} stone 1"), &registry),
+                Ok(Command::Give { target: selected, item: Some(item), count: 1 })
+                    if selected == target && item.id == "minecraft:stone"
+            ),
+            "{target}"
         );
     }
 }

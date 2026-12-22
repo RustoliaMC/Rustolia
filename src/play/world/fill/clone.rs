@@ -111,14 +111,9 @@ impl World {
                 }
             }
         }
-        let mut source_records = HashSet::new();
-        let mut target_records = HashSet::new();
-        for col in original.values() {
-            protected(&col.base, &mut source_records)?;
-        }
-        for col in columns.values() {
-            protected(&col.base, &mut target_records)?;
-        }
+        let source_records = Records::capture(&original)?;
+        let mut target_records = Records::capture(&columns)?;
+        let target_registry = target.registry.as_deref().ok_or(FillError::Unloaded)?;
         let mut batch = Batch {
             columns,
             edits: Vec::new(),
@@ -140,11 +135,9 @@ impl World {
                     if !request.matches(registry, id) {
                         continue;
                     }
-                    if !ordinary(registry, id) || source_records.contains(&pos) {
-                        return Err(FillError::Protected);
-                    }
                     let dest = shifted(pos, offset);
-                    selected.push((dest, state, id));
+                    let record = source_records.before.get(&pos);
+                    selected.push((dest, state, record));
                     // Canvas replaces the entire destination with barriers
                     // first. Its final writes count even identical states,
                     // other than barriers themselves.
@@ -154,7 +147,7 @@ impl World {
                     if moving {
                         pasted.insert(dest);
                         let meta = registry.block_metadata(id).ok_or(FillError::Protected)?;
-                        if meta.solid_render || meta.full_collision {
+                        if record.is_some() || meta.solid_render || meta.full_collision {
                             clear.push_back(pos)
                         } else {
                             clear.push_front(pos)
@@ -164,18 +157,30 @@ impl World {
             }
         }
         let air = BlockState::new("minecraft:air");
-        let air_id = registry.block_id(&air).ok_or(FillError::Protected)?;
         // Coalesce the temporary barriers and overlapping clears while
         // retaining the old source for every paste, even an in-place move.
         for pos in clear {
             if !pasted.contains(&pos) {
-                batch.copy_cell(registry, &target_records, pos, &air, air_id)?;
+                batch.edit_cell(
+                    target_registry,
+                    &mut target_records,
+                    pos,
+                    &air,
+                    EntityInput::Clone(None),
+                )?;
             }
         }
         let reverse_from = Some(batch.edits.len());
-        for (pos, state, id) in selected {
-            batch.copy_cell(registry, &target_records, pos, state, id)?;
+        for (pos, state, record) in selected {
+            batch.edit_cell(
+                target_registry,
+                &mut target_records,
+                pos,
+                state,
+                EntityInput::Clone(record),
+            )?;
         }
+        batch.finish_staging(target, target_registry, target_records)?;
         drop(original);
         ticks.sort_by_key(|tick| tick.order);
         target.commit_batch(
@@ -188,42 +193,5 @@ impl World {
             },
         )?;
         Ok(count)
-    }
-}
-
-impl Batch {
-    fn copy_cell(
-        &mut self,
-        registry: &RegistrySnapshot,
-        records: &HashSet<Pos>,
-        pos @ [x, y, z]: Pos,
-        state: &BlockState,
-        id: u32,
-    ) -> Result<(), FillError> {
-        let column = self
-            .columns
-            .get_mut(&chunk(pos))
-            .ok_or(FillError::Unloaded)?;
-        let before = column
-            .base
-            .block(x, y, z)
-            .and_then(|state| registry.block_id(state))
-            .ok_or(FillError::Unloaded)?;
-        if !ordinary(registry, before) || records.contains(&pos) {
-            return Err(FillError::Protected);
-        }
-        if id == before {
-            return Ok(());
-        }
-        let updated = Arc::make_mut(&mut column.after);
-        updated
-            .set_block(x, y, z, state.clone())
-            .map_err(io::Error::other)?;
-        self.edits.push(Edit {
-            pos,
-            before,
-            revision: updated.block_revision(),
-        });
-        Ok(())
     }
 }

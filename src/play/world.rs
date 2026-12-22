@@ -2225,6 +2225,7 @@ pub(super) struct World {
     pub map_settings: crate::config::MapSettings,
     pub portal_settings: crate::config::PortalSettings,
     pub dev_commands: bool,
+    pub(in crate::play) datapack_management: bool,
     pub carriers: Arc<super::game::Carriers>,
     pub map_colors: Option<Arc<crate::maps::colors::Colors>>,
     pub grindstones: Option<Arc<crate::grindstone::Grindstones>>,
@@ -3024,6 +3025,7 @@ impl World {
                 map_settings: Default::default(),
                 portal_settings: Default::default(),
                 dev_commands: settings.dev_commands,
+                datapack_management: settings.datapack_management,
                 grindstones: None,
                 smithing: None,
                 stonecutters: None,
@@ -3246,6 +3248,10 @@ impl World {
 
     pub(super) fn datapack_list(&self) -> String {
         self.datapacks.read().unwrap().summary.clone()
+    }
+
+    pub(super) fn enabled_datapacks(&self) -> Vec<String> {
+        self.datapacks.read().unwrap().selection.enabled.clone()
     }
 
     pub(super) fn pack_selection(&self) -> io::Result<PackSelection> {

@@ -3,8 +3,8 @@
 pub use super::fill::BlockPosition;
 pub use super::spawnpoint::Location;
 use super::{
-    Command, CommandError, CommandKind, CommandSet, DispatchError, UNKNOWN, block, coordinates,
-    data::Selector, give::target_name, spawnpoint, stopwatch_id, summon,
+    Command, CommandError, CommandSet, DispatchError, UNKNOWN, block, coordinates, data::Selector,
+    give::target_name, stopwatch_id, summon,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -550,34 +550,6 @@ pub(super) fn context_prefix(
     })
 }
 
-pub(crate) fn legacy_run(
-    commands: CommandSet,
-    input: &str,
-    registry: &super::RegistrySnapshot,
-) -> Result<Run, CommandError> {
-    let (root, tail) = input.split_once(' ').unwrap_or((input, ""));
-    Ok(match commands.root_kind(root) {
-        Some(CommandKind::Teleport) => legacy_teleport(tail)?,
-        Some(CommandKind::Clone) => {
-            Run::Clone(Box::new(super::CloneBlocks::parse(tail, registry)?))
-        }
-        Some(CommandKind::Fill) => Run::Fill(Box::new(super::fill::parse(tail, registry)?)),
-        Some(CommandKind::Place) => Run::Place(Box::new(super::place::parse(tail)?)),
-        Some(CommandKind::FillBiome) => {
-            Run::FillBiome(Box::new(super::fillbiome::parse(tail, registry)?))
-        }
-        Some(CommandKind::ForceLoad) => Run::ForceLoad(super::forceload::parse(tail)?),
-        Some(CommandKind::SpawnPoint) => {
-            let (target, position) = spawnpoint::personal(tail)?;
-            Run::SpawnPoint(target, position)
-        }
-        Some(CommandKind::SetWorldSpawn) => {
-            Run::SetWorldSpawn(Location::parse((!tail.is_empty()).then_some(tail))?)
-        }
-        _ => return Err(UNKNOWN),
-    })
-}
-
 fn legacy_teleport(args: &str) -> Result<Run, CommandError> {
     let (target, destination) = match args.split(' ').count() {
         1 | 3 => (None, args),
@@ -720,6 +692,7 @@ impl Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::CommandKind;
 
     #[test]
     fn parses_context_chain_and_general_command() {

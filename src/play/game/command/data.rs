@@ -185,14 +185,15 @@ pub(in crate::play) fn console(
     worlds: &Worlds,
     world: &World,
     roster: &Roster,
-    origin: [f64; 3],
+    coordinates: crate::command_args::coordinates::CoordinateSource,
     request: Request,
+    select: impl Fn(&Selector) -> Vec<targets::Target>,
 ) -> io::Result<String> {
     let context = Context {
         worlds,
         world,
-        coordinates: origin.into(),
-        select: &|selector| targets::select(worlds, world, roster, None, origin, selector),
+        coordinates,
+        select: &select,
     };
     match context.run(request)? {
         Answer::Direct(reply) => reply.console(),
