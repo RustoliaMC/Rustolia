@@ -169,6 +169,11 @@ pub(super) fn vehicles(callback: Dispatch) -> rustolia::play::VehicleEvents {
 
 pub(super) fn damage(callback: Dispatch) -> rustolia::play::BoatDamageEvents {
     Arc::new(move |event| {
+        if event.attacker <= 0 && !event.pre && event.blast.is_none() && event.hazard.is_none() {
+            // The direct-damage bridge requires a player sender. An
+            // ownerless projectile can still be vetoed by ProjectileHitEvent.
+            return Some(event.damage);
+        }
         let live = live_access()?;
         if event.chunk.pos() != event.pose.chunk()
             || !event.damage.is_finite()

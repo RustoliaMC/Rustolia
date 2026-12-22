@@ -161,9 +161,9 @@ impl Player {
         let Some(item) = self.inventory[self.selected].as_ref() else {
             return Ok(());
         };
-        let Some(modifier) = held_speed(&item.id).filter(|_| item.id.ends_with("_spear")) else {
+        if held_speed(&item.id).is_none() || !item.id.ends_with("_spear") {
             return Ok(());
-        };
+        }
         if !session
             .registry
             .id("minecraft:item", &item.id)
@@ -188,10 +188,7 @@ impl Player {
         };
         self.tick_attack(session)?;
         let tick = session.slot.tick();
-        let speed = self.command_value(
-            crate::attributes::Key::AttackSpeed,
-            self.life.effects.attack_speed().value(modifier),
-        );
+        let speed = self.attack_speed();
         let legacy = session
             .world
             .combat_settings()

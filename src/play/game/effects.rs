@@ -56,7 +56,7 @@ impl Player {
     }
 
     pub(super) fn max_health(&self) -> f32 {
-        self.attributes.max_health(20., &self.life.effects)
+        self.attribute_value(crate::attributes::Key::MaxHealth) as f32
     }
 
     // ServerPlayer.doTick forces CraftPlayer.updateScaledHealth on changes
@@ -378,6 +378,9 @@ impl Player {
                     continue;
                 }
             };
+            if !self.equipment_attribute_keys.is_empty() {
+                self.attribute_packet = None;
+            }
             if change == Kind::HealthBoost {
                 self.sync_max_health(session)?;
             }

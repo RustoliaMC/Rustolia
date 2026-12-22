@@ -188,7 +188,7 @@ fn indirect_deaths_resolve_live_hand_luck_source_and_credit_expiry() -> io::Resu
         victim.health = 1.;
         shot.hit = Some(Contact::Entity(victim.id));
         sim.state.lock().unwrap().insert(victim);
-        sim.finish_arrow(chunks, &live, ground, &mut shot, uuid)?;
+        sim.finish_arrow(chunks, &live, ground, &mut shot, uuid, |_, _, _| Ok(None))?;
 
         let mut wolf = sim.spawn(Kind::Wolf, [40., 64., 40.5], false)?;
         wolf.wolf.owner = Some(uuid);

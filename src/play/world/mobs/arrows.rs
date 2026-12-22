@@ -423,6 +423,7 @@ impl Simulation {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_arrow(
         &self,
         chunks: &mut Chunks,
@@ -430,6 +431,7 @@ impl Simulation {
         ground: &ground::Ground,
         shot: &mut Thrown,
         shooter: [u8; 16],
+        fixture: impl FnOnce(&mut Chunks, &Thrown, f32) -> io::Result<Option<bool>>,
     ) -> io::Result<Option<Waiting>> {
         let Some(contact) = shot.hit else {
             // An entity veto skips the hit callback, but not inertia/gravity.
@@ -470,6 +472,10 @@ impl Simulation {
             let damage = hit.damage as i32;
             let extra = self.sound_seed.lock().unwrap().next_bounded(damage / 2 + 2);
             hit.damage = damage.saturating_add(extra) as f32;
+        }
+        if let Some(accepted) = fixture(chunks, shot, hit.damage)? {
+            self.resolve_arrow(shot, accepted);
+            return Ok(None);
         }
         let cause = if hit.ammo.id == "minecraft:trident" {
             "minecraft:trident"

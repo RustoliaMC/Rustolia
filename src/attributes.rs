@@ -6,7 +6,7 @@ mod saved;
 use crate::effects::{ActiveEffects, Kind};
 use crate::protocol::{invalid, put_string, put_varint};
 use crate::registry::RegistrySnapshot;
-use std::{io, sync::Arc};
+use std::{borrow::Cow, io, sync::Arc};
 
 pub(crate) const REGISTRY: &str = "minecraft:attribute";
 pub(crate) const OPERATIONS: [&str; 3] =
@@ -155,7 +155,7 @@ pub(crate) struct Attributes(
 
 pub(crate) struct Native {
     pub base: f64,
-    transient: Vec<(&'static str, f64, u8)>,
+    transient: Vec<(Cow<'static, str>, f64, u8)>,
 }
 
 impl Native {
@@ -166,6 +166,11 @@ impl Native {
         }
     }
     pub fn add(&mut self, id: &'static str, amount: f64, op: u8) {
+        self.transient.push((Cow::Borrowed(id), amount, op));
+    }
+
+    pub(crate) fn add_equipment(&mut self, id: Cow<'static, str>, amount: f64, op: u8) {
+        self.transient.retain(|(name, _, _)| *name != id);
         self.transient.push((id, amount, op));
     }
     pub fn effect(&mut self, key: Key, effects: &ActiveEffects) {
@@ -313,7 +318,7 @@ impl Attributes {
                 native
                     .transient
                     .iter()
-                    .map(|&(id, n, op)| -> (&'a str, f64, u8) { (id, n, op) })
+                    .map(|(id, n, op)| (id.as_ref(), *n, *op))
                     .filter(move |(id, _, _)| {
                         !permanent.iter().any(|m| m.id == *id)
                             && !enchanted.is_some_and(|mods| {
@@ -404,8 +409,12 @@ impl Attributes {
         registry: &RegistrySnapshot,
         mut native: impl FnMut(Key) -> Native,
         max_health: f32,
+        equipment_keys: &[Key],
     ) -> io::Result<Option<Vec<u8>>> {
-        self.write_packet(id, registry, self.keys(), &mut native, Some(max_health))
+        let keys = self
+            .keys()
+            .chain(equipment_keys.iter().copied().filter(|&key| !self.has(key)));
+        self.write_packet(id, registry, keys, &mut native, Some(max_health))
     }
 
     pub(crate) fn player_snapshot(

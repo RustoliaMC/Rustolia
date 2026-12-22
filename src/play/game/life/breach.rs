@@ -14,8 +14,7 @@ impl Player {
         if kill {
             return Ok(Mitigation::default());
         }
-        let mut stats = self.equipment_attribute_stats(session)?;
-        self.attributes.apply_armor(&mut stats, 0.);
+        let stats = self.resolve_armor_attributes(self.equipment_attribute_stats(session)?);
         Ok(Mitigation {
             breach,
             block_fraction,

@@ -626,14 +626,16 @@ impl Player {
             }
             self.tick_item_cooldowns(session, cooldown_ticks)?;
         }
-        if session.armor.is_some() || !self.attributes.empty() {
-            let mut stats = session
-                .armor
-                .map(|armor| armor.stats(&self.inventory, session.registry))
-                .transpose()?
-                .unwrap_or_default();
-            self.attributes.apply_armor(&mut stats, 0.);
-            self.attributes.apply_resistance(&mut stats);
+        if session.armor.is_some()
+            || !self.attributes.empty()
+            || !self.equipment_attribute_keys.is_empty()
+            || self
+                .equipped_stacks()
+                .iter()
+                .flatten()
+                .any(|item| crate::armor::overrides_attributes(item))
+        {
+            let stats = self.resolve_armor_attributes(self.equipment_attribute_stats(session)?);
             if self.life.armor != stats {
                 self.attribute_packet = None;
             }
@@ -646,6 +648,15 @@ impl Player {
             )?;
         }
         self.refresh_enchantments(session)?;
+        if self
+            .equipment_attribute_keys
+            .contains(&crate::attributes::Key::MaxHealth)
+            || self.equipment_affected(crate::attributes::Key::MaxHealth)
+        {
+            self.life.state.health = self.life.state.health.min(self.max_health());
+            self.sync_max_health(session)?;
+        }
+        self.cap_equipped_absorption();
         let effects = self.passives();
         if self.life.passives != effects {
             self.attribute_packet = None;
@@ -783,7 +794,7 @@ impl Player {
             return None;
         }
         let portion = dy / incoming;
-        let drag = f64::from(self.attributes.friction(Key::Drag, 0.98));
+        let drag = f64::from(self.equipped_friction(Key::Drag, 0.98));
         let bounce = restitution.max(self.command_value(Key::Bounce, 0.));
         Some((portion * gravity - incoming) * (1. + portion * (drag - 1.)) * bounce)
     }

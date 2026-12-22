@@ -354,7 +354,7 @@ impl Stance {
 
 impl Player {
     pub(super) fn geometry(&self) -> PlayerGeometry {
-        self.motion.stance.scaled(self.attributes.scale())
+        self.motion.stance.scaled(self.scale())
     }
 }
 
@@ -539,7 +539,7 @@ impl Player {
             return Ok(());
         }
         let pos = self.pose.pos;
-        let scale = self.attributes.scale();
+        let scale = self.scale();
         let obstacles = if self.abilities.mode == GameMode::Spectator {
             Vec::new()
         } else {

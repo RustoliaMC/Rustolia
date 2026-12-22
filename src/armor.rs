@@ -5,12 +5,17 @@ mod read;
 pub(crate) mod tags;
 pub(crate) mod wear;
 
+use crate::attributes::{Attributes, Key, Native};
 use crate::effects::{ActiveEffects, Kind};
+use crate::item_components_crafting::{
+    component::ItemAttributeModifiers, equipment::EquipmentSlot,
+};
 use crate::menu::{self, Inventory};
+use crate::player_data::Item;
 use crate::protocol::{invalid, put_string, put_varint};
 use crate::random::{RandomSource, XoroshiroRandomSource};
 use crate::registry::RegistrySnapshot;
-use std::io;
+use std::{borrow::Cow, io};
 
 pub const VANILLA_ARMOR: &str = "target/registry/armor.json";
 pub const ENTITY_EVENT: u32 = 34;
@@ -23,6 +28,82 @@ pub(crate) const MODIFIER_IDS: [&str; 4] = [
     "minecraft:armor.helmet",
 ];
 
+pub(crate) const EQUIPMENT_SLOTS: [EquipmentSlot; 8] = [
+    EquipmentSlot::Mainhand,
+    EquipmentSlot::Offhand,
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+    EquipmentSlot::Body,
+    EquipmentSlot::Saddle,
+];
+
+pub(crate) fn equipment_stacks<'a>(
+    inventory: &'a Inventory,
+    selected: usize,
+    hidden: &'a [Option<Item>; 2],
+) -> [Option<&'a Item>; 8] {
+    [
+        inventory[selected].as_ref(),
+        inventory[40].as_ref(),
+        inventory[36].as_ref(),
+        inventory[37].as_ref(),
+        inventory[38].as_ref(),
+        inventory[39].as_ref(),
+        hidden[0].as_ref(),
+        hidden[1].as_ref(),
+    ]
+}
+
+pub(crate) fn overrides_attributes(stack: &Item) -> bool {
+    stack
+        .components()
+        .get("minecraft:attribute_modifiers")
+        .is_some()
+        || stack
+            .components()
+            .get("!minecraft:attribute_modifiers")
+            .is_some()
+}
+
+pub(crate) fn direct_attributes(stack: &Item) -> ItemAttributeModifiers {
+    let Some(patch) = stack.components().get("minecraft:attribute_modifiers") else {
+        return ItemAttributeModifiers::default();
+    };
+    let durability = match stack.components().get(Item::MAX_DAMAGE) {
+        Some(crate::nbt::Tag::Int(value)) => *value as u32,
+        _ if stack.components().get("!minecraft:max_damage").is_some() => 0,
+        _ => crate::item_behaviors_inventory::Items::by_name(&stack.id)
+            .map_or(0, |item| u32::from(item.max_damage)),
+    };
+    if durability != 0 && stack.damage() >= durability && !stack.unbreakable() {
+        return ItemAttributeModifiers::default();
+    }
+    serde_json::from_value(crate::paper_components_moonrise::adventure::tag_as_json(
+        patch,
+    ))
+    .unwrap_or_default()
+}
+
+pub(crate) fn apply_direct_attributes(
+    native: &mut Native,
+    key: Key,
+    modifiers: &ItemAttributeModifiers,
+    slot: EquipmentSlot,
+) {
+    for modifier in modifiers
+        .for_slot(slot)
+        .filter(|entry| entry.attribute.as_str() == key.id())
+    {
+        native.add_equipment(
+            Cow::Owned(modifier.id.as_str().to_owned()),
+            modifier.amount,
+            modifier.operation as u8,
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ArmorStats {
     pub armor: i32,
@@ -34,6 +115,20 @@ pub struct ArmorStats {
 }
 
 impl ArmorStats {
+    pub(crate) fn add_native_slot(self, native: &mut Native, key: Key, slot: usize) {
+        let index = match key {
+            Key::Armor => 0,
+            Key::Toughness => 1,
+            Key::Resistance => 2,
+            _ => return,
+        };
+        if let Some(values) = self.modifiers[slot]
+            && (index != 2 || values[index] != 0.)
+        {
+            native.add_equipment(Cow::Borrowed(MODIFIER_IDS[slot]), values[index], 0);
+        }
+    }
+
     /// CombatRules.getDamageAfterAbsorb without enchantments.
     pub fn absorb(self, damage: f32) -> f32 {
         let armor = self.armor.clamp(0, 30) as f32;
@@ -328,7 +423,6 @@ impl Armor {
     ) -> io::Result<([Option<Piece>; 4], ArmorStats)> {
         let mut stats = ArmorStats::default();
         let mut pieces = [None; 4];
-        let mut sums = [0f64; 3];
         for i in 0..4 {
             let Some(item) = &inventory[36 + i] else {
                 continue;
@@ -341,36 +435,51 @@ impl Armor {
                 .ok_or_else(|| invalid("missing equipment metadata"))?;
             if !menu::supported_with_registry(item, registry)
                 || !meta.enabled
-                || item.count != 1
-                || !matches!(meta.equipment_slot, Some(2..=5))
                 || item.damage() > meta.max_damage
+                || if overrides_attributes(item) {
+                    item.count > meta.max_stack_size
+                } else {
+                    item.count != 1 || !matches!(meta.equipment_slot, Some(2..=5))
+                }
             {
                 return Err(invalid("invalid or unsupported equipped item"));
             }
-            let mut piece = self
-                .pieces
-                .get(id as usize)
-                .copied()
-                .flatten()
-                .ok_or_else(|| invalid("missing armor rule"))?;
-            if piece.slot != i {
-                return Err(invalid("wrong armor slot"));
-            }
+            let piece = self.pieces.get(id as usize).copied().flatten();
+            let Some(mut piece) = piece.filter(|piece| piece.slot == i) else {
+                if overrides_attributes(item) {
+                    continue;
+                }
+                return Err(invalid(if piece.is_some() {
+                    "wrong armor slot"
+                } else {
+                    "missing armor rule"
+                }));
+            };
             piece.durability = meta.max_damage;
             piece.wear &= !item.unbreakable();
-            if let Some(mods) = piece.modifiers
+            if !overrides_attributes(item)
                 && (piece.durability == 0 || item.unbreakable() || item.damage() < piece.durability)
             {
-                for (sum, n) in sums.iter_mut().zip(mods) {
-                    *sum += n;
-                }
-                stats.modifiers[i] = Some(mods);
+                stats.modifiers[i] = piece.modifiers;
             }
             pieces[i] = Some(piece);
         }
-        stats.armor = sums[0].clamp(0., 30.).floor() as i32;
-        stats.toughness = sums[1].clamp(0., 20.) as f32;
-        stats.knockback_resistance = sums[2].clamp(-2., 1.) as f32;
+        let direct: [_; 4] =
+            std::array::from_fn(|i| inventory[36 + i].as_ref().map(direct_attributes));
+        let [armor, toughness, resistance] =
+            [Key::Armor, Key::Toughness, Key::Resistance].map(|key| {
+                let mut native = Native::new(0.);
+                for (i, slot) in EQUIPMENT_SLOTS[2..6].iter().copied().enumerate() {
+                    stats.add_native_slot(&mut native, key, i);
+                    if let Some(modifiers) = &direct[i] {
+                        apply_direct_attributes(&mut native, key, modifiers, slot);
+                    }
+                }
+                Attributes::default().value(key, &native)
+            });
+        stats.armor = armor as i32;
+        stats.toughness = toughness as f32;
+        stats.knockback_resistance = resistance as f32;
         Ok((pieces, stats))
     }
 

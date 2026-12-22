@@ -100,6 +100,17 @@ impl Simulation {
                             health: stand.health,
                         }
                     })
+                })
+                .or_else(|| {
+                    self.projectile_crystals(chunks, &event.owner, shot.pose.chunk())
+                        .into_iter()
+                        .find(|crystal| crystal.id == id)
+                        .map(|crystal| HitMob {
+                            uuid: crystal.uuid,
+                            kind: "minecraft:end_crystal",
+                            pose: crystal.pose,
+                            health: 0.,
+                        })
                 }),
             _ => None,
         };

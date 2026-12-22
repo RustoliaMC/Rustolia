@@ -331,6 +331,17 @@ impl Player {
         x * x + z * z < (f64::from(speed.max(0.) as f32) * 2.5).powi(2)
     }
 
+    pub(super) fn attack_speed(&self) -> f64 {
+        let modifier = self.inventory[self.selected]
+            .as_ref()
+            .and_then(|item| held_speed(&item.id))
+            .unwrap_or(0.);
+        self.command_value(
+            crate::attributes::Key::AttackSpeed,
+            self.life.effects.attack_speed().value(modifier),
+        )
+    }
+
     // Player.tick resets on a different item type, not on a durability
     // change or a switch between two stacks of the same item.
     pub(super) fn tick_attack(&mut self, session: &mut Session<'_>) -> io::Result<()> {
@@ -407,23 +418,10 @@ impl Player {
         } else {
             0
         };
-        let (damage, modifier, wear) = properties(id);
+        let (damage, _, wear) = properties(id);
         let elapsed = self.attack.elapsed(tick);
         let legacy = combat.restore_old_attack_delay_mechanics;
-        // An offhand Riptide trident is the weapon for the entire spin.
-        // Attack speed is still the player's main-hand attribute.
-        let modifier = if slot != self.selected {
-            self.inventory[self.selected]
-                .as_ref()
-                .and_then(|v| held_speed(&v.id))
-                .unwrap_or(0.)
-        } else {
-            modifier
-        };
-        let speed = self.command_value(
-            crate::attributes::Key::AttackSpeed,
-            self.life.effects.attack_speed().value(modifier),
-        );
+        let speed = self.attack_speed();
         let charge = if stab {
             1.
         } else {
@@ -471,9 +469,11 @@ impl Player {
         let magic = charge * (sharp_bonus + species_bonus + impaling);
         let mut base = if spin_slot.is_some() {
             scaled_damage(8., 0., charge)
-        } else if self.attributes.has(crate::attributes::Key::AttackDamage) {
+        } else if self.attributes.has(crate::attributes::Key::AttackDamage)
+            || self.equipment_affected(crate::attributes::Key::AttackDamage)
+        {
             scaled_damage(
-                self.command_value(crate::attributes::Key::AttackDamage, 1.) as f32,
+                self.attribute_value(crate::attributes::Key::AttackDamage) as f32,
                 0.,
                 charge,
             )

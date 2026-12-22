@@ -109,12 +109,11 @@ impl Player {
         }
         // A disconnect on the death screen is not a respawn request.
         // Retain the death location and health through the next login.
-        let mut state = data.vitals()?;
+        let state = data.vitals()?;
         let exposure = data.exposure()?;
         let mut effects = data.profile_effects()?;
         let attributes = data.attributes()?;
         attributes.cap_absorption(&mut effects);
-        state.health = state.health.min(attributes.max_health(20., &effects));
         let mut experience = data.experience()?;
         let mut seed = [0; 8];
         getrandom::fill(&mut seed).map_err(io::Error::other)?;
@@ -177,6 +176,8 @@ impl Player {
             ender: containers::EnderChest::load(&data, &settings.purpur_containers)?,
             ..Self::default()
         };
+        player.life.state.health = player.life.state.health.min(player.max_health());
+        player.cap_equipped_absorption();
         player.attack.smash_particles = data.smash_particles();
         player.attack.impulse.load(&data)?;
         if data.fall_flying() {

@@ -20,6 +20,119 @@ impl Broken {
 }
 
 impl Simulation {
+    pub(in crate::play::world::mobs) fn projectile_crystals(
+        &self,
+        chunks: &Chunks,
+        live: &TickWorld,
+        center: ChunkPos,
+    ) -> Vec<Crystal> {
+        self.local_crystals(chunks)
+            .into_iter()
+            .filter(|c| {
+                let key = c.pose.chunk();
+                visible(center, key)
+                    && live.owns(key)
+                    && chunks.get(&key).is_some_and(|cell| {
+                        self.gameplay_editable(cell) && cell.writing.strong_count() == 0
+                    })
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::play::world::mobs) fn hit_projectile_fixture(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        shot: &Thrown,
+        shooter: [u8; 16],
+        damage: f32,
+        vehicle: Option<&Boat>,
+        crystal: Option<Crystal>,
+        pending: &mut Vec<([f64; 3], BlastSource<'static>)>,
+    ) -> io::Result<Option<bool>> {
+        let attacker = if self.players.shot_player(shot.owner, live) == Some(shooter) {
+            shot.owner
+        } else {
+            -1
+        };
+        if let Some(vehicle) = vehicle {
+            let burning = matches!(shot.kind, crate::thrown::Kind::Arrow(a) if a.fire > 0);
+            if burning
+                && vehicle.kind == Boat::TNT_CART
+                && self.shot_cart(
+                    chunks,
+                    live,
+                    vehicle.clone(),
+                    shooter,
+                    shot.pose.motion,
+                    pending,
+                )?
+            {
+                return Ok(Some(true));
+            }
+            let live_vehicle = self
+                .boats
+                .lock()
+                .unwrap()
+                .get(&vehicle.pose.chunk())
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .find(|boat| boat.id == vehicle.id && boat.uuid == vehicle.uuid)
+                })
+                .cloned();
+            let Some(vehicle) = live_vehicle else {
+                return Ok(Some(false));
+            };
+            return self
+                .hit_projectile_vehicle(chunks, live, ground, vehicle, damage, attacker, shooter)
+                .map(Some);
+        }
+        let Some(c) = crystal else {
+            return Ok(None);
+        };
+        if c.invulnerable
+            || self.crystal_hit_events.as_ref().is_some_and(|event| {
+                self.owner.upgrade().is_none_or(|owner| {
+                    !event(crate::play::CrystalHitEvent {
+                        entity: c.id,
+                        uuid: c.uuid,
+                        attacker,
+                        center: c.pose.pos,
+                        dimension: self.dimension,
+                        showing_base: c.showing_base,
+                        damage,
+                        owner,
+                    })
+                })
+            })
+        {
+            return Ok(Some(false));
+        }
+        let Some((radius, fire)) =
+            self.prime_crystal(chunks, c, (attacker > 0).then_some((attacker, damage)))
+        else {
+            return Ok(Some(false));
+        };
+        if !self.remove_crystal(c.id) {
+            return Ok(Some(false));
+        }
+        pending.push((
+            c.pose.pos,
+            BlastSource::Crystal {
+                entity: c.id,
+                uuid: c.uuid,
+                showing_base: c.showing_base,
+                attacker,
+                radius,
+                fire,
+            },
+        ));
+        Ok(Some(true))
+    }
+
     fn decorations_near(&self, center: ChunkPos, range: u32) -> Vec<Attached> {
         let near =
             |key: ChunkPos| center.x.abs_diff(key.x) <= range && center.z.abs_diff(key.z) <= range;

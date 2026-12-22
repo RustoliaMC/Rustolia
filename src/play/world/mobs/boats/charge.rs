@@ -285,7 +285,7 @@ impl Boat {
 }
 
 impl Simulation {
-    pub(in crate::play::world::mobs) fn charge_targets(
+    pub(in crate::play::world::mobs) fn projectile_vehicles(
         &self,
         chunks: &Chunks,
         live: &TickWorld,
@@ -304,7 +304,6 @@ impl Simulation {
             })
             .filter_map(|key| groups.get(&key))
             .flatten()
-            .filter(|b| b.charge.is_some())
             .cloned()
             .collect()
     }
@@ -357,7 +356,7 @@ impl Simulation {
                 groups.remove(&key);
             }
         }
-        Ok(true)
+        Ok(!keep)
     }
 }
 

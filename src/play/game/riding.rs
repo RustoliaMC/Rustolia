@@ -478,7 +478,7 @@ impl Player {
 
     fn sit(&mut self) {
         let Some(ride) = &self.ride else { return };
-        let offset = 0.6 * f64::from(self.attributes.scale());
+        let offset = 0.6 * f64::from(self.scale());
         match &ride.vehicle {
             Vehicle::Cushion => {
                 self.pose.pos = ride.pose.pos;
@@ -584,12 +584,9 @@ impl Player {
                 let [x, y, z] = ride.pose.pos;
                 ([x, y + 0.25, z], crate::play::roster::Stance::Standing)
             }
-            Vehicle::Boat(boat) => dismount::boat(
-                session,
-                boat,
-                self.pose.rotation[0],
-                self.attributes.scale(),
-            )?,
+            Vehicle::Boat(boat) => {
+                dismount::boat(session, boat, self.pose.rotation[0], self.scale())?
+            }
             Vehicle::Animal(Kind::HappyGhast) => {
                 let [x, y, z] = ride.pose.pos;
                 (
@@ -603,7 +600,7 @@ impl Player {
                 ride.pose,
                 self.pose.rotation[0],
                 ride.animal_size,
-                self.attributes.scale(),
+                self.scale(),
             )?,
         };
         self.motion.shift = false;

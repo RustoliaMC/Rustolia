@@ -8,7 +8,7 @@ use crate::random::RandomSource;
 pub(super) struct Batch {
     roars: Vec<Strike>,
     ore_steps: Vec<(i32, crate::play::HitMob)>,
-    collisions: Vec<(
+    terrain_contacts: Vec<(
         i32,
         crate::play::HitMob,
         crate::registry::CollisionBox,
@@ -67,7 +67,7 @@ impl Batch {
         }
         let collided = std::mem::take(&mut r.collided);
         if sim.clock.rules().mob_griefing && travels(collided, mob.pose.motion) {
-            self.collisions
+            self.terrain_contacts
                 .push((mob.id, actor(mob), mob.body(mob.pose.pos), collided));
         }
     }
@@ -197,15 +197,14 @@ impl Batch {
         {
             sim.trident_contacts(chunks, live, ground, power)?;
         }
-        for (id, source, body, collided) in self.collisions {
+        for (id, source, body, collided) in self.terrain_contacts {
             let pos = source.pose.chunk();
             if !live.owns(pos) || !sim.clock.rules().mob_griefing {
                 continue;
             }
             let uuid = source.uuid;
-            let crops = sim.trample_crops(chunks, ground, flow, (id, &source), body)?;
-            let leaves = farming::ravager_leaves(sim, chunks, ground, flow, id, source, body)?;
-            if collided && !leaves && !crops {
+            sim.trample_crops(chunks, ground, flow, (id, &source), body)?;
+            if collided && !farming::ravager_leaves(sim, chunks, ground, flow, id, source, body)? {
                 let mut state = sim.state.lock().unwrap();
                 if let Some(group) = state.by_chunk.get_mut(&pos)
                     && let Some(i) = group.iter().position(|m| {
@@ -507,6 +506,9 @@ impl Simulation {
                 let Some(hit) = farming::pointed::impact(self, chunks, shot) else {
                     continue;
                 };
+                if !self.trident_may_shatter(chunks, shot, flight.shooter, hit.pos) {
+                    continue;
+                }
                 let source = if self.entity_change_block_events.is_some() {
                     let contact = crate::thrown::Hit::Block(hit.pos, hit.face as usize);
                     self.projectile_snapshot(chunks, shot, flight.shooter, contact)
@@ -529,4 +531,152 @@ fn ravager_crops_include_mature_plants_and_exclude_soil() {
     assert!(!Simulation::ravager_crop(&BlockState::new(
         "minecraft:farmland"
     )));
+}
+
+#[test]
+fn ravager_crop_contact_leaves_hedges_intact_and_collision_still_jumps() -> io::Result<()> {
+    thrown::projectile_region(|sim, chunks, live, ground| {
+        let mut ravager = sim.spawn(Kind::Ravager, [39.9, 70., 40.5], false)?;
+        ravager.pose.grounded = true;
+        ravager.pose.motion = [0., 0., 0.1];
+        let key = ravager.pose.chunk();
+        let body = ravager.body(ravager.pose.pos);
+        let hedge_x = (body.max[0] + 0.2).floor() as i32;
+        assert!(f64::from(hedge_x) > body.max[0]);
+        let leaf = BlockState::new("minecraft:oak_leaves")
+            .with_property("distance", "7")
+            .with_property("persistent", "true")
+            .with_property("waterlogged", "false");
+        let crop = BlockState::new("minecraft:wheat").with_property("age", "7");
+        let crop_at = [40, 70, 40];
+        let hedge_at = [hedge_x, 71, 40];
+        let set = |chunks: &Chunks, [x, y, z]: [i32; 3], block: BlockState| -> io::Result<()> {
+            let mut chunk = chunks[&key].chunk.write().unwrap();
+            Arc::make_mut(&mut chunk)
+                .set_block(x, y, z, block)
+                .map_err(io::Error::other)?;
+            Ok(())
+        };
+        let name = |chunks: &Chunks, [x, y, z]: [i32; 3]| {
+            chunks[&key]
+                .chunk
+                .read()
+                .unwrap()
+                .block(x, y, z)
+                .unwrap()
+                .name()
+                .to_string_lossy()
+        };
+        set(chunks, crop_at, crop.clone())?;
+        set(chunks, hedge_at, leaf.clone())?;
+        let mut batch = Batch::default();
+        batch.tick(sim, &mut ravager);
+        sim.state.lock().unwrap().insert(ravager.clone());
+        batch.publish(sim, chunks, live, ground, None, &[])?;
+        assert_eq!(name(chunks, crop_at), "minecraft:air");
+        assert_eq!(name(chunks, hedge_at), "minecraft:oak_leaves");
+
+        // A collision with a crop but no leaves must still attempt the jump.
+        set(chunks, crop_at, crop)?;
+        set(chunks, hedge_at, BlockState::new("minecraft:air"))?;
+        ravager.ravager.as_mut().unwrap().collided = true;
+        ravager.pose.motion = [0.; 3];
+        let mut batch = Batch::default();
+        batch.tick(sim, &mut ravager);
+        batch.publish(sim, chunks, live, ground, None, &[])?;
+        assert_eq!(name(chunks, crop_at), "minecraft:air");
+        let motion = || sim.state.lock().unwrap().by_chunk[&key][0].pose.motion[1];
+        assert!(motion() > 0.);
+
+        // Destroying a leaf suppresses the fallback jump.
+        {
+            let mut state = sim.state.lock().unwrap();
+            Arc::make_mut(state.by_chunk.get_mut(&key).unwrap())[0]
+                .pose
+                .motion[1] = 0.;
+        }
+        set(chunks, hedge_at, leaf)?;
+        ravager.ravager.as_mut().unwrap().collided = true;
+        let mut batch = Batch::default();
+        batch.tick(sim, &mut ravager);
+        batch.publish(sim, chunks, live, ground, None, &[])?;
+        assert_eq!(name(chunks, hedge_at), "minecraft:air");
+        assert_eq!(motion(), 0.);
+        Ok(())
+    })
+}
+
+#[test]
+fn fast_trident_respects_projectile_breaking_and_entity_change_cancellation() -> io::Result<()> {
+    use crate::gamerules::{Rule, Value};
+    use crate::nbt::Compound;
+    for (enabled, veto, breaks) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let called = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = called.clone();
+        let settings = PlaySettings {
+            entity_change_block_events: Some(Arc::new(move |_| {
+                observed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                !veto
+            })),
+            ..PlaySettings::default()
+        };
+        thrown::projectile_region_with(
+            settings,
+            |world| {
+                world.install_circuit(false, 4096, None);
+                world.time.as_ref().unwrap().edit_rules(
+                    world,
+                    -1,
+                    vec![(Rule::ProjectilesCanBreakBlocks, Value::Bool(enabled))],
+                    false,
+                )?;
+                Ok(())
+            },
+            move |sim, chunks, live, ground| {
+                let power = sim.circuit.upgrade().unwrap();
+                let power = power.get().unwrap();
+                let at = [40, 70, 40];
+                let state = BlockState::new("minecraft:pointed_dripstone")
+                    .with_property("vertical_direction", "up")
+                    .with_property("thickness", "tip")
+                    .with_property("waterlogged", "false");
+                {
+                    let mut chunk = chunks[&CENTER].chunk.write().unwrap();
+                    Arc::make_mut(&mut chunk)
+                        .set_block(40, 70, 40, state)
+                        .map_err(io::Error::other)?;
+                }
+                sim.summon_record(
+                    chunks,
+                    Some(ground),
+                    "minecraft:trident",
+                    EntityPose {
+                        pos: [39.5, 70.25, 40.5],
+                        motion: [1.5, 0., 0.],
+                        ..Default::default()
+                    },
+                    Compound::new(),
+                )?;
+                sim.trident_contacts(chunks, live, ground, power)?;
+                sim.tick_shots(chunks, live, ground, None)?;
+                sim.trident_contacts(chunks, live, ground, power)?;
+                let chunk = chunks[&CENTER].chunk.read().unwrap();
+                let [x, y, z] = at;
+                assert_eq!(
+                    *chunk.block(x, y, z).unwrap().name() == "minecraft:air",
+                    breaks
+                );
+                assert_eq!(
+                    called.load(std::sync::atomic::Ordering::Relaxed),
+                    usize::from(enabled)
+                );
+                Ok(())
+            },
+        )?;
+    }
+    Ok(())
 }

@@ -34,7 +34,7 @@ impl Player {
             .world
             .combat_settings()
             .restore_old_attack_delay_mechanics;
-        let mut stats = self.equipment_attribute_stats(session)?;
+        let stats = self.equipment_attribute_stats(session)?;
         let attributes = self.attributes.player_snapshot(
             id,
             registry,
@@ -50,9 +50,7 @@ impl Player {
         session.conn.send(101, &metadata)?;
 
         self.cache_attributes(session, command);
-        self.attributes.apply_armor(&mut stats, 0.);
-        self.attributes.apply_resistance(&mut stats);
-        self.life.armor = stats;
+        self.life.armor = self.resolve_armor_attributes(stats);
         self.life.passives = self.passives();
         self.life.metadata = next;
         self.life.sent_max_health = Some(self.max_health());

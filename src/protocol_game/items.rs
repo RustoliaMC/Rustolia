@@ -6,6 +6,7 @@ use crate::components::BUILTIN_TYPES;
 
 use super::wire::{MAX_PACKET_BODY, invalid, read_id, write_id};
 use super::{PacketReader, PacketWriter, WireCodec};
+pub(crate) use component_layout::adventure_state_matches;
 use component_layout::read_value;
 
 /// Optional registry-aware checks for item packets.

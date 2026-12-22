@@ -228,7 +228,7 @@ impl Player {
                     return 0.;
                 }
                 let portion = displacement[i] / delta[i];
-                let drag = f64::from(self.attributes.friction(Key::Drag, 0.98));
+                let drag = f64::from(self.equipped_friction(Key::Drag, 0.98));
                 (portion * gravity - delta[i]) * (1. + portion * (drag - 1.)) * bounce
             }),
             horizontal: blocked[0] || blocked[2],
@@ -258,9 +258,9 @@ impl Player {
             } else {
                 1.
             };
-            let friction = self.attributes.friction(Key::Friction, friction)
-                * self.attributes.friction(Key::Drag, 0.91);
-            let vertical = f64::from(self.attributes.friction(Key::Drag, 0.98));
+            let friction = self.equipped_friction(Key::Friction, friction)
+                * self.equipped_friction(Key::Drag, 0.91);
+            let vertical = f64::from(self.equipped_friction(Key::Drag, 0.98));
             step.velocity[0] *= f64::from(friction);
             step.velocity[2] *= f64::from(friction);
             let levitation = self.life.effects.level(Kind::Levitation);

@@ -98,6 +98,68 @@ const BLOCK_PREDICATE: Layout = Sequence(&[
     List(64, &Sequence(&[BOOL, VarInt, Tag])),
 ]);
 
+pub(crate) fn adventure_state_matches<'a>(
+    payload: &[u8],
+    registry: &RegistrySnapshot,
+    state: &crate::registry::BlockState,
+    domain: impl Fn(&str) -> Option<crate::predicates::world::PropertyDomain<'a>>,
+) -> io::Result<bool> {
+    use crate::predicates::world::{StatePropertiesPredicate, ValueMatcher};
+    const BLOCKS: &str = "minecraft:block";
+    let mut input = PacketReader::new(payload, None)?;
+    let mut matches = false;
+    for _ in 0..input.length(LIST_LIMIT, 1)? {
+        let mut block_matches = true;
+        if bool::read(&mut input)? {
+            let block = registry.id(BLOCKS, &state.name);
+            let count = read_id(&mut input)?;
+            if count == 0 {
+                let tag = Identifier::read(&mut input)?;
+                block_matches = registry
+                    .tag_ids(BLOCKS, tag.as_str())?
+                    .is_some_and(|ids| block.is_some_and(|id| ids.contains(&id)));
+            } else {
+                block_matches = false;
+                for _ in 1..count {
+                    block_matches |= Some(read_id(&mut input)?) == block;
+                }
+            }
+        }
+        if bool::read(&mut input)? {
+            let mut fields = Vec::new();
+            for _ in 0..input.length(LIST_LIMIT, 1)? {
+                let name = input.string(STRING_LIMIT)?;
+                let value = if bool::read(&mut input)? {
+                    ValueMatcher::Exact(input.string(STRING_LIMIT)?)
+                } else {
+                    let mut bound = || {
+                        bool::read(&mut input)?
+                            .then(|| input.string(STRING_LIMIT))
+                            .transpose()
+                    };
+                    ValueMatcher::Range {
+                        min: bound()?,
+                        max: bound()?,
+                    }
+                };
+                fields.push((name, value));
+            }
+            block_matches &= StatePropertiesPredicate(fields).matches(state, &domain);
+        }
+        // This caller matches a block without a block entity. The
+        // BlockInWorld overload ignores component matchers.
+        if bool::read(&mut input)? {
+            Compound.read(&mut input, 0, Some(registry))?;
+            block_matches = false;
+        }
+        List(LIST_LIMIT, &TypedComponent).read(&mut input, 0, Some(registry))?;
+        List(64, &Sequence(&[BOOL, VarInt, Tag])).read(&mut input, 0, Some(registry))?;
+        matches |= block_matches;
+    }
+    input.finish()?;
+    Ok(matches)
+}
+
 fn check_registry_id(registry: Option<&RegistrySnapshot>, table: &str, id: u32) -> io::Result<()> {
     if registry.is_some_and(|registry| registry.name(table, id).is_none()) {
         return Err(invalid("unknown item component registry entry"));

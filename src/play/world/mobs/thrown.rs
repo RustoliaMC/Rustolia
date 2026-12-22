@@ -454,7 +454,7 @@ impl Simulation {
         let dragon_runtime = self.dragon.upgrade();
         let mut redirects = HashMap::<i32, wind::Redirect>::new();
         let mut bursts = Vec::new();
-        let mut cart_blasts = Vec::new();
+        let mut fixture_blasts = Vec::new();
         let mut fireball_blasts = Vec::new();
         let mut projectile_drops = Vec::new();
         let mut departures = Vec::new();
@@ -703,12 +703,20 @@ impl Simulation {
                         fixtures = self.stationary_targets(chunks, live, pos);
                         refresh_fixtures = false;
                     }
-                    let carts = if matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0 && !a.embedded)
-                    {
-                        self.charge_targets(chunks, live, pos)
-                    } else {
-                        Vec::new()
-                    };
+                    let vehicles = self.projectile_vehicles(chunks, live, pos);
+                    let crystals = self.projectile_crystals(chunks, live, pos);
+                    let same_vehicle = (!shot.left_owner && shot.owner != 0)
+                        .then(|| {
+                            vehicles.iter().find_map(|vehicle| {
+                                let passengers = vehicle.passengers();
+                                passengers.contains(&shot.owner).then_some((
+                                    vehicle.id,
+                                    vehicle.body(),
+                                    passengers,
+                                ))
+                            })
+                        })
+                        .flatten();
                     let redirect_targets = redirectable.iter().filter_map(|(&id, &body)| {
                         (Some(id) != flight.redirected_contact).then_some((id, body))
                     });
@@ -728,7 +736,28 @@ impl Simulation {
                             .iter()
                             .chain(&fixtures)
                             .copied()
-                            .chain(carts.iter().map(|cart| (cart.id, cart.body())))
+                            .filter(|(id, _)| {
+                                same_vehicle.as_ref().is_none_or(|(_, _, riders)| {
+                                    *id == owner || !riders.contains(id)
+                                })
+                            })
+                            .chain(vehicles.iter().filter_map(|vehicle| {
+                                (same_vehicle.as_ref().map(|(id, _, _)| *id) != Some(vehicle.id))
+                                    .then(|| (vehicle.id, vehicle.body()))
+                            }))
+                            // Include the shared vehicle in the departure check as
+                            // part of the owner's bounds, without making it hittable.
+                            .chain(same_vehicle.as_ref().map(|(_, hull, _)| {
+                                let bounds = targets.iter().find(|(id, _)| *id == owner).map_or(
+                                    *hull,
+                                    |(_, body)| crate::registry::CollisionBox {
+                                        min: std::array::from_fn(|i| hull.min[i].min(body.min[i])),
+                                        max: std::array::from_fn(|i| hull.max[i].max(body.max[i])),
+                                    },
+                                );
+                                (owner, bounds)
+                            }))
+                            .chain(crystals.iter().map(|c| (c.id, c.bounds())))
                             .chain(redirect_targets)
                             .chain(dragon_parts),
                         |p| unavailable = Some(p),
@@ -821,6 +850,12 @@ impl Simulation {
                         next.entry(to).or_default().push(flight);
                         continue;
                     }
+                    let vehicle = vehicles
+                        .iter()
+                        .find(|v| shot.hit == Some(Contact::Entity(v.id)));
+                    let crystal = crystals
+                        .iter()
+                        .find(|c| shot.hit == Some(Contact::Entity(c.id)));
                     if rocket {
                         let block = if let Some(contact @ Contact::Block(at, face)) = shot.hit
                             && let Some(
@@ -853,7 +888,13 @@ impl Simulation {
                         // A veto suppresses an entity contact, or just the superclass
                         // block callback. The rocket's own block/fuse checks still run.
                         let approved = shot.hit.is_some()
-                            && self.pre_hit(chunks, shot, flight.shooter, &residents);
+                            && self.pre_hit_with_vehicle(
+                                chunks,
+                                shot,
+                                flight.shooter,
+                                &residents,
+                                vehicle,
+                            );
                         if approved {
                             self.try_deflect(shot, &residents)?;
                         }
@@ -1018,15 +1059,12 @@ impl Simulation {
                             } else {
                                 None
                             };
-                            let cart = carts
-                                .into_iter()
-                                .find(|cart| contact == Contact::Entity(cart.id));
                             let approved = self.pre_hit_with_vehicle(
                                 chunks,
                                 shot,
                                 flight.shooter,
                                 &residents,
-                                cart.as_ref(),
+                                vehicle,
                             );
                             if approved {
                                 self.try_deflect(shot, &residents)?;
@@ -1128,7 +1166,19 @@ impl Simulation {
                                                 && live.owns(m.pose.chunk())
                                         })
                                 {
-                                    if refresh_fixtures {
+                                    if vehicle.is_some() || crystal.is_some() {
+                                        self.hit_projectile_fixture(
+                                            chunks,
+                                            live,
+                                            ground,
+                                            shot,
+                                            flight.shooter,
+                                            1.,
+                                            vehicle,
+                                            crystal.copied(),
+                                            &mut fixture_blasts,
+                                        )?;
+                                    } else if refresh_fixtures {
                                         self.hit_decoration(
                                             chunks,
                                             live,
@@ -1148,26 +1198,26 @@ impl Simulation {
                                 continue;
                             }
                             if matches!(shot.kind, ProjectileKind::Arrow(_)) {
-                                if approved && let Some(cart) = cart {
-                                    let accepted = matches!(shot.kind, ProjectileKind::Arrow(a) if a.fire > 0)
-                                        && self.shot_cart(
+                                flight.arrow_reply = self.finish_arrow(
+                                    chunks,
+                                    live,
+                                    ground,
+                                    shot,
+                                    flight.shooter,
+                                    |chunks, shot, damage| {
+                                        self.hit_projectile_fixture(
                                             chunks,
                                             live,
-                                            cart,
+                                            ground,
+                                            shot,
                                             flight.shooter,
-                                            shot.pose.motion,
-                                            &mut cart_blasts,
-                                        )?;
-                                    self.resolve_arrow(shot, accepted);
-                                } else {
-                                    flight.arrow_reply = self.finish_arrow(
-                                        chunks,
-                                        live,
-                                        ground,
-                                        shot,
-                                        flight.shooter,
-                                    )?;
-                                }
+                                            damage,
+                                            vehicle,
+                                            crystal.copied(),
+                                            &mut fixture_blasts,
+                                        )
+                                    },
+                                )?;
                                 if matches!(shot.kind, ProjectileKind::Arrow(a) if a.drop_on_rejection)
                                 {
                                     projectile_drops.extend(drop_item(chunks, shot)?);
@@ -1209,15 +1259,31 @@ impl Simulation {
                             | ProjectileKind::Pearl => Some(0.),
                             _ => None,
                         };
-                        if refresh_fixtures && let Some(damage) = direct_damage {
-                            self.hit_decoration(
-                                chunks,
-                                live,
-                                ground,
-                                shot,
-                                flight.shooter,
-                                damage,
-                            )?;
+                        if let Some(damage) = direct_damage {
+                            if vehicle.is_some() || crystal.is_some() {
+                                if previous != Some(contact) {
+                                    self.hit_projectile_fixture(
+                                        chunks,
+                                        live,
+                                        ground,
+                                        shot,
+                                        flight.shooter,
+                                        damage,
+                                        vehicle,
+                                        crystal.copied(),
+                                        &mut fixture_blasts,
+                                    )?;
+                                }
+                            } else if refresh_fixtures {
+                                self.hit_decoration(
+                                    chunks,
+                                    live,
+                                    ground,
+                                    shot,
+                                    flight.shooter,
+                                    damage,
+                                )?;
+                            }
                         }
                         if let Some(runtime) = &dragon_runtime
                             && let Some(raw) = direct_damage
@@ -1316,6 +1382,8 @@ impl Simulation {
                                         })
                                         .or_else(|| self.stand(to, id).map(|s| s.pose.pos))
                                         .or_else(|| self.decoration(id, to).map(|d| d.pose().pos))
+                                        .or_else(|| vehicle.map(|v| v.pose.pos))
+                                        .or_else(|| crystal.map(|c| c.pose.pos))
                                         .ok_or_else(|| {
                                             invalid("cloud target disappeared from impact snapshot")
                                         })?,
@@ -1450,8 +1518,15 @@ impl Simulation {
         for burst in bursts {
             self.apply_wind(chunks, live, ground, flow, burst)?;
         }
-        for (center, blast) in cart_blasts {
-            farming::blast::explode(self, chunks, ground, flow, center, blast)?;
+        for (center, blast) in fixture_blasts {
+            let result = farming::blast::explode(self, chunks, ground, flow, center, blast);
+            if let farming::blast::BlastSource::Crystal {
+                entity, attacker, ..
+            } = blast
+            {
+                self.dragon_crystal_destroyed(entity, center, attacker);
+            }
+            result?;
         }
         for hit in fireball_blasts {
             self.explode_fireball(chunks, ground, flow, hit)?;
@@ -1482,6 +1557,17 @@ pub(super) fn projectile_region(
     + Send
     + 'static,
 ) -> io::Result<()> {
+    projectile_region_with(PlaySettings::default(), |_| Ok(()), check)
+}
+
+#[cfg(test)]
+pub(super) fn projectile_region_with(
+    settings: PlaySettings,
+    configure: impl FnOnce(&World) -> io::Result<()>,
+    check: impl FnOnce(&Simulation, &mut Chunks, &TickWorld, &ground::Ground) -> io::Result<()>
+    + Send
+    + 'static,
+) -> io::Result<()> {
     let dir = tempfile::tempdir()?;
     let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
     let (mut world, executor) = World::open(dir.path(), TickRate::new(50.).unwrap())?;
@@ -1494,13 +1580,10 @@ pub(super) fn projectile_region(
         Default::default(),
     )?;
     world.time = Some(time::Time::start(dir.path(), &registry, &world, None)?);
-    world.install_mobs(
-        dir.path(),
-        registry,
-        roster.entities(),
-        &PlaySettings::default(),
-        false,
-    )?;
+    world.install_mobs(dir.path(), registry, roster.entities(), &settings, false)?;
+    configure(&world)?;
+    let world = Arc::new(world);
+    world.bind_projectile_gateways();
     let (view, _) = world.watch(CENTER)?;
     for x in [39, 41] {
         world.set_block(&view, [x, 69, 44], BlockState::new("minecraft:stone"))?;
@@ -1630,4 +1713,92 @@ fn summoned_projectiles_resolve_contacts_in_the_region_tick() -> io::Result<()> 
         assert_eq!(mob(victims[2].0).health, victims[2].1);
         Ok(())
     })
+}
+
+#[test]
+fn ordinary_projectiles_hit_boats_minecarts_and_crystals() -> io::Result<()> {
+    use crate::nbt::Compound;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let damage_events = Arc::new(AtomicUsize::new(0));
+    let prime_events = Arc::new(AtomicUsize::new(0));
+    let damage = damage_events.clone();
+    let prime = prime_events.clone();
+    let settings = PlaySettings {
+        boat_damage_events: Some(Arc::new(move |event| {
+            assert!(!event.pre);
+            damage.fetch_add(1, Ordering::Relaxed);
+            (event.pose.pos[2] != 45.5).then_some(event.damage)
+        })),
+        crystal_prime_events: Some(Arc::new(move |event| {
+            prime.fetch_add(1, Ordering::Relaxed);
+            (event.center[2] != 46.5).then_some((0., false))
+        })),
+        ..PlaySettings::default()
+    };
+    projectile_region_with(
+        settings,
+        |_| Ok(()),
+        move |sim, chunks, live, ground| {
+            let spawn = |name, pos, motion| -> io::Result<i32> {
+                Ok(sim
+                    .summon_record(
+                        chunks,
+                        Some(ground),
+                        name,
+                        EntityPose {
+                            pos,
+                            motion,
+                            ..Default::default()
+                        },
+                        Compound::new(),
+                    )?
+                    .spawned()
+                    .unwrap())
+            };
+            let boat = spawn("minecraft:oak_boat", [40.5, 70., 36.5], [0.; 3])?;
+            let cart = spawn("minecraft:minecart", [40.5, 70., 39.5], [0.; 3])?;
+            let crystal = spawn("minecraft:end_crystal", [40.5, 70., 42.5], [0.; 3])?;
+            let vetoed_boat = spawn("minecraft:oak_boat", [40.5, 70., 45.5], [0.; 3])?;
+            let vetoed_crystal = spawn("minecraft:end_crystal", [40.5, 70., 46.5], [0.; 3])?;
+            let a = spawn("minecraft:arrow", [38.5, 70.25, 36.5], [1.5, 0., 0.])?;
+            let b = spawn("minecraft:arrow", [38.5, 70.25, 39.5], [1.7, 0., 0.])?;
+            let c = spawn("minecraft:arrow", [38.5, 70.25, 42.5], [1.5, 0., 0.])?;
+            let d = spawn("minecraft:arrow", [38.5, 70.25, 45.1], [1.5, 0., 0.])?;
+            let e = spawn("minecraft:snowball", [38.5, 70.25, 46.8], [1.5, 0., 0.])?;
+            sim.tick_shots(chunks, live, ground, None)?;
+
+            let boats = sim.boats.lock().unwrap();
+            let damage = |id| {
+                boats[&CENTER]
+                    .iter()
+                    .find(|boat| boat.id == id)
+                    .unwrap()
+                    .damage
+            };
+            assert!(damage(boat) > 0.);
+            assert!(damage(cart) > 0.);
+            assert_eq!(damage(vetoed_boat), 0.);
+            drop(boats);
+            let crystals = sim.all_crystals();
+            assert!(!crystals.iter().any(|c| c.id == crystal));
+            assert!(crystals.iter().any(|c| c.id == vetoed_crystal));
+            let shots = sim.shots.lock().unwrap();
+            let shot = |id| {
+                &shots[&CENTER]
+                    .iter()
+                    .find(|flight| flight.shot.id == id)
+                    .unwrap()
+                    .shot
+            };
+            assert_eq!(shot(a).hit, Some(Contact::Entity(boat)));
+            assert_eq!(shot(b).hit, Some(Contact::Entity(cart)));
+            assert_eq!(shot(c).hit, Some(Contact::Entity(crystal)));
+            assert!(shot(d).pose.motion[0] < 0.);
+            assert_eq!(shot(e).hit, Some(Contact::Entity(vetoed_crystal)));
+            assert_eq!(damage_events.load(Ordering::Relaxed), 3);
+            assert_eq!(prime_events.load(Ordering::Relaxed), 2);
+            Ok(())
+        },
+    )
 }

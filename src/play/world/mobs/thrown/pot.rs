@@ -5,6 +5,80 @@ use crate::chunk::pot::ID;
 use crate::play::EntityChangeSource;
 
 impl Simulation {
+    pub(in crate::play::world::mobs) fn trident_may_shatter(
+        &self,
+        chunks: &Chunks,
+        shot: &Thrown,
+        shooter: [u8; 16],
+        pos @ [x, y, z]: [i32; 3],
+    ) -> bool {
+        let rules = self.clock.rules();
+        if !rules.projectiles_can_break_blocks
+            || !matches!(shot.kind, ProjectileKind::Arrow(arrow) if arrow.trident)
+        {
+            return false;
+        }
+        let player = self.players.current_id(shooter) == Some(shot.owner);
+        if self
+            .registry
+            .tag_ids("minecraft:entity_type", "minecraft:impact_projectiles")
+            .ok()
+            .flatten()
+            .is_some_and(|ids| {
+                self.registry
+                    .id("minecraft:entity_type", "minecraft:trident")
+                    .is_none_or(|id| !ids.contains(&id))
+            })
+        {
+            return false;
+        }
+        let (interact, normally_breaks) = if player {
+            let interact = self
+                .gateway_world
+                .get()
+                .and_then(Weak::upgrade)
+                .is_some_and(|world| {
+                    if self.players.shot_player(shot.owner, &world.live) == Some(shooter) {
+                        self.projectile_player_can_reach_block(&world, shooter, pos)
+                    } else {
+                        rules.mob_griefing
+                    }
+                });
+            let breaks = self
+                .players
+                .state(shot.owner)
+                .is_some_and(|s| s.mode != GameMode::Adventure);
+            (interact, breaks)
+        } else {
+            let entity_owner = (FIRST_ID..END_ID).contains(&shot.owner)
+                && self.state.lock().unwrap().by_chunk.values().any(|group| {
+                    group
+                        .iter()
+                        .any(|mob| mob.id == shot.owner && mob.uuid == shooter)
+                });
+            if entity_owner {
+                (rules.mob_griefing, false)
+            } else {
+                (
+                    true,
+                    *self.default_mode.lock().unwrap() != GameMode::Adventure,
+                )
+            }
+        };
+        interact
+            && (normally_breaks
+                || chunks
+                    .get(&ChunkPos::new(x >> 4, z >> 4))
+                    .and_then(|chunk| {
+                        self.registry
+                            .block_id(chunk.chunk.read().unwrap().block(x, y, z)?)
+                    })
+                    .and_then(|id| self.registry.block_state(id))
+                    .is_some_and(|block| {
+                        trident_break_predicate(&self.registry, &shot.item, block)
+                    }))
+    }
+
     fn may_shatter(&self, world: &World, shot: &Thrown, shooter: [u8; 16], pos: [i32; 3]) -> bool {
         if !self.clock.rules().projectiles_can_break_blocks
             || !matches!(
@@ -44,17 +118,29 @@ impl Simulation {
         world: &World,
         shot: &Thrown,
         shooter: [u8; 16],
-        pos @ [x, _, z]: [i32; 3],
+        pos: [i32; 3],
     ) -> bool {
         if self.players.shot_player(shot.owner, &world.live) != Some(shooter)
             || self
                 .players
                 .state(shot.owner)
                 .is_none_or(|s| s.mode == GameMode::Adventure)
-            || world
-                .spawn_protection
-                .as_ref()
-                .is_some_and(|p| p.applies(pos, shooter))
+        {
+            return false;
+        }
+        self.projectile_player_can_reach_block(world, shooter, pos)
+    }
+
+    fn projectile_player_can_reach_block(
+        &self,
+        world: &World,
+        shooter: [u8; 16],
+        pos @ [x, _, z]: [i32; 3],
+    ) -> bool {
+        if world
+            .spawn_protection
+            .as_ref()
+            .is_some_and(|p| p.applies(pos, shooter))
         {
             return false;
         }
@@ -189,4 +275,82 @@ impl Simulation {
         }
         Ok(Some(old))
     }
+}
+
+fn trident_break_predicate(
+    registry: &crate::registry::RegistrySnapshot,
+    item: &crate::player_data::Item,
+    block: &crate::registry::BlockState,
+) -> bool {
+    use crate::components::predicates::RegistryContext;
+    use crate::predicates::{BlockPredicate, world::PropertyDomain};
+    let Some(predicates) = item.components().get("minecraft:can_break") else {
+        return false;
+    };
+    let domain = |name: &str| match name {
+        "vertical_direction" => Some(PropertyDomain::Enum(&["down", "up"])),
+        "thickness" => Some(PropertyDomain::Enum(&[
+            "tip_merge",
+            "tip",
+            "frustum",
+            "middle",
+            "base",
+        ])),
+        "waterlogged" => Some(PropertyDomain::Boolean),
+        _ => None,
+    };
+    if let crate::nbt::Tag::ByteArray(bytes) = predicates {
+        return crate::protocol_game::adventure_state_matches(bytes, registry, block, domain)
+            .unwrap_or(false);
+    }
+    let predicates = crate::paper_components_moonrise::adventure::tag_as_json(predicates);
+    let context = RegistryContext {
+        registry,
+        brewing: None,
+        prototypes: &|_| None,
+    };
+    predicates
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|predicate| {
+            BlockPredicate::from_json(predicate, registry).is_ok_and(|predicate| {
+                // Pointed dripstone has no block entity. For state ranges the
+                // declaration order, rather than string order, is significant.
+                !predicate.requires_nbt()
+                    && predicate
+                        .blocks
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&context, "minecraft:block", &block.name))
+                    && predicate
+                        .state
+                        .as_ref()
+                        .is_none_or(|state| state.matches(block, domain))
+            })
+        })
+}
+
+#[test]
+fn projectile_adventure_predicate_matches_the_actual_block_and_state() -> io::Result<()> {
+    use crate::nbt::Tag;
+    use crate::registry::BlockState;
+
+    let registry = crate::registry::component_test_registry();
+    let mut item = crate::player_data::Item::new("trident", 1)?;
+    let mut block = BlockState {
+        name: "minecraft:pointed_dripstone".into(),
+        properties: vec![("thickness".into(), "tip".into())],
+    };
+    assert!(!trident_break_predicate(&registry, &item, &block));
+    // A single predicate, no block set, with one exact state property.
+    let mut bytes = vec![1, 0, 1, 1];
+    crate::protocol::put_string(&mut bytes, "thickness");
+    bytes.push(1);
+    crate::protocol::put_string(&mut bytes, "tip");
+    bytes.extend([0, 0, 0]);
+    item.insert_patch_component("minecraft:can_break", Tag::ByteArray(bytes));
+    assert!(trident_break_predicate(&registry, &item, &block));
+    block.properties[0].1 = "base".into();
+    assert!(!trident_break_predicate(&registry, &item, &block));
+    Ok(())
 }

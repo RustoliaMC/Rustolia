@@ -17,9 +17,13 @@ fn sound_id(session: &Session<'_>, name: &str) -> io::Result<u32> {
 
 impl Player {
     pub(in crate::play::game) fn sync_attack_speed(
-        &self,
+        &mut self,
         session: &mut Session<'_>,
     ) -> io::Result<()> {
+        let key = crate::attributes::Key::AttackSpeed;
+        if self.equipment_attribute_keys.contains(&key) || self.equipment_affected(key) {
+            return self.publish_attributes(session);
+        }
         let mut body = crate::drops::wire::header(session.slot.id);
         body.push(1);
         let held = self.inventory[self.selected]

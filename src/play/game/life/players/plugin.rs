@@ -218,42 +218,43 @@ impl PlayerEntities {
             }
             _ => {}
         }
-        if matches!(
-            key,
-            Key::Armor
-                | Key::Toughness
-                | Key::Resistance
-                | Key::AttackDamage
-                | Key::AttackSpeed
-                | Key::Sweep
-                | Key::Submerged
-                | Key::Efficiency
-                | Key::Oxygen
-                | Key::Sneaking
-                | Key::Water
-                | Key::Burning
-                | Key::Explosion
-        ) {
-            let details = self.details(id)?;
-            let items = &details.inventory;
+        let inventory = self.plugin_inventory_snapshot(id);
+        let details = inventory
+            .as_ref()
+            .map(|(details, _)| details.clone())
+            .or_else(|| self.details(id));
+        if let Some(details) = details {
+            let empty = [None, None];
+            let hidden = inventory.as_ref().map_or(&empty, |(_, hidden)| hidden);
+            let stacks =
+                crate::armor::equipment_stacks(&details.inventory, details.selected, hidden);
+            for ((slot, stack), name) in
+                crate::armor::EQUIPMENT_SLOTS.into_iter().zip(stacks).zip([
+                    "mainhand", "offhand", "feet", "legs", "chest", "head", "body", "saddle",
+                ])
+            {
+                let Some(item) = stack else { continue };
+                if crate::armor::overrides_attributes(item) {
+                    crate::armor::apply_direct_attributes(
+                        &mut native,
+                        key,
+                        &crate::armor::direct_attributes(item),
+                        slot,
+                    );
+                } else if matches!(
+                    key,
+                    Key::Armor
+                        | Key::Toughness
+                        | Key::Resistance
+                        | Key::AttackDamage
+                        | Key::AttackSpeed
+                ) {
+                    native.equipped_stack(key, name, item);
+                }
+            }
             match key {
-                Key::Armor | Key::Toughness | Key::Resistance => {
-                    for (slot, item) in ["feet", "legs", "chest", "head"]
-                        .into_iter()
-                        .zip(&items[36..40])
-                    {
-                        if let Some(item) = item {
-                            native.equipped_stack(key, slot, item);
-                        }
-                    }
-                }
-                Key::AttackDamage | Key::AttackSpeed => {
-                    if let Some(item) = &items[details.selected] {
-                        native.equipped_stack(key, "mainhand", item);
-                    }
-                }
                 Key::Sweep => {
-                    if let Some(item) = &items[details.selected] {
+                    if let Some(item) = stacks[0] {
                         let level = f32::from(item.enchantment("sweeping_edge"));
                         if level > 0. {
                             native.add(
@@ -264,10 +265,20 @@ impl PlayerEntities {
                         }
                     }
                 }
-                _ => native.passives(
+                Key::Submerged
+                | Key::Efficiency
+                | Key::Oxygen
+                | Key::Sneaking
+                | Key::Water
+                | Key::Burning
+                | Key::Explosion => native.passives(
                     key,
-                    crate::enchantments::Passives::from_inventory(items, details.selected),
+                    crate::enchantments::Passives::from_inventory(
+                        &details.inventory,
+                        details.selected,
+                    ),
                 ),
+                _ => {}
             }
         }
         native.effect(key, &self.plugin_effects(id)?);
@@ -286,7 +297,15 @@ impl PlayerEntities {
         if matches!(
             key,
             Key::Armor | Key::Toughness | Key::Resistance | Key::AttackDamage | Key::AttackSpeed
-        ) {
+        ) || self
+            .plugin_inventory_snapshot(id)
+            .is_some_and(|(details, hidden)| {
+                crate::armor::equipment_stacks(&details.inventory, details.selected, &hidden)
+                    .into_iter()
+                    .flatten()
+                    .any(crate::armor::overrides_attributes)
+            })
+        {
             let native = self.plugin_attribute_base(id, key)?;
             return Some(state.attributes.plugin_view(key, &native));
         }

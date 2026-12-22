@@ -337,6 +337,108 @@ impl World {
 }
 
 impl Simulation {
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::play::world::mobs) fn hit_projectile_vehicle(
+        &self,
+        chunks: &mut Chunks,
+        live: &TickWorld,
+        ground: &ground::Ground,
+        mut boat: Boat,
+        damage: f32,
+        player: i32,
+        shooter: [u8; 16],
+    ) -> io::Result<bool> {
+        let key = boat.pose.chunk();
+        let Some(cell) = chunks.get(&key).filter(|cell| {
+            live.owns(key) && self.gameplay_editable(cell) && cell.writing.strong_count() == 0
+        }) else {
+            return Ok(false);
+        };
+        let Some(owner) = self.owner.upgrade() else {
+            return Ok(false);
+        };
+        let chunk = cell.chunk.read().unwrap().clone();
+        let original = boat.clone();
+        let event = |damage, destroy| {
+            self.boat_damage_events
+                .as_ref()
+                .map_or(Some(damage), |listener| {
+                    listener(crate::play::BoatDamageEvent {
+                        blast: None,
+                        hazard: None,
+                        entity: original.id,
+                        uuid: original.uuid,
+                        kind: original.kind,
+                        pose: original.pose,
+                        passengers: original.passengers(),
+                        occupant: original.occupant_snapshot(),
+                        attacker: player,
+                        damage,
+                        pre: false,
+                        destroy,
+                        owner: owner.clone(),
+                        chunk: chunk.clone(),
+                    })
+                })
+        };
+        let Some(amount) = event(damage, false).filter(|amount| amount.is_finite()) else {
+            return Ok(false);
+        };
+        boat.damage = (boat.damage + amount * 10.).clamp(-f32::MAX, f32::MAX);
+        let creative = player > 0
+            && self
+                .players
+                .state(player)
+                .is_some_and(|p| p.mode == GameMode::Creative);
+        let mut destroy = creative || boat.damage > 40.;
+        if destroy && event(boat.damage, true).is_none() {
+            boat.damage = 40.;
+            destroy = false;
+        }
+        let discard = destroy && creative && boat.damage <= 40.;
+        if destroy
+            && !discard
+            && boat.charge.is_some()
+            && boat.speed_squared() >= f64::from(0.01f32)
+        {
+            boat.ignite_on_destroy(self, &chunk, (shooter != [0; 16]).then_some(shooter))?;
+            destroy = false;
+        }
+        let drop_hull = !discard && self.clock.rules().entity_drops;
+        let removal = if destroy {
+            let Some(removal) = boat.prepare_removal(self, chunks, live, ground, drop_hull)? else {
+                return Ok(false);
+            };
+            Some(removal)
+        } else {
+            None
+        };
+        {
+            // tick_shots holds the checkpoint guard across projectile damage.
+            let mut groups = self.boats.lock().unwrap();
+            let Some(group) = groups.get_mut(&key) else {
+                return Ok(false);
+            };
+            let Some(index) = group.iter().position(|b| original.matches_damage_target(b)) else {
+                return Ok(false);
+            };
+            if let Some(removal) = removal {
+                group.remove(index);
+                if group.is_empty() {
+                    groups.remove(&key);
+                }
+                drop(groups);
+                removal.publish(self, ground);
+            } else {
+                boat.hurt_dir = -boat.hurt_dir;
+                boat.hurt_time = 10;
+                group[index] = boat;
+            }
+        }
+        Feedback::hit(&original, player, destroy && !discard).send(self, chunks);
+        Ok(true)
+    }
+
     pub(in crate::play::world::mobs) fn command_vehicle(
         &self,
         chunks: &mut Chunks,

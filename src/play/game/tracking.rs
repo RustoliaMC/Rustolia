@@ -90,7 +90,7 @@ impl Player {
                 | (u8::from(invisible) << 5)
                 | (u8::from(glowing) << 6),
             frozen: self.life.exposure.frozen,
-            scale_bits: self.attributes.scale().to_bits(),
+            scale_bits: self.scale().to_bits(),
             stance: match (sleeping_pos, self.motion.stance) {
                 (Some(_), _) => Stance::Sleeping,
                 (None, Stance::Sleeping) => Stance::Standing,
