@@ -28,8 +28,44 @@ fn bounds([x, y, z]: Point, (width, height): (f64, f64)) -> CollisionBox {
 }
 
 impl Dragon {
+    #[cfg(test)]
+    pub(in crate::play::world) fn test_body(pos: Point) -> Self {
+        Self {
+            id: 100,
+            uuid: [1; 16],
+            boss: [2; 16],
+            pose: EntityPose {
+                pos,
+                ..Default::default()
+            },
+            parts: [pos; 8],
+            previous_parts: [pos; 8],
+            health: 200.,
+            phase: 0,
+            death_ticks: 0,
+            command_swing: Default::default(),
+            ticks: 0,
+            hurts: 0,
+            attacker: None,
+            crystal: None,
+        }
+    }
+
     pub(in crate::play) fn sitting(&self) -> bool {
         matches!(self.phase, 5..=7 | 10)
+    }
+
+    pub(in crate::play::world) fn body_box(&self) -> CollisionBox {
+        bounds(self.pose.pos, (16., 8.))
+    }
+
+    pub(in crate::play::world) fn projectile_parts(
+        self,
+        owner: i32,
+    ) -> impl Iterator<Item = (i32, CollisionBox)> {
+        (0..8)
+            .filter(move |_| owner != self.id)
+            .map(move |i| (self.id + 1 + i as i32, self.part_box(i)))
     }
 
     pub(in crate::play) fn part_box(&self, index: usize) -> CollisionBox {
@@ -41,7 +77,7 @@ impl Dragon {
     pub(in crate::play) fn intersects(&self, area: CollisionBox) -> bool {
         let overlaps =
             |b: CollisionBox| (0..3).all(|k| b.min[k] < area.max[k] && area.min[k] < b.max[k]);
-        overlaps(bounds(self.pose.pos, (16., 8.))) || (0..8).any(|i| overlaps(self.part_box(i)))
+        overlaps(self.body_box()) || (0..8).any(|i| overlaps(self.part_box(i)))
     }
 }
 

@@ -82,9 +82,21 @@ impl Actor {
         (f64::from(cosine).acos() * 180. / f64::from(std::f32::consts::PI)) as f32 + 0.5
     }
 
-    fn scan(&mut self, players: &[Target]) {
+    fn scan(&mut self, players: &[Target], sight: &impl Fn(&Target) -> bool) {
         let pos = self.body.pose.pos;
-        if let Some(p) = nearest(players, pos, 20., 10.) {
+        let visible = |range: f64, vertical: f64| {
+            players
+                .iter()
+                .copied()
+                .filter(|p| {
+                    p.vulnerable
+                        && (p.pos[1] - pos[1]).abs() <= vertical
+                        && distance(p.pos, pos) <= range * range
+                        && sight(p)
+                })
+                .min_by(|a, b| distance(a.pos, pos).total_cmp(&distance(b.pos, pos)))
+        };
+        if let Some(p) = visible(20., 10.) {
             if self.phase_ticks > 25 {
                 self.change(7);
             } else if self.angle(p.pos) > 10. {
@@ -99,7 +111,7 @@ impl Actor {
             }
         } else if self.phase_ticks >= 100 {
             self.change(4);
-            if let Some(p) = nearest(players, pos, 150., f64::INFINITY) {
+            if let Some(p) = visible(150., f64::INFINITY) {
                 self.change(8);
                 self.target = Some(p.pos);
             }
@@ -209,7 +221,7 @@ impl Actor {
             }
             4 if distance(pos, center) >= 100. => self.change(0),
             5 if self.phase_ticks >= 200 => self.change(if self.flame_count >= 4 { 4 } else { 6 }),
-            6 => self.scan(players),
+            6 => self.scan(players, sight),
             7 if self.phase_ticks > 40 => self.change(5),
             8 => {
                 if self.target.is_none() || self.charge >= 10 {

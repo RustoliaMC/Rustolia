@@ -1,6 +1,6 @@
 //! WitherBoss keeps independent side-head targets and attack clocks.
 //! Only Invul is saved. The remaining timers restart on entity load.
-use super::{Mob, Target, TargetFilter, TargetReason, Volley, aim_degrees};
+use super::{Kind, Mob, Target, TargetFilter, TargetReason, Volley, aim_degrees};
 use crate::random::RandomSource;
 use crate::registry::RegistrySnapshot;
 
@@ -39,6 +39,31 @@ fn aim(target: Target) -> Point {
 }
 
 impl Mob {
+    pub(crate) fn wither_friend_damage(
+        &self,
+        registry: &RegistrySnapshot,
+        attacker: Option<&str>,
+    ) -> bool {
+        self.kind == Kind::Wither
+            && attacker.is_some_and(|kind| {
+                if kind == Kind::Wither.id() {
+                    return true;
+                }
+                registry
+                    .tag_ids("minecraft:entity_type", "minecraft:wither_friends")
+                    .ok()
+                    .flatten()
+                    .map_or_else(
+                        || Kind::from_id(kind).is_some_and(Kind::undead),
+                        |ids| {
+                            registry
+                                .id("minecraft:entity_type", kind)
+                                .is_some_and(|id| ids.contains(&id))
+                        },
+                    )
+            })
+    }
+
     pub(super) fn wither_damage(&mut self, registry: &RegistrySnapshot, cause: &str) -> bool {
         let tags = crate::armor::tags::DamageTags::new(registry, cause);
         let powered = self.health <= self.max_health() * 0.5;

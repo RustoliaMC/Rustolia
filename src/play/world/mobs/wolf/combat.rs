@@ -5,6 +5,26 @@ use crate::mobs::Strike;
 mod infection;
 use crate::play::operators::format_uuid;
 
+fn apply_melee_effects(
+    victim: &mut Mob,
+    hit: &Strike,
+    difficulty: crate::properties::Difficulty,
+    effective: f32,
+    fire: Option<i32>,
+) -> io::Result<()> {
+    if victim.health > 0. {
+        if let Some(fire) = fire {
+            victim.ignite(fire);
+        }
+        if let Some((effect, details)) = hit.melee_effect(difficulty, effective)
+            && super::super::splash::can_affect(victim.kind, effect.name())
+        {
+            victim.effects.give_with_override(effect, details, None)?;
+        }
+    }
+    Ok(())
+}
+
 fn stop(mob: &mut Mob) {
     if mob.brain.prey.take().is_some() {
         mob.brain.path.clear();
@@ -452,7 +472,7 @@ impl Pack<'_> {
             let hit_landed = if hit.kind == Kind::Goat {
                 victim.hurt_by_ram(&self.sim.registry, hit.damage, push, hit.source)
             } else {
-                victim.hurt_by_mob(&self.sim.registry, hit.damage, push, hit.source)
+                victim.hurt_by_strike(&self.sim.registry, &hit, push)
             };
             if !hit_landed && hit.kind != Kind::Goat {
                 continue;
@@ -494,6 +514,17 @@ impl Pack<'_> {
             if !hit_landed {
                 continue;
             }
+            let difficulty = self.sim.difficulty();
+            let effective = self.sim.clock.effective_difficulty(difficulty);
+            let fire = if hit.burning && next[&to][j].health > 0. {
+                let source = &mut next.get_mut(&origin).unwrap()[i];
+                let mut rng = source.brain.rng();
+                let ticks = Strike::zombie_ignition(effective, rng.next_float());
+                source.brain.random = rng.state().seed;
+                ticks
+            } else {
+                None
+            };
             let victim = &mut next.get_mut(&to).unwrap()[j];
             if push_allowed && hit.kind == Kind::IronGolem && victim.knockback_scale() > 0. {
                 victim.pose.motion[1] += f64::from(0.4f32) * victim.knockback_scale();
@@ -508,6 +539,7 @@ impl Pack<'_> {
             }
             self.sim
                 .hurt_effects(self.chunks, victim, prior, silverfish)?;
+            apply_melee_effects(victim, &hit, difficulty, effective, fire)?;
             let retreat = (outnumbered && victim.kind == Kind::Piglin).then_some(victim.pose.pos);
             if victim.health <= 0. {
                 let mut victim = victim.clone();
@@ -627,4 +659,89 @@ fn wolf_wild_prey_and_skeleton_priority() -> io::Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod melee_effect_tests {
+    use super::*;
+    use crate::effects::Kind as Effect;
+    use crate::properties::Difficulty;
+
+    #[test]
+    fn melee_effects_match_player_proposals_on_susceptible_residents() -> io::Result<()> {
+        for (kind, target, difficulty, effect, duration) in [
+            (
+                Kind::CaveSpider,
+                Kind::Cow,
+                Difficulty::Normal,
+                Effect::Poison,
+                140,
+            ),
+            (
+                Kind::CaveSpider,
+                Kind::Cow,
+                Difficulty::Hard,
+                Effect::Poison,
+                300,
+            ),
+            (
+                Kind::WitherSkeleton,
+                Kind::Piglin,
+                Difficulty::Normal,
+                Effect::Wither,
+                200,
+            ),
+            (
+                Kind::Husk,
+                Kind::Villager,
+                Difficulty::Normal,
+                Effect::Hunger,
+                280,
+            ),
+        ] {
+            let hit = Strike {
+                kind,
+                dimensions: [0.6, 1.95],
+                damage: 3.,
+                target: 1,
+                source: 2,
+                uuid: [2; 16],
+                pose: Default::default(),
+                health: 20.,
+                burning: false,
+                armed: false,
+                trial_knockback: false,
+                baby_zombie: false,
+            };
+            let mut victim = Mob::new(1, target, Default::default(), false)?;
+            let player_effect = hit.melee_effect(difficulty, 2.5).unwrap();
+            assert_eq!(
+                (player_effect.0, player_effect.1.duration),
+                (effect, duration)
+            );
+            apply_melee_effects(&mut victim, &hit, difficulty, 2.5, None)?;
+            assert_eq!(
+                victim.effects.get(effect).unwrap().current(),
+                player_effect.1
+            );
+            if kind == Kind::CaveSpider {
+                let mut spider = Mob::new(1, Kind::Spider, Default::default(), false)?;
+                apply_melee_effects(&mut spider, &hit, difficulty, 2.5, None)?;
+                assert!(spider.effects.get(effect).is_none());
+            }
+            if kind == Kind::Husk {
+                let hit = Strike {
+                    kind: Kind::Zombie,
+                    burning: true,
+                    ..hit
+                };
+                let fire = Strike::zombie_ignition(2.5, 0.2);
+                assert_eq!(fire, Some(80));
+                assert_eq!(Strike::zombie_ignition(2.5, 0.8), None);
+                apply_melee_effects(&mut victim, &hit, difficulty, 2.5, fire)?;
+                assert_eq!(victim.fire_ticks, 80);
+            }
+        }
+        Ok(())
+    }
 }

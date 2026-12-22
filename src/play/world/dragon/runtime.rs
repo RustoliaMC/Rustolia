@@ -386,6 +386,73 @@ impl Runtime {
         })
     }
 
+    pub(in crate::play::world) fn local_bodies(&self, live: &TickWorld) -> Vec<Dragon> {
+        let local = |handle: &Handle, fight: bool| {
+            let body = handle.lock().unwrap().as_ref()?.body;
+            let key = if fight { CENTER } else { body.pose.chunk() };
+            (body.health > 0. && live.owns(key)).then_some(body)
+        };
+        let independent = self.independent.lock().unwrap();
+        local(&self.actor, true)
+            .into_iter()
+            .chain(
+                independent
+                    .values()
+                    .filter_map(|handle| local(handle, false)),
+            )
+            .collect()
+    }
+
+    pub(in crate::play::world) fn projectile_hit(
+        &self,
+        registry: &RegistrySnapshot,
+        live: &TickWorld,
+        shot: &mut crate::thrown::Thrown,
+        damage: f32,
+        cause: &str,
+        player: bool,
+        credit: Option<[u8; 16]>,
+    ) -> Option<bool> {
+        let Some(crate::thrown::Hit::Entity(id)) = shot.hit else {
+            return None;
+        };
+        let (key, handle) = self.locate(id)?;
+        if !live.owns(key) {
+            return Some(false);
+        }
+        let mut guard = handle.lock().unwrap();
+        let actor = guard.as_mut().filter(|a| a.body.health > 0.)?;
+        Some(actor.projectile_hit(registry, id, shot, damage, cause, player, credit))
+    }
+
+    pub(in crate::play::world) fn blast_hit(
+        &self,
+        live: &TickWorld,
+        body: Dragon,
+        damage: [Option<f32>; 8],
+        attacker: i32,
+        credit: Option<[u8; 16]>,
+    ) {
+        let Some((key, handle)) = self.locate(body.id) else {
+            return;
+        };
+        if !live.owns(key) {
+            return;
+        }
+        let mut guard = handle.lock().unwrap();
+        let Some(actor) = guard
+            .as_mut()
+            .filter(|a| a.body.uuid == body.uuid && a.body.health > 0.)
+        else {
+            return;
+        };
+        for (i, amount) in damage.into_iter().enumerate() {
+            if let Some(amount) = amount {
+                actor.hurt(body.id + 1 + i as i32, amount, attacker, credit);
+            }
+        }
+    }
+
     pub(in crate::play::world) fn active_dragon(&self) -> Option<Dragon> {
         if let Some(actor) = self.actor.lock().unwrap().as_ref() {
             return Some(actor.body);
@@ -481,7 +548,12 @@ impl Runtime {
             }
             let before = actor.body;
             let shot = actor.fly(&targets, crystals, update, |p| {
-                sim.dragon_sight(chunks, before.pose.pos, p)
+                let [x, y, z] = before.pose.pos;
+                distance(
+                    [x, y + f64::from(8.0f32 * 0.85), z],
+                    [p.pos[0], p.eye, p.pos[2]],
+                ) <= 128. * 128.
+                    && sim.dragon_sight(chunks, before.pose.pos, p)
             });
             let snapshot = actor.body;
             let walls = actor.walls.clone();
@@ -552,13 +624,55 @@ impl Runtime {
 }
 
 impl Actor {
-    fn hurt(&mut self, id: i32, raw: f32, player: i32, credit: Option<[u8; 16]>) -> Option<f32> {
-        let damage = if matches!(id - self.body.id, 1 | 2) {
+    fn projectile_hit(
+        &mut self,
+        registry: &RegistrySnapshot,
+        id: i32,
+        shot: &mut crate::thrown::Thrown,
+        damage: f32,
+        cause: &str,
+        player: bool,
+        credit: Option<[u8; 16]>,
+    ) -> bool {
+        use crate::thrown::Kind;
+        if self.body.phase == 9 {
+            return false;
+        }
+        if matches!(self.body.phase, 5..=7) {
+            match &mut shot.kind {
+                Kind::Arrow(arrow) => {
+                    arrow.fire = arrow.fire.max(20);
+                    return false;
+                }
+                // The charge explodes and is discarded in the same contact.
+                Kind::WindCharge => return false,
+                _ => {}
+            }
+        }
+        let scaled = self.part_damage(id, damage);
+        if scaled < 0.01 {
+            return false;
+        }
+        if player
+            || crate::armor::tags::DamageTags::new(registry, cause)
+                .has("minecraft:always_hurts_ender_dragons")
+        {
+            self.hurt(id, damage, shot.owner, credit);
+        }
+        true
+    }
+
+    fn part_damage(&self, id: i32, raw: f32) -> f32 {
+        if matches!(id - self.body.id, 1 | 2) {
             raw
         } else {
             raw * 0.25 + raw.min(1.)
-        };
-        if self.body.phase == 9 || damage < 0.01 {
+        }
+    }
+
+    fn hurt(&mut self, id: i32, raw: f32, player: i32, credit: Option<[u8; 16]>) -> Option<f32> {
+        let damage = self.part_damage(id, raw);
+        if self.body.health <= 0. || self.body.phase == 9 || damage < 0.01 {
             return None;
         }
         let applied = if self.invulnerable > 10 {
@@ -620,7 +734,10 @@ impl mobs::Simulation {
             .copied()
             .or_else(|| {
                 let (_, pos) = lost?;
-                nearest(&players, pos.map(f64::floor), 64., f64::INFINITY)
+                // TargetingConditions skips its range when it has no targeter.
+                (self.difficulty() != crate::properties::Difficulty::Peaceful)
+                    .then(|| nearest(&players, pos.map(f64::floor), f64::INFINITY, f64::INFINITY))
+                    .flatten()
             });
         if lost.is_some() {
             actor.nearest = None;
@@ -658,6 +775,157 @@ mod tests {
     use crate::commands::{Command, CommandSet};
     use crate::level::MountedJava;
     use crate::play::{PlaySettings, Roster};
+
+    #[test]
+    fn dragon_swept_arrows_hit_parts_and_perched_tridents_ignite() -> io::Result<()> {
+        use crate::thrown::{Hit, Kind, Thrown};
+
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let fields =
+            EntityRecord::create("minecraft:ender_dragon", [1; 16], EntityPose::default())?;
+        let mut dragon = Actor::independent(100, &fields, &registry, false)?;
+        dragon.change(0);
+        dragon.body.parts = [[0., 64., 20.]; 8];
+        dragon.body.parts[0] = [8., 64., 8.];
+        dragon.body.parts[2] = [8., 64., 3.];
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let sweep = |trident, z| -> io::Result<Thrown> {
+            use crate::player_data::Item;
+            let pose = EntityPose {
+                pos: [4., 64.5, z],
+                motion: [8., 0., 0.],
+                ..Default::default()
+            };
+            let mut shot = if trident {
+                Thrown::player_trident(10, 1, pose, Item::new("minecraft:trident", 1)?)?
+            } else {
+                Thrown::bow(
+                    10,
+                    1,
+                    pose,
+                    Item::new("minecraft:bow", 1)?,
+                    false,
+                    false,
+                    Item::new("minecraft:arrow", 1)?,
+                )?
+            };
+            assert!(shot.step_in_world(
+                &registry,
+                None,
+                |_| Some(air),
+                dragon.body.projectile_parts(shot.owner).collect::<Vec<_>>(),
+                |_| panic!("air fixture covers the entire sweep"),
+                None
+            ));
+            Ok(shot)
+        };
+        let mut arrow = sweep(false, 8.)?;
+        let mut body_arrow = sweep(false, 3.)?;
+        let mut trident = sweep(true, 8.)?;
+        let mut hover_arrow = arrow.clone();
+        assert_eq!(arrow.hit, Some(Hit::Entity(101)));
+        assert_eq!(body_arrow.hit, Some(Hit::Entity(103)));
+        assert_eq!(trident.hit, Some(Hit::Entity(101)));
+        assert_eq!(dragon.body.projectile_parts(100).count(), 0);
+
+        assert!(dragon.projectile_hit(
+            &registry,
+            101,
+            &mut arrow,
+            8.,
+            "minecraft:arrow",
+            true,
+            Some([2; 16])
+        ));
+        assert_eq!(dragon.body.health, 192.);
+        dragon.invulnerable = 0;
+        assert!(dragon.projectile_hit(
+            &registry,
+            103,
+            &mut body_arrow,
+            8.,
+            "minecraft:arrow",
+            true,
+            None
+        ));
+        assert_eq!(dragon.body.health, 189.);
+
+        dragon.change(6);
+        assert!(!dragon.projectile_hit(
+            &registry,
+            101,
+            &mut trident,
+            10.,
+            "minecraft:trident",
+            true,
+            None
+        ));
+        assert!(matches!(trident.kind, Kind::Arrow(a) if a.fire == 20));
+        assert_eq!(dragon.body.health, 189.);
+        dragon.invulnerable = 0;
+        dragon.change(10);
+        assert!(dragon.projectile_hit(
+            &registry,
+            101,
+            &mut hover_arrow,
+            8.,
+            "minecraft:arrow",
+            true,
+            None
+        ));
+        assert_eq!(dragon.body.health, 181.);
+        Ok(())
+    }
+
+    #[test]
+    fn dragon_perched_scan_and_charge_skip_obstructed_targets() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let fields =
+            EntityRecord::create("minecraft:ender_dragon", [1; 16], EntityPose::default())?;
+        let target = |id, [x, z]: [f64; 2]| Target {
+            id,
+            pos: [x, 0., z],
+            vulnerable: true,
+            lures: 0,
+            tempt_range: 0.,
+            eye: 1.62,
+            body: crate::registry::CollisionBox {
+                min: [x, 0., z],
+                max: [x + 0.6, 1.8, z + 0.6],
+            },
+        };
+        let mut dragon = Actor::independent(100, &fields, &registry, false)?;
+        dragon.change(6);
+        dragon.phase_ticks = 25;
+        let near = target(1, [10., 0.]);
+        let stone = registry.default_block_state("minecraft:stone").unwrap();
+        let air = registry.default_block_state("minecraft:air").unwrap();
+        let sight = |p: &Target| {
+            crate::targeting::clear_path(
+                &registry,
+                [0., 6.8, 0.],
+                [p.pos[0], p.eye, p.pos[2]],
+                |[x, y, _]| Some(if x == 5 && y < 10 { stone } else { air }),
+            ) == Some(true)
+        };
+        assert!(!sight(&near));
+        dragon.think(&[near], 0, &sight, &mut None);
+        assert_eq!(dragon.body.phase, 6);
+        dragon.think(&[near, target(2, [0., 15.])], 0, &sight, &mut None);
+        assert_eq!(dragon.body.phase, 7);
+
+        dragon.change(6);
+        dragon.phase_ticks = 99;
+        let far = target(2, [0., 30.]);
+        dragon.think(&[near, target(3, [30., 0.])], 0, &sight, &mut None);
+        assert_eq!(dragon.body.phase, 4);
+        dragon.change(6);
+        dragon.phase_ticks = 99;
+        dragon.think(&[near, far], 0, &sight, &mut None);
+        assert_eq!(dragon.body.phase, 8);
+        assert_eq!(dragon.target, Some(far.pos));
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires the vanilla registry snapshot"]

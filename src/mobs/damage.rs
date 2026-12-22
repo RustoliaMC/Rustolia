@@ -1,11 +1,12 @@
 //! LivingEntity.hurtServer for mobs.
-use super::{Kind, Mob};
+use super::{Kind, Mob, Strike};
 use crate::armor::tags::DamageTags;
 use crate::effects::Kind as Effect;
 use crate::living_combat::{
     damage_after_armor_absorb, damage_after_magic_absorb, knockback_after_resistance,
 };
 use crate::player_data::Item;
+use crate::properties::Difficulty;
 use crate::random::RandomSource;
 use crate::registry::RegistrySnapshot;
 
@@ -30,6 +31,36 @@ fn vanilla_impaling_target(entity: &str) -> bool {
             | "minecraft:turtle"
             | "minecraft:zombie_nautilus"
     )
+}
+
+impl Strike {
+    pub(crate) fn melee_effect(
+        &self,
+        difficulty: Difficulty,
+        effective: f32,
+    ) -> Option<(Effect, crate::effects::Details)> {
+        let (effect, duration) = match (self.kind, difficulty) {
+            (Kind::CaveSpider, Difficulty::Normal) => (Effect::Poison, 140),
+            (Kind::CaveSpider, Difficulty::Hard) => (Effect::Poison, 300),
+            (Kind::WitherSkeleton, _) => (Effect::Wither, 200),
+            (Kind::Husk, _) if !self.armed => (Effect::Hunger, 140 * effective as i32),
+            _ => return None,
+        };
+        Some((
+            effect,
+            crate::effects::Details {
+                duration,
+                amplifier: 0,
+                ambient: false,
+                visible: true,
+                icon: true,
+            },
+        ))
+    }
+
+    pub(crate) fn zombie_ignition(effective: f32, roll: f32) -> Option<i32> {
+        (roll < effective * 0.3).then(|| 40 * effective as i32)
+    }
 }
 
 impl Mob {
@@ -376,6 +407,7 @@ impl Mob {
         registry: &RegistrySnapshot,
         damage: f32,
         owner: Option<i32>,
+        owner_kind: Option<&str>,
         projectile: i32,
         trident: bool,
         creative: bool,
@@ -390,6 +422,7 @@ impl Mob {
             && !creative
             && !DamageTags::new(registry, cause).has("minecraft:bypasses_invulnerability")
             || self.kind == Kind::Shulker && self.brain.peek == 0
+            || self.wither_friend_damage(registry, owner_kind)
         {
             return false;
         }
@@ -647,6 +680,16 @@ impl Mob {
             Some(source),
             "minecraft:mob_attack",
         )
+    }
+
+    pub(crate) fn hurt_by_strike(
+        &mut self,
+        registry: &RegistrySnapshot,
+        hit: &Strike,
+        push: [f64; 2],
+    ) -> bool {
+        !self.wither_friend_damage(registry, Some(hit.kind.id()))
+            && self.hurt_by_mob(registry, hit.damage, push, hit.source)
     }
 
     pub(crate) fn hurt_by_ram(
@@ -1121,5 +1164,58 @@ fn falling_blocks_keep_their_source_even_on_a_fatal_cooldown_delta() {
         assert_eq!(mob.health, 0.);
         assert_eq!(mob.damage_type, cause);
         assert_eq!(mob.attacker, Some(8));
+    }
+}
+
+#[cfg(test)]
+mod wither_friend_tests {
+    use super::*;
+
+    #[test]
+    fn wither_rejects_undead_melee_and_projectiles_above_half_health() -> std::io::Result<()> {
+        let registry = crate::registry::terrain_registry(&[]);
+        let mut boss = Mob::new(1, Kind::Wither, Default::default(), false)?;
+        let health = boss.health;
+        let strike = Strike {
+            kind: Kind::WitherSkeleton,
+            dimensions: [0.7, 2.4],
+            damage: 8.,
+            target: boss.id,
+            source: 2,
+            uuid: [2; 16],
+            pose: Default::default(),
+            health: 20.,
+            burning: false,
+            armed: true,
+            trial_knockback: false,
+            baby_zombie: false,
+        };
+        assert!(!boss.hurt_by_strike(&registry, &strike, [0.; 2]));
+        for trident in [false, true] {
+            assert!(!boss.hurt_arrow(
+                &registry,
+                8.,
+                Some(2),
+                Some("minecraft:drowned"),
+                3,
+                trident,
+                false,
+                |_| [0.; 2]
+            ));
+        }
+        assert_eq!(boss.health, health);
+        assert_eq!(boss.wither.as_ref().unwrap().destroy, 0);
+        assert!(boss.hurt_arrow(
+            &registry,
+            8.,
+            Some(2),
+            Some("minecraft:pillager"),
+            3,
+            false,
+            false,
+            |_| [0.; 2]
+        ));
+        assert!(boss.health < health);
+        Ok(())
     }
 }

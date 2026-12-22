@@ -1469,7 +1469,7 @@ impl Player {
                 );
                 session.command_reply(reply)
             }
-            Command::Harm(request) => mailbox::harm::player(self, session, *request),
+            Command::Harm(request) => mailbox::harm::player(self, session, source, *request),
             Command::View(request) => mailbox::view::player(self, session, *request),
             Command::WaypointList => session.command_reply(mailbox::view::list_waypoints(
                 session.world,

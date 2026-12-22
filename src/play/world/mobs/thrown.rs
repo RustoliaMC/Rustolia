@@ -451,6 +451,7 @@ impl Simulation {
             .filter(|f| f.can_redirect())
             .map(|f| (f.shot.id, f.shot.body()))
             .collect();
+        let dragon_runtime = self.dragon.upgrade();
         let mut redirects = HashMap::<i32, wind::Redirect>::new();
         let mut bursts = Vec::new();
         let mut cart_blasts = Vec::new();
@@ -711,6 +712,14 @@ impl Simulation {
                     let redirect_targets = redirectable.iter().filter_map(|(&id, &body)| {
                         (Some(id) != flight.redirected_contact).then_some((id, body))
                     });
+                    let dragons = dragon_runtime
+                        .as_ref()
+                        .map(|runtime| runtime.local_bodies(live))
+                        .unwrap_or_default();
+                    let owner = shot.owner;
+                    let dragon_parts = dragons
+                        .into_iter()
+                        .flat_map(|body| body.projectile_parts(owner));
                     if !shot.step_in_world(
                         &self.registry,
                         fluids,
@@ -720,7 +729,8 @@ impl Simulation {
                             .chain(&fixtures)
                             .copied()
                             .chain(carts.iter().map(|cart| (cart.id, cart.body())))
-                            .chain(redirect_targets),
+                            .chain(redirect_targets)
+                            .chain(dragon_parts),
                         |p| unavailable = Some(p),
                         Some(&mut touches),
                     ) {
@@ -1208,6 +1218,32 @@ impl Simulation {
                                 flight.shooter,
                                 damage,
                             )?;
+                        }
+                        if let Some(runtime) = &dragon_runtime
+                            && let Some(raw) = direct_damage
+                        {
+                            let credit = self
+                                .players
+                                .shot_player(shot.owner, live)
+                                .filter(|uuid| *uuid == flight.shooter);
+                            let cause = match shot.kind {
+                                ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge => {
+                                    "minecraft:wind_charge"
+                                }
+                                ProjectileKind::SmallFireball { .. }
+                                | ProjectileKind::LargeFireball { .. } => "minecraft:fireball",
+                                ProjectileKind::WitherSkull { .. } => "minecraft:wither_skull",
+                                _ => "minecraft:thrown",
+                            };
+                            runtime.projectile_hit(
+                                &self.registry,
+                                live,
+                                shot,
+                                raw,
+                                cause,
+                                credit.is_some(),
+                                credit,
+                            );
                         }
                         if shot.kind.wind() {
                             if let Some(burst) =

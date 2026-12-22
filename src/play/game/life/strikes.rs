@@ -10,16 +10,6 @@ mod bullets;
 mod dragon;
 pub(super) use dragon::DragonHit;
 
-fn husk_hunger(effective_difficulty: f32) -> crate::effects::Details {
-    crate::effects::Details {
-        duration: 140 * effective_difficulty as i32,
-        amplifier: 0,
-        ambient: false,
-        visible: true,
-        icon: true,
-    }
-}
-
 pub(super) fn scaled_damage(difficulty: Difficulty, base: f32) -> f32 {
     match difficulty {
         Difficulty::Peaceful => 0.,
@@ -489,42 +479,14 @@ impl Player {
                             .bee_stung(&session.view, hit.source, hit.uuid)?;
                         continue;
                     }
-                    crate::mobs::Kind::Husk if !hit.armed => (
-                        crate::effects::Kind::Hunger,
-                        husk_hunger(
-                            session
-                                .level_time
-                                .effective_difficulty(session.difficulty.0),
-                        ),
-                    ),
-                    crate::mobs::Kind::CaveSpider => {
-                        let duration = match session.difficulty.0 {
-                            Difficulty::Normal => 140,
-                            Difficulty::Hard => 300,
-                            _ => continue,
+                    _ => {
+                        let difficulty = session.difficulty.0;
+                        let effective = session.level_time.effective_difficulty(difficulty);
+                        let Some(effect) = hit.melee_effect(difficulty, effective) else {
+                            continue;
                         };
-                        (
-                            crate::effects::Kind::Poison,
-                            crate::effects::Details {
-                                duration,
-                                amplifier: 0,
-                                ambient: false,
-                                visible: true,
-                                icon: true,
-                            },
-                        )
+                        effect
                     }
-                    crate::mobs::Kind::WitherSkeleton => (
-                        crate::effects::Kind::Wither,
-                        crate::effects::Details {
-                            duration: 200,
-                            amplifier: 0,
-                            ambient: false,
-                            visible: true,
-                            icon: true,
-                        },
-                    ),
-                    _ => continue,
                 };
                 self.attack_effect(session, &hit, effect, proposal)?;
             }
@@ -847,9 +809,10 @@ impl Player {
         let effective = session
             .level_time
             .effective_difficulty(session.difficulty.0);
-        if self.random.next_float() < effective * 0.3 {
-            let ticks = self.ignite_ticks(40 * effective as i32);
-            self.life.exposure.fire = self.life.exposure.fire.max(ticks);
+        if let Some(ticks) =
+            crate::mobs::Strike::zombie_ignition(effective, self.random.next_float())
+        {
+            self.life.exposure.fire = self.life.exposure.fire.max(self.ignite_ticks(ticks));
         }
     }
 }
@@ -945,6 +908,22 @@ mod tests {
     #[test]
     fn husk_hunger_truncates_before_scaling_and_handles_zero_duration() {
         use crate::effects::{ActiveEffects, Event, Kind::Hunger};
+
+        let hit = crate::mobs::Strike {
+            kind: crate::mobs::Kind::Husk,
+            dimensions: [0.6, 1.95],
+            damage: 3.,
+            target: 1,
+            source: 2,
+            uuid: [1; 16],
+            pose: Default::default(),
+            health: 20.,
+            burning: false,
+            armed: false,
+            trial_knockback: false,
+            baby_zombie: false,
+        };
+        let husk_hunger = |effective| hit.melee_effect(Difficulty::Normal, effective).unwrap().1;
 
         let mut active = ActiveEffects::default();
         let zero = husk_hunger(0.75);

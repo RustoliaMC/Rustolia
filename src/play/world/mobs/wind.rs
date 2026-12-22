@@ -124,9 +124,37 @@ impl Gust<'_> {
             return None;
         }
         let power = (1. - distance) * f64::from(self.exposure(body)?);
-        let damage = ((power * power + power) / 2. * 7. * diameter + 1.) as f32;
-        Some((damage, blast_impulse(delta(eye), power, factor)))
+        Some((
+            blast_damage(power, diameter),
+            blast_impulse(delta(eye), power, factor),
+        ))
     }
+
+    fn dragon_damage(&self, dragon: &crate::play::world::Dragon) -> Option<[Option<f32>; 8]> {
+        let diameter = f64::from(2. * self.radius);
+        let distance = |point: Point| length(std::array::from_fn(|i| point[i] - self.center[i]));
+        if distance(dragon.pose.pos) > diameter {
+            return None;
+        }
+        let extent = diameter + 1.;
+        let search = CollisionBox {
+            min: self.center.map(|p| (p - extent).floor()),
+            max: self.center.map(|p| (p + extent).floor()),
+        };
+        // ServerExplosion samples the parent once, then uses each part's
+        // distance and membership in the original entity query.
+        let exposure = f64::from(self.exposure(dragon.body_box())?);
+        Some(std::array::from_fn(|i| {
+            search.intersects_entity(&dragon.part_box(i)).then(|| {
+                let power = (1. - distance(dragon.parts[i]) / diameter) * exposure;
+                blast_damage(power, diameter)
+            })
+        }))
+    }
+}
+
+fn blast_damage(power: f64, diameter: f64) -> f32 {
+    ((power * power + power) / 2. * 7. * diameter + 1.) as f32
 }
 
 fn blast_impulse(direction: Point, power: f64, factor: f64) -> Point {
@@ -270,16 +298,30 @@ impl Simulation {
         // or foreign column, or let missing terrain confer clear sight.
         let key = cell(center.map(|v| v.floor() as i32));
         let reach = if blast.power() > 8. { 2 } else { 1 };
+        let dragon_runtime = self.dragon.upgrade();
+        let dragons = dragon_runtime.as_ref().map_or_else(Vec::new, |runtime| {
+            runtime
+                .local_bodies(live)
+                .into_iter()
+                .filter(|dragon| {
+                    length(std::array::from_fn(|i| dragon.pose.pos[i] - center[i]))
+                        <= f64::from(blast.power() * 2.)
+                })
+                .collect()
+        });
+        // The dragon's parent exposure box extends eight blocks past its center.
+        let terrain_reach = reach as i32 + i32::from(!dragons.is_empty());
         let mut terrain = HashMap::new();
-        for pos in grid(key) {
-            if pos.x.abs_diff(key.x) <= reach
-                && pos.z.abs_diff(key.z) <= reach
-                && live.owns(pos)
-                && let Some(loaded) = chunks.get(&pos)
-                && loaded.editable
-                && !loaded.copied
-            {
-                terrain.insert(pos, loaded.chunk.read().unwrap().clone());
+        for dz in -terrain_reach..=terrain_reach {
+            for dx in -terrain_reach..=terrain_reach {
+                let pos = ChunkPos::new(key.x + dx, key.z + dz);
+                if live.owns(pos)
+                    && let Some(loaded) = chunks.get(&pos)
+                    && loaded.editable
+                    && !loaded.copied
+                {
+                    terrain.insert(pos, loaded.chunk.read().unwrap().clone());
+                }
             }
         }
         let gust = Gust {
@@ -292,6 +334,36 @@ impl Simulation {
         };
         if !(1e-5..=MAX_RADIUS).contains(&gust.radius) {
             return Ok(gust);
+        }
+        // DamageSources.explosion distinguishes an attributed blast by
+        // both direct and indirect sources. Anchors have a dedicated type.
+        let cause = match blast {
+            BlastSource::Block { .. } => "minecraft:bad_respawn_point",
+            BlastSource::Fireball { shot, .. } if shot.owner > 0 => "minecraft:player_explosion",
+            BlastSource::Creeper { .. }
+            | BlastSource::Crystal { attacker: 1.., .. }
+            | BlastSource::Tnt { owner: Some(_), .. } => "minecraft:player_explosion",
+            _ => "minecraft:explosion",
+        };
+        if let Some(runtime) = dragon_runtime {
+            let (attacker, credit) = match blast {
+                BlastSource::Tnt { source, owner, .. } => (source.player, owner),
+                BlastSource::Fireball { shot, .. } => {
+                    (shot.owner, shot.player().then_some(shot.shooter))
+                }
+                BlastSource::Creeper { entity, .. } => (entity, None),
+                _ => (0, None),
+            };
+            if credit.is_some()
+                || crate::armor::tags::DamageTags::new(&self.registry, cause)
+                    .has("minecraft:always_hurts_ender_dragons")
+            {
+                for dragon in dragons {
+                    if let Some(damage) = gust.dragon_damage(&dragon) {
+                        runtime.blast_hit(live, dragon, damage, attacker, credit);
+                    }
+                }
+            }
         }
         let mut impacts = Vec::new();
         self.area_targets_in(chunks, live, key, reach, |pos, index, source| {
@@ -311,7 +383,12 @@ impl Simulation {
                 }
                 BlastSource::Fireball { shot, .. } => {
                     if mob.kind == Kind::Wither
-                        && (shot.spawn || shot.wither.is_some() && shot.owner > 0)
+                        && (shot.spawn
+                            || shot.wither.is_some() && shot.owner > 0
+                            || mob.wither_friend_damage(
+                                &self.registry,
+                                shot.shooter_mob.as_ref().map(|source| source.kind),
+                            ))
                     {
                         return;
                     }
@@ -383,16 +460,6 @@ impl Simulation {
             matches!(blast, BlastSource::Creeper { powered: true, .. })
                 && self.clock.rules().mob_drops,
         );
-        // DamageSources.explosion distinguishes an attributed blast by
-        // both direct and indirect sources. Anchors have a dedicated type.
-        let cause = match blast {
-            BlastSource::Block { .. } => "minecraft:bad_respawn_point",
-            BlastSource::Fireball { shot, .. } if shot.owner > 0 => "minecraft:player_explosion",
-            BlastSource::Creeper { .. }
-            | BlastSource::Crystal { attacker: 1.., .. }
-            | BlastSource::Tnt { owner: Some(_), .. } => "minecraft:player_explosion",
-            _ => "minecraft:explosion",
-        };
         if blast.keeps_blocks() {
             // KEEP protects ItemEntity but not ExperienceOrb.
             ground.blast(&gust, chunks, live, false, cause);
@@ -757,6 +824,46 @@ mod tests {
             legacy_blast: false,
             terrain: HashMap::from([(key, Arc::new(chunk))]),
         }
+    }
+
+    #[test]
+    fn dragon_respawn_block_blast_uses_parent_exposure_and_part_distance() -> io::Result<()> {
+        let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
+        let terrain = (-1..=1)
+            .flat_map(|x| {
+                (-1..=1).map(move |z| {
+                    let key = ChunkPos::new(x, z);
+                    (
+                        key,
+                        Arc::new(ChunkData::new_flat(key, 0, 5, &[], "minecraft:plains").unwrap()),
+                    )
+                })
+            })
+            .collect::<HashMap<_, _>>();
+        for water in [false, true] {
+            let block = BlastSource::Block { prior: 0, water };
+            let gust = Gust {
+                center: [8., 65., 8.],
+                radius: block.power(),
+                count: 0,
+                registry: &registry,
+                legacy_blast: false,
+                terrain: terrain.clone(),
+            };
+            let mut body = crate::play::world::Dragon::test_body([8., 65., 8.]);
+            body.parts[0] = [10., 65., 8.];
+            body.parts[1] = [13., 65., 8.];
+            body.parts[2] = [24., 65., 8.];
+            assert_eq!(gust.exposure(body.body_box()), Some(1.));
+            let damage = gust.dragon_damage(&body).unwrap();
+            assert!((damage[0].unwrap() - 51.4).abs() < 1e-4, "{damage:?}");
+            assert_eq!(damage[1], Some(27.25));
+            assert_eq!(damage[2], None);
+
+            body.pose.pos = [8., 76., 8.];
+            assert!(gust.dragon_damage(&body).is_none());
+        }
+        Ok(())
     }
 
     #[test]

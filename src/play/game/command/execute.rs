@@ -378,7 +378,7 @@ impl Source {
         self.select_arg(session, &selector, players)
     }
 
-    fn select_arg(
+    pub(super) fn select_arg(
         &self,
         session: &Session<'_>,
         selector: &Selector,
@@ -395,6 +395,18 @@ impl Source {
                 .cloned()
                 .collect();
         }
+        // @s applies its predicates to the executor even after a level change.
+        let world = if selector.current_only() {
+            let Some(actor) = &self.actor else {
+                return Vec::new();
+            };
+            let Some(world) = session.resolve_world(actor.dimension.id()) else {
+                return Vec::new();
+            };
+            world
+        } else {
+            world
+        };
         targets::select_in(
             session.worlds,
             world,
@@ -1107,15 +1119,6 @@ pub(super) fn bind_actor(
         Command::EntityTag(request) => entity(&mut request.targets)?,
         Command::Data(request) => {
             if let Accessor::Entity(selector) = &mut request.target {
-                entity(selector)?;
-            }
-        }
-        Command::Harm(request) => {
-            entity(&mut request.targets)?;
-            for selector in [&mut request.direct, &mut request.cause]
-                .into_iter()
-                .flatten()
-            {
                 entity(selector)?;
             }
         }

@@ -468,6 +468,25 @@ impl Simulation {
             let extra = self.sound_seed.lock().unwrap().next_bounded(damage / 2 + 2);
             hit.damage = damage.saturating_add(extra) as f32;
         }
+        let cause = if hit.ammo.id == "minecraft:trident" {
+            "minecraft:trident"
+        } else {
+            "minecraft:arrow"
+        };
+        if let Some(runtime) = self.dragon.upgrade()
+            && let Some(accepted) = runtime.projectile_hit(
+                &self.registry,
+                live,
+                shot,
+                hit.impact_damage(&self.registry, "minecraft:ender_dragon"),
+                cause,
+                hit.player && hit.owner > 0,
+                (hit.player && hit.owner > 0).then_some(shooter),
+            )
+        {
+            self.resolve_arrow(shot, accepted);
+            return Ok(None);
+        }
         if !(FIRST_ID..END_ID).contains(&id) {
             let status = Arc::new(AtomicU8::new(0));
             let reply = ArrowReply(Arc::new(Pending(status.clone())));
@@ -521,11 +540,6 @@ impl Simulation {
             return Ok(None);
         }
         let trident = hit.ammo.id == "minecraft:trident";
-        let cause = if trident {
-            "minecraft:trident"
-        } else {
-            "minecraft:arrow"
-        };
         let Some(damage) = chunks[&pos].mob_damage(
             mob.uuid,
             hit.impact_damage(&self.registry, mob.kind.id()),
@@ -538,10 +552,28 @@ impl Simulation {
         };
         let [x, _, z] = shot.pose.motion;
         let creative = mob.invulnerable && hit.player && self.creative_damage(hit.owner);
+        let owner_kind = hit
+            .shooter_mob
+            .as_ref()
+            .map(|source| source.kind)
+            .or_else(|| {
+                // The arrow can cross a region while its owner remains behind.
+                if mob.kind != Kind::Wither || hit.player || shot.owner <= 0 {
+                    return None;
+                }
+                let state = self.state.lock().unwrap();
+                state
+                    .by_chunk
+                    .values()
+                    .flat_map(|group| group.iter())
+                    .find(|source| source.id == shot.owner && source.uuid == shooter)
+                    .map(|source| source.kind.id())
+            });
         let accepted = mob.hurt_arrow(
             &self.registry,
             damage,
             (hit.owner > 0).then_some(hit.owner),
+            owner_kind,
             shot.id,
             trident,
             creative,

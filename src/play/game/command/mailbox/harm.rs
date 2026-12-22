@@ -1,4 +1,7 @@
-use super::super::targets::{Target, select};
+use super::super::{
+    execute::Source,
+    targets::{Target, select},
+};
 use super::*;
 use crate::commands::{Harm, data::Selector};
 use crate::nbt::Tag;
@@ -132,14 +135,12 @@ struct Batch {
 
 fn dispatch(
     worlds: &Worlds,
-    world: &World,
     roster: &Roster,
-    sender: Option<i32>,
-    origin: [f64; 3],
+    connection: Option<i32>,
     rotation: [f32; 2],
     request: Harm,
+    resolve: impl Fn(&Selector) -> Vec<Target>,
 ) -> Result<Batch, Reply> {
-    let resolve = |s: &Selector| select(worlds, world, roster, sender, origin, s);
     let targets = resolve(&request.targets);
     if targets.is_empty() {
         return Err(missing_entity());
@@ -171,7 +172,7 @@ fn dispatch(
     let single = targets.len() == 1;
     for selected in targets {
         if let Some(name) = &selected.player {
-            if Some(selected.actor.id) == sender {
+            if Some(selected.actor.id) == connection {
                 batch.local = Some(Task {
                     selected,
                     source: source.clone(),
@@ -235,7 +236,9 @@ pub(in crate::play) fn console(
             "cannot wait for a player command on a tick owner",
         ));
     }
-    let mut batch = match dispatch(worlds, world, roster, None, origin, [0.; 2], request) {
+    let mut batch = match dispatch(worlds, roster, None, [0.; 2], request, |selector| {
+        select(worlds, world, roster, None, origin, selector)
+    }) {
         Ok(batch) => batch,
         Err(reply) => return reply.console(),
     };
@@ -245,9 +248,10 @@ pub(in crate::play) fn console(
     batch.results.finish().console()
 }
 
-pub(in crate::play::game) fn player(
+pub(in crate::play::game::command) fn player(
     player: &mut Player,
     session: &mut Session<'_>,
+    execution: &Source,
     request: Harm,
 ) -> io::Result<()> {
     let Some(worlds) = session.worlds else {
@@ -258,12 +262,11 @@ pub(in crate::play::game) fn player(
     }
     let mut batch = match dispatch(
         worlds,
-        session.world,
         &session.slot.roster,
         Some(session.slot.id),
-        player.pose.pos,
-        player.pose.rotation,
+        execution.rotation,
         request,
+        |selector| execution.select_arg(session, selector, false),
     ) {
         Ok(batch) => batch,
         Err(reply) => return session.command_reply(reply),
@@ -330,4 +333,193 @@ fn harm_results_count_only_resolved_targets_and_keep_the_single_label() -> io::R
     damage.entity(&source, &bat, Ok(Some(false)));
     assert!(damage.finish().failed);
     Ok(())
+}
+
+#[cfg(test)]
+mod execute_tests {
+    use super::*;
+    use crate::play::game::command::{CommandSet, functions, mailbox};
+    use crate::registry::RegistrySnapshot;
+
+    #[test]
+    fn execute_harm_selects_in_transformed_position_and_dimension() -> io::Result<()> {
+        use crate::level::{BuiltinDimension, MountedJava};
+        use crate::play::dimensions::{Mounted, Worlds};
+        use crate::play::{PlaySettings, Profile};
+        use crate::properties::GameMode;
+        use std::sync::Arc;
+
+        let root = tempfile::tempdir()?;
+        let settings = PlaySettings::default();
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let mut roster = crate::play::Roster::default();
+        roster.configure_limit(
+            8,
+            Some(root.path()),
+            (
+                crate::config::DEFAULT_SPAWN_CAPS,
+                crate::config::DEFAULT_SPAWN_TICKS,
+            ),
+        );
+        let (mut primary, executor) = World::open(root.path(), settings.rate)?;
+        let time = crate::play::time::Time::start(root.path(), &registry, &primary, None)?;
+        primary.time = Some(time.clone());
+        let mut worlds = Worlds::open(
+            (primary, executor),
+            root.path(),
+            root.path(),
+            &registry,
+            &settings,
+            &roster,
+            None,
+        )?;
+
+        let java = tempfile::tempdir()?;
+        crate::play::world::tests::java_world(java.path());
+        let directory = java.path().join("DIM-1");
+        let region = directory.join("region");
+        std::fs::create_dir_all(&region)?;
+        let key = crate::region::ChunkPos::new(0, 0);
+        let chunk = crate::chunk::ChunkData::new_flat(
+            key,
+            0,
+            BuiltinDimension::Nether.sections(),
+            &[],
+            "minecraft:nether_wastes",
+        )
+        .unwrap();
+        crate::storage::write_new_chunks(
+            &region,
+            key.into(),
+            &[chunk],
+            crate::storage::Compression::Gzip,
+            124,
+        )?;
+        let mount = MountedJava::primary(java.path())?
+            .dimension(BuiltinDimension::Nether)?
+            .unwrap();
+        let (nether, nether_executor) = World::open_java(mount, &settings)?;
+        Arc::get_mut(&mut worlds).unwrap().levels.push(Mounted {
+            world: Arc::new(nether),
+            settings: settings.clone(),
+            directory,
+        });
+        let world = worlds.primary();
+        let nether = &worlds.get(BuiltinDimension::Nether).unwrap().world;
+        let (view, _) = world.watch(world.spawn().chunk())?;
+        let (_nether_view, _) = nether.watch(nether.spawn().chunk())?;
+
+        let login = |world: &World, name: &str, id, pos| -> io::Result<_> {
+            let slot = roster
+                .reserve(
+                    world,
+                    &Profile {
+                        name: name.into(),
+                        id: [id; 16],
+                        properties: Vec::new(),
+                    },
+                )?
+                .unwrap();
+            slot.stage(
+                crate::play::roster::Pose {
+                    pos,
+                    ..world.spawn()
+                },
+                Default::default(),
+                GameMode::Survival,
+                Default::default(),
+            );
+            Ok(slot)
+        };
+        let near = world.spawn().pos;
+        let offset = if near[0].rem_euclid(16.) < 8. {
+            8.
+        } else {
+            -8.
+        };
+        let far = [near[0] + offset, near[1], near[2]];
+        let [nx, ny, nz] = nether.spawn().pos;
+        let destination = [nx + 4., ny, nz];
+        let sender = login(world, "Sender", 1, near)?;
+        let near_target = login(world, "Near", 2, near)?;
+        let far_target = login(world, "Far", 3, far)?;
+        let nether_near = login(nether, "NetherNear", 4, [nx, ny, nz])?;
+        let nether_target = login(nether, "NetherTarget", 5, destination)?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while roster.snapshots().len() < 5 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let online = roster.snapshots();
+        assert_eq!(online.len(), 5, "{online:?}");
+
+        let mut conn = crate::protocol::Connection::new(crate::play::transport::Transport::Memory(
+            io::Cursor::default(),
+        ));
+        let mut session =
+            Session::new(&mut conn, &registry, world, &sender, &time, &settings, view);
+        session.worlds = Some(&worlds);
+        let mut player = Player {
+            pose: world.spawn(),
+            ..Default::default()
+        };
+        let [x, y, z] = far;
+        player.execute_native_command(
+            &mut session,
+            &format!("execute positioned {x} {y} {z} run kill @a[distance=..1]"),
+            CommandSet::all(),
+            &mut functions::Run::default(),
+        )?;
+        assert!(matches!(
+            far_target.command_requests.try_recv(),
+            Ok(mailbox::Request::Target(mailbox::Action::Harm(_), _))
+        ));
+        assert!(near_target.command_requests.try_recv().is_err());
+
+        let [x, y, z] = destination;
+        player.execute_native_command(
+            &mut session,
+            &format!("execute in the_nether positioned {x} {y} {z} run damage @p[distance=..1] 1 generic by @p[distance=3..5] from @p[distance=..1]"),
+            CommandSet::all(),
+            &mut functions::Run::default(),
+        )?;
+        let Ok(mailbox::Request::Target(mailbox::Action::Harm(task), _)) =
+            nether_target.command_requests.try_recv()
+        else {
+            panic!("expected damage on the Nether target");
+        };
+        assert_eq!(
+            task.source.direct.as_ref().unwrap().actor.id,
+            nether_near.id
+        );
+        assert_eq!(
+            task.source.cause.as_ref().unwrap().actor.id,
+            nether_target.id
+        );
+        assert!(nether_near.command_requests.try_recv().is_err());
+
+        player.execute_native_command(
+            &mut session,
+            &format!("execute in the_nether positioned {x} {y} {z} rotated 90 0 run damage @p[distance=..1] 1 generic at ^ ^ ^2"),
+            CommandSet::all(),
+            &mut functions::Run::default(),
+        )?;
+        let Ok(mailbox::Request::Target(mailbox::Action::Harm(task), _)) =
+            nether_target.command_requests.try_recv()
+        else {
+            panic!("expected positional damage on the Nether target");
+        };
+        let at = task.source.at.unwrap();
+        for (actual, expected) in at.into_iter().zip([x - 2., y, z]) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+
+        drop(session);
+        drop((sender, near_target, far_target, nether_near, nether_target));
+        worlds.stop_transfers()?;
+        for mut executor in worlds.executors() {
+            executor.take().unwrap().shutdown().unwrap();
+        }
+        nether_executor.shutdown().unwrap();
+        Ok(())
+    }
 }
