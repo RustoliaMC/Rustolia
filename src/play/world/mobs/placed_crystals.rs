@@ -331,6 +331,11 @@ impl World {
         state: &BlockState,
     ) -> Option<Vec<(ChunkPos, CollisionBox)>> {
         let metadata = registry.chunk_metadata(state)?;
+        // ScaffoldingBlock.getCollisionShape is empty for placement, including
+        // the owner-side entity check before publication.
+        if *state.name() == farming::scaffold::ID {
+            return Some(Vec::new());
+        }
         let boxes = &metadata.collision;
         let origin = if *state.name() == farming::pointed::ID {
             crate::play::world::farming::pointed::origin(pos)
@@ -526,4 +531,12 @@ impl World {
             Ok(())
         })
     }
+}
+
+#[test]
+fn scaffold_placement_ignores_the_cached_collision_shape() {
+    let registry = crate::registry::terrain_registry(&[farming::scaffold::ID, "minecraft:stone"]);
+    let shapes = |id| World::placement_shapes(&registry, [0, 64, 0], &BlockState::new(id)).unwrap();
+    assert!(shapes(farming::scaffold::ID).is_empty());
+    assert!(!shapes("minecraft:stone").is_empty());
 }

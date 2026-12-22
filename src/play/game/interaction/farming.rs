@@ -60,6 +60,7 @@ pub(super) fn item(id: &str) -> Option<FarmItem> {
         "minecraft:chorus_plant" | "minecraft:chorus_flower" => {
             FarmItem::Plant("minecraft:block.wood.place")
         }
+        "minecraft:cactus_flower" => FarmItem::Plant("minecraft:block.cactus_flower.place"),
         "minecraft:cactus" => FarmItem::Plant("minecraft:block.wool.place"),
         "minecraft:farmland" => FarmItem::Plant("minecraft:block.gravel.place"),
         "minecraft:snow" => FarmItem::Plant("minecraft:block.snow.place"),
@@ -304,6 +305,14 @@ impl Player {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn cactus_flower_uses_its_own_planting_sound() {
+        assert!(matches!(
+            item("minecraft:cactus_flower"),
+            Some(FarmItem::Plant("minecraft:block.cactus_flower.place"))
+        ));
+    }
 
     #[test]
     fn shovel_interactions_recognize_each_material() {

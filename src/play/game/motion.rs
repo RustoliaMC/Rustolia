@@ -16,15 +16,48 @@ pub(super) fn obstacles(
     registry: &RegistrySnapshot,
     bounds: CollisionBox,
 ) -> io::Result<Vec<CollisionBox>> {
-    let mut boxes = block_obstacles(view, registry, bounds);
+    let mut boxes = block_obstacles(view, registry, bounds, None);
     view.lid_obstacles(bounds, &mut boxes);
     Ok(boxes)
+}
+
+#[derive(Clone, Copy)]
+struct MovementContext {
+    feet: f64,
+    descending: bool,
+}
+
+impl MovementContext {
+    fn scaffold_boxes<'a>(
+        self,
+        state: &BlockState,
+        y: i32,
+        stable: &'a [CollisionBox],
+    ) -> &'a [CollisionBox] {
+        const BOTTOM: [CollisionBox; 1] = [CollisionBox {
+            min: [0.; 3],
+            max: [1., 2. / 16., 1.],
+        }];
+        // EntityCollisionContext.isAbove uses the pre-move feet and a float epsilon.
+        let above = |top| self.feet > f64::from(y) + top - f64::from(1.0e-5_f32);
+        if above(1.) && !self.descending {
+            stable
+        } else if above(0.)
+            && state.property("distance").is_some_and(|v| *v != "0")
+            && state.property("bottom").is_some_and(|v| *v == "true")
+        {
+            &BOTTOM
+        } else {
+            &[]
+        }
+    }
 }
 
 fn block_obstacles(
     view: &View,
     registry: &RegistrySnapshot,
     bounds: CollisionBox,
+    context: Option<MovementContext>,
 ) -> Vec<CollisionBox> {
     // Account for blocks whose shape extends past their own cell. Keep the
     // immutable chunk snapshots alive for the whole query.
@@ -58,7 +91,13 @@ fn block_obstacles(
                         let Some(metadata) = registry.chunk_metadata(state) else {
                             continue;
                         };
-                        for local in &*metadata.collision {
+                        let mut collision = &*metadata.collision;
+                        if let Some(context) = context
+                            && *state.name() == world::farming::scaffold::ID
+                        {
+                            collision = context.scaffold_boxes(state, y, collision);
+                        }
+                        for local in collision {
                             let target = local.translated([x as f64, y as f64, z as f64]);
                             if target.intersects(&bounds) {
                                 boxes.push(target);
@@ -73,6 +112,25 @@ fn block_obstacles(
 }
 
 impl Player {
+    fn movement_context(&self, feet: f64) -> MovementContext {
+        MovementContext {
+            feet,
+            descending: self.motion.shift,
+        }
+    }
+
+    fn movement_obstacles(
+        &self,
+        view: &View,
+        registry: &RegistrySnapshot,
+        bounds: CollisionBox,
+        feet: f64,
+    ) -> Vec<CollisionBox> {
+        let mut boxes = block_obstacles(view, registry, bounds, Some(self.movement_context(feet)));
+        view.lid_obstacles(bounds, &mut boxes);
+        boxes
+    }
+
     fn step_height(&self) -> f32 {
         self.command_value(crate::attributes::Key::Step, f64::from(0.6f32)) as f32
     }
@@ -97,7 +155,8 @@ impl Player {
             }
             let mut query = body.swept(delta);
             query.max[1] += f64::from(step);
-            let mut shapes = obstacles(&session.view, session.registry, query)?;
+            let mut shapes =
+                self.movement_obstacles(&session.view, session.registry, query, body.min[1]);
             session
                 .world
                 .hull_obstacles(session.view.center, query, &mut shapes);
@@ -133,7 +192,12 @@ impl Player {
             sweep.displace(body, self.pose.grounded, budget, |bounds, delta| {
                 let mut query = bounds.swept(delta);
                 query.max[1] += f64::from(step);
-                let mut shapes = block_obstacles(&session.view, session.registry, query);
+                let mut shapes = block_obstacles(
+                    &session.view,
+                    session.registry,
+                    query,
+                    Some(self.movement_context(bounds.min[1])),
+                );
                 session
                     .view
                     .piston_lid_obstacles(query, &mut shapes, sweep.movement);
@@ -184,7 +248,7 @@ impl Player {
 
     pub(super) fn near_ground(&self, view: &View, registry: &RegistrySnapshot) -> io::Result<bool> {
         let body = self.geometry().body(self.pose.pos);
-        let boxes = obstacles(view, registry, body.swept([0., -1., 0.]))?;
+        let boxes = self.movement_obstacles(view, registry, body.swept([0., -1., 0.]), body.min[1]);
         Ok(!boxes.is_empty() && !boxes.iter().any(|shape| shape.intersects(&body)))
     }
 
@@ -193,20 +257,14 @@ impl Player {
     pub(super) fn checked_movement(
         &mut self,
         id: u32,
-        data: &[u8],
+        requested: Pose,
         session: &Session<'_>,
     ) -> io::Result<bool> {
         let (view, registry, world) = (&session.view, session.registry, session.world);
-        if id == 0 {
-            self.motion.reset_position(self.pose.pos);
-            self.pose.rotation = teleport::confirmed_rotation(data)?;
-            self.motion.pending_position = None;
-            return Ok(false);
-        }
         let old = self.pose;
         let multiplier =
             self.speed_multiplier(session.level_time.rules(), session.movement_multiplier);
-        if self.movement(id, data, multiplier)? {
+        if self.apply_movement(id, requested, multiplier)? {
             return Ok(true);
         }
         self.motion.collision_below = false;
@@ -225,7 +283,7 @@ impl Player {
         let mut query = body.swept(delta);
         let step = self.step_height();
         query.max[1] += f64::from(step);
-        let mut shapes = obstacles(view, registry, query)?;
+        let mut shapes = self.movement_obstacles(view, registry, query, old.pos[1]);
         world.hull_obstacles(view.center, query, &mut shapes);
         world.shulker_obstacles(view.center, query, &mut shapes);
         world.border_obstacles(old.pos, query, &mut shapes);
@@ -456,11 +514,12 @@ impl Player {
         let obstacles = if self.abilities.mode == GameMode::Spectator {
             Vec::new()
         } else {
-            obstacles(
+            self.movement_obstacles(
                 &session.view,
                 session.registry,
                 Stance::Standing.scaled(scale).body(pos),
-            )?
+                pos[1],
+            )
         };
         self.motion.stance = self.motion.choose(self.abilities.flying, |stance| {
             // Player.updatePlayerPose retains the swimming clearance gate,
@@ -578,6 +637,35 @@ fn slime_step([x, y, z]: [f64; 3], careful: bool) -> Option<[f64; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaffold_collision_uses_previous_feet_shift_and_lower_support() {
+        use world::farming::scaffold;
+        let stable = [CollisionBox {
+            min: [0., 0.875, 0.],
+            max: [1.; 3],
+        }];
+        let boxes = |feet, descending, distance, bottom| {
+            MovementContext { feet, descending }.scaffold_boxes(
+                &scaffold::state(distance, bottom, false),
+                64,
+                &stable,
+            )
+        };
+        assert_eq!(boxes(65., false, 0, false), stable);
+        assert_eq!(boxes(65. - 0.000001, false, 3, true), stable);
+        assert!(boxes(64.9, false, 0, false).is_empty());
+        assert!(boxes(65., true, 0, false).is_empty());
+        assert!(boxes(65., true, 3, false).is_empty());
+        assert!(boxes(65., true, 0, true).is_empty());
+        assert!(boxes(63.99, false, 3, true).is_empty());
+        let lower = [CollisionBox {
+            min: [0.; 3],
+            max: [1., 0.125, 1.],
+        }];
+        assert_eq!(boxes(65., true, 3, true), lower);
+        assert_eq!(boxes(64.5, false, 7, true), lower);
+    }
 
     #[test]
     #[ignore = "requires the vanilla registry snapshot"]

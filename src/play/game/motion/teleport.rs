@@ -3,28 +3,14 @@
 #![forbid(unsafe_code)]
 use super::*;
 
-// The packet dispatcher has already matched the pending ID. Protocol 777
-// echoes the final absolute angles, including any client-applied relative
-// rotation. The three coordinates are not a second movement request.
-pub(super) fn confirmed_rotation(mut data: &[u8]) -> io::Result<[f32; 2]> {
-    for _ in 0..3 {
-        if !f64::from_be_bytes(read(&mut data)?).is_finite() {
-            return Err(invalid("invalid teleport position"));
-        }
-    }
-    let mut rotation = [0.; 2];
-    for angle in &mut rotation {
-        let value = f32::from_be_bytes(read(&mut data)?);
-        if !value.is_finite() {
-            return Err(invalid("invalid teleport rotation"));
-        }
-        *angle = crate::entity_ai_core::control::wrap_degrees(value);
-    }
-    end(data)?;
-    Ok(rotation)
-}
-
 impl Player {
+    pub(in crate::play::game) fn confirm_teleport(&mut self) {
+        self.motion.reset_position(self.pose.pos);
+        self.motion.pending_position = None;
+        self.waiting = false;
+        self.life.changing_dimension = false;
+    }
+
     pub(super) fn retry_teleport(&mut self, session: &mut Session<'_>) -> io::Result<()> {
         if self.position_expired(session.slot.tick()) {
             session
@@ -59,14 +45,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn relative_client_angles_are_applied_once() {
-        let mut payload = vec![0; 24];
+    fn confirmation_moves_from_the_pending_destination_and_wraps_angles_once() {
+        let mut player = Player::default();
+        let destination = [400., 70., -90.];
+        player.begin_teleport(destination);
+        player.position_expired(1);
+        let pos = [400.5_f64, 70.25, -90.];
+        let mut payload: Vec<_> = pos.into_iter().flat_map(f64::to_be_bytes).collect();
         payload.extend((175f32 + 35.).to_be_bytes());
         payload.extend((-50f32 + 15.).to_be_bytes());
-        assert_eq!(confirmed_rotation(&payload).unwrap(), [-150., -35.]);
-        assert!(confirmed_rotation(&payload[..31]).is_err());
+        let requested = player.decode_movement(0, &payload).unwrap();
+        player.confirm_teleport();
+        assert!(!player.apply_movement(0, requested, Some(10.)).unwrap());
+        assert_eq!(player.pose.pos, pos);
+        assert_eq!(player.pose.rotation, [-150., -35.]);
+        assert!(!player.pose.grounded);
+        assert_eq!(player.motion.pending_position, None);
+        assert!(!player.waiting);
+        assert!(player.decode_movement(0, &payload[..31]).is_err());
+        payload.push(0);
+        assert!(player.decode_movement(0, &payload).is_err());
+        payload.pop();
         payload[28..].copy_from_slice(&f32::NAN.to_be_bytes());
-        assert!(confirmed_rotation(&payload).is_err());
+        assert!(player.decode_movement(0, &payload).is_err());
+        payload[28..].copy_from_slice(&0f32.to_be_bytes());
+        payload[8..16].copy_from_slice(&f64::INFINITY.to_be_bytes());
+        assert!(player.decode_movement(0, &payload).is_err());
     }
 
     #[test]
@@ -127,11 +131,28 @@ mod tests {
             assert!(player.waiting);
             assert_eq!(player.pose.rotation, [170., -30.]);
         }
+        let mut malformed = ack(id);
+        malformed.payload.pop();
+        assert!(player.handle(malformed, &mut session).is_err());
+        assert!(player.waiting);
+        assert_eq!(player.pose.pos, spawn.pos);
         player.handle(ack(id), &mut session).unwrap();
         assert!(!player.waiting);
-        assert_eq!(player.pose.pos, spawn.pos);
+        assert_eq!(player.pose.pos, spawn.pos.map(|v| v + 0.1));
         assert_eq!(player.pose.rotation, [-165., -20.]);
         assert!(player.handle(ack(id), &mut session).is_err());
+
+        // A distant destination is the new movement origin. An echo back at
+        // spawn must be corrected with a fresh ID, even across dimensions.
+        let destination = [spawn.pos[0] + 128., 90., spawn.pos[2]];
+        player.begin_teleport(destination);
+        player.life.changing_dimension = true;
+        let current = player.teleport;
+        player.handle(ack(current), &mut session).unwrap();
+        assert_eq!(player.pose.pos, destination);
+        assert!(player.waiting);
+        assert_eq!(player.teleport, current + 1);
+        assert!(!player.life.changing_dimension);
         executor.shutdown().unwrap();
     }
 }

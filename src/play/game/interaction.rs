@@ -46,6 +46,7 @@ use crate::protocol::unpack_position as unpack;
 struct Interaction {
     pos: [i32; 3],
     hit: [f64; 3],
+    inside: bool,
     action: Action,
     sequence: u32,
 }
@@ -543,6 +544,18 @@ impl Player {
         face: usize,
         hit: [f64; 3],
     ) -> io::Result<bool> {
+        self.place_hit(session, pos, hand, face, hit, false)
+    }
+
+    fn place_hit(
+        &mut self,
+        session: &mut Session<'_>,
+        pos: [i32; 3],
+        hand: u32,
+        face: usize,
+        hit: [f64; 3],
+        inside: bool,
+    ) -> io::Result<bool> {
         let index = if hand == 0 { self.selected } else { 40 };
         let Some(item) = self.inventory[index].as_ref().filter(|item| item.count > 0) else {
             return Ok(false);
@@ -768,7 +781,27 @@ impl Player {
             return Ok(false);
         }
         let shaped = sign || banner || shaped::supports(&item.id);
-        let (pos, target, state) = if shaped {
+        let scaffold = item.id == world::farming::scaffold::ID;
+        let (pos, target, state) = if scaffold {
+            if !self.in_reach(against) || session.world.copied() && !session.world.in_place_java() {
+                return Ok(false);
+            }
+            match placing::scaffold_placement(
+                session,
+                against,
+                face,
+                self.pose.rotation[0],
+                self.motion.shift,
+                inside,
+            ) {
+                Ok(placement) => placement,
+                Err(placing::ScaffoldFailure::Blocked) => return Ok(false),
+                Err(placing::ScaffoldFailure::TooHigh(limit)) => {
+                    session.build_warning("build.tooHigh", crate::nbt::Tag::Int(limit))?;
+                    return Ok(false);
+                }
+            }
+        } else if shaped {
             if self.dead() || self.has_transient_items() {
                 return Ok(false);
             }
@@ -805,7 +838,8 @@ impl Player {
             };
             (pos, target, state)
         };
-        if !self.in_reach(pos) {
+        // Scaffold traversal can extend far beyond the reachable click.
+        if !scaffold && !self.in_reach(pos) {
             return Ok(false);
         }
         // CraftEventFactory.canBuild also checks the placed block. A click
@@ -932,6 +966,7 @@ impl Player {
     fn decode_action(&self, id: u32, mut data: &[u8]) -> io::Result<Interaction> {
         let action = varint(&mut data, 5)?;
         let mut pos = unpack(i64::from_be_bytes(read(&mut data)?));
+        let mut inside = false;
         let mut border = 0;
         let mut hit = [0.; 3];
         let action = if id == 41 {
@@ -959,7 +994,8 @@ impl Player {
                 hit[i] = f64::from(fraction);
                 *axis += offset;
             }
-            let [_, border_flag] = read::<2>(&mut data)?;
+            let [inside_flag, border_flag] = read::<2>(&mut data)?;
+            inside = inside_flag != 0;
             border = border_flag;
             Action::Place(action, face)
         };
@@ -976,6 +1012,7 @@ impl Player {
         Ok(Interaction {
             pos,
             hit,
+            inside,
             action,
             sequence,
         })
@@ -990,6 +1027,7 @@ impl Player {
         let Interaction {
             pos,
             hit,
+            inside,
             action,
             sequence,
         } = self.decode_action(id, data)?;
@@ -1191,7 +1229,7 @@ impl Player {
                         self.sync_health(session)?;
                     }
                     if block_item && allowed && !decision.deny_item {
-                        let placed = self.place(session, pos, hand, face, hit)?;
+                        let placed = self.place_hit(session, pos, hand, face, hit, inside)?;
                         if !placed {
                             self.force_held_slot(session, held)?;
                         }
@@ -1276,7 +1314,9 @@ impl Player {
                 {
                     true
                 } else if suppress {
-                    allowed && !decision.deny_item && self.place(session, pos, hand, face, hit)?
+                    allowed
+                        && !decision.deny_item
+                        && self.place_hit(session, pos, hand, face, hit, inside)?
                 } else if hand == 0
                     && crate::chunk::WoodenShelf::named(&name)
                     && self.abilities.mode != GameMode::Spectator
@@ -1303,7 +1343,7 @@ impl Player {
                         || self.use_flower_pot(session, against, state, hand)?
                         || (allowed
                             && !decision.deny_item
-                            && self.place(session, pos, hand, face, hit)?)
+                            && self.place_hit(session, pos, hand, face, hit, inside)?)
                 } else if name == crate::chunk::vault::ID
                     && self.abilities.mode != GameMode::Spectator
                     && self.inventory[held].is_some()
@@ -1358,7 +1398,7 @@ impl Player {
                     };
                     used || (allowed
                         && !decision.deny_item
-                        && self.place(session, pos, hand, face, hit)?)
+                        && self.place_hit(session, pos, hand, face, hit, inside)?)
                 } else if allowed
                     && crate::chunk::Sign::entity_id(&name).is_some()
                     && let Some(state) = target.as_ref()
@@ -1439,7 +1479,7 @@ impl Player {
                         world::SwitchUse::Pass => {
                             allowed
                                 && !decision.deny_item
-                                && self.place(session, pos, hand, face, hit)?
+                                && self.place_hit(session, pos, hand, face, hit, inside)?
                         }
                         // Correct the switch below without redirecting a
                         // stale click to an adjacent block placement.
@@ -1493,7 +1533,9 @@ impl Player {
                 } else if crate::furnace::FurnaceKind::from_block(&name).is_some() {
                     self.open_furnace(session, against)?
                 } else {
-                    allowed && !decision.deny_item && self.place(session, pos, hand, face, hit)?
+                    allowed
+                        && !decision.deny_item
+                        && self.place_hit(session, pos, hand, face, hit, inside)?
                 };
                 if block_item && decision.deny_item && !decision.deny_block {
                     self.force_held_slot(session, held)?;
@@ -1527,14 +1569,18 @@ impl Session<'_> {
     }
 
     pub(super) fn send_spawn_protection(&mut self, [x, y, z]: [i32; 3]) -> io::Result<()> {
+        self.build_warning(
+            "build.spawn_protection",
+            crate::nbt::Tag::String(format!("{x}, {y}, {z}").into()),
+        )
+    }
+
+    fn build_warning(&mut self, key: &str, argument: crate::nbt::Tag) -> io::Result<()> {
         use crate::nbt::{self, Compound, Tag};
         let mut message = Compound::new();
-        message.insert("translate", Tag::String("build.spawn_protection".into()));
+        message.insert("translate", Tag::String(key.into()));
         message.insert("color", Tag::String("red".into()));
-        message.insert(
-            "with",
-            Tag::List(vec![Tag::String(format!("{x}, {y}, {z}").into())]),
-        );
+        message.insert("with", Tag::List(vec![argument]));
         let mut payload = nbt::write_network(&Tag::Compound(message)).map_err(io::Error::other)?;
         payload.push(1); // Overlay messages are visible even with chat hidden.
         self.conn.send(124, &payload)
@@ -1803,9 +1849,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    #[ignore = "requires the vanilla registry snapshot"]
-    fn living_mob_blocks_hand_and_farm_placement_before_debit() -> io::Result<()> {
+    fn with_builder(
+        run: impl FnOnce(Player, &mut Session<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
         let settings = PlaySettings::default();
@@ -1846,11 +1892,6 @@ mod tests {
             .unwrap()
             .post(crate::tick::Action::Pause)
             .unwrap();
-        let support = [42, 70, 41];
-        let target = [42, 71, 41];
-        world.set_block(&view, support, BlockState::new("minecraft:sand"))?;
-        world.set_block(&view, [41, 70, 41], BlockState::new("minecraft:stone"))?;
-        world.summon(&view, "minecraft:cow", [42.5, 71., 41.5])?;
         let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
         let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
         let mut player = Player {
@@ -1862,30 +1903,223 @@ mod tests {
         player.pose.pos = [42.5, 71., 44.];
         player.pose.rotation = [-90., 0.];
         session.refresh(&player)?;
-        for name in ["stone", "cactus"] {
-            let stack = Item::new(name, 2)?;
-            player.inventory[0] = Some(stack.clone());
-            assert!(!player.place(&mut session, target, 0, 1, [0.5, 1., 0.5])?);
-            assert_eq!(player.inventory[0].as_ref(), Some(&stack));
-            assert_eq!(*session.view.block(target).unwrap().name(), "minecraft:air");
-        }
-        // Only the bed head reaches the cow. Neither half may be published.
-        let foot = [41, 71, 41];
-        player.inventory[0] = Some(Item::new("red_bed", 1)?);
-        assert!(!player.place(&mut session, foot, 0, 1, [0.5; 3])?);
-        for cell in [foot, target] {
-            assert_eq!(*session.view.block(cell).unwrap().name(), "minecraft:air");
-        }
-        assert!(player.inventory[0].is_some());
-        // The torch has no collision even in the occupied cell.
-        player.inventory[0] = Some(Item::new("torch", 1)?);
-        assert!(player.place(&mut session, target, 0, 1, [0.5; 3])?);
-        player.inventory[0] = Some(Item::new("stone", 2)?);
-        assert!(player.place(&mut session, [41, 71, 41], 0, 1, [0.5, 1., 0.5])?);
-        assert_eq!(player.inventory[0].as_ref().unwrap().count, 1);
+        let result = run(player, &mut session);
         drop(session);
         executor.shutdown().unwrap();
-        Ok(())
+        result
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn living_mob_blocks_hand_and_farm_placement_before_debit() -> io::Result<()> {
+        with_builder(|mut player, session| {
+            let world = session.world;
+            let view = &session.view;
+            let support = [42, 70, 41];
+            let target = [42, 71, 41];
+            world.set_block(view, support, BlockState::new("minecraft:sand"))?;
+            world.set_block(view, [41, 70, 41], BlockState::new("minecraft:stone"))?;
+            world.summon(view, "minecraft:cow", [42.5, 71., 41.5])?;
+            for name in ["stone", "cactus"] {
+                let stack = Item::new(name, 2)?;
+                player.inventory[0] = Some(stack.clone());
+                assert!(!player.place(session, target, 0, 1, [0.5, 1., 0.5])?);
+                assert_eq!(player.inventory[0].as_ref(), Some(&stack));
+                assert_eq!(*session.view.block(target).unwrap().name(), "minecraft:air");
+            }
+            // Only the bed head reaches the cow. Neither half may be published.
+            let foot = [41, 71, 41];
+            player.inventory[0] = Some(Item::new("red_bed", 1)?);
+            assert!(!player.place(session, foot, 0, 1, [0.5; 3])?);
+            for cell in [foot, target] {
+                assert_eq!(*session.view.block(cell).unwrap().name(), "minecraft:air");
+            }
+            assert!(player.inventory[0].is_some());
+            // The torch has no collision even in the occupied cell.
+            player.inventory[0] = Some(Item::new("torch", 1)?);
+            assert!(player.place(session, target, 0, 1, [0.5; 3])?);
+            player.inventory[0] = Some(Item::new("stone", 2)?);
+            assert!(player.place(session, [41, 71, 41], 0, 1, [0.5, 1., 0.5])?);
+            assert_eq!(player.inventory[0].as_ref().unwrap().count, 1);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn scaffold_click_extends_through_a_tower_and_schedules_an_unstable_tip() -> io::Result<()> {
+        use crate::nbt::Tag;
+        use world::farming::scaffold;
+        with_builder(|mut player, session| {
+            let base = [40, 71, 42];
+            let world = session.world;
+            world.set_block(
+                &session.view,
+                [40, 70, 42],
+                BlockState::new("minecraft:stone"),
+            )?;
+            player.inventory[0] = Some(Item::new(scaffold::ID, 20)?);
+            assert!(player.place(session, base, 0, 1, [0.5; 3])?);
+            let click = |player: &mut Player, session: &mut Session<'_>, face, inside| {
+                let mut packet = vec![0];
+                packet.extend(pack(base).to_be_bytes());
+                packet.push(face);
+                packet.extend([0; 12]);
+                packet.extend([inside, 0, 1]);
+                player.interact(66, &packet, session)
+            };
+            for y in 72..=80 {
+                click(&mut player, session, 5, 0)?;
+                assert_eq!(
+                    session.view.block([40, y, 42]),
+                    Some(scaffold::state(0, false, false))
+                );
+            }
+            world.set_block(
+                &session.view,
+                [39, 71, 42],
+                BlockState::new("minecraft:water").with_property("level", "0"),
+            )?;
+            player.motion.shift = true;
+            click(&mut player, session, 5, 1)?;
+            assert_eq!(
+                session.view.block([39, 71, 42]),
+                Some(scaffold::state(1, true, true))
+            );
+            player.motion.shift = false;
+            for x in 41..=47 {
+                click(&mut player, session, 1, 0)?;
+                assert_eq!(
+                    session.view.block([x, 71, 42]),
+                    Some(scaffold::state((x - 40) as u8, true, false))
+                );
+            }
+            click(&mut player, session, 1, 0)?;
+            assert_eq!(player.inventory[0].as_ref().unwrap().count, 2);
+            let chunk = session.view.chunk(CENTER).unwrap();
+            assert!(chunk.block_ticks().unwrap().iter().any(|entry| {
+                let Tag::Compound(tick) = entry else {
+                    return false;
+                };
+                tick.get("i") == Some(&Tag::String(scaffold::ID.into()))
+                    && tick.get("x") == Some(&Tag::Int(47))
+                    && tick.get("t") == Some(&Tag::Int(1))
+            }));
+            assert!(world.falling_snapshot(CENTER).is_empty());
+            world
+                .live
+                .control(CENTER)
+                .unwrap()
+                .post(crate::tick::Action::Play)
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(fall) = world
+                    .falling_snapshot(CENTER)
+                    .into_iter()
+                    .find(|f| f.start == [47, 71, 42])
+                {
+                    assert_eq!(fall.state, scaffold::state(7, true, false));
+                    break;
+                }
+                assert!(Instant::now() < deadline, "unstable scaffold never fell");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn scaffold_allows_in_body_placement_and_sneaking_through_the_deck() -> io::Result<()> {
+        use world::farming::scaffold;
+        with_builder(|mut player, session| {
+            let pos = [42, 71, 44];
+            session.world.set_block(
+                &session.view,
+                [42, 70, 44],
+                BlockState::new("minecraft:stone"),
+            )?;
+            player.pose.pos = [42.5, 71., 44.5];
+            player.inventory[0] = Some(Item::new(scaffold::ID, 1)?);
+            assert!(player.place(session, pos, 0, 1, [0.5; 3])?);
+            assert!(player.inventory[0].is_none());
+            let top = [42.5, 72., 44.5];
+            player.pose.pos = top;
+            let mut movement: Vec<_> = [42.5_f64, 71.9, 44.5]
+                .into_iter()
+                .flat_map(f64::to_be_bytes)
+                .collect();
+            movement.push(0);
+            let requested = player.decode_movement(30, &movement)?;
+            assert!(player.checked_movement(30, requested, session)?);
+            assert_eq!(player.pose.pos, top);
+            // Confirming the correction with the same obstructed position
+            // must trigger another correction. Sneaking then permits descent.
+            let ack = |id| {
+                let mut payload = Vec::new();
+                put_varint(&mut payload, id as usize);
+                payload.extend(requested.pos.into_iter().flat_map(f64::to_be_bytes));
+                payload.extend([0; 8]);
+                Packet { id: 0, payload }
+            };
+            let first = player.teleport;
+            player.handle(ack(first), session).unwrap();
+            assert!(player.waiting);
+            assert_eq!(player.teleport, first + 1);
+            assert_eq!(player.pose.pos, top);
+            player.motion.shift = true;
+            player.handle(ack(player.teleport), session).unwrap();
+            assert!(!player.waiting);
+            assert_eq!(player.pose.pos, requested.pos);
+            let lower = Pose {
+                pos: [42.5, 71.5, 44.5],
+                ..requested
+            };
+            assert!(!player.checked_movement(30, lower, session)?);
+            assert_eq!(player.pose.pos, lower.pos);
+            Ok(())
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the vanilla registry snapshot"]
+    fn cactus_flower_hand_placement_checks_support_before_debit() -> io::Result<()> {
+        with_builder(|mut player, session| {
+            let flower = "minecraft:cactus_flower";
+            player.inventory[0] = Some(Item::new(flower, 3)?);
+            let stone = BlockState::new("minecraft:stone");
+            session
+                .world
+                .set_block(&session.view, [40, 71, 41], stone.clone())?;
+            assert!(!player.place(session, [40, 71, 42], 0, 3, [0.5; 3])?);
+            assert_eq!(player.inventory[0].as_ref().unwrap().count, 3);
+            for (x, support) in [
+                (40, stone),
+                (
+                    42,
+                    BlockState::new("minecraft:farmland").with_property("moisture", "0"),
+                ),
+                (
+                    44,
+                    BlockState::new("minecraft:cactus").with_property("age", "0"),
+                ),
+            ] {
+                session.world.set_block(
+                    &session.view,
+                    [x, 69, 42],
+                    BlockState::new("minecraft:sand"),
+                )?;
+                session
+                    .world
+                    .set_block(&session.view, [x, 70, 42], support)?;
+                let target = [x, 71, 42];
+                assert!(player.place(session, target, 0, 1, [0.5; 3])?);
+                assert_eq!(session.view.block(target), Some(BlockState::new(flower)));
+            }
+            assert!(player.inventory[0].is_none());
+            Ok(())
+        })
     }
 
     #[test]

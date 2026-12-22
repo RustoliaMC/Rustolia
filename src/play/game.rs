@@ -963,7 +963,7 @@ impl Player {
         }
     }
 
-    fn movement(&mut self, id: u32, mut data: &[u8], multiplier: Option<f64>) -> io::Result<bool> {
+    fn decode_movement(&self, id: u32, mut data: &[u8]) -> io::Result<Pose> {
         let mut pose = self.pose;
         if matches!(id, 0 | 30 | 31) {
             for v in &mut pose.pos {
@@ -981,17 +981,32 @@ impl Player {
                 }
             }
         }
-        if id != 0 {
+        if id == 0 {
+            // Protocol 777 echoes the final absolute angles and omits movement flags.
+            pose.rotation = pose
+                .rotation
+                .map(crate::entity_ai_core::control::wrap_degrees);
+            pose.grounded = false;
+        } else {
             pose.grounded = read::<1>(&mut data)?[0] & 1 != 0;
         }
         end(data)?;
+        Ok(pose)
+    }
+
+    fn movement(&mut self, id: u32, data: &[u8], multiplier: Option<f64>) -> io::Result<bool> {
+        let pose = self.decode_movement(id, data)?;
+        self.apply_movement(id, pose, multiplier)
+    }
+
+    fn apply_movement(&mut self, id: u32, pose: Pose, multiplier: Option<f64>) -> io::Result<bool> {
         if self.waiting
             || self.life.sleeping.is_some()
             || (id != 0 && (!self.client_load.ready() || self.camera.is_some()))
         {
             return Ok(false);
         }
-        if id != 0 && self.ride.is_some() {
+        if self.ride.is_some() {
             // A passenger may look around, but cannot independently walk.
             self.pose.rotation = pose.rotation;
             self.motion.passenger_look();
@@ -1101,27 +1116,6 @@ impl Player {
             id if self.life.sleeping.is_some() && !matches!(id, 0 | 5..=15 | 30..=33 | 42 | 44) => {
             }
             id if self.dead() && !matches!(id, 0 | 6 | 10..=15 | 44) => {}
-            0 => {
-                let id = varint(&mut data, 5)?;
-                if id == self.teleport {
-                    if !self.waiting {
-                        return Err(invalid("duplicate teleport response").into());
-                    }
-                    // Check the client's final displacement against the
-                    // destination view, including a remote teleport.
-                    session.recenter(self.pose.chunk())?;
-                    self.waiting = false;
-                    self.life.changing_dimension = false;
-                    let old = self.pose;
-                    if self.checked_movement(0, data, session)?
-                        || self.blocked_spectator_move(session, old)?
-                    {
-                        session
-                            .conn
-                            .send(73, &position_packet(self.teleport, self.pose))?;
-                    }
-                }
-            }
             1 if !self.waiting
                 && self.client_load.ready()
                 && self.abilities.mode != GameMode::Spectator =>
@@ -1295,10 +1289,25 @@ impl Player {
                 // Decode and reject malformed movement even while loading.
                 self.movement(packet.id, data, None)?;
             }
-            30..=33 => {
+            0 | 30..=33 => {
+                if packet.id == 0 {
+                    if varint(&mut data, 5)? != self.teleport {
+                        return Ok(());
+                    }
+                    if !self.waiting {
+                        return Err(invalid("duplicate teleport response").into());
+                    }
+                }
+                let requested = self.decode_movement(packet.id, data)?;
+                if packet.id == 0 {
+                    // begin_teleport already snapped the pose. Validate the echo
+                    // from that destination, even after a dimension change.
+                    session.recenter(self.pose.chunk())?;
+                    self.confirm_teleport();
+                }
                 let old = self.pose;
                 let supported = self.motion.collision_below;
-                if self.checked_movement(packet.id, data, session)? {
+                if self.checked_movement(packet.id, requested, session)? {
                     session
                         .conn
                         .send(73, &position_packet(self.teleport, self.pose))?;

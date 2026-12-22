@@ -1,8 +1,9 @@
 //! BlockPlaceContext for torches, lanterns, ladders, scaffolding and the
 //! other blocks whose state depends on what the player is looking at.
 use super::*;
+use crate::item_behaviors_inventory::{Direction, ScaffoldingBlockItem, ScaffoldingCell};
 use crate::nbt::Tag;
-use crate::play::world::farming::attached;
+use crate::play::world::farming::{attached, scaffold};
 use crate::redstone::offset;
 use crate::registry::RegistrySnapshot;
 
@@ -95,7 +96,6 @@ pub(super) fn handles(item: &str) -> bool {
                 | "minecraft:barrier"
                 | "minecraft:mangrove_roots"
                 | "minecraft:ladder"
-                | world::farming::scaffold::ID
                 | "minecraft:light"
                 | "minecraft:sponge"
                 | "minecraft:wet_sponge"
@@ -145,6 +145,104 @@ pub(super) fn target(
         }
     }
     None
+}
+
+fn scaffold_direction(face: usize, yaw: f32, secondary: bool, inside: bool) -> Direction {
+    use Direction::*;
+    let clicked = [Down, Up, North, South, West, East][face];
+    let heading = (yaw / 90. + 0.5).floor() as i32 & 3;
+    let horizontal = [South, West, North, East][heading as usize];
+    ScaffoldingBlockItem::extension_direction(clicked, horizontal, secondary, inside)
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum ScaffoldFailure {
+    Blocked,
+    TooHigh(i32),
+}
+
+pub(super) fn scaffold_placement(
+    session: &Session<'_>,
+    against: [i32; 3],
+    face: usize,
+    yaw: f32,
+    secondary: bool,
+    inside: bool,
+) -> Result<([i32; 3], BlockState, BlockState), ScaffoldFailure> {
+    let (pos, old) = target(
+        session,
+        against,
+        offset(against, face),
+        scaffold::ID,
+        secondary,
+    )
+    .ok_or(ScaffoldFailure::Blocked)?;
+    scaffold_state(
+        session.registry,
+        session.world.dimension(),
+        pos,
+        old,
+        scaffold_direction(face, yaw, secondary, inside),
+        |at| session.view.block(at),
+    )
+}
+
+fn scaffold_state(
+    registry: &RegistrySnapshot,
+    dimension: BuiltinDimension,
+    pos: [i32; 3],
+    mut old: BlockState,
+    direction: Direction,
+    block: impl Fn([i32; 3]) -> Option<BlockState> + Copy,
+) -> Result<([i32; 3], BlockState, BlockState), ScaffoldFailure> {
+    let range = dimension.build_range();
+    let check_bounds = |[x, y, z]: [i32; 3]| {
+        if y >= range.end {
+            Err(ScaffoldFailure::TooHigh(range.end - 1))
+        } else if y < range.start
+            || !(-30_000_000..30_000_000).contains(&x)
+            || !(-30_000_000..30_000_000).contains(&z)
+        {
+            Err(ScaffoldFailure::Blocked)
+        } else {
+            Ok(())
+        }
+    };
+    check_bounds(pos)?;
+    let extending = *old.name() == scaffold::ID;
+    let pos = if extending {
+        let mut failure = ScaffoldFailure::Blocked;
+        ScaffoldingBlockItem::placement(pos, true, 0, direction, |at| {
+            if let Err(reason) = check_bounds(at) {
+                failure = reason;
+                return None;
+            }
+            old = block(at)?;
+            Some(if *old.name() == scaffold::ID {
+                ScaffoldingCell::Scaffolding
+            } else if can_replace_block(registry, &old, scaffold::ID) {
+                ScaffoldingCell::Replaceable
+            } else {
+                ScaffoldingCell::Blocked
+            })
+        })
+        .ok_or(failure)?
+    } else {
+        pos
+    };
+    let distance = scaffold::distance(registry, pos, block);
+    // Only direct placement requires support. The scheduled tick handles a
+    // distance-seven extension, which can still gain support before it falls.
+    if !extending && distance >= 7 {
+        return Err(ScaffoldFailure::Blocked);
+    }
+    let state = scaffold::state(
+        distance,
+        scaffold::bottom(distance, block, pos),
+        wet(registry, &old),
+    );
+    registry.block_id(&state).ok_or(ScaffoldFailure::Blocked)?;
+    Ok((pos, old, state))
 }
 
 pub(super) fn wet(registry: &RegistrySnapshot, state: &BlockState) -> bool {
@@ -277,17 +375,6 @@ pub(super) fn placement(
             }
             None
         }
-        world::farming::scaffold::ID => {
-            let block = |at| session.view.block(at);
-            let distance = world::farming::scaffold::distance(registry, pos, block);
-            if distance >= 7 {
-                return None;
-            }
-            let bottom = world::farming::scaffold::bottom(distance, block, pos);
-            let state = world::farming::scaffold::state(distance, bottom, wet);
-            registry.block_id(&state)?;
-            Some(state)
-        }
         "minecraft:light" => {
             let level = light_level(item)?.to_string();
             build(
@@ -302,6 +389,67 @@ pub(super) fn placement(
         world::farming::sniffer::ID => build(registry, name, &[("hatch", "0")]),
         _ if world::farming::redstone_ore(name) => build(registry, name, &[("lit", "false")]),
         _ => None,
+    }
+}
+
+#[test]
+fn scaffold_traversal_obeys_click_direction_support_and_world_limits() {
+    use BuiltinDimension::{Nether, Overworld};
+    use Direction::*;
+    let r = crate::registry::terrain_registry(&[scaffold::ID, "minecraft:stone"]);
+    let base = scaffold::state(0, false, false);
+    let air = BlockState::new("minecraft:air");
+    let pos = [0, 64, 0];
+    assert_eq!(scaffold_direction(5, 0., false, true), Up);
+    assert_eq!(scaffold_direction(0, 0., false, false), Up);
+    for (yaw, expected) in [(0., South), (90., West), (180., North), (-90., East)] {
+        assert_eq!(scaffold_direction(1, yaw, false, false), expected);
+    }
+    assert_eq!(scaffold_direction(5, 0., true, false), East);
+    assert_eq!(scaffold_direction(5, 0., true, true), West);
+    assert_eq!(scaffold_direction(1, 0., true, true), Down);
+
+    assert!(scaffold_state(&r, Overworld, pos, air.clone(), Up, |_| Some(air.clone())).is_err());
+    let row = |end| {
+        scaffold_state(&r, Overworld, pos, base.clone(), East, |[x, y, z]| {
+            Some(if y == 64 && z == 0 && (0..end).contains(&x) {
+                scaffold::state(x as u8, x > 0, false)
+            } else {
+                air.clone()
+            })
+        })
+    };
+    assert_eq!(
+        row(7),
+        Ok(([7, 64, 0], air.clone(), scaffold::state(7, true, false)))
+    );
+    assert_eq!(row(8), Err(ScaffoldFailure::Blocked));
+    let tower = scaffold_state(&r, Overworld, pos, base.clone(), Up, |[_, y, _]| {
+        Some(if y < 100 { base.clone() } else { air.clone() })
+    })
+    .unwrap();
+    assert_eq!(tower, ([0, 100, 0], air.clone(), base.clone()));
+    for (dimension, y, direction) in [
+        (Overworld, 319, Up),
+        (Overworld, -64, Down),
+        (Nether, 255, Up),
+    ] {
+        let result = scaffold_state(&r, dimension, [0, y, 0], base.clone(), direction, |_| {
+            panic!("read outside dimension")
+        });
+        assert_eq!(
+            result.unwrap_err(),
+            if direction == Up {
+                ScaffoldFailure::TooHigh(y)
+            } else {
+                ScaffoldFailure::Blocked
+            }
+        );
+    }
+    for obstacle in [None, Some(BlockState::new("minecraft:stone"))] {
+        assert!(
+            scaffold_state(&r, Overworld, pos, base.clone(), East, |_| obstacle.clone()).is_err()
+        );
     }
 }
 

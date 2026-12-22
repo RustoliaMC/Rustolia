@@ -66,6 +66,7 @@ pub(super) fn plant(
                     | chorus::FLOWER
                     | chorus::PLANT
                     | "minecraft:cactus"
+                    | "minecraft:cactus_flower"
                     | "minecraft:farmland"
                     | "minecraft:snow"
             ))
@@ -208,6 +209,7 @@ pub(in crate::play::world) fn can_replace_id(
     }
     match state.name.as_str() {
         "minecraft:snow" => state.pairs().any(|p| p == ("layers", "1")),
+        scaffold::ID => held == scaffold::ID,
         "minecraft:light" => held != "minecraft:light",
         // MultifaceBlock overrides the base flag for sculk veins.
         "minecraft:sculk_vein" => true,
@@ -496,4 +498,13 @@ fn saplings_use_vegetation_support_and_drop_when_uprooted() -> io::Result<()> {
         assert!(patch.drops.is_empty());
         Ok(())
     })
+}
+
+#[test]
+fn only_scaffolding_can_target_an_existing_scaffold_for_replacement() {
+    let registry = crate::registry::terrain_registry(&[scaffold::ID]);
+    let state = BlockState::new(scaffold::ID);
+    assert!(can_replace_block(&registry, &state, scaffold::ID));
+    assert!(!can_replace_block(&registry, &state, "minecraft:stone"));
+    assert!(!replaceable(&registry, &state));
 }
