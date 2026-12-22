@@ -169,7 +169,8 @@ fn visit_entity_views(
         bytes.clear();
         bytes.extend(view.id.to_be_bytes());
         bytes.extend(view.uuid);
-        bytes.push(view.flags);
+        // Bit 7 marks the optional motion extension, before the variable-length fields.
+        bytes.push(view.flags | 0x80);
         let (max, base) = view.max_health.map_or((f32::NAN, f64::NAN), |(max, base)| {
             let max = max_health(max);
             (
@@ -195,6 +196,9 @@ fn visit_entity_views(
             bytes.extend(value.to_be_bytes());
         }
         for value in view.pose.rotation {
+            bytes.extend(value.to_be_bytes());
+        }
+        for value in view.pose.motion {
             bytes.extend(value.to_be_bytes());
         }
         bytes.extend((view.kind.len() as i32).to_be_bytes());

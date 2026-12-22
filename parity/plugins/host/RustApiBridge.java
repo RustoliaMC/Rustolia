@@ -11,6 +11,8 @@ import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntBinaryOperator;
 import java.util.function.IntUnaryOperator;
 import org.bukkit.plugin.PluginLoadOrder;
@@ -751,11 +753,13 @@ final class RustApiBridge {
         }
     }
 
-    private record EntityTransfer(int dimension, int id, UUID uuid,
+    private record EntityTransfer(int dimension, int id, UUID uuid, EntityDestination destination,
                                   java.util.function.Supplier<EntityDestination> prepare,
-                                  java.util.function.BiConsumer<EntityDestination, Integer> publish,
+                                  java.util.function.BiFunction<EntityDestination, Integer, Runnable> publish,
+                                  Consumer<Runnable> onOwner,
                                   java.util.concurrent.CompletableFuture<Boolean> result) {}
-    record EntityDestination(int dimension, double x, double y, double z, float yaw, float pitch) {}
+    record EntityDestination(int dimension, double x, double y, double z, float yaw, float pitch,
+                             BooleanSupplier owned) {}
 
     void bindEntityTransfers(Arena arena) throws ReflectiveOperationException {
         var signature = FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_INT);
@@ -776,9 +780,9 @@ final class RustApiBridge {
         }
     }
 
-    java.util.concurrent.CompletableFuture<Boolean> teleportEntityAsync(int dimension, EntityView entity,
+    java.util.concurrent.CompletableFuture<Boolean> teleportEntityAsync(int dimension, EntityView entity, Consumer<Runnable> onOwner,
             java.util.function.Supplier<EntityDestination> prepare,
-            java.util.function.BiConsumer<EntityDestination, Integer> publish) {
+            java.util.function.BiFunction<EntityDestination, Integer, Runnable> publish) {
         var result = new java.util.concurrent.CompletableFuture<Boolean>();
         if (entityTransfersClosed || entityTransferCallback == null) {
             result.complete(false);
@@ -786,7 +790,7 @@ final class RustApiBridge {
         }
         long token = entityTransferId.incrementAndGet();
         var uuid = entity.uuid();
-        entityTransfers.put(token, new EntityTransfer(dimension, entity.id(), uuid, prepare, publish, result));
+        entityTransfers.put(token, new EntityTransfer(dimension, entity.id(), uuid, null, prepare, publish, onOwner, result));
         try {
             if (entityTransfersClosed || (int) prepareEntityTeleport.invokeExact(dimension, entity.id(),
                     uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(), token, entityTransferCallback) != 1) {
@@ -803,25 +807,56 @@ final class RustApiBridge {
         var request = entityTransfers.get(token);
         if (request == null) return;
         try {
-            if (status == -2 && !entityTransfersClosed) {
-                var target = request.prepare().get();
-                if (target != null) {
-                    var uuid = request.uuid();
-                    var publication = new EntityTransfer(request.dimension(), request.id(), uuid, () -> target,
-                        request.publish(), request.result());
+            var target = request.destination();
+            if (status > 0 && target != null && !entityTransfersClosed && !target.owned().getAsBoolean()) {
+                // Cross-region placement reports success on the transfer worker.
+                // Reuse the UUID-checked owner queue before entering plugin code.
+                var uuid = request.uuid();
+                var arrival = new EntityTransfer(target.dimension(), status, uuid, target,
+                    null, request.publish(), request.onOwner(), request.result());
+                if (!entityTransfers.replace(token, request, arrival)) return;
+                if ((int) prepareEntityTeleport.invokeExact(target.dimension(), status,
+                        uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(), token, entityTransferCallback) == 1) return;
+            } else if (status != 0 && !entityTransfersClosed) {
+                request.onOwner().accept(() -> advanceEntityTransfer(token, status, request));
+                return;
+            }
+            if (entityTransfers.remove(token) != null) request.result().complete(false);
+        } catch (Throwable failure) {
+            entityTransfers.remove(token);
+            request.result().completeExceptionally(failure);
+        }
+    }
+
+    private void advanceEntityTransfer(long token, int status, EntityTransfer request) {
+        try {
+            var uuid = request.uuid();
+            var target = request.destination();
+            if (status == -2 && target == null && !entityTransfersClosed) {
+                target = request.prepare().get();
+                if (target != null && !entityTransfersClosed) {
+                    var publication = new EntityTransfer(request.dimension(), request.id(), uuid, target,
+                        null, request.publish(), request.onOwner(), request.result());
                     if (!entityTransfers.replace(token, request, publication)) return;
                     if ((int) enqueueEntityTeleport.invokeExact(request.dimension(), request.id(),
                             uuid.getMostSignificantBits(), uuid.getLeastSignificantBits(), target.dimension(),
                             target.x(), target.y(), target.z(), target.yaw(), target.pitch(), token, entityTransferCallback) == 1) return;
                 }
+                status = 0;
+            } else if (target != null && status == -2) {
+                status = request.id();
             }
             var completed = entityTransfers.remove(token);
             if (completed == null) return;
-            if (status > 0) completed.publish().accept(completed.prepare().get(), status);
-            completed.result().complete(status > 0);
+            Runnable post = status > 0 && target != null && !entityTransfersClosed
+                ? completed.publish().apply(target, status) : null;
+            completed.result().complete(post != null);
+            if (post != null) post.run();
         } catch (Throwable failure) {
             entityTransfers.remove(token);
-            request.result().completeExceptionally(failure);
+            if (!request.result().completeExceptionally(failure)) {
+                org.bukkit.Bukkit.getLogger().log(java.util.logging.Level.SEVERE, "Entity post-teleport event failed", failure);
+            }
         }
     }
 
@@ -977,7 +1012,7 @@ final class RustApiBridge {
     record EntityView(int id, UUID uuid, String type, int flags, float health, float maxHealth, double baseHealth,
                       double x, double y, double z, float yaw, float pitch,
                       double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
-                      String customName, byte[] item) {
+                      double vx, double vy, double vz, String customName, byte[] item) {
         boolean flag(int bit) { return (flags & (1 << bit)) != 0; }
     }
 
@@ -1001,11 +1036,14 @@ final class RustApiBridge {
                 double minX = buf.getDouble(), minY = buf.getDouble(), minZ = buf.getDouble();
                 double maxX = buf.getDouble(), maxY = buf.getDouble(), maxZ = buf.getDouble();
                 float yaw = buf.getFloat(), pitch = buf.getFloat();
+                boolean motion = (flags & 0x80) != 0;
+                flags &= 0x7f;
+                double vx = motion ? buf.getDouble() : 0, vy = motion ? buf.getDouble() : 0, vz = motion ? buf.getDouble() : 0;
                 String type = text(buf), name = text(buf);
                 var item = new byte[buf.remaining()];
                 buf.get(item);
                 views.add(new EntityView(id, uuid, type, flags, health, maxHealth, baseHealth, x, y, z, yaw, pitch,
-                    minX, minY, minZ, maxX, maxY, maxZ, name, item));
+                    minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz, name, item));
             } catch (RuntimeException error) {
                 failure = error;
             }
