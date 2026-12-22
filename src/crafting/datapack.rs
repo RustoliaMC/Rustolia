@@ -210,13 +210,10 @@ impl ActiveRecipes {
                 Ok(u32::from(machine.is_some()))
             }
             "brewing" => {
-                use crate::brewing::{BrewingRule, PotionIngredient};
-                let input = PotionIngredient::parse(&raw["input"], overlay, registry)?;
-                let reagent = PotionIngredient::parse(&raw["reagent"], overlay, registry)?;
-                let output = recipe_result(&raw["output"], registry)?;
-                self.property("minecraft:brewing_input", &input.items, registry);
-                self.property("minecraft:brewing_reagent", &reagent.items, registry);
-                self.brewing.push(BrewingRule { input, reagent, output });
+                let rule = crate::brewing::BrewingRule::parse(raw, overlay, registry)?;
+                self.property("minecraft:brewing_input", &rule.input.items, registry);
+                self.property("minecraft:brewing_reagent", &rule.reagent.items, registry);
+                self.brewing.push(rule);
                 Ok(0)
             }
             "stonecutting" | "smithing_transform" | "smithing_trim" => {

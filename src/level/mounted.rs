@@ -168,6 +168,39 @@ impl MountedJava {
         Ok(super::LevelSave::inspect(self.metadata_path()?)?.metadata)
     }
 
+    pub(crate) fn save_datapacks(
+        &self,
+        enabled: &[String],
+        disabled: &[String],
+        published: impl FnOnce(),
+    ) -> io::Result<()> {
+        let _writer = self.metadata_writer.lock().unwrap();
+        self.check()?;
+        let save = super::LevelSave::inspect(&self.primary_path)?;
+        save.metadata.require_current()?;
+        let mut document = save.metadata.as_nbt().clone();
+        let Some(Tag::Compound(data)) = document.get_mut("Data") else {
+            return Err(super::invalid("missing level Data compound"));
+        };
+        let mut packs = match data.get("DataPacks") {
+            Some(Tag::Compound(fields)) => fields.clone(),
+            _ => Compound::new(),
+        };
+        for (key, value) in super::saved::LevelSummary::pack_fields(enabled, disabled).iter() {
+            packs.insert(key.clone(), value.clone());
+        }
+        data.insert("DataPacks", Tag::Compound(packs));
+        let (file, path) = stage(
+            self.primary_path.join("level.dat"),
+            &crate::nbt::encode_gzip_save(&document)?,
+        )?;
+        file.persist(path)?;
+        published();
+        #[cfg(unix)]
+        File::open(&self.primary_path)?.sync_all()?;
+        Ok(())
+    }
+
     pub fn save_game_time(&self, time: i64) -> io::Result<()> {
         self.save_level_fields(None, Some(time), false)
     }
@@ -518,6 +551,44 @@ fn namespaced_present(root: &Path, path: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use crate::nbt::{Compound, Tag};
+
+    #[test]
+    fn datapack_selection_updates_the_primary_java_metadata() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut data = crate::nbt::snbt::compound(
+            r#"{version:19133,Time:42L,DataPacks:{Enabled:["vanilla"],future:1b}}"#,
+        )?;
+        data.insert("DataVersion", Tag::Int(crate::chunk::DATA_VERSION));
+        data.insert(
+            "Version",
+            Tag::Compound([("Id", Tag::Int(crate::chunk::DATA_VERSION))].into_iter().collect()),
+        );
+        let metadata =
+            LevelMetadata::from_nbt([("Data", Tag::Compound(data))].into_iter().collect())?;
+        metadata.write_new(root.path().join("level.dat"))?;
+        let primary = MountedJava::primary(root.path())?;
+        let mut published = false;
+        primary.save_datapacks(
+            &["file/z".into(), "vanilla".into(), "file/a".into()],
+            &["file/off".into()],
+            || published = true,
+        )?;
+        assert!(published);
+        let summary = super::super::saved::LevelSummary::read(root.path())?;
+        let (enabled, disabled) = summary.datapacks();
+        assert_eq!(enabled, ["file/z", "vanilla", "file/a"]);
+        assert_eq!(disabled, ["file/off"]);
+        let metadata = primary.metadata()?;
+        let Some(Tag::Compound(data)) = metadata.as_nbt().get("Data") else {
+            panic!("missing primary metadata");
+        };
+        assert_eq!(data.get("Time"), Some(&Tag::Long(42)));
+        let Some(Tag::Compound(packs)) = data.get("DataPacks") else {
+            panic!("missing datapack selection");
+        };
+        assert_eq!(packs.get("future"), Some(&Tag::Byte(1)));
+        Ok(())
+    }
 
     #[test]
     fn provisioning_skips_unregistered_stems_and_retains_the_primary_lock() -> io::Result<()> {

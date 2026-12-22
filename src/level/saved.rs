@@ -8,6 +8,9 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
 
+const PACK_SELECTION: &str = "datapacks.dat";
+const SERVER_DATA: &str = "rustolia.global";
+
 #[derive(Default)]
 pub(crate) struct LevelSummary {
     enabled_packs: Vec<String>,
@@ -23,6 +26,44 @@ impl LevelSummary {
         Ok(Self::from_nbt(save.metadata.as_nbt()))
     }
 
+    pub(crate) fn read_datapacks(overlay_root: &Path, metadata_root: &Path) -> io::Result<Self> {
+        if let Some(document) = read_saved_in(overlay_root, SERVER_DATA, PACK_SELECTION)? {
+            return Ok(Self::from_packs(data(&document)?));
+        }
+        Self::read(metadata_root)
+    }
+
+    pub(crate) fn write_datapacks(
+        root: &Path,
+        enabled: &[String],
+        disabled: &[String],
+        published: impl FnOnce(),
+    ) -> io::Result<()> {
+        let document = [
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("data", Tag::Compound(Self::pack_fields(enabled, disabled))),
+        ]
+        .into_iter()
+        .collect();
+        replace_saved_in_after_publish(
+            root,
+            SERVER_DATA,
+            PACK_SELECTION,
+            &document,
+            |previous| previous.map_or(Ok(()), |document| data(document).map(|_| ())),
+            published,
+        )
+    }
+
+    pub(super) fn pack_fields(enabled: &[String], disabled: &[String]) -> Compound {
+        let strings = |names: &[String]| {
+            Tag::List(names.iter().map(|name| Tag::String(name.as_str().into())).collect())
+        };
+        [("Enabled", strings(enabled)), ("Disabled", strings(disabled))]
+            .into_iter()
+            .collect()
+    }
+
     fn from_nbt(root: &Compound) -> Self {
         let Some(Tag::Compound(data)) = root.get("Data") else {
             return Self::default();
@@ -30,6 +71,10 @@ impl LevelSummary {
         let Some(Tag::Compound(packs)) = data.get("DataPacks") else {
             return Self::default();
         };
+        Self::from_packs(packs)
+    }
+
+    fn from_packs(packs: &Compound) -> Self {
         let strings = |key| match packs.get(key) {
             Some(Tag::List(values)) => values
                 .iter()

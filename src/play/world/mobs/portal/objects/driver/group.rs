@@ -39,7 +39,7 @@ impl Offer {
         from: Dimension,
         token: &mut Weak<()>,
         source: Reservation,
-        mount: impl FnOnce() -> Parked,
+        mount: impl FnOnce() -> MountTree,
     ) -> Option<Trip> {
         if self.request.id != seat.entity
             || self.request.entry.from != from

@@ -121,6 +121,14 @@ fn acceleration(direction: Point, power: f64) -> Point {
 }
 
 impl Kind {
+    pub(crate) fn buffered_sweep(self) -> bool {
+        matches!(
+            self,
+            Self::Arrow(_) | Self::Snowball | Self::Egg | Self::Pearl
+                | Self::Splash | Self::Lingering | Self::Experience
+        )
+    }
+
     pub(crate) fn fireball(self) -> bool {
         matches!(
             self,

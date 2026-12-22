@@ -356,7 +356,7 @@ impl PackTables {
                 crafting: Some(Arc::new(active.book)),
                 cooking,
                 brewing: original.brewing.as_ref()
-                    .map(|table| Arc::new(table.with_rules(active.brewing, providers))),
+                    .map(|table| Arc::new(table.with_rules(active.brewing, providers, overlay, registry.clone()))),
                 smithing: original.smithing.as_ref()
                     .map(|table| Arc::new(table.with_rules(active.smithing))),
                 stonecutting,
@@ -370,7 +370,10 @@ impl PackTables {
             let recipes = RecipeTables {
                 crafting: original.crafting.clone(),
                 cooking,
-                brewing: original.brewing.clone(),
+                brewing: original.brewing.as_ref().map(|table| {
+                    let rules = crate::brewing::BrewingRule::load(overlay, registry);
+                    Arc::new(table.with_rules(rules, Default::default(), overlay, registry.clone()))
+                }),
                 smithing: original.smithing.clone(),
                 stonecutting: original.stonecutting.clone(),
                 registry: Some(registry.clone()),
@@ -2458,7 +2461,11 @@ impl World {
         } else {
             pack_root
         };
-        let summary = crate::level::saved::LevelSummary::read(metadata_root)?;
+        let summary = if save.java.is_some() {
+            crate::level::saved::LevelSummary::read(metadata_root)?
+        } else {
+            crate::level::saved::LevelSummary::read_datapacks(save.root(), metadata_root)?
+        };
         let (enabled, disabled) = summary.datapacks();
         let datapacks = DataPackOverlay::discover(pack_root, enabled, disabled)?;
         let redstone_experiments =
@@ -3385,12 +3392,37 @@ impl World {
         let mut packs = DataPacks::new(load, disabled, Some(configuration));
         packs.tables = tables;
         let summary = packs.summary.clone();
-        {
-            let mut current = self.datapacks.write().unwrap();
+        let mut current = self.datapacks.write().unwrap();
+        let enabled = packs.selection.enabled.clone();
+        let mut disabled = packs.selection.disabled.clone();
+        disabled.sort_unstable();
+        disabled.dedup();
+        packs.selection.disabled.clone_from(&disabled);
+        let mut published = false;
+        let commit = || {
             packs.function_loads = std::mem::take(&mut current.function_loads);
             packs.function_loads.push_back(packs.functions.clone());
             *current = packs;
+            published = true;
+        };
+        // Resource preparation succeeded. Publish the live generation at
+        // the same commit point as the durable lists.
+        let result = if let Some(mount) = &self.save.java {
+            mount.save_datapacks(&enabled, &disabled, commit)
+        } else {
+            crate::level::saved::LevelSummary::write_datapacks(
+                self.save.root(), &enabled, &disabled, commit,
+            )
+        };
+        if let Err(error) = result {
+            if !published {
+                return Err(error);
+            }
+            // Rename already committed the change. A directory sync
+            // error must leave the live selection matching the file.
+            eprintln!("Could not sync datapack selection directory: {error}");
         }
+        drop(current);
         if let Some(wake) = self.function_wake.get() {
             let _ = wake.try_send(());
         }
@@ -6171,6 +6203,127 @@ impl World {
         }
         Ok(reply)
     }
+}
+
+#[test]
+fn datapack_command_selection_survives_restart_and_a_failed_reload() -> io::Result<()> {
+    use crate::datapack::{Placement, place_pack, tests::write_pack};
+
+    let dir = tempfile::tempdir()?;
+    let mut settings = PlaySettings::default();
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    world.configure_datapacks(registry, &mut settings)?;
+    for id in ["a", "z", "disabled"] {
+        write_pack(dir.path(), id, None, &[])?;
+    }
+    world.reload_datapacks(|packs| {
+        packs.disabled.push("file/disabled".into());
+        place_pack(&mut packs.enabled, "file/z", Placement::First)?;
+        place_pack(&mut packs.enabled, "file/a", Placement::Last)?;
+        Ok(None)
+    })?;
+    let expected = ["file/z", "vanilla", "file/a"];
+    assert_eq!(world.enabled_datapacks(), expected);
+
+    write_pack(dir.path(), "broken", None, &[("test/recipe/bad.json", "{")])?;
+    assert!(world.reload_datapacks(|packs| {
+        packs.enabled.retain(|id| id != "file/a");
+        packs.disabled.push("file/a".into());
+        Ok(None)
+    }).is_err());
+    assert_eq!(world.enabled_datapacks(), expected);
+    std::fs::remove_dir_all(dir.path().join("datapacks/broken"))?;
+    executor.shutdown().unwrap();
+    drop(world);
+
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    assert_eq!(world.enabled_datapacks(), expected);
+    let selection = world.pack_selection()?;
+    assert_eq!(selection.disabled, ["file/disabled"]);
+    assert_eq!(selection.available, ["file/disabled"]);
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn brewing_reload_replaces_slot_filters_and_rechecks_in_flight_batches() -> io::Result<()> {
+    use crate::brewing::{Brewing, BrewingStand, CONTENTS, VANILLA_BREWING};
+    use crate::datapack::tests::write_pack;
+    use crate::nbt::Tag;
+    use crate::player_data::Item;
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let mut settings = PlaySettings {
+        brewing: Some(Arc::new(Brewing::load(VANILLA_BREWING, &registry)?)),
+        ..PlaySettings::default()
+    };
+    let (world, executor) = World::configured(dir.path(), &settings)?;
+    world.configure_datapacks(registry.clone(), &mut settings)?;
+    let tables = settings.brewing.as_deref().unwrap();
+    let mut water = Item::new("potion", 1)?;
+    water.set_potion("water", &registry)?;
+    let mut awkward = Item::new("potion", 1)?;
+    awkward.set_potion("awkward", &registry)?;
+    let wart = Item::new("nether_wart", 1)?;
+    let reagent = Item::new("stick", 1)?;
+    let fuel = Item::new("blaze_powder", 1)?;
+    let slots = |bottle: Item, reagent: Item| [Some(bottle), None, None, Some(reagent), Some(fuel.clone())];
+
+    let mut previous = BrewingStand::default();
+    previous.set_slots(&slots(water.clone(), wart.clone()), tables, &registry)?;
+    assert!(previous.tick(tables).changed);
+    assert!(previous.data()[0] > 0);
+    assert!(!tables.is_reagent(&reagent));
+
+    let recipe = json!({
+        "type": "minecraft:brewing",
+        "input": {"item": "minecraft:potion", "potion_contents": {"potions": "minecraft:water"}},
+        "reagent": {"item": "#lane:brew_reagents"},
+        "output": {"id": "minecraft:splash_potion", "components": {
+            "minecraft:potion_contents": {"potion": "minecraft:awkward", "custom_color": 12345}
+        }}
+    }).to_string();
+    write_pack(
+        dir.path(),
+        "brew",
+        Some(json!({"block": [{
+            "namespace": "^minecraft$",
+            "path": "^recipe/brewing/.*_nether_wart\\.json$"
+        }]})),
+        &[
+            ("lane/recipe/brew.json", &recipe),
+            ("lane/tags/item/brew_reagents.json", r#"{"values":["minecraft:stick"]}"#),
+        ],
+    )?;
+    world.reload_datapacks(|_| Ok(None))?;
+    assert!(tables.is_reagent(&reagent));
+    assert!(!tables.is_reagent(&wart));
+    assert!(previous.tick(tables).changed);
+    assert_eq!(previous.data()[0], 0);
+    assert_eq!(previous.slots()[0], Some(water.clone()));
+
+    let mut stand = BrewingStand::default();
+    stand.set_slots(&slots(awkward, reagent.clone()), tables, &registry)?;
+    assert!(!stand.tick(tables).completed);
+    assert_eq!(stand.data()[0], 0);
+    stand.set_slots(&slots(water, reagent), tables, &registry)?;
+    stand.tick(tables);
+    for _ in 1..stand.data()[0] {
+        assert!(!stand.tick(tables).completed);
+    }
+    assert!(stand.tick(tables).completed);
+    let output = stand.slots()[0].as_ref().unwrap();
+    assert_eq!(output.id, "minecraft:splash_potion");
+    assert_eq!(output.base_potion().as_deref(), Some("minecraft:awkward"));
+    let Some(Tag::Compound(contents)) = output.components().get(CONTENTS) else {
+        panic!("missing output template components");
+    };
+    assert_eq!(contents.get("custom_color"), Some(&Tag::Int(12345)));
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[test]

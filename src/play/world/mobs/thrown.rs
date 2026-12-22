@@ -489,6 +489,7 @@ impl Simulation {
                 .collect::<Vec<_>>();
             // Resume a piercing arrow before processing the next flight.
             // Each continuation consumes a distinct ID from a bounded budget.
+            let owns_sweep = |pose| loading::owns_sweep(pose, |min, max| live.owns_area(min, max));
             let mut flights = group.iter();
             let mut continuation = None;
             loop {
@@ -546,6 +547,13 @@ impl Simulation {
                         );
                     }
                 } else {
+                    if shot.kind.buffered_sweep()
+                        && !shot.returning()
+                        && !owns_sweep(shot.pose)
+                    {
+                        next.entry(pos).or_default().push(flight);
+                        continue;
+                    }
                     shot.owner = if shot.kind == ProjectileKind::DragonFireball {
                         dragon.resolve(self, flight.shooter)
                     } else if shot.kind == ProjectileKind::Pearl {
@@ -590,7 +598,10 @@ impl Simulation {
                             ReturnOwner::Eye(eye) => {
                                 let started =
                                     matches!(shot.kind, ProjectileKind::Arrow(a) if !a.returning);
-                                shot.fly_back(eye);
+                                if !shot.fly_back(eye, owns_sweep) {
+                                    next.entry(pos).or_default().push(original.clone());
+                                    continue;
+                                }
                                 let to = shot.pose.chunk();
                                 if !live.owns(to)
                                     || !chunks
@@ -619,7 +630,12 @@ impl Simulation {
                                 next.entry(pos).or_default().push(flight);
                                 continue;
                             }
-                            ReturnOwner::Unavailable => {}
+                            ReturnOwner::Unavailable => {
+                                if !owns_sweep(shot.pose) {
+                                    next.entry(pos).or_default().push(original.clone());
+                                    continue;
+                                }
+                            }
                         }
                     }
                     if let Some(uuid) = shot.attached_to {
@@ -770,7 +786,6 @@ impl Simulation {
                             && loading::local_miss(
                                 shot.pose,
                                 dest,
-                                |p| live.owns(p),
                                 |p| {
                                     chunks.contains_key(&p)
                                         || live.chunk_state(p).is_some_and(|s| {
@@ -778,6 +793,8 @@ impl Simulation {
                                         })
                                 },
                             )
+                            && (shot.kind.buffered_sweep()
+                                || owns_sweep(shot.pose))
                             && projectiles.discard(&mut requests, &mut flight.denied)
                         {
                             continue;

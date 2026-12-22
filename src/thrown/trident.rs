@@ -47,10 +47,14 @@ impl Thrown {
 
     // Staging this move does not require a terrain read. Its owner must
     // still validate the destination and publish under the region barrier.
-    pub(crate) fn fly_back(&mut self, eye: Point) {
+    pub(crate) fn fly_back(
+        &mut self,
+        eye: Point,
+        owns_sweep: impl FnOnce(EntityPose) -> bool,
+    ) -> bool {
         let strength = f64::from(self.loyalty());
         let Kind::Arrow(arrow) = &mut self.kind else {
-            return;
+            return false;
         };
         let mut pos = self.pose.pos;
         let delta: Point = std::array::from_fn(|i| eye[i] - pos[i]);
@@ -63,6 +67,13 @@ impl Thrown {
         let [x, y, z] = velocity;
         // The pre-translation of the raw position precedes the arrow tick.
         pos[1] += (delta[1] * 0.015 * strength).clamp(-MAX_COMPONENT, MAX_COMPONENT);
+        if !owns_sweep(EntityPose {
+            pos,
+            motion: velocity,
+            ..self.pose
+        }) {
+            return false;
+        }
         self.pose.pos = std::array::from_fn(|i| pos[i] + velocity[i]);
         let aim = rotation([-x, y, -z]);
         self.pose.rotation = std::array::from_fn(|i| turn(self.pose.rotation[i], aim[i]));
@@ -75,5 +86,29 @@ impl Thrown {
         arrow.returning = true;
         self.left_owner = true;
         self.ticks = self.ticks.saturating_add(1);
+        true
     }
+}
+
+#[test]
+fn deferred_trident_return_preserves_pose_age_and_flags() -> io::Result<()> {
+    let pose = EntityPose {
+        pos: [8., 64., 15.5],
+        motion: [0., 0., 1.],
+        ..Default::default()
+    };
+    let mut shot = Thrown::player_trident(2, 1, pose, Item::new("trident", 1)?)?;
+    let kind = shot.kind;
+    let impulse = shot.impulse_revision;
+    assert!(!shot.fly_back([8., 65., 17.], |sweep| {
+        assert_eq!(sweep.chunk(), pose.chunk());
+        assert!(sweep.pos[2] + sweep.motion[2] >= 16.);
+        false
+    }));
+    assert_eq!(shot.pose, pose);
+    assert_eq!(shot.kind, kind);
+    assert_eq!(shot.ticks, 0);
+    assert_eq!(shot.impulse_revision, impulse);
+    assert!(!shot.left_owner);
+    Ok(())
 }

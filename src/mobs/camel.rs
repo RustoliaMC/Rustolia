@@ -124,25 +124,20 @@ impl Mob {
             let mut seats = self.ghast_seats();
             return std::array::from_fn(|_| seats.next().map(|seat| seat.player));
         }
-        let first = self.passenger().or_else(|| self.mob_passenger());
-        let second = if self.kind.camel() && first.is_some() {
-            self.camel
-                .rear
-                .upgrade()
-                .map(|s| s.player)
-                .or(self.camel.rear_mob)
-                .filter(|id| Some(*id) != first)
-        } else {
-            None
-        };
-        [first, second, None, None]
+        if self.kind.camel() && self.health > 0. {
+            let front = self.brain.rider.upgrade().map(|s| s.player).or_else(|| self.mob_passenger());
+            let rear = self.camel.rear.upgrade().map(|s| s.player).or(self.camel.rear_mob);
+            let mut seats = [front, rear].into_iter().flatten();
+            return std::array::from_fn(|_| seats.next());
+        }
+        [self.passenger().or_else(|| self.mob_passenger()), None, None, None]
     }
 
     pub(crate) fn promote_rider(&mut self) {
         if self.kind == Kind::HappyGhast {
             self.compact_ghast_seats();
         }
-        if self.kind.camel() && self.brain.rider.strong_count() == 0 {
+        if self.kind.camel() && self.brain.rider.strong_count() == 0 && self.mob_passenger().is_none() {
             self.brain.rider = std::mem::take(&mut self.camel.rear);
             self.horse.jump_pending = 0.;
         }

@@ -226,23 +226,23 @@ impl Routes {
             if reservations.contains_key(&uuid) {
                 continue;
             }
-            let Ok(leads) = stage_leads(&tree) else {
-                continue;
-            };
-            for mob in &mut tree {
-                mob.leash = None;
+            let driver = tree[0].passenger().is_some();
+            let mut leads = Vec::new();
+            if !driver {
+                let Ok(staged) = stage_leads(&tree) else {
+                    continue;
+                };
+                leads = staged;
+                for mob in &mut tree {
+                    mob.leash = None;
+                }
             }
             let token = Arc::new(());
             let source = Arc::new(tree);
-            if source[0].passenger().is_some() {
+            if driver {
                 let driver = objects::driver::Offer::new(
                     request,
-                    [
-                        source[0].brain.rider.upgrade(),
-                        source[0].camel.rear.upgrade(),
-                    ]
-                    .into_iter()
-                    .flatten(),
+                    source[0].portal_player_seats().map(|(_, seat)| seat),
                 );
                 reservations.insert(
                     uuid,
@@ -338,6 +338,32 @@ fn mob_portal_relinks_both_seats_and_a_nested_leashed_villager() -> io::Result<(
     Ok(())
 }
 
+#[test]
+fn camel_portal_accepts_a_player_and_a_mob_in_distinct_seats() -> io::Result<()> {
+    use crate::mobs::Seat;
+    let mut camel = Mob::new(4, Kind::Camel, EntityPose::default(), true)?;
+    let mut villager = Mob::new(5, Kind::Villager, EntityPose::default(), true)?;
+    let player = Arc::new(Seat::new(4, 6, [6; 16]));
+    camel.brain.rider = Arc::downgrade(&player);
+    camel.link_java_rider(&mut villager, 1);
+    let mut tree = Vec::new();
+    assert!(collect_mob_tree(&camel, &[villager.clone()], &mut tree, None));
+    assert_eq!(tree.len(), 2);
+    assert_eq!(tree[0].rider_ids(), [Some(6), Some(5), None, None]);
+    assert_eq!(tree[1].brain.mob_mount, Some(4));
+
+    // Rear-player placement must also retain a front mob.
+    camel.brain.rider = Weak::new();
+    camel.camel.rear_mob = None;
+    camel.camel.rear = Arc::downgrade(&player);
+    camel.link_java_rider(&mut villager, 0);
+    camel.promote_rider();
+    assert!(transferable(&camel));
+    assert_eq!(camel.portal_player_seats().next().unwrap().0, 1);
+    assert_eq!(camel.rider_ids(), [Some(5), Some(6), None, None]);
+    Ok(())
+}
+
 fn transferable(mob: &Mob) -> bool {
     transferable_with_cart(mob, None)
 }
@@ -349,9 +375,9 @@ fn transferable_with_cart(mob: &Mob, cart: Option<i32>) -> bool {
         && (mob.passenger().is_none() && !mob.brain.controlled
             || cart.is_none()
                 && mob.brain.mob_mount.is_none()
-                && mob_seats(mob) == [None; 2]
-                && mounts::mountable(mob)
-                && (mob.kind.camel() || mob.sole_rider().is_some()))
+                && (mob.kind.camel()
+                    && mob.portal_player_seats().all(|(seat, _)| mob_seats(mob)[seat].is_none())
+                    || mob_seats(mob) == [None; 2] && mob.sole_rider().is_some()))
         && !mob.trial_spawned
         && mob.brain.raid.is_none()
         && mob.villager.ai.sleeping.is_none()
@@ -366,7 +392,7 @@ fn restore_mob(sim: &Simulation, original: &Mob, departure: &Departure) -> io::R
         same.leash = None;
         return Ok(same);
     }
-    let mut mob = Mob::load(sim.allocate()?, &original.save())?;
+    let mut mob = Mob::load_resident(sim.allocate()?, &original.save_resident())?;
     mob.baby_speed = sim.baby_zombie_movement_modifier;
     mob.leash = None;
     mob.villager.home = None;
@@ -398,6 +424,30 @@ fn rotate_passenger(
     }
     rider.brain.head_yaw = rider.pose.rotation[0];
     rider.brain.last_head_yaw = rider.brain.head_yaw;
+}
+
+fn transferred_leash(
+    original: Option<crate::mobs::Leash>,
+    tree: &[Mob],
+    vehicle: Option<([u8; 16], i32)>,
+) -> Option<crate::mobs::Leash> {
+    let link = original?;
+    let holder = tree.iter().find(|mob| mob.uuid == link.uuid).map(|mob| mob.id)
+        .or_else(|| vehicle.filter(|(uuid, _)| *uuid == link.uuid).map(|(_, id)| id));
+    // Runtime IDs and fence positions belong to the source world. An
+    // external holder is resolved by UUID or released by the leash tick.
+    Some(crate::mobs::Leash::new(link.uuid, holder))
+}
+
+fn restore_rider_leashes(
+    source: &[Mob],
+    tree: &mut [Mob],
+    vehicle: Option<([u8; 16], i32)>,
+) {
+    for index in 0..tree.len() {
+        let leash = transferred_leash(source[index].leash, tree, vehicle);
+        tree[index].leash = leash;
+    }
 }
 
 impl Simulation {

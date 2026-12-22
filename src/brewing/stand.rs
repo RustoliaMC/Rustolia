@@ -1,5 +1,14 @@
 use super::*;
 
+impl Brewing {
+    pub(crate) fn registry_arc<'a>(
+        &'a self,
+        fallback: &'a Arc<RegistrySnapshot>,
+    ) -> &'a Arc<RegistrySnapshot> {
+        self.registry.as_ref().map_or(fallback, |registry| &registry.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrewingStand {
     pub(super) slots: [Option<Item>; 5],
@@ -58,23 +67,25 @@ impl BrewingStand {
         if slots == &self.slots {
             return Ok(false);
         }
+        let active = tables.active();
+        let tables = active.as_deref().unwrap_or(tables);
+        let registry = tables.registry(registry);
         for (i, slot) in slots.iter().enumerate() {
             let Some(item) = slot else {
                 continue;
             };
             menu::metadata(registry, item)?;
-            if slot == &self.slots[i] {
+            if slot == &self.slots[i]
+                || self.slots[i].as_ref().is_some_and(|old| {
+                    old.id == item.id
+                        && old.components() == item.components()
+                        && old.count > item.count
+                })
+            {
                 continue;
             }
             let accepted = match i {
-                0..=2 => {
-                    (item.count == 1 && tables.is_bottle(item))
-                        || self.slots[i].as_ref().is_some_and(|old| {
-                            old.id == item.id
-                                && old.components() == item.components()
-                                && old.count > item.count
-                        })
-                }
+                0..=2 => item.count == 1 && tables.is_bottle(item),
                 3 => tables.is_reagent(item),
                 _ => tables.is_fuel(item),
             };
@@ -147,8 +158,9 @@ impl BrewingStand {
             step.changed = true;
         }
         let ingredient = self.slots[3].as_ref();
+        let reagent = ingredient.filter(|item| tables.is_reagent(item));
         let results: [Option<&Item>; 3] =
-            std::array::from_fn(|i| tables.resolve(self.slots[i].as_ref()?, ingredient?));
+            std::array::from_fn(|i| tables.resolve(self.slots[i].as_ref()?, reagent?));
         let brewable = results.iter().any(Option::is_some);
         if self.data[0] > 0 {
             self.data[0] -= 1;
@@ -222,6 +234,7 @@ fn patched_brewing_fuel_controls_charges_and_batch_duration() -> io::Result<()> 
         remainders: Default::default(),
         potions: Default::default(),
         live: None,
+        registry: None,
     };
     assert!(!tables.is_fuel(&item));
     let fuel = crate::crafting::recipe_result(&serde_json::json!({

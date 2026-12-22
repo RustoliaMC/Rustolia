@@ -9,55 +9,93 @@ pub(super) fn read(
     uuids: &mut HashSet<[u8; 16]>,
     mobs: &mut Vec<Mob>,
 ) -> io::Result<()> {
+    read_tree(fields, allocate, uuids, mobs, 0)
+}
+
+pub(super) fn read_tree(
+    fields: &Compound,
+    allocate: &mut impl FnMut() -> io::Result<i32>,
+    uuids: &mut HashSet<[u8; 16]>,
+    mobs: &mut Vec<Mob>,
+    depth: usize,
+) -> io::Result<()> {
+    if depth >= 30 {
+        return Err(invalid("mob passenger tree exceeds checkpoint depth"));
+    }
     let mut base = fields.clone();
-    let Some(Tag::List(seats)) = base.remove("Passengers") else {
-        return Err(invalid("invalid mob passengers"));
+    let seats = match base.remove("Passengers") {
+        None => Vec::new(),
+        Some(Tag::List(seats)) if !seats.is_empty() || java_nbt::Carried::present(&base) => seats,
+        _ => return Err(invalid("invalid mob passengers")),
     };
-    if seats.is_empty() && java_nbt::Carried::present(&base) {
-        let carrier = Mob::load_resident(allocate()?, &base)?;
-        if !uuids.insert(carrier.uuid) {
-            return Err(invalid("duplicate carrier UUID"));
-        }
-        mobs.push(carrier);
-        return Ok(());
-    }
-    let [Tag::Compound(rider), rest @ ..] = seats.as_slice() else {
-        return Err(invalid("rider required"));
-    };
-    let mut mount = Mob::load_resident(allocate()?, &base)?;
-    let mut rider = Mob::load_resident(allocate()?, rider)?;
-    // Checkpoint validation uses 1 for every ID. Seat links need distinct
-    // temporary IDs even during this dry run. Live IDs start at FIRST_ID.
-    if mount.id == 1 && rider.id == 1 {
-        rider.id = 2;
-    }
-    if !uuids.insert(mount.uuid)
-        || !uuids.insert(rider.uuid)
-        || mount.pose.chunk() != rider.pose.chunk()
-        || !(mount.mount_jockey(&mut rider) || mount.mount_command(&mut rider))
-    {
-        return Err(invalid("invalid mob mount or rider"));
-    }
-    if !rest.is_empty() {
-        let [Tag::Compound(second)] = rest else {
-            return Err(invalid("too many mob passengers"));
-        };
-        let mut rear = Mob::load_resident(allocate()?, second)?;
-        if mount.id == 1 && rear.id == 1 {
-            rear.id = 3;
-        }
-        if mount.kind != crate::mobs::Kind::CamelHusk
-            || !uuids.insert(rear.uuid)
-            || mount.pose.chunk() != rear.pose.chunk()
-            || !mount.mount_jockey(&mut rear)
-        {
-            return Err(invalid("invalid camel husk rear passenger"));
-        }
-        mobs.extend([mount, rider, rear]);
+    let index = mobs.len();
+    // The save verifier uses the sentinel ID 1 for its dry run.
+    let allocated = allocate()?;
+    let id = if allocated == 1 {
+        i32::try_from(index + 1).map_err(io::Error::other)?
     } else {
-        mobs.extend([mount, rider]);
+        allocated
+    };
+    let mount = Mob::load_resident(id, &base)?;
+    let max_seats = if mount.kind.camel() { 2 } else { 1 };
+    if seats.len() > max_seats || !uuids.insert(mount.uuid) {
+        return Err(invalid("invalid mob mount or duplicate UUID"));
+    }
+    mobs.push(mount);
+    for (slot, seat) in seats.iter().enumerate() {
+        let Tag::Compound(fields) = seat else {
+            return Err(invalid("invalid mob passenger"));
+        };
+        let rider = mobs.len();
+        read_tree(fields, allocate, uuids, mobs, depth + 1)?;
+        let (parents, children) = mobs.split_at_mut(rider);
+        let mount = &mut parents[index];
+        let child = &mut children[0];
+        if child.kind == crate::mobs::Kind::Wither
+            || mount.health <= 0.
+            || child.health <= 0.
+            || mount.pose.chunk() != child.pose.chunk()
+        {
+            return Err(invalid("invalid mob rider"));
+        }
+        // Keep vanilla jockey initialization for the existing flat pairs.
+        // Nested trees retain their saved positions and rebuild their links.
+        if depth != 0
+            || child.mob_passenger().is_some()
+            || child.camel.rear_mob.is_some()
+            || !(mount.mount_jockey(child) || slot == 0 && mount.mount_command(child))
+        {
+            mount.link_java_rider(child, slot);
+        }
     }
     Ok(())
+}
+
+fn save_passengers(
+    mount: &Mob,
+    riders: &HashMap<i32, &Mob>,
+    nested: &mut HashSet<i32>,
+    depth: usize,
+) -> io::Result<Vec<Tag>> {
+    if depth >= 30 {
+        return Err(invalid("mob passenger tree exceeds checkpoint depth"));
+    }
+    let mut seats = Vec::new();
+    for id in [mount.mob_passenger(), mount.camel.rear_mob].into_iter().flatten() {
+        let Some(&rider) = riders.get(&id).filter(|rider| {
+            rider.brain.mob_mount == Some(mount.id) && rider.pose.chunk() == mount.pose.chunk()
+        }) else {
+            continue;
+        };
+        let mut fields = rider.save_resident();
+        let children = save_passengers(rider, riders, nested, depth + 1)?;
+        if !children.is_empty() {
+            fields.insert("Passengers", Tag::List(children));
+        }
+        seats.push(Tag::Compound(fields));
+        nested.insert(id);
+    }
+    Ok(seats)
 }
 
 pub(super) fn write(root: &mut Compound, mobs: &[Mob]) -> io::Result<HashSet<i32>> {
@@ -92,26 +130,10 @@ pub(super) fn write(root: &mut Compound, mobs: &[Mob]) -> io::Result<HashSet<i32
         if mount.brain.cart.is_none() && java_nbt::Carried::present(fields) {
             fields.insert("Passengers", Tag::List(Vec::new()));
         }
-        let Some(rider) = mount.mob_passenger().and_then(|id| riders.get(&id)) else {
-            continue;
-        };
-        if mount.brain.cart.is_some()
-            || rider.brain.mob_mount != Some(mount.id)
-            || rider.pose.chunk() != mount.pose.chunk()
-        {
-            continue;
+        let seats = save_passengers(mount, &riders, &mut nested, 0)?;
+        if !seats.is_empty() {
+            fields.insert("Passengers", Tag::List(seats));
         }
-        let mut seats = vec![Tag::Compound(rider.save_resident())];
-        if let Some(rear) = mount.camel.rear_mob.and_then(|id| riders.get(&id))
-            && rear.brain.mob_mount == Some(mount.id)
-            && rear.pose.chunk() == mount.pose.chunk()
-            && rear.id != rider.id
-        {
-            seats.push(Tag::Compound(rear.save_resident()));
-            nested.insert(rear.id);
-        }
-        fields.insert("Passengers", Tag::List(seats));
-        nested.insert(rider.id);
     }
     if !nested.is_empty() {
         for (mob, tag) in mobs.iter().zip(std::mem::take(entities)) {

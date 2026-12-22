@@ -96,6 +96,13 @@ impl Mob {
         self.front_rider().map(|seat| seat.player)
     }
 
+    pub(crate) fn portal_player_seats(&self) -> impl Iterator<Item = (usize, std::sync::Arc<Seat>)> {
+        [self.brain.rider.upgrade(), self.camel.rear.upgrade()]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, seat)| seat.map(|seat| (index, seat)))
+    }
+
     pub(crate) fn ridden_input(&self) -> [f32; 2] {
         let Some(seat) = self.brain.rider.upgrade() else {
             return [0.; 2];

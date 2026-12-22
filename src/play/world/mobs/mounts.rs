@@ -72,6 +72,7 @@ pub(super) fn mountable(mob: &Mob) -> bool {
         && mob.brain.cart.is_none()
         && mob.brain.mob_mount.is_none()
         && mob.mob_passenger().is_none()
+        && mob.camel.rear_mob.is_none()
 }
 
 pub(super) fn capture(
@@ -88,9 +89,14 @@ pub(super) fn capture(
             riders.insert(mob.uuid, seat.uuid);
         }
     }
+    let nested: HashSet<_> = mobs.iter().filter(|mob| {
+        mob.brain.cart.is_some() && (mob.mob_passenger().is_some() || mob.camel.rear_mob.is_some())
+    }).filter_map(|mob| mob.brain.cart).collect();
     for boat in boats.iter() {
         if let Some(seat) = boat.sole_rider()
             && !parked.contains_key(&seat.uuid)
+            && !nested.contains(&boat.id)
+            && boat.mob_seats().count() <= 1
         {
             riders.insert(boat.uuid, seat.uuid);
         }
@@ -254,6 +260,12 @@ impl World {
                         }) else {
                             return;
                         };
+                        if residents[at].mob_passenger().is_some()
+                            || residents[at].camel.rear_mob.is_some()
+                            || group[index].mob_seats().count() > 1
+                        {
+                            return;
+                        }
                         let mut mob = Arc::make_mut(residents).remove(at);
                         if residents.is_empty() {
                             state.by_chunk.remove(&pos);

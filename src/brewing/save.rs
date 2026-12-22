@@ -3,18 +3,11 @@ use super::*;
 impl BrewingStand {
     /// A consumed fuel stack may no longer be present. Validate the saved
     /// counters against their own totals, including component overrides.
-    pub(crate) fn compatible_copy(&self, tables: &Brewing) -> bool {
+    pub(crate) fn compatible_copy(&self, _tables: &Brewing) -> bool {
         let [remaining, fuel, duration, capacity] = self.data;
-        (0..=duration).contains(&remaining)
-            && (0..=capacity).contains(&fuel)
-            && self.slots[..3].iter().flatten().all(|item| tables.is_bottle(item))
-            // The last dragon's breath leaves an empty bottle in slot 3.
-            && self.slots[3].as_ref().is_none_or(|item| {
-                tables.is_reagent(item) || tables.remainders.values().any(|r| r == item)
-            })
-            && self.slots[4].as_ref().is_none_or(|item| {
-                tables.is_fuel(item) || tables.remainders.values().any(|r| r == item)
-            })
+        // from_nbt already validates stacks. Reloads can change slot
+        // filters, and recipes and BrewEvent can put other items in a slot.
+        (0..=duration).contains(&remaining) && (0..=capacity).contains(&fuel)
     }
 
     pub fn from_nbt(root: &Compound, registry: &RegistrySnapshot) -> io::Result<Self> {

@@ -229,36 +229,34 @@ pub(super) fn write(
     if !boats.is_empty() {
         boats.sort_unstable_by_key(|boat| boat.uuid);
         let mut tags = boats.iter().map(save).collect::<io::Result<Vec<_>>>()?;
-        // A vehicle persists its non-player passenger exactly once. If a
-        // rider died or vanished since the last vehicle tick, never revive
-        // it from the cached collision snapshot.
-        let seats = boats
-            .iter()
-            .enumerate()
-            .filter_map(|(index, b)| {
-                let (id, actor) = b.occupant.as_deref()?;
-                Some(((b.id, *id, actor.uuid), index))
-            })
-            .collect::<std::collections::HashMap<_, _>>();
-        if !seats.is_empty() {
-            let Some(Tag::List(entities)) = root.get_mut("Entities") else {
-                return Err(invalid("missing resident list"));
-            };
-            if entities.len() + nested.len() != mobs.len() {
-                return Err(invalid("resident count changed during checkpoint"));
-            }
-            let unmounted = mobs.iter().filter(|mob| !nested.contains(&mob.id));
-            for (mob, tag) in unmounted.zip(std::mem::take(entities)) {
-                if let Some(cart) = mob.brain.cart
-                    && let Some(&index) = seats.get(&(cart, mob.id, mob.uuid))
-                    && passenger_nearby(&boats[index], mob)
+        // Passengers already contain their descendants. Move each direct
+        // rider into its vehicle in seat order.
+        let Some(Tag::List(entities)) = root.get_mut("Entities") else {
+            return Err(invalid("missing resident list"));
+        };
+        if entities.len() + nested.len() != mobs.len() {
+            return Err(invalid("resident count changed during checkpoint"));
+        }
+        let unmounted = mobs.iter().filter(|mob| !nested.contains(&mob.id));
+        let seated: std::collections::HashMap<_, _> = unmounted.enumerate()
+            .filter_map(|(index, mob)| Some(((mob.brain.cart?, mob.id, mob.uuid), (index, mob))))
+            .collect();
+        let mut records: Vec<_> = std::mem::take(entities).into_iter().map(Some).collect();
+        for (boat, fields) in boats.iter().zip(&mut tags) {
+            let mut passengers = Vec::new();
+            for (id, actor) in boat.mob_seats() {
+                if let Some(&(index, mob)) = seated.get(&(boat.id, *id, actor.uuid))
+                    && passenger_nearby(boat, mob)
+                    && let Some(tag) = records[index].take()
                 {
-                    tags[index].insert("Passengers", Tag::List(vec![tag]));
-                } else {
-                    entities.push(tag);
+                    passengers.push(tag);
                 }
             }
+            if !passengers.is_empty() {
+                fields.insert("Passengers", Tag::List(passengers));
+            }
         }
+        entities.extend(records.into_iter().flatten());
         root.insert(
             "Boats",
             Tag::List(tags.into_iter().map(Tag::Compound).collect()),
@@ -302,20 +300,24 @@ pub(super) fn read(
         }
         let mut canonical = save(&boat)?;
         if let Some(Tag::List(passengers)) = fields.get("Passengers") {
-            let [Tag::Compound(rider)] = passengers.as_slice() else {
-                return Err(invalid("invalid vehicle passenger list"));
-            };
-            let mut mob = Mob::load_resident(allocate()?, rider)?;
-            if (boat.is_cart() && kind != Boat::CART)
-                || mob.kind == crate::mobs::Kind::Shulker
-                || !passenger_nearby(&boat, &mob)
-                || !uuids.insert(mob.uuid)
+            let max_seats = if boat.is_cart() || boat.chest.is_some() { 1 } else { 2 };
+            if passengers.is_empty() || passengers.len() > max_seats
+                || boat.is_cart() && kind != Boat::CART
             {
-                return Err(invalid("invalid vehicle rider"));
+                return Err(invalid("invalid vehicle passenger list"));
             }
-            mob.brain.cart = Some(boat.id);
-            boat.set_occupant(&mob);
-            mobs.push(mob);
+            for (seat, rider) in passengers.iter().enumerate() {
+                let Tag::Compound(fields) = rider else {
+                    return Err(invalid("invalid vehicle rider"));
+                };
+                let index = mobs.len();
+                super::ravagers::read_tree(fields, allocate, uuids, mobs, 0)?;
+                let mob = &mut mobs[index];
+                if mob.kind == crate::mobs::Kind::Shulker || !passenger_nearby(&boat, mob) {
+                    return Err(invalid("invalid vehicle rider"));
+                }
+                boat.link_java_rider(mob, seat);
+            }
             canonical.insert("Passengers", Tag::List(passengers.clone()));
         }
         if &canonical != fields {
@@ -325,6 +327,42 @@ pub(super) fn read(
         restored.push(boat);
     }
     Ok(restored)
+}
+
+#[test]
+fn vehicle_checkpoint_preserves_nested_mob_riders() -> io::Result<()> {
+    use crate::auxiliary::EntityPose;
+    use crate::mobs::Kind;
+
+    let mut uuid = [1; 16];
+    uuid[6] = 0x40;
+    uuid[8] = 0x80;
+    let mut boat = Boat::new(1, uuid, "minecraft:oak_boat", EntityPose::default());
+    let mut camel = Mob::new(2, Kind::Camel, EntityPose::default(), true)?;
+    let mut villager = Mob::new(3, Kind::Villager, EntityPose::default(), true)?;
+    boat.seat_mob(&mut camel);
+    camel.link_java_rider(&mut villager, 0);
+    villager.ride_jockey(&camel);
+    let expected = [camel.uuid, villager.uuid];
+    let mobs = [camel, villager];
+    let mut root = Compound::new();
+    root.insert("Entities", Tag::List(mobs.iter().map(|mob| Tag::Compound(mob.save())).collect()));
+    let nested = super::ravagers::write(&mut root, &mobs)?;
+    write(&mut root, vec![boat], &mobs, &nested)?;
+    assert_eq!(root.get("Entities"), Some(&Tag::List(Vec::new())));
+
+    let mut next = 10;
+    let mut residents = Vec::new();
+    let boats = read(root.get("Boats"), &mut residents, &mut HashSet::new(), &mut || {
+        next += 1;
+        Ok(next)
+    })?;
+    assert_eq!(boats[0].uuid, uuid);
+    assert_eq!(residents.iter().map(|mob| mob.uuid).collect::<Vec<_>>(), expected);
+    assert_eq!(residents[0].brain.cart, Some(boats[0].id));
+    assert_eq!(residents[0].mob_passenger(), Some(residents[1].id));
+    assert_eq!(residents[1].brain.mob_mount, Some(residents[0].id));
+    Ok(())
 }
 
 impl super::super::World {

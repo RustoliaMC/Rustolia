@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 pub const VANILLA_BREWING: &str = "target/registry/brewing.json";
 pub(crate) const CONTENTS: &str = "minecraft:potion_contents";
@@ -98,11 +99,24 @@ struct Snapshot {
 
 type ByReagent = HashMap<String, Item>;
 
+#[derive(Clone)]
+struct BrewingRegistry(Arc<RegistrySnapshot>);
+
+impl std::fmt::Debug for BrewingRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_tuple("BrewingRegistry")
+            .field(&self.0.data_version())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Brewing {
     providers: crate::furnace::FuelProviders,
     rules: Option<Vec<BrewingRule>>,
     live: Option<crate::play::ActivePackTable<Self>>,
+    registry: Option<BrewingRegistry>,
     bottles: HashSet<String>,
     reagents: HashSet<String>,
     fuels: HashMap<String, Fuel>,
@@ -220,6 +234,7 @@ impl Brewing {
             providers: Default::default(),
             rules: None,
             live: None,
+            registry: None,
             bottles,
             reagents,
             fuels,
@@ -255,12 +270,18 @@ impl Brewing {
         self.providers.resolve(item, STAND, crate::furnace::BREWING_FUEL, default, site, slots)
     }
 
-    fn active(&self) -> Option<std::sync::Arc<Self>> {
+    pub(crate) fn active(&self) -> Option<Arc<Self>> {
         self.live.as_ref()?.get()
     }
 
     pub(crate) fn attach_datapacks(&mut self, active: crate::play::ActivePackTable<Self>) {
         self.live = Some(active);
+    }
+
+    pub(crate) fn registry<'a>(&'a self, fallback: &'a RegistrySnapshot) -> &'a RegistrySnapshot {
+        self.registry
+            .as_ref()
+            .map_or(fallback, |registry| registry.0.as_ref())
     }
 
     /// BrewingRecipe creates its output template without copying an input patch.
@@ -284,6 +305,42 @@ pub(crate) struct BrewingRule {
     pub output: Item,
 }
 
+impl BrewingRule {
+    pub(crate) fn parse(
+        raw: &serde_json::Value,
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            input: PotionIngredient::parse(&raw["input"], overlay, registry)?,
+            reagent: PotionIngredient::parse(&raw["reagent"], overlay, registry)?,
+            output: crate::crafting::recipe_result(&raw["output"], registry)?,
+        })
+    }
+
+    pub(crate) fn load(
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: &RegistrySnapshot,
+    ) -> Vec<Self> {
+        overlay
+            .active_recipes()
+            .into_iter()
+            .filter_map(|(id, raw)| {
+                if !matches!(raw["type"].as_str(), Some("minecraft:brewing" | "brewing")) {
+                    return None;
+                }
+                match Self::parse(raw, overlay, registry) {
+                    Ok(rule) => Some(rule),
+                    Err(error) => {
+                        eprintln!("Ignoring recipe {id}: {error}");
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PotionIngredient {
     pub items: Vec<String>,
@@ -291,7 +348,7 @@ pub(crate) struct PotionIngredient {
 }
 
 impl PotionIngredient {
-    pub(crate) fn parse(
+    fn parse(
         raw: &serde_json::Value,
         overlay: &crate::datapack::DataPackOverlay,
         registry: &RegistrySnapshot,
@@ -315,8 +372,25 @@ impl PotionIngredient {
     }
 
     fn matches(&self, item: &Item, brewing: &Brewing) -> bool {
-        self.items.contains(&item.id)
-            && self.predicate.as_ref().is_none_or(|test| test.matches(item.components(), brewing))
+        self.items.contains(&item.id) && self.predicate.as_ref().is_none_or(|test| {
+            let components = item.components();
+            if components.get(CONTENTS).is_none()
+                && components.get("!minecraft:potion_contents").is_none()
+                && matches!(
+                    item.id.as_str(),
+                    "minecraft:potion"
+                        | "minecraft:splash_potion"
+                        | "minecraft:lingering_potion"
+                        | "minecraft:tipped_arrow"
+                )
+            {
+                let mut defaults = Compound::new();
+                defaults.insert(CONTENTS, Tag::Compound(Compound::new()));
+                test.matches(&defaults, brewing)
+            } else {
+                test.matches(components, brewing)
+            }
+        })
     }
 }
 
@@ -331,11 +405,20 @@ impl Brewing {
         &self,
         rules: Vec<BrewingRule>,
         providers: crate::furnace::FuelProviders,
+        overlay: &crate::datapack::DataPackOverlay,
+        registry: Arc<RegistrySnapshot>,
     ) -> Self {
+        let fallback_bottles = overlay
+            .resolve_tag_with("item", "minecraft:brewing_potion_inputs", |id| {
+                registry.id("minecraft:item", &id.to_string()).is_some()
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         Self {
             bottles: rules.iter()
                 .flat_map(|rule| rule.input.items.iter().cloned())
-                .chain(std::iter::once("minecraft:glass_bottle".to_owned()))
+                .chain(fallback_bottles.into_iter().map(|id| id.to_string()))
                 .collect(),
             reagents: rules.iter()
                 .flat_map(|rule| rule.reagent.items.iter().cloned())
@@ -344,6 +427,7 @@ impl Brewing {
             rules: Some(rules),
             providers,
             live: None,
+            registry: Some(BrewingRegistry(registry)),
             fuels: self.fuels.clone(),
             remainders: self.remainders.clone(),
             potions: self.potions.clone(),

@@ -109,14 +109,10 @@ impl Subject<'_> {
         match self {
             // Player seats are claimed by the connections in source order.
             Self::Vehicle(boat) => {
-                if boat.driver_seats().next().is_some() && boat.mob_seats().count() > 1 {
-                    return false;
-                }
-                boat.occupant.is_none()
-                    || boat.driver_seats().next().is_none()
-                    || !boat.is_cart()
-                        && boat.chest.is_none()
-                        && boat.driver_seats().nth(1).is_none()
+                let players = boat.driver_seats().count();
+                let mobs = boat.mob_seats().count();
+                players == 0
+                    || players + mobs <= if boat.is_cart() || boat.chest.is_some() { 1 } else { 2 }
             }
             Self::Stand(stand) => stand.health > 0. && !stand.appearance.marker(),
             _ => true,
@@ -126,17 +122,13 @@ impl Subject<'_> {
 
 struct PendingObject {
     value: Arc<Object>,
-    passenger: Option<Arc<Mob>>,
     driver: Option<driver::Offer>,
     token: Weak<()>,
 }
 
 impl PendingObject {
-    fn riders(&self) -> impl Iterator<Item = &Mob> {
-        self.passenger
-            .as_deref()
-            .into_iter()
-            .chain(self.value.riders())
+    fn riders(&self) -> std::slice::Iter<'_, Mob> {
+        self.value.riders()
     }
 }
 
@@ -151,9 +143,6 @@ impl Objects {
         for record in pending.values() {
             if let Object::VehicleTree(_, tree) = record.value.as_ref() {
                 groups.push(tree.clone());
-            }
-            if let Some(rider) = &record.passenger {
-                groups.push(Arc::new(vec![rider.as_ref().clone()]));
             }
         }
     }
@@ -171,11 +160,17 @@ impl Objects {
 pub(in crate::play::world) struct Delivery {
     source: Manifest,
     dest: Object,
-    passenger: Option<Mob>,
     token: Weak<()>,
 }
 
 impl Object {
+    fn vehicle(&self) -> Option<&Boat> {
+        match self {
+            Self::Vehicle(boat) | Self::VehicleTree(boat, _) => Some(boat),
+            _ => None,
+        }
+    }
+
     fn riders(&self) -> std::slice::Iter<'_, Mob> {
         match self {
             Self::VehicleTree(_, tree) => tree.iter(),
@@ -318,7 +313,6 @@ impl Routes {
             uuid,
             PendingObject {
                 value: Arc::new(object),
-                passenger: None,
                 driver: None,
                 token: Weak::new(),
             },
@@ -352,7 +346,7 @@ impl Simulation {
         request: Departure,
         group: &mut Vec<T>,
     ) {
-        self.detach(request, group, |_, _| true);
+        self.detach(request, group, |_| true);
     }
 
     pub(in crate::play::world::mobs) fn detach_vehicle(
@@ -368,7 +362,7 @@ impl Simulation {
         // owned by travelers. Other animals/boats still hold their own
         // links and follow the normal HOLDER_GONE path on their next tick.
         let mut staged = Vec::new();
-        let accepted = self.detach(request, group, |value, passenger| {
+        let accepted = self.detach(request, group, |value| {
             let (boat, tree) = match value {
                 Object::Vehicle(boat) => (boat, None),
                 Object::VehicleTree(boat, tree) => (boat, Some(Arc::make_mut(tree))),
@@ -384,13 +378,12 @@ impl Simulation {
                 staged.extend(items);
                 true
             };
-            if boat.leash.take().is_some() && !release(boat.pose.pos) {
-                return false;
+            // The connection can still fail to claim or land this tree.
+            // Keep the original links in its rollback snapshot.
+            if boat.driver_seats().next().is_some() {
+                return true;
             }
-            if let Some(mob) = passenger
-                && Arc::make_mut(mob).leash.take().is_some()
-                && !release(mob.pose.pos)
-            {
+            if boat.leash.take().is_some() && !release(boat.pose.pos) {
                 return false;
             }
             if let Some(tree) = tree {
@@ -411,7 +404,7 @@ impl Simulation {
         &self,
         request: Departure,
         group: &mut Vec<T>,
-        prepare: impl FnOnce(&mut Object, &mut Option<Arc<Mob>>) -> bool,
+        prepare: impl FnOnce(&mut Object) -> bool,
     ) -> bool {
         let Some(index) = group.iter().position(|v| {
             let current = v.subject();
@@ -422,7 +415,6 @@ impl Simulation {
         };
         let uuid = request.uuid;
         let mut riders = None;
-        let mut passenger = None;
         let mut value = group[index].object();
         if let Subject::Vehicle(cart) = group[index].subject()
             && cart.mob_seats().next().is_some()
@@ -455,17 +447,10 @@ impl Simulation {
                     return false;
                 }
             }
-            if cart.driver_seats().next().is_some() {
-                let [mob] = tree.as_slice() else {
-                    return false;
-                };
-                passenger = Some(Arc::new(mob.clone()));
-            } else {
-                value = Object::VehicleTree(cart.clone(), Arc::new(tree));
-            }
+            value = Object::VehicleTree(cart.clone(), Arc::new(tree));
             riders = Some(state);
         }
-        if !prepare(&mut value, &mut passenger) {
+        if !prepare(&mut value) {
             return false;
         }
         let source = self.portals.objects.0.clone();
@@ -473,14 +458,12 @@ impl Simulation {
         if manifest.contains_key(&uuid) {
             return false;
         }
-        let detached: Vec<_> = passenger
-            .as_deref()
-            .into_iter()
-            .chain(value.riders())
+        let detached: Vec<_> = value
+            .riders()
             .map(|mob| (mob.pose.chunk(), mob.id))
             .collect();
         let value = Arc::new(value);
-        if let Object::Vehicle(boat) = value.as_ref()
+        if let Some(boat) = value.vehicle()
             && boat.driver_seats().next().is_some()
         {
             if !boat.subject().allowed() || boat.must_eject() {
@@ -491,7 +474,6 @@ impl Simulation {
                 uuid,
                 PendingObject {
                     value,
-                    passenger,
                     driver: Some(driver),
                     token: Weak::new(),
                 },
@@ -502,13 +484,12 @@ impl Simulation {
                 uuid,
                 PendingObject {
                     value: value.clone(),
-                    passenger: passenger.clone(),
                     driver: None,
                     token: Arc::downgrade(&token),
                 },
             );
             if !request.submit(self, move |world, checkpoints, departure| {
-                world.arrive_object(checkpoints, departure, source, token, value, passenger)
+                world.arrive_object(checkpoints, departure, source, token, value)
             }) {
                 manifest.remove(&uuid);
                 return false;
@@ -553,7 +534,7 @@ impl Simulation {
                 if p.driver.is_some() {
                     // A rider must see either the pending record or a
                     // resident. Never wait here on the reverse lock order.
-                    let mut state = if p.passenger.is_some() {
+                    let mut state = if p.riders().len() != 0 {
                         let Ok(state) = self.state.try_lock() else {
                             return false;
                         };
@@ -564,11 +545,13 @@ impl Simulation {
                     let Ok(mut boats) = self.boats.try_lock() else {
                         return false;
                     };
-                    let Object::Vehicle(boat) = p.value.as_ref() else {
+                    let Some(boat) = p.value.vehicle() else {
                         return false;
                     };
-                    if let (Some(state), Some(mob)) = (&mut state, &p.passenger) {
-                        state.insert(mob.as_ref().clone());
+                    if let Some(state) = &mut state {
+                        for mob in p.riders() {
+                            state.insert(mob.clone());
+                        }
                     }
                     boats.entry(key).or_default().push(boat.clone());
                 }
@@ -581,20 +564,12 @@ impl Simulation {
                 continue;
             }
             let value = Arc::unwrap_or_clone(record.value);
-            let passenger = record.passenger;
             let key = value.subject().identity().2.chunk();
             match value {
                 Object::Bullet(v) => self.bullets.lock().unwrap().entry(key).or_default().push(v),
                 Object::Tnt(v) => self.tnt.lock().unwrap().entry(key).or_default().push(v),
                 Object::Stand(v) => self.stands.lock().unwrap().entry(key).or_default().push(v),
-                Object::Vehicle(v) => {
-                    let mut residents = passenger.as_ref().map(|_| self.state.lock().unwrap());
-                    let mut boats = self.boats.lock().unwrap();
-                    if let (Some(state), Some(mob)) = (&mut residents, passenger) {
-                        state.insert(Arc::unwrap_or_clone(mob));
-                    }
-                    boats.entry(key).or_default().push(v);
-                }
+                Object::Vehicle(v) => self.boats.lock().unwrap().entry(key).or_default().push(v),
                 Object::VehicleTree(boat, tree) => {
                     let mut state = self.state.lock().unwrap();
                     let mut boats = self.boats.lock().unwrap();
@@ -619,8 +594,7 @@ impl World {
         source: Manifest,
         token: Arc<()>,
         value: Arc<Object>,
-        passenger: Option<Arc<Mob>>,
-    ) -> io::Result<()> {
+        ) -> io::Result<()> {
         let Some(sim) = self.mobs.get().filter(|_| !self.staged_copy()) else {
             return Ok(());
         };
@@ -647,75 +621,117 @@ impl World {
             sim.allocate()?
         };
         let mut dest = value.restore(id, pose)?;
-        let passenger = if let Some(source_mob) = passenger {
-            let Object::Vehicle(cart) = &mut dest else {
-                return Ok(());
-            };
-            let mut mob = restore_mob(sim, &source_mob, &departure)?;
-            rotate_passenger(
-                sim,
-                &departure,
-                &mut mob,
-                value.subject().identity().2.rotation[0],
-                pose.rotation[0],
-            );
-            cart.seat_mob(&mut mob);
-            Some(mob)
-        } else {
-            None
-        };
-        if let Object::VehicleTree(source_cart, originals) = value.as_ref() {
-            let Object::Vehicle(mut cart) = dest else {
-                return Ok(());
-            };
-            let paired = source_cart.mob_seats().count() == 2;
-            let (sin, cos) =
-                crate::physics::sin_cos_degrees(pose.rotation[0] - source_cart.pose.rotation[0]);
-            let (sin, cos) = (f64::from(sin), f64::from(cos));
-            let mut tree = Vec::with_capacity(originals.len());
-            for original in originals.iter() {
-                let mut rider = restore_mob(sim, original, &departure)?;
-                rotate_passenger(
-                    sim,
-                    &departure,
-                    &mut rider,
-                    source_cart.pose.rotation[0],
-                    pose.rotation[0],
-                );
-                if let Some(seat) = source_cart
-                    .mob_seats()
-                    .position(|(id, _)| *id == original.id)
-                {
-                    if paired {
-                        let [x, y, z] = original.pose.pos;
-                        let [old_x, old_y, old_z] = source_cart.pose.pos;
-                        let (dx, dz) = (x - old_x, z - old_z);
-                        rider.pose.pos = [
-                            pose.pos[0] + dx * cos - dz * sin,
-                            pose.pos[1] + y - old_y,
-                            pose.pos[2] + dx * sin + dz * cos,
-                        ];
-                        rider.pose.motion = [0.; 3];
-                        rider.pose.grounded = false;
-                        rider.fall_distance = 0.;
-                        cart.link_java_rider(&mut rider, seat);
-                    } else {
-                        cart.seat_mob(&mut rider);
-                    }
-                }
-                tree.push(rider);
-            }
-            restore_mob_seats(originals, &mut tree);
-            dest = Object::VehicleTree(cart, Arc::new(tree));
+        if let Object::VehicleTree(source_cart, originals) = value.as_ref()
+            && let Object::Vehicle(cart) = &mut dest
+        {
+            let tree = restore_vehicle_riders(sim, &departure, source_cart, originals, cart)?;
+            dest = Object::VehicleTree(cart.clone(), Arc::new(tree));
         }
         let request = Arrival::Object(Box::new(Delivery {
             source,
             dest,
-            passenger,
             token: Arc::downgrade(&token),
         }));
         self.place_entity(checkpoints, &departure, &ready, pose, request)
     }
+}
+
+fn restore_vehicle_riders(
+    sim: &Simulation,
+    departure: &Departure,
+    source: &Boat,
+    originals: &[Mob],
+    boat: &mut Boat,
+) -> io::Result<Vec<Mob>> {
+    let mut tree = Vec::with_capacity(originals.len());
+    for original in originals {
+        let mut rider = restore_mob(sim, original, departure)?;
+        rotate_passenger(
+            sim, departure, &mut rider, source.pose.rotation[0], boat.pose.rotation[0],
+        );
+        tree.push(rider);
+    }
+    place_vehicle_riders(source, originals, boat, &mut tree);
+    Ok(tree)
+}
+
+fn place_vehicle_riders(source: &Boat, originals: &[Mob], boat: &mut Boat, tree: &mut [Mob]) {
+    let pose = boat.pose;
+    let paired = source.mob_seats().count() == 2;
+    let (sin, cos) = crate::physics::sin_cos_degrees(pose.rotation[0] - source.pose.rotation[0]);
+    let (sin, cos) = (f64::from(sin), f64::from(cos));
+    for (original, rider) in originals.iter().zip(tree.iter_mut()) {
+        if let Some(seat) = source.mob_seats().position(|(id, _)| *id == original.id) {
+            if paired {
+                let [x, y, z] = original.pose.pos;
+                let [old_x, old_y, old_z] = source.pose.pos;
+                let (dx, dz) = (x - old_x, z - old_z);
+                rider.pose.pos = [
+                    pose.pos[0] + dx * cos - dz * sin,
+                    pose.pos[1] + y - old_y,
+                    pose.pos[2] + dx * sin + dz * cos,
+                ];
+                rider.pose.motion = [0.; 3];
+                rider.pose.grounded = false;
+                rider.fall_distance = 0.;
+                boat.link_java_rider(rider, seat);
+            } else {
+                boat.seat_mob(rider);
+            }
+        }
+    }
+    restore_mob_seats(originals, tree);
+    if source.driver_seats().next().is_some() {
+        let vehicle = Some((boat.uuid, boat.id));
+        restore_rider_leashes(originals, tree, vehicle);
+        boat.leash = transferred_leash(source.leash, tree, vehicle);
+    }
+}
+
+#[test]
+fn player_boat_handoff_relinks_nested_riders_and_internal_leashes() -> io::Result<()> {
+    use crate::mobs::{Leash, Seat};
+
+    let mut boat = Boat::new(1, [1; 16], "minecraft:oak_boat", EntityPose::default());
+    let driver = Arc::new(Seat::new(1, 10, [10; 16]));
+    boat.attach_transferred(&[driver.clone()]);
+    let mut camel = Mob::new(2, Kind::Camel, EntityPose::default(), true)?;
+    let mut chicken = Mob::new(3, Kind::Chicken, EntityPose::default(), true)?;
+    camel.link_java_rider(&mut chicken, 0);
+    boat.seat_mob(&mut camel);
+    camel.leash = Some(Leash::new(boat.uuid, Some(boat.id)));
+    chicken.leash = Some(Leash::new(camel.uuid, Some(camel.id)));
+
+    let mut original = Vec::new();
+    assert!(boat.subject().allowed());
+    assert!(collect_mob_tree(
+        &camel, &[camel.clone(), chicken.clone()], &mut original, Some(boat.id),
+    ));
+    assert_eq!(original.len(), 2);
+    let mut destination = boat.in_level(11, EntityPose { pos: [80., 65., 80.], ..boat.pose });
+    let destination_driver = Arc::new(Seat::new(11, 10, [10; 16]));
+    destination.attach_transferred(&[destination_driver.clone()]);
+    let mut restored = vec![
+        Mob::load_resident(12, &camel.save_resident())?,
+        Mob::load_resident(13, &chicken.save_resident())?,
+    ];
+    place_vehicle_riders(&boat, &original, &mut destination, &mut restored);
+
+    assert!(boat.driver(&driver));
+    assert!(destination.driver(&destination_driver));
+    assert_eq!(destination.passengers(), [10, 12]);
+    assert_eq!(restored[0].uuid, camel.uuid);
+    assert_eq!(restored[0].brain.cart, Some(11));
+    assert_eq!(restored[0].mob_passenger(), Some(13));
+    assert_eq!(restored[0].leash.unwrap().holder, Some(11));
+    assert_eq!(restored[1].uuid, chicken.uuid);
+    assert_eq!(restored[1].brain.mob_mount, Some(12));
+    assert_eq!(restored[1].leash.unwrap().holder, Some(12));
+    assert_eq!(original[0].brain.cart, Some(1));
+    assert_eq!(original[0].leash.unwrap().holder, Some(1));
+    assert_eq!(original[1].brain.mob_mount, Some(2));
+    assert_eq!(original[1].leash.unwrap().holder, Some(2));
+    Ok(())
 }
 
 impl Delivery {
@@ -728,7 +744,7 @@ impl Delivery {
         let (_, uuid, pose) = self.dest.subject().identity();
         let key = pose.chunk();
         let mut residents = None;
-        let riders = || self.passenger.iter().chain(self.dest.riders());
+        let riders = || self.dest.riders();
         if riders().next().is_some() {
             let live = sim.owner.upgrade()?;
             if riders()

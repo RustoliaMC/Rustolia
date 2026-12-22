@@ -14,6 +14,7 @@ pub(super) struct Brewers {
 #[derive(Default)]
 pub(super) struct Stands {
     pub(super) current: bool,
+    generation: std::sync::Weak<Brewing>,
     active: Vec<([i32; 3], BrewingStand)>,
 }
 
@@ -71,13 +72,17 @@ impl Brewers {
         live: &TickWorld,
         ground: &ground::Ground,
     ) -> io::Result<()> {
+        let tables = self.tables.active().unwrap_or_else(|| self.tables.clone());
+        let registry = tables.registry_arc(&ground.registry);
         let mut drops = Vec::new();
         for &key in chunks.ticking_keys().iter() {
             let Some(loaded) = chunks.visible.get_mut(&key) else {
                 continue;
             };
+            let generation = Arc::downgrade(&tables);
+            let stale = !loaded.stands.generation.ptr_eq(&generation);
             if !loaded.editable
-                || (loaded.stands.current && loaded.stands.active.is_empty())
+                || (!stale && loaded.stands.current && loaded.stands.active.is_empty())
                 || loaded.writing.strong_count() != 0
                 || !live.tick_readiness(key).is_some_and(|c| {
                     matches!(
@@ -89,12 +94,13 @@ impl Brewers {
                 continue;
             }
             let copied = loaded.copied || ground.in_place_java;
-            if !loaded.stands.current {
+            if stale || !loaded.stands.current {
                 loaded.stands.refresh(
                     &loaded.chunk.read().unwrap(),
-                    &ground.registry,
-                    copied.then_some(self.tables.as_ref()),
+                    registry,
+                    copied.then_some(tables.as_ref()),
                 )?;
+                loaded.stands.generation = generation;
             }
             let mut changed = false;
             let mut index = 0;
@@ -106,10 +112,10 @@ impl Brewers {
                 let site = crate::furnace::FuelSite {
                     pos,
                     dimension: self.world.id(),
-                    registry: &ground.registry,
+                    registry,
                     snapshot: &|| loaded.chunk.read().unwrap().clone(),
                 };
-                let step = stand.tick_at(&self.tables, Some(&site), |action, metadata, change| {
+                let step = stand.tick_at(&tables, Some(&site), |action, metadata, change| {
                     self.events.as_ref().is_none_or(|handler| {
                         ContainerEvent {
                             action,
@@ -120,7 +126,7 @@ impl Brewers {
                             aux2: change.total,
                             metadata,
                         }
-                        .process(handler, &ground.registry, change)
+                        .process(handler, registry, change)
                     })
                 });
                 let consumed = fuel != stand.slots()[4].as_ref().map(|item| item.count);
@@ -147,7 +153,7 @@ impl Brewers {
                 if step.changed || update.is_some() {
                     let data = Arc::make_mut(&mut published);
                     if step.changed {
-                        data.set_brewing_stand(x, y, z, stand, &ground.registry)?;
+                        data.set_brewing_stand(x, y, z, stand, registry)?;
                     }
                     let transition = if let Some(state) = update {
                         let previous = if copied {
