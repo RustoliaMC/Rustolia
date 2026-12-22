@@ -6,6 +6,7 @@ use crate::chunk::{BlockState, ChunkData};
 use crate::drops::GroundItem;
 use crate::player_data::Item;
 use crate::scheduler::TickWorld;
+use std::cell::Cell;
 
 #[derive(Clone, Debug)]
 pub struct BlockFromToEvent {
@@ -70,6 +71,11 @@ pub enum PlayerAction {
         target: i32,
         offhand: bool,
     },
+    InteractAtEntity {
+        target: i32,
+        offhand: bool,
+        hit: [f64; 3],
+    },
     ArmSwing {
         offhand: bool,
     },
@@ -84,8 +90,22 @@ pub type PlayerActionEvents = Arc<dyn Fn(GameplayActor, PlayerAction) -> bool + 
 pub enum PlayerNotice {
     Locale(String),
     MainHand(u8),
-    Tracking { target: i32, tracked: bool },
+    Track { target: i32, cancelled: Cell<bool> },
+    Untrack { target: i32 },
     ClientTickEnd,
+}
+
+impl PlayerNotice {
+    /// Veto the proposed pairing during the viewer's owner callback.
+    pub fn cancel_tracking(&self) {
+        if let Self::Track { cancelled, .. } = self {
+            cancelled.set(true);
+        }
+    }
+
+    pub(super) fn tracking_allowed(&self) -> bool {
+        !matches!(self, Self::Track { cancelled, .. } if cancelled.get())
+    }
 }
 pub type PlayerNoticeEvents = Arc<dyn Fn(GameplayActor, &PlayerNotice) + Send + Sync>;
 
@@ -118,6 +138,8 @@ pub struct KnockbackEvent {
     pub cause: KnockbackCause,
     pub force: f64,
     pub raw: [f64; 3],
+    pub velocity: [f64; 3],
+    /// Proposed change relative to the current velocity.
     pub result: [f64; 3],
     pub attacker: Option<i32>,
 }

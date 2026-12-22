@@ -914,43 +914,40 @@ impl Session<'_> {
             .on_owner(&self.world.live, move || handler(actor, action))
     }
 
+    pub(super) fn allow_entity_interaction(
+        &mut self,
+        target: i32,
+        (entity, kind): ([u8; 16], &str),
+        offhand: bool,
+        sneaking: bool,
+        hit: [f64; 3],
+    ) -> io::Result<bool> {
+        // Canvas dispatches the precise subtype on PlayerInteractEntityEvent's
+        // handler list before performing the interaction.
+        if !self.allow_player_action(PlayerAction::InteractAtEntity {
+            target,
+            offhand,
+            hit,
+        })? {
+            return Ok(false);
+        }
+        let reply = self.control(PlayerControl::InteractEntity {
+            entity,
+            kind: kind.into(),
+            offhand,
+            sneaking,
+        })?;
+        Ok(!reply.cancelled)
+    }
+
     pub(super) fn control(&mut self, action: PlayerControl) -> io::Result<ControlReply> {
         let Some(provider) = self.controls.cloned() else {
             return Ok(ControlReply::default());
         };
         let id = self.slot.id;
-        let interaction = match &action {
-            PlayerControl::InteractEntity {
-                entity, offhand, ..
-            } if self.world.player_action_events.is_some() => {
-                let target = self
-                    .slot
-                    .roster
-                    .entities_for(self.world.dimension())
-                    .current_id(*entity)
-                    .or_else(|| {
-                        self.world
-                            .access()
-                            .plugin_entities(0)
-                            .into_iter()
-                            .find(|e| e.uuid == *entity)
-                            .map(|e| e.id)
-                    });
-                target.map(|target| PlayerAction::InteractEntity {
-                    target,
-                    offhand: *offhand,
-                })
-            }
-            _ => None,
-        };
-        let mut result = self
+        let result = self
             .slot
             .on_owner(&self.world.live, move || provider(id, action))?;
-        if let Some(event) = interaction
-            && !result.cancelled
-        {
-            result.cancelled = !self.allow_player_action(event)?;
-        }
         for text in &result.messages {
             self.message(text)?;
         }

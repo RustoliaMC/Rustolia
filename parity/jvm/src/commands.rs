@@ -856,7 +856,7 @@ pub(super) mod gameplay {
         event: PlayerAction,
     ) -> bool {
         if match event {
-            PlayerAction::InteractEntity { .. } => false,
+            PlayerAction::InteractEntity { .. } | PlayerAction::InteractAtEntity { .. } => false,
             PlayerAction::ArmSwing { .. } => !event_mask::enabled(BIT_PLAYER_SWING),
             PlayerAction::Jump { .. } => !event_mask::enabled(BIT_PLAYER_JUMP),
         } {
@@ -867,6 +867,19 @@ pub(super) mod gameplay {
             PlayerAction::InteractEntity { target, offhand } => {
                 ints(&mut data, [target]);
                 data.push(offhand.into());
+            }
+            PlayerAction::InteractAtEntity {
+                target,
+                offhand,
+                hit,
+            } => {
+                data[0] = 10;
+                // Wide action 257 header: unused block position, target, hand.
+                ints(&mut data, [0, 0, 0, target, i32::from(offhand)]);
+                for coordinate in hit {
+                    data.extend(coordinate.to_be_bytes());
+                }
+                return reply(dispatch, player.id, 257, data).is_some();
             }
             PlayerAction::ArmSwing { offhand } => {
                 data[0] = 1;
@@ -884,12 +897,8 @@ pub(super) mod gameplay {
     pub(crate) fn player_notice(dispatch: Dispatch, player: GameplayActor, event: &PlayerNotice) {
         if match event {
             PlayerNotice::ClientTickEnd => !event_mask::enabled(BIT_PLAYER_CLIENT_TICK_END),
-            PlayerNotice::Tracking { tracked: true, .. } => {
-                !event_mask::enabled(BIT_PLAYER_TRACK_ENTITY)
-            }
-            PlayerNotice::Tracking { tracked: false, .. } => {
-                !event_mask::enabled(BIT_PLAYER_UNTRACK_ENTITY)
-            }
+            PlayerNotice::Track { .. } => !event_mask::enabled(BIT_PLAYER_TRACK_ENTITY),
+            PlayerNotice::Untrack { .. } => !event_mask::enabled(BIT_PLAYER_UNTRACK_ENTITY),
             PlayerNotice::Locale(_) | PlayerNotice::MainHand(_) => false,
         } {
             return;
@@ -901,13 +910,19 @@ pub(super) mod gameplay {
                 data[0] = 4;
                 data.push(*hand);
             }
-            PlayerNotice::Tracking { target, tracked } => {
-                data[0] = if *tracked { 5 } else { 6 };
+            PlayerNotice::Track { target, .. } | PlayerNotice::Untrack { target } => {
+                data[0] = if matches!(event, PlayerNotice::Track { .. }) {
+                    5
+                } else {
+                    6
+                };
                 ints(&mut data, [*target]);
             }
             PlayerNotice::ClientTickEnd => data[0] = 7,
         }
-        reply(dispatch, player.id, 262, data);
+        if reply(dispatch, player.id, 262, data).is_none() {
+            event.cancel_tracking();
+        }
     }
 
     thread_local! {
@@ -1106,28 +1121,54 @@ pub(super) mod gameplay {
         if !event_mask::enabled(BIT_ENTITY_KNOCKBACK) {
             return Some(event.result);
         }
-        let mut data = payload(
-            if event.attacker.is_some() { 13 } else { 12 },
-            event.entity.world,
-        );
-        data.push(match event.cause {
+        let by_entity = u8::from(event.attacker.is_some());
+        let cause = match event.cause {
             KnockbackCause::Damage => 0,
             KnockbackCause::Attack => 1,
             KnockbackCause::Explosion => 2,
             KnockbackCause::ShieldBlock => 3,
             KnockbackCause::Sweep => 4,
-        });
+        };
+        let mut data = payload(12 + by_entity, event.entity.world);
+        data.push(cause);
+        let final_velocity: [f64; 3] = std::array::from_fn(|i| event.velocity[i] + event.result[i]);
         for value in std::iter::once(event.force)
-            .chain(event.raw)
             .chain(event.result)
+            .chain(final_velocity)
         {
             data.extend(value.to_be_bytes());
         }
         ints(&mut data, event.attacker);
+        let legacy = reply(dispatch, event.entity.id, 263, data);
+        let mut cancelled = legacy.is_none();
+        let mut result = event.result;
+        if let Some(line) = legacy.as_deref() {
+            let response = line.strip_prefix("cancelled-");
+            cancelled = response.is_some();
+            if let Some(vector) = response.unwrap_or(line).strip_prefix("vector ") {
+                let edited = knockback_vector(vector)?;
+                result = std::array::from_fn(|i| edited[i] - event.velocity[i]);
+            }
+        }
+
+        let mut data = payload(14 + by_entity, event.entity.world);
+        data.push(cause);
+        data.push(cancelled.into());
+        for value in result {
+            data.extend(value.to_be_bytes());
+        }
+        if let Some(attacker) = event.attacker {
+            ints(&mut data, [attacker]);
+            data.extend((event.force as f32).to_be_bytes());
+        }
         let line = reply(dispatch, event.entity.id, 263, data)?;
-        let Some(vector) = line.strip_prefix("vector ") else {
-            return Some(event.result);
-        };
+        match line.strip_prefix("vector ") {
+            Some(vector) => knockback_vector(vector),
+            None => (!cancelled).then_some(result),
+        }
+    }
+
+    fn knockback_vector(vector: &str) -> Option<[f64; 3]> {
         let mut words = vector.split_ascii_whitespace();
         let result: [f64; 3] = [
             words.next()?.parse().ok()?,
@@ -1701,6 +1742,8 @@ mod gameplay_tests {
     thread_local! {
         static REQUEST:RefCell<(i32,i32,Vec<u8>)> = const {RefCell::new((0,0,Vec::new()))};
         static REPLY:RefCell<&'static str> = const {RefCell::new("allow")};
+        static KNOCKBACK_EXCHANGES: RefCell<Vec<(u8, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+        static KNOCKBACK_REPLIES: RefCell<[&'static str; 2]> = const { RefCell::new(["allow"; 2]) };
     }
 
     extern "C" fn dispatch(id: i32, action: i32, len: i32) -> i32 {
@@ -1729,6 +1772,16 @@ mod gameplay_tests {
     }
     fn be(fields: &[i32]) -> Vec<u8> {
         fields.iter().flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    extern "C" fn knockback_dispatch(id: i32, action: i32, len: i32) -> i32 {
+        let sub = rustolia_command_read(0).to_be_bytes()[0];
+        let phase = usize::from(sub >= 14);
+        REPLY.set(KNOCKBACK_REPLIES.with_borrow(|replies| replies[phase]));
+        let rc = dispatch(id, action, len);
+        let (_, _, data) = REQUEST.take();
+        KNOCKBACK_EXCHANGES.with_borrow_mut(|exchanges| exchanges.push((sub, data)));
+        rc
     }
 
     #[test]
@@ -1849,17 +1902,14 @@ mod gameplay_tests {
         expect(42, 262, 3, b"fr_fr");
         player_notice(dispatch, ACTOR, &PlayerNotice::MainHand(1));
         expect(42, 262, 4, &[1]);
-        for tracked in [true, false] {
-            player_notice(
-                dispatch,
-                ACTOR,
-                &PlayerNotice::Tracking {
-                    target: 777,
-                    tracked,
-                },
-            );
-            expect(42, 262, if tracked { 5 } else { 6 }, &be(&[777]));
-        }
+        let tracking = PlayerNotice::Track {
+            target: 777,
+            cancelled: Default::default(),
+        };
+        player_notice(dispatch, ACTOR, &tracking);
+        expect(42, 262, 5, &be(&[777]));
+        player_notice(dispatch, ACTOR, &PlayerNotice::Untrack { target: 777 });
+        expect(42, 262, 6, &be(&[777]));
         player_notice(dispatch, ACTOR, &PlayerNotice::ClientTickEnd);
         expect(42, 262, 7, &[]);
         let mask =
@@ -1914,6 +1964,91 @@ mod gameplay_tests {
     }
 
     #[test]
+    fn track_listener_veto_reaches_the_notice() {
+        let notice = PlayerNotice::Track {
+            target: 777,
+            cancelled: Default::default(),
+        };
+        REPLY.set("cancel");
+        player_notice(dispatch, ACTOR, &notice);
+        expect(42, 262, 5, &be(&[777]));
+        let PlayerNotice::Track { cancelled, .. } = notice else {
+            unreachable!()
+        };
+        assert!(cancelled.get());
+    }
+
+    #[test]
+    fn precise_interaction_sends_all_coordinates_and_returns_veto() {
+        let hit: [f64; 3] = [-0.125, 1.625, 0.375];
+        REPLY.set("cancel");
+        assert!(!player_action(
+            dispatch,
+            ACTOR,
+            PlayerAction::InteractAtEntity {
+                target: 777,
+                offhand: true,
+                hit,
+            }
+        ));
+        expect(
+            42,
+            257,
+            10,
+            &[be(&[0, 0, 0, 777, 1]), hit.map(f64::to_be_bytes).concat()].concat(),
+        );
+    }
+
+    #[test]
+    fn paper_knockback_vetoes_or_edits_after_bukkit() {
+        let mut event = KnockbackEvent {
+            entity: ACTOR,
+            cause: KnockbackCause::Attack,
+            force: 0.5,
+            raw: [1., 0., -1.],
+            velocity: [1., 2., 3.],
+            result: [2., 3., 4.],
+            attacker: None,
+        };
+        KNOCKBACK_REPLIES.set(["allow", "cancel"]);
+        assert_eq!(knockback(knockback_dispatch, event), None);
+        let exchanges = KNOCKBACK_EXCHANGES.take();
+        let legacy = [0.5, 2., 3., 4., 3., 5., 7.].map(f64::to_be_bytes).concat();
+        assert_eq!(exchanges[0], (12, [&[12, 2, 1][..], &legacy].concat()));
+        let original = event.result.map(f64::to_be_bytes).concat();
+        assert_eq!(exchanges[1], (14, [&[14, 2, 1, 0][..], &original].concat()));
+
+        event.attacker = Some(88);
+        KNOCKBACK_REPLIES.set(["cancelled-vector 2 4 6", "vector 0.5 0 -0.25"]);
+        assert_eq!(knockback(knockback_dispatch, event), Some([0.5, 0., -0.25]));
+        let exchanges = KNOCKBACK_EXCHANGES.take();
+        let attacker = 88_i32.to_be_bytes();
+        assert_eq!(
+            exchanges[0],
+            (13, [&[13, 2, 1][..], &legacy, &attacker].concat())
+        );
+        let edited = [1., 2., 3.].map(f64::to_be_bytes).concat();
+        assert_eq!(
+            exchanges[1],
+            (
+                15,
+                [
+                    &[15, 2, 1, 1][..],
+                    &edited,
+                    &attacker,
+                    &0.5_f32.to_be_bytes()
+                ]
+                .concat()
+            )
+        );
+
+        KNOCKBACK_REPLIES.set(["cancelled-vector 2 4 6", "allow"]);
+        assert_eq!(knockback(knockback_dispatch, event), None);
+        KNOCKBACK_REPLIES.set(["allow", "vector NaN 1 2"]);
+        assert_eq!(knockback(knockback_dispatch, event), None);
+    }
+
+    #[test]
     fn entity_and_lifecycle_decisions_and_large_inventory_exchange() {
         entity_notice(dispatch, ACTOR, EntityNotice::Pose(3));
         expect(42, 263, 0, &[3]);
@@ -1927,29 +2062,6 @@ mod gameplay_tests {
         expect(42, 263, 3, &[1]);
         entity_notice(dispatch, ACTOR, EntityNotice::VehicleBlockCollision(POS));
         expect(42, 263, 7, &be(&POS));
-        let mut event = KnockbackEvent {
-            entity: ACTOR,
-            cause: KnockbackCause::Attack,
-            force: 0.5,
-            raw: [1., 0., -1.],
-            result: [2., 3., 4.],
-            attacker: None,
-        };
-        let mut body = vec![1];
-        body.extend(
-            [0.5, 1., 0., -1., 2., 3., 4.]
-                .map(f64::to_be_bytes)
-                .concat(),
-        );
-        assert!(knockback(dispatch, event).is_none());
-        expect(42, 263, 12, &body);
-        event.attacker = Some(88);
-        REPLY.set("vector 0.5 0 -0.25");
-        assert_eq!(knockback(dispatch, event), Some([0.5, 0., -0.25]));
-        body.extend(88_i32.to_be_bytes());
-        expect(42, 263, 13, &body);
-        REPLY.set("vector NaN 1 2");
-        assert!(knockback(dispatch, event).is_none());
         REPLY.set("allow");
         assert_eq!(
             exchange_bytes(dispatch, 42, 264, vec![0; 256 * 1024]),

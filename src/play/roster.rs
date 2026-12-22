@@ -2644,28 +2644,34 @@ impl std::ops::Deref for ViewerVisibility {
 }
 
 impl ViewerVisibility {
-    pub(super) fn track(&self, target: i32, uuid: [u8; 16]) {
+    pub(super) fn track(&self, target: i32, uuid: [u8; 16]) -> bool {
+        if !self.notify(PlayerNotice::Track {
+            target,
+            cancelled: Default::default(),
+        }) {
+            return false;
+        }
         self.inner.track(target, uuid);
-        self.notify(target, true);
+        true
     }
     pub(super) fn untrack(&self, target: i32, uuid: [u8; 16]) {
         self.inner.untrack(target, uuid);
-        self.notify(target, false);
+        self.notify(PlayerNotice::Untrack { target });
     }
-    fn notify(&self, target: i32, tracked: bool) {
+    fn notify(&self, notice: PlayerNotice) -> bool {
         let Some(handler) = self.notices.clone() else {
-            return;
+            return true;
         };
         let Some(peers) = self.peers.upgrade() else {
-            return;
+            return false;
         };
         let (actor, live, chunk) = {
             let peers = peers.lock().unwrap();
             let Some(peer) = peers.get(&self.viewer) else {
-                return;
+                return false;
             };
             let Some(live) = peer.live.upgrade() else {
-                return;
+                return false;
             };
             (
                 GameplayActor {
@@ -2676,9 +2682,11 @@ impl ViewerVisibility {
                 peer.entity.chunk(),
             )
         };
-        let _ = Slot::on_region(&live, chunk, move || {
-            handler(actor, &PlayerNotice::Tracking { target, tracked })
-        });
+        Slot::on_region(&live, chunk, move || {
+            handler(actor, &notice);
+            notice.tracking_allowed()
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -3652,6 +3660,48 @@ mod tests {
         assert!(!Arc::ptr_eq(&tab, &new_tab));
         assert!(!new_tab.contains_key(&remote_id));
         drop((viewer, nearby, far));
+        executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn tracking_veto_prevents_pairing_for_only_that_viewer() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (world, executor) = World::open(dir.path(), TickRate::new(100.).unwrap())?;
+        let blocked_id = Arc::new(std::sync::atomic::AtomicI32::new(-1));
+        let blocked_viewer = blocked_id.clone();
+        let roster = Roster {
+            player_notice_events: Some(Arc::new(move |viewer, notice| {
+                if viewer.id == blocked_viewer.load(std::sync::atomic::Ordering::Relaxed) {
+                    notice.cancel_tracking();
+                }
+            })),
+            ..Default::default()
+        };
+        let login = |name, id| {
+            roster
+                .reserve(
+                    &world,
+                    &Profile {
+                        name,
+                        id,
+                        properties: Vec::new(),
+                    },
+                )
+                .map(Option::unwrap)
+        };
+        let actor = login("Actor".into(), [1; 16])?;
+        let blocked = login("Blocked".into(), [2; 16])?;
+        let allowed = login("Allowed".into(), [3; 16])?;
+        blocked_id.store(blocked.id, std::sync::atomic::Ordering::Relaxed);
+
+        assert!(!blocked.visibility.track(actor.id, actor.profile_id));
+        assert!(allowed.visibility.track(actor.id, actor.profile_id));
+        let players = roster.entities();
+        assert!(!players.tracks(blocked.id, actor.id, actor.profile_id));
+        assert!(players.tracks(allowed.id, actor.id, actor.profile_id));
+
+        drop((actor, blocked, allowed));
         executor.shutdown().unwrap();
         Ok(())
     }

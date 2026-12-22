@@ -134,8 +134,7 @@ final class PlayerEntityExtraEvents {
                 case 10 -> EntityPortalExitEvent.getHandlerList();
                 case 11 -> EntityDamageItemEvent.getHandlerList();
                 case 12, 13 -> EntityKnockbackEvent.getHandlerList();
-                case 14 -> io.papermc.paper.event.entity.EntityKnockbackEvent.getHandlerList();
-                case 15 -> com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent.getHandlerList();
+                case 14, 15 -> io.papermc.paper.event.entity.EntityKnockbackEvent.getHandlerList();
                 default -> null;
             };
             default -> null;
@@ -374,6 +373,10 @@ final class PlayerEntityExtraEvents {
         if (event == null) return null;
         fire(host.manager, event);
         if (sub == 2) removedFromWorld(host.manager, actor, level.world);
+        if (event instanceof EntityKnockbackEvent knockback) {
+            var reply = vectorReply(knockback.getFinalKnockback());
+            return knockback.isCancelled() && !reply.equals("cancel") ? "cancelled-" + reply : reply;
+        }
         if ("cancel".equals(PaperExtraEvents.decision(event))) return "cancel";
         return switch (event) {
             case EntityAirChangeEvent air -> "amount " + air.getAmount();
@@ -383,7 +386,6 @@ final class PlayerEntityExtraEvents {
                 portal.getCanCreatePortal(), portal.getCreationRadius());
             case EntityPortalExitEvent exit -> vectorReply(exit.getAfter());
             case EntityDamageItemEvent damage -> "damage " + damage.getDamage();
-            case EntityKnockbackEvent knockback -> vectorReply(knockback.getFinalKnockback());
             case io.papermc.paper.event.entity.EntityKnockbackEvent knockback -> vectorReply(knockback.getKnockback());
             default -> "allow";
         };
@@ -419,17 +421,21 @@ final class PlayerEntityExtraEvents {
             double force = data.getDouble();
             var raw = vector(data);
             var result = vector(data);
-            if (sub == 12) return new EntityKnockbackEvent(living, kind, force, raw, result);
-            var attacker = level.liveEntity(data.getInt());
-            return attacker == null ? null : new EntityKnockbackByEntityEvent(living, attacker, kind, force, raw, result);
+            var attacker = sub == 13 ? level.liveEntity(data.getInt()) : null;
+            return attacker == null ? new EntityKnockbackEvent(living, kind, force, raw, result)
+                : new EntityKnockbackByEntityEvent(living, attacker, kind, force, raw, result);
         }
         var kind = value(io.papermc.paper.event.entity.EntityKnockbackEvent.Cause.values(), cause, null);
         if (kind == null) return null;
+        boolean cancelled = data.get() != 0;
         var result = vector(data);
-        if (sub == 14) return new io.papermc.paper.event.entity.EntityKnockbackEvent(living, kind, result);
-        var attacker = level.liveEntity(data.getInt());
-        return attacker == null ? null : new com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent(
-            living, attacker, kind, data.getFloat(), result);
+        var attacker = sub == 15 ? level.liveEntity(data.getInt()) : null;
+        var event = attacker == null
+            ? new io.papermc.paper.event.entity.EntityKnockbackEvent(living, kind, result)
+            : new com.destroystokyo.paper.event.entity.EntityKnockbackByEntityEvent(
+                living, attacker, kind, data.getFloat(), result);
+        event.setCancelled(cancelled);
+        return event;
     }
 
     private static Vector vector(ByteBuffer data) {
@@ -497,8 +503,9 @@ final class PlayerEntityExtraEvents {
             case 8 -> entities.apply(a) instanceof Item pickup && entities.apply(b) instanceof AbstractArrow arrow
                 ? new PlayerPickupArrowEvent(player, pickup, arrow) : null;
             case 9 -> entities.apply(a) instanceof ArmorStand stand ? manipulate(player, stand, b) : null;
-            case 10 -> entities.apply(a) instanceof Entity target
-                ? new PlayerInteractAtEntityEvent(player, target, hitPosition(input), hand(b)) : null;
+            case 10 -> wide && input.remaining() == 3 * Double.BYTES && (b == 0 || b == 1)
+                && entities.apply(a) instanceof Entity target
+                ? new PlayerInteractAtEntityEvent(player, target, vector(input), hand(b)) : null;
             case 11 -> entities.apply(a) instanceof Entity target
                 ? new PlayerShearEntityEvent(player, target, item(player, hand(b)), hand(b), new ArrayList<>()) : null;
             case 12 -> new PlayerDeepSleepEvent(player);

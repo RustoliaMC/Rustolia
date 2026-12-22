@@ -78,7 +78,9 @@ abstract class LiveHost {
         {EntityRemoveEvent.getHandlerList(),
             com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent.getHandlerList()}, // 7
         {EntityToggleSwimEvent.getHandlerList()},          // 8
-        {EntityKnockbackEvent.getHandlerList()},            // 9, shared with EntityKnockbackByEntityEvent
+        // Both by-entity variants inherit their respective base handler list.
+        {EntityKnockbackEvent.getHandlerList(),
+            io.papermc.paper.event.entity.EntityKnockbackEvent.getHandlerList()}, // 9
         {BlockFromToEvent.getHandlerList()},               // 10
         {FluidLevelChangeEvent.getHandlerList()},          // 11
         {MoistureChangeEvent.getHandlerList()},            // 12

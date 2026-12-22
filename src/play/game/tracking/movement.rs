@@ -106,6 +106,7 @@ impl Player {
                 cause,
                 force,
                 raw,
+                velocity: motion,
                 result,
                 attacker,
             };
@@ -470,6 +471,7 @@ fn gameplay_knockback_veto_then_edited_delta_on_gliding_player() -> io::Result<(
         knockback_events: Some(Arc::new(move |event| {
             assert!(event.attacker.is_none());
             assert!(event.raw[0] > 0.);
+            assert_eq!(event.velocity, [0.5, 0., 0.]);
             (calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) != 0)
                 .then_some([0.25, -0.5, 1.])
         })),

@@ -75,29 +75,114 @@ fn action(id: &str, secondary: bool) -> Option<Action> {
 
 /// LpVec3 encodes a relative hit. ArmorStand.getClickedSlot uses its
 /// vertical component when removing an item with an empty hand.
-fn interaction(mut data: &[u8]) -> io::Result<(i32, bool, bool, f64)> {
+fn interaction(mut data: &[u8]) -> io::Result<(i32, bool, bool, [f64; 3])> {
     let entity = varint(&mut data, 5)? as i32;
     let offhand = match varint(&mut data, 5)? {
         0 => false,
         1 => true,
         _ => return Err(invalid("invalid interaction hand")),
     };
-    let [header] = read(&mut data)?;
-    let y = if header != 0 {
-        let [_] = read(&mut data)?;
-        let upper = u32::from_be_bytes(read(&mut data)?);
-        let mut scale = u64::from(header & 3);
-        if header & 4 != 0 {
-            scale |= u64::from(varint(&mut data, 5)? as u32) << 2;
-        }
-        let value = ((upper >> 2) & 32767).min(32766);
-        (f64::from(value) * 2. / 32766. - 1.) * scale as f64
-    } else {
-        0.
-    };
+    let hit = crate::phys::Vec3::read_lp_stream(&mut data)?.to_array();
     let [shift] = read(&mut data)?;
     end(data)?;
-    Ok((entity, offhand, shift != 0, y))
+    Ok((entity, offhand, shift != 0, hit))
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn decodes_all_hit_axes_and_both_hands() -> io::Result<()> {
+        // Scale 8 uses a continuation byte. The packed axes are 0, 16383, 32766.
+        let packed = (32766_u64 << 33) | (16383_u64 << 18) | 4;
+        for offhand in [false, true] {
+            let mut body = vec![42, offhand.into(), packed as u8, (packed >> 8) as u8];
+            body.extend(((packed >> 16) as u32).to_be_bytes());
+            body.extend([2, 1]);
+            assert_eq!(interaction(&body)?, (42, offhand, true, [-8., 0., 8.]));
+        }
+        assert_eq!(interaction(&[42, 0, 0, 0])?, (42, false, false, [0.; 3]));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the Canvas registry snapshot"]
+    fn precise_offhand_veto_prevents_dyeing() -> io::Result<()> {
+        let (send, events) = std::sync::mpsc::channel();
+        let first = AtomicBool::new(true);
+        let settings = PlaySettings {
+            player_action_events: Some(Arc::new(move |_, event| {
+                send.send(event).unwrap();
+                !matches!(event, PlayerAction::InteractAtEntity { .. })
+                    || !first.swap(false, Ordering::Relaxed)
+            })),
+            ..Default::default()
+        };
+        let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+        let root = tempfile::tempdir()?;
+        let (mut world, executor) = World::configured(root.path(), &settings)?;
+        let roster = Roster::default();
+        world.registry = Some(registry.clone());
+        let time = time::Time::start(root.path(), &registry, &world, None)?;
+        world.time = Some(time.clone());
+        world.install_mobs(
+            root.path(),
+            registry.clone(),
+            roster.entities(),
+            &settings,
+            false,
+        )?;
+        let slot = roster
+            .reserve(
+                &world,
+                &Profile {
+                    name: "Alex".into(),
+                    id: [3; 16],
+                    properties: Vec::new(),
+                },
+            )?
+            .unwrap();
+        let (view, _) = world.watch(CENTER)?;
+        let clock = world.live.control(CENTER).unwrap();
+        clock.post(crate::tick::Action::Pause).unwrap();
+        slot.on_owner(&world.live, || ())?;
+        let target = world.summon(&view, "minecraft:sheep", [40.5, 64., 42.5])?;
+        let mut conn = Connection::new(transport::Transport::Memory(std::io::Cursor::default()));
+        let mut session = Session::new(&mut conn, &registry, &world, &slot, &time, &settings, view);
+        let mut player = Player {
+            waiting: false,
+            ..Default::default()
+        };
+        player.client_load.confirm();
+        player.abilities.change_mode(GameMode::Survival, true);
+        player.pose.pos = [40.5, 64., 40.5];
+        session.refresh(&player)?;
+
+        let mut body = Vec::new();
+        put_varint(&mut body, target as usize);
+        body.push(1);
+        crate::phys::Vec3::new(-1., 0., 1.).write_lp_stream(&mut body);
+        body.push(0);
+        let precise = PlayerAction::InteractAtEntity {
+            target,
+            offhand: true,
+            hit: [-1., 0., 1.],
+        };
+        player.inventory[40] = Some(Item::new("blue_dye", 1)?);
+        player.interact_animal(&mut session, &body)?;
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [precise]);
+        assert_eq!(player.inventory[40].as_ref().unwrap().count, 1);
+        player.interact_animal(&mut session, &body)?;
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [precise, PlayerAction::ArmSwing { offhand: true }]
+        );
+        assert!(player.inventory[40].is_none());
+        executor.shutdown().unwrap();
+        Ok(())
+    }
 }
 
 impl Player {
@@ -146,14 +231,16 @@ impl Player {
         session: &mut Session<'_>,
         data: &[u8],
     ) -> io::Result<()> {
-        let (entity, offhand, shift, y) = interaction(data)?;
+        let (entity, offhand, shift, hit) = interaction(data)?;
         if entity == session.slot.id && self.abilities.mode != GameMode::Spectator {
             return Err(invalid("cannot interact with self"));
         }
         self.motion.shift = shift;
         let index = if offhand { 40 } else { self.selected };
         let vehicle = session.world.find_boat(session.view.center, entity);
-        if session.controls.is_some() && !self.dead() {
+        if (session.controls.is_some() || session.world.player_action_events.is_some())
+            && !self.dead()
+        {
             let mut eye = self.pose.pos;
             eye[1] += self.geometry().eye();
             let reach = if self.abilities.mode == GameMode::Creative {
@@ -198,15 +285,8 @@ impl Player {
                     }
                     Some((players.plugin_player_uuid(entity)?, "minecraft:player"))
                 });
-            if let Some((entity, kind)) = target
-                && session
-                    .control(PlayerControl::InteractEntity {
-                        entity,
-                        kind: kind.into(),
-                        offhand,
-                        sneaking: shift,
-                    })?
-                    .cancelled
+            if let Some(target) = target
+                && !session.allow_entity_interaction(entity, target, offhand, shift, hit)?
             {
                 return self.force_held_slot(session, index);
             }
@@ -359,7 +439,10 @@ impl Player {
             session.slot,
             offhand as u8,
             self.inventory[index].as_ref(),
-            world::StandAction::Use { i: entity, y },
+            world::StandAction::Use {
+                i: entity,
+                y: hit[1],
+            },
         )? {
             world::StandReply::Swap(stack) => {
                 self.inventory[index] = stack;
