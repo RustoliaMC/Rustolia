@@ -1942,17 +1942,33 @@ impl LocalServer {
         let login = move |stream: TcpStream, handshake: crate::status::Handshake| {
             let mut entered_play = false;
             let result = (|| {
-                let (mut conn, profile, handshake) = session.accept(stream, handshake)?;
+                let extra = login_state.extra_events.get();
+                let raw_remote = handshake.remote;
+                let Some(AcceptedLogin {
+                    mut conn,
+                    profile,
+                    handshake,
+                    hostname,
+                }) = session.accept(stream, handshake, extra)?
+                else {
+                    return Ok(());
+                };
                 let address = handshake.remote.ip().to_canonical();
-                let denied = || {
-                    rules.as_ref().and_then(|access| {
-                        let operator = settings
-                            .operators
-                            .as_ref()
-                            .and_then(|ops| ops.level(profile.id))
-                            .is_some();
-                        access.login_denial(profile.id, operator, address)
-                    })
+                let mut whitelist = admission::WhitelistCheck::default();
+                let mut denied = || {
+                    let operator = settings
+                        .operators
+                        .as_ref()
+                        .and_then(|ops| ops.level(profile.id))
+                        .is_some();
+                    Admission::login_denial(
+                        rules.as_deref(),
+                        &profile,
+                        operator,
+                        address,
+                        extra,
+                        &mut whitelist,
+                    )
                 };
                 let events = login_state.login_events.get();
                 let mut pre_login = None;
@@ -1962,17 +1978,19 @@ impl LocalServer {
                         raw_host: String::new(),
                         ..handshake
                     });
-                    let initial = denied().or_else(|| players.login_denial(&profile));
+                    let initial = denied()?.or_else(|| players.login_denial(&profile));
                     if let Some(denial) = events(LoginEvent {
                         profile: profile.clone(),
                         connection: connection.clone(),
+                        raw_remote,
+                        hostname: hostname.clone(),
                         player: None,
                         denial: initial.clone(),
                     })? {
                         return disconnect_login(&mut conn, denial);
                     }
                     pre_login = Some((connection, initial));
-                } else if let Some(denial) = denied() {
+                } else if let Some(denial) = denied()? {
                     return disconnect_login(&mut conn, denial);
                 }
                 // Reserve the UUID before reading the saved world. A second
@@ -2005,7 +2023,7 @@ impl LocalServer {
                     };
                     // Recheck after publishing the reservation. Preserve a pre-login
                     // override for the same denial and surface a new denial to login.
-                    let current = denied().or(full);
+                    let current = denied()?.or(full);
                     if entered_play {
                         if let Some(denial) = current {
                             return disconnect_login(&mut conn, denial);
@@ -2021,6 +2039,8 @@ impl LocalServer {
                                 LoginEvent {
                                     profile: profile.clone(),
                                     connection,
+                                    raw_remote,
+                                    hostname: hostname.clone(),
                                     player: None,
                                     denial,
                                 },
@@ -2622,6 +2642,13 @@ enum LoginRoute {
     Forwarded(ForwardedSession, ProxyForwarding),
 }
 
+struct AcceptedLogin {
+    conn: Connection<transport::Transport>,
+    profile: Profile,
+    handshake: crate::status::Handshake,
+    hostname: String,
+}
+
 impl LoginRoute {
     fn new(settings: &PlaySettings) -> io::Result<Self> {
         Ok(match &settings.proxy_forwarding {
@@ -2637,32 +2664,86 @@ impl LoginRoute {
         &self,
         stream: TcpStream,
         mut handshake: crate::status::Handshake,
-    ) -> io::Result<(
-        Connection<transport::Transport>,
-        Profile,
-        crate::status::Handshake,
-    )> {
-        let (connection, profile) = match self {
-            Self::Direct(route) => route.accept(stream)?,
-            Self::Forwarded(session, forwarding) => {
+        events: Option<&admission::Listeners>,
+    ) -> io::Result<Option<AcceptedLogin>> {
+        use crate::protocol::online::HandshakeDecision;
+        let bungee = matches!(self, Self::Forwarded(_, ProxyForwarding::BungeeCord));
+        let decision = match events {
+            Some(events) => (events.handshake)(
+                &handshake.raw_host,
+                handshake.remote.ip().to_canonical(),
+                !bungee,
+            )?,
+            None => HandshakeDecision::Default,
+        };
+        let mut hostname = format!("{}:{}", handshake.raw_host, handshake.port);
+        let replacement = match decision {
+            HandshakeDecision::Default => None,
+            HandshakeDecision::Reject(json) => {
+                crate::status::send_json(&stream, &json)?;
+                return Ok(None);
+            }
+            HandshakeDecision::Handled(mut replacement) => {
+                if let Some(host) = replacement.hostname.take() {
+                    // Canvas prepares the virtual host before firing the event.
+                    hostname.clone_from(&host);
+                    handshake.raw_host = host;
+                }
+                if let Some(address) = replacement.address {
+                    handshake.remote.set_ip(address.to_canonical());
+                }
+                Some(replacement)
+            }
+        };
+        if (!bungee || replacement.is_some()) && handshake.has_legacy_forwarding() {
+            crate::status::send_json(
+                &stream,
+                r#"{"text":"Unknown data in login hostname, did you forget to enable BungeeCord in spigot.yml?"}"#,
+            )?;
+            return Ok(None);
+        }
+        // A handled event replaces legacy parsing only. Never bypass
+        // session verification or Velocity's signed query.
+        let (connection, profile) = match (self, replacement) {
+            (Self::Direct(transport::Route::Local(session)), Some(identity)) => {
+                let (connection, profile) = session.accept_handled(stream, identity)?;
+                (connection.map_stream(transport::Transport::Local), profile)
+            }
+            (Self::Direct(transport::Route::Verified(session, verifier)), Some(_)) => {
+                let (connection, profile) =
+                    session.accept_from(stream, verifier.as_ref(), handshake.remote.ip())?;
+                (
+                    connection.map_stream(transport::Transport::Encrypted),
+                    profile,
+                )
+            }
+            (Self::Direct(route), None) => route.accept(stream)?,
+            (Self::Forwarded(session, ProxyForwarding::BungeeCord), Some(identity)) => {
+                let (connection, profile) = session.accept_handled(stream, identity)?;
+                (connection.map_stream(transport::Transport::Local), profile)
+            }
+            (Self::Forwarded(session, forwarding), _) => {
                 let server_address = match forwarding {
                     ProxyForwarding::BungeeCord => handshake.raw_host.as_str(),
                     _ => handshake.host.as_str(),
                 };
                 let (connection, forwarded) = session.accept(stream, forwarding, server_address)?;
                 handshake.remote.set_ip(forwarded.address.to_canonical());
-                handshake.host = forwarded
-                    .hostname
-                    .strip_suffix('.')
-                    .unwrap_or(&forwarded.hostname)
-                    .to_owned();
+                if bungee {
+                    hostname = forwarded.hostname;
+                }
                 (
                     connection.map_stream(transport::Transport::Local),
                     forwarded.profile,
                 )
             }
         };
-        Ok((connection, profile, handshake))
+        Ok(Some(AcceptedLogin {
+            conn: connection,
+            profile,
+            handshake,
+            hostname,
+        }))
     }
 }
 

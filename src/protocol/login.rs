@@ -41,6 +41,14 @@ impl LoginSession {
         Ok(Self { id, threshold })
     }
 
+    pub(crate) fn accept_handled(
+        &self,
+        stream: TcpStream,
+        replacement: online::HandshakeOverride,
+    ) -> io::Result<(Connection<TcpStream>, online::AuthenticatedProfile)> {
+        online::accept_handled(stream, replacement, self.threshold, &self.id)
+    }
+
     /// Only the local disposable world uses this route. A regular listener
     /// must validate the profile with the session service before login.
     pub fn accept_local(&self, connection: &mut Connection<TcpStream>) -> io::Result<Profile> {

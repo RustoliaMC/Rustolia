@@ -40,6 +40,22 @@ pub(crate) struct Handshake {
     pub remote: std::net::SocketAddr,
 }
 
+impl Handshake {
+    // ServerHandshakePacketListenerImpl rejects unconsumed legacy proxy data
+    // even when a listener handled the event. Java split omits trailing empties.
+    pub(crate) fn has_legacy_forwarding(&self) -> bool {
+        let mut parts = self.raw_host.trim_end_matches('\0').split('\0');
+        let Some(address) = parts.nth(1) else {
+            return false;
+        };
+        matches!(parts.count(), 1 | 2)
+            && address.len() <= 45
+            && address
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'.' | b':'))
+    }
+}
+
 fn intention(mut packet: &[u8]) -> io::Result<(u32, u32, &str, u16)> {
     if varint(&mut packet, VARINT_BYTES)? != 0 {
         return Err(invalid("expected client intention"));
@@ -64,7 +80,7 @@ fn intention(mut packet: &[u8]) -> io::Result<(u32, u32, &str, u16)> {
 }
 
 // Both a status response and a login disconnect use packet 0 + a JSON string.
-fn send_json(mut stream: &TcpStream, json: &str) -> io::Result<()> {
+pub(crate) fn send_json(mut stream: &TcpStream, json: &str) -> io::Result<()> {
     let mut header = vec![0];
     put_varint(&mut header, json.len());
     let mut bytes = Vec::with_capacity(json.len() + 8);

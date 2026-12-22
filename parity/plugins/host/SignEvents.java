@@ -19,6 +19,20 @@ final class SignEvents {
     private static final int MAX_LINE = 384;
     private static final int HEADER = 3 * Integer.BYTES + 1 + 4 * Short.BYTES;
 
+    static String command(LiveHost host, Player player, int x, int y, int z, boolean front, String command) {
+        if (!PaperExtraEvents.listening(io.papermc.paper.event.player.PlayerSignCommandPreprocessEvent.getHandlerList())) {
+            return command;
+        }
+        var world = player.getWorld();
+        if (y < world.getMinHeight() || y >= world.getMaxHeight() || !host.owns(world, x >> 4, z >> 4)) return null;
+        var block = world.getBlockAt(x, y, z);
+        if (block == null || !(block.getState() instanceof org.bukkit.block.Sign sign)) return null;
+        var event = PaperExtraEvents.playerSignCommandPreprocess(host.manager, player, command,
+            new java.util.LinkedHashSet<>(host.onlinePlayers()), sign, front ? Side.FRONT : Side.BACK);
+        if (event == null) return command;
+        return event.isCancelled() ? null : event.getMessage();
+    }
+
     static boolean validLength(int length) {
         return length >= HEADER && length <= HEADER + 4 * MAX_LINE * 3;
     }

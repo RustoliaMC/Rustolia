@@ -350,11 +350,11 @@ final class PluginAdmission {
     }
 
     static io.papermc.paper.connection.PlayerLoginConnection loginConnection(CraftPlayerProfile profile,
-            InetSocketAddress remote, InetSocketAddress virtualHost, boolean transferred) {
+            InetSocketAddress remote, InetSocketAddress rawRemote, InetSocketAddress virtualHost, boolean transferred) {
         var connection = mock(io.papermc.paper.connection.PlayerLoginConnection.class, withSettings().stubOnly());
         doReturn(profile).when(connection).getAuthenticatedProfile();
         doReturn(profile).when(connection).getUnsafeProfile();
-        doReturn(remote).when(connection).getAddress();
+        doReturn(rawRemote).when(connection).getAddress();
         doReturn(remote).when(connection).getClientAddress();
         doReturn(virtualHost).when(connection).getVirtualHost();
         doReturn(true).when(connection).isConnected();

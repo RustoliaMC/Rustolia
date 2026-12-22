@@ -183,6 +183,40 @@ fn applicator(item: &Item) -> Option<(SignAction, &'static str)> {
     })
 }
 
+fn process_lines(
+    commands: Vec<String>,
+    mut preprocess: impl FnMut(String) -> io::Result<Option<String>>,
+    mut execute: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<bool> {
+    for mut command in commands {
+        if !command.starts_with('/') {
+            command.insert(0, '/');
+        }
+        let Some(edited) = preprocess(command)? else {
+            // Canvas returns immediately, including for multi-command signs.
+            return Ok(false);
+        };
+        let body = edited.strip_prefix('/').unwrap_or(&edited);
+        if body.contains(['\n', '\r', '\0'])
+            || body.encode_utf16().count()
+                > crate::protocol_game::ServerboundCommandSuggestionPacket::COMMAND_LIMIT
+        {
+            return Ok(false);
+        }
+        execute(body)?;
+    }
+    Ok(true)
+}
+
+// PlayerSignCommandPreprocessEvent shares the ordinary command handler list.
+// Keep every other control (including game-mode changes) active during execution.
+fn after_preprocess(controls: PlayerControls) -> PlayerControls {
+    Arc::new(move |id, action| match action {
+        PlayerControl::Command(_) => ControlReply::default(),
+        other => controls(id, other),
+    })
+}
+
 impl Player {
     /// A waxed sign runs its clicked side's commands as the clicking player,
     /// who keeps their own permission level. Component text is never edited.
@@ -200,12 +234,39 @@ impl Player {
             return Ok(false);
         };
         let [px, _, pz] = self.pose.pos;
-        let commands = sign_commands(&chunk, pos, front(state, pos, [px, pz]));
+        let front = front(state, pos, [px, pz]);
+        let commands = sign_commands(&chunk, pos, front);
         if commands.is_empty() {
             return Ok(false);
         }
-        for command in commands {
-            self.execute_command(session, &command)?;
+        let slot = session.slot;
+        let world = session.world;
+        if let Some(events) = slot.roster.extra_events.get() {
+            let id = slot.id;
+            let accepted = process_lines(
+                commands,
+                |command| {
+                    let event = events.sign_command.clone();
+                    slot.on_owner(&world.live, move || event(id, pos, front, &command))?
+                },
+                |body| {
+                    let previous = session.controls;
+                    session.controls = previous.map(|controls| {
+                        slot.sign_controls
+                            .get_or_init(|| after_preprocess(controls.clone()))
+                    });
+                    let result = self.execute_command(session, body);
+                    session.controls = previous;
+                    result
+                },
+            )?;
+            if !accepted {
+                return Ok(false);
+            }
+        } else {
+            for command in commands {
+                self.execute_command(session, &command)?;
+            }
         }
         self.swing_interaction(session, false, false)?;
         Ok(true)
@@ -331,6 +392,32 @@ mod click_tests {
                 .into(),
         );
         record
+    }
+
+    #[test]
+    fn sign_command_rewrite_and_veto_stop_the_remaining_lines() -> io::Result<()> {
+        let mut commands = clicked_commands(&entry(1), true);
+        commands.push("say never".into());
+        commands[0] = "say front".into();
+        let mut seen = Vec::new();
+        let mut executed = Vec::new();
+        let complete = process_lines(
+            commands,
+            |line| {
+                seen.push(line.clone());
+                Ok((line == "/say front").then(|| "/say changed".into()))
+            },
+            |body| {
+                executed.push(body.to_owned());
+                Ok(())
+            },
+        )?;
+        assert!(!complete);
+        assert_eq!(seen, ["/say front", "/say json"]);
+        assert_eq!(executed, ["say changed"]);
+        let controls = after_preprocess(Arc::new(|_, _| panic!("duplicate preprocess")));
+        assert!(!controls(1, PlayerControl::Command("/say changed".into())).cancelled);
+        Ok(())
     }
 
     #[test]

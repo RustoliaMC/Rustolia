@@ -4,6 +4,18 @@ use serde_json::json;
 
 const FILE: &str = "whitelist.json";
 
+pub(super) fn configured_message(root: &Path) -> io::Result<String> {
+    let Some(source) = read(root, "spigot.yml")? else {
+        return Ok(UNLISTED.into());
+    };
+    let yaml = std::str::from_utf8(&source).map_err(io::Error::other)?;
+    let config: Value = serde_saphyr::from_str(yaml).map_err(io::Error::other)?;
+    Ok(config["messages"]["whitelist"]
+        .as_str()
+        .unwrap_or(UNLISTED)
+        .replace("\\n", "\n"))
+}
+
 #[derive(serde::Deserialize)]
 struct Identity {
     #[serde(deserialize_with = "uuid")]
@@ -102,14 +114,15 @@ impl Roster {
             .admission
             .as_ref()
             .ok_or_else(|| invalid("whitelist management requires a configured server"))?;
-        let _writer = access.writer.lock().unwrap();
         if args == ["reload"] {
+            let _writer = access.writer.lock().unwrap();
             let next = Whitelist::load(&access.root)?;
             access.rules.write().unwrap().whitelist = Arc::new(next);
             self.kick_unlisted_players()?;
             return Ok("Reloaded the whitelist".into());
         }
         if let [value @ ("on" | "off")] = args {
+            let _writer = access.writer.lock().unwrap();
             let enabled = *value == "on";
             if access.whitelist_enabled.load(Ordering::Acquire) == enabled {
                 return Err(invalid(if enabled {
@@ -161,18 +174,49 @@ impl Roster {
             }
             _ => {}
         }
-        let next = current.update(&access.root, id, name, add)?;
-        access.rules.write().unwrap().whitelist = Arc::new(next);
+        // WhitelistCommand counts eligible targets even if UserWhiteList
+        // vetoes persistence. Its removal sweep checks the actual live list.
+        self.change_whitelist(access, &current, id, name, add)?;
         if !add {
             self.kick_unlisted_players()?;
         }
-        #[cfg(unix)]
-        std::fs::File::open(&access.root)?.sync_all()?;
+
         Ok(if add {
             format!("Added {name} to the whitelist")
         } else {
             format!("Removed {name} from the whitelist")
         })
+    }
+
+    fn change_whitelist(
+        &self,
+        access: &Admission,
+        snapshot: &Whitelist,
+        id: Uuid,
+        name: &str,
+        add: bool,
+    ) -> io::Result<()> {
+        let stored = snapshot.members.get(&id);
+        let target = if add {
+            name
+        } else {
+            stored.map_or(name, String::as_str)
+        };
+        // Listeners may query or edit admission synchronously, including from
+        // another plugin callback. Hold neither the writer nor a snapshot guard.
+        if let Some(events) = self.extra_events.get()
+            && !(events.update)(id, target, add)?
+        {
+            return Ok(());
+        }
+        let _writer = access.writer.lock().unwrap();
+        let current = access.rules.read().unwrap().whitelist.clone();
+        if current.members.get(&id) != stored {
+            return Err(invalid("whitelist entry changed during event"));
+        }
+        let next = current.update(&access.root, id, name, add)?;
+        access.rules.write().unwrap().whitelist = Arc::new(next);
+        sync_directory(&access.root)
     }
 }
 
@@ -213,7 +257,6 @@ impl AdmissionAccess {
 
     pub fn set_whitelisted(&self, uuid: Uuid, name: &str, add: bool) -> io::Result<()> {
         let access = &self.admission;
-        let _writer = access.writer.lock().unwrap();
         let current = access.rules.read().unwrap().whitelist.clone();
         let stored = current.members.get(&uuid);
         if (!add && stored.is_none())
@@ -221,9 +264,8 @@ impl AdmissionAccess {
         {
             return Ok(());
         }
-        let next = current.update(&access.root, uuid, name, add)?;
-        access.rules.write().unwrap().whitelist = Arc::new(next);
-        sync_directory(&access.root)
+        self.roster
+            .change_whitelist(access, &current, uuid, name, add)
     }
 
     pub fn whitelisted_entries(&self) -> Vec<(Uuid, String)> {

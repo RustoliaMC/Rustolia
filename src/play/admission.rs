@@ -5,6 +5,7 @@ use super::operators::parse_uuid;
 use super::{LocalServer, roster::Roster};
 use crate::civil_time::days_from_civil;
 use crate::level::{check_directory, open_regular};
+use crate::protocol::online::{AuthenticatedProfile, HandshakeDecision};
 use crate::protocol::{Profile, invalid};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -99,15 +100,43 @@ impl LoginDenial {
 pub struct LoginEvent {
     pub profile: crate::protocol::online::AuthenticatedProfile,
     pub connection: super::ConnectionInfo,
+    /// Transport peer before forwarding, exposed separately from the client.
+    pub raw_remote: std::net::SocketAddr,
+    /// Server hostname for the login events. The virtual host is prepared earlier.
+    pub hostname: String,
     pub player: Option<(i32, crate::region::ChunkPos)>,
     pub denial: Option<LoginDenial>,
 }
 
 pub type LoginEvents = Arc<dyn Fn(LoginEvent) -> io::Result<Option<LoginDenial>> + Send + Sync>;
 
+type Handshake =
+    dyn Fn(&str, std::net::IpAddr, bool) -> io::Result<HandshakeDecision> + Send + Sync;
+type Verify = dyn Fn(&AuthenticatedProfile, bool, bool, bool, &str) -> io::Result<Option<LoginMessage>>
+    + Send
+    + Sync;
+type Update = dyn Fn(Uuid, &str, bool) -> io::Result<bool> + Send + Sync;
+type SignCommand = dyn Fn(i32, [i32; 3], bool, &str) -> io::Result<Option<String>> + Send + Sync;
+
+pub(super) struct Listeners {
+    pub(super) handshake: Arc<Handshake>,
+    verify: Arc<Verify>,
+    update: Arc<Update>,
+    pub(super) sign_command: Arc<SignCommand>,
+}
+
+pub(super) type ExtraEvents = Arc<OnceLock<Listeners>>;
+
+/// Reuse one decision for the reservation recheck while its inputs match.
+#[derive(Default)]
+pub(super) struct WhitelistCheck {
+    previous: Option<((bool, bool, bool), Option<LoginMessage>)>,
+}
+
 pub struct Admission {
     root: PathBuf,
     whitelist_enabled: AtomicBool,
+    whitelist_message: String,
     enforce_whitelist: AtomicBool,
     rules: RwLock<Rules>,
     writer: Mutex<()>,
@@ -126,6 +155,7 @@ static MOUNTS: LazyLock<Mutex<HashMap<usize, Weak<AdmissionState>>>> =
 
 pub(super) struct AdmissionState {
     access: Option<Arc<AdmissionAccess>>,
+    pub(super) extra_events: ExtraEvents,
     pub(super) login_events: OnceLock<LoginEvents>,
 }
 
@@ -145,6 +175,7 @@ impl AdmissionMount {
                 })
             }),
             login_events: OnceLock::new(),
+            extra_events: roster.extra_events.clone(),
         });
         let key = Arc::as_ptr(scheduler) as usize;
         MOUNTS.lock().unwrap().insert(key, Arc::downgrade(&state));
@@ -183,6 +214,27 @@ pub fn install_login_events(scheduler: &Arc<Scheduler>, events: LoginEvents) -> 
 }
 
 impl AdmissionAccess {
+    /// Bind callbacks to this server's roster, including secondary worlds.
+    pub fn install_extra_events(
+        scheduler: &Arc<Scheduler>,
+        handshake: Arc<Handshake>,
+        verify: Arc<Verify>,
+        update: Arc<Update>,
+        sign_command: Arc<SignCommand>,
+    ) -> bool {
+        AdmissionMount::lookup(scheduler).is_some_and(|state| {
+            state
+                .extra_events
+                .set(Listeners {
+                    handshake,
+                    verify,
+                    update,
+                    sign_command,
+                })
+                .is_ok()
+        })
+    }
+
     pub fn for_scheduler(scheduler: &Arc<Scheduler>) -> Option<Arc<Self>> {
         AdmissionMount::lookup(scheduler)?.access.clone()
     }
@@ -272,6 +324,7 @@ impl Admission {
         let root = std::path::absolute(root)?;
         Ok(Self {
             rules: RwLock::new(Rules::load(&root)?),
+            whitelist_message: whitelist::configured_message(&root)?,
             root,
             whitelist_enabled: AtomicBool::new(whitelist),
             enforce_whitelist: AtomicBool::new(false),
@@ -285,25 +338,51 @@ impl Admission {
     }
 
     pub(super) fn login_denial(
-        &self,
-        uuid: Uuid,
+        access: Option<&Self>,
+        profile: &AuthenticatedProfile,
         operator: bool,
         address: std::net::IpAddr,
-    ) -> Option<LoginDenial> {
-        let rules = self.rules.read().unwrap();
-        if let Some(reason) = rules.bans.denial(uuid) {
-            return Some(LoginDenial::text(LoginDenialKind::Ban, reason));
-        }
-        if self.whitelist_enabled.load(Ordering::Acquire)
-            && !operator
-            && !rules.whitelist.members.contains_key(&uuid)
+        events: Option<&Listeners>,
+        check: &mut WhitelistCheck,
+    ) -> io::Result<Option<LoginDenial>> {
+        // Disposable worlds have no persisted lists. Their disabled whitelist
+        // still participates in the same verification event.
+        let (enabled, member, configured, ips) = if let Some(access) = access {
+            let rules = access.rules.read().unwrap();
+            if let Some(reason) = rules.bans.denial(profile.id) {
+                return Ok(Some(LoginDenial::text(LoginDenialKind::Ban, reason)));
+            }
+            (
+                access.whitelist_enabled.load(Ordering::Acquire),
+                rules.whitelist.members.contains_key(&profile.id),
+                access.whitelist_message.as_str(),
+                Some(rules.ips.clone()),
+            )
+        } else {
+            (false, false, UNLISTED, None)
+        };
+        let inputs = (enabled, member, operator);
+        if check
+            .previous
+            .as_ref()
+            .is_none_or(|(last, _)| *last != inputs)
         {
-            return Some(LoginDenial::text(LoginDenialKind::Whitelist, UNLISTED));
+            let allowed = !enabled || operator || member;
+            let denial = match events {
+                Some(events) => (events.verify)(profile, enabled, allowed, operator, configured)?,
+                None => (!allowed).then(|| LoginMessage::Text(configured.to_owned())),
+            };
+            check.previous = Some((inputs, denial));
         }
-        rules
-            .ips
-            .denial(address)
-            .map(|reason| LoginDenial::text(LoginDenialKind::Ip, reason))
+        if let Some((_, Some(message))) = &check.previous {
+            return Ok(Some(LoginDenial {
+                kind: LoginDenialKind::Whitelist,
+                message: message.clone(),
+            }));
+        }
+        Ok(ips
+            .and_then(|ips| ips.denial(address))
+            .map(|reason| LoginDenial::text(LoginDenialKind::Ip, reason)))
     }
 
     pub fn denied(&self, uuid: Uuid, operator: bool) -> Option<&'static str> {
@@ -455,6 +534,319 @@ pub(super) fn expiry(text: &str) -> Option<SystemTime> {
 mod tests {
     use super::*;
 
+    fn listeners() -> Listeners {
+        Listeners {
+            handshake: Arc::new(|_, _, _| Ok(HandshakeDecision::Default)),
+            verify: Arc::new(|_, _, allowed, _, message| {
+                Ok((!allowed).then(|| LoginMessage::Text(message.into())))
+            }),
+            update: Arc::new(|_, _, _| Ok(true)),
+            sign_command: Arc::new(|_, _, _, command| Ok(Some(command.into()))),
+        }
+    }
+
+    fn sockets() -> io::Result<(
+        crate::protocol::Connection<std::net::TcpStream>,
+        std::net::TcpStream,
+        crate::status::Handshake,
+    )> {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let client = TcpStream::connect(listener.local_addr()?)?;
+        client.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let (server, remote) = listener.accept()?;
+        let handshake = crate::status::Handshake {
+            host: "join.test".into(),
+            raw_host: "join.test.\0metadata".into(),
+            protocol: crate::protocol::VERSION as i32,
+            transferred: false,
+            port: 25565,
+            remote,
+        };
+        Ok((crate::protocol::Connection::new(client), server, handshake))
+    }
+
+    #[test]
+    fn handshake_rejection_precedes_login_hello() -> io::Result<()> {
+        let (mut client, server, request) = sockets()?;
+        let route = super::super::LoginRoute::new(&Default::default())?;
+        let events = Listeners {
+            handshake: Arc::new(|raw, remote, cancelled| {
+                assert!(cancelled);
+                assert_eq!(raw, "join.test.\0metadata");
+                assert!(remote.is_loopback());
+                Ok(HandshakeDecision::Reject(
+                    r#"{"text":"blocked","color":"red"}"#.into(),
+                ))
+            }),
+            ..listeners()
+        };
+        assert!(route.accept(server, request, Some(&events))?.is_none());
+        let packet = client.receive()?;
+        assert_eq!(packet.id, 0);
+        assert_eq!(
+            crate::protocol::read_string(&mut &packet.payload[..], 1024)?,
+            r#"{"text":"blocked","color":"red"}"#
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn handled_handshake_requires_consuming_legacy_proxy_data() -> io::Result<()> {
+        let (mut client, server, mut request) = sockets()?;
+        request.raw_host = "join.test\x00203.0.113.12\0uuid\0".into();
+        let route = super::super::LoginRoute::new(&super::super::PlaySettings {
+            proxy_forwarding: crate::protocol::proxy::ProxyForwarding::BungeeCord,
+            ..Default::default()
+        })?;
+        let events = Listeners {
+            handshake: Arc::new(|_, _, _| Ok(HandshakeDecision::Handled(Default::default()))),
+            ..listeners()
+        };
+        assert!(route.accept(server, request, Some(&events))?.is_none());
+        let packet = client.receive()?;
+        assert_eq!(packet.id, 0);
+        assert!(
+            crate::protocol::read_string(&mut &packet.payload[..], 1024)?.contains("Unknown data")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn handshake_override_replaces_legacy_forwarding_before_success() -> io::Result<()> {
+        use crate::protocol::{
+            online::{HandshakeOverride, ProfileProperty},
+            proxy::ProxyForwarding,
+            put_string,
+        };
+        let (mut client, server, request) = sockets()?;
+        let port = request.remote.port();
+        let route = super::super::LoginRoute::new(&super::super::PlaySettings {
+            threshold: -1,
+            proxy_forwarding: ProxyForwarding::BungeeCord,
+            ..Default::default()
+        })?;
+        let mut hello = Vec::new();
+        put_string(&mut hello, "Guest");
+        hello.extend([99; 16]);
+        client.send(0, &hello)?;
+        client.send(3, &[])?;
+        let events = Listeners {
+            handshake: Arc::new(|_, _, cancelled| {
+                assert!(!cancelled);
+                let property = |name: &str| ProfileProperty {
+                    name: name.into(),
+                    value: "value".into(),
+                    signature: Some("sig".into()),
+                };
+                Ok(HandshakeDecision::Handled(HandshakeOverride {
+                    hostname: Some("play.test.".into()),
+                    address: Some("203.0.113.18".parse().unwrap()),
+                    uuid: Some([7; 16]),
+                    properties: Some(vec![property("textures"), property("invalid-name")]),
+                }))
+            }),
+            ..listeners()
+        };
+        let login = route.accept(server, request, Some(&events))?.unwrap();
+        let profile = login.profile;
+        let handshake = login.handshake;
+        assert_eq!(login.hostname, "play.test.");
+        assert_eq!(handshake.remote.port(), port);
+        assert_eq!(handshake.remote.ip().to_string(), "203.0.113.18");
+        assert_eq!(handshake.host, "join.test");
+        assert_eq!(profile.id, [7; 16]);
+        assert_eq!(profile.properties.len(), 1);
+        assert_eq!(profile.properties[0].signature.as_deref(), Some("sig"));
+        let packet = client.receive()?;
+        assert_eq!(packet.id, 2);
+        assert_eq!(&packet.payload[..16], &[7; 16]);
+        assert!(packet.payload[16..].starts_with(b"\x05Guest\x01\x08textures\x05value\x01\x03sig"));
+        Ok(())
+    }
+
+    #[test]
+    fn whitelist_verify_overrides_both_directions_and_keeps_ip_bans() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(
+            root.path().join("spigot.yml"),
+            "messages:\n  whitelist: 'Invite\\nrequired'\n",
+        )?;
+        std::fs::write(
+            root.path().join("banned-ips.json"),
+            br#"[{"ip":"127.0.0.1"}]"#,
+        )?;
+        let admission = Arc::new(Admission::load(root.path(), true)?);
+        let profile = AuthenticatedProfile {
+            id: [1; 16],
+            name: "Guest".into(),
+            properties: vec![],
+        };
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let events = Listeners {
+            verify: Arc::new({
+                let admission = admission.clone();
+                let calls = calls.clone();
+                move |p, enabled, allowed, op, configured| {
+                    assert!(admission.rules.try_write().is_ok());
+                    assert_eq!((p.id, p.name.as_str()), ([1; 16], "Guest"));
+                    assert_eq!(configured, "Invite\nrequired");
+                    assert_eq!(allowed, !enabled || op);
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Ok(allowed.then(|| LoginMessage::Component(vec![8, 0, 1, b'X'])))
+                }
+            }),
+            ..listeners()
+        };
+        let mut check = WhitelistCheck::default();
+        let mut verify = |op, address| {
+            Admission::login_denial(
+                Some(&admission),
+                &profile,
+                op,
+                address,
+                Some(&events),
+                &mut check,
+            )
+        };
+        let ip = std::net::Ipv6Addr::LOCALHOST.into();
+        assert_eq!(verify(false, ip)?, None);
+        assert_eq!(
+            verify(false, std::net::Ipv4Addr::LOCALHOST.into())?
+                .unwrap()
+                .kind,
+            LoginDenialKind::Ip
+        );
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let denial = verify(true, ip)?.unwrap();
+        assert_eq!(denial.kind, LoginDenialKind::Whitelist);
+        assert_eq!(denial.message, LoginMessage::Component(vec![8, 0, 1, b'X']));
+        admission.whitelist_enabled.store(false, Ordering::Release);
+        assert_eq!(verify(false, ip)?, Some(denial));
+        Ok(())
+    }
+
+    #[test]
+    fn whitelist_verify_can_deny_without_persisted_lists() -> io::Result<()> {
+        let events = Listeners {
+            verify: Arc::new(|_, enabled, allowed, op, configured| {
+                assert_eq!(
+                    (enabled, allowed, op, configured),
+                    (false, true, false, UNLISTED)
+                );
+                Ok(Some(LoginMessage::Text("Closed".into())))
+            }),
+            ..listeners()
+        };
+        let profile = AuthenticatedProfile {
+            id: [1; 16],
+            name: "Guest".into(),
+            properties: vec![],
+        };
+        let denial = Admission::login_denial(
+            None,
+            &profile,
+            false,
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            Some(&events),
+            &mut WhitelistCheck::default(),
+        )?;
+        assert_eq!(
+            denial,
+            Some(LoginDenial::text(LoginDenialKind::Whitelist, "Closed"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn whitelist_update_veto_precedes_command_and_plugin_persistence() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let admission = Arc::new(Admission::load(root.path(), true)?);
+        let mut roster = Roster::default();
+        roster.admission = Some(admission.clone());
+        let access = Arc::new(AdmissionAccess {
+            roster: roster.clone(),
+            admission: admission.clone(),
+        });
+        let path = root.path().join("whitelist.json");
+        let id = Profile::offline("Guest")?.id;
+        let allow = Arc::new(AtomicBool::new(false));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let events = Listeners {
+            update: Arc::new({
+                let allow = allow.clone();
+                let calls = calls.clone();
+                let access = Arc::downgrade(&access);
+                move |uuid, name, add| {
+                    assert!(admission.writer.try_lock().is_ok());
+                    assert!(admission.rules.try_write().is_ok());
+                    assert_eq!(access.upgrade().unwrap().is_whitelisted(uuid), !add);
+                    assert_eq!((uuid, name), (id, "Guest"));
+                    calls.lock().unwrap().push(add);
+                    Ok(allow.load(Ordering::Relaxed))
+                }
+            }),
+            ..listeners()
+        };
+        assert!(roster.extra_events.set(events).is_ok());
+        assert_eq!(
+            roster.edit_whitelist(&["add", "Guest"])?,
+            "Added Guest to the whitelist"
+        );
+        access.set_whitelisted(id, "Guest", true)?;
+        assert!(!access.is_whitelisted(id) && !path.exists());
+        allow.store(true, Ordering::Relaxed);
+        roster.edit_whitelist(&["add", "Guest"])?;
+        let original = std::fs::read(&path)?;
+        allow.store(false, Ordering::Relaxed);
+        access.set_whitelisted(id, "", false)?;
+        assert_eq!(
+            roster.edit_whitelist(&["remove", "guest"])?,
+            "Removed guest from the whitelist"
+        );
+        assert!(access.is_whitelisted(id));
+        assert_eq!(std::fs::read(&path)?, original);
+        allow.store(true, Ordering::Relaxed);
+        access.set_whitelisted(id, "Guest", false)?;
+        assert!(!access.is_whitelisted(id));
+        assert!(Whitelist::load(root.path())?.members.is_empty());
+        assert_eq!(
+            *calls.lock().unwrap(),
+            [true, true, true, false, false, false]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn whitelist_update_merges_reentrant_edits_before_saving() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let admission = Arc::new(Admission::load(root.path(), true)?);
+        let mut roster = Roster::default();
+        roster.admission = Some(admission.clone());
+        let access = Arc::new(AdmissionAccess {
+            roster: roster.clone(),
+            admission,
+        });
+        let nested = Arc::downgrade(&access);
+        let events = Listeners {
+            update: Arc::new(move |_, name, _| {
+                if name == "Guest" {
+                    nested
+                        .upgrade()
+                        .unwrap()
+                        .set_whitelisted([2; 16], "Other", true)?;
+                }
+                Ok(true)
+            }),
+            ..listeners()
+        };
+        assert!(roster.extra_events.set(events).is_ok());
+        roster.edit_whitelist(&["add", "Guest"])?;
+        assert_eq!(access.whitelisted_entries().len(), 2);
+        assert_eq!(Whitelist::load(root.path())?.members.len(), 2);
+        Ok(())
+    }
+
     #[test]
     fn login_denials_preserve_rule_priority_and_kind() -> io::Result<()> {
         let root = tempfile::tempdir()?;
@@ -472,8 +864,24 @@ mod tests {
         )?;
         let admission = Admission::load(root.path(), true)?;
         let address = std::net::Ipv4Addr::LOCALHOST.into();
+        let check = |id, operator, ip| {
+            let profile = AuthenticatedProfile {
+                id,
+                name: profile.name.clone(),
+                properties: vec![],
+            };
+            Admission::login_denial(
+                Some(&admission),
+                &profile,
+                operator,
+                ip,
+                None,
+                &mut WhitelistCheck::default(),
+            )
+            .unwrap()
+        };
         let classify = |uuid, operator, kind, text: &str| {
-            let denial = admission.login_denial(uuid, operator, address).unwrap();
+            let denial = check(uuid, operator, address).unwrap();
             assert_eq!(denial.kind, kind);
             let LoginMessage::Text(message) = denial.message else {
                 panic!("native denial should contain text");
@@ -484,7 +892,7 @@ mod tests {
         classify([0; 16], false, LoginDenialKind::Whitelist, UNLISTED);
         classify([0; 16], true, LoginDenialKind::Ip, "IP reason");
         assert_eq!(
-            admission.login_denial([0; 16], true, std::net::Ipv6Addr::LOCALHOST.into()),
+            check([0; 16], true, std::net::Ipv6Addr::LOCALHOST.into()),
             None
         );
         Ok(())

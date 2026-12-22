@@ -52,6 +52,23 @@ pub trait SessionVerifier {
     ) -> io::Result<Option<AuthenticatedProfile>>;
 }
 
+/// An accepted handshake replaces legacy proxy parsing. Session-service
+/// authentication and modern forwarding still own their profile decisions.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HandshakeDecision {
+    Default,
+    Reject(String),
+    Handled(HandshakeOverride),
+}
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct HandshakeOverride {
+    pub hostname: Option<String>,
+    pub address: Option<IpAddr>,
+    pub uuid: Option<[u8; 16]>,
+    pub properties: Option<Vec<ProfileProperty>>,
+}
+
 pub struct OnlineSession {
     key: Box<PrivateKey>,
     public_der: Vec<u8>,
@@ -153,7 +170,48 @@ fn finish_login(
     Ok(())
 }
 
+/// Apply only listener-supplied identity fields, never the client hello UUID.
+pub(crate) fn accept_handled(
+    mut stream: TcpStream,
+    replacement: HandshakeOverride,
+    threshold: i32,
+    session: &[u8; 16],
+) -> io::Result<(Connection<TcpStream>, AuthenticatedProfile)> {
+    let name = read_hello(&mut stream)?;
+    let id = match replacement.uuid {
+        Some(uuid) => uuid,
+        None => super::Profile::offline(&name)?.id,
+    };
+    let mut properties = replacement.properties.unwrap_or_default();
+    // ServerHandshakePacketListenerImpl.PROP_PATTERN
+    properties.retain(|p| {
+        p.name.len() <= 16
+            && p.name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    let profile = AuthenticatedProfile {
+        name,
+        id,
+        properties,
+    };
+    let success = profile
+        .encode(&profile.name, session)
+        .ok_or_else(|| invalid("invalid handshake profile"))?;
+    let mut connection = Connection::new(stream);
+    finish_login(&mut connection, threshold, &success)?;
+    Ok((connection, profile))
+}
+
 impl ForwardedSession {
+    pub(crate) fn accept_handled(
+        &self,
+        stream: TcpStream,
+        replacement: HandshakeOverride,
+    ) -> io::Result<(Connection<TcpStream>, AuthenticatedProfile)> {
+        accept_handled(stream, replacement, self.threshold, &self.session_id)
+    }
+
     pub(crate) fn new(threshold: i32) -> io::Result<Self> {
         Ok(Self {
             session_id: session_id()?,
@@ -208,10 +266,19 @@ impl OnlineSession {
     /// the returned encrypted connection is ready for configuration packets.
     pub fn accept(
         &self,
-        mut stream: TcpStream,
+        stream: TcpStream,
         verifier: &(impl SessionVerifier + ?Sized),
     ) -> io::Result<(Connection<EncryptedStream>, AuthenticatedProfile)> {
         let peer = stream.peer_addr()?.ip();
+        self.accept_from(stream, verifier, peer)
+    }
+
+    pub(crate) fn accept_from(
+        &self,
+        mut stream: TcpStream,
+        verifier: &(impl SessionVerifier + ?Sized),
+        peer: IpAddr,
+    ) -> io::Result<(Connection<EncryptedStream>, AuthenticatedProfile)> {
         let name = read_hello(&mut stream)?;
         let (mut connection, hash) = self.exchange(stream)?;
         let verification = verifier.verify(&name, &hash, peer);

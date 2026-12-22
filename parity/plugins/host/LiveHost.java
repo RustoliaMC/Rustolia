@@ -379,43 +379,147 @@ abstract class LiveHost {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
+    // Negative selectors use the same bounded transfer as the login events.
+    private static final int HANDSHAKE = -1, VERIFY = -2, UPDATE = -3, SIGN_COMMAND = -4;
+    private static final int HANDLED = 5, REJECT = 6, EDIT = 7;
+
+    private static InetSocketAddress loginAddress(ByteBuffer input) throws java.net.UnknownHostException {
+        var ip = new byte[Byte.toUnsignedInt(input.get())];
+        input.get(ip);
+        return new InetSocketAddress(InetAddress.getByAddress(ip), Short.toUnsignedInt(input.getShort()));
+    }
+
+    private static CraftPlayerProfile loginProfile(ByteBuffer input, UUID uuid) {
+        String name = loginText(input, input.getInt());
+        var profile = new CraftPlayerProfile(uuid, name);
+        int properties = input.getInt();
+        for (int i = 0; i < properties; i++) {
+            String key = loginText(input, input.getInt());
+            String value = loginText(input, input.getInt());
+            int size = input.getInt();
+            profile.setProperty(new ProfileProperty(key, value, size < 0 ? null : loginText(input, size)));
+        }
+        return profile;
+    }
+
+    private static Component loginMessage(ByteBuffer input) {
+        int size = input.getInt();
+        if (size >= 0) return Component.text(loginText(input, size));
+        var bytes = new net.minecraft.network.RegistryFriendlyByteBuf(
+            io.netty.buffer.Unpooled.wrappedBuffer(input), org.bukkit.craftbukkit.CraftRegistry.getMinecraftRegistry());
+        try {
+            return io.papermc.paper.adventure.PaperAdventure.asAdventure(
+                net.minecraft.network.chat.ComponentSerialization.TRUSTED_STREAM_CODEC.decode(bytes));
+        } finally {
+            bytes.release();
+        }
+    }
+
+    private int loginReply(int id, int code, String value) {
+        var bytes = value.getBytes(StandardCharsets.UTF_8);
+        return loginKick.sendBytes(id, code, ByteBuffer.wrap(bytes).position(bytes.length)) ? code : -1;
+    }
+
+    private int handshake(ByteBuffer input) throws java.net.UnknownHostException {
+        boolean cancelled = input.get() != 0;
+        String host = loginText(input, input.getInt());
+        String remote = loginText(input, input.getInt());
+        var event = PaperExtraEvents.playerHandshake(manager, host, remote, cancelled);
+        if (event == null || event.isCancelled()) return 0;
+        if (event.isFailed()) {
+            return loginReply(0, REJECT, net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson()
+                .serialize(event.failMessage()));
+        }
+        var result = new com.google.gson.JsonObject();
+        result.addProperty("hostname", event.getServerHostname());
+        if (event.getSocketAddressHostname() != null) {
+            var address = InetAddress.getByName(event.getSocketAddressHostname());
+            result.addProperty("address", address.getHostAddress());
+        }
+        if (event.getUniqueId() != null) {
+            var id = event.getUniqueId();
+            var bytes = ByteBuffer.allocate(16).putLong(id.getMostSignificantBits()).putLong(id.getLeastSignificantBits());
+            var uuid = new com.google.gson.JsonArray();
+            for (byte b : bytes.array()) uuid.add(Byte.toUnsignedInt(b));
+            result.add("uuid", uuid);
+        }
+        if (event.getPropertiesJson() != null) {
+            result.add("properties", com.google.gson.JsonParser.parseString(event.getPropertiesJson()));
+        }
+        return loginReply(0, HANDLED, result.toString());
+    }
+
+    @SuppressWarnings("deprecation")
+    private int verifyWhitelist(ByteBuffer input, UUID uuid) {
+        var profile = loginProfile(input, uuid);
+        boolean enabled = input.get() != 0, allowed = input.get() != 0, op = input.get() != 0;
+        var configured = net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection()
+            .deserialize(org.bukkit.ChatColor.translateAlternateColorCodes('&', loginText(input, input.getInt())));
+        var event = PaperExtraEvents.profileWhitelistVerify(manager, profile, enabled, allowed, op, configured);
+        if (event == null ? allowed : event.isWhitelisted()) return 0;
+        var reason = event == null || event.kickMessage() == null ? configured : event.kickMessage();
+        int denied = PlayerLoginEvent.Result.KICK_WHITELIST.ordinal();
+        return loginKick.send(0, denied, null, reason) ? denied : -1;
+    }
+
+    private int updateWhitelist(ByteBuffer input, UUID uuid) {
+        String name = loginText(input, input.getInt());
+        var status = input.get() != 0
+            ? io.papermc.paper.event.server.WhitelistStateUpdateEvent.WhitelistStatus.ADDED
+            : io.papermc.paper.event.server.WhitelistStateUpdateEvent.WhitelistStatus.REMOVED;
+        var event = PaperExtraEvents.whitelistStateUpdate(manager, new CraftPlayerProfile(uuid, name), status);
+        return event != null && event.isCancelled() ? 0 : 1;
+    }
+
     @SuppressWarnings("removal")
     private int login(int id, int x, int z, int initial, int length) {
         boolean entered = false;
-        var previousEvent = enterEvent(id != 0);
+        var previousEvent = enterEvent(id != 0 || initial == VERIFY || initial == UPDATE);
         try {
             var input = ByteBuffer.allocate(Math.ceilDiv(length, Long.BYTES) * Long.BYTES);
             for (int offset = 0; offset < length; offset += Long.BYTES) {
                 input.putLong((long) loginWord.invokeExact(offset));
             }
             input.flip().limit(length);
+            if (initial == HANDSHAKE) {
+                try {
+                    return handshake(input);
+                } catch (java.net.UnknownHostException | com.google.gson.JsonParseException invalidForwarding) {
+                    // Bad forwarding data belongs to this connection only.
+                    return loginReply(0, REJECT, "{\"text\":\"Unable to verify player details\"}");
+                }
+            }
+            if (initial == SIGN_COMMAND) {
+                if (!scheduler.enter()) return 0;
+                entered = true;
+                var player = onlinePlayers().stream().filter(p -> p.getEntityId() == id).findFirst().orElse(null);
+                if (player == null || !ownsEntity(player)) return 0;
+                int y = input.getInt();
+                boolean front = input.get() != 0;
+                String command = SignEvents.command(this, player, x, y, z, front, loginText(input, input.getInt()));
+                return command == null ? 0 : loginReply(id, EDIT, command);
+            }
             var uuid = new UUID(input.getLong(), input.getLong());
-            var ip = new byte[Byte.toUnsignedInt(input.get())];
-            input.get(ip);
-            var address = InetAddress.getByAddress(ip);
-            var remote = new InetSocketAddress(address, Short.toUnsignedInt(input.getShort()));
+            if (initial == VERIFY) return verifyWhitelist(input, uuid);
+            if (initial == UPDATE) return updateWhitelist(input, uuid);
+            var remote = loginAddress(input);
+            var address = remote.getAddress();
+            var rawRemote = loginAddress(input);
+            String loginHostname = loginText(input, input.getInt());
             int port = Short.toUnsignedInt(input.getShort());
             boolean transferred = input.get() != 0;
             String hostname = loginText(input, input.getInt());
-            String name = loginText(input, input.getInt());
-            var profile = new CraftPlayerProfile(uuid, name);
-            int properties = input.getInt();
-            for (int i = 0; i < properties; i++) {
-                String key = loginText(input, input.getInt());
-                String value = loginText(input, input.getInt());
-                int size = input.getInt();
-                profile.setProperty(new ProfileProperty(key, value, size < 0 ? null : loginText(input, size)));
-            }
-            Component message = Component.text(loginText(input, input.getInt()));
+            var profile = loginProfile(input, uuid);
+            String name = profile.getName();
+            Component message = loginMessage(input);
             var virtualHost = InetSocketAddress.createUnresolved(hostname, port);
             var original = PlayerLoginEvent.Result.values()[initial];
-            String hostAndPort = hostname + ":" + port;
             int result;
             Component kick;
             if (id == 0) {
-                var connection = PluginAdmission.loginConnection(profile, remote, virtualHost, transferred);
-                var event = new AsyncPlayerPreLoginEvent(name, address, remote, uuid, transferred, profile,
-                    hostAndPort, connection);
+                var connection = PluginAdmission.loginConnection(profile, remote, rawRemote, virtualHost, transferred);
+                var event = new AsyncPlayerPreLoginEvent(name, address, rawRemote, uuid, transferred, profile,
+                    loginHostname, connection);
                 event.disallow(AsyncPlayerPreLoginEvent.Result.valueOf(original.name()), message);
                 manager.callEvent(event);
                 result = PlayerLoginEvent.Result.valueOf(event.getLoginResult().name()).ordinal();
@@ -438,7 +542,7 @@ abstract class LiveHost {
                 }
                 if (PaperExtraEvents.listening(io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent.getHandlerList())) {
                     var validation = new io.papermc.paper.event.connection.PlayerConnectionValidateLoginEvent(
-                        PluginAdmission.loginConnection(profile, remote, virtualHost, transferred),
+                        PluginAdmission.loginConnection(profile, remote, rawRemote, virtualHost, transferred),
                         original == PlayerLoginEvent.Result.ALLOWED ? null : message);
                     manager.callEvent(validation);
                     if (validation.isAllowed()) {
@@ -448,7 +552,7 @@ abstract class LiveHost {
                         message = validation.getKickMessage();
                     }
                 }
-                var event = new PlayerLoginEvent(player, hostAndPort, address, remote);
+                var event = new PlayerLoginEvent(player, loginHostname, address, rawRemote);
                 event.disallow(original, message);
                 manager.callEvent(event);
                 result = event.getResult().ordinal();
