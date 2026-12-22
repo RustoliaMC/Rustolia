@@ -19,6 +19,7 @@ pub(super) struct Station {
     tables: Arc<Anvils>,
     name: Option<String>,
     cost: i32,
+    original_cost: i32,
     repair_items: i32,
 }
 
@@ -34,6 +35,7 @@ impl Menu {
                 tables,
                 name: None,
                 cost: 0,
+                original_cost: 0,
                 repair_items: 0,
             })),
             ..Self::inventory()
@@ -52,6 +54,12 @@ impl Menu {
             slots: std::array::from_fn(|i| self.top[i].clone()),
             name: anvil.name.clone(),
             repair_items: anvil.repair_items,
+        }
+    }
+
+    pub(crate) fn prepare_anvil_cost(&mut self, cost: i32) {
+        if let Some(station) = &mut self.anvil {
+            station.cost = cost.max(DENIED);
         }
     }
 
@@ -93,9 +101,12 @@ impl Menu {
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
         if self.is_anvil() {
+            self.prepared_from = None;
             let result = self.repair(creative, registry)?;
             self.top[2] = result.result;
-            self.anvil.as_mut().unwrap().cost = result.cost;
+            let station = self.anvil.as_mut().unwrap();
+            station.original_cost = result.cost;
+            station.cost = result.cost;
         }
         Ok(())
     }
@@ -134,7 +145,7 @@ impl Menu {
             return Err(invalid("expected anvil menu"));
         }
         xp.validate()?;
-        self.click_internal(inventory, click, creative, registry, None, Some(xp))
+        self.click_internal(inventory, click, creative, registry, None, Some(xp), None)
     }
 
     pub(super) fn take_repair(
@@ -150,21 +161,22 @@ impl Menu {
             return Ok(());
         }
         let offer = self.repair(creative, registry)?;
-        if offer.result != self.top[2] || Some(offer.cost) != self.anvil_cost() {
+        if offer.cost != self.anvil.as_ref().unwrap().original_cost {
             self.refresh_anvil(creative, registry)?;
             return Ok(());
         }
-        let Some(output) = offer.result else {
+        let Some(output) = offer.result.as_ref().and_then(|item| self.verified_result(2, item)) else {
             return Ok(());
         };
-        if !creative && xp.level < offer.cost {
+        let cost = self.anvil_cost().unwrap();
+        if cost < 0 || !creative && xp.level < cost {
             return Ok(());
         }
         if !self.move_combined_output(output, inventory, click, registry, changes)? {
             return Ok(());
         }
         if !creative {
-            xp.give_levels(-offer.cost);
+            xp.give_levels(-cost);
         }
         let station = self.anvil.as_mut().unwrap();
         station.repair_items = 0;

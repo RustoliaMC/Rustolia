@@ -19,6 +19,14 @@ impl Menu {
         self.smithing.is_some()
     }
 
+    pub(crate) fn edit_smith_result(&mut self, result: Option<Item>) {
+        if self.prepared_from.is_none() {
+            self.prepare_output(3, result);
+        } else {
+            self.top[3] = result;
+        }
+    }
+
     pub fn smithing_error(&self) -> bool {
         self.is_smithing() && self.top[..3].iter().all(Option::is_some) && self.top[3].is_none()
     }
@@ -62,7 +70,7 @@ impl Menu {
         if let Some((name, result)) = self
             .smithing_offer(registry)?
             .map(|(name, result)| (name.to_owned(), result))
-            && self.top[3].as_ref() == Some(&result)
+            && let Some(result) = self.verified_result(3, &result)
             && self.move_combined_output(result.clone(), inventory, click, registry, changes)?
         {
             *changes.crafted_items.entry(result.id).or_default() += i32::from(result.count);

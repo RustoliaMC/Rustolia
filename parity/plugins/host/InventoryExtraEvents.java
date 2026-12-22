@@ -58,13 +58,16 @@ final class InventoryExtraEvents {
             case 16 -> BrewingStandFuelEvent.getHandlerList();
             case 17 -> CampfireStartEvent.getHandlerList();
             case 19 -> BrewingStartEvent.getHandlerList();
+            case 20 -> SmithItemEvent.getHandlerList();
+            case 21 -> PrepareResultEvent.getHandlerList();
+            case 22 -> ItemCraftedEvent.getHandlerList();
             default -> null;
         };
         return handlers != null && handlers.getRegisteredListeners().length != 0;
     }
 
     static boolean needsPlayer(int sub) {
-        return sub <= 10 || sub == 14;
+        return sub <= 10 || sub == 14 || sub >= 20;
     }
 
     static boolean listeningSupplemental(int sub) {
@@ -162,21 +165,7 @@ final class InventoryExtraEvents {
                 default -> InventoryCloseEvent.Reason.UNKNOWN;
             });
             case 2 -> drag(view, aux1, aux2 != 0);
-            case 3, 4 -> craft(player, view, sub, aux1, aux2, meta);
-            case 5 -> {
-                var anvil = view instanceof AnvilView current ? current : new AnvilMenuView(player, block);
-                yield new PrepareAnvilEvent(anvil, anvil.getTopInventory().getResult());
-            }
-            case 6 -> {
-                var smithing = view.getTopInventory() instanceof SmithingInventory current ? current
-                    : new CraftInventorySmithing(block.getLocation(), new SimpleContainer(3), new ResultContainer());
-                yield new PrepareSmithingEvent(withTop(player, view, smithing), smithing.getResult());
-            }
-            case 7 -> {
-                var grindstone = view.getTopInventory() instanceof GrindstoneInventory current ? current
-                    : new CraftInventoryGrindstone(new SimpleContainer(2), new ResultContainer());
-                yield new PrepareGrindstoneEvent(withTop(player, view, grindstone), grindstone.getItem(2));
-            }
+            case 3 -> craft(player, view, aux1, aux2, meta);
             case 8 -> new TradeSelectEvent(view instanceof MerchantView current ? current : new TradeMenuView(player), aux1);
             case 9, 10 -> enchant(player, view, block, sub, aux1, aux2, meta);
             case 17 -> cook(block, aux2, meta);
@@ -195,18 +184,18 @@ final class InventoryExtraEvents {
         return new InventoryDragEvent(view, cursor, cursor == null ? ItemStack.empty() : cursor, right, slots);
     }
 
-    private static Event craft(Player player, InventoryView view, int sub, int aux1, int aux2, String meta) {
+    private static Event craft(Player player, InventoryView view, int aux1, int aux2, String meta) {
         var requested = recipe(meta);
-        var inventory = view.getTopInventory() instanceof CraftingInventory current ? current : crafting(view, requested);
+        var inventory = view.getTopInventory() instanceof CraftingInventory current ? current
+            : crafting(view, requested, view.getType() == InventoryType.WORKBENCH ? 3 : 2);
         view = withTop(player, view, inventory);
-        if (sub == 4) return new PrepareItemCraftEvent(inventory, view, aux1 != 0);
         var recipe = requested == null ? inventory.getRecipe() : requested;
         return new CraftItemEvent(recipe, view, InventoryType.SlotType.RESULT, 0,
             enumValue(ClickType.values(), aux1, ClickType.UNKNOWN),
             enumValue(InventoryAction.values(), aux2, InventoryAction.UNKNOWN));
     }
 
-    private static CraftingInventory crafting(InventoryView view, Recipe recipe) {
+    private static CraftingInventory crafting(InventoryView view, Recipe recipe, int grid) {
         var menu = new AbstractContainerMenu(null, -1) {
             @Override public InventoryView getBukkitView() { return view; }
             @Override public boolean stillValid(net.minecraft.world.entity.player.Player player) { return true; }
@@ -214,7 +203,6 @@ final class InventoryExtraEvents {
                 return net.minecraft.world.item.ItemStack.EMPTY;
             }
         };
-        int grid = view.getType() == InventoryType.WORKBENCH ? 3 : 2;
         var inventory = new CraftInventoryCrafting(new TransientCraftingContainer(menu, grid, grid), new ResultContainer()) {
             @Override public Recipe getRecipe() { return recipe; }
         };
@@ -249,6 +237,51 @@ final class InventoryExtraEvents {
         return event;
     }
 
+    // The player's published menu still contains the pre-click inputs. Build
+    // a detached view so listeners can inspect the proposed grid atomically.
+    private static Event workstation(Player player, Block block, int sub, int click, int action,
+            String meta, int cost, ItemStack[] inputs, ItemStack result) {
+        if (sub == 22) return new ItemCraftedEvent(player, result);
+        var view = player.getOpenInventory();
+        if (sub == 4) {
+            var top = crafting(view, recipe(meta), inputs.length == 9 ? 3 : 2);
+            top.setMatrix(inputs);
+            top.setResult(result);
+            return new PrepareItemCraftEvent(top, withTop(player, view, top), click != 0);
+        }
+        if (sub == 5) {
+            var anvil = new AnvilMenuView(player, block);
+            anvil.setRepairCost(cost);
+            anvil.rename = meta.isEmpty() ? null : meta;
+            fill(anvil.getTopInventory(), inputs, result);
+            return new PrepareAnvilEvent(anvil, result);
+        }
+        if (sub == 6 || sub == 20) {
+            var top = new CraftInventorySmithing(block.getLocation(), new SimpleContainer(3), new ResultContainer());
+            fill(top, inputs, result);
+            var smithing = withTop(player, view, top);
+            if (sub == 6) return new PrepareSmithingEvent(smithing, result);
+            return new SmithItemEvent(smithing, InventoryType.SlotType.RESULT, 3,
+                enumValue(ClickType.values(), click, ClickType.UNKNOWN),
+                enumValue(InventoryAction.values(), action, InventoryAction.UNKNOWN));
+        }
+        if (sub == 7) {
+            var top = new CraftInventoryGrindstone(new SimpleContainer(2), new ResultContainer());
+            fill(top, inputs, result);
+            return new PrepareGrindstoneEvent(withTop(player, view, top), result);
+        }
+        var top = new CraftInventory(new SimpleContainer(inputs.length + 1)) {
+            @Override public InventoryType getType() { return view.getType(); }
+        };
+        fill(top, inputs, result);
+        return new PrepareResultEvent(withTop(player, view, top), result);
+    }
+
+    private static void fill(Inventory inventory, ItemStack[] inputs, ItemStack result) {
+        for (int i = 0; i < inputs.length; i++) inventory.setItem(i, inputs[i]);
+        inventory.setItem(inputs.length, result);
+    }
+
     // Machines send the actual source and assembled stacks. Reading block state
     // here would expose the previous tick and could reenter the owner transaction.
     static byte[] machine(PluginManager manager, World world, Player player, byte[] data) {
@@ -259,20 +292,24 @@ final class InventoryExtraEvents {
             input.skipBytes(1);
             var block = world.getBlockAt(input.readInt(), input.readInt(), input.readInt());
             int amount = input.readInt();
-            input.skipBytes(4);
+            int action = input.readInt();
             var meta = input.readCharSequence(input.readInt(), StandardCharsets.UTF_8).toString();
             int value = input.readInt(), total = input.readInt(), flags = input.readUnsignedByte();
-            var source = new ItemStack[sub == 15 ? 5 : 1];
+            boolean station = sub >= 4 && sub <= 7 || sub >= 20;
+            if (station && (total < 0 || total > 9)) throw new IllegalArgumentException("Invalid grid size");
+            var source = new ItemStack[station ? total : sub == 15 ? 5 : 1];
             for (int i = 0; i < source.length; i++) {
                 source[i] = CraftItemStack.asBukkitCopy(net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input));
             }
-            int count = sub == 15 ? 3 : sub == 12 ? 1 : 0;
+            int count = station ? 1 : sub == 15 ? 3 : sub == 12 ? 1 : 0;
             var results = new ArrayList<ItemStack>(count);
             for (int i = 0; i < count; i++) {
                 results.add(CraftItemStack.asBukkitCopy(net.minecraft.world.item.ItemStack.OPTIONAL_STREAM_CODEC.decode(input)));
             }
             if (input.isReadable()) throw new IllegalArgumentException("Trailing machine data");
             Event event = switch (sub) {
+                case 4, 5, 6, 7, 20, 21, 22 -> workstation(player, block, sub, amount, action, meta, value,
+                    source, results.getFirst().isEmpty() ? null : results.getFirst());
                 case 11 -> {
                     var burn = new FurnaceBurnEvent(block, source[0], value);
                     burn.setBurning((flags & 2) != 0);
@@ -307,6 +344,13 @@ final class InventoryExtraEvents {
             manager.callEvent(event);
             if (event instanceof org.bukkit.event.Cancellable cancellable && cancellable.isCancelled()) return new byte[]{0};
             switch (event) {
+                case PrepareItemCraftEvent craft -> results.set(0, craft.getInventory().getResult());
+                case PrepareResultEvent prepare -> {
+                    results.set(0, prepare.getResult());
+                    if (prepare.getView() instanceof AnvilView anvil) value = anvil.getRepairCost();
+                }
+                case SmithItemEvent smith -> results.set(0, smith.getCurrentItem());
+                case ItemCraftedEvent crafted -> { return new byte[]{1}; }
                 case FurnaceBurnEvent burn -> {
                     value = burn.getBurnTime();
                     flags = (burn.willConsumeFuel() ? 1 : 0) | (burn.isBurning() ? 2 : 0);
@@ -337,6 +381,7 @@ final class InventoryExtraEvents {
     }
 
     private static Recipe recipe(String meta) {
+        if (meta.isEmpty()) return null;
         var key = NamespacedKey.fromString(meta);
         return key == null ? null : Bukkit.getRecipe(key);
     }
@@ -348,6 +393,7 @@ final class InventoryExtraEvents {
     private static final class AnvilMenuView extends PluginMenus.View implements AnvilView {
         private int repairCost, materialCost, maximumCost = 40;
         private boolean bypass;
+        private String rename;
 
         AnvilMenuView(Player player, Block block) {
             super(0, player, new CraftInventoryAnvil(block.getLocation(), new SimpleContainer(2), new ResultContainer()),
@@ -355,7 +401,7 @@ final class InventoryExtraEvents {
         }
 
         @Override public AnvilInventory getTopInventory() { return (AnvilInventory) super.getTopInventory(); }
-        @Override public String getRenameText() { return null; }
+        @Override public String getRenameText() { return rename; }
         @Override public int getRepairItemCountCost() { return materialCost; }
         @Override public int getRepairCost() { return repairCost; }
         @Override public int getMaximumRepairCost() { return maximumCost; }

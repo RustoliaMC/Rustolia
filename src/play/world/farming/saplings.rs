@@ -261,6 +261,60 @@ impl LeafWorld for Capture<'_, '_> {
     }
 }
 
+impl WorldAccess {
+    pub(crate) fn plugin_generate_tree(
+        &self,
+        pos: Pos,
+        feature: &str,
+    ) -> Result<bool, PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        const FEATURES: &[&str] = &[
+            "minecraft:oak", "minecraft:fancy_oak", "minecraft:birch", "minecraft:spruce",
+            "minecraft:jungle_tree_no_vine", "minecraft:acacia", "minecraft:cherry",
+            "minecraft:red_poplar", "minecraft:orange_poplar", "minecraft:yellow_poplar",
+            "minecraft:mega_spruce", "minecraft:mega_pine", "minecraft:mega_jungle_tree",
+            "minecraft:dark_oak", "minecraft:pale_oak_bonemeal",
+        ];
+        let Some(feature) = FEATURES.iter().copied().find(|&name| name == feature) else {
+            return Ok(false);
+        };
+        let pose = crate::auxiliary::EntityPose { pos: pos.map(f64::from), ..Default::default() };
+        let store = self.plugin_spawn_store(pose)?;
+        let mobs = self.mobs.upgrade().ok_or(Unavailable)?;
+        let ground = self.ground.upgrade().ok_or(Unavailable)?;
+        let sim = mobs.get().ok_or(Unavailable)?;
+        let ground = ground.get().ok_or(Unavailable)?;
+        let mut patch = {
+            let chunks = store.try_lock().map_err(|_| Unavailable)?;
+            Self::validate_plugin_spawn_column(&chunks, cell(pos))?;
+            Patch::new(sim, &chunks, ground)
+        };
+        // Growth events may re-enter block editing. Never publish a stale
+        // capture or write a neighboring column owned by another region.
+        let before = patch.terrain.clone();
+        if !precipitation::with_level_random(|rng| place(&mut patch, pos, pos, feature, rng))
+            .map_err(|_| Unavailable)?
+        {
+            return Ok(false);
+        }
+        let mut chunks = store.try_lock().map_err(|_| Unavailable)?;
+        let batch = patch.finish(&chunks).map_err(|_| Unavailable)?;
+        for key in batch.updated.keys() {
+            Self::validate_plugin_spawn_column(&chunks, *key)?;
+            if !self.live.owns(*key)
+                || !before.get(key).is_some_and(|old| Arc::ptr_eq(old, &chunks[key].chunk.read().unwrap()))
+            {
+                return Ok(false);
+            }
+        }
+        let flow = self.liquid.upgrade();
+        let circuit = self.circuit.upgrade();
+        batch.publish(sim, &mut chunks, ground, flow.as_ref().and_then(|v| v.get()),
+            circuit.as_ref().and_then(|v| v.get())).map_err(|_| Unavailable)?;
+        Ok(true)
+    }
+}
+
 fn place(
     patch: &mut Patch<'_>,
     pos: Pos,

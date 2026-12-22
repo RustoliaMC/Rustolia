@@ -33,6 +33,12 @@ fn native_token() -> i32 {
     .unwrap()
 }
 
+impl PlayerEntities {
+    pub(crate) fn reserve_menu_token() -> i32 {
+        native_token()
+    }
+}
+
 struct SharedMenu {
     barrel: Option<world::BarrelViewer>,
     timers: Option<[i32; 4]>,
@@ -43,6 +49,8 @@ struct SharedMenu {
 pub(super) struct Containers {
     pub(super) active: Menu,
     token: i32,
+    requested_token: Option<(i32, bool)>,
+    virtual_station: bool,
     kind: &'static str,
     event_title: Option<String>,
     title_override: Option<Vec<u8>>,
@@ -71,6 +79,10 @@ pub(super) struct Containers {
 }
 
 impl Containers {
+    fn forced_open(&self) -> bool {
+        self.requested_token.is_some_and(|(_, force)| force)
+    }
+
     // TickThrottler(20, 1480) decays one point per server tick.
     pub(super) fn allow_creative_drop(&mut self, tick: i64) -> bool {
         if self.creative_drop_until.saturating_sub(tick) >= 1480 {
@@ -122,6 +134,7 @@ impl Containers {
         };
         self.title_override = None;
         self.token = native_token();
+        self.virtual_station = false;
         self.kind = "CRAFTING";
     }
 
@@ -196,6 +209,8 @@ impl Default for Containers {
         Self {
             active: Menu::inventory(),
             token: native_token(),
+            requested_token: None,
+            virtual_station: false,
             kind: "CRAFTING",
             event_title: None,
             title_override: None,
@@ -290,6 +305,84 @@ impl Session<'_> {
                 .as_ref()
                 .is_none_or(|item| menu::metadata(self.registry, item).is_ok())
         }))
+    }
+
+    fn workstation_event(
+        &self,
+        action: ContainerAction,
+        pos: [i32; 3],
+        aux: [i32; 2],
+        metadata: String,
+        inputs: &[Option<Item>],
+        result: Option<Item>,
+        cost: i32,
+    ) -> io::Result<Option<(Option<Item>, i32)>> {
+        let Some(handler) = self.world.container_events.clone() else {
+            return Ok(Some((result, cost)));
+        };
+        let player = self.slot.id;
+        let world = self.world.dimension();
+        let mut machine = crate::furnace::MachineChange::new(cost, inputs);
+        machine.total = inputs.len() as i32;
+        machine.results.push(result);
+        let changes = crate::play::events::ContainerChanges {
+            machine,
+            registry: self.world.registry.clone(),
+            title: None,
+        };
+        let reply = self.slot.on_owner(&self.world.live, move || {
+            ContainerEvent {
+                action, player: Some(player), world, pos,
+                aux1: aux[0], aux2: aux[1], metadata: &metadata,
+            }.dispatch(&handler, changes)
+        })?;
+        Ok(reply.and_then(|mut reply| {
+            let result = reply.machine.results.pop()?;
+            if let Some(item) = &result {
+                menu::metadata(self.registry, item).ok()?;
+            }
+            Some((result, reply.machine.value))
+        }))
+    }
+
+    fn craft_preparer(
+        &self,
+        pos: [i32; 3],
+    ) -> impl Fn(&[Option<Item>], Option<String>, Option<&Item>) -> io::Result<Option<Item>> + '_ {
+        move |grid, recipe, result| {
+            let repair = recipe.as_deref() == Some("minecraft:repair_item");
+            Ok(self.workstation_event(
+                ContainerAction::PrepareCraft, pos, [i32::from(repair), 0],
+                recipe.unwrap_or_default(), grid, result.cloned(), 0,
+            )?.and_then(|(item, _)| item))
+        }
+    }
+
+    fn prepare_station(&self, menu: &mut Menu, pos: [i32; 3]) -> io::Result<()> {
+        if self.world.container_events.is_none() {
+            return Ok(());
+        }
+        let action = if menu.is_anvil() {
+            ContainerAction::PrepareAnvil
+        } else if menu.is_grindstone() {
+            ContainerAction::PrepareGrindstone
+        } else if menu.is_smithing() {
+            ContainerAction::PrepareSmithing
+        } else if menu.is_stonecutter() || menu.is_loom() || menu.is_cartography() {
+            ContainerAction::PrepareResult
+        } else {
+            return Ok(());
+        };
+        let (result, inputs) = menu.container().split_last().expect("station slots");
+        let slot = inputs.len();
+        let cost = menu.anvil_cost().unwrap_or_default();
+        let name = if menu.is_anvil() { menu.anvil_use().name } else { None };
+        let (edited, cost) = self.workstation_event(
+            action, pos, [slot as i32, 0], name.unwrap_or_default(), inputs, result.clone(), cost,
+        )?.unwrap_or((None, cost));
+        menu.prepare_output(slot, edited);
+        menu.prepare_anvil_cost(cost);
+        Ok(())
     }
 
     fn furnace_experience(
@@ -560,7 +653,7 @@ impl Player {
             self.close_screen_for(session, CloseReason::Replaced)?;
         }
         let id = menu.id();
-        let token = native_token();
+        let token = self.menus.requested_token.take().map_or_else(native_token, |(token, _)| token);
         if session.player_details {
             let mut opening = roster::MenuSnapshot::default();
             opening.update(token, menu, kind, title, &self.inventory);
@@ -807,12 +900,108 @@ impl Player {
         Ok(())
     }
 
+    pub(in crate::play::game) fn edit_station_input(
+        &mut self,
+        session: &mut Session<'_>,
+        token: i32,
+        slot: usize,
+        item: Option<Item>,
+    ) -> io::Result<()> {
+        // Window IDs wrap. Only apply the edit to the original opening.
+        if token != self.menus.token {
+            return Ok(());
+        }
+        let mut menu = self.menus.active.clone();
+        let creative = self.abilities.mode == GameMode::Creative;
+        if !menu.replace_station_input(slot, item, creative, session.registry)? {
+            return Ok(());
+        }
+        if let Some(pos) = self.menus.station {
+            if menu.is_workbench() {
+                let Some(book) = session.world.recipes.as_deref() else { return Ok(()) };
+                menu.preview(book, session.registry)?;
+                menu.prepare_grid(book, Some(&session.craft_preparer(pos)))?;
+            } else {
+                session.prepare_station(&mut menu, pos)?;
+            }
+        }
+        let data = if menu.is_anvil() {
+            Some(menu.anvil_cost_packet()?)
+        } else if menu.is_smithing() {
+            Some(menu.smithing_error_packet()?)
+        } else if menu.is_stonecutter() {
+            Some(menu.stonecutter_data_packet()?)
+        } else if menu.is_loom() {
+            Some(menu.loom_data_packet()?)
+        } else {
+            None
+        };
+        self.menus.active = menu;
+        self.sync_contents(session)?;
+        if let Some(data) = data {
+            session.conn.send(menu::SET_DATA, &data)?;
+        }
+        self.update_offers(session, None)
+    }
+
+    pub(in crate::play::game) fn open_requested_menu(
+        &mut self,
+        session: &mut Session<'_>,
+        token: i32,
+        station: Option<([i32; 3], &'static str)>,
+        merchant: Option<(i32, [u8; 16])>,
+        force: bool,
+    ) -> io::Result<()> {
+        self.menus.requested_token = Some((token, force));
+        let result = self.open_requested_screen(session, station, merchant, force);
+        self.menus.requested_token = None;
+        if self.menus.token == token {
+            self.menus.virtual_station = force && station.is_some();
+        }
+        result
+    }
+
+    fn open_requested_screen(
+        &mut self,
+        session: &mut Session<'_>,
+        station: Option<([i32; 3], &'static str)>,
+        merchant: Option<(i32, [u8; 16])>,
+        force: bool,
+    ) -> io::Result<()> {
+        if let Some((entity, uuid)) = merchant {
+            let Some((level, baby)) = session.world.mob_snapshot(session.view.center)
+                .iter().flat_map(|group| group.iter())
+                .find(|mob| mob.id == entity && mob.uuid == uuid)
+                .map(|mob| (mob.villager.level, mob.baby()))
+            else {
+                return Ok(());
+            };
+            if force && self.menus.active.id() != 0 {
+                self.close_screen_for(session, CloseReason::Replaced)?;
+            }
+            return self.open_merchant(session, entity, level, baby, false);
+        }
+        let Some((pos, name)) = station else { return Ok(()) };
+        if !force && !session.view.block(pos).is_some_and(|block| {
+            *block.name() == name
+                || name == "minecraft:anvil" && crate::anvil::is_anvil(&block.name().to_string_lossy())
+        }) {
+            return Ok(());
+        }
+        match name {
+            "minecraft:crafting_table" => self.open_workbench(session, pos)?,
+            "minecraft:enchanting_table" => self.open_enchanting(session, pos)?,
+            _ => self.open_combiner(session, pos, name)?,
+        };
+        Ok(())
+    }
+
     pub(super) fn open_workbench(
         &mut self,
         session: &mut Session<'_>,
         pos: [i32; 3],
     ) -> io::Result<bool> {
-        if !self.in_reach(pos)
+        if (!self.in_reach(pos) && !self.menus.forced_open())
             || self.abilities.mode == GameMode::Spectator
             || session.world.recipes.is_none()
         {
@@ -853,7 +1042,7 @@ impl Player {
                     | "minecraft:smithing_table"
                     | "minecraft:stonecutter"
             ))
-            || !self.in_reach(pos)
+            || (!self.in_reach(pos) && !self.menus.forced_open())
             || self.abilities.mode == GameMode::Spectator
         {
             return Ok(false);
@@ -969,6 +1158,7 @@ impl Player {
                 session.registry,
             )?
         {
+            session.prepare_station(&mut self.menus.active, self.menus.station.unwrap_or_default())?;
             session
                 .conn
                 .send(menu::SET_DATA, &self.menus.active.anvil_cost_packet()?)?;
@@ -986,28 +1176,33 @@ impl Player {
         let Some(tables) = &session.world.enchanting else {
             return Ok(false);
         };
-        if !session.world.supports_chests()
-            || !self.in_reach(pos)
-            || self.abilities.mode == GameMode::Spectator
-        {
+        if self.abilities.mode == GameMode::Spectator {
             return Ok(false);
         }
-        let Some(snapshot) = session.view.chunk(ChunkPos::new(x >> 4, z >> 4)) else {
-            return Ok(false);
+        let label = if self.menus.forced_open() {
+            None
+        } else {
+            if !session.world.supports_chests() || !self.in_reach(pos) {
+                return Ok(false);
+            }
+            let Some(snapshot) = session.view.chunk(ChunkPos::new(x >> 4, z >> 4)) else {
+                return Ok(false);
+            };
+            let Ok(fields) = snapshot.enchanting_table(x, y, z) else {
+                return Ok(false);
+            };
+            let Ok(label) = snapshot.machine_name(pos) else {
+                return Ok(false);
+            };
+            if (session.world.copied() && !session.world.in_place_java() && label.is_some())
+                || fields.get("components").is_some_and(
+                    |tag| !matches!(tag, crate::nbt::Tag::Compound(values) if values.is_empty()),
+                )
+            {
+                return Ok(false);
+            }
+            label
         };
-        let Ok(fields) = snapshot.enchanting_table(x, y, z) else {
-            return Ok(false);
-        };
-        let Ok(label) = snapshot.machine_name(pos) else {
-            return Ok(false);
-        };
-        if (session.world.copied() && !session.world.in_place_java() && label.is_some())
-            || fields.get("components").is_some_and(
-                |tag| !matches!(tag, crate::nbt::Tag::Compound(values) if values.is_empty()),
-            )
-        {
-            return Ok(false);
-        }
         let id = self.menus.next_id;
         let menu = Menu::enchanting(
             id,
@@ -1102,6 +1297,7 @@ impl Player {
             let old_selection = self.menus.active.loom_selection();
             let old_result = self.menus.active.container()[3].clone();
             self.menus.active.select_loom(button)?;
+            session.prepare_station(&mut self.menus.active, self.menus.station.unwrap_or_default())?;
             if self.menus.active.container()[3] != old_result {
                 let packet = self
                     .menus
@@ -1118,6 +1314,7 @@ impl Player {
         }
         if self.menus.active.is_stonecutter() {
             if self.menus.active.select_stonecutter(button) {
+                session.prepare_station(&mut self.menus.active, self.menus.station.unwrap_or_default())?;
                 session.conn.send(
                     menu::SET_DATA,
                     &self.menus.active.stonecutter_data_packet()?,
@@ -1645,6 +1842,9 @@ impl Player {
             && let Some(book) = &tables.crafting
         {
             menu.preview(book, tables.registry.as_deref().unwrap_or(session.registry))?;
+            if session.world.container_events.is_some() {
+                menu.prepare_grid(book, Some(&session.craft_preparer(self.menus.station.unwrap_or_default())))?;
+            }
             let packet = menu.slot_sync(0, &self.inventory, session.registry)?;
             session.conn.send(menu::SET_SLOT, &packet)?;
         }
@@ -1665,6 +1865,10 @@ impl Player {
                 session.registry,
             )?
         {
+            drop(state);
+            if session.world.container_events.is_some() {
+                menu.prepare_grid(book, Some(&session.craft_preparer(self.menus.station.unwrap_or_default())))?;
+            }
             let packet = menu.slot_sync(0, &self.inventory, session.registry)?;
             session.conn.send(menu::SET_SLOT, &packet)?;
         }
@@ -1727,7 +1931,7 @@ impl Player {
                     active.is_anvil() && crate::anvil::is_anvil(&state.name().to_string_lossy())
                 }
             });
-            if self.waiting || !self.within_range(pos, 4.) || !valid {
+            if self.waiting || (!self.menus.virtual_station && (!self.within_range(pos, 4.) || !valid)) {
                 return self.close_screen(session, true);
             }
         }
@@ -1936,12 +2140,18 @@ impl Player {
                 active.place_cooking_recipe(&mut inventory, recipe, make_all, session.registry)?;
             (Vec::new(), ghost)
         } else {
-            active.place_recipe(
+            let prepare = session.craft_preparer(self.menus.station.unwrap_or_default());
+            active.place_prepared_recipe(
                 &mut inventory,
                 recipe,
                 make_all,
                 book.expect("crafting display"),
                 session.registry,
+                if session.world.container_events.is_some() {
+                    Some(&prepare)
+                } else {
+                    None
+                },
             )?
         };
         let mut timers = None;
@@ -2083,15 +2293,40 @@ impl Player {
             active.set_bookshelves(shelves);
         }
         let mut xp = self.experience;
+        let pos = self.menus.station.unwrap_or_else(|| self.pose.pos.map(|v| v.floor() as i32));
+        let smith_click = active.is_smithing()
+            && click.slot == 3
+            && click.input != menu::ContainerInput::QuickCraft
+            && active.container()[3].is_some()
+            && session.world.container_events.is_some();
+        if smith_click {
+            let Some((edited, _)) = session.workstation_event(
+                ContainerAction::Smith, pos, craft_click_codes(&click, creative), String::new(),
+                &active.container()[..3], active.container()[3].clone(), 0,
+            )? else {
+                self.menus.active.reset_drag();
+                return self.resync_click(session, &click);
+            };
+            if active.container()[3] != edited {
+                active.edit_smith_result(edited);
+            }
+        }
         let mut changes = if active.is_anvil() {
             active.click_anvil(&mut inventory, &click, creative, session.registry, &mut xp)?
         } else {
-            active.click_with_recipes(
+            let prepare = session.craft_preparer(pos);
+            active.click_internal(
                 &mut inventory,
                 &click,
                 creative,
                 session.registry,
                 session.world.recipes.as_deref(),
+                None,
+                if session.world.container_events.is_some() {
+                    Some(&prepare)
+                } else {
+                    None
+                },
             )?
         };
         if changes.ignored {
@@ -2134,6 +2369,23 @@ impl Player {
             };
             active.set_plugin_cursor(cursor);
             changes.resync = true;
+        }
+
+        if smith_click {
+            // SmithItemEvent can clear or change the clicked stack even when
+            // the cursor cannot accept it. Correct the client's prediction.
+            changes.resync = true;
+        }
+        if session.world.container_events.is_some()
+            && let Some(pos) = self.menus.station
+            && active.container() != self.menus.active.container()
+            && (!smith_click || active.container()[..3] != self.menus.active.container()[..3])
+        {
+            let before = active.container().last().cloned();
+            session.prepare_station(&mut active, pos)?;
+            if active.container().last() != before.as_ref() {
+                changes.resync = true;
+            }
         }
 
         if let Some(pos) = enchanting
@@ -2245,22 +2497,30 @@ impl Player {
                 )?;
             }
         }
-        if let Some(award) = changes.grindstone_taken
-            && !session.world.grindstone_award(
+        if let Some(award) = changes.grindstone_taken {
+            if self.menus.virtual_station {
+                let amount = award.sample(&mut self.random);
+                if amount > 0 {
+                    session.world.award_experience(
+                        &session.view, self.pose.pos, vec![amount],
+                        crate::experience::OrbOrigin::Grindstone(session.slot.profile_id),
+                    )?;
+                }
+            } else if !session.world.grindstone_award(
                 &session.view,
                 session.slot,
                 self.menus.station.expect("active grindstone"),
                 award,
-            )?
-        {
-            return self.close_screen(session, true);
+            )? {
+                return self.close_screen(session, true);
+            }
         }
         if changes.anvil_taken {
             use crate::random::RandomSource;
             let pos = self.menus.station.expect("active anvil");
             let mut random = self.random.clone();
             let damage = !creative && random.next_float() < 0.12;
-            if !session.world.wear_anvil(
+            if !self.menus.virtual_station && !session.world.wear_anvil(
                 &session.view,
                 session.slot,
                 pos,
@@ -2402,6 +2662,11 @@ impl Player {
             };
             self.update_timers(session, timers)?;
         }
+        for item in changes.paid_crafts {
+            session.workstation_event(
+                ContainerAction::ItemCrafted, pos, [0; 2], String::new(), &[], Some(item), 0,
+            )?;
+        }
         for (key, count) in &changes.crafted_items {
             self.stats
                 .increment(session, statistics::CRAFTED, key, *count);
@@ -2520,7 +2785,9 @@ fn with_menu_fixture(
     test: impl FnOnce(&mut Player, &mut Session<'_>) -> io::Result<()>,
 ) -> io::Result<()> {
     let root = tempfile::tempdir()?;
-    let registry = Arc::new(RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?);
+    let registry = Arc::new(RegistrySnapshot::load(crate::assets_path::resolve(
+        crate::registry::VANILLA_SNAPSHOT,
+    ))?);
     let (mut world, executor) = World::configured(root.path(), settings)?;
     world.registry = Some(registry.clone());
     world.install_ground(
@@ -2554,6 +2821,50 @@ fn with_menu_fixture(
     test(&mut player, &mut session)?;
     executor.shutdown().unwrap();
     Ok(())
+}
+
+#[test]
+fn workstation_proposals_carry_inputs_edits_and_smith_veto() -> io::Result<()> {
+    use ContainerAction::*;
+    let settings = PlaySettings {
+        container_events: Some(Arc::new(|event| {
+            assert!(event.player.is_some());
+            event.edit_changes(|change| {
+                let machine = &mut change.machine;
+                assert_eq!(machine.inputs.len(), machine.total as usize);
+                assert_eq!(machine.results.len(), 1);
+                match event.action {
+                    PrepareCraft | PrepareAnvil | PrepareSmithing | PrepareGrindstone | PrepareResult => {
+                        machine.results[0].clone_from(&machine.inputs[0]);
+                        machine.value = 2;
+                    }
+                    Smith => return false,
+                    ItemCrafted => assert!(machine.inputs.is_empty()),
+                    _ => panic!("unexpected workstation event"),
+                }
+                true
+            })
+        })),
+        ..Default::default()
+    };
+    with_menu_session(&settings, |_, session| {
+        let output = Some(Item::new("diamond", 1)?);
+        let send = |action, inputs: &[Option<Item>]| {
+            session.workstation_event(action, [0; 3], [0; 2], String::new(), inputs, output.clone(), 4)
+        };
+        for (action, count) in [
+            (PrepareCraft, 4), (PrepareCraft, 9), (PrepareAnvil, 2), (PrepareSmithing, 3),
+            (PrepareGrindstone, 2), (PrepareResult, 1),
+        ] {
+            let mut inputs = vec![None; count];
+            assert_eq!(send(action, &inputs)?, Some((None, 2)));
+            inputs[0] = Some(Item::new("stone", 1)?);
+            assert_eq!(send(action, &inputs)?, Some((inputs[0].clone(), 2)));
+        }
+        assert!(send(Smith, &[None, None, None])?.is_none());
+        assert_eq!(send(ItemCrafted, &[])?, Some((output.clone(), 4)));
+        Ok(())
+    })
 }
 
 #[test]

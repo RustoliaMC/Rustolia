@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! In-process plugin lifecycle and live host bridge.
 use super::{AsyncPool, LiveServer, live_imports, uuid, uuid_bytes};
+use crate::rust_plugins::{
+    Backend, LiveWorld, menus::MenuRegistry,
+    abi::{inventory::Host as InventoryHost, player::Host as PlayerHost, world::Host as WorldHost},
+};
 use crate::{
     level::BuiltinDimension,
     play::{GameRuleAccess, LocalServer, PlaySettings, PlayerEntities, WorldAccess},
@@ -51,7 +55,9 @@ pub(in crate::rust_plugins) struct NativeRuntime {
     pub(in crate::rust_plugins) login_hook: AtomicBool,
     services: Arc<ServicesManager>,
     tasks: Tasks,
-    pub(in crate::rust_plugins) hud: hud::HudState,
+    pub(in crate::rust_plugins) hud: Arc<hud::HudState>,
+    live: Arc<LiveServer>,
+    menus: Arc<MenuRegistry>,
     primary: Arc<TickWorld>,
     pub(in crate::rust_plugins) players: PlayerEntities,
     registry: Arc<crate::registry::RegistrySnapshot>,
@@ -263,7 +269,7 @@ impl NativeRuntime {
         settings: NativeSettings,
     ) -> Arc<Self> {
         let primary = server.world_access().scheduler();
-        let worlds = server
+        let worlds: BTreeMap<_, _> = server
             .dimensions()
             .iter()
             .filter_map(|&dimension| {
@@ -275,7 +281,25 @@ impl NativeRuntime {
                 Some((LiveServer::world_id(&access), NativeWorld { access, rules }))
             })
             .collect();
-        Arc::new(Self {
+        let live = Arc::new(LiveServer {
+            players: server.player_entities(),
+            snapshots: Arc::new(server.plugin_player_snapshots()),
+            operators: operators.clone(),
+            registry: registry.as_ref().clone(),
+            manager: OnceLock::new(),
+            worlds: worlds.values().map(|world| {
+                let access = world.access.clone();
+                LiveWorld {
+                    name: access.dimension().id().into(),
+                    access: access.clone(),
+                    rules: world.rules.clone(),
+                    border: Box::new(move |_| Some(access.world_border()?.0)),
+                }
+            }).collect(),
+        });
+        let runtime = Arc::new(Self {
+            live,
+            menus: Arc::default(),
             worlds,
             settings: Mutex::new(settings),
             login_hook: AtomicBool::new(false),
@@ -294,7 +318,15 @@ impl NativeRuntime {
             logins: Mutex::default(),
             commands: server.console_command_runner(),
             operators,
-        })
+        });
+        let weak = Arc::downgrade(&runtime);
+        runtime.menus.set_dispatcher(Arc::new(move |_, data| {
+            use api::events::Cancellable;
+            weak.upgrade().is_none_or(|runtime| {
+                runtime.event(super::abi::events::Event { data, cancelled: false }.into()).cancelled()
+            })
+        }));
+        runtime
     }
 
     fn world(&self, id: Uuid) -> Result<&NativeWorld> {
@@ -705,6 +737,18 @@ struct NativeBridge {
     next_task: AtomicU64,
 }
 
+fn arrow_motion(direction: Vector3, speed: f32, spread: f32, mut sample: impl FnMut(f64) -> f64) -> Result<[f64; 3]> {
+    let length = direction.x.hypot(direction.y).hypot(direction.z);
+    if !length.is_finite() || length == 0. || !speed.is_finite() || speed < 0.
+        || !spread.is_finite() || spread < 0.
+    {
+        return Err("invalid arrow launch".into());
+    }
+    Ok([direction.x, direction.y, direction.z].map(|axis| {
+        (axis / length + sample(0.0172275 * f64::from(spread))) * f64::from(speed)
+    }))
+}
+
 fn debug_error(error: impl std::fmt::Debug) -> String {
     format!("{error:?}")
 }
@@ -758,6 +802,26 @@ fn cancel_live(handle: &LiveTask) -> bool {
 }
 
 impl NativeBridge {
+    // Share the component host's live services and validators. Keep each
+    // call independent so a menu listener can re-enter without a store lock.
+    fn backend(&self) -> Backend {
+        Backend {
+            name: self.meta.name.clone(),
+            live: self.runtime.live.clone(),
+            hud: self.runtime.hud.clone(),
+            menus: self.runtime.menus.clone(),
+            pool: self.runtime.pool.clone(),
+            enabled: self.active.clone(),
+            terrain_event: super::gameplay::in_native_terrain_event(),
+            metadata: Arc::default(),
+            registrations: Arc::default(),
+            store: Arc::default(),
+            tasks: BTreeMap::new(),
+            next_task: 0,
+            visible_player: None,
+        }
+    }
+
     fn world(&self, world: Uuid) -> Result<&NativeWorld> {
         self.runtime.world(world)
     }
@@ -770,6 +834,24 @@ impl NativeBridge {
         self.runtime
             .handle_player(id)
             .ok_or_else(|| "player retired".into())
+    }
+
+    fn living_edit(&self, player: Uuid, field: i32, value: i32) -> Result {
+        self.runtime.players.plugin_edit_living(self.owned_login(player)?, field, value)
+            .map(drop).map_err(debug_error)
+    }
+
+    fn station_inventory(
+        &self,
+        handle: u64,
+    ) -> Result<(Uuid, &'static str, String, Arc<[Option<crate::player_data::Item>]>)> {
+        let login = (handle >> 32) as i32;
+        let player = self.runtime.player_id(login).ok_or("retired inventory")?;
+        self.owned_login(player)?;
+        let menu = self.runtime.players.plugin_menu_snapshot(login, false)
+            .filter(|menu| menu.token == handle as i32 && menu.token < 0)
+            .ok_or("station is not open")?;
+        Ok((player, menu.kind, menu.title, menu.top))
     }
 
     fn pdc_target(&self, target: &PdcTarget) -> Result<live_imports::PdcTarget<'_>> {
@@ -865,6 +947,434 @@ impl NativeBridge {
 include!("native_api.rs");
 
 impl HostBridge for NativeBridge {
+    fn data_folder(&self) -> Result<String> {
+        let name = &self.meta.name;
+        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', ':']) {
+            return Err("invalid plugin directory name".into());
+        }
+        let root = self.runtime.settings.lock().unwrap().root.clone().unwrap_or_default();
+        let folder = root.join("plugins").join(name);
+        std::fs::create_dir_all(&folder).map_err(debug_error)?;
+        Ok(folder.to_string_lossy().into_owned())
+    }
+
+    fn from_mini_message(&self, input: &str) -> Result<Component> {
+        super::rich_text::from_mini_message(input).map(convert::component).map_err(debug_error)
+    }
+
+    fn to_mini_message(&self, value: &Component) -> Result<String> {
+        Ok(super::rich_text::to_mini_message(&convert::spans(value.clone())))
+    }
+
+    fn from_json(&self, input: &str) -> Result<Component> {
+        super::rich_text::from_json(input).map(convert::component).map_err(debug_error)
+    }
+
+    fn to_json(&self, value: &Component) -> Result<String> {
+        Ok(super::rich_text::to_json(&convert::spans(value.clone())))
+    }
+
+    fn send_action_bar(&self, player: Uuid, message: Component) -> Result {
+        self.backend().send_action_bar(player, convert::spans(message)).map_err(debug_error)
+    }
+
+    fn send_title(&self, player: Uuid, title: Component, subtitle: Component) -> Result {
+        self.backend().send_title(player, convert::spans(title), convert::spans(subtitle))
+            .map_err(debug_error)
+    }
+
+    fn send_title_times(&self, player: Uuid, fade_in: u32, stay: u32, fade_out: u32) -> Result {
+        self.backend().send_title_times(player, fade_in, stay, fade_out).map_err(debug_error)
+    }
+
+    fn clear_title(&self, player: Uuid) -> Result {
+        self.backend().clear_title(player).map_err(debug_error)
+    }
+
+    fn kick_player(&self, player: Uuid, reason: Component) -> Result {
+        self.backend().kick(player, convert::spans(reason)).map_err(debug_error)
+    }
+
+    fn perform_command(&self, player: Uuid, command: &str) -> Result<bool> {
+        let body = command.strip_prefix('/').unwrap_or(command);
+        if !super::gameplay::valid_command(body) {
+            return Err("invalid player command".into());
+        }
+        let login = self.owned_login(player)?;
+        Ok(self.runtime.players.dispatch_command(login, body.into())
+            || self.runtime.player_command(login, &crate::play::PluginCommand::Execute(body.into())).is_some())
+    }
+
+    fn play_player_sound(&self, player: Uuid, sound: &NamespacedKey, volume: f32, pitch: f32) -> Result {
+        self.play_player_sound_in(player, sound, "master", volume, pitch)
+    }
+
+    fn play_player_sound_in(&self, player: Uuid, sound: &NamespacedKey, category: &str, volume: f32, pitch: f32) -> Result {
+        self.backend().play_sound_in(player, sound.clone().into(), category.into(), volume, pitch)
+            .map_err(debug_error)
+    }
+
+    fn stop_player_sound(&self, player: Uuid, sound: Option<&NamespacedKey>, category: Option<&str>) -> Result {
+        self.backend().stop_sound(player, sound.cloned().map(Into::into), category.map(str::to_owned))
+            .map_err(debug_error)
+    }
+
+    fn set_game_mode(&self, player: Uuid, mode: GameMode) -> Result {
+        self.backend().set_game_mode(player, mode.into()).map_err(debug_error)
+    }
+
+    fn set_health(&self, player: Uuid, health: f32) -> Result {
+        self.backend().set_health(player, health).map_err(debug_error)
+    }
+
+    fn set_food(&self, player: Uuid, food: u32, saturation: f32) -> Result {
+        self.backend().set_food(player, food, saturation).map_err(debug_error)
+    }
+
+    fn set_exp(&self, player: Uuid, level: u32, progress: f32, total: u32) -> Result {
+        self.backend().set_exp(player, level, progress, total).map_err(debug_error)
+    }
+
+    fn add_potion_effect(&self, player: Uuid, effect: &api::PotionEffect) -> Result {
+        self.backend().add_potion_effect(player, effect.clone().into()).map_err(debug_error)
+    }
+
+    fn remove_potion_effect(&self, player: Uuid, kind: &NamespacedKey) -> Result {
+        self.backend().remove_potion_effect(player, kind.clone().into()).map_err(debug_error)
+    }
+
+    fn clear_potion_effects(&self, player: Uuid) -> Result {
+        self.backend().clear_potion_effects(player).map_err(debug_error)
+    }
+
+    fn set_allow_flight(&self, player: Uuid, allow: bool) -> Result {
+        self.backend().set_allow_flight(player, allow).map_err(debug_error)
+    }
+
+    fn set_flying(&self, player: Uuid, flying: bool) -> Result {
+        self.backend().set_flying(player, flying).map_err(debug_error)
+    }
+
+    fn hide_player(&self, viewer: Uuid, target: Uuid) -> Result {
+        self.backend().hide_player(viewer, target).map_err(debug_error)
+    }
+
+    fn show_player(&self, viewer: Uuid, target: Uuid) -> Result {
+        self.backend().show_player(viewer, target).map_err(debug_error)
+    }
+
+    fn get_item_cooldown(&self, player: Uuid, item: &NamespacedKey) -> Result<u32> {
+        self.backend().get_item_cooldown(player, item.clone().into()).map_err(debug_error)
+    }
+
+    fn set_item_cooldown(&self, player: Uuid, item: &NamespacedKey, ticks: u32) -> Result {
+        self.backend().set_item_cooldown(player, item.clone().into(), ticks).map_err(debug_error)
+    }
+
+    fn set_compass_target(&self, player: Uuid, world: Uuid, pos: BlockPos) -> Result {
+        self.backend().set_compass_target(player, world, pos.into()).map_err(debug_error)
+    }
+
+    fn kill_player(&self, player: Uuid, source: &str) -> Result {
+        self.backend().kill(player, source.into()).map_err(debug_error)
+    }
+
+    fn damage_player(&self, player: Uuid, amount: f32, source: &str) -> Result {
+        self.backend().damage(player, amount, source.into()).map_err(debug_error)
+    }
+
+    fn set_listed(&self, viewer: Uuid, target: Uuid, listed: bool) -> Result {
+        self.backend().set_listed(viewer, target, listed).map_err(debug_error)
+    }
+
+    fn send_block_change(&self, player: Uuid, state: &BlockState) -> Result {
+        self.backend().send_block_change(player, state.clone().into()).map_err(debug_error)
+    }
+
+    fn send_multi_block_change(&self, player: Uuid, states: &[BlockState]) -> Result {
+        self.backend().send_multi_block_change(player, states.iter().cloned().map(Into::into).collect())
+            .map_err(debug_error)
+    }
+
+    fn inspect_inventory(&self, inventory: u64) -> Result<api::inventory::InventoryView> {
+        if inventory >> 32 != 0 && !super::menus::custom(inventory) {
+            let (player, _, title, top) = self.station_inventory(inventory)?;
+            return Ok(api::inventory::InventoryView {
+                id: inventory, title: Component::text(title), size: top.len() as u32, viewers: vec![player],
+            });
+        }
+        InventoryHost::inspect(&mut self.backend(), inventory).map(Into::into).map_err(debug_error)
+    }
+
+    fn get_slot(&self, inventory: u64, slot: u32) -> Result<Option<ItemStack>> {
+        if inventory >> 32 != 0 && !super::menus::custom(inventory) {
+            let (_, _, _, top) = self.station_inventory(inventory)?;
+            let item = top.get(slot as usize).ok_or("inventory slot out of bounds")?;
+            return Ok(item.as_ref().map(live_imports::item_snapshot).map(Into::into));
+        }
+        self.backend().get_slot(inventory, slot).map(|item| item.map(Into::into)).map_err(debug_error)
+    }
+
+    fn set_slot(&self, inventory: u64, slot: u32, stack: Option<&ItemStack>) -> Result {
+        if inventory >> 32 != 0 && !super::menus::custom(inventory) {
+            let (player, kind, _, top) = self.station_inventory(inventory)?;
+            let index = slot as usize;
+            let previous = top.get(index).ok_or("inventory slot out of bounds")?;
+            let input = match kind {
+                "WORKBENCH" => index != 0,
+                "ENCHANTING" => true,
+                "ANVIL" | "GRINDSTONE" | "SMITHING" | "LOOM" | "STONECUTTER"
+                | "CARTOGRAPHY" | "MERCHANT" => index + 1 < top.len(),
+                _ => false,
+            };
+            if !input {
+                return Err("expected a workstation input slot".into());
+            }
+            let item = live_imports::slot_item_update(
+                &self.runtime.registry, previous.as_ref(), stack.cloned().map(Into::into),
+            ).map_err(debug_error)?;
+            self.runtime.players.plugin_station_input(
+                self.owned_login(player)?, inventory as i32, index, item,
+            ).map_err(debug_error)
+        } else {
+            self.backend().set_slot(inventory, slot, stack.cloned().map(Into::into)).map_err(debug_error)
+        }
+    }
+
+    fn open_menu(&self, player: Uuid, title: Component, rows: u8, items: &[(u32, ItemStack)]) -> Result<u64> {
+        let items = items.iter().map(|(slot, item)| (*slot, item.clone().into())).collect();
+        self.backend().open_menu(player, convert::spans(title), rows, items).map_err(debug_error)
+    }
+
+    fn close_menu(&self, player: Uuid) -> Result {
+        self.backend().close_menu(player).map_err(debug_error)
+    }
+
+    fn item_on_cursor(&self, player: Uuid) -> Result<Option<ItemStack>> {
+        let menu = self.runtime.players.plugin_menu_snapshot(self.owned_login(player)?, false)
+            .ok_or("menu retired")?;
+        Ok(menu.cursor.as_ref().map(live_imports::item_snapshot).map(Into::into))
+    }
+
+    fn set_item_on_cursor(&self, player: Uuid, stack: Option<ItemStack>) -> Result {
+        let login = self.owned_login(player)?;
+        let menu = self.runtime.players.plugin_menu_snapshot(login, false).ok_or("menu retired")?;
+        let stack = live_imports::slot_item_update(
+            &self.runtime.registry, menu.cursor.as_ref(), stack.map(Into::into),
+        ).map_err(debug_error)?;
+        live_imports::player_reply(self.runtime.players.plugin_menu_cursor(login, menu.token, stack))
+            .map_err(debug_error)
+    }
+
+    fn set_player_profile(&self, player: Uuid, profile: api::player::PlayerProfile) -> Result {
+        use crate::protocol::online::{AuthenticatedProfile, ProfileProperty};
+        let login = self.owned_login(player)?;
+        let display = AuthenticatedProfile {
+            id: uuid_bytes(player),
+            name: profile.name,
+            properties: profile.properties.into_iter().map(|(name, value, signature)| {
+                ProfileProperty { name, value, signature }
+            }).collect(),
+        };
+        self.runtime.players.set_display_profile(login, display).then_some(())
+            .ok_or_else(|| "invalid or retired display profile".into())
+    }
+
+    fn save_data(&self, player: Uuid) -> Result {
+        self.living_edit(player, 19, 0)
+    }
+
+    fn set_sneaking(&self, player: Uuid, sneaking: bool) -> Result {
+        self.living_edit(player, 22, i32::from(sneaking))
+    }
+
+    fn set_sprinting(&self, player: Uuid, sprinting: bool) -> Result {
+        self.living_edit(player, 23, i32::from(sprinting))
+    }
+
+    fn reset_cooldown(&self, player: Uuid) -> Result {
+        self.living_edit(player, 24, 0)
+    }
+
+    fn reset_flying_ticks(&self, player: Uuid) -> Result {
+        self.living_edit(player, 25, 0)
+    }
+
+    fn set_arrows_stuck(&self, player: Uuid, count: i32) -> Result {
+        self.living_edit(player, 26, count)
+    }
+
+    fn attack_cooldown(&self, player: Uuid) -> Result<f32> {
+        self.runtime.players.plugin_attack_status(self.owned_login(player)?)
+            .map(|status| status.0).ok_or_else(|| "player retired".into())
+    }
+
+    fn can_critical_attack(&self, player: Uuid, target: Uuid) -> Result<bool> {
+        let login = self.owned_login(player)?;
+        if player == target {
+            return Ok(false);
+        }
+        let living = if let Some(id) = self.runtime.handle_player(target) {
+            self.runtime.player_world(login) == self.runtime.player_world(id)
+                && self.runtime.players.plugin_player_health(id).is_some_and(|hp| hp > 0.)
+        } else {
+            self.runtime.mob(target).is_some_and(|(world, _, mob)| {
+                Some(world) == self.runtime.player_world(login) && mob.health.is_some_and(|hp| hp > 0.)
+            })
+        };
+        Ok(living && self.runtime.players.plugin_attack_status(login).is_some_and(|status| status.1))
+    }
+
+    fn open_merchant(&self, player: Uuid, merchant: Uuid, force: bool) -> Result<Option<u64>> {
+        let login = self.owned_login(player)?;
+        let Some((world, access, mob)) = self.runtime.mob(merchant) else { return Ok(None) };
+        if Some(world) != self.runtime.player_world(login)
+            || !matches!(mob.kind, "minecraft:villager" | "minecraft:wandering_trader")
+            || !access.scheduler().owns(mob.pose.chunk())
+        {
+            return Ok(None);
+        }
+        self.runtime.players.plugin_request_menu(login, None, Some((mob.id, uuid_bytes(merchant))), force)
+            .map(Some).map_err(debug_error)
+    }
+
+    fn open_workstation(&self, player: Uuid, kind: api::player::Workstation, at: Option<Location>, force: bool) -> Result<Option<u64>> {
+        use api::player::Workstation::*;
+        let login = self.owned_login(player)?;
+        let current = self.runtime.player_location(login).ok_or("player retired")?;
+        let at = at.unwrap_or(current);
+        if at.world != current.world {
+            return Ok(None);
+        }
+        let world = &self.world(at.world)?.access;
+        let pos = live_imports::owned_position(world, Vector3 { x: at.x, y: at.y, z: at.z }.into())
+            .map_err(debug_error)?.map(|v| v.floor() as i32);
+        let block = match kind {
+            Workbench => "minecraft:crafting_table",
+            Anvil => "minecraft:anvil",
+            Enchanting => "minecraft:enchanting_table",
+            Grindstone => "minecraft:grindstone",
+            Loom => "minecraft:loom",
+            CartographyTable => "minecraft:cartography_table",
+            SmithingTable => "minecraft:smithing_table",
+            Stonecutter => "minecraft:stonecutter",
+        };
+        if !force {
+            let [x, y, z] = pos;
+            let Some(chunk) = world.owned_chunk(ChunkPos::new(x >> 4, z >> 4)) else { return Ok(None) };
+            let Some(state) = chunk.block(x, y, z) else { return Ok(None) };
+            if *state.name() != block && !(kind == Anvil && crate::anvil::is_anvil(&state.name().to_string_lossy())) {
+                return Ok(None);
+            }
+        }
+        self.runtime.players.plugin_request_menu(login, Some((pos, block)), None, force)
+            .map(Some).map_err(debug_error)
+    }
+
+    fn refresh_chunk(&self, world: Uuid, cx: i32, cz: i32) -> Result<bool> {
+        let access = &self.world(world)?.access;
+        let pos = ChunkPos::new(cx, cz);
+        if !access.is_chunk_loaded(cx, cz) {
+            return Ok(false);
+        }
+        if !access.scheduler().owns(pos) {
+            return Err("chunk is outside the current region".into());
+        }
+        let viewers = self.runtime.hud.states.lock().unwrap().iter()
+            .filter(|(_, state)| state.chunks.contains(&(world, cx, cz)))
+            .map(|(&player, _)| player).collect::<Vec<_>>();
+        let mut queued = true;
+        for id in viewers.into_iter().filter_map(|player| self.runtime.handle_player(player)) {
+            queued &= self.runtime.players.plugin_refresh_chunk(id, access.dimension(), pos);
+        }
+        Ok(queued)
+    }
+
+    fn set_hardcore(&self, world: Uuid, hardcore: bool) -> Result {
+        self.world(world)?.rules.set_hardcore(hardcore).map_err(debug_error)
+    }
+
+    fn spawn_arrow(&self, world: Uuid, pos: Vector3, direction: Vector3, speed: f32, spread: f32) -> Result<Uuid> {
+        if super::gameplay::in_native_terrain_event() {
+            return Err("cannot modify the world during a terrain callback".into());
+        }
+        use crate::random::{LegacyRandomSource, RandomSource};
+        let world = &self.world(world)?.access;
+        let pos = live_imports::owned_position(world, pos.into()).map_err(debug_error)?;
+        let mut rng = LegacyRandomSource::new(getrandom::u64().map_err(debug_error)? as i64);
+        let motion = arrow_motion(direction, speed, spread, |deviation| rng.triangle(0., deviation))?;
+        let pose = crate::auxiliary::EntityPose { pos, ..Default::default() };
+        let id = world.plugin_spawn_initialized("minecraft:arrow", pose, false, |_, _| {
+            use crate::nbt::Tag;
+            let vector = Tag::List(motion.map(|v| Tag::Double(v.to_bits())).to_vec());
+            Ok(Some([("Motion", vector)].into_iter().collect()))
+        }).map_err(debug_error)?;
+        live_imports::spawned_uuid(world, id).map_err(debug_error)
+    }
+
+    fn spawn_falling_block(&self, world: Uuid, pos: Vector3, block: &BlockState) -> Result<Uuid> {
+        if super::gameplay::in_native_terrain_event() {
+            return Err("cannot modify the world during a terrain callback".into());
+        }
+        let world = &self.world(world)?.access;
+        let pos = live_imports::owned_position(world, pos.into()).map_err(debug_error)?;
+        let id = self.runtime.live.resolve_state(block.clone().into()).map_err(debug_error)?;
+        let state = self.runtime.registry.block_state(id).ok_or("unknown block state")?;
+        let block = state.pairs().fold(crate::chunk::BlockState::new(state.name.as_str()),
+            |block, (key, value)| block.with_property(key, value));
+        world.plugin_falling_block(pos, block).map(uuid).map_err(debug_error)
+    }
+
+    fn generate_tree(&self, world: Uuid, pos: BlockPos, kind: &NamespacedKey) -> Result<bool> {
+        if super::gameplay::in_native_terrain_event() {
+            return Err("cannot modify the world during a terrain callback".into());
+        }
+        let feature = live_imports::identifier(kind.clone().into()).map_err(debug_error)?;
+        self.world(world)?.access.plugin_generate_tree([pos.x, pos.y, pos.z], &feature).map_err(debug_error)
+    }
+
+    fn set_blocks(&self, world: Uuid, states: &[BlockState], physics: bool) -> Result<u32> {
+        self.backend().set_blocks(world, states.iter().cloned().map(Into::into).collect(), physics)
+            .map_err(debug_error)
+    }
+
+    fn play_world_sound(&self, world: Uuid, pos: Vector3, sound: &NamespacedKey, volume: f32, pitch: f32) -> Result {
+        WorldHost::play_sound(&mut self.backend(), world, pos.into(), sound.clone().into(), volume, pitch)
+            .map_err(debug_error)
+    }
+
+    fn spawn_particle(&self, world: Uuid, pos: Vector3, kind: &NamespacedKey, count: u32) -> Result {
+        self.backend().spawn_particle(world, pos.into(), kind.clone().into(), count).map_err(debug_error)
+    }
+
+    fn spawn_particle_styled(&self, world: Uuid, pos: Vector3, kind: &NamespacedKey, count: u32, options: &api::world::ParticleOptions) -> Result {
+        self.backend().spawn_particle_styled(world, pos.into(), kind.clone().into(), count, options.clone().into())
+            .map_err(debug_error)
+    }
+
+    fn update_boss_bar(&self, id: &str, title: Component, progress: f32, color: &str) -> Result {
+        self.update_boss_bar_styled(id, title, progress, color, "progress")
+    }
+
+    fn update_boss_bar_styled(&self, id: &str, title: Component, progress: f32, color: &str, overlay: &str) -> Result {
+        self.runtime.hud.update(self.runtime.as_ref(), self.board_key(id), convert::spans(title),
+            progress, (color, overlay), None).map_err(debug_error)
+    }
+
+    fn show_boss_bar(&self, id: &str, player: Uuid) -> Result {
+        self.runtime.hud.display(self.runtime.as_ref(), self.board_key(id), self.player(player)?, true)
+            .map_err(debug_error)
+    }
+
+    fn hide_boss_bar(&self, id: &str, player: Uuid) -> Result {
+        self.runtime.hud.display(self.runtime.as_ref(), self.board_key(id), self.player(player)?, false)
+            .map_err(debug_error)
+    }
+
+    fn remove_boss_bar(&self, id: &str) -> Result {
+        self.runtime.hud.remove_bar(self.runtime.as_ref(), self.board_key(id)).map_err(debug_error)
+    }
+
     fn bukkit_version(&self) -> Result<String> {
         Ok(format!("{}-R0.1-SNAPSHOT", self.minecraft_version()?))
     }
@@ -2781,4 +3291,56 @@ impl MobTask {
         }
         true
     }
+}
+
+#[test]
+fn native_arrow_speed_is_independent_of_direction_length() {
+    let direction = Vector3 { x: 3., y: 0., z: 4. };
+    assert_eq!(arrow_motion(direction, 5., 0., |_| 0.).unwrap(), [3., 0., 4.]);
+    assert!(arrow_motion(Vector3::default(), 5., 0., |_| 0.).is_err());
+    assert!(arrow_motion(direction, f32::NAN, 0., |_| 0.).is_err());
+    assert!(arrow_motion(direction, 1., -1., |_| 0.).is_err());
+}
+
+#[test]
+fn native_context_uses_live_player_inventory_text_and_hud_services() -> io::Result<()> {
+    struct Probe;
+    impl RustoliaPlugin for Probe {
+        fn metadata(&self) -> api::PluginMeta {
+            api::PluginMeta {
+                name: "HostProbe".into(),
+                folia_supported: true,
+                ..Default::default()
+            }
+        }
+
+        fn on_enable(&mut self, ctx: &PluginContext) -> Result {
+            let title = ctx.from_mini_message("<red>Title</red>")?;
+            let json = ctx.to_json(&title)?;
+            assert!(ctx.to_mini_message(&ctx.from_json(&json)?)?.contains("Title"));
+            ctx.update_boss_bar("progress", title.clone(), 0.5, "red")?;
+            ctx.remove_boss_bar("progress")?;
+            let player = (0, 0);
+            for result in [
+                ctx.send_title(player, title.clone(), title.clone()),
+                ctx.send_title_times(player, 1, 2, 3),
+                ctx.kick_player(player, title.clone()),
+                ctx.set_health(player, 10.),
+                ctx.set_slot(0, 0, None),
+                ctx.open_menu(player, title, 1, &[]).map(drop),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.contains("Retired"), "{error}");
+            }
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir()?;
+    let registry = crate::registry::RegistrySnapshot::load(crate::assets_path::resolve(
+        crate::registry::VANILLA_SNAPSHOT,
+    ))?;
+    let (server, finalize) = LocalServer::with_native_rust_plugins(
+        root.path(), 0, Arc::new(registry), PlaySettings::default(), vec![Box::new(Probe)],
+    )?;
+    server.shutdown_with(finalize)
 }

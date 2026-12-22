@@ -227,9 +227,8 @@ fn compost_levels_are_read_directly_including_ready_and_empty() {
 }
 
 #[test]
-#[ignore = "uses the assembled block registry"]
-fn comparator_filters_side_sources_before_taking_the_maximum() {
-    let r = RegistrySnapshot::load(VANILLA_SNAPSHOT).unwrap();
+fn comparator_takes_maximum_of_directional_direct_side_inputs() {
+    let r = RegistrySnapshot::load(crate::assets_path::resolve(VANILLA_SNAPSHOT)).unwrap();
     let default = |name| r.default_block_state(name).unwrap();
     let state = |id| r.block_state(id).unwrap();
     let set = |id, key, value| change(&r, state(id), key, value);
@@ -253,8 +252,14 @@ fn comparator_filters_side_sources_before_taking_the_maximum() {
         (repeater, air, 15),
         (diode, wire(3), 6),
         (air, diode, 0),
-        (observer, air, 0),
-        (lever, air, 0),
+        (observer, wire(4), 15),
+        (lever, wire(4), 15),
+        (set(observer, "facing", "east"), wire(4), 4),
+        (set(lever, "facing", "east"), wire(4), 4),
+        (wire(4), observer, 4),
+        (wire(4), lever, 4),
+        (wire(4), set(observer, "facing", "east"), 15),
+        (wire(4), set(lever, "facing", "east"), 15),
         (default("minecraft:stone"), air, 0),
     ] {
         let v = Signals {

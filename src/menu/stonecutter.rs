@@ -53,6 +53,7 @@ impl Menu {
             return false;
         }
         self.top[1] = Some(choice.result.clone());
+        self.prepared_from = None;
         self.stonecutter.as_mut().unwrap().1 = index;
         true
     }
@@ -83,11 +84,10 @@ impl Menu {
         let Some(choice) = self.stonecutter_options().get(index) else {
             return Ok(());
         };
-        let result = choice.result.clone();
-        let mut recipe = Some(choice.recipe.clone());
-        if self.top[1].as_ref() != Some(&result) {
+        let Some(result) = self.verified_result(1, &choice.result) else {
             return Ok(());
-        }
+        };
+        let mut recipe = Some(choice.recipe.clone());
         let repeat = click.input == ContainerInput::QuickMove
             || (click.input == ContainerInput::Throw && click.button == 1);
         // Each complete operation consumes one item. At most one source

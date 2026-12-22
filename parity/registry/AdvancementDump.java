@@ -322,18 +322,8 @@ public final class AdvancementDump {
                 test.addProperty("min", Double.toString(d.horizontal().bounds().min().orElse(0.0)));
             }
             default -> {
-                var trigger = criterion.trigger();
-                if (trigger != CriteriaTriggers.LOCATION && trigger != CriteriaTriggers.PLAYER_KILLED_ENTITY
-                    && trigger != CriteriaTriggers.BRED_ANIMALS && trigger != CriteriaTriggers.PLACED_BLOCK
-                    && trigger != CriteriaTriggers.ENTITY_KILLED_PLAYER && trigger != CriteriaTriggers.ENTITY_HURT_PLAYER
-                    && trigger != CriteriaTriggers.ENCHANTED_ITEM && trigger != CriteriaTriggers.TAME_ANIMAL
-                    && trigger != CriteriaTriggers.CURED_ZOMBIE_VILLAGER && trigger != CriteriaTriggers.TRADE
-                    && trigger != CriteriaTriggers.BREWED_POTION && trigger != CriteriaTriggers.RAID_WIN
-                    && trigger != CriteriaTriggers.KILL_MOB_NEAR_SCULK_CATALYST && trigger != CriteriaTriggers.AVOID_VIBRATION
-                    && trigger != CriteriaTriggers.ITEM_USED_ON_BLOCK
-                    && trigger != CriteriaTriggers.FISHING_ROD_HOOKED
-                    && trigger != CriteriaTriggers.CONSTRUCT_BEACON && trigger != CriteriaTriggers.FILLED_BUCKET
-                    && trigger != CriteriaTriggers.CONSUME_ITEM && trigger != CriteriaTriggers.SLEPT_IN_BED) return;
+                // The encoded criterion includes its trigger ID and every predicate.
+                // Use the exact bindings as the single list of supported events.
                 var match = events.bindings.get(events.key(criterion));
                 if (match != null) entry.add("trigger", match);
                 return;

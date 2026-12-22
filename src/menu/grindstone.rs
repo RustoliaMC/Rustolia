@@ -44,9 +44,10 @@ impl Menu {
         else {
             return Ok(());
         };
-        if self.top[2].as_ref() != Some(&offer.result)
-            || !self.move_combined_output(offer.result, inventory, click, registry, changes)?
-        {
+        let Some(output) = self.verified_result(2, &offer.result) else {
+            return Ok(());
+        };
+        if !self.move_combined_output(output, inventory, click, registry, changes)? {
             return Ok(());
         }
         self.top.fill(None);

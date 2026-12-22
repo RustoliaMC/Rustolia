@@ -844,11 +844,11 @@ final class CommandBridge {
                     var player = onlinePlayer(id);
                     return writeBinaryReply(player == null ? new byte[]{0} : menus.openNative(player));
                 }
-                if (sub >= 11 && sub <= 16 || sub == 19) {
+                if (sub >= 4 && sub <= 7 || sub >= 11 && sub <= 16 || sub >= 19 && sub <= 22) {
                     if (!InventoryExtraEvents.listening(sub)) return writeBinaryReply(new byte[]{1});
                     var level = host.worlds.level((int) (header >>> 48) & 255);
-                    var player = sub == 14 ? onlinePlayer(id) : null;
-                    if (level == null || sub == 14 && player == null) return 0;
+                    var player = InventoryExtraEvents.needsPlayer(sub) ? onlinePlayer(id) : null;
+                    if (level == null || InventoryExtraEvents.needsPlayer(sub) && player == null) return 0;
                     return writeBinaryReply(InventoryExtraEvents.machine(host.manager, level.world, player, rawInput(length)));
                 }
                 if (!InventoryExtraEvents.listening(sub)) {

@@ -868,6 +868,14 @@ impl Session<'_> {
             .tracking(self.view.anchor(), self.send_distance(), &self.revisions)
     }
 
+    pub(super) fn refresh_plugin_chunk(&mut self, pos: ChunkPos) {
+        if self.revisions.contains_key(&pos) {
+            self.core_refresh.insert(pos);
+        } else if let Some(stamp) = self.stream.sent.get_mut(&pos) {
+            stamp.invalidate();
+        }
+    }
+
     pub(super) fn sent_chunk(&self, pos: ChunkPos) -> bool {
         self.send_distance() != 0
             && (self.revisions.contains_key(&pos) || self.stream.contains(pos))

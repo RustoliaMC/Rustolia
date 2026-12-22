@@ -15,6 +15,18 @@ impl Menu {
         book: &RecipeBook,
         registry: &RegistrySnapshot,
     ) -> io::Result<(Vec<Vec<u8>>, bool)> {
+        self.place_prepared_recipe(inventory, recipe, use_max, book, registry, None)
+    }
+
+    pub(crate) fn place_prepared_recipe(
+        &mut self,
+        inventory: &mut Inventory,
+        recipe: &str,
+        use_max: bool,
+        book: &RecipeBook,
+        registry: &RegistrySnapshot,
+        prepare: Option<&PrepareCraft<'_>>,
+    ) -> io::Result<(Vec<Vec<u8>>, bool)> {
         if !self.is_crafting() || book.displays_for(recipe).is_empty() {
             return Err(invalid("invalid crafting menu or recipe display"));
         }
@@ -39,6 +51,7 @@ impl Menu {
                 self.top[slot] = None;
                 if personal {
                     self.preview(book, registry)?;
+                    self.prepare_grid(book, prepare)?;
                     previews.push(self.slot_sync(0, inventory, registry)?);
                 }
             }
@@ -47,6 +60,7 @@ impl Menu {
                     self.top[i + 1] = item;
                     if personal {
                         self.preview(book, registry)?;
+                        self.prepare_grid(book, prepare)?;
                         previews.push(self.slot_sync(0, inventory, registry)?);
                     }
                 }
@@ -57,6 +71,7 @@ impl Menu {
             // holder. InventoryMenu runs ordinary grid callbacks instead.
             self.recipe_hint = Some(hint);
             self.preview(book, registry)?;
+            self.prepare_grid(book, prepare)?;
             previews.push(self.slot_sync(0, inventory, registry)?);
         }
         Ok((previews, ghost))
@@ -202,6 +217,7 @@ impl Menu {
         recipes: &RecipeBook,
         registry: &RegistrySnapshot,
     ) -> io::Result<()> {
+        self.prepared_from = None;
         self.top[0] = recipes
             .preview_known(
                 &self.top[1..],
@@ -215,6 +231,20 @@ impl Menu {
         Ok(())
     }
 
+    pub(crate) fn prepare_grid(
+        &mut self,
+        book: &RecipeBook,
+        prepare: Option<&PrepareCraft<'_>>,
+    ) -> io::Result<()> {
+        if let Some(callback) = prepare {
+            let replacement = callback(
+                self.crafting(), self.crafting_recipe_name(book), self.top[0].as_ref(),
+            )?;
+            self.prepare_output(0, replacement);
+        }
+        Ok(())
+    }
+
     /// TransientCraftingContainer notifies the menu from setItem and
     /// removeItem, even if the output did not change. A count-only shift
     /// merge calls setChanged instead, which is empty for this container.
@@ -225,6 +255,7 @@ impl Menu {
         book: &RecipeBook,
         registry: &RegistrySnapshot,
         changes: &mut Changes,
+        prepare: Option<&PrepareCraft<'_>>,
     ) -> io::Result<()> {
         let mut slots: Vec<_> = (1..self.top.len())
             .filter(|&i| self.top[i] != old.top[i])
@@ -238,6 +269,7 @@ impl Menu {
                 && self.top[click.slot as usize].is_some()
             {
                 self.preview(book, registry)?;
+                self.prepare_grid(book, prepare)?;
                 changes.crafting_previews.push(self.top[0].clone());
             }
             return Ok(());
@@ -284,6 +316,11 @@ impl Menu {
                 )?
                 .map(|c| c.result);
             self.scaled_map = None;
+            self.prepared_from = None;
+            if let Some(callback) = prepare {
+                let replacement = callback(&grid, self.crafting_recipe_name(book), self.top[0].as_ref())?;
+                self.prepare_output(0, replacement);
+            }
             changes.crafting_previews.push(self.top[0].clone());
             // Slot.tryRemove also calls setByPlayer(EMPTY) on depletion.
             if self.top[i].is_none()
@@ -305,6 +342,7 @@ impl Menu {
         book: &RecipeBook,
         registry: &RegistrySnapshot,
         changes: &mut Changes,
+        prepare: Option<&PrepareCraft<'_>>,
     ) -> io::Result<()> {
         if self.drag.take().is_some() {
             return Ok(());
@@ -312,12 +350,13 @@ impl Menu {
         let Some(first) = self.top[0].clone() else {
             return Ok(());
         };
-        let max = metadata(registry, &first)?.max_stack_size;
+
         let button = click.button;
         while let Some(preview) = self.top[0].as_ref() {
             if preview.id != first.id {
                 break;
             }
+            let max = metadata(registry, preview)?.max_stack_size;
             // Validate the destination before allocating an ID. The Java
             // quick-move path checks capacity only after onCraftedBy.
             let repeat = match click.input {
@@ -361,7 +400,11 @@ impl Menu {
                 taken.result.set_map_post_processing(None)?;
                 taken.result.set_map_id(id)?;
             }
-            if taken.result != *preview || !taken.process_map(maps)? {
+            let Some(approved) = self.verified_result(0, &taken.result) else {
+                break;
+            };
+            taken.result = approved;
+            if !taken.process_map(maps)? {
                 break;
             }
             let output = &taken.result;
@@ -419,16 +462,37 @@ impl Menu {
             }
             let mut grid = self.crafting().to_vec();
             let before = changes.crafting_previews.len();
+            let mut original = None;
             taken.consume(&mut grid, &mut next, self.selected, registry, |current| {
                 let preview = book
                     .preview_known(current, registry, maps, known, &mut hint)?
                     .map(|c| c.result);
+                original = None;
+                let preview = if let Some(callback) = prepare {
+                    let edited = callback(
+                        current, hint.and_then(|h| book.recipe_name(h)), preview.as_ref(),
+                    )?;
+                    if preview.is_none() {
+                        None
+                    } else if edited != preview {
+                        original = preview.map(Box::new);
+                        edited
+                    } else {
+                        preview
+                    }
+                } else {
+                    preview
+                };
                 changes.crafting_previews.push(preview);
                 Ok(())
             })?;
             if grid == self.crafting() {
                 changes.crafting_previews.truncate(before);
                 break;
+            }
+            self.prepared_from = original;
+            if prepare.is_some() {
+                changes.paid_crafts.push(taken.result.clone());
             }
             *changes
                 .crafted_items
@@ -455,6 +519,50 @@ impl Menu {
         }
         Ok(())
     }
+}
+
+#[test]
+fn prepared_output_requires_the_original_recipe_and_can_be_cleared() -> io::Result<()> {
+    let mut menu = Menu::workbench(1)?;
+    let original = Item::new("stick", 4)?;
+    let edited = Item::new("apple", 1)?;
+    menu.top[0] = Some(original.clone());
+    menu.prepare_output(0, Some(edited.clone()));
+    assert_eq!(menu.verified_result(0, &original), Some(edited.clone()));
+    assert_eq!(menu.verified_result(0, &edited), None);
+
+    menu.top[0] = Some(original.clone());
+    menu.prepare_output(0, None);
+    assert_eq!(menu.verified_result(0, &original), None);
+    menu.prepare_output(0, Some(edited));
+    assert_eq!(menu.top[0], None);
+    Ok(())
+}
+
+#[test]
+fn prepared_shift_craft_pays_once_then_honors_a_cleared_preview() -> io::Result<()> {
+    let registry = &RegistrySnapshot::load(crate::assets_path::resolve(crate::registry::VANILLA_SNAPSHOT))?;
+    let book = RecipeBook::load(crate::assets_path::resolve(crate::crafting::VANILLA_RECIPES), registry)?;
+    let mut inventory: Inventory = std::array::from_fn(|_| None);
+    let mut menu = Menu::inventory();
+    inventory[0] = Some(Item::new("honey_bottle", 3)?);
+    let apple = Item::new("apple", 1)?;
+    let prepare = |grid: &[Option<Item>], _: Option<String>, result: Option<&Item>| {
+        assert_eq!(result, Some(&Item::new("sugar", 3)?));
+        Ok((grid[0].as_ref().unwrap().count == 3).then(|| apple.clone()))
+    };
+    let place = Click::new(0, 0, 1, 0, ContainerInput::Swap);
+    menu.click_internal(&mut inventory, &place, false, registry, Some(&book), None, Some(&prepare))?;
+    assert_eq!(menu.top[0], Some(apple.clone()));
+    let take = Click::new(0, 0, 0, 0, ContainerInput::QuickMove);
+    let changes = menu.click_internal(
+        &mut inventory, &take, false, registry, Some(&book), None, Some(&prepare),
+    )?;
+    assert_eq!(changes.paid_crafts, [apple.clone()]);
+    assert_eq!(inventory[8], Some(apple));
+    assert_eq!(menu.top[1], Some(Item::new("honey_bottle", 2)?));
+    assert_eq!(menu.top[0], None);
+    Ok(())
 }
 
 #[test]

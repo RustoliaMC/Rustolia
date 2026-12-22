@@ -409,6 +409,10 @@ pub(super) enum Liquid {
 }
 
 impl Movement {
+    pub(super) fn reset_flying_ticks(&mut self) {
+        self.floating = Floating::default();
+    }
+
     pub(super) fn flags(&self, burning: bool) -> u8 {
         u8::from(burning)
             | (u8::from(self.shift) << 1)

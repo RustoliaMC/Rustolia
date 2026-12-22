@@ -205,6 +205,31 @@ impl Falling {
     }
 }
 
+impl WorldAccess {
+    pub(crate) fn plugin_falling_block(
+        &self,
+        pos: [f64; 3],
+        state: BlockState,
+    ) -> Result<[u8; 16], PluginBlockError> {
+        use PluginBlockError::Unavailable;
+        let pose = EntityPose { pos, ..Default::default() };
+        let store = self.plugin_spawn_store(pose)?;
+        let owner = self.mobs.upgrade().ok_or(Unavailable)?;
+        let sim = owner.get().ok_or(Unavailable)?;
+        let chunks = store.try_lock().map_err(|_| Unavailable)?;
+        Self::validate_plugin_spawn_column(&chunks, pose.chunk())?;
+        if sim.registry.is_air(&state) || sim.registry.block_id(&state).is_none() {
+            return Err(Unavailable);
+        }
+        let mut fall = sim.falling(pos.map(|v| v.floor() as i32), state, 0.)
+            .map_err(|_| Unavailable)?;
+        fall.pose = pose;
+        let uuid = fall.uuid;
+        sim.publish_falls(vec![fall]);
+        Ok(uuid)
+    }
+}
+
 impl Simulation {
     pub(in crate::play::world) fn falling(
         &self,

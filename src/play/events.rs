@@ -8,6 +8,13 @@ use crate::player_data::Item;
 use crate::scheduler::TickWorld;
 use std::cell::Cell;
 
+impl LocalServer {
+    pub(crate) fn plugin_player_snapshots(&self) -> impl Fn() -> Vec<PlayerSnapshot> + Send + Sync + use<> {
+        let roster = self.roster.clone();
+        move || roster.snapshots()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BlockFromToEvent {
     pub world: crate::level::BuiltinDimension,
@@ -207,6 +214,10 @@ pub enum ContainerAction {
     Close = 1,
     Drag = 2,
     Craft = 3,
+    PrepareCraft = 4,
+    PrepareAnvil = 5,
+    PrepareSmithing = 6,
+    PrepareGrindstone = 7,
     PrepareEnchant = 9,
     Enchant = 10,
     FurnaceBurn = 11,
@@ -217,6 +228,9 @@ pub enum ContainerAction {
     BrewingFuel = 16,
     BrewingStart = 19,
     Creative = 18,
+    Smith = 20,
+    PrepareResult = 21,
+    ItemCrafted = 22,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +265,8 @@ thread_local! {
 // plugin dispatch. The handler signature remains compatible with veto-only hooks.
 #[derive(Default)]
 pub struct ContainerChanges {
+    /// Workstations supply the ordered inputs and a single editable result.
+    /// The value carries the level cost for an anvil.
     pub machine: crate::furnace::MachineChange,
     pub registry: Option<Arc<crate::registry::RegistrySnapshot>>,
     pub title: Option<Vec<u8>>,

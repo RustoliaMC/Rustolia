@@ -28,7 +28,7 @@ pub(crate) struct SavedDifficulty {
     target: Dimension,
     template: LevelOverrides,
     current: AtomicU8,
-    persisted: Mutex<Option<(Difficulty, bool)>>,
+    persisted: Mutex<Option<(Difficulty, bool, bool)>>,
 }
 
 impl SavedDifficulty {
@@ -55,16 +55,25 @@ impl SavedDifficulty {
             .find(|(_, name)| *name == template.difficulty)
             .ok_or_else(|| invalid("invalid saved difficulty"))?;
         let locked = template.difficulty_locked;
+        let hardcore = template.hardcore;
         Ok(Self {
             target,
             template,
-            current: AtomicU8::new(difficulty as u8 | (u8::from(locked) << 2)),
-            persisted: Mutex::new(Some((difficulty, locked))),
+            current: AtomicU8::new(difficulty as u8 | (u8::from(locked) << 2) | (u8::from(hardcore) << 3)),
+            persisted: Mutex::new(Some((difficulty, locked, hardcore))),
         })
     }
 
     pub(crate) fn hardcore(&self) -> bool {
-        self.template.hardcore
+        self.current.load(Ordering::Acquire) & 8 != 0
+    }
+
+    pub(crate) fn set_hardcore(&self, enabled: bool) {
+        if enabled {
+            self.current.fetch_or(8, Ordering::AcqRel);
+        } else {
+            self.current.fetch_and(!8, Ordering::AcqRel);
+        }
     }
 
     pub(crate) fn get(&self) -> (Difficulty, bool) {
@@ -84,24 +93,19 @@ impl SavedDifficulty {
     pub(crate) fn set(&self, difficulty: Difficulty) {
         // DifficultyCommand calls MinecraftServer.setDifficulty with
         // ignoreLock=true. Hardcore is enforced on change, not on load.
-        let effective = if self.template.hardcore {
-            Difficulty::Hard
-        } else {
-            difficulty
-        };
-        let _ = self
-            .current
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
-                Some((old & 4) | effective as u8)
-            });
+        let _ = self.current.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            let effective = if old & 8 != 0 { Difficulty::Hard } else { difficulty };
+            Some((old & !3) | effective as u8)
+        });
     }
 
     pub(crate) fn save(&self) -> io::Result<()> {
         // Serialize writers only. The dirty check compares the current value
         // to the exact snapshot published, including after concurrent sets.
         let mut persisted = self.persisted.lock().unwrap();
-        let (difficulty, locked) = self.get();
-        if *persisted == Some((difficulty, locked)) {
+        let state = self.current.load(Ordering::Acquire);
+        let (difficulty, locked, hardcore) = (LEVELS[(state & 3) as usize].0, state & 4 != 0, state & 8 != 0);
+        if *persisted == Some((difficulty, locked, hardcore)) {
             return Ok(());
         }
         lab_is_copy(&self.target.path)?;
@@ -119,6 +123,7 @@ impl SavedDifficulty {
             Tag::String(LEVELS[difficulty as usize].1.into()),
         );
         settings.insert("locked", Tag::Byte(locked.into()));
+        settings.insert("hardcore", Tag::Byte(hardcore.into()));
         if fields.get("Canvas.Distance").is_none() {
             fields.insert("Canvas.Distance", Tag::Compound(Compound::new()));
         }
@@ -145,7 +150,7 @@ impl SavedDifficulty {
         }
         #[cfg(unix)]
         fs::File::open(directory)?.sync_all()?;
-        *persisted = Some((difficulty, locked));
+        *persisted = Some((difficulty, locked, hardcore));
         Ok(())
     }
 }
@@ -231,6 +236,26 @@ mod tests {
     use super::*;
     use crate::level::{ANVIL_VERSION, COPY_MARKER, dimension_path, read_gzip};
     use Difficulty::*;
+
+    #[test]
+    fn plugin_hardcore_survives_difficulty_changes_and_reload() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("rustolia.flat"), b"Rustolia disposable flat world v1\n")?;
+        let live = SavedDifficulty::open_disposable(root, (Easy, true), false)?;
+        live.set_hardcore(true);
+        live.set(Normal);
+        assert_eq!(live.get(), (Hard, true));
+        live.save()?;
+        let loaded = SavedDifficulty::open_disposable(root, (Normal, false), false)?;
+        assert!(loaded.hardcore());
+        loaded.set_hardcore(false);
+        loaded.set(Easy);
+        assert_eq!(loaded.get(), (Easy, true));
+        loaded.save()?;
+        assert!(!SavedDifficulty::open_disposable(root, (Hard, false), true)?.hardcore());
+        Ok(())
+    }
 
     #[test]
     fn difficulty_only_saves_changes_and_retries_after_a_version_error() -> io::Result<()> {

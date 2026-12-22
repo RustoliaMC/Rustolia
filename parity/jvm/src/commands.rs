@@ -1341,7 +1341,14 @@ pub(super) fn container(dispatch: Dispatch, event: rustolia::play::ContainerEven
     }
     if matches!(
         event.action,
-        ContainerAction::FurnaceBurn
+        ContainerAction::PrepareCraft
+            | ContainerAction::PrepareAnvil
+            | ContainerAction::PrepareSmithing
+            | ContainerAction::PrepareGrindstone
+            | ContainerAction::Smith
+            | ContainerAction::PrepareResult
+            | ContainerAction::ItemCrafted
+            | ContainerAction::FurnaceBurn
             | ContainerAction::FurnaceStart
             | ContainerAction::FurnaceSmelt
             | ContainerAction::FurnaceExtract

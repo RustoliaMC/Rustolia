@@ -7,6 +7,20 @@ use crate::player_data::PlayerData;
 use std::sync::Mutex;
 
 enum Edit {
+    Sneak(bool),
+    Sprint(bool),
+    ResetAttack,
+    ResetFlying,
+    Arrows(i32),
+    Refresh(BuiltinDimension, ChunkPos),
+    StationInput(i32, usize, Option<Box<crate::player_data::Item>>),
+    Open {
+        dimension: BuiltinDimension,
+        token: i32,
+        station: Option<([i32; 3], &'static str)>,
+        merchant: Option<(i32, [u8; 16])>,
+        force: bool,
+    },
     Save,
     Load,
     Health(f32),
@@ -26,6 +40,7 @@ enum Edit {
 
 #[derive(Default)]
 struct Living {
+    attack: (f32, bool),
     invulnerable: bool,
     cooldown: PlayerCooldown,
     absorption: Option<f32>,
@@ -80,6 +95,47 @@ impl PlayerEntities {
         Some(inbox)
     }
 
+    pub(crate) fn plugin_attack_status(&self, id: i32) -> Option<(f32, bool)> {
+        self.plugin_player_uuid(id)?;
+        let inbox = self.living_inbox(id, true)?;
+        Some(inbox.lock().ok()?.attack)
+    }
+
+    pub(crate) fn plugin_refresh_chunk(&self, id: i32, dimension: BuiltinDimension, pos: ChunkPos) -> bool {
+        let Some(inbox) = self.living_inbox(id, true) else { return false };
+        inbox.lock().is_ok_and(|mut state| state.push(Edit::Refresh(dimension, pos)).is_ok())
+    }
+
+    pub(crate) fn plugin_station_input(
+        &self,
+        id: i32,
+        token: i32,
+        slot: usize,
+        item: Option<crate::player_data::Item>,
+    ) -> Result<(), PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
+        let mut state = inbox.lock().map_err(|_| Unavailable)?;
+        state.push(Edit::StationInput(token, slot, item.map(Box::new)))
+    }
+
+    pub(crate) fn plugin_request_menu(
+        &self,
+        id: i32,
+        station: Option<([i32; 3], &'static str)>,
+        merchant: Option<(i32, [u8; 16])>,
+        force: bool,
+    ) -> Result<u64, PluginBlockError> {
+        self.check_plugin_owner(id)?;
+        let token = Self::reserve_menu_token();
+        let dimension = self.dimension(id).ok_or(Unavailable)?;
+        let inbox = self.living_inbox(id, true).ok_or(Unavailable)?;
+        inbox.lock().map_err(|_| Unavailable)?.push(Edit::Open {
+            dimension, token, station, merchant, force,
+        })?;
+        Ok(((id as u64) << 32) | u64::from(token as u32))
+    }
+
     pub fn plugin_living_properties(&self, id: i32) -> Option<[i32; 6]> {
         self.plugin_player_uuid(id)?;
         let absorption = self.plugin_effects(id)?.absorption();
@@ -128,6 +184,14 @@ impl PlayerEntities {
                 state.push(Edit::Absorption(amount))?;
                 state.absorption = Some(amount);
             }
+            22 if matches!(value, 0 | 1) => state.push(Edit::Sneak(value != 0))?,
+            23 if matches!(value, 0 | 1) => state.push(Edit::Sprint(value != 0))?,
+            24 => {
+                state.push(Edit::ResetAttack)?;
+                state.attack = (0., false);
+            }
+            25 => state.push(Edit::ResetFlying)?,
+            26 if value >= 0 => state.push(Edit::Arrows(value))?,
             19 => state.push(Edit::Save)?,
             20 => state.push(Edit::Load)?,
             21 if (0.0..=1024.).contains(&amount) => {
@@ -370,6 +434,27 @@ impl Player {
         };
         for edit in edits {
             match edit {
+                Edit::Sneak(value) => {
+                    self.motion.shift = value;
+                    self.resolve_stance(session)?;
+                }
+                Edit::Sprint(value) => self.motion.sprint = value,
+                Edit::ResetAttack => self.attack.on_attack(session.slot.tick()),
+                Edit::ResetFlying => self.motion.reset_flying_ticks(),
+                Edit::Arrows(count) => self.set_arrow_count(session, count, false)?,
+                Edit::StationInput(token, slot, item) => {
+                    self.edit_station_input(session, token, slot, item.map(|item| *item))?;
+                }
+                Edit::Refresh(dimension, pos) => {
+                    if dimension == session.world.dimension() {
+                        session.refresh_plugin_chunk(pos);
+                    }
+                }
+                Edit::Open { dimension, token, station, merchant, force } => {
+                    if dimension == session.world.dimension() {
+                        self.open_requested_menu(session, token, station, merchant, force)?;
+                    }
+                }
                 Edit::Save | Edit::Load => {
                     if let Err(error) = self.plugin_profile(session, matches!(edit, Edit::Save)) {
                         crate::util_runtime::eventlog::log_error(&format!(
@@ -446,11 +531,13 @@ impl Player {
             self.sync_health(session)?;
             session.publish(self);
         }
+        let attack = self.plugin_attack_status(session);
         let mut state = inbox.lock().unwrap();
         if self.dead() {
             self.life.cooldown.reset();
         }
         if state.edits.is_empty() {
+            state.attack = attack;
             state.cooldown = self.life.cooldown;
             state.health = None;
             state.absorption = None;

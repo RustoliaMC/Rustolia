@@ -76,6 +76,9 @@ impl Advancements {
         // These older event producers already check the pinned vanilla
         // predicates or supply the key needed to check them.
         let event = match (id, name, &decoded) {
+            ("minecraft:adventure/totem_of_undying", "used_totem", TypedCriterion::UsedTotem(_)) => {
+                Some((Event::Totem, "minecraft:totem_of_undying"))
+            }
             (
                 "minecraft:adventure/summon_iron_golem",
                 "summoned_golem",
@@ -344,6 +347,29 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_indexes_live_item_entity_and_allay_events() -> io::Result<()> {
+        let mut tree = Advancements::default();
+        let mut vanilla = None;
+        for (index, (id, name, event, key)) in [
+            ("adventure/totem_of_undying", "used_totem", Event::Totem, "minecraft:totem_of_undying"),
+            ("adventure/summon_iron_golem", "summoned_golem", Event::Summon, "minecraft:iron_golem"),
+            ("nether/summon_wither", "summoned", Event::Summon, "minecraft:wither"),
+            ("end/respawn_dragon", "summoned_dragon", Event::Summon, "minecraft:ender_dragon"),
+            ("adventure/spyglass_at_parrot", "spyglass_at_parrot", Event::Spyglass, "minecraft:parrot"),
+            ("adventure/spyglass_at_ghast", "spyglass_at_ghast", Event::Spyglass, "minecraft:ghast"),
+            ("adventure/spyglass_at_dragon", "spyglass_at_dragon", Event::Spyglass, "minecraft:ender_dragon"),
+            ("husbandry/allay_deliver_item_to_player", "allay_deliver_item_to_player", Event::AllayDelivery, ""),
+            ("husbandry/allay_deliver_cake_to_note_block", "allay_deliver_cake_to_note_block", Event::AllayCake, ""),
+        ].into_iter().enumerate() {
+            let target = (index, 0);
+            tree.restore_snapshot_criterion(target, &format!("minecraft:{id}"), name, &mut vanilla)?;
+            assert_eq!(tree.events[&event][key], [target]);
+        }
+        assert!(!tree.events[&Event::Totem].contains_key(""));
+        Ok(())
+    }
+
+    #[test]
     fn snapshot_registers_every_missing_criterion() -> io::Result<()> {
         let mut tree = Advancements::default();
         let mut vanilla = None;
@@ -408,7 +434,15 @@ mod tests {
                         })
                 })
                 .collect::<HashSet<_>>();
-            assert_eq!(missing.len(), 62);
+            // Older format-8 dumps omitted the nine exact event bindings.
+            let exported = file.definitions.iter().flat_map(|row| &row.criteria)
+                .filter(|row| matches!(&row.trigger, Some(super::super::Trigger::Event {
+                    event: Event::Totem | Event::Summon | Event::Spyglass
+                        | Event::AllayDelivery | Event::AllayCake, ..
+                })))
+                .count();
+            assert!(matches!(exported, 0 | 9));
+            assert_eq!(missing.len() + exported, 62);
             assert_eq!(restored, missing);
 
             // Load the bundled definitions as a datapack over the snapshot.

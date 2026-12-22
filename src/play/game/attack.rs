@@ -31,7 +31,7 @@ impl AttackState {
         tick.saturating_sub(self.since.unwrap_or(tick))
     }
 
-    fn on_attack(&mut self, tick: i64) {
+    pub(super) fn on_attack(&mut self, tick: i64) {
         self.since = Some(tick);
     }
 
@@ -402,6 +402,15 @@ impl Player {
             self.attack.since = Some(tick);
         }
         Ok(())
+    }
+
+    pub(super) fn plugin_attack_status(&self, session: &Session<'_>) -> (f32, bool) {
+        let legacy = session.world.combat_settings().restore_old_attack_delay_mechanics;
+        let elapsed = self.attack.elapsed(session.slot.tick());
+        let speed = self.attack_speed();
+        let critical = attack_scale(speed, elapsed, legacy, 0.5) > 0.9
+            && self.can_critical_attack(session).unwrap_or(false);
+        (attack_scale(speed, elapsed, legacy, 0.), critical)
     }
 
     // Player.canCriticalAttack already excludes sprinting. The additional

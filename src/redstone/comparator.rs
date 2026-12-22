@@ -133,8 +133,7 @@ fn alternate(v: &Signals<'_>, pos: Pos, state: &BlockState) -> Option<u8> {
             match kind(&state.name) {
                 Kind::Block => 15,
                 Kind::Wire => number(state),
-                Kind::Repeater | Kind::Comparator => v.output(at, d, true, true),
-                _ => 0,
+                _ => v.output(at, d, true, true),
             }
         };
         side(axis).max(side(axis + 1))

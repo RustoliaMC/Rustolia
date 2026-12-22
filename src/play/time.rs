@@ -156,6 +156,15 @@ impl GameRuleAccess {
         self.edit_clock(|clocks| clocks.set_plugin_rate(name, rate))
     }
 
+    pub(crate) fn set_hardcore(&self, enabled: bool) -> io::Result<()> {
+        let owner = self.live.upgrade().ok_or_else(|| invalid("World closed"))?;
+        crate::scheduler::TickGuard::ensure_global(&owner, "Hardcore changes require the global owner")
+            .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
+        self.difficulty.upgrade().ok_or_else(|| invalid("Difficulty store closed"))?
+            .set_hardcore(enabled);
+        Ok(())
+    }
+
     pub fn difficulty(&self) -> Option<Difficulty> {
         if self.live.upgrade()?.is_stopped() {
             return None;

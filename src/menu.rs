@@ -184,6 +184,8 @@ pub struct Changes {
     pub crafting_previews: Vec<Option<Item>>,
     /// Paid result takes, keyed by the first resulting preview update.
     pub crafted: Vec<(usize, String)>,
+    /// Paid stacks delivered to ItemCraftedEvent after the transaction commits.
+    pub paid_crafts: Vec<Item>,
     /// Counts actual paid output, independently of recipe unlock deduplication.
     pub crafted_items: std::collections::BTreeMap<String, i32>,
     /// A click on a result with a current recipe triggers CraftItemEvent
@@ -280,8 +282,13 @@ struct Drag {
     slots: Vec<usize>,
 }
 
+pub(crate) type PrepareCraft<'a> =
+    dyn Fn(&[Option<Item>], Option<String>, Option<&Item>) -> io::Result<Option<Item>> + 'a;
+
 #[derive(Debug, Clone)]
 pub struct Menu {
+    // Revalidate the original recipe even when a listener replaces its output.
+    prepared_from: Option<Box<Item>>,
     id: u8,
     rows: u8,
     hopper: bool,
@@ -386,6 +393,7 @@ impl Menu {
             known_recipes: None,
             recipe_hint: None,
             scaled_map: None,
+            prepared_from: None,
         }
     }
 
@@ -427,6 +435,7 @@ impl Menu {
             known_recipes: None,
             recipe_hint: None,
             scaled_map: None,
+            prepared_from: None,
         })
     }
 
@@ -548,6 +557,81 @@ impl Menu {
         pickup.button = drag.mode as i8;
         pickup.input = ContainerInput::Pickup;
         Some(pickup)
+    }
+
+    fn refresh_combiner(
+        &mut self,
+        old: &Self,
+        creative: bool,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<()> {
+        if self.merchant.is_some() {
+            self.refresh_trade(registry)?;
+        }
+        self.prepared_from = None;
+        self.refresh_anvil(creative, registry)?;
+        self.refresh_grindstone(registry)?;
+        self.refresh_smithing(registry)?;
+        if let Some(selection) = self.stonecutter_selection() {
+            if self.top[0].as_ref().map(|i| &i.id) != old.top[0].as_ref().map(|i| &i.id) {
+                self.reset_stonecutter();
+            } else if selection >= 0 {
+                // A count-only change keeps the selection. Prepare from the
+                // recipe again, even if the previous preview was cleared.
+                self.top[1] = self.stonecutter_options().get(selection as usize)
+                    .map(|choice| choice.result.clone());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn replace_station_input(
+        &mut self,
+        slot: usize,
+        item: Option<Item>,
+        creative: bool,
+        registry: &RegistrySnapshot,
+    ) -> io::Result<bool> {
+        let input = if self.is_workbench() {
+            slot != 0
+        } else if self.is_combiner() {
+            !self.is_combined_output(slot)
+        } else {
+            self.is_enchanting()
+        };
+        if !input || slot >= self.top.len() || self.top[slot] == item {
+            return Ok(false);
+        }
+        if let Some(item) = &item {
+            metadata(registry, item)?;
+        }
+        let old = self.clone();
+        self.drag = None;
+        self.top[slot] = item;
+        if self.is_cartography() {
+            self.refresh_cartography()?;
+        } else if self.is_loom() {
+            self.refresh_loom(&old)?;
+        }
+        if self.is_combiner() {
+            self.refresh_combiner(&old, creative, registry)?;
+        } else if self.is_enchanting() {
+            self.refresh_offers(registry)?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn prepare_output(&mut self, slot: usize, replacement: Option<Item>) {
+        self.prepared_from = None;
+        if self.top[slot].is_some() && self.top[slot] != replacement {
+            self.prepared_from = self.top[slot].take().map(Box::new);
+            self.top[slot] = replacement;
+        }
+    }
+
+    fn verified_result(&self, slot: usize, original: &Item) -> Option<Item> {
+        let shown = self.top[slot].as_ref()?;
+        (self.prepared_from.as_deref().unwrap_or(shown) == original).then(|| shown.clone())
     }
 
     pub fn cursor(&self) -> Option<&Item> {
@@ -683,10 +767,10 @@ impl Menu {
         registry: &RegistrySnapshot,
         recipes: Option<&crate::crafting::RecipeBook>,
     ) -> io::Result<Changes> {
-        self.click_internal(inventory, click, creative, registry, recipes, None)
+        self.click_internal(inventory, click, creative, registry, recipes, None, None)
     }
 
-    fn click_internal(
+    pub(crate) fn click_internal(
         &mut self,
         inventory: &mut Inventory,
         click: &Click,
@@ -694,6 +778,7 @@ impl Menu {
         registry: &RegistrySnapshot,
         recipes: Option<&crate::crafting::RecipeBook>,
         xp: Option<&mut crate::experience::Experience>,
+        prepare: Option<&PrepareCraft<'_>>,
     ) -> io::Result<Changes> {
         if self.lectern
             || self.has_crafter_result_slot() && click.slot == 45
@@ -727,7 +812,7 @@ impl Menu {
             && (click.input != ContainerInput::Clone || creative)
         {
             if let Some(book) = recipes {
-                self.take_result(inventory, click, book, registry, &mut result)?;
+                self.take_result(inventory, click, book, registry, &mut result, prepare)?;
             }
         } else if !bundle.handled()
             && self.is_combined_output(click.slot as usize)
@@ -768,7 +853,7 @@ impl Menu {
                 && self.is_crafting()
                 && let Some(book) = recipes
             {
-                self.input_updates(&old, click, book, registry, &mut result)?;
+                self.input_updates(&old, click, book, registry, &mut result, prepare)?;
             }
         }
         if bundle.finish(self, registry, &mut result)?
@@ -778,6 +863,7 @@ impl Menu {
             // BundleItem.broadcastChangesOnContainerMenu calls slotsChanged
             // even on a refused insertion or an empty extraction.
             self.preview(book, registry)?;
+            self.prepare_grid(book, prepare)?;
             result.crafting_previews.push(self.top[0].clone());
         }
         if self.is_loom()
@@ -792,17 +878,7 @@ impl Menu {
             self.refresh_loom(&old)?;
         }
         if self.is_combiner() && self.top[..self.top.len() - 1] != old.top[..old.top.len() - 1] {
-            if self.merchant.is_some() {
-                self.refresh_trade(registry)?;
-            }
-            self.refresh_anvil(creative, registry)?;
-            self.refresh_grindstone(registry)?;
-            self.refresh_smithing(registry)?;
-            if self.is_stonecutter()
-                && self.top[0].as_ref().map(|i| &i.id) != old.top[0].as_ref().map(|i| &i.id)
-            {
-                self.reset_stonecutter();
-            }
+            self.refresh_combiner(&old, creative, registry)?;
         }
         if self.is_enchanting() && self.top != old.top {
             self.refresh_offers(registry)?;
