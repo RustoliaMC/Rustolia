@@ -76,8 +76,7 @@ impl Player {
             let query = body.swept(lift);
             let shapes = flight::shapes(session, query)?;
             let dy = move_with_step(body, lift, &shapes, true, 0.6)[1];
-            self.pose.pos[1] = (self.pose.pos[1] + dy).min(512.);
-            self.pose.grounded = false;
+            self.apply_riptide_lift(dy);
         }
         self.release_shoulders(session)?;
         self.motion.spin = Some(Spin {
@@ -93,6 +92,12 @@ impl Player {
             .effects
             .player_source_sound(self.pose.pos, sound, session.slot.id);
         session.flush_effects(true)
+    }
+
+    fn apply_riptide_lift(&mut self, dy: f64) {
+        self.pose.pos[1] =
+            (self.pose.pos[1] + dy).clamp(-ENTITY_VERTICAL_LIMIT, ENTITY_VERTICAL_LIMIT);
+        self.pose.grounded = false;
     }
 
     pub(in crate::play::game) fn tick_riptide(
@@ -192,5 +197,17 @@ impl Player {
             self.motion.stance = Stance::Standing;
         }
         Ok(())
+    }
+}
+
+#[test]
+fn riptide_lifts_above_the_old_ceiling_and_respects_entity_bounds() {
+    let mut player = Player::default();
+    for (y, expected) in [(513., 514.125), (19_999_999.5, 20_000_000.)] {
+        player.pose.pos[1] = y;
+        player.pose.grounded = true;
+        player.apply_riptide_lift(1.125);
+        assert_eq!(player.pose.pos[1], expected);
+        assert!(!player.pose.grounded);
     }
 }

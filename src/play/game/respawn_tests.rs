@@ -4,15 +4,37 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 
 #[test]
+fn login_level_keys_round_trip_custom_namespaced_destinations() -> io::Result<()> {
+    use crate::protocol::{read_string, varint};
+
+    let custom = "demo:outer/sky";
+    let levels = [OVERWORLD, custom];
+    let mut bytes = Vec::new();
+    assert!(write_level_keys(&mut bytes, custom, &[OVERWORLD]).is_err());
+    assert!(write_level_keys(&mut bytes, custom, &[custom, custom]).is_err());
+    assert!(bytes.is_empty());
+    write_level_keys(&mut bytes, custom, &levels)?;
+    let mut input = bytes.as_slice();
+    assert_eq!(varint(&mut input, 5)?, levels.len() as u32);
+    for level in levels {
+        assert_eq!(read_string(&mut input, 64)?, level);
+    }
+    assert!(input.is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the vanilla registry snapshot"]
 fn login_and_respawn_encode_destination_and_independent_last_death() -> io::Result<()> {
     use crate::protocol::{read_string, unpack_position, varint};
     use BuiltinDimension::{End, Nether, Overworld};
     let registry = RegistrySnapshot::load(crate::registry::VANILLA_SNAPSHOT)?;
     let mut keys = Vec::new();
-    assert!(write_level_keys(&mut keys, Nether, &[Overworld]).is_err());
-    assert!(write_level_keys(&mut keys, Nether, &[Nether, Nether]).is_err());
-    write_level_keys(&mut keys, Nether, &[Overworld, Nether, End])?;
+    assert!(write_level_keys(&mut keys, Nether.id(), &[Overworld.id()]).is_err());
+    assert!(
+        write_level_keys(&mut keys, Nether.id(), &[Nether.id(), Nether.id()]).is_err()
+    );
+    write_level_keys(&mut keys, Nether.id(), &[Overworld.id(), Nether.id(), End.id()])?;
     let mut input = keys.as_slice();
     assert_eq!(varint(&mut input, 5)?, 3);
     for key in [
@@ -28,14 +50,29 @@ fn login_and_respawn_encode_destination_and_independent_last_death() -> io::Resu
     player.life.previous_death = Some((OVERWORLD.into(), [-79, -23, 98]));
     player.life.portal_cooldown = 300;
     for (dimension, sea) in [(Nether, 32), (End, 0)] {
-        let bytes = dimension_info(&player, &registry, dimension, None, false)?;
+        let key = if dimension == Nether {
+            "demo:outer/sky"
+        } else {
+            dimension.id()
+        };
+        let bytes = dimension_info(
+            &player,
+            &registry,
+            SpawnDimension {
+                key,
+                dimension_type: dimension.id(),
+                sea_level: dimension.sea_level(),
+            },
+            None,
+            false,
+        )?;
         let mut input = bytes.as_slice();
         let holder = varint(&mut input, 5)?;
         assert_eq!(
             registry.name("minecraft:dimension_type", holder),
             Some(dimension.id())
         );
-        assert_eq!(read_string(&mut input, 64)?, dimension.id());
+        assert_eq!(read_string(&mut input, 64)?, key);
         assert_eq!(read::<8>(&mut input)?, [0; 8]);
         assert_eq!(read::<5>(&mut input)?, [1, 0, 0, 0, 1]);
         assert_eq!(read_string(&mut input, 64)?, OVERWORLD);

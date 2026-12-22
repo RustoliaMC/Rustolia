@@ -480,6 +480,11 @@ impl Player {
     fn plugin_profile(&mut self, session: &mut Session<'_>, save: bool) -> io::Result<()> {
         let world = session.world;
         let slot = session.slot;
+        if save && self.disable_player_saving {
+            self.save_progress(&world.players, slot.profile_id);
+            slot.notify_saved(false);
+            return Ok(());
+        }
         let saved = world.players.load(slot.profile_id)?;
         if save {
             let Some(pose) = self.confirmed else {
@@ -496,10 +501,7 @@ impl Player {
             return Ok(());
         }
         let Some(data) = saved else { return Ok(()) };
-        if data.uuid != slot.profile_id
-            || data.builtin_dimension()? != world.dimension()
-            || !allowed(data.pose.pos)
-        {
+        if data.uuid != slot.profile_id || data.dimension_key() != world.dimension_key() {
             return Err(invalid(
                 "saved player does not match the current login or world",
             ));
@@ -558,11 +560,12 @@ impl Player {
         self.abilities = abilities;
         *self.persistent_data.lock().unwrap() = data.persistent_data();
         *self.scoreboard_tags.lock().unwrap() = crate::auxiliary::EntityTags::read(data.as_nbt());
-        if self.pose.pos != data.pose.pos || self.pose.rotation != data.pose.rotation {
+        let pos = saved_entity_position(data.pose.pos);
+        if self.pose.pos != pos || self.pose.rotation != data.pose.rotation {
             self.place_teleport_with_motion(
                 session,
                 PlayerLocation {
-                    pos: data.pose.pos,
+                    pos,
                     rotation: data.pose.rotation,
                 },
                 [0.; 3],

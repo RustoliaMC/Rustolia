@@ -352,7 +352,8 @@ impl Player {
     ) -> io::Result<()> {
         // Preserve the parked record through an early disconnect or a
         // cancelled spawn callback. Other player fields still save.
-        if self.confirmed.is_none()
+        if self.disable_player_saving
+            || self.confirmed.is_none()
             || (world.copied() && !world.in_place_java())
             || world.parked_mount(data.uuid).is_some()
         {
@@ -361,7 +362,7 @@ impl Player {
         let current = match self
             .ride
             .as_ref()
-            .filter(|_| !self.dead() && self.confirmed_dimension == world.dimension())
+            .filter(|_| !self.dead() && self.confirmed_dimension == world.dimension_key())
         {
             Some(ride) if ride.animal() => world
                 .ridden_animal(ride.pose.chunk(), &ride.seat)

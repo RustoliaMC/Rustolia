@@ -38,6 +38,7 @@ pub use store::{PlayerStore, player_path};
 use crate::chunk::DATA_VERSION;
 use crate::level::BuiltinDimension;
 use crate::nbt::{Compound, Tag};
+use std::borrow::Cow;
 use std::io::{self, ErrorKind};
 use std::ops::Deref;
 
@@ -314,21 +315,33 @@ impl PlayerData {
         self.root
     }
 
-    /// Resolve a native world for login. Custom keys remain readable as
-    /// player data but must never be routed to an unrelated world.
+    /// The level key used to resolve this profile against the mounted worlds.
+    pub fn dimension_key(&self) -> Cow<'_, str> {
+        dimension_key(&self.dimension)
+    }
+
     pub fn builtin_dimension(&self) -> io::Result<BuiltinDimension> {
         use BuiltinDimension::{End, Nether, Overworld};
+        let key = self.dimension_key();
         [Overworld, Nether, End]
             .into_iter()
-            .find(|dim| {
-                dim.id() == self.dimension
-                    || dim.id().strip_prefix("minecraft:") == Some(self.dimension.as_str())
-            })
+            .find(|dim| dim.id() == key.as_ref())
             .ok_or_else(|| invalid("unsupported player dimension"))
     }
 
     pub fn set_dimension(&mut self, dimension: BuiltinDimension) {
-        if self.builtin_dimension().ok() == Some(dimension) {
+        self.write_dimension_key(dimension.id());
+    }
+
+    pub fn set_dimension_key(&mut self, key: &str) -> io::Result<()> {
+        let key = dimension_key(key);
+        crate::level::dimension_path(".", &key)?;
+        self.write_dimension_key(&key);
+        Ok(())
+    }
+
+    fn write_dimension_key(&mut self, key: &str) {
+        if self.dimension_key() == key {
             return;
         }
         // PrepareSpawnTask looks up the Bukkit UUID or legacy world name
@@ -336,9 +349,8 @@ impl PlayerData {
         for key in ["WorldUUIDMost", "WorldUUIDLeast", "world"] {
             self.root.remove(key);
         }
-        self.info.dimension = dimension.id().to_owned();
-        self.root
-            .insert("Dimension", Tag::String(dimension.id().into()));
+        self.info.dimension = key.to_owned();
+        self.root.insert("Dimension", Tag::String(key.into()));
     }
 
     /// Entity.load uses TagValueInput.getIntOr, including NumericTag
@@ -425,4 +437,37 @@ impl PlayerData {
         self.info.selected = selected;
         Ok(())
     }
+}
+
+fn dimension_key(key: &str) -> Cow<'_, str> {
+    if key.contains(':') {
+        Cow::Borrowed(key)
+    } else {
+        Cow::Owned(format!("minecraft:{key}"))
+    }
+}
+
+#[test]
+fn custom_player_dimension_key_round_trips_and_clears_stale_world_identity() -> io::Result<()> {
+    let id = [5; 16];
+    let mut root = PlayerData::new_creative("Traveler", id, PlayerPose::default())?.into_nbt();
+    root.insert("Dimension", Tag::String("overworld".into()));
+    root.insert("WorldUUIDMost", Tag::Long(11));
+    root.insert("WorldUUIDLeast", Tag::Long(12));
+    root.insert("world", Tag::String("old".into()));
+
+    let mut data = PlayerData::from_nbt(root.clone(), id)?;
+    assert_eq!(data.dimension_key(), "minecraft:overworld");
+    data.set_dimension_key("minecraft:overworld")?;
+    assert_eq!(data.as_nbt(), &root);
+
+    data.set_dimension_key("demo:outer/sky")?;
+    assert!(data.set_dimension_key("demo:../sky").is_err());
+    let restored = PlayerData::from_nbt(data.into_nbt(), id)?;
+    assert_eq!(restored.dimension_key(), "demo:outer/sky");
+    assert!(restored.builtin_dimension().is_err());
+    for key in ["WorldUUIDMost", "WorldUUIDLeast", "world"] {
+        assert!(restored.as_nbt().get(key).is_none());
+    }
+    Ok(())
 }

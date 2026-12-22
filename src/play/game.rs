@@ -379,11 +379,22 @@ const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(2);
 const SERVERBOUND_PUNCH: u32 = 46;
 const PLAY_PACKET_BUDGET: usize = 64;
 
+struct SpawnDimension<'a> {
+    key: &'a str,
+    dimension_type: &'a str,
+    sea_level: i32,
+}
+
 fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io::Result<Vec<u8>> {
+    let builtin = world.dimension();
     dimension_info(
         player,
         registry,
-        world.dimension(),
+        SpawnDimension {
+            key: world.dimension_key(),
+            dimension_type: builtin.id(),
+            sea_level: builtin.sea_level(),
+        },
         world.seed(),
         world.flat(),
     )
@@ -392,17 +403,17 @@ fn spawn_info(player: &Player, world: &World, registry: &RegistrySnapshot) -> io
 fn dimension_info(
     player: &Player,
     registry: &RegistrySnapshot,
-    dimension: BuiltinDimension,
+    dimension: SpawnDimension<'_>,
     seed: Option<i64>,
     flat: bool,
 ) -> io::Result<Vec<u8>> {
     let abilities = player.abilities;
     let mut login = Vec::new();
     let holder = registry
-        .id("minecraft:dimension_type", dimension.id())
+        .id("minecraft:dimension_type", dimension.dimension_type)
         .ok_or_else(|| invalid("missing destination dimension type"))?;
     put_varint(&mut login, holder as usize);
-    put_string(&mut login, dimension.id());
+    put_string(&mut login, dimension.key);
     let seed = seed.map_or(0i64, |seed| {
         let digest = crate::crypto::sha256(&seed.to_le_bytes());
         i64::from_le_bytes(digest[..8].try_into().unwrap())
@@ -422,15 +433,15 @@ fn dimension_info(
     put_varint(&mut login, player.life.portal_cooldown as u32 as usize);
     // FlatLevelSource overrides the noise generator sea level. Both
     // fields are signed Java VarInts, including the negative flat value.
-    let sea_level = if flat { -63 } else { dimension.sea_level() };
+    let sea_level = if flat { -63 } else { dimension.sea_level };
     put_varint(&mut login, sea_level as u32 as usize);
     Ok(login)
 }
 
 fn write_level_keys(
     login: &mut Vec<u8>,
-    destination: BuiltinDimension,
-    levels: &[BuiltinDimension],
+    destination: &str,
+    levels: &[&str],
 ) -> io::Result<()> {
     if !levels.contains(&destination)
         || levels
@@ -442,7 +453,7 @@ fn write_level_keys(
     }
     put_varint(login, levels.len());
     for level in levels {
-        put_string(login, level.id());
+        put_string(login, level);
     }
     Ok(())
 }
@@ -462,18 +473,19 @@ fn enter(session: &mut Session<'_>, player: &Player, profile: &Profile) -> io::R
     // ClientboundLoginPacket and CommonPlayerSpawnInfo
     let mut login = slot.id.to_be_bytes().to_vec();
     login.push(u8::from(world.hardcore()));
-    let mounted: Vec<_> = session
-        .worlds
-        .into_iter()
-        .flat_map(|worlds| worlds.active_levels())
-        .map(|level| level.world.dimension())
-        .collect();
-    let levels = if session.worlds.is_some() {
-        &mounted
+    let levels: Vec<_> = if let Some(worlds) = session.worlds {
+        worlds
+            .active_levels()
+            .map(|level| level.world.dimension_key())
+            .collect()
     } else {
-        world.login_dimensions()
+        world
+            .login_dimensions()
+            .iter()
+            .map(|level| level.id())
+            .collect()
     };
-    write_level_keys(&mut login, world.dimension(), levels)?;
+    write_level_keys(&mut login, world.dimension_key(), &levels)?;
     put_varint(&mut login, slot.max_players());
     login.extend([world.view_distance(), world.simulation_distance()]);
     login.extend(session.client_rules.login());
@@ -844,8 +856,22 @@ impl<'a> Session<'a> {
     }
 }
 
+const ENTITY_VERTICAL_LIMIT: f64 = 20_000_000.;
+
+fn clamp_entity_position([x, y, z]: [f64; 3], horizontal: f64) -> [f64; 3] {
+    [
+        x.clamp(-horizontal, horizontal),
+        y.clamp(-ENTITY_VERTICAL_LIMIT, ENTITY_VERTICAL_LIMIT),
+        z.clamp(-horizontal, horizontal),
+    ]
+}
+
+fn saved_entity_position(pos: [f64; 3]) -> [f64; 3] {
+    clamp_entity_position(pos, 30_000_512.)
+}
+
 pub(super) fn allowed([x, y, z]: [f64; 3]) -> bool {
-    x.abs() < 29_999_984. && z.abs() < 29_999_984. && (-2048.0..=512.).contains(&y)
+    x.abs() < 29_999_984. && z.abs() < 29_999_984. && y.abs() <= ENTITY_VERTICAL_LIMIT
 }
 
 struct Player {
@@ -891,7 +917,8 @@ struct Player {
     ender: containers::EnderChest,
     drop_window: Option<(Instant, u8)>,
     confirmed: Option<Pose>,
-    confirmed_dimension: BuiltinDimension,
+    disable_player_saving: bool,
+    confirmed_dimension: String,
 }
 
 impl Default for Player {
@@ -939,7 +966,8 @@ impl Default for Player {
             ender: Default::default(),
             drop_window: None,
             confirmed: None,
-            confirmed_dimension: BuiltinDimension::Overworld,
+            disable_player_saving: false,
+            confirmed_dimension: OVERWORLD.to_owned(),
         }
     }
 }
@@ -989,7 +1017,12 @@ impl Player {
                 }
             }
         }
+        if matches!(id, 30 | 31) {
+            pose.pos = clamp_entity_position(pose.pos, 30_000_000.);
+        }
         if id == 0 {
+            // The echo can be for a position loaded at the saved entity bounds.
+            pose.pos = saved_entity_position(pose.pos);
             // Protocol 777 echoes the final absolute angles and omits movement flags.
             pose.rotation = pose
                 .rotation
@@ -1020,7 +1053,7 @@ impl Player {
             self.motion.passenger_look();
             return Ok(false);
         }
-        if !allowed(pose.pos) || self.moved_too_quickly(pose, multiplier) {
+        if self.moved_too_quickly(pose, multiplier) {
             self.begin_teleport(self.pose.pos);
             return Ok(true);
         }
@@ -1437,7 +1470,7 @@ impl Player {
     // transfer must not save old coordinates in the destination dimension.
     fn confirm_pose(&mut self, world: &World) {
         self.confirmed = Some(self.pose);
-        self.confirmed_dimension = world.dimension();
+        world.dimension_key().clone_into(&mut self.confirmed_dimension);
     }
 
     fn finish_join(
@@ -1476,7 +1509,7 @@ type InitialView = (View, Vec<Arc<crate::chunk::ChunkData>>);
 
 pub(super) struct Prewarm {
     center: ChunkPos,
-    dimension: BuiltinDimension,
+    dimension: String,
     budget: Arc<world::streaming::Budget>,
     cancel: Arc<AtomicBool>,
     result: mpsc::Receiver<io::Result<InitialView>>,
@@ -1495,14 +1528,14 @@ impl Prewarm {
         {
             return None;
         }
-        let dimension = world.dimension();
+        let dimension = world.dimension_key();
         let center = saved
             .filter(|data| {
-                data.builtin_dimension().ok() == Some(dimension)
+                data.dimension_key() == dimension
                     && data.pose.pos.iter().all(|v| v.is_finite())
             })
             .map(|data| {
-                let [x, _, z] = data.pose.pos;
+                let [x, _, z] = saved_entity_position(data.pose.pos);
                 ChunkPos::new((x.floor() as i32) >> 4, (z.floor() as i32) >> 4)
             })
             .unwrap_or_else(|| world.spawn().chunk());
@@ -1512,7 +1545,7 @@ impl Prewarm {
         let (send, result) = mpsc::channel();
         let handle = Self {
             center,
-            dimension,
+            dimension: dimension.to_owned(),
             budget: budget.clone(),
             cancel: cancel.clone(),
             result,
@@ -1651,7 +1684,7 @@ fn run_session(
     let prewarmed = prewarm
         .filter(|warm| {
             warm.center == center
-                && warm.dimension == world.dimension()
+                && warm.dimension == world.dimension_key()
                 && !player.dead()
                 && generate
                 && player.abilities.mode != GameMode::Spectator
@@ -1831,7 +1864,7 @@ fn run_session(
                     session.slot.publish_rockets(&[]);
                 }
                 world = session.world;
-                let Some(mounted) = worlds.get(world.dimension()) else {
+                let Some(mounted) = worlds.get_by_key(world.dimension_key()) else {
                     return Err(invalid("unmounted destination dimension").into());
                 };
                 settings = &mounted.settings;
@@ -2395,7 +2428,13 @@ fn run_session(
         slot.notify_saved(false);
     }
     if vehicle_saved && profile_saved {
-        if SessionError::cleanup(&mut result, "park ride", player.park_ride(world, &data)) {
+        let ride_saved = if player.disable_player_saving {
+            player.release_ride(world);
+            true
+        } else {
+            SessionError::cleanup(&mut result, "park ride", player.park_ride(world, &data))
+        };
+        if ride_saved {
             slot.notify_saved(true);
             checkpoints.saved_on_exit();
         }
@@ -2421,18 +2460,10 @@ fn run_session(
 
 impl<'a> Session<'a> {
     fn resolve_world(&self, name: &str) -> Option<&'a World> {
-        let matches = |id: BuiltinDimension| {
-            id.id() == name || id.id().strip_prefix("minecraft:") == Some(name)
-        };
-        if matches(self.world.dimension()) {
+        if self.world.matches_dimension_key(name) {
             return Some(self.world);
         }
-        let destination = self
-            .worlds?
-            .levels
-            .iter()
-            .find(|m| matches(m.world.dimension()))?;
-        Some(&destination.world)
+        Some(&self.worlds?.get_by_key(name)?.world)
     }
 
     /// The connection holds both views until the destination scheduler has
@@ -2746,6 +2777,27 @@ mod tests {
         drop(session);
         drop(slot);
         executor.shutdown().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn movement_uses_entity_vertical_bounds() -> io::Result<()> {
+        for (start, requested, expected) in [
+            (512., 513., 513.),
+            (-2048., -2049., -2049.),
+            (19_999_999., 21_000_000., 20_000_000.),
+            (-19_999_999., -21_000_000., -20_000_000.),
+        ] {
+            let mut player = Player::default();
+            player.waiting = false;
+            player.client_load.confirm();
+            player.pose.pos[1] = start;
+            let pos = [player.pose.pos[0], requested, player.pose.pos[2]];
+            let mut packet: Vec<_> = pos.into_iter().flat_map(f64::to_be_bytes).collect();
+            packet.push(0);
+            assert!(!player.movement(30, &packet, Some(10.))?);
+            assert_eq!(player.pose.pos[1], expected);
+        }
         Ok(())
     }
 

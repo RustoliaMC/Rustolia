@@ -62,7 +62,7 @@ impl Player {
             None => {
                 let spawn = world.player_spawn(registry)?;
                 let mut data = PlayerData::new_creative(&profile.name, profile.id, spawn.into())?;
-                data.set_dimension(world.dimension());
+                data.set_dimension_key(world.dimension_key())?;
                 data.set_abilities(PlayerAbilities::new(default_mode))?;
                 data
             }
@@ -77,10 +77,7 @@ impl Player {
             &profile.name,
             registry,
         )?;
-        if data.uuid != profile.id
-            || data.builtin_dimension()? != world.dimension()
-            || !allowed(data.pose.pos)
-        {
+        if data.uuid != profile.id || data.dimension_key() != world.dimension_key() {
             return Err(invalid(
                 "saved player is incompatible with this login or world",
             ));
@@ -99,7 +96,7 @@ impl Player {
         }
         data.set_name(&profile.name)?;
         let pose = Pose {
-            pos: data.pose.pos,
+            pos: saved_entity_position(data.pose.pos),
             rotation: data.pose.rotation,
             grounded: data.pose.grounded,
         };
@@ -169,7 +166,8 @@ impl Player {
             },
             abilities,
             pose,
-            confirmed_dimension: world.dimension(),
+            confirmed_dimension: world.dimension_key().to_owned(),
+            disable_player_saving: settings.statistics.disable_player_saving,
             selected: data.selected,
             hidden_equipment: data.hidden_equipment.clone(),
             inventory: std::array::from_fn(|i| data.inventory(i).unwrap().clone()),
@@ -185,7 +183,7 @@ impl Player {
             // regardless of the incoming entity Motion.
             player.restore_glide([0.; 3]);
         }
-        if migrating {
+        if migrating && !player.disable_player_saving {
             world.players.migrate_login(&data)?;
         }
         Ok((player, data))
@@ -205,31 +203,39 @@ impl Player {
         // at the last confirmed pose.
         let head = self.sleeping_pos();
         let pose = if head.is_some() { self.pose } else { confirmed };
-        let profile = (|| {
-            let permanent = self.life.transient_modifiers.permanent(&self.attributes);
-            self.write_profile(data, pose, self.confirmed_dimension, &permanent)?;
-            data.filter_native_mount()?;
-            for (i, slot) in self.settled_inventory(registry)?.into_iter().enumerate() {
-                data.set_stack(i, slot)?;
-            }
-            store.save(data)
-        })();
-        self.stats.save(store, data.uuid);
-        if let Some(progress) = &self.advancements {
-            progress.save(store, data.uuid);
-        }
+        let profile = if self.disable_player_saving {
+            Ok(())
+        } else {
+            (|| {
+                let permanent = self.life.transient_modifiers.permanent(&self.attributes);
+                self.write_profile(data, pose, &self.confirmed_dimension, &permanent)?;
+                data.filter_native_mount()?;
+                for (i, slot) in self.settled_inventory(registry)?.into_iter().enumerate() {
+                    data.set_stack(i, slot)?;
+                }
+                store.save(data)
+            })()
+        };
+        self.save_progress(store, data.uuid);
         profile
+    }
+
+    pub(super) fn save_progress(&self, store: &PlayerStore, uuid: [u8; 16]) {
+        self.stats.save(store, uuid);
+        if let Some(progress) = &self.advancements {
+            progress.save(store, uuid);
+        }
     }
 
     fn write_profile(
         &self,
         data: &mut PlayerData,
         pose: Pose,
-        dimension: crate::level::BuiltinDimension,
+        dimension: &str,
         attributes: &crate::attributes::Attributes,
     ) -> io::Result<()> {
         data.set_pose(pose.into())?;
-        data.set_dimension(dimension);
+        data.set_dimension_key(dimension)?;
         if !data.is_imported() {
             data.set_sleep(self.life.sleep_ticks, self.sleeping_pos())?;
         }
@@ -288,7 +294,7 @@ impl Player {
         self.write_profile(
             &mut data,
             self.pose,
-            session.world.dimension(),
+            session.world.dimension_key(),
             &self.attributes,
         )?;
         for (i, slot) in self.inventory.iter().cloned().enumerate() {
@@ -301,6 +307,114 @@ impl Player {
         }
         Ok(fields)
     }
+}
+
+#[test]
+fn profile_login_preserves_valid_heights_and_clamps_outlying_entity_coordinates() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let registry = crate::registry::terrain_registry(&[]);
+    let profile = Profile {
+        name: "Traveler".into(),
+        id: [5; 16],
+        properties: Vec::new(),
+    };
+    for (pos, expected) in [
+        ([5., 513., -7.], [5., 513., -7.]),
+        ([5., -2049., -7.], [5., -2049., -7.]),
+        (
+            [31_000_000., 21_000_000., -31_000_000.],
+            [30_000_512., 20_000_000., -30_000_512.],
+        ),
+        ([5., -21_000_000., -7.], [5., -20_000_000., -7.]),
+    ] {
+        let saved = PlayerData::new_creative(
+            &profile.name,
+            profile.id,
+            PlayerPose {
+                pos,
+                ..Default::default()
+            },
+        )?;
+        let (player, _) = Player::load_from(
+            &world,
+            &profile,
+            &PlaySettings::default(),
+            &registry,
+            Some(saved),
+        )?;
+        assert_eq!(player.pose.pos, expected);
+    }
+    executor.shutdown().unwrap();
+    Ok(())
+}
+
+#[test]
+fn spigot_player_saving_switch_preserves_profiles_and_allows_statistics() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (world, executor) = World::open(dir.path(), TickRate::default())?;
+    let config = dir.path().join("spigot.yml");
+    std::fs::write(
+        &config,
+        "players:\n  disable-saving: true\n\
+         stats:\n  disable-saving: false\n\
+         advancements:\n  disable-saving: false\n",
+    )?;
+    let statistics = crate::config::StatSettings::load(dir.path())?;
+    assert!(statistics.disable_player_saving);
+    assert!(!statistics.disable_saving);
+    assert!(!statistics.disable_advancement_saving);
+    let settings = PlaySettings {
+        statistics: Arc::new(statistics),
+        ..Default::default()
+    };
+    let registry = crate::registry::terrain_registry(&[]);
+    let profile = Profile {
+        name: "Traveler".into(),
+        id: [5; 16],
+        properties: Vec::new(),
+    };
+    let saved = PlayerData::new_creative(&profile.name, profile.id, world.spawn().into())?;
+    let (mut player, mut data) =
+        Player::load_from(&world, &profile, &settings, &registry, Some(saved.clone()))?;
+    player.pose.pos[1] += 1.;
+    player.confirm_pose(&world);
+    player.save_plugin_profile(&world.players, &mut data, &registry)?;
+    assert!(world.players.load(profile.id)?.is_none());
+    assert!(
+        world.players.load_stats(profile.id, &profile.name)?.is_some()
+    );
+
+    world.players.save(&saved)?;
+    let path = crate::player_data::player_path(dir.path(), profile.id);
+    let original = std::fs::read(&path)?;
+    player.save_plugin_profile(&world.players, &mut data, &registry)?;
+    assert_eq!(std::fs::read(&path)?, original);
+    assert!(!path.with_extension("dat_old").try_exists()?);
+
+    std::fs::write(
+        &config,
+        "stats:\n  disable-saving: true\nadvancements:\n  disable-saving: true\n",
+    )?;
+    let statistics = crate::config::StatSettings::load(dir.path())?;
+    assert!(!statistics.disable_player_saving);
+    assert!(statistics.disable_saving);
+    assert!(statistics.disable_advancement_saving);
+    let settings = PlaySettings {
+        statistics: Arc::new(statistics),
+        ..Default::default()
+    };
+    let (mut player, mut data) = Player::load(&world, &profile, &settings, &registry)?;
+    player.pose.pos[1] += 2.;
+    player.confirm_pose(&world);
+    player.save_plugin_profile(&world.players, &mut data, &registry)?;
+    assert_eq!(
+        world.players.load(profile.id)?.unwrap().pose.pos,
+        player.pose.pos
+    );
+    assert_eq!(std::fs::read(path.with_extension("dat_old"))?, original);
+    executor.shutdown().unwrap();
+    Ok(())
 }
 
 #[test]
@@ -343,7 +457,7 @@ fn pending_transfer_preserves_the_confirmed_world_and_pose() -> io::Result<()> {
     let mut origin = player.pose;
     origin.pos = [5., 88., -7.];
     player.confirmed = Some(origin);
-    player.confirmed_dimension = BuiltinDimension::Nether;
+    player.confirmed_dimension = BuiltinDimension::Nether.id().to_owned();
     player.life.previous_death = Some(("minecraft:the_end".into(), [-3, 50, 20]));
     player.save(&world.players, &mut data, &registry)?;
     let saved = world.players.load(profile.id)?.unwrap();

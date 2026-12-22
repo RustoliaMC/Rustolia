@@ -2,6 +2,7 @@
 //! outside their supported set rather than dropping them on the next save.
 use super::*;
 use crate::nbt::{Compound, Tag};
+use std::collections::HashSet;
 
 fn text(fields: &Compound, key: &str) -> Option<String> {
     match fields.get(key)? {
@@ -44,12 +45,10 @@ impl Entry {
             return None;
         }
         let base = fields.get("base").map_or(Some(0.), number)?;
-        let mut modifiers: Vec<Modifier> = Vec::new();
+        let mut modifiers = Vec::new();
         if let Some(list) = fields.get("modifiers") {
             let Tag::List(values) = list else { return None };
-            if values.len() > 65 {
-                return None;
-            }
+            let mut ids = HashSet::new();
             for tag in values {
                 let Tag::Compound(modifier) = tag else {
                     return None;
@@ -58,18 +57,13 @@ impl Entry {
                     return None;
                 }
                 let id = super::identifier(&text(modifier, "id")?)?;
-                if modifiers.iter().any(|m| m.id == id) {
+                if !ids.insert(id.clone()) {
                     return None;
                 }
                 let amount = number(modifier.get("amount")?)?;
                 let operation = text(modifier, "operation")?;
                 let op = OPERATIONS.iter().position(|name| *name == operation)? as u8;
                 modifiers.push(Modifier { id, amount, op });
-            }
-            if modifiers.len() > 64
-                && !(key == Key::Armor && modifiers.iter().any(|m| m.id == "minecraft:covered"))
-            {
-                return None;
             }
         }
         Some(Self {
@@ -184,4 +178,44 @@ impl Attributes {
         }
         root.insert("attributes", Tag::List(list));
     }
+}
+
+#[test]
+fn player_profile_preserves_more_than_sixty_four_permanent_modifiers() -> io::Result<()> {
+    use crate::player_data::{PlayerData, PlayerPose};
+
+    let key = Key::AttackDamage;
+    let native = Native::new(1.);
+    let mut attributes = Attributes::default();
+    for i in 0..80 {
+        assert!(attributes.plugin_edit(key, &native, &format!("add modifier_{i} 0.25 0")));
+    }
+    assert!(!attributes.plugin_edit(key, &native, "add minecraft:modifier_0 1 0"));
+
+    let id = [4; 16];
+    let mut data = PlayerData::new_creative("Alex", id, PlayerPose::default())?;
+    data.set_attributes(&attributes);
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), crate::nbt::encode_gzip_save(data.as_nbt())?)?;
+    let restored = PlayerData::read(file.path(), id)?.attributes()?;
+    assert_eq!(restored.names(key, &native), attributes.names(key, &native));
+    assert_eq!(restored.value(key, &native), 21.);
+
+    let mut root = data.into_nbt();
+    let Some(Tag::List(entries)) = root.get_mut("attributes") else {
+        panic!("missing saved attributes");
+    };
+    let Tag::Compound(entry) = &mut entries[0] else {
+        panic!("missing saved attribute entry");
+    };
+    let Some(Tag::List(modifiers)) = entry.get_mut("modifiers") else {
+        panic!("missing saved modifiers");
+    };
+    let Tag::Compound(mut duplicate) = modifiers[0].clone() else {
+        panic!("missing saved modifier");
+    };
+    duplicate.insert("id", Tag::String("modifier_0".into()));
+    modifiers.push(Tag::Compound(duplicate));
+    assert!(PlayerData::from_nbt(root, id)?.attributes().is_err());
+    Ok(())
 }

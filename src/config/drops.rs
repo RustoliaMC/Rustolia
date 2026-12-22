@@ -156,6 +156,7 @@ impl ChunkDelivery {
 
 #[derive(Clone, Debug, Default)]
 pub struct StatSettings {
+    pub disable_player_saving: bool,
     pub disable_saving: bool,
     pub disable_advancement_saving: bool,
     pub disabled_advancements: Vec<String>,
@@ -167,6 +168,9 @@ impl StatSettings {
         let config = document(&root.join("spigot.yml"))?;
         let stats = &config["stats"];
         let mut settings = Self {
+            disable_player_saving: config["players"]["disable-saving"]
+                .as_bool()
+                .unwrap_or(false),
             disable_saving: stats["disable-saving"].as_bool().unwrap_or(false),
             disable_advancement_saving: config["advancements"]["disable-saving"]
                 .as_bool()

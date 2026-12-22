@@ -282,7 +282,7 @@ impl Attributes {
     }
     pub fn add(&mut self, key: Key, base: f64, modifier: Modifier) -> bool {
         let entry = self.edit(key, base);
-        if entry.modifiers.len() >= 64 || entry.modifiers.iter().any(|m| m.id == modifier.id) {
+        if entry.modifiers.iter().any(|m| m.id == modifier.id) {
             return false;
         }
         entry.modifiers.push(modifier);

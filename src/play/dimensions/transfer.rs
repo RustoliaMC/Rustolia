@@ -10,12 +10,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send>;
+type Destinations = Arc<[(Arc<str>, Weak<World>)]>;
 
 #[derive(Clone)]
 pub(in crate::play) struct Queue {
     running: Arc<AtomicBool>,
-    destinations: Arc<[(BuiltinDimension, Weak<World>)]>,
-    jobs: mpsc::SyncSender<(BuiltinDimension, Job)>,
+    destinations: Destinations,
+    jobs: mpsc::SyncSender<(Arc<str>, Job)>,
 }
 
 /// Wake promptly when Worker::stop cancels a pending owner or loader wait.
@@ -40,11 +41,18 @@ impl Queue {
         self.running.clone()
     }
 
+    fn active_key(&self, target: &str) -> Option<&Arc<str>> {
+        if !self.running.load(Ordering::Acquire) {
+            return None;
+        }
+        self.destinations.iter().find_map(|(key, world)| {
+            (key.as_ref() == target && world.upgrade().is_some_and(|world| world.mount.is_active()))
+                .then_some(key)
+        })
+    }
+
     pub(in crate::play) fn mounted(&self, target: BuiltinDimension) -> bool {
-        self.running.load(Ordering::Acquire)
-            && self.destinations.iter().any(|(id, world)| {
-                *id == target && world.upgrade().is_some_and(|world| world.mount.is_active())
-            })
+        self.active_key(target.id()).is_some()
     }
 
     pub(in crate::play) fn submit(
@@ -52,7 +60,16 @@ impl Queue {
         target: BuiltinDimension,
         job: impl FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send + 'static,
     ) -> bool {
-        self.mounted(target) && self.jobs.try_send((target, Box::new(job))).is_ok()
+        self.submit_key(target.id(), job)
+    }
+
+    pub(in crate::play) fn submit_key(
+        &self,
+        target: &str,
+        job: impl FnOnce(&World, &Arc<Checkpoints>) -> io::Result<()> + Send + 'static,
+    ) -> bool {
+        self.active_key(target)
+            .is_some_and(|key| self.jobs.try_send((key.clone(), Box::new(job))).is_ok())
     }
 }
 
@@ -66,16 +83,21 @@ impl Worker {
         levels: &[Mounted],
         checkpoints: &Arc<Checkpoints>,
     ) -> io::Result<Option<Self>> {
-        let destinations: Arc<[_]> = levels
+        let destinations: Destinations = levels
             .iter()
             .filter(|level| !level.world.staged_copy())
-            .map(|level| (level.world.dimension(), Arc::downgrade(&level.world)))
+            .map(|level| {
+                (
+                    Arc::from(level.world.dimension_key()),
+                    Arc::downgrade(&level.world),
+                )
+            })
             .collect();
         // A single generated dimension may still have linked gateways.
         if destinations.is_empty() {
             return Ok(None);
         }
-        let (jobs, incoming) = mpsc::sync_channel::<(BuiltinDimension, Job)>(32);
+        let (jobs, incoming) = mpsc::sync_channel::<(Arc<str>, Job)>(32);
         let running = Arc::new(AtomicBool::new(true));
         let active = running.clone();
         let checkpoints = checkpoints.clone();
@@ -91,12 +113,12 @@ impl Worker {
                             }
                             if let Some(world) = destinations
                                 .iter()
-                                .find(|(key, _)| *key == id)
+                                .find(|(key, _)| key.as_ref() == id.as_ref())
                                 .and_then(|(_, world)| Weak::upgrade(world))
                                 && let Some(Err(error)) =
                                     world.mount.with_portal_job(|| job(&world, &checkpoints))
                             {
-                                eprintln!("Mob portal transfer to {} failed: {error}", id.id());
+                                eprintln!("Mob portal transfer to {id} failed: {error}");
                             }
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}

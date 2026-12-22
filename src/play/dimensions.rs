@@ -173,17 +173,20 @@ impl Worlds {
     }
 
     pub fn for_player(&self, data: Option<&PlayerData>) -> io::Result<Option<&Mounted>> {
-        let id = data
-            .map(PlayerData::builtin_dimension)
-            .transpose()?
-            // PrepareSpawnTask uses the selected default only for new
-            // profiles. Existing players keep their own saved dimension.
-            .unwrap_or_else(|| self.primary().spawn_source().0);
-        Ok(self.get(id))
+        // The selected default applies only to new profiles.
+        let Some(data) = data else {
+            return Ok(self.get(self.primary().spawn_source().0));
+        };
+        Ok(self.get_by_key(&data.dimension_key()))
     }
 
     pub fn get(&self, id: BuiltinDimension) -> Option<&Mounted> {
-        self.active_levels().find(|m| m.world.dimension() == id)
+        self.get_by_key(id.id())
+    }
+
+    pub(super) fn get_by_key(&self, key: &str) -> Option<&Mounted> {
+        self.active_levels()
+            .find(|level| level.world.matches_dimension_key(key))
     }
 
     pub fn active_levels(&self) -> impl Iterator<Item = &Mounted> {
@@ -470,6 +473,15 @@ impl Worlds {
 }
 
 impl World {
+    pub(super) fn dimension_key(&self) -> &str {
+        self.dimension().id()
+    }
+
+    pub(super) fn matches_dimension_key(&self, key: &str) -> bool {
+        let own = self.dimension_key();
+        own == key || own.strip_prefix("minecraft:") == Some(key)
+    }
+
     fn install_play(
         &mut self,
         settings: &PlaySettings,
@@ -547,13 +559,23 @@ impl LocalServer {
         self.worlds.custom.custom_dimensions()
     }
 
-    /// The same ordered keys sent in the login packet.
+    /// The ordered built-in dimensions.
     pub fn dimensions(&self) -> &[BuiltinDimension] {
         self.world.login_dimensions()
     }
 
+    pub fn dimension_keys(&self) -> impl Iterator<Item = &str> {
+        self.worlds
+            .active_levels()
+            .map(|level| level.world.dimension_key())
+    }
+
     pub fn dimension_access(&self, id: BuiltinDimension) -> Option<WorldAccess> {
-        Some(self.worlds.get(id)?.world.access())
+        self.dimension_access_by_key(id.id())
+    }
+
+    pub fn dimension_access_by_key(&self, key: &str) -> Option<WorldAccess> {
+        Some(self.worlds.get_by_key(key)?.world.access())
     }
 }
 
